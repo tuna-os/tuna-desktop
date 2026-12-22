@@ -13,6 +13,12 @@
 #                     draws rounded (#1871)
 #   G-BLUR-APPS-LIST  out of the whitelist the window is sharp again;
 #                     enable-all blurs it, the blacklist wins over that
+#   G-BLUR-APPS-OFFLOAD  a window laid out as GTK lays out a maximized
+#                     window with offloaded content (#2121): a transparent
+#                     toplevel over a striped subsurface placed below it.
+#                     The window is blurred behind and its stripes stay
+#                     sharp: the blur sits beneath the lowest subsurface,
+#                     not over it
 #   G-BLUR-STYLE      Blur my Shell's brightness 0.5 darkens the blurred
 #                     backdrop behind the window, and sigma 30 blurs with
 #                     radius 60, still smooth
@@ -218,6 +224,23 @@ blur_apps_gates() {
         fail G-BLUR-OVERVIEW "org.tuna.shell.blur overview=false left the backdrop blurred"
     tuna_gsettings_reset org.tuna.shell.blur overview
     pass G-BLUR-OVERVIEW "the overview's backdrop is the wallpaper blurred with sigma 15 at brightness 0.6 (frame blur-apps-overview.png); Blur my Shell's overview switch and Tuna's overview key each turn it off live"
+
+    # GTK's graphics offload (#2121): the translucent window makes way
+    # for a transparent toplevel over a striped subsurface placed below.
+    kill "$blur_apps_window" 2>/dev/null || true
+    cstate "[$BLUR_APP] | length == 0" "translucent window gone" ||
+        fail G-BLUR-APPS-OFFLOAD "the translucent window did not close"
+    "$ROOT/scripts/tuna-blur-offload-client-build" "$ARTIFACTS/offload-client" >"$ARTIFACTS/blur-apps-offload-build.log" 2>&1 ||
+        fail G-BLUR-APPS-OFFLOAD "the offload layout client does not build (see blur-apps-offload-build.log)"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$ARTIFACTS/offload-client/tuna-blur-offload-client" org.tunaos.blueshell \
+        >"$ARTIFACTS/blur-apps-offload.log" 2>&1 &
+    blur_apps_window=$!
+    cstate "[$BLUR_APP] | length == 1" "offload window" ||
+        fail G-BLUR-APPS-OFFLOAD "the offload window never mapped"
+    cstate "$BLUR_APP | .blur_behind" "offload window blurred behind" ||
+        fail G-BLUR-APPS-OFFLOAD "the offload window is not blurred behind"
+    blur_apps_expect G-BLUR-APPS-OFFLOAD offload sharp
+    pass G-BLUR-APPS-OFFLOAD "a transparent toplevel over a striped subsurface placed below it is blurred behind, and its stripes stay sharp ($blur_apps_last): the blur sits beneath the lowest subsurface, not over the window's own content"
 
     gsettings reset-recursively org.tuna.shell.blur-my-shell
     tuna_gsettings_reset org.tuna.shell.blur enabled

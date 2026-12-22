@@ -29,6 +29,8 @@ Gates (assertions.txt):
                      its own size, disjoint inside the work area (#1720)
   G-MOSAIC-GROW      closing five of them lets the other three grow back
                      to their own sizes
+  G-MOSAIC-ORDER     the issue's four windows (one fixed-size) tile all four
+                     when opened forward and in reverse (#1721)
 Exits nonzero on any failure. Screenshots land in the artifacts dir.
 """
 import argparse
@@ -91,6 +93,7 @@ env.pop("WAYLAND_DISPLAY", None)
 
 processes = []
 logs = []
+last_state = None
 
 
 def spawn(args, name, extra=None, **kw):
@@ -116,12 +119,14 @@ def stop(proc):
 
 
 def wait(check, label, timeout=30):
+    global last_state
     end = time.monotonic() + timeout
     last = None
     while time.monotonic() < end:
         try:
             data = json.loads(state.read_text())
             last = data
+            last_state = data
             if check(data):
                 (art / f"{label}.json").write_text(json.dumps(data, indent=2))
                 return data
@@ -350,10 +355,41 @@ try:
     valid_arrangement(three, "grown")
     results.append("G-MOSAIC-GROW pass closing 5 of 8 lets A, B and E grow back to their own sizes")
 
+    # The open order does not decide the tiling (#1721): the issue's four
+    # windows tile when opened forward and when opened in reverse.
+    for title in list(clients):
+        stop(clients.pop(title))
+    wait(lambda d: not d["windows"], "empty-order")
+    four = {"P": ((360, 480), False), "Q": ((420, 300), True),
+            "R": ((480, 360), False), "S": ((300, 240), False)}
+    for label, opening in (("forward", "PQRS"), ("reverse", "SRQP")):
+        for n, title in enumerate(opening, 1):
+            size, fixed = four[title]
+            clients[title] = open_window(title, size, colors[n % len(colors)], fixed=fixed)
+            wait(settled(n), f"order-{label}-{title.lower()}")
+        tiled_all = wait(lambda d: settled(4)(d) and not d["mosaic"]["overflow"],
+                         f"order-{label}", timeout=30)
+        valid_arrangement(tiled_all, f"order-{label}")
+        for title in list(clients):
+            stop(clients.pop(title))
+        wait(lambda d: not d["windows"], f"order-{label}-empty")
+    results.append("G-MOSAIC-ORDER pass the same four windows tile in forward and reverse open order")
+
     log = (art / "compositor.log").read_text(errors="replace")
     assert "panicked" not in log, "compositor panicked"
     assert "tuna-compositor: mosaic layout" in log, "no mosaic layout line in the compositor log"
     success = True
+except Exception as error:
+    print(f"mosaic proof failed: {error}", flush=True)
+    print(f"gates passed: {results}", flush=True)
+    if last_state is None:
+        print("last state: unavailable", flush=True)
+    else:
+        print(f"last mosaic: {last_state.get('mosaic')}", flush=True)
+        windows = last_state.get("windows", [])
+        print(f"last window rects: {[(window.get('id'), window.get('rect')) for window in windows]}",
+              flush=True)
+    raise
 finally:
     for proc in reversed(processes):
         stop(proc)

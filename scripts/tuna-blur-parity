@@ -17,7 +17,11 @@
 #   G-BACKGROUND-BLUR-ROUNDED-GNOME  GNOME 51 blurs the same pixels, and at
 #       scale 1 to the same grey and grain
 # each with -125 and -15 for the fractional scales, plus OUT/report.json
-# and every frame. PODMAN overrides the podman command.
+# and every frame. The candidate also runs scripts/tuna-background-effect-proof:
+#   G-BACKGROUND-EFFECT-LIFETIME  blur is absent before the commit, present
+#       while the effect object lives and gone after destroy; a capture that
+#       fails or is unsupported fails the run (OUT/background-effect-status.txt)
+# PODMAN overrides the podman command.
 set -eu
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 OUT="$ROOT/target/blur-parity"
@@ -27,7 +31,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --candidate) CANDIDATE="$2"; shift 2 ;;
         --out) OUT="$2"; shift 2 ;;
-        --help|-h) sed -n '2,21p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,24p' "$0"; exit 0 ;;
         *) echo "tuna-blur-parity: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -37,6 +41,8 @@ CANDIDATE="$(cd "$CANDIDATE" && pwd)"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 [ ! -e "$OUT/assertions.txt" ] || { echo 'tuna-blur-parity: use a fresh output directory' >&2; exit 2; }
+[ ! -e "$OUT/background-effect" ] && [ ! -e "$OUT/background-effect-client-build" ] ||
+    { echo 'tuna-blur-parity: use a fresh output directory' >&2; exit 2; }
 PODMAN="${PODMAN:-podman}"
 # PODMAN may carry a wrapper such as sudo: split it into words once (as
 # tuna-gnome-reference).
@@ -51,6 +57,7 @@ run() {
         --security-opt label=disable --cap-add SYS_ADMIN \
         -e GREF_BLUR_SCALES="$SCALES" -e BLUR_SCALES="$SCALES" \
         -v "$ROOT/tests/blur-reference:/bref:ro" -v "$ROOT/scripts/lib:/proof-lib:ro" \
+        -v "$ROOT/scripts:/proof-scripts:ro" \
         -v "$CANDIDATE:/candidate:ro" -v "$OUT:/out" "$IMAGE" "$@"
 }
 # A headless gnome-shell occasionally stalls at startup; one retry (as
@@ -79,7 +86,69 @@ run /bref/run-shell.sh >"$OUT/shell.log" 2>&1 || {
     exit 1
 }
 rm -rf "$OUT/shell-home" "$OUT/shell-runtime"
+effect_status=0
+run /bref/run-background-effect.sh >"$OUT/background-effect.log" 2>&1 || effect_status=$?
+if [ "$effect_status" -ne 0 ]; then
+    tail -n 40 "$OUT/background-effect.log" >&2
+fi
 status=0
 run python3 /proof-lib/tuna-blur-parity.py /out "${scales[@]}" || status=1
 run python3 /proof-lib/tuna-shell-blur.py /out || status=1
+effect_reason=""
+if [ "$effect_status" -eq 0 ]; then
+    effect_reason="$(PYTHONPATH="$ROOT/scripts/lib" python3 - "$OUT/background-effect/result.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+from background_effect_oracle import verify_result
+
+try:
+    result = json.loads(Path(sys.argv[1]).read_text())
+except (OSError, json.JSONDecodeError) as error:
+    print(f"cannot read lifetime result: {error}")
+    raise SystemExit(1)
+if not verify_result(result):
+    print("lifetime result or required assertions did not pass")
+    raise SystemExit(1)
+PY
+)" || effect_status=1
+fi
+if [ "$effect_status" -eq 0 ]; then
+    printf 'exit_code=0\nreason=passed\n' >"$OUT/background-effect-status.txt"
+    printf '%s\n' 'G-BACKGROUND-EFFECT-LIFETIME pass captured compositor output proves blur absent before commit, present while the effect object lives, and gone after destroy' >>"$OUT/assertions.txt"
+else
+    status=1
+    [ -n "$effect_reason" ] || effect_reason="$(python3 - "$OUT/background-effect/result.json" "$OUT/background-effect.log" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+try:
+    result = json.loads(Path(sys.argv[1]).read_text())
+    reason = result.get("reason") if isinstance(result, dict) else None
+    if isinstance(reason, str) and reason.strip():
+        print(" ".join(reason.split()))
+        raise SystemExit
+except (OSError, json.JSONDecodeError):
+    pass
+
+try:
+    lines = Path(sys.argv[2]).read_text(errors="replace").splitlines()
+    print(next((" ".join(line.split()) for line in reversed(lines) if line.strip()), ""))
+except OSError:
+    print("")
+PY
+)"
+    [ -n "$effect_reason" ] || effect_reason="no failure reason available"
+    printf 'exit_code=%s\nreason=%s\n' "$effect_status" "$effect_reason" \
+        >"$OUT/background-effect-status.txt"
+    printf 'G-BACKGROUND-EFFECT-LIFETIME fail %s\n' "$effect_reason" >>"$OUT/assertions.txt"
+fi
+# Keep this the last output: a failed CI job shows its cause there.
+if [ "$effect_status" -eq 0 ]; then
+    echo 'tuna-blur-parity: background-effect lifetime: passed' >&2
+else
+    echo "tuna-blur-parity: background-effect lifetime: failed (exit $effect_status): $effect_reason" >&2
+fi
 exit "$status"

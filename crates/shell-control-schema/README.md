@@ -186,6 +186,10 @@ before decoding.
   Blur my Shell's dropdown order), noise and saturation of the bar's
   pipeline; every field is bounded (`BlurEffects::is_valid`) and
   `BlurEffects::NEUTRAL` draws nothing (#1945).
+- Workspace edge (0.84): `CommandKind::WorkspaceEdge { direction }` (peers >=84)
+  tells the compositor a workspace key ran into the first (-1) or last (1)
+  workspace, so it can bump the strip (#1726).
+- Corner tiling (0.85): appends `WorkspacePolicy::corner_tiling` (peers >=85).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

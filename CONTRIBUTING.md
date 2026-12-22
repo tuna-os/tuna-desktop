@@ -64,8 +64,11 @@ its system packages.
 
 - **Sign off every commit** (`git commit -s`). The project uses the
   Developer Certificate of Origin.
-- **CI must pass.** `ci-gate` fails when any selected lane fails. To run
-  every lane on a branch, dispatch the `ci` workflow on it.
+- **CI must pass.** A pull request needs `ci-gate` (which requires
+  `check`). The proof lanes report as `proof-lanes`, which fails when
+  any selected lane fails; it does not block the merge, but fix a red one
+  before you merge. To run every lane on a branch, dispatch the `ci`
+  workflow on it.
 - **Update documentation in the same pull request.** Behaviour described in
   `docs/` changes with the code. A new architecture decision is an ADR in
   [docs/adr/](docs/adr/README.md). Add a new document to

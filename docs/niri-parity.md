@@ -193,9 +193,12 @@ focus, overview previews, workspace thumbnails,
 Alt+Tab and client maximize/fullscreen/edge-snap requests. The output-failover
 wire test checks that surviving columns resize for the new primary output
 without losing focus or workspace membership. Current differences remain
-explicit: maximize, fullscreen and edge
-tiling keep a window in the strip; there is one strip using the primary
-output area, rather than niri's independent layout on every output.
+explicit: fullscreen requests and Super+Shift+F cover the whole output and
+hide the panel, restoring the column's width on exit; maximize requests make
+the column full width, as Super+F does, and unmaximize restores its width;
+edge tiling requests still keep the column's current width. There is one
+strip using the primary output area, rather than niri's independent layout
+on every output.
 
 ## Columns, drops and resizing
 
@@ -215,8 +218,9 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
   ([gsettings-desktop-schemas 51.0 wm keybindings](https://gitlab.gnome.org/GNOME/gsettings-desktop-schemas/-/blob/51.0/schemas/org.gnome.desktop.wm.keybindings.gschema.xml.in),
   mutter and gnome-shell 51.0 schemas); its `<Super>Up` / `<Super>Down`
   (maximize / unmaximize) and `<Super><Shift>Up` / `<Super><Shift>Down`
-  (move to monitor) are only replaced in strip mode, inside a shared column,
-  where forced strip membership already made them no-ops.
+  (move to monitor) are only replaced in strip mode, inside a shared column.
+  On a lone column Super+Up makes it full width and Super+Down restores its
+  width, without leaving the strip.
 - Heights follow `update_tile_sizes`: windows share the column's height by
   weight, a window whose minimum is not met takes it, and one resized window
   keeps a fixed height clamped to what the others' minimums leave. The first
@@ -227,6 +231,14 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
 - A drop lands at the boundary nearest the pointer, aiming at the middle of a
   gap (`insert_position`): a column's edge makes a new column, a window's top
   or bottom edge inside the column under the pointer joins that column.
+- A client's drag-and-drop scrolls the view at the output's side edges as
+  niri's `dnd-edge-view-scroll` does: within 30px of the edge, after a 100ms
+  delay, at up to 1500px/s, faster nearer the edge (`DND_EDGE_TRIGGER`,
+  `DND_EDGE_SPEED`; niri's trigger, delay and speed are configurable, Tuna
+  Desktop's are fixed). It does not run in the overview.
+- During a client drag-and-drop in scroll mode, entering a window activates
+  it immediately so the drop can target it; overview previews keep their
+  separate 750ms activation delay.
 - An xdg resize, or the GNOME modifier resize (`mouse-button-modifier` with
   the middle button, or the right one under `resize-with-right-button`) on
   the pointer's outer third of a window (niri's Mod+right-drag,
@@ -242,8 +254,8 @@ slot until the drop instead of leaving the layout, so both sides of that slot
 name it; drop bars are 8px rather than niri's 300px hint areas; dialogs cannot
 be moved or resized by pointer in scroll mode and fixed-size windows without
 a parent still take a column (niri floats both kinds and lets them be
-dragged); interactive sizes floor at 120×80px; and there is no tabbed column
-display
+dragged); interactive sizes floor at 120×80px; tabbed columns have no drawn
+tab indicator, no click on it and no `default-column-display` option
 ([#1667](https://github.com/tuna-os/tuna-desktop/issues/1667)), window height
 presets or `Mod+Ctrl+R` height reset
 ([#1666](https://github.com/tuna-os/tuna-desktop/issues/1666)).
@@ -259,15 +271,15 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Wheel | plain scrolling to the client; Mod+wheel binds | same | [#1652](https://github.com/tuna-os/tuna-desktop/issues/1652) |
 | Column widths | Mod+R / Mod+Shift+R presets, Mod+F full width, Mod+Minus/Equal ±10%, Mod+Ctrl+F expand | presets, Super+F; no ±10% or expand | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666) |
 | Window heights | Mod+Ctrl+Shift+R presets, Mod+Ctrl+R reset, Mod+Shift+Minus/Equal, double-click edge resets | pointer resize only | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666) |
-| Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C, clamped to the strip's ends; "never" only | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666), [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
-| Layout options | presets, default width, gaps, struts, focus-follows-mouse `max-scroll-amount` | fixed at niri's defaults; GNOME's focus mode scrolls without a limit | [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
+| Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C and `center-focused-column`, clamped to the strip's ends; no `always-center-single-column` | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666), [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
+| Layout options | presets, default width, gaps, struts, focus-follows-mouse `max-scroll-amount` | presets, default width and gaps in `org.tuna.shell.strip`; no struts; the strip keeps click focus, so no scroll limit | [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
 | Consume / expel | Mod+[ / Mod+], Mod+, / Mod+. | same | done |
 | Focus and move | Mod+arrows, Mod+Ctrl+arrows move, Mod+Home/End | Super+arrows, Shift moves; Super+Home/End stay GNOME's workspace keys | by design |
-| Tabbed columns | Mod+W | none | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
+| Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down switch tabs; no drawn indicator, no `default-column-display` | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
-| Fullscreen / maximize | fullscreen column, maximize to edges | requests keep the column's width | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
+| Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
 | Workspaces | per-workspace view, per-output layout, vertical | one shared view offset, primary output only, GNOME's horizontal slide | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669) |
-| Interactive move | window leaves the layout, 300px insert hint, right click floats, DnD edge scroll | keeps its slot, 8px bars, edge scroll only for its own move | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
+| Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot, 8px bars, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag does not scroll and floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
 | Overview | zoomed-out workspaces | GNOME's overview | by design |
 
 To reproduce without compiling a local GTK shell:

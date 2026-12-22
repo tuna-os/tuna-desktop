@@ -7,8 +7,10 @@ Usage:
 
 With --base, the files are the *.md files whose working-tree copy (tracked
 or added) differs from the merge base of REV and HEAD
-(default REV: origin/main). Unchanged files are not read, so debt in them
-does not fail an unrelated change (the ruling on tuna-os/tromso#467).
+(default REV: origin/main, also used when REV is missing from the checkout,
+as the base of an ejected merge group can be, #2143). Unchanged files are
+not read, so debt in them does not fail an unrelated change (the ruling on
+tuna-os/tromso#467).
 Evidence and history trees are not living docs and are skipped:
 .spektacular/, docs/releases/, docs/research/, third-party/ (upstream
 text) and any path with a dated directory (docs/marlin/2026-10-30-x/).
@@ -40,6 +42,7 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
 ALLOWLIST = ROOT / "scripts/lib/tuna-doc-refs-allowlist.txt"
+DEFAULT_BASE = "origin/main"
 
 SKIPPED_TREES = (".spektacular/", "docs/releases/", "docs/research/", "third-party/")
 DATED_DIR = re.compile(r"(^|/)\d{4}-\d{2}-\d{2}[^/]*/")
@@ -151,6 +154,18 @@ def find_problems(markdown, root, allowlist=None, top=None):
     return problems
 
 
+def resolve_base(root, base):
+    """`base`, or DEFAULT_BASE when this checkout has no such commit (#2143)."""
+    for revision in (base, DEFAULT_BASE):
+        found = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet",
+                                "--end-of-options", f"{revision}^{{commit}}"], capture_output=True, text=True)
+        if found.returncode == 0:
+            if revision != base:
+                print(f"tuna-doc-refs: base {base} is missing; using {revision}", file=sys.stderr)
+            return found.stdout.strip()
+    raise RuntimeError(f"neither base {base} nor {DEFAULT_BASE} is a commit in this checkout")
+
+
 def changed_markdown(root, base):
     """Existing *.md files that differ from the merge base of `base` and HEAD.
 
@@ -162,7 +177,14 @@ def changed_markdown(root, base):
         if result.returncode:
             raise RuntimeError(f"git {' '.join(argv)} failed: {result.stderr.strip()}")
         return result.stdout
-    merge_base = git("merge-base", base, "HEAD").strip()
+    merge_base = git("merge-base", resolve_base(root, base), "HEAD").strip()
+    # Refresh the index's stat data first. The PaC merge-queue checkout is a
+    # blob:none partial clone chowned to `runner`, so every entry is
+    # stat-dirty, and Ubuntu 24.04's git 2.43 segfaults (exit 139, empty
+    # stderr) when `git diff <rev>` refreshes them itself. A non-zero exit
+    # here only means some file differs, which the diff below reports.
+    subprocess.run(["git", "-C", str(root), "update-index", "-q", "--refresh"],
+                   capture_output=True, text=True)
     changed = git("diff", "--name-only", "-z", "--diff-filter=d", merge_base, "--", "*.md")
     paths = [path for path in changed.split("\0") if path]
     return [root / path for path in paths if (root / path).is_file()]
@@ -171,7 +193,7 @@ def changed_markdown(root, base):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base", help="check the *.md files changed since this revision "
-                        "(default origin/main; an empty value means the default)")
+                        "(default origin/main; an empty value or a missing revision means the default)")
     parser.add_argument("files", nargs="*", type=Path, help="Markdown files to check instead")
     args = parser.parse_args(argv)
     if args.files and args.base is not None:
@@ -184,7 +206,7 @@ def main(argv=None):
             if outside:
                 parser.error(f"outside the repository: {', '.join(outside)}")
         else:
-            files = changed_markdown(ROOT, args.base or "origin/main")
+            files = changed_markdown(ROOT, args.base or DEFAULT_BASE)
     except (ValueError, RuntimeError) as error:
         print(f"tuna-doc-refs: {error}", file=sys.stderr)
         return 2

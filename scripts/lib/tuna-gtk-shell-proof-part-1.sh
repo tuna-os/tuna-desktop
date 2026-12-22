@@ -3247,6 +3247,9 @@ mic_shown() {
         showing "$ARTIFACTS/a11y-mic-$1.json" "$2"
 }
 mic_shown idle Microphone && fail G-QS-MIC "the Microphone slider shows with nothing recording"
+# Start with one input only (the fixture's second microphone removed), so
+# G-QS-INPUT-MENU can show the arrow absent first.
+touch "$ARTIFACTS/no-usb-mic"
 touch "$RECORDING_FILE"
 "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
 for _ in $(seq 1 20); do grep -q "audio recording frame true" "$LOG" && break; sleep 0.05; done
@@ -3259,6 +3262,58 @@ scrot "$ARTIFACTS/16b-microphone.png" >/dev/null
     --set Microphone 30 || fail G-QS-MIC "could not set Microphone"
 [ "$(cat "$MIC_FILE")" = 0.30 ] ||
     fail G-QS-MIC "source volume is $(cat "$MIC_FILE"), not 0.30"
+
+# GNOME's microphone slider has a device menu like the output slider's
+# (volume.js): offered with more than one input, and picking an input makes
+# it the default source. Negative controls: with one input there is no
+# arrow; a microphone unplugged with the menu open leaves its row and is
+# never written as the default.
+showing "$ARTIFACTS/a11y-mic-recording.json" "Open sound input menu" &&
+    fail G-QS-INPUT-MENU "the input menu is offered with a single input"
+[ ! -s "$SOURCE_CALLS" ] || fail G-QS-INPUT-MENU "a source default was set before any pick"
+rm -f "$ARTIFACTS/no-usb-mic"
+"$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
+input_arrow=""
+for _ in $(seq 1 20); do
+    mic_shown two-inputs "Open sound input menu" && input_arrow=1 && break
+    sleep 0.25
+done
+[ -n "$input_arrow" ] || fail G-QS-INPUT-MENU "no input menu arrow with two microphones"
+qs_press "Open sound input menu" input-menu || fail G-QS-INPUT-MENU "could not open the sound input menu"
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-input.json" 20 ||
+    fail G-QS-INPUT-MENU "accessibility dump failed"
+showing "$ARTIFACTS/a11y-qs-input.json" "USB Microphone" || fail G-QS-INPUT-MENU "no 'USB Microphone' input listed"
+touch "$ARTIFACTS/no-usb-mic"
+"$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
+gone=""
+for _ in $(seq 1 20); do
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-input-gone.json" 20 &&
+        ! showing "$ARTIFACTS/a11y-qs-input-gone.json" "USB Microphone" && gone=1 && break
+    sleep 0.25
+done
+[ -n "$gone" ] || fail G-QS-INPUT-MENU "the unplugged microphone is still listed"
+qs_press "USB Microphone" input-gone-pick && fail G-QS-INPUT-MENU "an unplugged microphone could be picked"
+[ ! -s "$SOURCE_CALLS" ] || fail G-QS-INPUT-MENU "a pick of the unplugged microphone was written"
+rm -f "$ARTIFACTS/no-usb-mic"
+"$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
+back=""
+for _ in $(seq 1 20); do
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-input-back.json" 20 &&
+        showing "$ARTIFACTS/a11y-qs-input-back.json" "USB Microphone" && back=1 && break
+    sleep 0.25
+done
+[ -n "$back" ] || fail G-QS-INPUT-MENU "the replugged microphone is not listed"
+qs_press "USB Microphone" input-pick || fail G-QS-INPUT-MENU "could not pick the USB Microphone"
+for _ in $(seq 1 10); do [ "$(cat "$SOURCE_FILE")" = 53 ] && break; sleep 0.3; done
+[ "$(cat "$SOURCE_FILE")" = 53 ] || fail G-QS-INPUT-MENU "the default source is $(cat "$SOURCE_FILE"), not 53"
+[ "$(cat "$SOURCE_CALLS")" = "set-default 53" ] ||
+    fail G-QS-INPUT-MENU "wpctl calls were '$(tr '\n' ';' <"$SOURCE_CALLS")', not one set-default 53"
+[ "$(cat "$SINK_FILE")" != 53 ] || fail G-QS-INPUT-MENU "the pick changed the default sink"
+pass G-QS-INPUT-MENU "the microphone slider's menu appears with two inputs, hides with one, ignores an unplugged microphone, and makes the picked one the default source"
+echo 49 >"$SOURCE_FILE"
+open_qs
+
 rm -f "$RECORDING_FILE"
 "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
 for _ in $(seq 1 20); do grep -q "audio recording frame false" "$LOG" && break; sleep 0.05; done
@@ -4649,6 +4704,10 @@ CURSOR_PID=""
 cstate ".windows | length == $cursor_windows" "callback cursor gone" ||
     fail G-CURSOR-FRAME "the callback fixture did not close"
 pass G-CURSOR-FRAME "unselected cursor receives no callback; 16 callback-only commits progress on the visible unchanged cursor without fresh input"
+
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    night_light_pixels_gates
+fi
 
 # GNOME's locate-pointer: a lone Ctrl tap ripples at the pointer, only
 # while the key is on (Mutter's locate-pointer-key, Control_L).

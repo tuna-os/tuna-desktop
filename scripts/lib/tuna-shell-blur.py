@@ -5,9 +5,9 @@ Usage: tuna-shell-blur.py OUT
 
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
 off-overview, on, overview, near, on-again and off-again (run-shell.sh),
-shell-compositor.log (with the shell's
-WAYLAND_DEBUG=client requests) and shell-off.offset (its size when the
-key was set). The wallpaper is one-pixel black and white columns at scale
+plus datemenu, banner, banner-off, osk, osk-off and osk-disabled,
+shell-compositor.log (with the shell's WAYLAND_DEBUG=client requests)
+and shell-off.offset (its size when the key was set). The wallpaper is one-pixel black and white columns at scale
 1, so a bar pixel shows whether the blur covers it: unblurred, neighbours
 differ by the stripes' full step through the bar's tint; blurred, they
 average out.
@@ -23,6 +23,21 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       background box
   G-SHELL-BLUR-NEAR   a maximized window turns the bar opaque (no region),
                       and closing it brings the blur back
+  G-SHELL-BLUR-MENU   the date menu's popup (listed in its layer's popups[])
+                      commits a blur region and the stripes behind it are
+                      smoothed
+  G-SHELL-BLUR-BANNER a notification's banner makes the tuna-shell-banners
+                      layer commit a region, the stripes behind it are
+                      smoothed (median step against the unblurred on-again
+                      capture; banner-off only checks the region goes)
+                      and white text keeps 4.5:1 on it; Blur my
+                      Shell's popup blur-notifications false removes the
+                      region
+  G-SHELL-BLUR-OSK    the tuna-osk layer commits a region and the stripes
+                      behind its keyless margins are blurred, with white
+                      text at 4.5:1; blur-keyboard false, and disabling the
+                      whole blur live, each remove the region and leave the
+                      keyboard showing, opaque
   G-SHELL-BLUR-LIVE   disabled live, the region goes and the bar is opaque
 Exits nonzero when a gate fails.
 """
@@ -61,6 +76,102 @@ def mean_step(image, columns, rows):
     steps = [abs(image.getpixel((x + 1, y)) - image.getpixel((x, y)))
              for y in rows for x in columns if x + 1 in present]
     return sum(steps) / len(steps) if steps else None
+
+
+# White text needs a backdrop of at most this relative luminance for 4.5:1
+# ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
+TEXT_CONTRAST = 4.5
+EXTRA = ("on-again", "datemenu", "banner", "banner-off", "osk", "osk-off", "osk-disabled")
+
+
+def luminance(value):
+    """Relative luminance of an sRGB channel value 0..255 (grey)."""
+    c = value / 255
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def regions_of(meta, namespace=None):
+    """Global rectangles of the blur regions in a capture: a layer's own
+    (surface-local, shifted by its rect) or, with no namespace, its
+    popups' (surface-local, shifted by the popup's surface origin)."""
+    out = []
+    for layer in meta["layers"]:
+        if namespace is not None:
+            if layer["namespace"] == namespace and layer.get("blur_region"):
+                out += [[layer["rect"][0] + r[0], layer["rect"][1] + r[1], r[2], r[3]]
+                        for r in layer["blur_region"]]
+        else:
+            for popup in layer.get("popups", []):
+                if popup.get("blur_region"):
+                    out += [[popup["origin"][0] + r[0], popup["origin"][1] + r[1], r[2], r[3]]
+                            for r in popup["blur_region"]]
+    return out
+
+
+def region_stats(image, rects, median=False):
+    """Mean (or, with median, median) step between neighbouring pixels and
+    the median grey over the rectangles, inset a few pixels from their
+    edges. The median ignores the opaque text a popover draws."""
+    steps, greys = [], []
+    for x, y, w, h in rects:
+        for row in range(y + 4, y + h - 4):
+            for col in range(x + 4, x + w - 4):
+                greys.append(image.getpixel((col, row)))
+                steps.append(abs(image.getpixel((col + 1, row)) - image.getpixel((col, row))))
+    if not steps:
+        return None, None
+    greys.sort()
+    if median:
+        steps.sort()
+        return steps[len(steps) // 2], greys[len(greys) // 2]
+    return sum(steps) / len(steps), greys[len(greys) // 2]
+
+
+def keyboard_margins(rect):
+    """The outer eighths of the on-screen keyboard's layer. Its keys keep
+    their aspect ratio in the middle (crates/osk/src/view.rs, an
+    AspectFrame), so on a wide monitor only its background is there."""
+    x, y, width, height = rect
+    return [[x, y, width // 8, height], [x + width - width // 8, y, width // 8, height]]
+
+
+def judge_osk(on_meta, off_meta, disabled_meta, on, off, disabled, plain):
+    """G-SHELL-BLUR-OSK: (passed, report, text) from the osk, osk-off and
+    osk-disabled layers and frames and an unblurred frame of the same
+    wallpaper. The keys are opaque and the 80% tint alone cuts the stripes' step to 51,
+    so it reads the keyless margins against the absolute SMOOTH."""
+    layers = [[layer for layer in meta["layers"] if layer["namespace"] == "tuna-osk"]
+              for meta in (on_meta, off_meta, disabled_meta)]
+    shown = [len(found) == 1 for found in layers]
+    region = regions_of(on_meta, "tuna-osk")
+    region_off = regions_of(off_meta, "tuna-osk")
+    region_disabled = regions_of(disabled_meta, "tuna-osk")
+    margins = keyboard_margins(layers[0][0]["rect"]) if shown[0] else []
+    step, grey = region_stats(on, margins)
+    off_step, off_grey = region_stats(off, margins)
+    disabled_step, disabled_grey = region_stats(disabled, margins)
+    plain_step, _ = region_stats(plain, margins)
+    report = {"regions": region, "regions_when_off": region_off,
+              "shown": shown[0], "shown_when_off": shown[1], "margins": margins,
+              "mean_step": step, "median_grey": grey, "off_mean_step": off_step,
+              "off_median_grey": off_grey, "regions_when_disabled": region_disabled,
+              "shown_when_disabled": shown[2], "disabled_mean_step": disabled_step,
+              "disabled_median_grey": disabled_grey, "unblurred_mean_step": plain_step}
+    # With the switch or the whole blur off the margins are the flat
+    # opaque background: no key reaches them, and the blurred stripes show through as lighter.
+    ok = all(shown) and bool(region) and not region_off and not region_disabled \
+        and step is not None \
+        and plain_step > SHARP and step < SMOOTH \
+        and off_step < 1 and grey > off_grey \
+        and disabled_step < 1 and grey > disabled_grey \
+        and (1.05 / (luminance(grey) + 0.05)) >= TEXT_CONTRAST
+    text = (f"the tuna-osk layer commits a blur region ({len(region)} rectangles), the stripes "
+            f"behind its keyless margins are blurred (mean step {round(step or 0, 2)} against "
+            f"{round(plain_step or 0, 2)} unblurred), white text keeps {TEXT_CONTRAST}:1 (median "
+            f"grey {grey}), and blur-keyboard false removes the region from the keyboard still "
+            f"showing (shown {shown[1]}, opaque grey {off_grey}), as does disabling the blur live "
+            f"(shown {shown[2]}, opaque grey {disabled_grey})")
+    return ok, report, text
 
 
 def main():
@@ -162,6 +273,43 @@ def main():
     verdict("G-SHELL-BLUR-LIVE", live_ok,
             "disabled live, the bar drops its region and turns opaque again (brightest "
             f"{steps['off-again']['bar_brightest']}) without a restart")
+    extra_meta = {step: json.loads((out / f"shell-{step}.json").read_text()) for step in EXTRA}
+    extra_img = {step: Image.open(out / f"shell-{step}.png").convert("L") for step in EXTRA}
+    menu = regions_of(extra_meta["datemenu"])
+    menu_step, menu_grey = region_stats(extra_img["datemenu"], menu, median=True)
+    menu_plain, _ = region_stats(extra_img["on-again"], menu, median=True)
+    banner = regions_of(extra_meta["banner"], "tuna-shell-banners")
+    banner_step, banner_grey = region_stats(extra_img["banner"], banner, median=True)
+    plain_step, _ = region_stats(extra_img["on-again"], banner, median=True)
+    off_step, _ = region_stats(extra_img["banner-off"], banner, median=True)
+    report["datemenu"] = {"regions": menu, "median_step": menu_step,
+                        "unblurred_median_step": menu_plain, "median_grey": menu_grey}
+    report["banner"] = {"regions": banner, "median_step": banner_step, "median_grey": banner_grey,
+                        "unblurred_median_step": plain_step, "off_median_step": off_step,
+                        "regions_when_off": regions_of(extra_meta["banner-off"], "tuna-shell-banners")}
+    menu_ok = bool(menu) and menu_step is not None and menu_plain is not None \
+        and menu_step < menu_plain / 2 \
+        and menu_grey is not None \
+        and (1.05 / (luminance(menu_grey) + 0.05)) >= TEXT_CONTRAST
+    verdict("G-SHELL-BLUR-MENU", menu_ok,
+            f"the date menu's popup commits a blur region ({len(menu)} rectangles), the stripes "
+            f"behind it are blurred (median step {round(menu_step or 0, 2)} against {round(menu_plain or 0, 2)} unblurred) and white text keeps "
+            f"{TEXT_CONTRAST}:1 on it (median grey {menu_grey})")
+    banner_ok = bool(banner) and not report["banner"]["regions_when_off"] \
+        and banner_step is not None and plain_step is not None and banner_step < plain_step / 2 \
+        and banner_grey is not None \
+        and (1.05 / (luminance(banner_grey) + 0.05)) >= TEXT_CONTRAST
+    verdict("G-SHELL-BLUR-BANNER", banner_ok,
+            f"a notification's banner makes tuna-shell-banners commit a blur region "
+            f"({len(banner)} rectangles), the stripes behind it are smoothed (median step "
+            f"{round(banner_step or 0, 2)} against {round(plain_step or 0, 2)} in the "
+            f"unblurred on-again capture), white text keeps {TEXT_CONTRAST}:1 (median grey "
+            f"{banner_grey}) and the switch removes the region")
+    osk_ok, report["osk"], osk_text = judge_osk(
+        extra_meta["osk"], extra_meta["osk-off"], extra_meta["osk-disabled"],
+        extra_img["osk"], extra_img["osk-off"], extra_img["osk-disabled"],
+        extra_img["on-again"])
+    verdict("G-SHELL-BLUR-OSK", osk_ok, osk_text)
     (out / "shell-report.json").write_text(json.dumps(report, indent=1) + "\n")
     with open(out / "assertions.txt", "a") as assertions:
         assertions.write("\n".join(lines) + "\n")

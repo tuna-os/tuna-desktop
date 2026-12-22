@@ -106,6 +106,17 @@ fn idle_fallback(streak: u32) -> Duration {
     }
 }
 
+/// The idle loop's fallback wake. Quiet (it backs off) only when no calloop
+/// timer is armed and the runtime dir is watched; the wallpaper slideshow is
+/// deliberately not an input, as its next step is a deadline (#1542).
+fn quiet_fallback(loop_timers: usize, blank_watched: bool, streak: u32) -> Duration {
+    if loop_timers == 0 && blank_watched {
+        idle_fallback(streak)
+    } else {
+        IDLE_WAKE
+    }
+}
+
 /// How long the loop may sleep, and what kind of sleep that is.
 #[derive(Debug, Clone, Copy)]
 struct NextWake {
@@ -1206,6 +1217,10 @@ pub struct Runtime {
     /// A keyboard flip being written, and when: reads that still carry the
     /// old value are stale until the write lands (bounded).
     strip_written: Option<(bool, Instant)>,
+    /// `open-window-position` as last read, and the last Super+Shift+W
+    /// write with when it was made (the write's grace window).
+    position_setting: Option<crate::windows::OpenWindowPosition>,
+    position_written: Option<(crate::windows::OpenWindowPosition, Instant)>,
     /// GNOME's per-device tablet and stylus settings (owned GIO reader).
     tablet_settings: crate::tablet_settings::Reader,
     tablet_settings_status: Option<crate::night_light_settings::CacheStatus>,
@@ -2105,6 +2120,8 @@ impl Runtime {
             wm_preferences_status: None,
             strip_setting: None,
             strip_written: None,
+            position_setting: None,
+            position_written: None,
             // Tablet and stylus settings, read on their own GIO thread as
             // Mutter's meta-input-settings.c reads them in-process.
             tablet_settings: crate::tablet_settings::Reader::new(&wake),
@@ -3674,6 +3691,10 @@ impl Runtime {
                 crate::windows::SessionMode::Gnome => "gnome",
             },
             "strip_offset": self.manager.strip_offset(),
+            // Tabbed columns (`Super+W`): whether the focused column shows
+            // tabs, and the windows hidden behind its active tab.
+            "focused_column_tabbed": self.manager.focused_column_tabbed(),
+            "tab_hidden": self.manager.tab_hidden_ids(),
             "strip_swipe": self.manager.strip_swiping(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
@@ -3856,6 +3877,22 @@ impl Runtime {
                             .map(|rects| rects.iter()
                                 .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
                                 .collect::<Vec<_>>()),
+                        // Its mapped xdg popups (the date menu, menus,
+                        // popovers), bottom to top, in the global space,
+                        // each with its own committed blur region.
+                        "popups": crate::popup::placed_popups(surface, (*x, *y).into(), false)
+                            .iter()
+                            .map(|p| serde_json::json!({
+                                "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],
+                                // Where its surface origin lands: its
+                                // blur region is local to that.
+                                "origin": [p.origin.x, p.origin.y],
+                                "blur_region": crate::background_effect::blur_region(&p.surface)
+                                    .map(|rects| rects.iter()
+                                        .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
+                                        .collect::<Vec<_>>()),
+                            }))
+                            .collect::<Vec<_>>(),
                     }))
                 })
                 .collect::<Vec<_>>(),
@@ -3901,6 +3938,7 @@ impl Runtime {
             "num_workspaces": policy.fixed_count,
             "workspaces_only_on_primary": policy.only_on_primary,
             "edge_tiling": policy.edge_tiling,
+            "corner_tiling": policy.corner_tiling,
             "center_new_windows": self.input_settings.center_new_windows,
             "auto_maximize": self.input_settings.auto_maximize,
             "overlay_key": self.input_settings.overlay_key,
@@ -4328,6 +4366,23 @@ impl Runtime {
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
         slide.observe(active, &workspaces, width, policy, suspended, now);
+        // A key that ran into the first or last workspace: with
+        // `edge-feedback` on, the strip bumps. Not under the overview or
+        // the lock (they settle the strip), and a switch drawn this
+        // frame takes precedence.
+        if let Some(direction) = self.manager.take_edge_bump() {
+            if !suspended {
+                self.manager.workspace_slide_mut().bump(
+                    active,
+                    &workspaces,
+                    width,
+                    policy,
+                    direction,
+                    now,
+                );
+            }
+        }
+        let slide = self.manager.workspace_slide_mut();
         slide.step(now);
         self.publish_workspace_progress();
     }
@@ -4378,23 +4433,23 @@ impl Runtime {
         self.apply_dnd_actions(actions);
     }
 
-    /// What a client's drag is over: the Activities control, and while
-    /// the overview shows its workspace thumbnails and window previews
-    /// (shell surfaces over them, and the search results, take the
-    /// hover as they take a press).
+    /// What a client's drag is over: the Activities control, overview
+    /// previews, or a scroll-mode window under the drag.
     fn client_dnd_hover(&self) -> crate::dnd_overview::Hover {
         let pos = self.manager.client_dnd_pos(&self.state);
         let activities = self.state.overview_activities_at(&self.triggers, pos);
+        let overview_open = self.control.overview_open();
         let covered = self.overview_search
             || crate::layer::topmost_layer_at(&self.state, pos.x as i32, pos.y as i32).is_some()
             || self.manager.popup_at(&self.state, pos).is_some();
-        if !self.control.overview_open() || covered {
-            return crate::dnd_overview::Hover {
-                activities,
-                ..Default::default()
-            };
-        }
-        crate::dnd_overview::Hover::in_overview(&self.overview_layout(), pos, activities)
+        crate::dnd_overview::client_dnd_hover(
+            activities,
+            overview_open,
+            covered,
+            self.manager.session_mode() == crate::windows::SessionMode::Scroll,
+            || crate::dnd_overview::Hover::in_overview(&self.overview_layout(), pos, activities),
+            || self.manager.window_at(pos),
+        )
     }
 
     fn is_active_dnd_motion(&self, input: &ManagerInput) -> bool {
@@ -4415,10 +4470,11 @@ impl Runtime {
             return;
         }
         let hover = self.client_dnd_hover();
-        let actions = self.dnd_overview.motion(
+        let actions = self.dnd_overview.motion_with_overview(
             hover,
             self.manager.model().active_workspace(),
             Instant::now(),
+            self.control.overview_open(),
         );
         self.apply_dnd_actions(actions);
     }
@@ -4427,6 +4483,10 @@ impl Runtime {
     /// its due timers.
     fn client_dnd_tick(&mut self) {
         self.client_dnd_sync();
+        let scrolls = !self.is_locked()
+            && self.state.client_dnd_overview_active()
+            && !self.control.overview_open();
+        self.manager.set_client_dnd_edge(&self.state, scrolls);
         if !self.dnd_overview.active() {
             return;
         }
@@ -5508,6 +5568,7 @@ impl Runtime {
                     view.scale,
                     zoom_now,
                     &crate::cursor::CursorElements::default(),
+                    None,
                     |frame, damage| {
                         draw_scene(
                             frame,
@@ -5559,6 +5620,7 @@ impl Runtime {
                     plan,
                     zoom_program.as_ref(),
                     None,
+                    None,
                 )
                 .ok()?;
             } else {
@@ -5583,7 +5645,8 @@ impl Runtime {
                 )
                 .ok()?;
                 if let Some(sprite) = pointer_sprite.as_ref() {
-                    crate::cursor::draw_sprite(&mut frame, sprite, view.scale, &[full]).ok()?;
+                    crate::cursor::draw_sprite(&mut frame, sprite, view.scale, &[full], None)
+                        .ok()?;
                 }
             }
             let _ = frame.finish().ok()?;
@@ -7063,13 +7126,9 @@ impl Runtime {
         // while locked, say) costs what the fixed loop did, never a spin.
         // The fallback lengthens while the loop stays idle, and ends
         // only where nothing else can wake it (no descriptor watch on the
-        // runtime dir, a calloop timer, a clock-driven wallpaper).
-        let quiet = self.loop_timers == 0 && self.blank_watched && !self.wallpaper.follows_clock();
-        let fallback = if quiet {
-            idle_fallback(self.idle_streak)
-        } else {
-            IDLE_WAKE
-        };
+        // runtime dir, a calloop timer). A slideshow's next step is a deadline below.
+        let quiet = self.loop_timers == 0 && self.blank_watched;
+        let fallback = quiet_fallback(self.loop_timers, self.blank_watched, self.idle_streak);
         let mut wake = fallback;
         // Whether any of them is due by the time the fallback wake fires.
         let mut timed = false;
@@ -7542,6 +7601,11 @@ impl Runtime {
                 style.radius, style.brightness
             );
             self.state.protocols.background_effects.set_style(style);
+        }
+        // A workspace key the shell owns ran into the first or last
+        // workspace: the next frame's slide step bumps the strip.
+        if let Some(direction) = outcome.workspace_edge {
+            self.manager.set_edge_bump(direction);
         }
         if let Some(effects) = outcome.blur_effects {
             let params = crate::background_blur::EffectParams::from_wire(&effects);
@@ -8476,7 +8540,40 @@ impl Runtime {
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(
                         &strip.focus_indicator,
                     ));
+                let center = strip
+                    .center_focused_column
+                    .as_deref()
+                    .map(crate::windows::CenterFocusedColumn::from_nick)
+                    .unwrap_or_default();
+                let presets = strip
+                    .preset_column_widths
+                    .clone()
+                    .unwrap_or_else(|| vec![0.3333333333, 0.5, 0.6666666667]);
+                self.manager
+                    .set_strip_default_width(strip.default_column_width.unwrap_or(0.5));
+                if self.manager.set_strip_preferences(
+                    &mut self.state,
+                    strip.gaps.unwrap_or(16),
+                    presets,
+                    center,
+                ) {
+                    self.active_at = now;
+                }
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
+                if let Some(nick) = &strip.open_window_position {
+                    let key = crate::windows::OpenWindowPosition::from_nick(nick);
+                    let (apply, written) = follow_open_position(
+                        key,
+                        self.position_setting,
+                        self.position_written,
+                        now,
+                    );
+                    self.position_written = written;
+                    if apply {
+                        self.position_setting = Some(key);
+                        self.manager.set_open_window_position(key);
+                    }
+                }
                 // Scroll mode follows the key (Quick Settings, gsettings,
                 // the saved choice at login) when the key changes.
                 let stale = self.strip_written.is_some_and(|(value, at)| {
@@ -8503,6 +8600,10 @@ impl Runtime {
                 self.active_at = now;
                 self.publish_state();
             }
+            // Bump at the first and last workspace (#1726).
+            self.manager
+                .workspace_slide_mut()
+                .set_edge_feedback(raw.edge_feedback.unwrap_or(false));
             // Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
             self.manager.set_launcher_app_ids(
                 &mut self.state,
@@ -8518,6 +8619,18 @@ impl Runtime {
             self.strip_setting = Some(enabled);
             self.strip_written = Some((enabled, now));
             self.wm_preferences.write_strip_enabled(enabled);
+        }
+        // Super+Shift+W cycles are written back the same way.
+        for position in self.manager.take_position_writes() {
+            self.position_setting = Some(position);
+            self.position_written = Some((position, now));
+            // Greppable end-to-end signal for the CI proof.
+            eprintln!(
+                "tuna-compositor: open-window-position written {}",
+                position.nick()
+            );
+            self.wm_preferences
+                .write_open_window_position(position.nick());
         }
         if !self.is_locked() {
             self.manager.repick_pointer_window(&mut self.state);
@@ -8708,6 +8821,12 @@ impl Runtime {
         let night_tint = crate::wellbeing_effects::FrameColor::new(
             renderer,
             wellbeing,
+            night_gains.filter(|_| tint_needed),
+        );
+        // On outputs without a CRTC white point, the pointer cursor and
+        // locate ripples take Night Light's gains without wellbeing effects.
+        let cursor_night_tint = crate::wellbeing_effects::FrameColor::night_light(
+            renderer,
             night_gains.filter(|_| tint_needed),
         );
         // Outputs whose CRTC carries the white point draw untinted.
@@ -9089,6 +9208,7 @@ impl Runtime {
                                 view.scale,
                                 cursor_now,
                                 &cursor,
+                                cursor_night_tint.as_ref(),
                                 |frame, damage| {
                                     draw_scene(
                                         frame,
@@ -9134,6 +9254,7 @@ impl Runtime {
                                     plan,
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
+                                    cursor_night_tint.as_ref(),
                                 )
                                 .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                                 drew
@@ -9156,8 +9277,14 @@ impl Runtime {
                                     &decor,
                                     &previews,
                                 )?;
-                                crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                crate::cursor::draw(
+                                    &mut frame,
+                                    &cursor,
+                                    view.scale,
+                                    &damage,
+                                    cursor_night_tint.as_ref(),
+                                )
+                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                                 drew
                             }
                         };
@@ -9305,12 +9432,15 @@ impl Runtime {
                         )
                     };
                     // BT.2100 outputs blend in gamma-2.2 extended sRGB and
-                    // apply Night Light in linear light during
-                    // HdrBuffer::present_with_night_light, never in draw_scene.
-                    let output_tint = if !hdr && out.tint_fallback {
-                        night_tint.as_ref()
+                    // apply Night Light, cursor included, in linear light
+                    // during HdrBuffer::present_with_night_light, never in
+                    // draw_scene.
+                    let (output_tint, cursor_tint) = if hdr {
+                        (plain_tint.as_ref(), None)
+                    } else if out.tint_fallback {
+                        (night_tint.as_ref(), cursor_night_tint.as_ref())
                     } else {
-                        plain_tint.as_ref()
+                        (plain_tint.as_ref(), None)
                     };
                     // Per-output scale from GNOME's monitors.xml (#59).
                     let view = View {
@@ -9568,6 +9698,7 @@ impl Runtime {
                             view.scale,
                             cursor_now,
                             &cursor,
+                            cursor_tint,
                             |frame, damage| {
                                 draw_scene(
                                     frame,
@@ -9621,6 +9752,7 @@ impl Runtime {
                                     plan,
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
+                                    cursor_tint,
                                 )
                                 .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                                 drew
@@ -9647,8 +9779,14 @@ impl Runtime {
                                 )?;
                                 // The pointer on top (no host cursor on bare
                                 // hardware); hidden while locked (#342).
-                                crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                crate::cursor::draw(
+                                    &mut frame,
+                                    &cursor,
+                                    view.scale,
+                                    &damage,
+                                    cursor_tint,
+                                )
+                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                                 drew
                             }
                         };
@@ -9821,11 +9959,8 @@ impl Runtime {
     ) {
         let now = Instant::now();
         let suspended = self.manager.told_suspended_surfaces();
-        let throttled: Vec<_> = throttled
-            .iter()
-            .filter(|surface| !suspended.contains(surface))
-            .cloned()
-            .collect();
+        let tab_hidden = tab_hidden_surfaces(&self.manager);
+        let throttled = hidden_callback_candidates(throttled, &suspended, &tab_hidden);
         self.hidden_waiting = crate::frame_timing::pending_callbacks(&throttled);
         if !self.hidden_waiting
             || self.hidden_beat.is_some_and(|last| {
@@ -9903,7 +10038,9 @@ fn power_save_pending(
     throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
 ) -> bool {
     let mut roots = crate::frame_timing::frame_roots(state, manager);
+    let tab_hidden = tab_hidden_surfaces(manager);
     roots.retain(|root| !throttled.contains(root));
+    roots.retain(|root| !tab_hidden.contains(root));
     crate::frame_timing::pending_callbacks(&roots)
 }
 
@@ -10354,6 +10491,12 @@ impl Scene {
             if surface.size.w <= 0 || surface.size.h <= 0 {
                 continue;
             }
+            // A window's blur goes beneath its lowest subsurface.
+            let under = crate::background_blur::back_most(
+                self.elements.iter().map(|e| e.id()),
+                &surface.tree,
+            )
+            .unwrap_or(index);
             // Logical surface pixels to frame pixels, rescaling included.
             let geometry = element.geometry(scale.into());
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
@@ -10369,7 +10512,7 @@ impl Scene {
                 )
             };
             let behind = crate::background_blur::Behind {
-                index,
+                index: under,
                 rects,
                 radius: (radius * sx.max(sy)) as f32,
                 alpha: element.alpha(),
@@ -10571,6 +10714,75 @@ fn tile_elements(
         })
         .collect()
     })
+}
+
+/// Whether a read `open-window-position` key changes the manager's
+/// position, and the pending-write record to keep. A key still showing
+/// the pre-write value inside [`STRIP_WRITE_GRACE`] of a Super+Shift+W
+/// write is stale and must not undo the cycle.
+fn follow_open_position(
+    key: crate::windows::OpenWindowPosition,
+    setting: Option<crate::windows::OpenWindowPosition>,
+    written: Option<(crate::windows::OpenWindowPosition, Instant)>,
+    now: Instant,
+) -> (bool, Option<(crate::windows::OpenWindowPosition, Instant)>) {
+    let stale = written.is_some_and(|(value, at)| {
+        value != key && now.saturating_duration_since(at) < STRIP_WRITE_GRACE
+    });
+    if stale {
+        return (false, written);
+    }
+    (setting != Some(key), None)
+}
+
+#[cfg(test)]
+mod open_position_follow_tests {
+    use super::*;
+    use crate::windows::OpenWindowPosition as P;
+
+    #[test]
+    fn a_changed_key_sets_the_position() {
+        let now = Instant::now();
+        assert_eq!(follow_open_position(P::Left, None, None, now), (true, None));
+        assert_eq!(
+            follow_open_position(P::Left, Some(P::Right), None, now),
+            (true, None)
+        );
+        assert_eq!(
+            follow_open_position(P::Left, Some(P::Left), None, now),
+            (false, None)
+        );
+    }
+
+    #[test]
+    fn a_stale_key_does_not_undo_a_cycle() {
+        let now = Instant::now();
+        let written = Some((P::Left, now));
+        // The key still reads the old value right after the write.
+        assert_eq!(
+            follow_open_position(P::Right, Some(P::Left), written, now),
+            (false, written)
+        );
+        // The key catching up clears the record.
+        assert_eq!(
+            follow_open_position(P::Left, Some(P::Left), written, now),
+            (false, None)
+        );
+        // Past the grace window the key wins again.
+        let later = now + STRIP_WRITE_GRACE * 2;
+        assert_eq!(
+            follow_open_position(P::Right, Some(P::Left), written, later),
+            (true, None)
+        );
+    }
+
+    #[test]
+    fn nicks_round_trip() {
+        for p in [P::Right, P::Left, P::Start, P::End, P::Below, P::Above] {
+            assert_eq!(P::from_nick(p.nick()), p);
+        }
+        assert_eq!(P::from_nick("bogus"), P::Right);
+    }
 }
 
 /// The focused column's mark in scroll mode, by `org.tuna.shell.strip
@@ -11467,6 +11679,7 @@ fn zoom_passes(
     scale: f64,
     now: Duration,
     ripples: &crate::cursor::CursorElements,
+    cursor_tint: Option<&crate::wellbeing_effects::FrameColor>,
     draw: impl FnOnce(
         &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
         &[Rectangle<i32, smithay::utils::Physical>],
@@ -11490,7 +11703,7 @@ fn zoom_passes(
             .render(&mut target, full.size, Transform::Normal)
             .map_err(error)?;
         let drawn = draw(&mut frame, &[full])?;
-        crate::cursor::draw_ripples(&mut frame, ripples, &[full]).map_err(error)?;
+        crate::cursor::draw_ripples(&mut frame, ripples, &[full], cursor_tint).map_err(error)?;
         let _ = frame.finish().map_err(error)?;
         drawn
     };
@@ -11508,6 +11721,7 @@ fn zoom_passes(
         &mut zoom,
         plan,
         sprite.as_ref().map(|sprite| (sprite, magnified)),
+        cursor_tint,
     )
     .map_err(error)?;
     Ok((scene, zoom, drawn))
@@ -11778,6 +11992,30 @@ fn hidden_surfaces(
         .collect()
 }
 
+/// Root surfaces of inactive tabs. Unlike obscured windows, these must
+/// never receive frame callbacks, including during pending configures.
+fn tab_hidden_surfaces(
+    manager: &WindowManager,
+) -> Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
+    manager
+        .tab_hidden_ids()
+        .into_iter()
+        .filter_map(|id| manager.surface_of(id))
+        .collect()
+}
+
+fn hidden_callback_candidates(
+    throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    suspended: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    tab_hidden: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+) -> Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
+    throttled
+        .iter()
+        .filter(|surface| !suspended.contains(surface) && !tab_hidden.contains(surface))
+        .cloned()
+        .collect()
+}
+
 /// Whether a toplevel has configures it has not yet acknowledged. Clients
 /// may wait on a frame callback before drawing (and acking) the new
 /// state; like Mutter's flush after a configure, they keep full rate.
@@ -11817,6 +12055,16 @@ fn send_frame_callbacks(
     manager: &WindowManager,
     throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
 ) {
+    let tab_hidden = tab_hidden_surfaces(manager);
+    send_frame_callbacks_with_tab_hidden(state, manager, throttled, &tab_hidden);
+}
+
+fn send_frame_callbacks_with_tab_hidden(
+    state: &State,
+    manager: &WindowManager,
+    throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    tab_hidden: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+) {
     // Frame callback time measures elapsed time, independently of refresh
     // rate, idle periods, or how many frames the backend has queued.
     let time = Duration::from(state.presentation_now());
@@ -11824,7 +12072,7 @@ fn send_frame_callbacks(
         return;
     };
     for surface in state.toplevels() {
-        if throttled.contains(surface.wl_surface()) {
+        if throttled.contains(surface.wl_surface()) || tab_hidden.contains(surface.wl_surface()) {
             continue;
         }
         send_frames_surface_tree(
@@ -11855,6 +12103,7 @@ fn send_frame_callbacks(
         .toplevels()
         .iter()
         .map(|t| t.wl_surface().clone())
+        .filter(|surface| !tab_hidden.contains(surface))
         .chain(
             crate::layer::layer_layout(state)
                 .into_iter()
@@ -11877,9 +12126,11 @@ fn send_frame_callbacks(
     // committing content.
     #[cfg(feature = "xwayland")]
     for surface in manager.x11_surfaces() {
-        send_frames_surface_tree(&surface, &output, time, Some(Duration::ZERO), |_, _| {
-            Some(output.clone())
-        });
+        if !tab_hidden.contains(&surface) {
+            send_frames_surface_tree(&surface, &output, time, Some(Duration::ZERO), |_, _| {
+                Some(output.clone())
+            });
+        }
     }
     #[cfg(not(feature = "xwayland"))]
     let _ = manager;
@@ -12193,6 +12444,14 @@ mod tests {
     }
 
     #[test]
+    fn only_timers_and_an_unwatched_dir_keep_the_fallback_at_idle_wake() {
+        let late = IDLE_BACKOFF_STEPS + 1;
+        assert_eq!(quiet_fallback(0, true, late), FOREVER);
+        assert_eq!(quiet_fallback(1, true, late), IDLE_WAKE);
+        assert_eq!(quiet_fallback(0, false, late), IDLE_WAKE);
+    }
+
+    #[test]
     fn the_quiet_fallback_backs_off_to_no_timeout() {
         // #1542: after activity the idle ticks come at 0.5, 1, 2 … 32 s,
         // then the loop waits for an event or a deadline only.
@@ -12413,8 +12672,8 @@ mod tests {
 #[cfg(test)]
 mod power_save_frame_tests {
     use super::{
-        hidden_surfaces, power_save_flip, power_save_pending, send_frame_callbacks, shown_ids,
-        throttled_surfaces,
+        hidden_callback_candidates, hidden_surfaces, power_save_flip, power_save_pending,
+        send_frame_callbacks, send_frame_callbacks_with_tab_hidden, shown_ids, throttled_surfaces,
     };
     use std::os::fd::AsFd;
     use std::os::unix::net::UnixStream;
@@ -12544,7 +12803,7 @@ mod power_save_frame_tests {
     }
 
     #[test]
-    fn locked_power_save_withholds_a_hidden_windows_frames_until_unlock() {
+    fn locked_hidden_and_tabbed_frame_callbacks_obey_visibility() {
         use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
         let mut comp = crate::TestCompositor::new();
         let output = Output::new(
@@ -12661,6 +12920,37 @@ mod power_save_frame_tests {
         assert!(power_save_flip(&mut comp.state, &manager, &unlocked));
         sync(&mut comp, &conn, &mut queue, &mut app);
         assert_eq!(app.frames_done, 2);
+
+        // An empty throttled set models a pending configure, which normally
+        // keeps a hidden window at full rate. Tabs still get no callbacks.
+        frame(&queue);
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        let before_tab = app.frames_done;
+        let tab_hidden = [manager
+            .surface_of(manager.window_ids().next().unwrap())
+            .unwrap()];
+        send_frame_callbacks_with_tab_hidden(&comp.state, &manager, &[], &tab_hidden);
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        assert_eq!(
+            app.frames_done, before_tab,
+            "inactive tab got a frame callback"
+        );
+        assert_eq!(
+            hidden_callback_candidates(&tab_hidden, &[], &[]),
+            tab_hidden,
+            "ordinary hidden windows should remain eligible for the hidden beat"
+        );
+        assert!(
+            hidden_callback_candidates(&tab_hidden, &[], &tab_hidden).is_empty(),
+            "inactive tab remained eligible for the hidden-window beat"
+        );
+        send_frame_callbacks_with_tab_hidden(&comp.state, &manager, &[], &[]);
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        assert_eq!(
+            app.frames_done,
+            before_tab + 1,
+            "active tab did not resume callbacks"
+        );
     }
 }
 

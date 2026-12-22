@@ -23,6 +23,7 @@ PartOf=gnome-session-initialized.target
 Before=gnome-session-initialized.target
 
 AssertEnvironment=XDG_SESSION_TYPE=wayland
+AssertEnvironment=RUNNING_UNDER_GDM=true
 
 [Service]
 Slice=session.slice

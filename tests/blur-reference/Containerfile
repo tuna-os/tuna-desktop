@@ -8,6 +8,7 @@ RUN dnf -y --enablerepo=updates-testing install gnome-shell mesa-dri-drivers \
       dbus-daemon dbus-tools adwaita-fonts-all adwaita-icon-theme glib2 gtk4 python3-gobject python3-cairo \
       python3-pillow pipewire wireplumber pipewire-gstreamer gstreamer1 gstreamer1-plugins-base \
       gstreamer1-plugins-good xorg-x11-server-Xvfb xdotool scrot jq \
+      gcc pkgconf-pkg-config wayland-devel wayland-protocols-devel \
     && dnf clean all
 # The candidate compositor's own libraries and winit's X11/EGL ones, and
 # its GTK shell's layer-shell library (run-shell.sh).

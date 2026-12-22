@@ -103,7 +103,8 @@ impl HdrBuffer {
     }
 
     /// Present the blended scene with optional Night Light gains applied in
-    /// linear light ahead of the BT.2020/PQ encode.
+    /// linear light ahead of the BT.2020/PQ encode. SDR outputs keep their
+    /// existing tint path.
     pub(crate) fn present_with_night_light(
         &self,
         frame: &mut GlesFrame<'_, '_>,
@@ -208,6 +209,102 @@ mod tests {
                 .unwrap();
         }
         frame.finish().unwrap().wait().unwrap();
+    }
+
+    fn read_pq_pixel(
+        renderer: &mut GlesRenderer,
+        hdr: &HdrBuffer,
+        encoded: &mut GlesTexture,
+        gains: Option<crate::night_light::ColorGains>,
+    ) -> [f32; 3] {
+        let mut bound = renderer.bind(encoded).unwrap();
+        let mut frame = renderer
+            .render(&mut bound, (1, 1).into(), Transform::Normal)
+            .unwrap();
+        hdr.present_with_night_light(&mut frame, gains).unwrap();
+        frame.finish().unwrap().wait().unwrap();
+        let mapping = renderer
+            .copy_framebuffer(
+                &bound,
+                Rectangle::from_size((1, 1).into()),
+                Fourcc::Abgr2101010,
+            )
+            .unwrap();
+        let bytes = renderer.map_texture(&mapping).unwrap();
+        let packed = u32::from_ne_bytes(bytes[..4].try_into().unwrap());
+        [packed & 1023, (packed >> 10) & 1023, (packed >> 20) & 1023]
+            .map(|value| value as f32 / 1023.0)
+    }
+
+    #[test]
+    fn night_light_tints_bt2100_pixels_in_linear_light() {
+        use smithay::backend::egl::native::EGLSurfacelessDisplay;
+        use smithay::backend::egl::{EGLContext, EGLDisplay};
+
+        let renderer = (|| {
+            let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.ok()?;
+            let context = EGLContext::new(&display).ok()?;
+            unsafe { GlesRenderer::new(context) }.ok()
+        })();
+        let Some(mut renderer) = renderer else {
+            unavailable("surfaceless EGL renderer");
+            return;
+        };
+        let mut hdr = match HdrBuffer::new(&mut renderer, (1, 1).into()) {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                unavailable(&error);
+                return;
+            }
+        };
+        {
+            let mut target = renderer.bind(&mut hdr.texture).unwrap();
+            let mut frame = renderer
+                .render(&mut target, (1, 1).into(), Transform::Normal)
+                .unwrap();
+            frame
+                .clear(
+                    Color32F::new(1.25, 1.25, 1.25, 1.0),
+                    &[Rectangle::from_size((1, 1).into())],
+                )
+                .unwrap();
+            frame.finish().unwrap().wait().unwrap();
+        }
+        let mut encoded = renderer
+            .create_buffer(Fourcc::Abgr2101010, (1, 1).into())
+            .unwrap();
+        let untinted = read_pq_pixel(&mut renderer, &hdr, &mut encoded, None);
+        let gains = crate::night_light::temperature_to_gains(3000);
+        let tinted = read_pq_pixel(&mut renderer, &hdr, &mut encoded, Some(gains));
+
+        let linear = ColorState::params(color_state::Params::named(
+            color_state::Colorspace::Srgb,
+            color_state::TransferFunction::Linear,
+        ));
+        let output = ColorState::params(color_state::hdr_output_params());
+        let to_linear = color_state::transform(&hdr.blending, &linear).unwrap();
+        let to_output = color_state::transform(&linear, &output).unwrap();
+        let scene = [1.25, 1.25, 1.25, 1.0];
+        let untinted_linear = to_linear.apply(scene);
+        let expected_untinted = to_output.apply(untinted_linear);
+        let tinted_linear = crate::night_light::apply_gains(
+            [untinted_linear[0], untinted_linear[1], untinted_linear[2]],
+            gains,
+        );
+        let expected = to_output.apply([tinted_linear[0], tinted_linear[1], tinted_linear[2], 1.0]);
+        for channel in 0..3 {
+            assert!(
+                (untinted[channel] - expected_untinted[channel]).abs() <= 4.0 / 1023.0,
+                "untinted={untinted:?}, scene={scene:?}"
+            );
+            assert!(
+                (tinted[channel] - expected[channel]).abs() <= 4.0 / 1023.0,
+                "tinted={tinted:?}, expected={expected:?}"
+            );
+        }
+        assert_ne!(tinted, untinted, "Night Light must alter BT.2100 pixels");
+        assert!(tinted[2] < untinted[2], "warm tint should reduce blue");
+        eprintln!("NATIVE_HDR_NIGHT_LIGHT untinted={untinted:?} tinted={tinted:?}");
     }
 
     struct HdrTestContext {

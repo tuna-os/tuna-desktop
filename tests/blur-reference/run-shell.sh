@@ -12,6 +12,12 @@
 #   overview      the overview open: GNOME's see-through bar, the dash
 #   near          a maximized window reaches the bar
 #   on-again      the window is gone
+#   datemenu      the date menu open (a popup of the bar's layer surface)
+#   banner        a notification's banner showing
+#   banner-off    the banner still showing, blur-notifications false
+#   osk           the on-screen keyboard showing
+#   osk-off       the keyboard still showing, blur-keyboard false
+#   osk-disabled  the keyboard still showing, the whole blur disabled live
 #   off-again     disabled while the shell runs
 # plus shell-off.offset, the size the compositor log (the shell's
 # WAYLAND_DEBUG=client requests among it) had when the key was set.
@@ -73,13 +79,14 @@ for _ in $(seq 1 60); do
 done
 [ -n "$wid" ]
 xdotool windowsize "$wid" 1920 1200
-# wait_for TEST: poll the state file until the jq TEST holds (30 s).
+# wait_for TEST [STEP]: poll the state file until the jq TEST holds (30 s);
+# on failure, name the STEP it was waiting in.
 wait_for() {
     for _ in $(seq 1 150); do
         jq -e "$1" "$TUNA_COMPOSITOR_STATE" >/dev/null 2>&1 && return 0
         sleep 0.2
     done
-    echo "shell blur: never saw $1" >&2
+    echo "shell blur: never saw $1${2:+ (step: $2)}" >&2
     return 1
 }
 PANEL='.layers[] | select(.namespace == "tuna-panel")'
@@ -119,7 +126,101 @@ kill "$client"
 wait_for ".windows | length == 0"
 wait_for "$PANEL | .blur_region != null"
 capture on-again
+# The date menu: clicking the clock opens a popover, an xdg popup of the
+# bar's layer surface; it commits its own blur region.
+POPUPS='[.layers[].popups[]?]'
+# Click the middle of the bar, where the clock is, from the bar's own rect.
+click_x="$(jq -r "$PANEL | .rect[0] + (.rect[2] / 2 | floor)" "$TUNA_COMPOSITOR_STATE")"
+click_y="$(jq -r "$PANEL | .rect[1] + (.rect[3] / 2 | floor)" "$TUNA_COMPOSITOR_STATE")"
+xdotool windowfocus --sync "$wid"
+xdotool mousemove --window "$wid" "$click_x" "$click_y" click 1
+wait_for "$POPUPS | any(.blur_region != null)" "datemenu: click at $click_x,$click_y opens a popup with a blur region"
+capture datemenu
+xdotool windowfocus --sync "$wid"
+xdotool key --clearmodifiers Escape
+wait_for "$POPUPS | length == 0" "datemenu: Escape closes the popup"
+# A notification: the banners layer commits a blur region while the
+# banner shows. Urgency 2 and no timeout keep it up until closed.
+BANNERS='.layers[] | select(.namespace == "tuna-shell-banners")'
+# Notify needs the shell's own notification server on this bus.
+for _ in $(seq 1 150); do
+    gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.NameHasOwner org.freedesktop.Notifications 2>/dev/null \
+        | grep -q true && break
+    sleep 0.2
+done
+gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+    --method org.freedesktop.DBus.NameHasOwner org.freedesktop.Notifications | grep -q true || {
+    echo "shell blur: org.freedesktop.Notifications never had an owner (step: banner)" >&2
+    exit 1
+}
+notified="$(gdbus call --session --dest org.freedesktop.Notifications \
+    --object-path /org/freedesktop/Notifications \
+    --method org.freedesktop.Notifications.Notify \
+    "Tuna Blur Proof" 0 "" "Blur proof" "A banner over the stripes" '[]' \
+    '{"urgency": <byte 2>}' 0)" || {
+    echo "shell blur: Notify failed (step: banner)" >&2
+    exit 1
+}
+# gdbus prints the id as `(uint32 N,)`; stripping non-digits would keep
+# the 32 from the type as well ("321"), and CloseNotification would then
+# silently ignore the unknown id while the banner stays up.
+notification="$(printf '%s' "$notified" | sed -n 's/^.*uint32 \([0-9][0-9]*\).*$/\1/p')"
+[ -n "$notification" ] || {
+    echo "shell blur: Notify returned no id: $notified (step: banner)" >&2
+    exit 1
+}
+wait_for "[$BANNERS | select(.blur_region != null)] | length == 1" "banner: tuna-shell-banners commits a region"
+capture banner
+# Blur my Shell's popup blur-notifications switch takes the region away.
+gsettings set org.tuna.shell.blur-my-shell.popup blur-notifications false
+wait_for "[$BANNERS | select(.blur_region != null)] | length == 0" "banner-off: the switch removes the region"
+capture banner-off
+gsettings reset org.tuna.shell.blur-my-shell.popup blur-notifications
+gdbus call --session --dest org.freedesktop.Notifications \
+    --object-path /org/freedesktop/Notifications \
+    --method org.freedesktop.Notifications.CloseNotification "$notification" >/dev/null
+wait_for "[$BANNERS | select(.blur_region != null)] | length == 0" "banner closed"
+# The on-screen keyboard: as in GNOME, the setting only lets it open; a
+# tap into a focused text field asks for it. GTK 4.24 asks only for touch
+# (gtktext.c gtk_text_click_gesture_released), never for a mouse click, so
+# touch-ui makes the entry client take the pointer for one.
+OSK='.layers[] | select(.namespace == "tuna-osk")'
+ENTRY='.windows[] | select(.app_id == "org.tuna.BlurProbe.Entry")'
+gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+GTK_DEBUG=touch-ui GTK_IM_MODULE=wayland WAYLAND_DISPLAY=tuna-shell-blur \
+    python3 "$BREF/blur-client.py" entry \
+    >"$OUT/shell-entry.log" 2>&1 &
+client=$!
+pids="$pids $client"
+wait_for "[$ENTRY] | length == 1" "osk: the entry window maps"
+xdotool windowfocus --sync "$wid"
+# GTK 4.24 sends show_input_panel after the tap's last commit, and it
+# applies at the next one, which another tap makes: tap until it opens.
+for _ in $(seq 1 10); do
+    sleep 1
+    ! jq -e "[$OSK] | length == 1" "$TUNA_COMPOSITOR_STATE" >/dev/null 2>&1 || break
+    # The entry is in the middle of its window.
+    entry_x="$(jq -r "$ENTRY | .rect[0] + (.rect[2] / 2 | floor)" "$TUNA_COMPOSITOR_STATE")"
+    entry_y="$(jq -r "$ENTRY | .rect[1] + (.rect[3] / 2 | floor)" "$TUNA_COMPOSITOR_STATE")"
+    xdotool mousemove --window "$wid" "$entry_x" "$entry_y" click 1
+done
+wait_for "[$OSK] | length == 1" "osk: tapping the entry opens the keyboard"
+wait_for "[$OSK | select(.blur_region != null)] | length == 1" "osk: tuna-osk commits a region"
+capture osk
+gsettings set org.tuna.shell.blur-my-shell.popup blur-keyboard false
+wait_for "[$OSK | .blur_region] == [null]" "osk-off: the switch removes the region, the keyboard stays"
+capture osk-off
+gsettings reset org.tuna.shell.blur-my-shell.popup blur-keyboard
+wait_for "[$OSK | select(.blur_region != null)] | length == 1" "osk: the region is back with the switch"
+# The whole blur off while the keyboard shows: its region goes too.
 gsettings set org.tuna.shell.blur enabled false
+wait_for "[$OSK | .blur_region] == [null]" "osk-disabled: disabling the blur removes the region, the keyboard stays"
+capture osk-disabled
+gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
+wait_for "[$OSK] | length == 0" "osk: the keyboard closes with the setting"
+kill "$client"
+wait_for ".windows | length == 0" "osk: the entry window is gone"
 wait_for "$PANEL | .blur_region == null"
 capture off-again
 grep -h 'tuna-shell-gtk: shell blur' "$OUT/shell-compositor.log" >"$OUT/shell-blur-states.txt" || true

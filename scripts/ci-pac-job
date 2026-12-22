@@ -33,6 +33,8 @@ runner does:
   another job's artifacts stays on GitHub.
 
 The job's `runs-on`, `permissions`, `outputs` and `services` are ignored, and
+A failed job's log ends with the failing step's name and last lines.
+
 `github.token` is empty: a lane that needs a token stays on GitHub.
 """
 import argparse
@@ -46,11 +48,15 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 WORKFLOW = Path('.github/workflows/ci.yml')
 REPOSITORY = 'tuna-os/tuna-desktop'
+# Pipelines-as-Code shows a failed step's last 40 log lines in the GitHub
+# check; the failing step's name and this many of its lines fit in them.
+FAILURE_LINES = 30
 
 
 class ExpressionError(Exception):
@@ -355,6 +361,8 @@ class Job:
         self.env_file_values = {}
         self.extra_path = []
         self.failed = False
+        self.failure = None  # (step, last lines) of the first step to fail the job
+        self.tail = b''  # the end of the current step's output
         self.summary = self.artifacts / 'step-summary.md'
         self.slot_locks = []
         self.pending_saves = []
@@ -482,17 +490,68 @@ class Job:
         took = time.monotonic() - started
         print(f'::ci-pac-job:: {self.args.job} {"FAILED" if self.failed else "passed"} '
               f'in {took / 60:.1f} min', flush=True)
+        if self.failure:
+            name, lines = self.failure
+            print(f'=== {self.args.job} failed at step {name}; its last lines:', *lines, sep='\n', flush=True)
         return 1 if self.failed else 0
+
+    def error(self, message):
+        line = f'::error::{message}'
+        print(line, flush=True)
+        if self.tail and not self.tail.endswith(b'\n'):
+            self.tail += b'\n'
+        self.tail += line.encode() + b'\n'
+
+    def command(self, argv, **kwargs):
+        """subprocess.run with the output streamed to stdout and its end kept
+        in self.tail."""
+        read_end, write_end = os.pipe()
+        tail = bytearray()
+
+        def pump():
+            with open(read_end, 'rb', buffering=0) as source:
+                while chunk := source.read(65536):
+                    tail.extend(chunk)
+                    del tail[:-65536]
+                    while chunk:
+                        chunk = chunk[os.write(1, chunk):]
+
+        thread = threading.Thread(target=pump, daemon=True)
+        thread.start()
+        try:
+            return subprocess.run(argv, stdout=write_end, stderr=write_end, **kwargs)
+        finally:
+            os.close(write_end)
+            # A process the step left running keeps the pipe open: go on
+            # without it, while the thread still forwards its output.
+            thread.join(timeout=2)
+            self.tail = bytes(tail)
+
+    def record_failure(self, label, before):
+        """Keep the first failure; one recorded since `before` is a composite
+        action's inner step, whose name goes after the action's."""
+        if before is not None:
+            return
+        if self.failure:
+            inner, lines = self.failure
+            self.failure = (f'{label} > {inner}', lines)
+        else:
+            lines = self.tail.decode('utf-8', errors='replace').splitlines()
+            self.failure = (label, lines[-FAILURE_LINES:])
 
     def run_step(self, step, index, total, env, steps_ctx, inputs, action_path):
         name = step_name(step)
+        label = f'[{index}/{total}] {name}'
+        failure_before = self.failure
+        self.tail = b''
         evaluator = Evaluator(self.contexts(env, steps_ctx, inputs), self.status)
         step_id = step.get('id')
         try:
             run_it = condition(step.get('if'), evaluator)
         except ExpressionError as error:
-            print(f'::error::step {index} ({name}): {error}', flush=True)
+            self.error(f'step {index} ({name}): {error}')
             self.failed = True
+            self.record_failure(label, failure_before)
             run_it = False
         if not run_it:
             print(f'--- [{index}/{total}] skip: {name}', flush=True)
@@ -500,8 +559,9 @@ class Job:
                 steps_ctx[step_id] = {'outcome': 'skipped', 'conclusion': 'skipped', 'outputs': {}}
             return
         if self.deadline and time.monotonic() > self.deadline:
-            print(f'::error::job timeout-minutes exceeded before step {index} ({name})', flush=True)
+            self.error(f'job timeout-minutes exceeded before step {index} ({name})')
             self.failed = True
+            self.record_failure(label, failure_before)
             if step_id:
                 steps_ctx[step_id] = {'outcome': 'cancelled', 'conclusion': 'cancelled', 'outputs': {}}
             return
@@ -517,7 +577,7 @@ class Job:
             else:
                 ok, outputs = self.shell(step, evaluator, step_env)
         except ExpressionError as error:
-            print(f'::error::{error}', flush=True)
+            self.error(error)
             ok, outputs = False, {}
         outcome = 'success' if ok else 'failure'
         conclusion = outcome
@@ -525,6 +585,9 @@ class Job:
             conclusion = 'success'
         if conclusion == 'failure':
             self.failed = True
+            self.record_failure(label, failure_before)
+        else:
+            self.failure = failure_before
         print(f'--- [{index}/{total}] {outcome} in {time.monotonic() - started:.0f}s: {name}', flush=True)
         if step_id:
             steps_ctx[step_id] = {'outcome': outcome, 'conclusion': conclusion, 'outputs': outputs}
@@ -558,13 +621,13 @@ class Job:
             cwd = self.workspace / render(step['working-directory'], evaluator)
         argv = [part.replace('{0}', handle.name) for part in command]
         try:
-            result = subprocess.run([sys.executable, os.path.abspath(__file__), '--reap', *argv],
-                                    cwd=cwd, env=env, timeout=self.remaining(step))
+            result = self.command([sys.executable, os.path.abspath(__file__), '--reap', *argv],
+                                  cwd=cwd, env=env, timeout=self.remaining(step))
             ok = result.returncode == 0
             if not ok:
-                print(f'::error::exit status {result.returncode}', flush=True)
+                self.error(f'exit status {result.returncode}')
         except subprocess.TimeoutExpired:
-            print('::error::step timed out', flush=True)
+            self.error('step timed out')
             ok = False
         self.env_file_values.update(read_file_commands(env_file))
         for line in path_file.read_text(encoding='utf-8').splitlines():
@@ -588,7 +651,7 @@ class Job:
             'actions/upload-artifact': self.upload_artifact,
         }.get(name)
         if handler is None:
-            print(f'::error::{ref} has no cluster equivalent in scripts/ci-pac-job', flush=True)
+            self.error(f'{ref} has no cluster equivalent in scripts/ci-pac-job')
             return False, {}
         return handler(with_, env)
 
@@ -624,7 +687,7 @@ class Job:
         repository = with_.get('repository') or REPOSITORY
         if not path:
             if repository != REPOSITORY:
-                print('::error::checkout of another repository needs a path', flush=True)
+                self.error('checkout of another repository needs a path')
                 return False, {}
             print('source already checked out at', git('rev-parse', 'HEAD'), flush=True)
             return True, {}
@@ -642,7 +705,7 @@ class Job:
                     ['git', '-C', str(target), 'fetch', '-q', '--depth', with_.get('fetch-depth') or '1', url, ref],
                     ['git', '-C', str(target), 'checkout', '-q', 'FETCH_HEAD']]
         for command in commands:
-            if subprocess.run(command).returncode:
+            if self.command(command).returncode:
                 return False, {}
         return True, {}
 
@@ -663,8 +726,8 @@ class Job:
             command += ['--component', component]
         lock = self.cache_lock('rustup')
         try:
-            ok = subprocess.run(command, env=env).returncode == 0
-            ok = ok and subprocess.run(['rustup', 'default', toolchain], env=env).returncode == 0
+            ok = self.command(command, env=env).returncode == 0
+            ok = ok and self.command(['rustup', 'default', toolchain], env=env).returncode == 0
         finally:
             if lock:
                 lock.close()
@@ -711,7 +774,9 @@ class Job:
                     continue
                 self.slot_locks.append(handle)
                 slot = base / f'slot{number}'
-                limit = float(os.environ.get('CI_PAC_TARGET_MAX_GB', '30'))
+                # Above what one run writes (39-43 GB with full debuginfo), or
+                # every run would wipe the slot and build cold.
+                limit = float(os.environ.get('CI_PAC_TARGET_MAX_GB', '60'))
                 size = directory_bytes(slot) / 2**30
                 if size > limit:
                     # sccache keeps rustc output; the slot only saves
@@ -794,8 +859,11 @@ class Job:
                     shutil.copy2(match, target / match.name)
         if not found:
             level = with_.get('if-no-files-found') or 'warn'
-            print(f'::{"error" if level == "error" else "warning"}::artifact {name}: no files found', flush=True)
-            return level != 'error', {}
+            if level == 'error':
+                self.error(f'artifact {name}: no files found')
+                return False, {}
+            print(f'::warning::artifact {name}: no files found', flush=True)
+            return True, {}
         print(f'artifact {name} kept at {target}', flush=True)
         return True, {'artifact-id': '0', 'artifact-url': ''}
 

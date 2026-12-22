@@ -26,6 +26,20 @@ checking the same user-visible claim on the real Marlin session:
                                  Do Not Disturb from quick settings holds banners
                                  back but not critical ones; turning it off
                                  restores them
+  V-CAPTIVE-PORTAL    P-ST-12    NetworkManager pointed at a local redirecting
+                                 HTTP server reaches PORTAL, the shell posts
+                                 "Sign in to Network", activating it opens
+                                 org.gnome.Shell.PortalHelper and loads the
+                                 redirected page, and FULL connectivity closes it
+  V-SOUND-FEEDBACK    P-SN-01    (report-only) a GTK3 client's message dialog
+                                 plays its theme sound through the image's own
+                                 libcanberra GTK3 module, heard on the monitor
+                                 of the real HDA sink; the same client with the
+                                 module masked shows the dialog in silence. The
+                                 lane manifest's --meta carries the base image
+                                 digest, test image ID and package name; the
+                                 evidence adds package versions and the
+                                 module's sha256
   V-TILING-KEYS       P-WM-02    Super+Up maximizes, Super+Left and Super+Right
                                  tile halves of the work area, repeats and
                                  Super+Down restore, and the client never sees
@@ -59,6 +73,7 @@ state snapshot and the notification bus. Observations are pure functions,
 tested against real session data in scripts/tests/test_vm_shell_gates.py.
 """
 import importlib.util
+import json
 import re
 import time
 from pathlib import Path
@@ -69,6 +84,19 @@ from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
          "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-A11Y-TREE")
+
+# Report-only gates run and report in the job log and in
+# shell-gates/<name>-result.json, but never call record(), so they cannot fail
+# the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
+REPORT_ONLY_GATES = ("V-CAPTIVE-PORTAL", "V-SOUND-FEEDBACK")
+# Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
+# (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
+# sound at full sink volume peaks in the thousands. A capture between the two
+# bounds is neither, and fails both cases.
+SILENT_PEAK, AUDIBLE_PEAK, AUDIBLE_RMS = 16, 500, 5
+PORTAL_APP_ID = "org.gnome.Shell.PortalHelper"
+CONNECTIVITY_PORTAL = 2
+CONNECTIVITY_FULL = 4
 PANEL_LAYOUT_GATE = "V-PANEL-LAYOUT"
 GOLDEN = Path(__file__).resolve().parents[2] / "tests" / "a11y"
 # The compositor snapshot's layer namespace of each AT-SPI top-level frame
@@ -450,6 +478,104 @@ def queue_problems(samples, first, second):
     return problems
 
 
+def portal_window(scene):
+    """The captive-portal login window in the compositor snapshot, if one."""
+    rows = [w for w in scene.get("windows") or [] if w.get("app_id") == PORTAL_APP_ID]
+    return rows[0] if len(rows) == 1 else None
+
+
+def portal_requests_ok(requests):
+    """Both NetworkManager's redirected connectivity probe (/nm-check -> 302)
+    and the portal helper's follow of that redirect (/portal -> 200) must
+    have reached the local HTTP server."""
+    nm_redirect = any(
+        r.get("method") == "GET" and r.get("path") == "/nm-check" and r.get("status") == 302
+        for r in requests
+    )
+    login_loaded = any(
+        r.get("method") == "GET" and r.get("path") == "/portal" and r.get("status") == 200
+        for r in requests
+    )
+    return nm_redirect, login_loaded
+
+
+def captive_portal_problems(started, shown, window, requests, online, output):
+    """Check the captive-portal flow end to end: PORTAL reached, banner shown
+    with the connection name, login window opened and redirected page loaded,
+    and FULL connectivity restored."""
+    problems = []
+    if not isinstance(started, dict) or started.get("connectivity") != CONNECTIVITY_PORTAL:
+        got = started.get("connectivity") if isinstance(started, dict) else None
+        problems.append(f"NetworkManager reached connectivity {got}, not PORTAL ({CONNECTIVITY_PORTAL})")
+    conn_id = started.get("connection_id") if isinstance(started, dict) else None
+    if conn_id and not has(shown.get("nodes") or [], conn_id, "Notifications"):
+        problems.append(f"the 'Sign in to Network' banner did not name connection {conn_id!r}")
+    if window is None:
+        problems.append(f"no {PORTAL_APP_ID} window mapped")
+    else:
+        rect = window.get("rect") or [0, 0, 0, 0]
+        if rect[2] <= 0 or rect[3] <= 0 or not contains(output["rect"], rect):
+            problems.append(f"{PORTAL_APP_ID} window rect {rect} is not inside output {output['rect']}")
+    nm_redirect, login_loaded = portal_requests_ok(requests or [])
+    if not nm_redirect:
+        problems.append("the local HTTP server recorded no 302 redirect on /nm-check")
+    if not login_loaded:
+        problems.append("the portal helper never followed the redirect to /portal")
+    if not isinstance(online, dict) or online.get("connectivity") != CONNECTIVITY_FULL:
+        got = online.get("connectivity") if isinstance(online, dict) else None
+        problems.append(f"NetworkManager reached connectivity {got}, not FULL ({CONNECTIVITY_FULL}) after sign-in")
+    if problems:
+        paths = [f"{r.get('method')} {r.get('path')} {r.get('status')}" for r in requests or []][:12]
+        seen = started.get("connectivity") if isinstance(started, dict) else None
+        problems.append(f"observed: PORTAL-wait connectivity={seen}, requests={paths}")
+    return problems
+
+
+def sound_audible(case):
+    return case["pcm"]["peak"] >= AUDIBLE_PEAK and case["pcm"]["rms"] >= AUDIBLE_RMS
+
+
+def sound_identity_problems(identity):
+    """The image itself ships the module, and one real HDA device is the default sink."""
+    problems = [f"{name} is not installed" for name, version in identity["packages"].items() if not version]
+    if identity["libcanberra_shipped"] is not True:
+        problems.append("libcanberra is not among the image's shipped packages (shipped-packages.txt)")
+    defaults, sinks = identity["sink"]["defaults"], identity["sink"]["sinks"]
+    if len(defaults) != 1 or len(sinks) != 1:
+        problems.append(f"{len(defaults)} default sink entries naming {len(sinks)} Audio/Sink nodes, not one default")
+    elif not str(sinks[0].get("factory.name")).startswith("api.alsa") \
+            or sinks[0].get("kernel_driver") != "snd_hda_intel":
+        problems.append(f"the default sink {sinks[0]} is not the ALSA HDA device")
+    return problems
+
+
+def sound_feedback_problems(identity, positive, control):
+    """The dialog sounds with the module and not without it, on the same real
+    sink, backend and capture window."""
+    problems = sound_identity_problems(identity)
+    for name, case in (("positive", positive), ("control", control)):
+        pcm = case["pcm"]
+        if case["shown"] is not True:
+            problems.append(f"{name}: the dialog was not shown")
+        if [case["sink"]] != identity["sink"]["defaults"]:
+            problems.append(f"{name}: captured {case['sink']}, not the default sink {identity['sink']['defaults']}")
+        if pcm["bytes"] < pcm["expected_bytes"] * 0.9:
+            problems.append(f"{name}: the capture is too short, {pcm['bytes']} of {pcm['expected_bytes']} bytes")
+    if positive["backend"] != control["backend"]:
+        problems.append(f"the cases' backends differ: {positive['backend']} and {control['backend']}")
+    if identity["module"]["realpath"] not in positive["module_maps"]:
+        problems.append(f"positive: the client did not map {identity['module']['realpath']} "
+                        f"({positive['module_maps']})")
+    if control["module_maps"]:
+        problems.append(f"control: the client still mapped {control['module_maps']}")
+    if not sound_audible(positive):
+        problems.append(f"with the module, the sink's monitor peaked at {positive['pcm']['peak']} "
+                        f"(RMS {positive['pcm']['rms']}), not a sound")
+    if control["pcm"]["peak"] > SILENT_PEAK:
+        problems.append(f"without the module, the sink's monitor peaked at {control['pcm']['peak']}, not silence")
+    return problems
+
+
 # ---- the gates on a live guest ---------------------------------------------
 
 class ShellGates(Gates):
@@ -800,6 +926,107 @@ class ShellGates(Gates):
         return ("Do Not Disturb from quick settings (tile on, show-banners false) holds two notify-send banners back "
                 "but lists them in the date menu as one collapsed per-app group that expands, collapses and clears; "
                 "a critical one still banners; off restores banners (shell-gates/dnd-list.json)")
+
+    # ---- V-CAPTIVE-PORTAL -------------------------------------------------
+    def captive_portal(self):
+        self.idle_desktop()
+        if self.banners_state() != "true":
+            raise GateError("show-banners is off before the gate starts")
+        output = primary_output(self.state()["scene"])
+        if portal_window(self.state()["scene"]) is not None:
+            raise GateError(f"{PORTAL_APP_ID} window already open before the gate")
+        self.move(WIDTH // 2, HEIGHT // 2)
+        try:
+            started = self.guest("gates-portal", "start", self.key, timeout=40)
+            shown = self.see(
+                lambda n: has(n, "Sign in to Network", "Notifications"),
+                "NetworkManager reached PORTAL, but the shell never posted 'Sign in to Network'",
+                "Notifications",
+                timeout=20,
+                interval=0.15,
+            )
+            banner = layer_rect(shown["scene"], "tuna-shell-banners")
+            problems = banner_problems(banner, output)
+            point = node_point(shown["nodes"], "Sign in to Network", shown["scene"], "Notifications")
+            self.qmp.click(*point)
+            self.see(
+                lambda n: not has(n, "Sign in to Network", "Notifications"),
+                "activating 'Sign in to Network' did not dismiss its banner",
+                "Notifications",
+                timeout=10,
+            )
+            opened = self.wait(
+                lambda v: portal_window(v["scene"]) is not None,
+                25,
+                f"activating 'Sign in to Network' did not open {PORTAL_APP_ID}",
+            )
+            window = portal_window(opened["scene"])
+            status = self.guest("gates-portal", "status", self.key, timeout=20)
+            deadline = time.monotonic() + 20
+            while not portal_requests_ok(status.get("requests") or [])[1] and time.monotonic() < deadline:
+                time.sleep(0.3)
+                status = self.guest("gates-portal", "status", self.key, timeout=20)
+            self.frame("captive-portal")
+            online = self.guest("gates-portal", "online", self.key, timeout=30)
+            self.wait(
+                lambda v: portal_window(v["scene"]) is None,
+                20,
+                f"returning to FULL connectivity did not close {PORTAL_APP_ID}",
+            )
+            self.save("captive-portal.json", {
+                "started": started,
+                "banner": banner,
+                "window": window,
+                "status": status,
+                "online": online,
+            })
+            problems += captive_portal_problems(started, shown, window, status.get("requests"), online, output)
+            if problems:
+                raise GateError("; ".join(problems))
+            return (
+                f"NetworkManager pointed at the local redirecting HTTP server reached PORTAL (2) on "
+                f"{started.get('connection_id')!r}, the shell posted 'Sign in to Network', clicking it opened "
+                f"{PORTAL_APP_ID} at {window['rect']} and loaded the redirected /portal page, and FULL (4) "
+                "closed it (shell-gates/captive-portal.json, captive-portal.png)"
+            )
+        finally:
+            self.guest("gates-portal", "stop", self.key, timeout=40)
+
+    # ---- V-SOUND-FEEDBACK -------------------------------------------------
+    def sound_feedback(self):
+        self.idle_desktop()
+        evidence = {"attempts": []}
+
+        def play(module, backend):
+            # The probe ends itself within 100 s: a host timeout would cost
+            # the gates after this one their guest agent.
+            case = self.guest("gates-sound", "play", self.key, module, backend, timeout=150)
+            evidence["attempts"].append(case)
+            return case
+        try:
+            identity = evidence["identity"] = self.guest("gates-sound", "identity", self.key, timeout=60)
+            problems = sound_identity_problems(identity)
+            if problems:
+                raise GateError("; ".join(problems))
+            positive = play("present", "wayland")
+            # A loaded module that stays silent on GTK's native backend may
+            # still answer an X11 client; both cases then use Xwayland.
+            if positive["shown"] and positive["module_maps"] and not sound_audible(positive):
+                positive = play("present", "x11")
+            control = play("absent", positive["backend"])
+            problems = sound_feedback_problems(identity, positive, control)
+            if problems:
+                raise GateError("; ".join(problems))
+            return (f"libcanberra {identity['packages']['libcanberra']}'s GTK3 module ({identity['module']['path']}, "
+                    f"sha256 {identity['module']['sha256']}) played a message dialog's sound on {positive['sink']} "
+                    f"({positive['backend']} client): monitor peak {positive['pcm']['peak']}, "
+                    f"RMS {positive['pcm']['rms']}; with the module masked the dialog showed and the peak was "
+                    f"{control['pcm']['peak']} (shell-gates/sound-feedback.json)")
+        finally:
+            try:
+                evidence["stopped"] = self.guest("gates-sound", "stop", self.key, timeout=60)
+            finally:
+                self.save("sound-feedback.json", evidence)
 
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
@@ -1194,8 +1421,30 @@ class ShellGates(Gates):
                 "(shell-gates/app-grid.json)")
 
 
+def _report_only(self, name, filename, body):
+    """Run `body` like Gates.gate, but only report: print one job-log line and
+    write the result file. Never records, so it cannot fail the lane."""
+    try:
+        passed, detail = True, body()
+    except Exception as error:
+        passed, detail = False, f"{type(error).__name__}: {error}"
+    finally:
+        self.settle()
+    detail = detail if isinstance(detail, str) else json.dumps(detail, default=str)
+    detail = detail[:900]
+    try:
+        self.save(filename, {"gate": name, "report_only": True, "passed": passed, "detail": detail})
+    except (OSError, ValueError, TypeError) as error:
+        detail = f"{detail} (result file not written: {error})"[:900]
+    print(f"{name} (report-only): {'PASS' if passed else 'FAIL'} {detail}", flush=True)
+    return passed
+
+
+ShellGates.report_only = _report_only
+
+
 def run(qmp, agent, out, record, read_ppm):
-    """All nine gates; each records pass or fail on its own. Raises only when
+    """All ten gates; each records pass or fail on its own. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
     window baseline changed."""
     gates = ShellGates(qmp, agent, out, record, read_ppm)
@@ -1210,6 +1459,8 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-A11Y-TREE", gates.a11y_tree)
         gates.gate("V-NOTIFY", gates.notify)
         gates.gate("V-NOTIFY-DND", gates.dnd)
+        gates.report_only("V-CAPTIVE-PORTAL", "captive-portal-result.json", gates.captive_portal)
+        gates.report_only("V-SOUND-FEEDBACK", "sound-feedback-result.json", gates.sound_feedback)
         gates.gate("V-TILING-KEYS", gates.tiling)
         gates.gate("V-WORKSPACE-KEYS", gates.workspaces)
         gates.gate("V-WINDOW-MOVE-RESIZE", gates.move_resize)
