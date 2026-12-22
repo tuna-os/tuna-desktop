@@ -30,6 +30,7 @@ pub mod link;
 pub mod manifest;
 pub mod protocol;
 pub mod sandbox;
+pub mod scope;
 pub mod sdk;
 pub mod supervisor;
 pub mod tray;
