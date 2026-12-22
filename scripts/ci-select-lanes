@@ -121,17 +121,21 @@ NEEDS = {
 
 # marlin-vm matrix legs; ci.yml names each leg's job and artifact after
 # `artifact`. A marlin-vm run always has the primary lifecycle leg, the
+# required integration leg (the fresh-account GDM journey and the
+# app-integration boot, in parallel with the lifecycle boots; #2057), the
 # required native automatic-timezone leg, the required native DEV virgl
 # colour leg (P-DS-03), and the required explicit-sync dual-GPU virgl leg
 # (P-SY-09). The primary lifecycle leg runs the V-ORCA-* gates
 # against the image's own Arch Orca 51, and the ledger reads them from
-# `marlin-vm/assertions.txt`, as it reads V-AUTOTZ from
+# `marlin-vm/assertions.txt`, as it reads the app-integration gates from
+# `marlin-vm-integration/app-integration/assertions.txt`, V-AUTOTZ from
 # `marlin-vm-autotz/assertions.txt` and V-SYNCOBJ from
 # `native-explicit-sync/assertions.txt`. The paired GNOME/Tuna references run
 # off pull requests only (each leg rebuilds the image and boots a VM for ~30
 # hosted minutes).
 VM_PRIMARY = [
     {"profile": "lifecycle", "artifact": "marlin-vm"},
+    {"profile": "integration", "artifact": "marlin-vm-integration"},
     {"profile": "autotz", "artifact": "marlin-vm-autotz"},
     {"profile": "colour", "artifact": "native-colour"},
     {"profile": "explicit-sync", "artifact": "native-explicit-sync"},
