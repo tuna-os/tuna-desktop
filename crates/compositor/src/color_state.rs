@@ -41,7 +41,7 @@
 //! `clutter-color-pipeline-shader.c`, `clutter-color-utils.c`,
 //! `src/backends/meta-color-device.c` (`update_color_state`).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::icc;
@@ -330,11 +330,57 @@ pub enum IccModel {
     Lut3d(Arc<Vec<[f32; 3]>>),
 }
 
+impl IccModel {
+    /// The heap bytes of the sampled curves or grid.
+    fn heap_bytes(&self) -> usize {
+        match self {
+            IccModel::MatrixShaper { trc: None, .. } => 0,
+            IccModel::MatrixShaper { trc: Some(trc), .. } => {
+                trc.iter().map(|c| std::mem::size_of_val(&c[..])).sum()
+            }
+            IccModel::Lut3d(grid) => std::mem::size_of_val(&grid[..]),
+        }
+    }
+}
+
+/// Bytes charged to a client's budget; given back when the last colour
+/// state (or clone) holding it drops.
+#[derive(Debug)]
+pub(crate) struct IccCharge {
+    used: Arc<AtomicUsize>,
+    bytes: usize,
+}
+
+impl IccCharge {
+    /// Charge `bytes` to `used`, or `None` when that would pass `budget`.
+    /// Only the dispatch thread charges; a drop elsewhere can only make room.
+    pub(crate) fn new(used: &Arc<AtomicUsize>, bytes: usize, budget: usize) -> Option<Self> {
+        let total = used.load(Ordering::Acquire).checked_add(bytes)?;
+        if total > budget {
+            return None;
+        }
+        used.fetch_add(bytes, Ordering::AcqRel);
+        Some(Self {
+            used: used.clone(),
+            bytes,
+        })
+    }
+}
+
+impl Drop for IccCharge {
+    fn drop(&mut self) {
+        self.used.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
 /// An ICC colour state (`ClutterColorStateIcc`).
 #[derive(Debug, Clone)]
 pub struct Icc {
     checksum: [u8; 16],
     model: IccModel,
+    /// What a client's profile costs that client, for as long as any
+    /// surface or image description holds this state.
+    charge: Option<Arc<IccCharge>>,
 }
 
 impl Icc {
@@ -354,7 +400,21 @@ impl Icc {
             Some(shaper) => matrix_shaper_model(&shaper),
             None => IccModel::Lut3d(Arc::new(lut3d_model(profile.bytes())?)),
         };
-        Ok(Self { checksum, model })
+        Ok(Self {
+            checksum,
+            model,
+            charge: None,
+        })
+    }
+
+    /// The bytes this state itself keeps: its derived model and the state.
+    pub(crate) fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<ColorState>() + self.model.heap_bytes()
+    }
+
+    pub(crate) fn charged(mut self, charge: IccCharge) -> Self {
+        self.charge = Some(Arc::new(charge));
+        self
     }
 
     pub fn model(&self) -> &IccModel {

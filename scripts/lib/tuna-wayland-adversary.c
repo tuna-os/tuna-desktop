@@ -336,82 +336,87 @@ static int valid_max_icc_memfd(uint32_t size) {
     }
     return fd;
 }
-/* Keep many ICC image descriptions from one 32 MiB valid profile; expect a bound. */
+/* One description of the profile in fd, answered; NULL when the connection
+ * was lost or left it unanswered. */
+static struct wp_image_description_v1 *describe(struct client *c, const char *mode, int fd,
+                                                uint32_t size, int *ready) {
+    struct desc_state st = { 0 };
+    struct wp_image_description_creator_icc_v1 *creator =
+        wp_color_manager_v1_create_icc_creator(c->color_manager);
+    wp_image_description_creator_icc_v1_set_icc_file(creator, fd, 0, size);
+    struct wp_image_description_v1 *desc = wp_image_description_creator_icc_v1_create(creator);
+    wp_image_description_v1_add_listener(desc, &desc_listener, &st);
+    if (bounded_roundtrip(c->display, 5000) < 0 || !st.done) {
+        fprintf(stderr, "%s: description neither ready nor failed (%s)\n", mode, strerror(errno));
+        return NULL;
+    }
+    *ready = st.ready;
+    return desc;
+}
+/* Keep many ICC image descriptions from one valid 32 MiB profile. The
+ * compositor's budget is 64 MiB per client: some are ready, the rest fail,
+ * the connection is served throughout, and the budget comes back once
+ * neither a description nor a surface holds the colour state. */
 static int icc_flood(struct client *c, const char *mode) {
-    enum { MAX_DESCS = 32, ICC_MAX_BYTES = 32u * 1024u * 1024u };
+    enum { ATTEMPTS = 64 };
+    const uint32_t size = 32u * 1024u * 1024u;
+    const uint64_t budget = 64ull * 1024u * 1024u;
     if (!c->color_manager) {
         fprintf(stderr, "%s: wp_color_manager_v1 unavailable\n", mode);
         return 1;
     }
-    int fd = valid_max_icc_memfd(ICC_MAX_BYTES);
+    int fd = valid_max_icc_memfd(size);
     if (fd < 0) { perror("valid_max_icc_memfd"); return 1; }
-    struct wp_image_description_v1 *descs[MAX_DESCS];
-    unsigned created = 0, ready = 0, failed = 0;
-    int disconnected = 0;
-    for (unsigned i = 0; i < MAX_DESCS; i++) {
-        struct wp_image_description_creator_icc_v1 *creator =
-            wp_color_manager_v1_create_icc_creator(c->color_manager);
-        wp_image_description_creator_icc_v1_set_icc_file(creator, fd, 0, ICC_MAX_BYTES);
-        struct desc_state st = { 0 };
-        struct wp_image_description_v1 *desc =
-            wp_image_description_creator_icc_v1_create(creator);
-        wp_image_description_v1_add_listener(desc, &desc_listener, &st);
-        descs[created++] = desc;
-        if (bounded_roundtrip(c->display, 5000) < 0) {
-            if (wl_display_get_error(c->display) == EPROTO) {
-                const struct wl_interface *iface = NULL;
-                uint32_t code = wl_display_get_protocol_error(c->display, &iface, NULL);
-                if (iface && !strcmp(iface->name, "wl_display")
-                    && code == WL_DISPLAY_ERROR_NO_MEMORY) {
-                    failed++;
-                    disconnected = 1;
-                    break;
-                }
-            }
-            fprintf(stderr, "%s: lost at description %u (%s)\n", mode, i, strerror(errno));
-            close(fd);
-            return 1;
-        }
-        if (!st.done) {
-            fprintf(stderr, "%s: description %u neither ready nor failed\n", mode, i);
-            close(fd);
-            return 1;
-        }
-        if (st.ready) ready++;
-        else if (st.failed) failed++;
+    struct wp_image_description_v1 *descs[ATTEMPTS], *last;
+    unsigned ready = 0;
+    int ok, result = 1;
+    for (unsigned i = 0; i < ATTEMPTS; i++) {
+        if (!(descs[i] = describe(c, mode, fd, size, &ok))) goto out;
+        ready += ok ? 1 : 0;
     }
-    if (!ready || !failed) {
-        fprintf(stderr, "%s: expected ready>=1 and failed>=1, got ready=%u failed=%u\n",
-                mode, ready, failed);
-        close(fd);
-        return 1;
+    if (!ready || (uint64_t)ready * size > budget) {
+        fprintf(stderr, "%s: %u of %u ready, budget %llu bytes\n", mode, ready,
+                (unsigned)ATTEMPTS, (unsigned long long)budget);
+        goto out;
     }
-    if (!disconnected) {
-        for (unsigned i = 0; i < created; i++) wp_image_description_v1_destroy(descs[i]);
-        if (bounded_roundtrip(c->display, 5000) < 0) {
-            fprintf(stderr, "%s: lost after destroying descriptions\n", mode);
-            close(fd);
-            return 1;
+    for (unsigned i = 0; i < ATTEMPTS; i++) wp_image_description_v1_destroy(descs[i]);
+
+    /* A surface keeps the state after its description is destroyed: the
+     * same number fits as before, and none once surfaces hold them all. */
+    struct wl_surface *surfaces[ATTEMPTS];
+    struct wp_color_management_surface_v1 *managed[ATTEMPTS];
+    unsigned held = 0;
+    for (unsigned i = 0; i < ATTEMPTS; i++) {
+        if (!(last = describe(c, mode, fd, size, &ok))) goto out;
+        if (ok) {
+            surfaces[held] = wl_compositor_create_surface(c->compositor);
+            managed[held] = wp_color_manager_v1_get_surface(c->color_manager, surfaces[held]);
+            wp_color_management_surface_v1_set_image_description(
+                managed[held], last, WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL);
+            wl_surface_commit(surfaces[held++]);
         }
-        struct wp_image_description_creator_icc_v1 *creator =
-            wp_color_manager_v1_create_icc_creator(c->color_manager);
-        wp_image_description_creator_icc_v1_set_icc_file(creator, fd, 0, ICC_MAX_BYTES);
-        struct desc_state st = { 0 };
-        struct wp_image_description_v1 *desc =
-            wp_image_description_creator_icc_v1_create(creator);
-        wp_image_description_v1_add_listener(desc, &desc_listener, &st);
-        if (bounded_roundtrip(c->display, 5000) < 0 || !st.ready) {
-            fprintf(stderr, "%s: quota not reclaimed after destroying descriptions\n", mode);
-            close(fd);
-            return 1;
-        }
-        wp_image_description_v1_destroy(desc);
-        (void)bounded_roundtrip(c->display, 5000);
+        wp_image_description_v1_destroy(last);
     }
+    if (held != ready) {
+        fprintf(stderr, "%s: surfaces hold %u profiles, descriptions %u\n", mode, held, ready);
+        goto out;
+    }
+    for (unsigned i = 0; i < held; i++) {
+        wp_color_management_surface_v1_destroy(managed[i]);
+        wl_surface_destroy(surfaces[i]);
+    }
+    if (!(last = describe(c, mode, fd, size, &ok))) goto out;
+    if (!ok) {
+        fprintf(stderr, "%s: budget not given back\n", mode);
+        goto out;
+    }
+    wp_image_description_v1_destroy(last);
+    printf("{\"mode\":\"%s\",\"result\":\"icc-bounded\",\"ready\":%u,\"failed\":%u,"
+           "\"surface_held\":%u}\n", mode, ready, (unsigned)ATTEMPTS - ready, held);
+    result = 0;
+out:
     close(fd);
-    printf("{\"mode\":\"%s\",\"result\":\"icc-bounded\",\"ready\":%u,\"failed\":%u}\n",
-           mode, ready, failed);
-    return 0;
+    return result;
 }
 /* Bulk surface creation and destruction with a response deadline for ColorManagement::track(). */
 static int surface_churn(struct client *c, const char *mode) {

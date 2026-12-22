@@ -628,7 +628,7 @@ pub struct NotificationCenter {
     /// keeps persisting to the file it came from.
     queue_path: Option<PathBuf>,
     #[cfg(test)]
-    icon_dir_override: Option<PathBuf>,
+    pub(crate) icon_dir_override: Option<PathBuf>,
     /// GNOME Settings' notification policy.
     policy: PolicySlot,
     /// In-place replacements so far: a view that keys its drawn list on
@@ -703,9 +703,7 @@ impl NotificationCenter {
         for store in [&mut history, &mut hidden] {
             while store.len() > MAX_HISTORY {
                 if let Some(dropped) = store.pop_front() {
-                    if !dropped.image.is_empty() {
-                        dropped_images.push(dropped.image);
-                    }
+                    dropped_images.push(dropped.image);
                 }
             }
         }
@@ -875,11 +873,11 @@ impl NotificationCenter {
         urgency: Urgency,
         replaces_id: Option<u64>,
     ) -> u64 {
-        let (id, old_image) = self.file(false, app, title, body, actions, urgency, replaces_id);
+        let (id, dropped) = self.file(false, app, title, body, actions, urgency, replaces_id);
         if let Some(entry) = self.history.iter_mut().find(|n| n.id == id) {
             entry.shell_owned = true;
         }
-        self.remove_unused_icons(old_image);
+        self.remove_unused_icons(dropped);
         self.queue_banner(id, urgency);
         self.persist();
         id
@@ -950,7 +948,9 @@ impl NotificationCenter {
     /// Store a notification in history, or with `hidden` among the
     /// disabled apps' ones, replacing `replaces_id` in place when it names
     /// an entry there; banners are left to the caller. Returns the stored
-    /// id and any replaced notification's previous `image`.
+    /// id and the images of what it replaced or pruned, for
+    /// [`remove_unused_icons`](Self::remove_unused_icons) once the caller
+    /// has set the new entry's own image.
     #[allow(clippy::too_many_arguments)]
     fn file(
         &mut self,
@@ -961,7 +961,7 @@ impl NotificationCenter {
         actions: Vec<NotificationAction>,
         urgency: Urgency,
         replaces_id: Option<u64>,
-    ) -> (u64, Option<String>) {
+    ) -> (u64, Vec<String>) {
         let (app, title, body) = (
             clip(app, MAX_TEXT_BYTES),
             clip(title, MAX_TEXT_BYTES),
@@ -989,17 +989,14 @@ impl NotificationCenter {
                 entry.system_scope = false;
                 entry.gtk = None;
                 self.replacements += 1;
-                return (replaces, (!old_image.is_empty()).then_some(old_image));
+                return (replaces, vec![old_image]);
             }
         }
-        (
-            self.alloc_fresh(hidden, app, title, body, actions, urgency),
-            None,
-        )
+        self.alloc_fresh(hidden, app, title, body, actions, urgency)
     }
 
     /// Append a fresh entry to history (or, with `hidden`, to the
-    /// disabled apps' store), pruning it.
+    /// disabled apps' store), pruning it. Returns as [`file`](Self::file).
     fn alloc_fresh(
         &mut self,
         hidden: bool,
@@ -1008,7 +1005,7 @@ impl NotificationCenter {
         body: &str,
         actions: Vec<NotificationAction>,
         urgency: Urgency,
-    ) -> u64 {
+    ) -> (u64, Vec<String>) {
         self.next_id += 1;
         let id = self.next_id;
         let entry = Notification {
@@ -1036,11 +1033,11 @@ impl NotificationCenter {
         } else {
             self.history.push_back(entry);
         }
-        self.prune();
-        id
+        (id, self.prune())
     }
 
-    fn icon_dir(&self) -> Option<PathBuf> {
+    /// Where the `bytes` icons this center cleans up are written.
+    pub(crate) fn icon_dir(&self) -> Option<PathBuf> {
         #[cfg(test)]
         if let Some(dir) = &self.icon_dir_override {
             return Some(dir.clone());
@@ -1074,25 +1071,22 @@ impl NotificationCenter {
     }
 
     /// Hold history and the hidden store to [`MAX_HISTORY`] each, oldest
-    /// dropping first, with no banner left for a dropped one.
-    fn prune(&mut self) {
+    /// dropping first, with no banner left for a dropped one. Returns the
+    /// dropped notifications' images.
+    fn prune(&mut self) -> Vec<String> {
         let mut dropped_images = Vec::new();
         while self.history.len() > MAX_HISTORY {
             if let Some(dropped) = self.history.pop_front() {
                 self.banners.retain(|b| *b != dropped.id);
-                if !dropped.image.is_empty() {
-                    dropped_images.push(dropped.image);
-                }
+                dropped_images.push(dropped.image);
             }
         }
         while self.hidden.len() > MAX_HISTORY {
             if let Some(dropped) = self.hidden.pop_front() {
-                if !dropped.image.is_empty() {
-                    dropped_images.push(dropped.image);
-                }
+                dropped_images.push(dropped.image);
             }
         }
-        self.remove_unused_icons(dropped_images);
+        dropped_images
     }
 
     /// Queue a banner unless the DND gate holds (critical always
@@ -1193,7 +1187,7 @@ impl NotificationCenter {
                 self.banners.retain(|b| *b != replaces);
             }
         }
-        let (id, old_image) = self.file(
+        let (id, dropped) = self.file(
             hidden,
             &n.app,
             &n.title,
@@ -1217,7 +1211,7 @@ impl NotificationCenter {
             entry.image = n.image;
             entry.gtk = n.gtk;
         }
-        self.remove_unused_icons(old_image);
+        self.remove_unused_icons(dropped);
         if delivery.is_some_and(|d| d.banner) {
             self.push_banner(id, n.urgency);
         } else {
@@ -1269,7 +1263,8 @@ impl NotificationCenter {
                 self.banners.retain(|b| *b != id);
             }
         }
-        self.prune();
+        let dropped = self.prune();
+        self.remove_unused_icons(dropped);
         self.persist();
     }
 
@@ -1384,30 +1379,33 @@ impl NotificationCenter {
     /// or its source destroyed): history, banner, and the disabled apps'
     /// store. Unknown ids are ignored.
     pub fn remove(&mut self, id: u64) {
-        let mut dropped_images = Vec::new();
-        self.history.retain(|n| {
-            if n.id == id {
-                if !n.image.is_empty() {
-                    dropped_images.push(n.image.clone());
-                }
-                false
-            } else {
-                true
-            }
-        });
-        self.hidden.retain(|n| {
-            if n.id == id {
-                if !n.image.is_empty() {
-                    dropped_images.push(n.image.clone());
-                }
-                false
-            } else {
-                true
-            }
-        });
-        self.banners.retain(|b| *b != id);
-        self.remove_unused_icons(dropped_images);
+        let dropped = self.take(id);
+        self.remove_unused_icons(dropped);
         self.persist();
+    }
+
+    /// [`remove`](Self::remove) without cleaning up: the images dropped.
+    fn take(&mut self, id: u64) -> Vec<String> {
+        let mut dropped = Vec::new();
+        for store in [&mut self.history, &mut self.hidden] {
+            store.retain_mut(|n| {
+                if n.id == id {
+                    dropped.push(std::mem::take(&mut n.image));
+                }
+                n.id != id
+            });
+        }
+        self.banners.retain(|b| *b != id);
+        dropped
+    }
+
+    /// File `n` in place of the notification `old`, which goes as
+    /// [`remove`](Self::remove) takes it; an icon file both use stays.
+    pub fn supersede(&mut self, old: Option<u64>, n: Incoming) -> u64 {
+        let dropped = old.map(|old| self.take(old)).unwrap_or_default();
+        let id = self.deliver(n);
+        self.remove_unused_icons(dropped);
+        id
     }
 
     /// An app closed its own notification (freedesktop
@@ -1431,12 +1429,7 @@ impl NotificationCenter {
 
     /// Drop all history (and with it, every banner).
     pub fn clear_history(&mut self) {
-        let dropped_images: Vec<String> = self
-            .history
-            .drain(..)
-            .map(|n| n.image)
-            .filter(|image| !image.is_empty())
-            .collect();
+        let dropped_images: Vec<String> = self.history.drain(..).map(|n| n.image).collect();
         self.banners.clear();
         self.remove_unused_icons(dropped_images);
         self.persist();
@@ -2684,5 +2677,24 @@ mod tests {
             });
         }
         assert!(!pruned_icon.exists(), "removed when pruned from history");
+
+        // A new notice with the icon of the one it pushes out keeps the file.
+        c.clear_history();
+        let icon = icon_dir.join("00000000000000aa-4");
+        std::fs::write(&icon, b"same").unwrap();
+        for image in [icon.to_str().unwrap()]
+            .into_iter()
+            .chain(std::iter::repeat_n("", MAX_HISTORY - 1))
+            .chain([icon.to_str().unwrap()])
+        {
+            c.deliver(Incoming {
+                app: "Notes".to_owned(),
+                title: "Full".to_owned(),
+                image: image.to_owned(),
+                ..Incoming::default()
+            });
+        }
+        assert_eq!(c.history().back().unwrap().image(), icon.to_str().unwrap());
+        assert!(icon.exists(), "the newest notice still shows it");
     }
 }

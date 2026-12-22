@@ -26,6 +26,10 @@
 //!   information, with Mutter's validation and errors (mastering
 //!   primaries and luminances are unsupported, max-CLL/FALL ignored,
 //!   ICC files are read synchronously instead of on a thread).
+//! - Beyond Mutter, a client's ICC colour states share a budget of
+//!   [`MAX_CLIENT_ICC_BYTES`] (#1472). A description past it fails with
+//!   `operating_system`; the client stays connected. A state is charged
+//!   for as long as a description or a surface holds it.
 //! - A surface's image description is double-buffered state applied on
 //!   commit; destroying the surface object reverts it to the default.
 //!   [`crate::color_render`] draws surfaces through the transform.
@@ -40,9 +44,9 @@
 //! `src/wayland/meta-wayland-color-representation.c`,
 //! `src/wayland/meta-wayland-versions.h`.
 
-use std::collections::{hash_map::Entry, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::os::fd::{AsFd, OwnedFd};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, PoisonError, Weak as ArcWeak};
 
 use smithay::{
@@ -81,8 +85,8 @@ use wayland_protocols::wp::{
 };
 
 use crate::color_state::{
-    self, ColorState, Colorimetry, Colorspace, Eotf, Icc, Kind, Luminance, Params, Primaries,
-    TransferFunction,
+    self, ColorState, Colorimetry, Colorspace, Eotf, Icc, IccCharge, Kind, Luminance, Params,
+    Primaries, TransferFunction,
 };
 use crate::State;
 
@@ -93,9 +97,9 @@ pub const COLOR_REPRESENTATION_VERSION: u32 = 1;
 
 /// Largest ICC file a client may hand over (Mutter's 32 MB).
 const MAX_ICC_SIZE: u32 = 32 * 1024 * 1024;
-/// Maximum ready ICC image descriptions a single client may keep alive at once.
-const MAX_CLIENT_ICC_DESCRIPTIONS: usize = 16;
-/// Maximum cumulative ICC profile bytes kept accounted to a single client.
+/// Most ICC data one client's live colour states may add up to: each counts
+/// its profile and the model derived from it. One profile of
+/// [`MAX_ICC_SIZE`] always fits.
 const MAX_CLIENT_ICC_BYTES: usize = 64 * 1024 * 1024;
 
 /// How a surface's buffer stores alpha (`MetaMultiTextureAlphaMode`).
@@ -335,8 +339,9 @@ pub(crate) struct ColorManagement {
     /// All live surfaces, including clients without colour objects:
     /// unmanaged content still needs a transform on a non-default output.
     surfaces: HashMap<ObjectId, Weak<WlSurface>>,
-    /// Per-client live ICC image description count and profile bytes.
-    icc_usage: HashMap<ClientId, (usize, usize)>,
+    /// ICC bytes charged per client; the count lives as long as the
+    /// states charged to it ([`color_state::IccCharge`]).
+    icc_usage: HashMap<ClientId, ArcWeak<AtomicUsize>>,
     /// Version 1 `ready`/`preferred_changed` identities
     /// (`get_image_description_id`): per state, freed ids reused lowest
     /// first.
@@ -388,26 +393,12 @@ impl ColorManagement {
     }
 
     pub(crate) fn track(&mut self, surface: &WlSurface) {
-        match self.surfaces.entry(surface.id()) {
-            Entry::Occupied(mut entry) => {
-                if entry.get().upgrade().is_err() {
-                    entry.insert(surface.downgrade());
-                }
-            }
-            Entry::Vacant(entry) => {
-                entry.insert(surface.downgrade());
-            }
-        }
+        self.surfaces.insert(surface.id(), surface.downgrade());
     }
 
     /// A destroyed surface leaves the renderer's list.
     pub(crate) fn surface_destroyed(&mut self, surface: &WlSurface) {
         self.surfaces.remove(&surface.id());
-        if self.surfaces.is_empty()
-            || (self.surfaces.capacity() > 64 && self.surfaces.len() * 4 < self.surfaces.capacity())
-        {
-            self.surfaces.shrink_to_fit();
-        }
     }
 
     /// Live surfaces, including surfaces without an explicit image description.
@@ -417,26 +408,15 @@ impl ColorManagement {
             .filter_map(|weak| weak.upgrade().ok())
     }
 
-    fn can_admit_icc(&self, client: &ClientId, bytes: usize) -> bool {
-        let (count, used) = self.icc_usage.get(client).copied().unwrap_or((0, 0));
-        count < MAX_CLIENT_ICC_DESCRIPTIONS && used.saturating_add(bytes) <= MAX_CLIENT_ICC_BYTES
-    }
-
-    fn admit_icc(&mut self, client: ClientId, bytes: usize) {
-        let entry = self.icc_usage.entry(client).or_insert((0, 0));
-        entry.0 += 1;
-        entry.1 = entry.1.saturating_add(bytes);
-    }
-
-    fn release_icc(&mut self, client: &ClientId, bytes: usize) {
-        if let Entry::Occupied(mut entry) = self.icc_usage.entry(client.clone()) {
-            let (count, used) = entry.get_mut();
-            *count = count.saturating_sub(1);
-            *used = used.saturating_sub(bytes);
-            if *count == 0 {
-                entry.remove();
-            }
+    /// The ICC bytes `client`'s live colour states are charged.
+    fn icc_usage(&mut self, client: ClientId) -> Arc<AtomicUsize> {
+        self.icc_usage.retain(|_, used| used.strong_count() > 0);
+        if let Some(used) = self.icc_usage.get(&client).and_then(ArcWeak::upgrade) {
+            return used;
         }
+        let used = Arc::default();
+        self.icc_usage.insert(client, Arc::downgrade(&used));
+        used
     }
 
     fn v1_id(&mut self, state: &Arc<ColorState>) -> u32 {
@@ -470,10 +450,7 @@ impl ColorManagement {
 
 /// An image description's state (`MetaWaylandImageDescription`).
 #[derive(Debug, Default)]
-pub struct ImageDescription {
-    state: Mutex<Description>,
-    icc_bytes: AtomicUsize,
-}
+pub struct ImageDescription(Mutex<Description>);
 
 #[derive(Debug, Default)]
 enum Description {
@@ -488,18 +465,10 @@ enum Description {
 
 impl ImageDescription {
     fn ready_state(&self) -> Option<Arc<ColorState>> {
-        match &*self.state.lock().unwrap_or_else(PoisonError::into_inner) {
+        match &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
             Description::Ready { state, .. } => Some(state.clone()),
             _ => None,
         }
-    }
-
-    fn set_icc_bytes(&self, bytes: usize) {
-        self.icc_bytes.store(bytes, Ordering::Release);
-    }
-
-    fn take_icc_bytes(&self) -> usize {
-        self.icc_bytes.swap(0, Ordering::AcqRel)
     }
 }
 
@@ -518,7 +487,7 @@ fn set_ready(
         resource.ready(id);
     }
     if let Some(data) = resource.data::<ImageDescription>() {
-        *data.state.lock().unwrap_or_else(PoisonError::into_inner) = Description::Ready {
+        *data.0.lock().unwrap_or_else(PoisonError::into_inner) = Description::Ready {
             state: color,
             has_info,
         };
@@ -528,7 +497,7 @@ fn set_ready(
 /// `meta_wayland_image_description_set_failed`.
 fn set_failed(resource: &WpImageDescriptionV1, cause: image_desc::Cause, message: &str) {
     if let Some(data) = resource.data::<ImageDescription>() {
-        *data.state.lock().unwrap_or_else(PoisonError::into_inner) = Description::Failed;
+        *data.0.lock().unwrap_or_else(PoisonError::into_inner) = Description::Failed;
     }
     resource.failed(cause, message.to_owned());
 }
@@ -1327,29 +1296,9 @@ impl Dispatch<WpImageDescriptionCreatorIccV1, IccCreator> for State {
                     );
                     return;
                 };
-                if !state
-                    .protocols
-                    .color
-                    .can_admit_icc(&client.id(), length as usize)
-                {
-                    set_failed(
-                        &object,
-                        image_desc::Cause::OperatingSystem,
-                        "Client ICC image description limit exceeded",
-                    );
-                    return;
-                }
-                match read_icc(&fd, offset, length).and_then(|bytes| Icc::parse(&bytes)) {
-                    Ok(icc) => {
-                        state
-                            .protocols
-                            .color
-                            .admit_icc(client.id(), length as usize);
-                        if let Some(desc) = object.data::<ImageDescription>() {
-                            desc.set_icc_bytes(length as usize);
-                        }
-                        set_ready(state, &object, ColorState::new(Kind::Icc(icc)), false);
-                    }
+                let used = state.protocols.color.icc_usage(client.id());
+                match charged_icc(&used, &fd, offset, length) {
+                    Ok(icc) => set_ready(state, &object, ColorState::new(Kind::Icc(icc)), false),
                     Err(message) => {
                         set_failed(&object, image_desc::Cause::OperatingSystem, &message)
                     }
@@ -1393,6 +1342,25 @@ fn check_icc_file(
         ));
     }
     Ok(())
+}
+
+/// Read and parse an ICC file within the budget `used` counts. The declared
+/// length is charged first, so a client past its budget costs no read.
+fn charged_icc(
+    used: &Arc<AtomicUsize>,
+    fd: &OwnedFd,
+    offset: u32,
+    length: u32,
+) -> Result<Icc, String> {
+    let charge = |bytes| {
+        IccCharge::new(used, bytes, MAX_CLIENT_ICC_BYTES)
+            .ok_or_else(|| "The client holds too much ICC data".to_owned())
+    };
+    let length_charge = charge(length as usize)?;
+    let icc = read_icc(fd, offset, length).and_then(|bytes| Icc::parse(&bytes))?;
+    drop(length_charge);
+    let total = (length as usize).saturating_add(icc.retained_bytes());
+    Ok(icc.charged(charge(total)?))
 }
 
 /// `meta_read_bytes`: exactly `length` bytes at `offset`.
@@ -1595,7 +1563,7 @@ impl Dispatch<WpImageDescriptionV1, ImageDescription> for State {
         init: &mut DataInit<'_, Self>,
     ) {
         if let image_desc::Request::GetInformation { information } = request {
-            let described = match &*data.state.lock().unwrap_or_else(PoisonError::into_inner) {
+            let described = match &*data.0.lock().unwrap_or_else(PoisonError::into_inner) {
                 Description::Ready { state, has_info } => Some((state.clone(), *has_info)),
                 _ => None,
             };
@@ -1614,18 +1582,6 @@ impl Dispatch<WpImageDescriptionV1, ImageDescription> for State {
                 // dispatch ([`State::send_color_information`]).
                 Some((color, true)) => state.protocols.color.information.push((info, color)),
             }
-        }
-    }
-
-    fn destroyed(
-        state: &mut Self,
-        client_id: ClientId,
-        _: &WpImageDescriptionV1,
-        data: &ImageDescription,
-    ) {
-        let bytes = data.take_icc_bytes();
-        if bytes > 0 {
-            state.protocols.color.release_icc(&client_id, bytes);
         }
     }
 }

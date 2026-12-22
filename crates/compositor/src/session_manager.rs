@@ -55,6 +55,10 @@
 //! it: Tuna's session starts with the compositor, so the power menu works
 //! in sessions (the nested preview, proofs) that never signal it.
 //! `UnregisterClient` always succeeds, as gnome-session 51 ignores it.
+//! Unlike gnome-session, a caller cannot size the manager's state (#1472):
+//! `RegisterClient` refuses long ids and more than
+//! [`MAX_CLIENTS_PER_SENDER`] clients per caller, a refusal's reason is cut
+//! to [`MAX_TEXT_BYTES`], and an answer goes with its client.
 //! `RestoreSupported` is false, as gnome-session 51 sets it ("For
 //! GNOME 50, we've disabled the save/restore feature",
 //! `_gsm_manager_set_active_session`): GNOME Settings then hides its
@@ -102,26 +106,12 @@ const END_FLAG_FORCEFUL: u32 = 1;
 /// How long the clients have to answer `EndSession` before the session
 /// ends anyway (`do_phase_end_session`'s ten-second phase timeout).
 const END_SESSION_TIMEOUT: Duration = Duration::from_secs(10);
-/// Maximum bytes retained for caller-supplied text (`app_id`, `startup_id`,
-/// `reason`). Longer strings are cut at a UTF-8 character boundary.
-const MAX_TEXT_BYTES: usize = 1024;
-/// Maximum registered clients kept per bus sender and in total.
-const MAX_CLIENTS_PER_SENDER: usize = 16;
-const MAX_CLIENTS_TOTAL: usize = 256;
-/// Maximum active inhibitors kept per bus sender and in total.
-const MAX_INHIBITORS_PER_SENDER: usize = 32;
-const MAX_INHIBITORS_TOTAL: usize = 256;
 
-fn clip(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
+/// The clients one bus connection may hold; an app or gsd plugin
+/// registers one.
+const MAX_CLIENTS_PER_SENDER: usize = 32;
+/// The longest app id, startup id and `EndSessionResponse` reason kept.
+const MAX_TEXT_BYTES: usize = 1024;
 
 /// `GsmManagerPhase`, as far as Tuna has one: gnome-session's
 /// APPLICATION phase (starting autostart apps) is the compositor's own
@@ -167,6 +157,9 @@ pub struct Client {
 pub struct Registry {
     inhibitors: Vec<Inhibitor>,
     clients: Vec<Client>,
+    /// `EndSessionResponse(is_ok, reason)` of the registered clients, by
+    /// client path; an answer goes with its client.
+    answers: HashMap<String, (bool, String)>,
     next_client: u32,
     /// `inhibitor_serial` in `gsm-inhibitor.c`: starts at 1, back to 1
     /// when it would turn negative as a signed 32-bit integer.
@@ -179,6 +172,7 @@ impl Default for Registry {
         Self {
             inhibitors: Vec::new(),
             clients: Vec::new(),
+            answers: HashMap::new(),
             next_client: 1,
             next_serial: 1,
             seed: std::collections::hash_map::RandomState::new()
@@ -204,21 +198,11 @@ impl Registry {
         if flags == 0 {
             return Err("Invalid inhibit flags");
         }
-        if self.inhibitors.len() >= MAX_INHIBITORS_TOTAL
-            || self
-                .inhibitors
-                .iter()
-                .filter(|i| i.bus_name == bus_name)
-                .count()
-                >= MAX_INHIBITORS_PER_SENDER
-        {
-            return Err("Too many inhibitors");
-        }
         let inhibitor = Inhibitor {
             path: self.next_inhibitor_path(),
             cookie: self.unique_cookie(),
-            app_id: clip(app_id, MAX_TEXT_BYTES).to_owned(),
-            reason: clip(reason, MAX_TEXT_BYTES).to_owned(),
+            app_id: app_id.to_owned(),
+            reason: reason.to_owned(),
             flags,
             bus_name: bus_name.to_owned(),
         };
@@ -245,29 +229,27 @@ impl Registry {
             path: self.next_inhibitor_path(),
             cookie: 0,
             app_id: client.app_id.clone(),
-            reason: clip(reason, MAX_TEXT_BYTES).to_owned(),
+            reason: reason.to_owned(),
             flags: FLAG_LOGOUT,
             bus_name: client.bus_name.clone(),
         }
     }
 
     /// `gsm_manager_register_client`: a client path `Client<N>`; an
-    /// empty startup id is generated.
+    /// empty startup id is generated. Ids longer than [`MAX_TEXT_BYTES`]
+    /// and more than [`MAX_CLIENTS_PER_SENDER`] clients are refused.
     pub fn register_client(
         &mut self,
         app_id: &str,
         startup_id: &str,
         bus_name: &str,
     ) -> Result<Client, &'static str> {
-        if self.clients.len() >= MAX_CLIENTS_TOTAL
-            || self
-                .clients
-                .iter()
-                .filter(|c| c.bus_name == bus_name)
-                .count()
-                >= MAX_CLIENTS_PER_SENDER
-        {
-            return Err("Too many registered clients");
+        if app_id.len() > MAX_TEXT_BYTES || startup_id.len() > MAX_TEXT_BYTES {
+            return Err("Unable to register client: id too long");
+        }
+        let held = self.clients.iter().filter(|c| c.bus_name == bus_name);
+        if held.count() >= MAX_CLIENTS_PER_SENDER {
+            return Err("Unable to register client: too many clients");
         }
         let serial = self.next_client;
         self.next_client = if serial >= i32::MAX as u32 {
@@ -277,11 +259,11 @@ impl Registry {
         };
         let client = Client {
             path: format!("{CLIENT_PREFIX}{serial}"),
-            app_id: clip(app_id, MAX_TEXT_BYTES).to_owned(),
+            app_id: app_id.to_owned(),
             startup_id: if startup_id.is_empty() {
                 format!("tuna-{serial}")
             } else {
-                clip(startup_id, MAX_TEXT_BYTES).to_owned()
+                startup_id.to_owned()
             },
             bus_name: bus_name.to_owned(),
         };
@@ -295,11 +277,33 @@ impl Registry {
             .clients
             .iter()
             .position(|c| c.path == path && c.bus_name == bus_name)?;
+        self.answers.remove(path);
         Some(self.clients.remove(at))
     }
 
-    pub fn has_client(&self, path: &str) -> bool {
-        self.clients.iter().any(|c| c.path == path)
+    /// Keep `client`'s `EndSessionResponse`, its reason cut to
+    /// [`MAX_TEXT_BYTES`]; nothing is kept for a client already gone.
+    fn answer(&mut self, client: &Client, is_ok: bool, reason: &str) {
+        if self.clients.contains(client) {
+            let reason = &reason[..reason.floor_char_boundary(MAX_TEXT_BYTES)];
+            self.answers
+                .insert(client.path.clone(), (is_ok, reason.to_owned()));
+        }
+    }
+
+    /// Those of `asked` still registered that have not answered.
+    fn unanswered(&self, asked: &[Client]) -> Vec<Client> {
+        asked
+            .iter()
+            .filter(|c| !self.answers.contains_key(&c.path) && self.clients.contains(c))
+            .cloned()
+            .collect()
+    }
+
+    /// Forget earlier answers and return the clients to ask.
+    fn ask_clients(&mut self) -> Vec<Client> {
+        self.answers.clear();
+        self.clients.clone()
     }
 
     pub fn clients(&self) -> Vec<Client> {
@@ -311,6 +315,9 @@ impl Registry {
             .into_iter()
             .partition(|c| c.bus_name == bus_name);
         self.clients = kept;
+        for client in &gone {
+            self.answers.remove(&client.path);
+        }
         gone
     }
 
@@ -589,8 +596,6 @@ struct Manager {
     /// Serial of the latest dialog opened: the shell shows one dialog,
     /// so a newer `Open` supersedes an older request still waiting.
     dialogs: Arc<AtomicU64>,
-    /// `EndSessionResponse`s of the registered clients, by client path.
-    answers: Answers,
     /// One of the `PHASE_*` values.
     phase: Arc<AtomicU8>,
     /// How long `EndSession` waits for the clients' answers.
@@ -617,8 +622,6 @@ type Ends = Arc<dyn Fn(EndSession) -> bool + Send + Sync>;
 fn really_ends(kind: EndSession) -> bool {
     kind == EndSession::Logout
 }
-
-type Answers = Arc<Mutex<HashMap<String, (bool, String)>>>;
 
 /// Reads the end-session policy: `(locked_down, logout_prompt)`.
 type Policy = Arc<dyn Fn() -> (bool, bool) + Send + Sync>;
@@ -652,11 +655,30 @@ impl Manager {
         self.share.publish(registry.inhibited_actions())
     }
 
+    /// Drop everything a caller that left the bus held.
+    async fn forget_sender(&self, server: &ObjectServer, emitter: &SignalEmitter<'_>, name: &str) {
+        let (gone, gone_clients, changed) = {
+            let Ok(mut registry) = self.registry.lock() else {
+                return;
+            };
+            if !registry.holds(name) {
+                return;
+            }
+            let gone = registry.vanished(name);
+            let gone_clients = registry.vanished_clients(name);
+            (gone, gone_clients, self.publish(&registry))
+        };
+        retire(server, emitter, &gone).await;
+        retire_clients(server, emitter, &gone_clients).await;
+        if changed {
+            let _ = self.inhibited_actions_changed(emitter).await;
+        }
+    }
+
     fn clients_handle(&self, conn: zbus::Connection) -> ClientsHandle {
         ClientsHandle {
             conn,
             registry: self.registry.clone(),
-            answers: self.answers.clone(),
             phase: self.phase.clone(),
             end_timeout: self.end_timeout,
             ends: self.ends.clone(),
@@ -682,13 +704,10 @@ impl Manager {
     /// `EndSessionResponse(false, reason)` within [`QUERY_TIMEOUT`] object.
     /// Each objection is exported as an inhibitor for the dialog.
     async fn query_end_session(&self, conn: &zbus::Connection, flags: u32) -> Vec<Inhibitor> {
-        if let Ok(mut answers) = self.answers.lock() {
-            answers.clear();
-        }
         let clients = self
             .registry
             .lock()
-            .map(|r| r.clients())
+            .map(|mut r| r.ask_clients())
             .unwrap_or_default();
         if clients.is_empty() {
             return Vec::new();
@@ -706,17 +725,22 @@ impl Manager {
         }
         let deadline = Instant::now() + QUERY_TIMEOUT;
         loop {
+            // A client that leaves is no longer waited for.
             let done = self
-                .answers
+                .registry
                 .lock()
-                .map(|a| clients.iter().all(|c| a.contains_key(&c.path)))
+                .map(|r| r.unanswered(&clients).is_empty())
                 .unwrap_or(true);
             if done || Instant::now() >= deadline {
                 break;
             }
             async_io::Timer::after(Duration::from_millis(10)).await;
         }
-        let answers = self.answers.lock().map(|a| a.clone()).unwrap_or_default();
+        let answers = self
+            .registry
+            .lock()
+            .map(|r| r.answers.clone())
+            .unwrap_or_default();
         let mut objections = Vec::new();
         for client in &clients {
             let Some((false, reason)) = answers.get(&client.path) else {
@@ -837,7 +861,7 @@ impl Manager {
 
 #[interface(name = "org.gnome.SessionManager")]
 impl Manager {
-    /// The four wire arguments plus zbus's injected header, server and emitter.
+    /// The four wire arguments plus zbus's injected header, connection, server and emitter.
     #[allow(clippy::too_many_arguments)]
     async fn inhibit(
         &self,
@@ -846,6 +870,7 @@ impl Manager {
         reason: &str,
         flags: u32,
         #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(object_server)] server: &ObjectServer,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<u32, ManagerError> {
@@ -870,6 +895,10 @@ impl Manager {
         }
         if changed {
             let _ = self.inhibited_actions_changed(&emitter).await;
+        }
+        if has_left(conn, &sender).await {
+            self.forget_sender(server, &emitter, &sender).await;
+            let _ = server.remove::<InhibitorNode, _>(path.as_str()).await;
         }
         Ok(cookie)
     }
@@ -904,6 +933,7 @@ impl Manager {
         app_id: &str,
         startup_id: &str,
         #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(object_server)] server: &ObjectServer,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<zbus::OwnedObjectPath, ManagerError> {
@@ -928,12 +958,16 @@ impl Manager {
                 ClientPrivateNode {
                     client,
                     registry: self.registry.clone(),
-                    answers: self.answers.clone(),
                 },
             )
             .await;
         if let Ok(added) = zbus::ObjectPath::try_from(path.as_str()) {
             let _ = Manager::client_added(&emitter, added).await;
+        }
+        if has_left(conn, &sender).await {
+            self.forget_sender(server, &emitter, &sender).await;
+            let _ = server.remove::<ClientNode, _>(path.as_str()).await;
+            let _ = server.remove::<ClientPrivateNode, _>(path.as_str()).await;
         }
         zbus::OwnedObjectPath::try_from(path)
             .map_err(|_| ManagerError::GeneralError("bad client path".into()))
@@ -957,9 +991,6 @@ impl Manager {
             .ok()
             .and_then(|mut r| r.unregister_client(client_id.as_str(), &sender));
         if let Some(gone) = gone {
-            if let Ok(mut answers) = self.answers.lock() {
-                answers.remove(&gone.path);
-            }
             retire_clients(server, &emitter, &[gone]).await;
         }
     }
@@ -1219,6 +1250,23 @@ async fn retire_clients(server: &ObjectServer, emitter: &SignalEmitter<'_>, gone
             let _ = Manager::client_removed(emitter, path).await;
         }
     }
+}
+
+/// Whether a caller has already left the bus. Calls and departures are
+/// handled on different tasks, so a caller that does not wait for its reply
+/// can be gone, its departure already handled, before what it asked for is
+/// stored. Asked after storing it: a later departure is still to come.
+async fn has_left(conn: &zbus::Connection, sender: &str) -> bool {
+    let reply = conn
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "NameHasOwner",
+            &(sender,),
+        )
+        .await;
+    reply.is_ok_and(|r| r.body().deserialize::<bool>().is_ok_and(|owned| !owned))
 }
 
 /// Unexport released inhibitors and announce their removal.
@@ -1600,7 +1648,6 @@ async fn open_dialog(
 struct ClientsHandle {
     conn: zbus::Connection,
     registry: Arc<Mutex<Registry>>,
-    answers: Answers,
     phase: Arc<AtomicU8>,
     end_timeout: Duration,
     ends: Ends,
@@ -1683,38 +1730,24 @@ impl ClientsHandle {
         let clients = self
             .registry
             .lock()
-            .map(|r| r.clients())
+            .map(|mut r| r.ask_clients())
             .unwrap_or_default();
         if !clients.is_empty() {
-            if let Ok(mut answers) = self.answers.lock() {
-                answers.clear();
-            }
             self.notify("EndSession", flags).await;
             let deadline = Instant::now() + self.end_timeout;
             loop {
                 // A client that leaves the bus is no longer waited for
                 // (`_disconnect_client` in the END_SESSION phase).
-                let present = self
+                let pending = self
                     .registry
                     .lock()
-                    .map(|r| r.clients())
-                    .unwrap_or_default();
-                let pending: Vec<String> = self
-                    .answers
-                    .lock()
-                    .map(|a| {
-                        clients
-                            .iter()
-                            .filter(|c| !a.contains_key(&c.path) && present.contains(c))
-                            .map(|c| c.app_id.clone())
-                            .collect()
-                    })
+                    .map(|r| r.unanswered(&clients))
                     .unwrap_or_default();
                 if pending.is_empty() {
                     break;
                 }
                 if Instant::now() >= deadline {
-                    for app_id in pending {
+                    for Client { app_id, .. } in pending {
                         eprintln!(
                             "tuna-compositor: session manager: client {app_id} failed to reply before timeout"
                         );
@@ -1775,7 +1808,6 @@ impl ClientNode {
 struct ClientPrivateNode {
     client: Client,
     registry: Arc<Mutex<Registry>>,
-    answers: Answers,
 }
 
 // The signals are sent by name, to the registering caller only; the
@@ -1795,16 +1827,8 @@ impl ClientPrivateNode {
                 "Only the registering caller may answer for its client".into(),
             ));
         }
-        let live = self
-            .registry
-            .lock()
-            .is_ok_and(|r| r.has_client(&self.client.path));
-        if !live {
-            return Ok(());
-        }
-        let reason = clip(reason, MAX_TEXT_BYTES).to_owned();
-        if let Ok(mut answers) = self.answers.lock() {
-            answers.insert(self.client.path.clone(), (is_ok, reason));
+        if let Ok(mut registry) = self.registry.lock() {
+            registry.answer(&self.client, is_ok, reason);
         }
         Ok(())
     }
@@ -1931,7 +1955,6 @@ fn serve_timed(
         .member("NameOwnerChanged")
         .path("/org/freedesktop/DBus")
         .build()?;
-    let answers: Answers = Arc::default();
     let mut departures = zbus::block_on(async {
         let departures =
             zbus::MessageStream::for_match_rule(rule, conn, NonZeroUsize::new(64)).await?;
@@ -1946,7 +1969,6 @@ fn serve_timed(
                     policy,
                     perform,
                     dialogs: Arc::default(),
-                    answers: answers.clone(),
                     phase: Arc::new(AtomicU8::new(PHASE_INITIALIZATION)),
                     end_timeout,
                     ends,
@@ -1976,42 +1998,14 @@ fn serve_timed(
                     // UnregisterRestore crashed (gnome-session watches its
                     // bus name the same way).
                     restore.change(|store| ((), store.vanished(&name)));
-                    let (gone, gone_clients, changed) = {
-                        let Ok(mut registry) = registry.lock() else {
-                            return;
-                        };
-                        if !registry.holds(&name) {
-                            continue;
-                        }
-                        let gone = registry.vanished(&name);
-                        let gone_clients = registry.vanished_clients(&name);
-                        (
-                            gone,
-                            gone_clients,
-                            share.publish(registry.inhibited_actions()),
-                        )
-                    };
-                    if !gone_clients.is_empty() {
-                        if let Ok(mut answers) = answers.lock() {
-                            for client in &gone_clients {
-                                answers.remove(&client.path);
-                            }
-                        }
-                    }
                     let Ok(manager) = conn.object_server().interface::<_, Manager>(PATH).await
                     else {
                         return;
                     };
-                    let emitter = manager.signal_emitter().clone();
-                    retire(conn.object_server(), &emitter, &gone).await;
-                    retire_clients(conn.object_server(), &emitter, &gone_clients).await;
-                    if changed {
-                        let _ = manager
-                            .get()
-                            .await
-                            .inhibited_actions_changed(&emitter)
-                            .await;
-                    }
+                    let emitter = manager.signal_emitter();
+                    let node = manager.get().await;
+                    node.forget_sender(conn.object_server(), emitter, &name)
+                        .await;
                 }
             });
         })
@@ -2230,7 +2224,6 @@ mod tests {
             policy: Arc::new(|| (false, true)),
             perform: Arc::new(|_| {}),
             dialogs: Arc::default(),
-            answers: Arc::default(),
             phase: Arc::new(AtomicU8::new(PHASE_INITIALIZATION)),
             end_timeout: END_SESSION_TIMEOUT,
             ends: Arc::new(|_| false),
@@ -2311,99 +2304,54 @@ mod tests {
     }
 
     #[test]
-    fn clients_and_strings_are_bounded_per_sender() {
+    fn clients_are_bounded_per_sender_and_by_id_length() {
         let mut registry = Registry::default();
-        let long = "x".repeat(MAX_TEXT_BYTES * 4);
-        let first = registry.register_client(&long, &long, ":1.1").unwrap();
-        assert_eq!(first.app_id.len(), MAX_TEXT_BYTES);
-        assert_eq!(first.startup_id.len(), MAX_TEXT_BYTES);
+        let longest = "x".repeat(MAX_TEXT_BYTES);
+        let long = "x".repeat(MAX_TEXT_BYTES + 1);
+        assert!(registry.register_client(&long, "", ":1.1").is_err());
+        assert!(registry.register_client("a", &long, ":1.1").is_err());
+        assert!(registry.clients().is_empty());
+        let first = registry
+            .register_client(&longest, &longest, ":1.1")
+            .unwrap();
         for _ in 1..MAX_CLIENTS_PER_SENDER {
-            registry.register_client("app", "id", ":1.1").unwrap();
+            registry.register_client("a", "", ":1.1").unwrap();
         }
-        assert!(registry.register_client("app", "id", ":1.1").is_err());
-        // Another sender still has its own quota; unregistering frees a slot.
-        assert!(registry.register_client("app", "id", ":1.2").is_ok());
-        assert!(registry.unregister_client(&first.path, ":1.1").is_some());
-        assert!(registry.register_client("app", "id", ":1.1").is_ok());
+        assert!(registry.register_client("a", "", ":1.1").is_err());
+        registry
+            .register_client("b", "", ":1.2")
+            .expect("another caller has its own bound");
+        registry.unregister_client(&first.path, ":1.1").unwrap();
+        registry
+            .register_client("a", "", ":1.1")
+            .expect("unregistering makes room");
     }
 
     #[test]
-    fn end_session_response_is_clipped_and_removed_with_its_client() {
-        let bus = TestBus::spawn();
-        let service = bus.connect();
-        let (perform, _performed) = recorder();
-        let policy: Policy = Arc::new(|| (false, true));
-        let registry = Arc::new(Mutex::new(Registry::default()));
-        let _watcher = serve_with(
-            &service,
-            registry.clone(),
-            Share::default(),
-            true,
-            policy,
-            perform,
-        )
-        .unwrap();
-        zbus::block_on(service.request_name(NAME)).unwrap();
-
-        let answers = zbus::block_on(async {
-            service
-                .object_server()
-                .interface::<_, Manager>(PATH)
-                .await
-                .unwrap()
-                .get()
-                .await
-                .answers
-                .clone()
-        });
-
-        let caller = bus.connect();
-        let manager = proxy(&caller, PATH, "org.gnome.SessionManager");
-        let long = "r".repeat(MAX_TEXT_BYTES * 4);
-        let c1: zbus::OwnedObjectPath =
-            zbus::block_on(manager.call("RegisterClient", &(long.as_str(), long.as_str())))
-                .unwrap();
-        let client_node = proxy(&caller, c1.as_str(), "org.gnome.SessionManager.Client");
-        let app_id: String = zbus::block_on(client_node.call("GetAppId", &())).unwrap();
-        let startup_id: String = zbus::block_on(client_node.call("GetStartupId", &())).unwrap();
-        assert_eq!(app_id.len(), MAX_TEXT_BYTES);
-        assert_eq!(startup_id.len(), MAX_TEXT_BYTES);
-
-        let priv1 = proxy(&caller, c1.as_str(), CLIENT_PRIVATE_IFACE);
-        zbus::block_on(priv1.call::<_, _, ()>("EndSessionResponse", &(false, long.as_str())))
-            .unwrap();
+    fn a_clients_answer_is_cut_and_goes_with_its_client() {
+        let mut registry = Registry::default();
+        let a = registry.register_client("a", "", ":1.1").unwrap();
+        let b = registry.register_client("b", "", ":1.2").unwrap();
+        // The cut never splits a character.
+        registry.answer(&a, false, &"é".repeat(MAX_TEXT_BYTES).replacen('é', "x", 1));
+        let (ok, reason) = &registry.answers[&a.path];
+        assert!(!ok);
+        assert_eq!(reason.len(), MAX_TEXT_BYTES - 1);
         assert_eq!(
-            answers
-                .lock()
-                .unwrap()
-                .get(c1.as_str())
-                .map(|(_, r)| r.len()),
-            Some(MAX_TEXT_BYTES)
+            registry.unanswered(&[a.clone(), b.clone()]),
+            vec![b.clone()]
         );
-        zbus::block_on(manager.call::<_, _, ()>(
-            "UnregisterClient",
-            &(zbus::ObjectPath::try_from(c1.as_str()).unwrap(),),
-        ))
-        .unwrap();
-        assert!(answers.lock().unwrap().is_empty());
+        registry.answer(&b, true, "");
 
-        // Leaving the bus also drops the client's answer.
-        let c2: zbus::OwnedObjectPath =
-            zbus::block_on(manager.call("RegisterClient", &("org.example.Two", ""))).unwrap();
-        let priv2 = proxy(&caller, c2.as_str(), CLIENT_PRIVATE_IFACE);
-        zbus::block_on(priv2.call::<_, _, ()>("EndSessionResponse", &(false, "busy"))).unwrap();
-        assert_eq!(answers.lock().unwrap().len(), 1);
-        // A proxy holds its connection alive, so the departure is only
-        // seen once every proxy on it is dropped; priv1 is still live
-        // from the first half of the test.
-        drop(priv1);
-        drop(priv2);
-        drop(client_node);
-        drop(manager);
-        drop(caller);
-        wait_until("departed client's answer removed", || {
-            registry.lock().unwrap().clients().is_empty() && answers.lock().unwrap().is_empty()
-        });
+        registry.unregister_client(&a.path, ":1.1").unwrap();
+        assert!(!registry.answers.contains_key(&a.path));
+        registry.vanished_clients(":1.2");
+        assert!(registry.answers.is_empty());
+        // An answer still on its way when the client left is not kept, and
+        // a client that left is not waited for.
+        registry.answer(&a, false, "late");
+        assert!(registry.answers.is_empty());
+        assert!(registry.unanswered(&[a, b]).is_empty());
     }
 
     #[test]
@@ -2946,7 +2894,137 @@ mod tests {
         assert!(clients.is_empty());
     }
 
+    /// #1472: a caller cannot size the manager's state: long ids and more
+    /// than 32 clients are refused, and an objection's reason is cut.
+    #[test]
+    fn a_bus_caller_cannot_register_or_answer_without_bound() {
+        let bus = TestBus::spawn();
+        let service = bus.connect();
+        let (perform, _performed) = recorder();
+        let policy: Policy = Arc::new(|| (false, true));
+        let registry = Arc::new(Mutex::new(Registry::default()));
+        let _watcher =
+            serve_with(&service, registry, Share::default(), true, policy, perform).unwrap();
+        zbus::block_on(service.request_name(NAME)).unwrap();
+        let (shell, opened) = fake_shell(&bus);
+
+        let client = bus.connect();
+        let manager = proxy(&client, PATH, "org.gnome.SessionManager");
+        let register = |app_id: &str, startup_id: &str| {
+            zbus::block_on(
+                manager
+                    .call::<_, _, zbus::OwnedObjectPath>("RegisterClient", &(app_id, startup_id)),
+            )
+        };
+        let long = "x".repeat(1 << 20);
+        for (app_id, startup_id) in [(long.as_str(), ""), ("org.example.A", long.as_str())] {
+            assert_eq!(
+                error_name(register(app_id, startup_id).map(|_| ())),
+                "org.gnome.SessionManager.GeneralError"
+            );
+        }
+        let ids: Vec<_> = (0..32)
+            .map(|_| register("org.example.A", "").unwrap())
+            .collect();
+        assert_eq!(
+            error_name(register("org.example.A", "").map(|_| ())),
+            "org.gnome.SessionManager.GeneralError"
+        );
+
+        // Unregistering makes room again; one client is left to object.
+        for id in &ids {
+            zbus::block_on(manager.call::<_, _, ()>("UnregisterClient", &(id,))).unwrap();
+        }
+        let id = register("org.example.A", "").unwrap();
+        let responder = client.clone();
+        std::thread::spawn(move || {
+            zbus::block_on(async {
+                let mut stream = zbus::MessageStream::from(&responder);
+                while let Some(Ok(message)) = stream.next().await {
+                    if message.header().member().map(|m| m.as_str()) == Some("QueryEndSession") {
+                        let _ = proxy(&responder, id.as_str(), CLIENT_PRIVATE_IFACE)
+                            .call::<_, _, ()>("EndSessionResponse", &(false, long.as_str()))
+                            .await;
+                    }
+                }
+            });
+        });
+        let reboot = call_in_thread(&bus, "Reboot", None);
+        wait_until("Reboot's dialog", || opened.lock().unwrap().len() == 1);
+        let listed = opened.lock().unwrap()[0].3.clone();
+        assert_eq!(listed.len(), 1, "a long reason still objects");
+        let objection = proxy(&shell, &listed[0], "org.gnome.SessionManager.Inhibitor");
+        let reason: String = zbus::block_on(objection.call("GetReason", &())).unwrap();
+        assert_eq!(reason, "x".repeat(1024));
+        answer(&shell, "Canceled");
+        assert_eq!(error_name(reboot.join().unwrap()), CANCELLED);
+    }
+
     type Heard = Arc<Mutex<Vec<(String, Option<u32>, Instant)>>>;
+
+    /// Callers that send a request and leave at once, without waiting for
+    /// the reply: the departure may be handled before the request, and what
+    /// the request then stored must go all the same.
+    #[test]
+    fn a_caller_gone_before_its_request_is_handled_leaves_nothing() {
+        let bus = TestBus::spawn();
+        let service = bus.connect();
+        let (perform, _performed) = recorder();
+        let policy: Policy = Arc::new(|| (false, true));
+        let registry = Arc::new(Mutex::new(Registry::default()));
+        let _watcher = serve_with(
+            &service,
+            registry.clone(),
+            Share::default(),
+            true,
+            policy,
+            perform,
+        )
+        .unwrap();
+        zbus::block_on(service.request_name(NAME)).unwrap();
+
+        let witness = bus.connect();
+        let manager = proxy(&witness, PATH, "org.gnome.SessionManager");
+        let mut left = Vec::new();
+        for _ in 0..100 {
+            let caller = bus.connect();
+            let requests = proxy(&caller, PATH, "org.gnome.SessionManager");
+            zbus::block_on(async {
+                for _ in 0..4 {
+                    requests
+                        .call_noreply("RegisterClient", &("org.example.Gone", ""))
+                        .await
+                        .unwrap();
+                    requests
+                        .call_noreply("Inhibit", &("org.example.Gone", 0u32, "busy", FLAG_IDLE))
+                        .await
+                        .unwrap();
+                }
+            });
+            left.push(caller.unique_name().unwrap().to_string());
+            drop(requests);
+            let _ = zbus::block_on(caller.close());
+        }
+        // Answered after everything sent before it was at least received.
+        let _: bool = zbus::block_on(manager.call("IsInhibited", &(FLAG_IDLE,))).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        wait_until("nothing kept for callers that left", || {
+            let registry = registry.lock().unwrap();
+            !left.iter().any(|name| registry.holds(name))
+        });
+        let clients: Vec<zbus::OwnedObjectPath> =
+            zbus::block_on(manager.call("GetClients", &())).unwrap();
+        assert!(clients.is_empty());
+        assert!(!zbus::block_on(manager.call::<_, _, bool>("IsInhibited", &(FLAG_IDLE,))).unwrap());
+
+        // Nor are their objects still exported.
+        let node: String = zbus::block_on(
+            proxy(&witness, PATH, "org.freedesktop.DBus.Introspectable").call("Introspect", &()),
+        )
+        .unwrap();
+        assert!(!node.contains("node name=\"Client"), "{node}");
+        assert!(!node.contains("node name=\"Inhibitor"), "{node}");
+    }
 
     /// Each end carried out: when, and whether a newcomer then saw the
     /// session running and how its `RegisterClient` failed.

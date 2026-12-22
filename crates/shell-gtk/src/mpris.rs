@@ -8,7 +8,7 @@
 //! `enable`, and on the lock screen `show-in-lock-screen` as well.
 //! Clicking it in the calendar raises the player ([`raise_target`]).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
@@ -25,7 +25,8 @@ const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
-/// Most MPRIS names tracked simultaneously and most playable players shown.
+/// Most MPRIS names tracked simultaneously ([`Roster`]) and most playable
+/// players shown.
 const MAX_TRACKED_PLAYERS: usize = 32;
 const MAX_SHOWN_PLAYERS: usize = 8;
 /// Longest display string kept per track field or player identity, in bytes.
@@ -44,6 +45,101 @@ fn clip(text: &str, max: usize) -> &str {
         end -= 1;
     }
     &text[..end]
+}
+
+/// The properties [`Mpris`] reads. A player's proxies keep no other
+/// ([`trim`]).
+const PROPERTIES: [&str; 8] = [
+    "Identity",
+    "DesktopEntry",
+    "CanRaise",
+    "CanPlay",
+    "CanGoPrevious",
+    "CanGoNext",
+    "PlaybackStatus",
+    "Metadata",
+];
+
+/// `value` cut to what the shell shows, for the proxy to keep: strings to
+/// [`MAX_NAME_BYTES`], `Metadata` to its [`track`]. `None` when it fits as
+/// it is.
+fn trimmed(value: &glib::Variant) -> Option<glib::Variant> {
+    if let Some(text) = value.str() {
+        return (text.len() > MAX_NAME_BYTES).then(|| clip(text, MAX_NAME_BYTES).to_variant());
+    }
+    if value.size() <= MAX_NAME_BYTES {
+        return None;
+    }
+    let track = track(Some(value));
+    let kept = glib::VariantDict::new(None);
+    kept.insert("xesam:title", track.title);
+    kept.insert("xesam:artist", track.artists);
+    kept.insert("mpris:artUrl", track.cover_url);
+    Some(kept.end())
+}
+
+/// Bound what a player's proxy caches of the properties it sent.
+fn trim(proxy: &gio::DBusProxy) {
+    for name in proxy.cached_property_names() {
+        if !PROPERTIES.contains(&name.as_str()) {
+            proxy.set_cached_property(&name, None);
+        } else if let Some(value) = proxy.cached_property(&name).as_ref().and_then(trimmed) {
+            proxy.set_cached_property(&name, Some(&value));
+        }
+    }
+}
+
+/// The players on the bus, at most [`MAX_TRACKED_PLAYERS`]. A name that
+/// finds no room is not forgotten: [`leave`](Roster::leave) asks for the
+/// bus's names again once there is some.
+struct Roster<T> {
+    held: HashMap<String, (u64, T)>,
+    /// The last serial given out: newer players sit above older ones
+    /// (`insert_child_at_index(message, 0)`).
+    serial: u64,
+    /// A name on the bus may have been left out.
+    missed: bool,
+}
+
+impl<T> Default for Roster<T> {
+    fn default() -> Self {
+        Self {
+            held: HashMap::new(),
+            serial: 0,
+            missed: false,
+        }
+    }
+}
+
+impl<T> Roster<T> {
+    /// Admit `name`, returning its serial; `None` when it is held already
+    /// or there is no room. A newcomer takes the place of the oldest
+    /// player that is `idle` (shown nowhere) when there is one.
+    fn join(&mut self, name: &str, value: T, idle: impl Fn(&T) -> bool) -> Option<u64> {
+        if self.held.contains_key(name) {
+            return None;
+        }
+        if self.held.len() >= MAX_TRACKED_PLAYERS {
+            self.missed = true;
+            let oldest = self
+                .held
+                .iter()
+                .filter(|(_, (_, value))| idle(value))
+                .min_by_key(|(_, (serial, _))| *serial)
+                .map(|(name, _)| name.clone())?;
+            self.held.remove(&oldest);
+        }
+        self.serial += 1;
+        self.held.insert(name.to_owned(), (self.serial, value));
+        Some(self.serial)
+    }
+
+    /// `name` left the bus. Whether it was held, and whether to list the
+    /// bus's names again for those left out.
+    fn leave(&mut self, name: &str) -> (bool, bool) {
+        let held = self.held.remove(name).is_some();
+        (held, held && std::mem::take(&mut self.missed))
+    }
 }
 
 /// What a player's `Metadata` says about its track, validated as
@@ -144,15 +240,20 @@ pub struct MediaPlayer {
     pub policy: SourcePolicy,
 }
 
+#[derive(Default)]
 struct Player {
-    /// Insertion order: newer players sit above older ones
-    /// (`insert_child_at_index(message, 0)`).
-    serial: u64,
     root: Option<gio::DBusProxy>,
     player: Option<gio::DBusProxy>,
 }
 
 impl Player {
+    /// Answered, and cannot play: shown nowhere.
+    fn idle(&self) -> bool {
+        self.player
+            .as_ref()
+            .is_some_and(|proxy| !flag(proxy, "CanPlay"))
+    }
+
     /// A non-empty string property of `org.mpris.MediaPlayer2`.
     fn root_string(&self, key: &str) -> Option<String> {
         self.root
@@ -173,8 +274,7 @@ fn flag(proxy: &gio::DBusProxy, key: &str) -> bool {
 }
 
 pub struct Mpris {
-    players: RefCell<HashMap<String, Player>>,
-    serial: Cell<u64>,
+    players: RefCell<Roster<Player>>,
     /// Told when what the players show may have changed: the calendar's
     /// message list and the lock screen.
     changed: RefCell<Vec<Rc<dyn Fn()>>>,
@@ -190,7 +290,6 @@ impl Mpris {
     pub fn start() -> Rc<Self> {
         let mpris = Rc::new(Self {
             players: RefCell::default(),
-            serial: Cell::new(0),
             changed: RefCell::default(),
             policy: GioPolicyStore::new(),
             watched: RefCell::default(),
@@ -245,6 +344,11 @@ impl Mpris {
         );
         // The subscription lives as long as the shell.
         std::mem::forget(sub);
+        self.list(conn);
+    }
+
+    /// Follow the players already on the bus, as far as there is room.
+    fn list(self: &Rc<Self>, conn: &gio::DBusConnection) {
         let weak = Rc::downgrade(self);
         let list_conn = conn.clone();
         conn.call(
@@ -258,14 +362,17 @@ impl Mpris {
             -1,
             None::<&gio::Cancellable>,
             move |reply| {
-                let (Some(mpris), Ok(reply)) = (weak.upgrade(), reply) else {
+                let Some(mpris) = weak.upgrade() else {
                     return;
                 };
-                let Some((names,)) = reply.get::<(Vec<String>,)>() else {
+                let names = reply.ok().and_then(|r| r.get::<(Vec<String>,)>());
+                let Some((names,)) = names else {
+                    mpris.players.borrow_mut().missed = true;
                     return;
                 };
                 for name in names.iter().filter(|n| n.starts_with(PREFIX)) {
-                    mpris.add(&list_conn, name);
+                    // Only a player that has just started takes a place.
+                    mpris.add(&list_conn, name, |_| false);
                 }
             },
         );
@@ -282,32 +389,36 @@ impl Mpris {
         if !name.starts_with(PREFIX) {
             return;
         }
-        if old && self.players.borrow_mut().remove(name).is_some() {
+        let (left, relist) = if old {
+            self.players.borrow_mut().leave(name)
+        } else {
+            (false, false)
+        };
+        if left {
             self.emit();
         }
         if new {
-            self.add(conn, name);
+            self.add(conn, name, Player::idle);
+        }
+        if relist {
+            self.list(conn);
         }
     }
 
     /// `_addPlayer`: both proxies load asynchronously, as GNOME's do.
-    fn add(self: &Rc<Self>, conn: &gio::DBusConnection, name: &str) {
-        {
-            let players = self.players.borrow();
-            if players.contains_key(name) || players.len() >= MAX_TRACKED_PLAYERS {
-                return;
-            }
-        }
-        let serial = self.serial.get() + 1;
-        self.serial.set(serial);
-        self.players.borrow_mut().insert(
-            name.to_owned(),
-            Player {
-                serial,
-                root: None,
-                player: None,
-            },
-        );
+    fn add(
+        self: &Rc<Self>,
+        conn: &gio::DBusConnection,
+        name: &str,
+        makes_room: impl Fn(&Player) -> bool,
+    ) {
+        let joined = self
+            .players
+            .borrow_mut()
+            .join(name, Player::default(), makes_room);
+        let Some(serial) = joined else {
+            return;
+        };
         for interface in [ROOT, PLAYER] {
             let weak = Rc::downgrade(self);
             let name_owned = name.to_owned();
@@ -338,11 +449,15 @@ impl Mpris {
     ) {
         {
             let mut players = self.players.borrow_mut();
-            let Some(player) = players.get_mut(name).filter(|p| p.serial == serial) else {
+            let Some((_, player)) = players.held.get_mut(name).filter(|p| p.0 == serial) else {
                 return;
             };
+            trim(&proxy);
             let weak: Weak<Self> = Rc::downgrade(self);
-            proxy.connect_local("g-properties-changed", false, move |_| {
+            proxy.connect_local("g-properties-changed", false, move |values| {
+                if let Some(Ok(proxy)) = values.first().map(|v| v.get::<gio::DBusProxy>()) {
+                    trim(&proxy);
+                }
                 if let Some(mpris) = weak.upgrade() {
                     mpris.emit();
                 }
@@ -373,9 +488,9 @@ impl Mpris {
     /// watched, so a change applies at once.
     pub fn players(self: &Rc<Self>) -> Vec<MediaPlayer> {
         let players = self.players.borrow();
-        let can_play = listed(players.iter().filter_map(|(name, player)| {
+        let can_play = listed(players.held.iter().filter_map(|(name, (serial, player))| {
             let proxy = player.player.as_ref()?;
-            Some((player.serial, flag(proxy, "CanPlay"), (name, player, proxy)))
+            Some((*serial, flag(proxy, "CanPlay"), (name, player, proxy)))
         }));
         let mut shown = Vec::with_capacity(can_play.len());
         let mut apps_seen: Vec<String> = Vec::new();
@@ -462,7 +577,11 @@ impl Mpris {
     /// `previous()`, `playPause()`, `next()` on the named player.
     pub fn act(&self, bus_name: &str, action: MediaAction) {
         let players = self.players.borrow();
-        let Some(proxy) = players.get(bus_name).and_then(|p| p.player.as_ref()) else {
+        let Some(proxy) = players
+            .held
+            .get(bus_name)
+            .and_then(|(_, p)| p.player.as_ref())
+        else {
             return;
         };
         let method = match action {
@@ -492,7 +611,7 @@ impl Mpris {
         // the compositor, and either may come back here.
         let (target, root) = {
             let players = self.players.borrow();
-            let Some(player) = players.get(bus_name) else {
+            let Some((_, player)) = players.held.get(bus_name) else {
                 return;
             };
             let can_raise = player
@@ -652,5 +771,202 @@ mod tests {
         let shown = listed(players);
         assert_eq!(shown.len(), MAX_SHOWN_PLAYERS);
         assert_eq!(shown[0], MAX_SHOWN_PLAYERS as u64 + 10);
+    }
+
+    #[test]
+    fn a_player_left_out_at_the_cap_is_found_once_names_leave() {
+        let never = |_: &bool| false;
+        let mut roster = Roster::default();
+        for i in 0..MAX_TRACKED_PLAYERS {
+            assert!(roster.join(&format!("flood{i}"), false, never).is_some());
+        }
+        assert_eq!(roster.join("flood0", false, never), None, "already held");
+        assert_eq!(roster.leave("flood0"), (true, false), "nobody was left out");
+        assert!(roster.join("flood0", false, never).is_some());
+
+        assert_eq!(roster.join("music", false, never), None);
+        assert_eq!(roster.held.len(), MAX_TRACKED_PLAYERS);
+        assert_eq!(roster.leave("unknown"), (false, false), "no room yet");
+        assert_eq!(roster.leave("flood1"), (true, true), "list the bus again");
+        // What that listing does: the player that was left out gets in.
+        assert!(roster.join("music", false, never).is_some());
+        assert_eq!(roster.leave("flood2"), (true, false));
+    }
+
+    #[test]
+    fn a_newcomer_takes_the_place_of_the_oldest_player_that_cannot_play() {
+        let idle = |can_play: &bool| !can_play;
+        let mut roster = Roster::default();
+        for i in 0..MAX_TRACKED_PLAYERS {
+            roster.join(&format!("p{i}"), i != 3 && i != 5, idle);
+        }
+        assert!(roster.join("music", true, idle).is_some());
+        assert!(!roster.held.contains_key("p3") && roster.held.contains_key("p5"));
+        assert_eq!(roster.held.len(), MAX_TRACKED_PLAYERS);
+        // The one that made way is looked for again too.
+        assert_eq!(roster.leave("p0"), (true, true));
+    }
+
+    #[test]
+    fn a_proxy_keeps_no_more_than_is_shown() {
+        assert_eq!(trimmed(&"Music".to_variant()), None);
+        assert_eq!(trimmed(&true.to_variant()), None);
+        let long = "x".repeat(MAX_NAME_BYTES * 4);
+        let kept = trimmed(&long.to_variant()).unwrap();
+        assert_eq!(kept.str().unwrap().len(), MAX_NAME_BYTES);
+
+        let small = metadata(&[("xesam:title", "Song".to_variant())]);
+        assert_eq!(trimmed(&small), None);
+        let big = metadata(&[
+            ("xesam:title", "Song".to_variant()),
+            ("xesam:artist", vec![long.clone(); 40].to_variant()),
+            ("xesam:asText", long.to_variant()),
+        ]);
+        let kept = trimmed(&big).unwrap();
+        assert!(kept.size() < 2 * MAX_ARTISTS * MAX_TEXT_BYTES);
+        assert_eq!(track(Some(&kept)), track(Some(&big)));
+    }
+
+    struct Bus(std::process::Child, String);
+
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn private_bus() -> Option<Bus> {
+        use std::io::BufRead;
+        let mut child = std::process::Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .ok()?;
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take()?)
+            .read_line(&mut line)
+            .ok()?;
+        Some(Bus(child, line.trim().to_owned()))
+    }
+
+    fn connect(address: &str) -> gio::DBusConnection {
+        gio::DBusConnection::for_address_sync(
+            address,
+            gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+            None,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap()
+    }
+
+    fn spin_until(what: &str, check: impl Fn() -> bool) {
+        let context = glib::MainContext::ref_thread_default();
+        let started = std::time::Instant::now();
+        while !check() {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(20),
+                "{what} never happened"
+            );
+            context.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// A player on its own connection, its title over the text bound.
+    fn player_on(address: &str, name: &str) -> gio::DBusConnection {
+        let conn = connect(address);
+        let info = gio::DBusNodeInfo::for_xml(
+            r#"<node><interface name="org.mpris.MediaPlayer2.Player">
+                 <property name="CanPlay" type="b" access="read"/>
+                 <property name="Metadata" type="a{sv}" access="read"/>
+                 <property name="Junk" type="s" access="read"/>
+               </interface></node>"#,
+        )
+        .unwrap()
+        .lookup_interface(PLAYER)
+        .unwrap();
+        let title = format!("{name} {}", "x".repeat(MAX_NAME_BYTES * 4));
+        let _ = conn
+            .register_object(PATH, &info)
+            .property(move |_, _, _, _, property| match property {
+                "CanPlay" => true.to_variant(),
+                "Junk" => title.to_variant(),
+                _ => metadata(&[("xesam:title", title.to_variant())]),
+            })
+            .build()
+            .unwrap();
+        conn.call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "RequestName",
+            Some(&(format!("{PREFIX}{name}"), 4_u32).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+        conn
+    }
+
+    /// Over a private bus: a flood of players is followed up to the cap
+    /// with what they sent cut, and the user's player that started
+    /// meanwhile is followed once some of them leave.
+    #[test]
+    fn a_player_started_during_a_flood_is_followed_after_it() {
+        let Some(bus) = private_bus() else {
+            eprintln!("skipped: no dbus-daemon");
+            return;
+        };
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let mpris = Rc::new(Mpris {
+                    players: RefCell::default(),
+                    changed: RefCell::default(),
+                    policy: GioPolicyStore::new(),
+                    watched: RefCell::default(),
+                });
+                let shell = connect(&bus.1);
+                mpris.attach(&shell);
+                let loaded = || {
+                    let players = mpris.players.borrow();
+                    players
+                        .held
+                        .values()
+                        .filter(|(_, p)| p.root.is_some() && p.player.is_some())
+                        .count()
+                };
+                let follows = |name: &str| {
+                    let players = mpris.players.borrow();
+                    players.held.contains_key(&format!("{PREFIX}{name}"))
+                };
+                let mut flood: Vec<_> = (0..MAX_TRACKED_PLAYERS)
+                    .map(|i| player_on(&bus.1, &format!("flood{i}")))
+                    .collect();
+                spin_until("the flood followed", || loaded() == MAX_TRACKED_PLAYERS);
+                for (_, player) in mpris.players.borrow().held.values() {
+                    let proxy = player.player.as_ref().unwrap();
+                    assert!(proxy.cached_property("Junk").is_none());
+                    assert!(proxy.cached_property("Metadata").unwrap().size() < MAX_NAME_BYTES);
+                    assert!(!player.idle(), "what the shell reads is kept");
+                }
+
+                let _music = player_on(&bus.1, "music");
+                spin_until("the player left out", || mpris.players.borrow().missed);
+                assert!(!follows("music"));
+                assert_eq!(loaded(), MAX_TRACKED_PLAYERS);
+
+                flood
+                    .pop()
+                    .unwrap()
+                    .close_sync(None::<&gio::Cancellable>)
+                    .unwrap();
+                spin_until("the player followed after all", || follows("music"));
+                assert_eq!(mpris.players.borrow().held.len(), MAX_TRACKED_PLAYERS);
+            })
+            .unwrap();
     }
 }
