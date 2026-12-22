@@ -242,8 +242,7 @@ output's; `outputs` has the same ones for every output, by name.
 
 - **Unit tests.**
   - `cargo test -p tuna-compositor --lib mosaic_layout`: the
-    algorithm, shrinking by recency, overflow, re-layout, keyboard
-    neighbours and swaps, and determinism.
+    algorithm, shrinking by recency, overflow, re-layout and determinism.
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
     overflow window, and does nothing in scroll mode. Dialogs move with

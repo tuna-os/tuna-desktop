@@ -51,8 +51,6 @@
 
 use std::cmp::Ordering;
 
-use tuna_shell_control::Direction;
-
 /// Scores closer than this are a tie.
 const SCORE_EPSILON: f64 = 1e-9;
 
@@ -223,6 +221,8 @@ impl Default for Layout {
         }
     }
 }
+
+use tuna_shell_control::Direction;
 
 impl Layout {
     /// The tiled windows shelf by shelf as they stand on screen, which is
