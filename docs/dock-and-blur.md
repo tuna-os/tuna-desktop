@@ -179,9 +179,10 @@ G-DOCK-INDICATOR, G-DOCK-BADGE, G-DOCK-PLACES, G-DOCK-ANIMATION
 The shell blur (`crates/shell-gtk/src/blur.rs`) makes the top bar, the
 dash (and with it the dock), quick settings, the shell's menus, the date
 menu, notification banners, OSDs, the Alt+Tab switcher, the shell's
-dialogs and app folders translucent over a CSS `backdrop-filter`, and
-has the compositor draw the overview's backdrop as the wallpaper blurred
-(`SetOverviewBlur`, control protocol 0.81). GTK 4.24 sends that as an ext-background-effect-v1 blur
+dialogs, IBus candidates, the on-screen keyboard and app folders
+translucent over a CSS `backdrop-filter`, and has the compositor draw the
+overview's backdrop as the wallpaper blurred (`SetOverviewBlur`, control
+protocol 0.81). GTK 4.24 sends that as an ext-background-effect-v1 blur
 region, and the compositor blurs behind it as Mutter 51 does
 (`crates/compositor/src/background_blur.rs`). Apps that ask for a blur
 region themselves get it the same way.
@@ -216,7 +217,7 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | `panel unblur-in-overview` | Always: the bar is see-through in the overview, as GNOME draws it |
 | `dash-to-dock blur` | `dash`: the overview's dash and the dock outside the overview |
 | `popup blur-quick-settings` | `quick-settings` (and `popup blur`) |
-| `popup blur`, `blur-menus`, `blur-calendar`, `blur-notifications`, `blur-osds`, `blur-switchers`, `blur-dialogs` | `popups`: each pop-up is blurred while `popups`, the extension's `popup blur` and its own `blur-*` switch are all on. Not yet: the IBus candidate popup, the on-screen keyboard, the screenshot UI, the window switcher's full-screen vignette |
+| `popup blur`, `blur-menus`, `blur-calendar`, `blur-notifications`, `blur-osds`, `blur-switchers`, `blur-dialogs`, `blur-candidates`, `blur-keyboard` | `popups`: each pop-up is blurred while `popups`, the extension's `popup blur` and its own `blur-*` switch are all on. Includes the IBus candidate popup and on-screen keyboard; not yet: the screenshot UI, resize popup, dimmed backdrop behind modal dialogs, the window switcher's full-screen vignette |
 | `panel blur`, `dash-to-dock blur`, `appfolder blur`, `overview blur` | Read at the extension's paths with Tuna's keys: a part is blurred when both are on (`crates/shell-gtk/src/blur_my_shell.rs`) |
 | `dash-to-dock style-dash-to-dock` | 0 (transparent): the dock keeps only the tint its running dots need for 3:1. Other styles keep the dash's tint |
 | `sigma`, `brightness` | Honoured, as `org.tuna.shell.blur-my-shell` at the extension's root path with its key names and types, for the shell's own surfaces (bar, dash and dock, quick settings and menus) and the windows of `applications`: the blur radius is twice `sigma` (at most 200), and the blurred backdrop is multiplied by `brightness`. Tuna's defaults differ: `sigma` 12 and `brightness` 1 are Mutter's own blur (Blur my Shell's are 30 and 0.6), as the shell's tints already darken it. Apps that ask for a region themselves keep Mutter's look |
@@ -245,14 +246,20 @@ Shell's switch or Tuna's `overview` key turns it off; frame
 `blur-apps-overview.png`). The shell sends the look with `SetBlurStyle`
 (control protocol 0.72) and the overview's with `SetOverviewBlur` (0.81).
 The pop-ups' rules, their tints at any brightness and the extension's
-switches are unit-tested (`blur::tests`, `blur_my_shell::tests`); their
-blur regions need GTK 4.24, which the gtk-shell lane does not have. The
-blur-parity lane's shell capture (`tests/blur-reference/run-shell.sh`,
+switches are unit-tested, including
+`blur::tests::candidate_and_keyboard_rules_follow_switches_and_keep_wcag_contrast`
+and
+`blur_my_shell::tests::candidate_and_keyboard_popup_switches_match_the_extension`;
+their blur regions need GTK 4.24, which the gtk-shell lane does not have.
+The blur-parity lane's shell capture (`tests/blur-reference/run-shell.sh`,
 GTK 4.24) proves them: G-SHELL-BLUR-MENU (the date menu's popup, listed in
 its layer's `popups[]` in the compositor's state snapshot, commits a
-region and smooths the stripes) and G-SHELL-BLUR-BANNER (a notification
+region and smooths the stripes), G-SHELL-BLUR-BANNER (a notification
 makes `tuna-shell-banners` commit a region, white text keeps 4.5:1, and
-`blur-my-shell/popup blur-notifications false` removes the region).
+`blur-my-shell/popup blur-notifications false` removes the region), and
+G-SHELL-BLUR-OSK (the `tuna-osk` layer commits a region, white text keeps
+4.5:1, and `blur-my-shell/popup blur-keyboard false` or disabling the blur live
+removes it).
 
 Follow-up work is tracked in [parity-ledger.md](parity-ledger.md) row
 P-EX-02.

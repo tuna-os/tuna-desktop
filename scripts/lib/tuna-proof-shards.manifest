@@ -77,9 +77,11 @@ gtk-shell	assertions.txt	G-DND-TOUCH
 gtk-shell	assertions.txt	G-DND-WINDOW-SWITCH
 gtk-shell	assertions.txt	G-EDGE-RESISTANCE
 gtk-shell	assertions.txt	G-EDGE-TILING-OFF
+gtk-shell	assertions.txt	G-END-SESSION-ACCOUNT-LIVE
 gtk-shell	assertions.txt	G-END-SESSION-ASYNC
 gtk-shell	assertions.txt	G-END-SESSION-BATTERY
 gtk-shell	assertions.txt	G-END-SESSION-BOOT-OPTIONS
+gtk-shell	assertions.txt	G-END-SESSION-CLIENTS
 gtk-shell	assertions.txt	G-END-SESSION-LOGOUT
 gtk-shell	assertions.txt	G-END-SESSION-POWEROFF
 gtk-shell	assertions.txt	G-END-SESSION-REALNAME
@@ -303,6 +305,7 @@ gtk-shell	assertions.txt	G-SHELL-CAIRO
 gtk-shell	assertions.txt	G-SHELL-STABLE
 gtk-shell	assertions.txt	G-SHORTCUT-CONSENT
 gtk-shell	assertions.txt	G-SIZE-CHANGE-ANIM
+gtk-shell	assertions.txt	G-SOUND-ALERT-THEME
 gtk-shell	assertions.txt	G-STARTUP-REVEAL
 gtk-shell	assertions.txt	G-SUSPEND-LOCK
 gtk-shell	assertions.txt	G-SWIPE-APPGRID
@@ -458,6 +461,7 @@ gtk-shell	dock/assertions.txt	G-DOCK-STRUT
 gtk-shell	dock/assertions.txt	G-DOCK-VISIBLE
 gtk-shell	dock/assertions.txt	G-SHELL-CAIRO
 gtk-shell	dock/assertions.txt	G-SHELL-STABLE
+gtk-shell	end-session-users/assertions.txt	END-SESSION-USERS-PROMPT
 gtk-shell	greeter/assertions.txt	G-GREETER-A11Y-MENU
 gtk-shell	greeter/assertions.txt	G-GREETER-ACCESS-DENIED
 gtk-shell	greeter/assertions.txt	G-GREETER-CAPS-LOCK
@@ -698,6 +702,7 @@ gtk-shell	slow-portal/assertions.txt	P-SHELL-NAME
 gtk-shell	slow-portal/assertions.txt	P-SLOW-PORTAL
 gtk-shell	sound-alerts/assertions.txt	G-QS-VOLUME-FEEDBACK
 gtk-shell	sound-alerts/assertions.txt	G-SHELL-CAIRO
+gtk-shell	sound-alerts/assertions.txt	G-SOUND-ALERT-THEME
 gtk-shell	sound-alerts/assertions.txt	G-VISUAL-BELL
 gtk-shell	sound-alerts/assertions.txt	G-X11-BELL
 gtk-shell	sound-alerts/assertions.txt	G-XSETTINGS-SOUNDS
@@ -858,9 +863,11 @@ tuna-deb-installed-proof	controls/assertions.txt	G-DND-TOUCH
 tuna-deb-installed-proof	controls/assertions.txt	G-DND-WINDOW-SWITCH
 tuna-deb-installed-proof	controls/assertions.txt	G-EDGE-RESISTANCE
 tuna-deb-installed-proof	controls/assertions.txt	G-EDGE-TILING-OFF
+tuna-deb-installed-proof	controls/assertions.txt	G-END-SESSION-ACCOUNT-LIVE
 tuna-deb-installed-proof	controls/assertions.txt	G-END-SESSION-ASYNC
 tuna-deb-installed-proof	controls/assertions.txt	G-END-SESSION-BATTERY
 tuna-deb-installed-proof	controls/assertions.txt	G-END-SESSION-BOOT-OPTIONS
+tuna-deb-installed-proof	controls/assertions.txt	G-END-SESSION-CLIENTS
 tuna-deb-installed-proof	controls/assertions.txt	G-END-SESSION-LOGOUT
 tuna-deb-installed-proof	controls/assertions.txt	G-END-SESSION-POWEROFF
 tuna-deb-installed-proof	controls/assertions.txt	G-END-SESSION-REALNAME
@@ -1084,6 +1091,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SETTINGS-POINTER
 tuna-deb-installed-proof	controls/assertions.txt	G-SHELL-STABLE
 tuna-deb-installed-proof	controls/assertions.txt	G-SHORTCUT-CONSENT
 tuna-deb-installed-proof	controls/assertions.txt	G-SIZE-CHANGE-ANIM
+tuna-deb-installed-proof	controls/assertions.txt	G-SOUND-ALERT-THEME
 tuna-deb-installed-proof	controls/assertions.txt	G-STARTUP-REVEAL
 tuna-deb-installed-proof	controls/assertions.txt	G-SUSPEND-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-APPGRID

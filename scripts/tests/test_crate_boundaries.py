@@ -322,7 +322,8 @@ class Cli(unittest.TestCase):
 
 class Wiring(unittest.TestCase):
     def test_check_job_runs_the_checker_and_this_test(self):
-        steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["check"]["steps"]
+        jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+        steps = jobs["check-lint"]["steps"] + jobs["check-scripts"]["steps"]
         runs = [step.get("run", "").strip() for step in steps]
         self.assertIn("python3 scripts/tests/test_crate_boundaries.py", runs)
         self.assertIn("scripts/tuna-crate-boundaries", runs)

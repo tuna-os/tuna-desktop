@@ -31,7 +31,11 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)). Both `select-lanes` and `check` always run.
+[Merge queue](#merge-queue)). `select-lanes` and `check` always run.
+`check` is three jobs side by side: `check` (the Rust tests), `check-scripts`
+(the scripts' own tests) and `check-lint` (formatting, clippy, the vendored
+crates and the dependency audit). The required gate needs all three; elsewhere
+in this file `check` means the three together.
 The lightweight `select-lanes` job runs `scripts/ci-select-lanes`, diffs
 the PR against its base, and picks the proof lanes the change can affect:
 
@@ -169,6 +173,12 @@ evidence, not package or image qualification.
 The same job runs `scripts/tuna-greeter-proof --orca-only` (G-GREETER-ORCA,
 [greeter.md](greeter.md)) on that Orca with the same speech-dispatcher capture,
 into `orca-speech-artifacts/greeter`; the gtk-shell job's Orca 46 cannot run it.
+
+The separate `gnome-orca-reference` workflow records GNOME 51's own Orca with
+`scripts/tuna-gnome-reference --orca`. What it said at each step, with the
+package versions, is in its `record` job log and check summary; gate strings
+for the dash and the calendar are to be taken from there. The recording is a
+reference and qualifies nothing by itself.
 
 This factory revision includes the executable-mode fix from
 [`tunaos-packages#960`](https://github.com/tuna-os/tunaos-packages/pull/960).
@@ -1186,9 +1196,15 @@ every case; `bell-window-system` only with `audible-bell` and
 `event-sounds`), G-X11-BELL (an X11 client's `XkbBell` through Xwayland, the
 same policy, Mutter's 100 ms repeat drop), G-XSETTINGS-SOUNDS (the
 distribution gsd-xsettings owns XSETTINGS and publishes
-`input-feedback-sounds` as `Net/EnableInputFeedbackSounds`) and
+`input-feedback-sounds` as `Net/EnableInputFeedbackSounds`),
 G-QS-VOLUME-FEEDBACK (a real drag of the quick-settings volume slider sounds
-once at its end, a scroll once, a playing sink or `event-sounds` off never).
+once at its end, a scroll once, a playing sink or `event-sounds` off never)
+and G-SOUND-ALERT-THEME (the `__custom` sound theme GNOME Settings writes for
+a chosen alert is what the next bell and the shell's own player ask for,
+nothing plays with `audible-bell` off, and a reset returns to `freedesktop`).
+Only this focused run restarts the shell in G-SOUND-ALERT-THEME, to show the
+choice persists: the full proof's G-SHELL-STABLE and the installed run's
+G-INSTALLED-STABLE do not admit that restart.
 The feedback gate first makes the built-in sink, the one the fixture can
 idle, the default again: the full proof's G-QS-SOUND-MENU leaves the HDMI
 output selected. Its scroll is one wheel notch through the compositor's proof
@@ -2407,9 +2423,12 @@ a host with podman: Orca (Fedora 45's, installed beside GNOME Shell 51) is
 turned on through `screen-reader-enabled` and driven by
 `tests/gnome-reference/orca.js` through the dash, the app grid, the calendar
 and a held Ctrl+Alt+Tab. `target/gnome-reference-orca/spoken.log` holds what it
-said, one `=== <step>` mark per step, and `image.txt` the package versions. It
-asserts nothing and CI does not run it yet; its `spoken.log` is the reference
-for future `G-ORCA-SPEECH-DASH` and `G-ORCA-SPEECH-CALENDAR` gates in
+said, one `=== <step>` mark per step, and `image.txt` the package versions. The
+script prints both, keeps the speech as `spoken-report.txt`, and fails when a
+step is missing or Orca said nothing; it asserts no utterance. The
+`gnome-orca-reference` workflow runs it on demand and on pull requests that
+touch the recorder. The recording is the reference for future
+`G-ORCA-SPEECH-DASH` and `G-ORCA-SPEECH-CALENDAR` gates in
 `scripts/tuna-orca-speech-proof`.
 
 ## Rounded background blur parity
@@ -2496,6 +2515,14 @@ overview, near, on-again and off-again):
 - G-SHELL-BLUR-LIVE: disabled live, the region goes and the bar is opaque.
 - G-SHELL-BLUR-MENU: the date menu popup (a bar layer popup in the snapshot) commits a blur region over smoothed stripes and keeps 4.5:1 for white text.
 - G-SHELL-BLUR-BANNER: a notification makes the banners layer commit a blur region (stripes smoothed against the unblurred capture, 4.5:1); `popup blur-notifications false` removes it.
+- G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a tap into a GTK
+  entry (`GTK_DEBUG=touch-ui`: GTK 4.24 does not ask for the keyboard on a
+  mouse click) opens `tuna-osk`, whose layer commits a blur region; the stripes
+  behind its keyless side margins are blurred (mean step under 16; the tint
+  alone leaves 51) with 4.5:1 for white text. `popup blur-keyboard false`,
+  and then disabling the whole blur live, each remove the region and leave
+  the keyboard showing, opaque. Its judge is
+  unit-tested by `scripts/lib/tuna-shell-blur-tests.py`.
 
 Run it all locally on a build with `mkdir -p
 cand/usr/bin cand/usr/share/glib-2.0/schemas && cp

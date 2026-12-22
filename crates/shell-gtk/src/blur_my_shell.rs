@@ -435,6 +435,31 @@ mod tests {
     }
 
     #[test]
+    fn candidate_and_keyboard_popup_switches_match_the_extension() {
+        let fixture = fixture();
+        let popup = fixture.settings("org.tuna.shell.blur-my-shell.popup");
+        assert_eq!(
+            popup.path().unwrap().as_str(),
+            "/org/gnome/shell/extensions/blur-my-shell/popup/"
+        );
+        for key in ["blur-candidates", "blur-keyboard"] {
+            assert_eq!(
+                popup
+                    .settings_schema()
+                    .unwrap()
+                    .key(key)
+                    .value_type()
+                    .as_str(),
+                "b"
+            );
+            assert!(switch(Some(&popup), key), "{key} defaults on");
+            popup.set_boolean(key, false).unwrap();
+            assert!(!switch(Some(&popup), key), "{key} can turn off");
+            popup.set_boolean(key, true).unwrap();
+        }
+    }
+
+    #[test]
     fn the_style_is_dark_unless_the_user_prefers_light() {
         let fixture = SettingsFixture::new(
             r#"<schemalist>
