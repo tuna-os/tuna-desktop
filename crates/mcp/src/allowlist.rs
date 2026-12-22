@@ -72,6 +72,7 @@ pub const READ_ONLY_KEYS: &[(&str, &str)] = &[
     ("org.tuna.shell.audio-devices", "available-output-names"),
     ("org.tuna.shell.audio-devices", "available-input-names"),
     ("org.tuna.shell.caffeine", "migrated"),
+    ("org.tuna.shell.wm", "previous-layout-mode"),
     ("org.gnome.shell", "command-history"),
     ("org.gnome.shell", "welcome-dialog-last-shown-version"),
 ];

@@ -114,7 +114,7 @@ impl Category {
 pub enum Mode {
     /// Scroll mode (the strip chords).
     Scroll,
-    /// The Mosaic experiment (`org.tuna.shell.mosaic enabled`).
+    /// The Mosaic experiment (`org.tuna.shell.wm layout-mode` = `mosaic`).
     Mosaic,
 }
 
@@ -520,8 +520,8 @@ const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
 ];
 
 /// The compositor's Mosaic chords (`crates/compositor/src/windows.rs`
-/// `mosaic_key`): fixed keys, active only while `org.tuna.shell.mosaic
-/// enabled` is on.
+/// `mosaic_key`): fixed keys, active only while `org.tuna.shell.wm
+/// layout-mode` is `mosaic`.
 const MOSAIC_CHORDS: [(&str, &str); 8] = [
     ("Focus the window on the left", "<Super><Control>Left"),
     ("Focus the window on the right", "<Super><Control>Right"),
@@ -1386,9 +1386,9 @@ impl ShortcutsOverlay {
                     self.results.append(&title);
                     if heading == Category::Tiling {
                         let note = gtk::Label::new(Some(
-                            "Super+Shift+T switches the session between floating windows and \
+                            "Super+Shift+T switches the session between its layout and \
                              scroll mode's strip of columns; the marked shortcuts work only \
-                             in scroll mode, or only while the Mosaic experiment is on.",
+                             in scroll mode, or only in the Mosaic layout.",
                         ));
                         note.add_css_class("dimmed");
                         note.set_wrap(true);
