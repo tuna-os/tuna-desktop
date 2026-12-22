@@ -160,7 +160,7 @@ def stale(run, get, repo):
     """Why a rerun would be wasted or harmful, None if it would not.
 
     A rerun joins its ref's concurrency group again: rerunning anything but
-    the ref's newest run could hold up a newer one.
+    the ref's newest run could cancel that newer run.
     """
     # Left to a person. A pull request of this repository can share the head
     # commit, so an association does not prove the run is not a fork's.

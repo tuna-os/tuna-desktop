@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cancel only waiting pull-request runs whose associated PRs are all closed.
+"""Cancel only queued pull-request runs whose associated PRs are all closed.
 
 Read-only unless --apply is supplied. No age heuristic, branch-name matching,
 head-SHA fallback, or force-cancel endpoint is used.
@@ -13,10 +13,6 @@ from lib import github_api
 
 
 MAX_RUNS = 1000  # GitHub's filtered workflow-run listing is capped at 1000.
-# Not started: pending waits for its concurrency group (ci.yml keeps every such
-# run, #2105), queued for a runner. In the order a run passes through them, so
-# one that moves on between the listings is seen.
-WAITING = ("pending", "queued")
 
 
 def associated_prs(run, repo):
@@ -35,21 +31,16 @@ def associated_prs(run, repo):
 
 
 def queued_pr(run):
-    return run.get("event") == "pull_request" and run.get("status") in WAITING
+    return run.get("event") == "pull_request" and run.get("status") == "queued"
 
 
 def list_queued(get):
-    runs = {run["id"]: run for status in WAITING for run in list_status(get, status)}
-    return list(runs.values())
-
-
-def list_status(get, status):
     """Require complete, consistent bounded pages before considering any writes."""
     runs = []
     total = None
     page = 1
     while total is None or len(runs) < total:
-        result = get(f"actions/runs?event=pull_request&status={status}&per_page=100&page={page}")
+        result = get(f"actions/runs?event=pull_request&status=queued&per_page=100&page={page}")
         count = result.get("total_count")
         batch = result.get("workflow_runs")
         if (type(count) is not int or not 0 <= count <= MAX_RUNS

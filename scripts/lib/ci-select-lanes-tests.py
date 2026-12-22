@@ -1247,6 +1247,24 @@ class WorkflowSync(unittest.TestCase):
                     self.assertIn("marlin-vm", selected)
                     self.assertIn("arch-package", selected)
 
+    def test_only_full_runs_get_their_own_concurrency_group(self):
+        # GitHub keeps one pending run per group and replaces the older one,
+        # so a push to main cancelled a waiting nightly or dispatched run
+        # that shared main's group (#2140, #2174).
+        concurrency = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["concurrency"]
+        group = concurrency["group"]
+        shared = "${{ github.workflow }}-${{ github.ref }}"
+        self.assertTrue(group.startswith(shared), group)
+        own = re.fullmatch(r"\$\{\{ (.+) && format\('-\{0\}', github\.run_id\) \|\| '' \}\}",
+                           group.removeprefix(shared))
+        self.assertIsNotNone(own, group)
+        for event, expected in (("schedule", True), ("workflow_dispatch", True), ("push", False),
+                                ("pull_request", False), ("merge_group", False)):
+            with self.subTest(event=event):
+                self.assertEqual(evaluate(own[1], event), expected)
+        # A push to main must not cancel the main run in progress either.
+        self.assertEqual(concurrency["cancel-in-progress"], "${{ github.ref != 'refs/heads/main' }}")
+
     def test_the_merge_queue_gets_its_required_check(self):
         # A repository rule requiring ci-gate from the merge queue holds
         # every queued pull request until this workflow reports on the
@@ -1622,15 +1640,16 @@ class ScheduleGate(unittest.TestCase):
         self.assertFalse(passes("true", check="failure"))
         self.assertFalse(passes("false", gate="failure"))
 
-    def test_concurrency_never_cancels_or_replaces_a_run(self):
-        # One group per ref, no run ID, nothing cancelled (#2105). GitHub's
-        # default queue keeps one pending run and cancels the older one, so a
-        # push to main replaced a waiting nightly or dispatched run (#2140,
-        # #2174); queue: max keeps them all. It is a workflow error together
-        # with cancel-in-progress: true.
-        self.assertEqual(self.workflow["concurrency"],
-                         {"group": "${{ github.workflow }}-${{ github.ref }}",
-                          "queue": "max", "cancel-in-progress": False})
+    def test_concurrency_never_cancels_main_or_scheduled_runs(self):
+        concurrency = self.workflow["concurrency"]
+        # Scheduled and dispatched runs each get their own group (#2140, #2174).
+        self.assertEqual(concurrency["group"],
+                         "${{ github.workflow }}-${{ github.ref }}"
+                         "${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
+                         " && format('-{0}', github.run_id) || '' }}")
+        # False on main, where every scheduled run is (#2105); a newer push
+        # still supersedes a stale pull request run.
+        self.assertEqual(concurrency["cancel-in-progress"], "${{ github.ref != 'refs/heads/main' }}")
 
     def test_no_two_workflows_share_a_cron_minute_and_hour(self):
         def values(field, size):

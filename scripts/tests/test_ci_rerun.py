@@ -180,8 +180,8 @@ class Aggregates(unittest.TestCase):
 
 
 class Admission(unittest.TestCase):
-    """A rerun joins its ref's concurrency group, so a stale one could hold
-    up the run of a newer push."""
+    """A rerun joins its ref's concurrency group, so a stale one would cancel
+    the run of a newer push."""
 
     def flake(self, **fields):
         return one(job("colour-native", "failure"), GATE, **fields)
