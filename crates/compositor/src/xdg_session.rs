@@ -131,8 +131,9 @@ pub const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 /// Largest coordinate or size a saved rectangle may carry.
 const MAX_COORDINATE: i64 = 1 << 20;
 
-/// A window's state, numbered as Mutter's `WindowState`
-/// (`meta-wayland-xdg-session-state.c`).
+/// A window's state, numbered like Mutter's `WindowState`
+/// (`meta-wayland-xdg-session-state.c`), with Tuna's quarter states
+/// appended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WindowState {
     /// Nothing worth restoring (never placed).
@@ -146,6 +147,14 @@ pub enum WindowState {
     TiledLeft,
     /// Filling the right half.
     TiledRight,
+    /// Filling the top-left quarter.
+    TiledTopLeft,
+    /// Filling the top-right quarter.
+    TiledTopRight,
+    /// Filling the bottom-left quarter.
+    TiledBottomLeft,
+    /// Filling the bottom-right quarter.
+    TiledBottomRight,
     /// Covering the output.
     Fullscreen,
 }
@@ -159,6 +168,10 @@ impl WindowState {
             WindowState::TiledLeft => 3,
             WindowState::TiledRight => 4,
             WindowState::Fullscreen => 5,
+            WindowState::TiledTopLeft => 6,
+            WindowState::TiledTopRight => 7,
+            WindowState::TiledBottomLeft => 8,
+            WindowState::TiledBottomRight => 9,
         }
     }
 
@@ -170,6 +183,10 @@ impl WindowState {
             3 => WindowState::TiledLeft,
             4 => WindowState::TiledRight,
             5 => WindowState::Fullscreen,
+            6 => WindowState::TiledTopLeft,
+            7 => WindowState::TiledTopRight,
+            8 => WindowState::TiledBottomLeft,
+            9 => WindowState::TiledBottomRight,
             _ => return None,
         })
     }
@@ -1487,11 +1504,15 @@ mod tests {
             (3, WindowState::TiledLeft),
             (4, WindowState::TiledRight),
             (5, WindowState::Fullscreen),
+            (6, WindowState::TiledTopLeft),
+            (7, WindowState::TiledTopRight),
+            (8, WindowState::TiledBottomLeft),
+            (9, WindowState::TiledBottomRight),
         ] {
             assert_eq!(state.code(), code);
             assert_eq!(WindowState::from_code(code), Some(state));
         }
-        assert_eq!(WindowState::from_code(6), None);
+        assert_eq!(WindowState::from_code(10), None);
     }
 
     #[test]
@@ -1513,7 +1534,7 @@ mod tests {
         let text = r#"{"version":1,"sessions":{"s":{"version":1,"toplevels":{
             "a":{"state":"floating","floating-rect":[1,2,3,4],"workspace":2},
             "b":{"state":1,"floating-rect":[1,2,0,4],"is-minimized":"yes","workspace":"x"},
-            "c":{"state":9,"tiled-rect":[0,0,10,10,5],"output":7},
+            "c":{"state":10,"tiled-rect":[0,0,10,10,5],"output":7},
             "d":{"state":2,"floating-rect":[1,2,3,4999999999],"workspace":-7}}}}}"#;
         let store = SessionStore::parse(text).unwrap();
         let a = store.toplevel("s", "a").unwrap();
