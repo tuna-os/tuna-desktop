@@ -2832,8 +2832,9 @@ close_dialog_click() {
         showing "$ARTIFACTS/a11y-close-dialog-$2.json" "$close_label" || return 1
     done
     scrot -o "$ARTIFACTS/close-dialog-$2.png" >/dev/null
-    # GTK's bounds leave out the card's padding, so place the button by its
-    # size against the card's edges, not by its reported origin.
+    # GTK's origins depend on its version: 4.14 reports a widget's content
+    # box, 4.22 leaves out its ancestors' padding. Sizes are right in both and
+    # the card is centered, so place the button by size against its edges.
     grid_origin tuna-close-dialog
     close_xy="$(jq -er --arg name "$1" --argjson ox "$grid_origin_x" --argjson oy "$grid_origin_y" '
         def box($n): [.[] | select(.showing and .role != "label" and .name == $n and (.bounds[2] // 0) > 0)][0].bounds;
@@ -2841,7 +2842,8 @@ close_dialog_click() {
         | [box("Force Quit"), box("Wait")] as $row
         | ([$row[][0]] | min) as $left
         | (($card[2] - ([$row[] | .[0] + .[2]] | max) + $left) / 2) as $pad
-        | "\($ox + $card[0] + $pad + $button[0] - $left + $button[2] / 2 | floor) \($oy + $card[1] + $card[3] - $pad - $button[3] / 2 | floor)"
+        | box("Not Responding") as $frame
+        | "\($ox + ($frame[2] - $card[2]) / 2 + $pad + $button[0] - $left + $button[2] / 2 | floor) \($oy + ($frame[3] + $card[3]) / 2 - $pad - $button[3] / 2 | floor)"
         ' "$ARTIFACTS/a11y-close-dialog-$2.json")" || return 1
     xdotool mousemove --window "$WID" "${close_xy% *}" "${close_xy#* }" click 1
 }
