@@ -37,6 +37,16 @@ the compositor's state document:
                     flip through the slide, each output reports its own
                     width plus GNOME's spacing as its slide distance, and the
                     popup stays on A (P-AN-05)
+  D-SWIPE-MULTI     a uinput clickpad through libinput, workspaces only on the
+                    primary: a sideways three-finger swipe with the pointer on
+                    B moves neither the strip nor the open overview's
+                    workspaces and switches nothing, on A it slides A's window
+                    alone; with the key false a swipe over B slides both
+                    (P-IN-02, #593, workspaceAnimation.js:509-512)
+  D-SWIPE-RTL       in a Hebrew session fingers moving right hold the strip,
+                    drawn shifted right, and switch to the next workspace; the
+                    overview's cards and thumbnails run right to left and
+                    follow a held swipe right (P-IN-02, #593)
   D-SCALE-MIXED     monitors.xml gives A a fractional scale and B scale 2; a
                     GTK window dragged to span both gets B's scale when it
                     overlaps B most and A's when it overlaps A most, over
@@ -64,6 +74,7 @@ drm-smoke's. Needs root (sudo) for modprobe, configfs, seatd, uinput and
 the KMS readback. Exits nonzero on any failure.
 """
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -85,6 +96,8 @@ APP_PREFIX = "org.tuna.DrmDual."
 MOUSE = "Tuna dual mouse"
 KEYBOARD = "Tuna dual keyboard"
 LID = "Tuna dual lid switch"
+# D-SWIPE-RTL's text direction, as in drm-smoke's D-HOT-CORNER-RTL.
+RTL_LOCALE = "he_IL.UTF-8"
 CLIENT_SIZE = (360, 240)
 # A client painted in one colour the desktop never shows, so a capture
 # tells which monitor it holds (D-SCREENSHOT-KEYS-MULTI).
@@ -175,7 +188,9 @@ def seat_worker():
     """uinput keyboard and relative mouse (root): one command per stdin
     line, each answered with `ok`: `tap KEY[+KEY...]` (pressed in order,
     released in reverse), `press KEY`, `release KEY`, `move DX DY`,
-    `button BTN 1|0`, `lid 1|0` (a laptop lid switch, closed / open)."""
+    `button BTN 1|0`, `lid 1|0` (a laptop lid switch, closed / open),
+    `pad COMMAND` (tuna-uinput-touchpad.py's clickpad and commands; the
+    first one plugs it in)."""
     from evdev import UInput, ecodes as e
     keyboard = UInput({e.EV_KEY: list(range(e.KEY_ESC, e.KEY_MICMUTE + 1))},
                       name=KEYBOARD, bustype=e.BUS_VIRTUAL)
@@ -185,6 +200,11 @@ def seat_worker():
     # Created open; logind watches it too, so D-LID-DOCKED closes it only
     # under a handle-lid-switch inhibitor.
     lid = UInput({e.EV_SW: [e.SW_LID]}, name=LID, bustype=e.BUS_HOST)
+    spec = importlib.util.spec_from_file_location("tuna_uinput_touchpad",
+                                                  ROOT / "scripts/lib/tuna-uinput-touchpad.py")
+    touchpad = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(touchpad)
+    pad = None
 
     def key(code, value):
         keyboard.write(e.EV_KEY, code, value)
@@ -214,6 +234,13 @@ def seat_worker():
                 lid.write(e.EV_SW, e.SW_LID, int(words[1]))
                 lid.syn()
                 time.sleep(0.03)
+            elif words[0] == "pad":
+                if pad is None:
+                    pad = touchpad.Touchpad()
+                if words[1] != "plug":
+                    pad.run(words[1:])
+                if words[1] == "unplug":
+                    pad = None
             elif words[0] == "button":
                 mouse.write(e.EV_KEY, getattr(e, words[1]), int(words[2]))
                 mouse.syn()
@@ -899,6 +926,138 @@ def run(args):
                f"workspaces on every output, Super+Page_Down: both CRTCs flipped through the slide {flipped}, "
                f"each output reported width + {dual.SLIDE_SPACING} as its distance {every_widths} ({same}), "
                f"the popup stayed on {A}")
+
+        # D-SWIPE-MULTI: GNOME's primary-only rule for touchpad swipes.
+        gate[0] = "D-SWIPE-MULTI"
+
+        def plug_touchpad():
+            send("pad plug")
+            wait_for("libinput adds the clickpad with natural scrolling",
+                     lambda: any(d.get("kind") == "touchpad" and d.get("natural_scroll") is True
+                                 for d in state().get("input_devices", [])), 15)
+
+        def last_slide():
+            history = state().get("workspace_slide", {}).get("history", [])
+            return history[-1] if history else None
+
+        def swipe_rest(label, workspace, overview=0):
+            wait_state(label, lambda s: [] if not s.get("touchpad_swipe", {}).get("active")
+                       and s.get("workspace_slide", {}).get("in_flight") is None
+                       and s.get("overview_motion", {}).get("scroll") is None
+                       and s.get("overview_progress") == overview and s.get("active_workspace") == workspace
+                       else [f"not at rest on workspace {workspace}: active {s.get('active_workspace')}, overview "
+                             f"{s.get('overview_progress')}, slide {s.get('workspace_slide', {}).get('in_flight')}"])
+
+        def hold_swipe(label, check, dx=-15):
+            """Hold three fingers part of a workspace over until `check`
+            finds no problem, rest them and lift: a release with no
+            velocity short of half way goes back."""
+            send("pad down 3")
+            send(f"pad move {dx} 0 300")
+            wait_state(label, check, 5)
+            send("pad hold 400")
+            send("pad up")
+
+        start_session("swipe")
+        plug_touchpad()
+        t_id, u_id = open_client("T", A), open_client("U", B)
+        widths = {name: o["rect"][2] for name, o in dual.outputs(state()).items()}
+        home = state()["active_workspace"]
+        point_into(B)
+        swipe_rest("swipe start", home)
+        # A held swipe and a whole one over the secondary: nothing.
+        before = last_slide()
+        hold_swipe("held over the secondary", lambda s: dual.check_swipe_ignored(s, home))
+        send("pad swipe 3 -30 0 300")
+        time.sleep(1)
+        swipe_rest("released over the secondary", home)
+        if last_slide() != before:
+            raise GateFailure(f"a swipe over {B} slid the workspaces: {last_slide()}")
+        # The overview still opens from there (overview.js:226-233 has no
+        # such rule), and its workspaces do not scroll.
+        send("pad swipe 3 0 -25 300")
+        swipe_rest("overview opened over the secondary", home, 1)
+        hold_swipe("held over the secondary in the overview", lambda s: dual.check_swipe_ignored(s, home))
+        send("pad swipe 3 -30 0 300")
+        time.sleep(1)
+        swipe_rest("released over the secondary in the overview", home, 1)
+        if state()["overview_motion"].get("scroll_release") is not None:
+            raise GateFailure(f"a swipe over {B} scrolled the overview: {state()['overview_motion']}")
+        send("pad swipe 3 0 25 250")
+        swipe_rest("overview closed over the secondary", home)
+        # Over the primary the same swipes slide it alone.
+        point_into(A)
+        hold_swipe("held over the primary", lambda s: dual.check_swipe_held(s, home, {t_id: widths[A]}, [u_id]))
+        swipe_rest("half swipe over the primary went back", home)
+        send("pad swipe 3 -30 0 300")
+        swipe_rest("swiped to the next workspace", home + 1)
+        send("pad swipe 3 30 0 300")
+        swipe_rest("swiped back", home)
+        # Workspaces on every output: a swipe over the secondary counts.
+        gsettings("org.gnome.mutter", "workspaces-only-on-primary", "false")
+        wait_state("swipes on every output",
+                   lambda s: [] if s.get("multitasking", {}).get("workspaces_only_on_primary") is False
+                   else ["workspaces-only-on-primary false did not reach the compositor"])
+        point_into(B)
+        hold_swipe("held over the secondary with workspaces on every output",
+                   lambda s: dual.check_swipe_held(s, home, {t_id: widths[A], u_id: widths[B]}))
+        swipe_rest("half swipe over the secondary went back", home)
+        send("pad swipe 3 -30 0 300")
+        swipe_rest("swiped to the next workspace from the secondary", home + 1)
+        send("pad swipe 3 30 0 300")
+        swipe_rest("swiped back from the secondary", home)
+        send("pad unplug")
+        close_clients()
+        stop_session()
+        gsettings("org.gnome.mutter", "workspaces-only-on-primary", "true")
+        record("D-SWIPE-MULTI", True,
+               f"workspaces only on the primary: sideways three-finger swipes with the pointer on {B} moved and "
+               f"switched nothing on the desktop or in the overview, which a swipe up still opened; on {A} they held "
+               f"{A}'s window part way with {B}'s in place, and switched; with workspaces on every output a swipe "
+               f"over {B} slid both outputs' windows and switched")
+
+        # D-SWIPE-RTL: the strip and the overview's cards mirror.
+        gate[0] = "D-SWIPE-RTL"
+        locales = subprocess.run(["locale", "-a"], capture_output=True, text=True, check=True).stdout.lower().split()
+        if not {"he_il.utf8", "he_il.utf-8"} & set(locales):
+            raise GateFailure(f"no {RTL_LOCALE} locale (install language-pack-he-base and language-pack-gnome-he-base)")
+        gsettings("org.gnome.mutter", "dynamic-workspaces", "false")
+        gsettings("org.gnome.desktop.wm.preferences", "num-workspaces", "4")
+        start_session("swipe-rtl", {"LANG": RTL_LOCALE, "LANGUAGE": "he", "LC_ALL": RTL_LOCALE})
+        wait_state("right to left on four workspaces",
+                   lambda s: [] if s.get("right_to_left") is True and len(s.get("workspaces", [])) == 4
+                   else [f"right_to_left {s.get('right_to_left')}, workspaces {s.get('workspaces')}"])
+        plug_touchpad()
+        v_id = open_client("V", A)
+        home = state()["active_workspace"]
+        swipe_rest("right-to-left swipe start", home)
+        # The next workspace is on the left: fingers right bring it in.
+        hold_swipe("held right to left",
+                   lambda s: dual.check_swipe_held(s, home, {v_id: widths[A]}, rtl=True), dx=15)
+        swipe_rest("half swipe right to left went back", home)
+        send("pad swipe 3 30 0 300")
+        swipe_rest("fingers right went to the next workspace", home + 1)
+        send("pad swipe 3 -30 0 300")
+        swipe_rest("fingers left came back", home)
+        send("pad swipe 3 0 -25 300")
+        swipe_rest("right-to-left overview", home, 1)
+        wait_state("overview cards right to left",
+                   lambda s: dual.check_row_right_to_left(s, "workspace_cards", 2)
+                   + dual.check_row_right_to_left(s, "thumbnails", 4))
+        rest_x = dual.card_x(state(), home)
+        hold_swipe("overview held right to left",
+                   lambda s: dual.check_overview_swipe_right_to_left(s, home, rest_x), dx=15)
+        swipe_rest("half swipe in the right-to-left overview went back", home, 1)
+        send("pad unplug")
+        close_clients()
+        stop_session()
+        gsettings("org.gnome.mutter", "dynamic-workspaces", "true")
+        subprocess.run(["gsettings", "reset", "org.gnome.desktop.wm.preferences", "num-workspaces"],
+                       env=env, check=True)
+        record("D-SWIPE-RTL", True,
+               f"in a {RTL_LOCALE} session three fingers right held {A}'s window shifted right by the swipe's share "
+               f"of {widths[A]} + {dual.SLIDE_SPACING} px and switched to the next workspace, fingers left came back; "
+               f"the overview's cards and four thumbnails ran right to left and followed a held swipe right")
 
         # D-SCALE-MIXED: a fractional and an integer output side by side.
         gate[0] = "D-SCALE-MIXED"

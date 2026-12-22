@@ -4034,6 +4034,15 @@ impl Runtime {
                 self.input_settings.workspace_policy.only_on_primary,
             );
             flight.insert("per_output".into(), per_output.into());
+            // How far each window drawn this frame is shifted by the
+            // strip (0 for a window on every workspace).
+            let window_dx: serde_json::Map<_, _> = self
+                .manager
+                .render_entries()
+                .into_iter()
+                .map(|(id, ..)| (id.to_string(), self.manager.slide_dx(id).into()))
+                .collect();
+            flight.insert("window_dx".into(), window_dx.into());
         }
         doc["transitions"] = self.transitions_diagnostics();
         native_keyboard_observer::publish(&self.manager, &self.state, &mut doc);
