@@ -13,10 +13,13 @@ committed document or the recording record it came from.
 [`scripts/tuna-site`](../scripts/tuna-site) has two steps.
 
 `fetch` finds, for each artifact below, the newest successful run on `main`
-of the workflow that produces it and still holds the artifact (artifacts
-expire after 14 days). It downloads the artifact through the REST API and
-keeps only the files the site reads. `sources.json` records the run behind
-each artifact, or why none was found.
+of the workflow that produces it and still holds the artifact (kept 14 to
+90 days). If it has to, it searches all runs created in the last 120 days,
+since light pushes and [skipped nightlies](testing.md#which-lanes-a-pull-request-runs)
+succeed without artifacts. It searches a week at a time, because GitHub
+serves at most 1000 runs of one search. It downloads the artifact through the
+REST API and keeps only the files the site reads. `sources.json` records the
+run behind each artifact, or why none was found.
 
 A run counts as a run on `main` only when its head repository is this
 repository, its head branch is `main` and its event is `push`, `schedule` or

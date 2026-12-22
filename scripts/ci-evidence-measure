@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+"""Compare CI cost and evidence-upload time before and after a change (#2103).
+
+Read-only: it lists a workflow's runs and their jobs over the GitHub API and
+writes report.md and report.json. The windows are [split - days, split) and
+[split, split + days). A window with more completed runs than --max-job-runs
+has the jobs of an evenly spaced sample read, never the first N.
+
+Needs GH_TOKEN (contents: read and actions: read are enough).
+"""
+import argparse
+import datetime
+import json
+import math
+import os
+import re
+import statistics
+import sys
+import urllib.error
+import urllib.parse
+from pathlib import Path
+
+from lib import github_api
+
+UTC = datetime.timezone.utc
+WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
+DEFAULT_SPLIT = "2026-12-22T05:22:51Z"  # The merge of PR #2243.
+LISTING_CAP = 1000  # GitHub returns at most this many runs of a filtered listing.
+MAX_BYTES = 32 * 1024 * 1024
+SCOPES = ("overall", "pull_request", "merge_group", "push", "other")
+FAILED = ("failure", "timed_out", "startup_failure")
+RUNNERS = ("hosted", "self-hosted", "unknown")
+DEFAULT_UPLOAD_NAME = re.compile(r"Run actions/upload-artifact@")
+SLOWEST = 10
+
+
+# --- Time ---
+
+def parse_time(value):
+    """An aware UTC datetime, or None for an absent timestamp."""
+    if not value:
+        return None
+    parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError(f"timestamp without an offset: {value}")
+    return parsed.astimezone(UTC)
+
+
+def stamp(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def seconds(item):
+    """Elapsed seconds of a job or step, or None when that is not known."""
+    start, end = parse_time(item.get("started_at")), parse_time(item.get("completed_at"))
+    if start is None or end is None or end < start:
+        return None
+    return (end - start).total_seconds()
+
+
+def queue_wait(job):
+    """Seconds from a job's creation to its start, or None when that is not known."""
+    created, start = parse_time(job.get("created_at")), parse_time(job.get("started_at"))
+    if created is None or start is None or start < created:
+        return None
+    return (start - created).total_seconds()
+
+
+def windows(split, days, now):
+    """The two half-open windows; the after window stops at `now` if still open."""
+    if split >= now:
+        raise ValueError(f"--split {stamp(split)} is not in the past")
+    length = datetime.timedelta(days=days)
+    result = []
+    for label, start, planned_end in (("before", split - length, split), ("after", split, split + length)):
+        end = min(planned_end, now)
+        result.append({"label": label, "start": start, "end": end, "planned_end": planned_end,
+                       "hours_covered": (end - start).total_seconds() / 3600,
+                       "hours_planned": days * 24, "partial": end < planned_end})
+    return result
+
+
+# --- GitHub reads ---
+
+def list_slice(get, workflow, start, end):
+    """Every run created in [start, end), halving a slice that reaches the cap."""
+    # created= is inclusive at both ends and has whole-second resolution.
+    last = end - datetime.timedelta(seconds=1)
+    created = urllib.parse.quote(f"{stamp(start)}..{stamp(last)}", safe="")
+    runs, page = [], 1
+    while True:
+        result = get(f"actions/workflows/{workflow}/runs?created={created}&per_page=100&page={page}")
+        total, batch = result["total_count"], result["workflow_runs"]
+        if total >= LISTING_CAP:
+            half = datetime.timedelta(seconds=int((end - start).total_seconds()) // 2)
+            if not half:
+                raise ValueError(f"{total} runs created in the second {stamp(start)}; cannot list them all")
+            return list_slice(get, workflow, start, start + half) + list_slice(get, workflow, start + half, end)
+        runs += batch
+        if len(runs) >= total:
+            return runs
+        if not batch:
+            raise ValueError(f"run listing for {stamp(start)} stopped at {len(runs)} of {total}")
+        page += 1
+
+
+def list_runs(get, workflow, start, end):
+    """Every run created in [start, end), oldest first, listed a day at a time."""
+    found = {}
+    while start < end:
+        stop = min(start + datetime.timedelta(days=1), end)
+        for run in list_slice(get, workflow, start, stop):
+            if start <= parse_time(run["created_at"]) < stop:
+                found[run["id"]] = run
+        start = stop
+    return sorted(found.values(), key=lambda run: (parse_time(run["created_at"]), run["id"]))
+
+
+def list_jobs(get, run_id):
+    """The jobs of every attempt of a run, or None when the run is gone."""
+    jobs, page = [], 1
+    while True:
+        try:
+            result = get(f"actions/runs/{run_id}/jobs?filter=all&per_page=100&page={page}")
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
+        batch = result["jobs"]
+        jobs += batch
+        if len(jobs) >= result["total_count"]:
+            return unique_jobs(jobs)
+        if not batch:
+            raise ValueError(f"job listing for run {run_id} stopped at {len(jobs)} of {result['total_count']}")
+        page += 1
+
+
+def unique_jobs(jobs):
+    """Drop the copies a partial rerun lists of jobs it did not run again. The
+    one created first is kept, whatever the listing order: a copy can carry a
+    later created_at, even one after the job's start."""
+    def age(job):
+        created = parse_time(job.get("created_at"))
+        return created is None, created or datetime.datetime.max.replace(tzinfo=UTC), job["id"]
+
+    found = {}
+    for job in jobs:
+        timed = job.get("started_at") and job.get("completed_at")
+        key = (job["name"], job["started_at"], job["completed_at"]) if timed else job["id"]
+        found[key] = min(found.get(key, job), job, key=age)
+    return list(found.values())
+
+
+def sample(runs, cap):
+    """At most `cap` runs, evenly spaced over the ordered list; no randomness."""
+    if len(runs) <= cap:
+        return list(runs)
+    return [runs[index * len(runs) // cap] for index in range(cap)]
+
+
+# --- Upload steps ---
+
+def workflow_steps(text):
+    """(name, uses) of every step. Reads the YAML by indentation: only the
+    standard library is available."""
+    lines = text.splitlines()
+    for at, line in enumerate(lines):
+        header = re.fullmatch(r"( *)steps: *(?:#.*)?", line)
+        if not header:
+            continue
+        item_indent, step = None, None
+        for following in lines[at + 1:]:
+            stripped = following.lstrip(" ")
+            if not stripped or stripped.startswith("#"):
+                continue
+            indent = len(following) - len(stripped)
+            starts_item = stripped.startswith("- ")
+            if item_indent is None and starts_item and indent >= len(header[1]):
+                item_indent = indent
+            if item_indent is None or indent < item_indent or (indent == item_indent and not starts_item):
+                break
+            if indent == item_indent:
+                if step is not None:
+                    yield step.get("name"), step.get("uses", "")
+                body = stripped[1:].lstrip(" ")
+                step, column = {}, len(following) - len(body)
+                stripped, indent = body, column
+            key = re.match(r"(name|uses): +(.*)", stripped)
+            if key and indent == column:
+                step[key[1]] = re.sub(r"\s+#.*$", "", key[2]).strip().strip("'\"")
+        if step is not None:
+            yield step.get("name"), step.get("uses", "")
+
+
+def custom_upload_names(workflow, directory=WORKFLOWS):
+    """(patterns, notes): how to recognise this workflow's named upload steps,
+    including those of the workflows it calls."""
+    path = directory / workflow
+    if not path.is_file():
+        return [], [f"`{workflow}` is not in this checkout, so upload steps with a custom name are not counted."]
+    text = path.read_text()
+    called = sorted(set(re.findall(r"^ *uses: *['\"]?[.$]/\.github/workflows/([\w.-]+)", text, re.M)))
+    texts = [text] + [(directory / name).read_text() for name in called if (directory / name).is_file()]
+    uploads, others = set(), set()
+    for name, uses in (step for text in texts for step in workflow_steps(text)):
+        if name:
+            (uploads if uses.startswith("actions/upload-artifact@") else others).add(name)
+    notes = [f"The step name {code(name)} is used by upload steps and by other steps, so it is not counted."
+             for name in sorted(uploads & others)]
+    patterns = [re.compile(".+".join(re.escape(part) for part in re.split(r"\$\{\{.*?\}\}", name)))
+                for name in sorted(uploads - others)]
+    return patterns, notes
+
+
+def is_upload(name, patterns):
+    return bool(DEFAULT_UPLOAD_NAME.match(name) or any(pattern.fullmatch(name) for pattern in patterns))
+
+
+# --- Measures ---
+
+def scope_of(run):
+    return run["event"] if run["event"] in SCOPES[1:-1] else "other"
+
+
+def runner_kind(job):
+    labels = [label.lower() for label in job.get("labels") or []]
+    if not labels:
+        return "unknown"
+    if "self-hosted" not in labels and any(re.match(r"(ubuntu|windows|macos)-", label) for label in labels):
+        return "hosted"
+    return "self-hosted"  # A scale-set job carries only the set's name, e.g. tuna-ci-24.04.
+
+
+def occupied_runner(job):
+    """False for a skipped job and for one cancelled while it still queued."""
+    if job.get("conclusion") == "skipped":
+        return False
+    return not (job.get("conclusion") == "cancelled" and not job.get("runner_name") and not job.get("steps"))
+
+
+def executed(step):
+    return not (step.get("conclusion") == "skipped"
+                or (step.get("conclusion") == "cancelled" and not step.get("started_at")))
+
+
+def peak_concurrency(jobs):
+    """Most jobs running at once; a job ending as another starts frees its slot."""
+    events = []
+    for job in jobs:
+        if seconds(job):
+            events += [(parse_time(job["started_at"]), 1), (parse_time(job["completed_at"]), -1)]
+    running = peak = 0
+    for _, change in sorted(events):  # At equal times the end (-1) sorts first.
+        running += change
+        peak = max(peak, running)
+    return peak if events else None
+
+
+def spread(values):
+    """Median and nearest-rank p90; None, never zero, without values."""
+    ordered = sorted(values)
+    return {"n": len(ordered), "median": statistics.median(ordered) if ordered else None,
+            "p90": ordered[math.ceil(0.9 * len(ordered)) - 1] if ordered else None}
+
+
+def upload_steps(run, jobs, patterns):
+    for job in jobs:
+        for step in job.get("steps") or []:
+            if is_upload(step.get("name") or "", patterns) and executed(step):
+                yield {"job": job["name"], "step": step["name"], "number": step.get("number"), "run_id": run["id"],
+                       "runner": runner_kind(job), "seconds": seconds(step)}
+
+
+def upload_spread(per_run):
+    """Upload seconds summed per run, over the runs that uploaded something. A
+    run with an untimed upload is left out: its sum would be too small."""
+    uploading = [steps for steps in per_run if steps]
+    timed = [steps for steps in uploading if all(step["seconds"] is not None for step in steps)]
+    return {**spread([sum(step["seconds"] for step in steps) for steps in timed]),
+            "runs_uploading": len(uploading), "steps": sum(map(len, uploading)),
+            "untimed_steps": sum(step["seconds"] is None for steps in uploading for step in steps)}
+
+
+def measure(runs, jobs_by_run, hours, patterns):
+    """The figures of one scope. `runs` are all its listed runs; `jobs_by_run`
+    holds the jobs of those that were sampled and could be read."""
+    completed = [run for run in runs if run["status"] == "completed"]
+    read = [run for run in completed if run["id"] in jobs_by_run]
+    ran = {run["id"]: [job for job in jobs_by_run[run["id"]] if occupied_runner(job)] for run in read}
+    jobs = [job for group in ran.values() for job in group]
+    durations = [seconds(job) for job in jobs]
+    known = [value for value in durations if value is not None]
+    walls = []
+    for group in ran.values():
+        if group and all(seconds(job) is not None for job in group):
+            first = min(parse_time(job["started_at"]) for job in group)
+            walls.append((max(parse_time(job["completed_at"]) for job in group) - first).total_seconds())
+    minutes = per_run = None
+    if read and (known or not jobs):
+        minutes = sum(known) / 60 / (hours / 24) * len(completed) / len(read)
+        per_run = sum(known) / 60 / len(read)
+    conclusions = [run.get("conclusion") for run in completed]
+    failed = sum(conclusion in FAILED for conclusion in conclusions)
+    decided = failed + conclusions.count("success")
+    uploads = [list(upload_steps(run, ran[run["id"]], patterns)) for run in read]
+    untimed = len(durations) - len(known)
+    return {
+        "runs": {"listed": len(runs), "unfinished": len(runs) - len(completed), "total": len(completed),
+                 "sampled": len(read), "rerun": sum((run.get("run_attempt") or 1) > 1 for run in read)},
+        "job_minutes_per_day": minutes, "job_minutes_estimated": len(read) < len(completed),
+        "job_minutes_per_run": per_run,
+        "jobs_per_run": len(jobs) / len(read) if read else None,
+        "queue_wait_seconds": spread([wait for wait in map(queue_wait, jobs) if wait is not None]),
+        "peak_concurrent_jobs": peak_concurrency(jobs),
+        "peak_is_lower_bound": len(read) < len(runs) or untimed > 0,
+        "wall_seconds": spread(walls), "untimed_jobs": untimed,
+        "failure": {"rate": failed / decided if decided else None, "failed": failed, "decided": decided,
+                    "cancelled": conclusions.count("cancelled"),
+                    "other": len(completed) - decided - conclusions.count("cancelled")},
+        "upload_seconds": {"all": upload_spread(uploads),
+                           **{kind: upload_spread([[step for step in steps if step["runner"] == kind]
+                                                   for steps in uploads]) for kind in RUNNERS}},
+    }
+
+
+def slowest_uploads(steps):
+    """The job and step names whose slowest single upload took longest."""
+    groups = {}
+    for step in steps:
+        if step["seconds"] is not None:
+            groups.setdefault((step["job"], step["step"]), []).append(step)
+    rows = []
+    for (job, name), group in groups.items():
+        worst = max(group, key=lambda step: (step["seconds"], -step["run_id"]))
+        rows.append({"job": job, "step": name, "uploads": len(group), "max_seconds": worst["seconds"],
+                     "median_seconds": statistics.median(step["seconds"] for step in group),
+                     "slowest_run_id": worst["run_id"], "slowest_step_number": worst["number"]})
+    return sorted(rows, key=lambda row: (-row["max_seconds"], row["job"], row["step"]))[:SLOWEST]
+
+
+def measure_window(get, workflow, window, cap, patterns):
+    runs = list_runs(get, workflow, window["start"], window["end"])
+    chosen = sample([run for run in runs if run["status"] == "completed"], cap)
+    jobs_by_run = {}
+    for run in chosen:
+        jobs = list_jobs(get, run["id"])
+        if jobs is not None:
+            jobs_by_run[run["id"]] = jobs
+    steps = [step for run in chosen if run["id"] in jobs_by_run
+             for step in upload_steps(run, filter(occupied_runner, jobs_by_run[run["id"]]), patterns)]
+    return {**window, **{key: stamp(window[key]) for key in ("start", "end", "planned_end")},
+            "unreadable_runs": len(chosen) - len(jobs_by_run),
+            "scopes": {scope: measure([run for run in runs if scope in ("overall", scope_of(run))],
+                                      jobs_by_run, window["hours_covered"], patterns) for scope in SCOPES},
+            "slowest_uploads": slowest_uploads(steps)}
+
+
+def build(get, repo, workflow, split, days, cap, now, directory=WORKFLOWS):
+    patterns, notes = custom_upload_names(workflow, directory)
+    measured = [measure_window(get, workflow, window, cap, patterns) for window in windows(split, days, now)]
+    return {"repo": repo, "workflow": workflow, "split": stamp(split), "days": days, "max_job_runs": cap,
+            "generated_at": stamp(now), "partial": any(window["partial"] for window in measured),
+            "notes": notes, "windows": {window["label"]: window for window in measured}}
+
+
+# --- Report ---
+
+def code(text):
+    """A Markdown code span safe in a table. Names come from pull requests'
+    own workflow files, so they must not break out, link or mention."""
+    text = re.sub(r"\s+", " ", re.sub(r"[^\x20-\x7e]", " ", str(text))).strip()
+    return "`" + text.replace("`", "'").replace("|", "\\|")[:160].rstrip("\\") + "`"
+
+
+def number(value, digits=1):
+    return "n/a" if value is None else f"{value:,.{digits}f}"
+
+
+def change(before, after):
+    if before is None or after is None or not before:
+        return "n/a"
+    return f"{(after - before) / before * 100:+.1f}%"
+
+
+def pair(value, scale=1):
+    """'median / p90' of a spread."""
+    if not value["n"]:
+        return "n/a"
+    return f"{number(value['median'] / scale)} / {number(value['p90'] / scale)}"
+
+
+def metric_rows(before, after):
+    """(label, before cell, after cell, change) for one scope."""
+    both = (before, after)
+
+    def cells(render, runs=lambda m: (m["runs"]["sampled"], m["runs"]["total"])):
+        return ["{} ({}/{} runs)".format(render(m), *runs(m)) for m in both]
+
+    def minutes(m):
+        estimated = m["job_minutes_estimated"] and m["job_minutes_per_day"] is not None
+        return number(m["job_minutes_per_day"]) + (" est." if estimated else "")
+
+    def peak(m):
+        value = m["peak_concurrent_jobs"]
+        return "n/a" if value is None else ("≥ " if m["peak_is_lower_bound"] else "") + str(value)
+
+    def failure(m):
+        rate = m["failure"]["rate"]
+        share = "n/a" if rate is None else f"{rate * 100:.1f}%"
+        return f"{share}, {m['failure']['failed']} of {m['failure']['decided']} decided"
+
+    def every(m):
+        return m["runs"]["total"], m["runs"]["total"]
+
+    yield ("Job-minutes per day", *cells(minutes),
+           change(before["job_minutes_per_day"], after["job_minutes_per_day"]))
+    yield "Job-minutes per run (mean)", *cells(lambda m: number(m["job_minutes_per_run"])), change(
+        before["job_minutes_per_run"], after["job_minutes_per_run"])
+    yield "Jobs per run (mean)", *cells(lambda m: number(m["jobs_per_run"])), change(
+        before["jobs_per_run"], after["jobs_per_run"])
+    bounded = any(m["peak_is_lower_bound"] for m in both)
+    yield "Peak concurrent job slots", *cells(peak), "n/a" if bounded else change(
+        before["peak_concurrent_jobs"], after["peak_concurrent_jobs"])
+    yield "Job queue wait, p50 / p90 min", *cells(lambda m: pair(m["queue_wait_seconds"], 60)), change(
+        before["queue_wait_seconds"]["median"], after["queue_wait_seconds"]["median"])
+    yield "Wall critical path, median / p90 min", *cells(lambda m: pair(m["wall_seconds"], 60)), change(
+        before["wall_seconds"]["median"], after["wall_seconds"]["median"])
+    rates = [m["failure"]["rate"] for m in both]
+    yield "Failure rate", *cells(failure, every), (
+        "n/a" if None in rates else f"{(rates[1] - rates[0]) * 100:+.1f} points")
+    yield "Cancelled runs", *cells(lambda m: str(m["failure"]["cancelled"]), every), ""
+    yield "Runs with another conclusion", *cells(lambda m: str(m["failure"]["other"]), every), ""
+    for kind, label in (("all", ""), *((kind, f", {kind} runners") for kind in RUNNERS)):
+        values = [m["upload_seconds"][kind] for m in both]
+        if kind == "unknown" and not any(value["steps"] for value in values):
+            continue
+        yield (f"Upload wall time per run{label}, median / p90 s",
+               *cells(lambda m, kind=kind: "{}, {} uploading".format(
+                   pair(m["upload_seconds"][kind]), m["upload_seconds"][kind]["runs_uploading"])),
+               change(values[0]["median"], values[1]["median"]))
+
+
+DEFINITIONS = """\
+- **(a/b runs)**: a runs supplied the figure's data, of b completed runs created in the window. Unfinished runs are not measured.
+- **Job-minutes per day**: job durations summed over every attempt, divided by the days the window covers. `est.` means scaled up from the sample.
+- **Job-minutes per run**: the known job durations summed over every attempt, divided by the runs read.
+- **Jobs per run**: skipped jobs, and jobs cancelled before they got a runner, are not counted here or in any other figure.
+- **Peak concurrent job slots**: the most jobs of this workflow running at once. `≥` marks a lower bound: some runs or job times were not available.
+- **Job queue wait**: from a job's creation to its start, over the jobs of all runs read; p50 is the median. It is not the whole delay of a run: jobs wait in parallel, and time before a job is created is not in it. A job that a partial rerun lists again counts once, from its earliest creation. A job with a missing time or a negative wait is left out, not counted as zero.
+- **Wall critical path**: first job start to last job end of a run, over every attempt. It is elapsed run time, not a dependency-graph calculation, and includes the wait before a rerun.
+- **Failure rate**: failed, timed-out and startup-failed runs over those plus successful runs, by latest attempt. Cancelled runs are counted separately and never as failures.
+- **Upload wall time per run**: the durations of a run's executed `actions/upload-artifact` steps, summed; median and p90 are over the runs that uploaded something. Uploads of parallel jobs overlap, so this is not a delay to the run.
+- **p90** is the nearest-rank value. **Change** compares medians where there are two values.
+- **n/a** means there was nothing to measure. It is not zero."""
+
+LIMITATIONS = """\
+- An upload step with a custom name is recognised by the names in this checkout's workflow files. One renamed since, or named only on a pull request's branch, is missed.
+- Several unnamed upload steps of one job share a step name; the step number tells them apart within the slowest run.
+- GitHub records step times in whole seconds.
+- Per-event estimates are scaled separately, so they need not add up to the overall one."""
+
+
+def table(header, rows):
+    return ["| " + " | ".join(row) + " |" for row in (header, ["---"] * len(header), *rows)]
+
+
+def markdown(report):
+    before, after = report["windows"]["before"], report["windows"]["after"]
+    title = f"# `{report['workflow']}` cost and upload time, {report['days']} days before and after {report['split']}"
+    lines = [title + (" (PARTIAL)" if report["partial"] else ""), ""]
+    if report["partial"]:
+        lines += [f"**PARTIAL: the after window covers {after['hours_covered']:.1f} of {after['hours_planned']} hours; "
+                  f"it ends {after['planned_end']}. Do not read this as the final comparison.**", ""]
+    lines += [f"Repository `{report['repo']}`, generated {report['generated_at']}. Jobs are read for at most "
+              f"{report['max_job_runs']} runs per window, evenly spaced by creation time.", ""]
+    lines += table(["Window", "From", "To (exclusive)", "Hours", "Runs listed", "Unfinished", "Completed", "Sampled",
+                    "Sampled but gone", "Sampled with a rerun", "Jobs without times", "Upload steps without times"],
+                   [[window["label"], window["start"], window["end"], f"{window['hours_covered']:.1f}",
+                     *(str(overall["runs"][key]) for key in ("listed", "unfinished", "total", "sampled")),
+                     str(window["unreadable_runs"]), str(overall["runs"]["rerun"]), str(overall["untimed_jobs"]),
+                     str(overall["upload_seconds"]["all"]["untimed_steps"])]
+                    for window in (before, after) for overall in (window["scopes"]["overall"],)])
+    lines += ["", "A job without times is missing from job-minutes and peak, and its run from the wall critical path; "
+              "a run with an untimed upload step is missing from upload wall time."]
+    for scope in SCOPES:
+        lines += ["", f"## {'Overall' if scope == 'overall' else f'Event: {scope}'}", ""]
+        lines += table(["Measure", "Before", "After", "Change"],
+                       metric_rows(before["scopes"][scope], after["scopes"][scope]))
+    for window in (before, after):
+        runs = window["scopes"]["overall"]["runs"]
+        lines += ["", f"## {SLOWEST} slowest upload steps, {window['label']} ({runs['sampled']}/{runs['total']} runs)",
+                  ""]
+        rows = [[code(row["job"]), code(row["step"]), number(row["max_seconds"], 0), number(row["median_seconds"]),
+                 str(row["uploads"]), f"[{row['slowest_run_id']}](https://github.com/{report['repo']}/actions/runs/"
+                 f"{row['slowest_run_id']}), step {row['slowest_step_number'] or 'n/a'}"]
+                for row in window["slowest_uploads"]]
+        lines += table(["Job", "Step", "Slowest s", "Median s", "Uploads", "Slowest run"], rows) if rows else [
+            "No timed upload step in the runs read."]
+    lines += ["", "## Definitions", "", DEFINITIONS, "", "## Known limitations", "", LIMITATIONS]
+    lines += [f"- {note}" for note in report["notes"]]
+    return "\n".join(lines) + "\n"
+
+
+def positive(value):
+    parsed = int(value)
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return parsed
+
+
+def matching(pattern):
+    def check(value):
+        if not re.fullmatch(pattern, value):
+            raise argparse.ArgumentTypeError(f"invalid value {value!r}")
+        return value
+    return check
+
+
+def split_time(value):
+    try:
+        return parse_time(value).replace(microsecond=0)
+    except (AttributeError, ValueError) as error:
+        raise argparse.ArgumentTypeError(f"not an RFC 3339 time with an offset: {value!r}") from error
+
+
+def arguments(argv):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    default_repo = os.environ.get("GITHUB_REPOSITORY")
+    parser.add_argument("--repo", type=matching(r"[\w.-]+/[\w.-]+"), default=default_repo, required=not default_repo,
+                        help="OWNER/NAME (default: $GITHUB_REPOSITORY)")
+    parser.add_argument("--workflow", type=matching(r"[\w.-]+\.ya?ml"), default="ci.yml")
+    parser.add_argument("--split", type=split_time, default=DEFAULT_SPLIT, help="RFC 3339 (default: %(default)s)")
+    parser.add_argument("--days", type=positive, default=7, help="length of each window (default: %(default)s)")
+    parser.add_argument("--max-job-runs", type=positive, default=200,
+                        help="runs whose jobs are read, per window (default: %(default)s); each costs a request "
+                             "or two, and GITHUB_TOKEN allows 1,000 an hour for the whole repository")
+    parser.add_argument("--out", type=Path, required=True, metavar="DIR")
+    return parser.parse_args(argv)
+
+
+def main(argv=None, get=None, now=None):
+    args = arguments(argv)
+    get = get or (lambda path: github_api.repo_json(args.repo, path, max_bytes=MAX_BYTES))
+    now = now or datetime.datetime.now(UTC).replace(microsecond=0)
+    report = build(get, args.repo, args.workflow, args.split, args.days, args.max_job_runs, now)
+    text = markdown(report)
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    (args.out / "report.md").write_text(text, encoding="utf-8")
+    sys.stdout.write(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -16,7 +16,8 @@ schedule and workflow_dispatch run it whenever marlin-vm runs; a pull request
 also needs a change to its source, guest observers or image transport
 (CORE_APPS_SOURCES). push does not run it until its legs first pass
 (tuna-desktop#1881): they have never passed, and on push they kept main's
-ci-gate red. The nightly schedule keeps reporting them.
+ci-gate red. A nightly that runs (one whose commit's full battery has not
+passed: ci.yml's nightly step) and a dispatch still report them.
 
 push runs every lane but the merge queue's gtk-shell-smoke, whose gates
 its full gtk-shell job proves -- batched (#2062): ci.yml passes
@@ -89,7 +90,7 @@ MERGE_QUEUE = ["gtk-shell-smoke"]
 # scripts/tuna-lock-auth-proof covers lock authentication, fingerprint
 # included. desktop-proofs is short: the grid-cancel comparison, which
 # covers drag paths no rotated lane does, and the app content and
-# scroll-mode strip proofs on its build.
+# scroll-mode strip proofs.
 CORE = ["desktop-proofs", "gtk-shell"]
 
 # Interchangeable end-to-end coverage of the same build, rotated per run.
@@ -146,17 +147,30 @@ VM_REFERENCES = [
 # surfaces on new outputs, colord devices, monitor and area casts,
 # DisplayConfig) is proven only on vkms by the hotplug lane (#203).
 CODE_OWNED = [
-    # Scroll-mode client DnD's Wayland integration tests emit ledger
-    # assertions in the desktop-proofs lane.
+    # Scroll-mode layout and client DnD's Wayland integration tests emit
+    # ledger assertions in the desktop-proofs lane.
+    ("crates/compositor/src/windows.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/wm_preferences.rs", ["desktop-proofs"]),
+    ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
-    ("crates/compositor/src/runtime.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/runtime.rs", ["desktop-proofs", "drm-smoke"]),
     ("crates/compositor/tests/data_device.rs", ["desktop-proofs"]),
+    # G-MOSAIC-OUTPUTS, G-MOSAIC-HOTPLUG (#2036): Mosaic on several outputs.
+    # G-MOSAIC-LRU (#2037): the least recently used window shrinks first.
+    # scripts/tuna-mosaic-proof's gates (G-MOSAIC-FLOAT, #2038) in gtk-shell.
+    ("crates/compositor/src/mosaic_layout.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/windows/mosaic.rs", ["desktop-proofs", "gtk-shell"]),
     ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
+    ("crates/compositor/src/gpu_reset.rs", ["drm-smoke"]),
+    ("crates/compositor/src/buffer_upload.rs", ["drm-smoke"]),
     # The dock on several outputs and its pressure barrier on DRM
     # (scripts/tuna-dock-monitors-proof).
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
     ("crates/shell-gtk/src/dock.rs", ["hotplug", "gtk-shell"]),
     ("crates/compositor/src/drm/*", ["hotplug"]),
+    # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
+    # back from a kernel.
+    ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
     ("crates/compositor/src/windows.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
@@ -191,6 +205,9 @@ CODE_OWNED = [
     ("crates/compositor/src/pointer_aids.rs", ["drm-smoke", "gtk-shell"]),
     ("crates/compositor/src/runtime/aids.rs", ["drm-smoke", "gtk-shell"]),
     ("crates/shell-gtk/src/pointer_a11y.rs", ["drm-smoke", "gtk-shell"]),
+    # The screen magnifier's zoom region per output and scale:
+    # D-MAGNIFIER-MULTI in the same leg; gtk-shell proves the nested M-*.
+    ("crates/compositor/src/magnifier.rs", ["drm-smoke", "desktop-proofs", "gtk-shell"]),
     # The background blur's GTK 4.24 rounded regions and fractional scales
     # run only in blur-parity's Fedora container (the gtk-shell lane's
     # GTK 4.14 sends no ext-background-effect region).
@@ -490,6 +507,9 @@ OWNED = [
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
+    # The agent-driven session, its proof and the MCP server it drives live.
+    ("scripts/tuna-agent*", ["desktop-proofs"]),
+    ("scripts/lib/tuna_agent/*", ["desktop-proofs"]),
     ("scripts/tuna-drm-smoke", ["drm-smoke"]),
     # G-SCROLL-PARITY, run by the drm-smoke job after tuna-drm-smoke.
     ("scripts/tuna-scroll-parity-proof", ["drm-smoke"]),
@@ -521,6 +541,7 @@ OWNED = [
     ("scripts/tuna-idle-wakeups-proof", ["drm-smoke"]),
     ("scripts/lib/drm_dual.py", ["drm-smoke"]),
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
+    ("scripts/lib/drm_cursor_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
     # The screenshot UI's per-monitor screen selectors: the two-output leg's
     # D-SCREENSHOT-KEYS-MULTI proves them, the GTK shell proof its keys.
@@ -647,6 +668,9 @@ NO_LANE = [
     # is code and still selects lanes; check enforces its layering.
     ".crate-boundaries.toml",
     "scripts/tuna-crate-boundaries",
+    # The sweep that reruns a failed ci run once (rerun-failed-ci.yml): the
+    # check job runs its tests (#2112).
+    "scripts/tuna-ci-rerun",
     # The gtk-office-suite qualification lane reporter: only the check job
     # runs its unit tests, and no ci.yml lane runs it yet (#1757).
     "scripts/tuna-office-suite-lane",
@@ -696,6 +720,8 @@ WORKFLOW_JOB_LANE = {
     # The gtk-shell and journey lanes run as shard jobs that their lane's
     # job (the aggregator ci-gate and the parity ledger read) merges.
     "gtk-shell-shard": "gtk-shell",
+    # The comparison needs check's result; the lane's other proofs do not.
+    "grid-cancel-comparison": "desktop-proofs",
     "journey-package": "journey",
     "journey-shard": "journey",
     "gdm51-native-package": "marlin-vm",
@@ -703,6 +729,7 @@ WORKFLOW_JOB_LANE = {
     "core-apps-image": "marlin-vm",
     "core-apps-leg": "marlin-vm",
     "native-core-apps": "marlin-vm",
+    "sound-feedback-report": "marlin-vm",
     # Runs when drm-smoke is selected (its `if`).
     "colour-native": "drm-smoke",
 }
@@ -941,7 +968,7 @@ def main():
                         help="a draft pull request: no proof lane until it is ready for review")
     args = parser.parse_args()
     if args.draft:
-        changed, lanes, reason = [], [], "draft pull request: check job only"
+        changed, lanes, reason = [], [], "draft pull request (check job only) or skipped nightly (no check or proof lane)"
     else:
         changed = changed_files(args.changed) if args.event == "pull_request" else []
         wf_lanes = None

@@ -402,6 +402,7 @@ fn describe_window(action: tuna_shell_control::WindowAction) -> (Category, Strin
         W::ToggleTiledTopRight => s("Tile window to top right"),
         W::ToggleTiledBottomLeft => s("Tile window to bottom left"),
         W::ToggleTiledBottomRight => s("Tile window to bottom right"),
+        W::ToggleMosaicFloat => s("Float window above the mosaic"),
         W::ToggleFullscreen => s("Toggle fullscreen"),
         W::Raise => s("Raise window above other windows"),
         W::Lower => s("Lower window below other windows"),
@@ -455,7 +456,7 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
 /// (`crates/compositor/src/windows.rs` `on_workspace_key`): fixed keys,
 /// active only once Super+Shift+T switched the session to scroll mode,
 /// except that toggle itself.
-const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
+const SCROLL_CHORDS: [(&str, &str, bool); 16] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
@@ -491,6 +492,7 @@ const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
         true,
     ),
     ("Move the column's bottom window out", "<Super>period", true),
+    ("Hide or show the top bar", "<Super><Control>b", true),
 ];
 
 /// The touch gestures GNOME 51 has (swipeTracker.js, keyboard.js), as
@@ -718,22 +720,24 @@ pub fn visible<'a>(all: &'a [Entry], category: Category, query: &str) -> Vec<&'a
 /// by default.
 pub const OPEN_AGENT_KEY: &str = "open-agent";
 
-/// [`SCHEMA`]'s keys that tile the focused window to a quarter, or untile
-/// it (#1644); unbound by default. `org.tuna.shell.wm corner-tiling`
-/// governs dragging only, so these work without it.
-const QUARTER_TILING_KEYS: [(&str, tuna_shell_control::WindowAction); 4] = {
+/// [`SCHEMA`]'s toggles on the focused window, unbound by default: tile it
+/// to a quarter, or untile it (#1644; `org.tuna.shell.wm corner-tiling`
+/// governs dragging only, so these work without it), and float it above
+/// the Mosaic layout, or tile it again (#2038).
+const WINDOW_TOGGLE_KEYS: [(&str, tuna_shell_control::WindowAction); 5] = {
     use tuna_shell_control::WindowAction as W;
     [
         ("toggle-tiled-top-left", W::ToggleTiledTopLeft),
         ("toggle-tiled-top-right", W::ToggleTiledTopRight),
         ("toggle-tiled-bottom-left", W::ToggleTiledBottomLeft),
         ("toggle-tiled-bottom-right", W::ToggleTiledBottomRight),
+        ("toggle-mosaic-float", W::ToggleMosaicFloat),
     ]
 };
 
 /// Tuna's own bindings from [`SCHEMA`]: the overlay's [`KEY`] (else
 /// [`DEFAULT_ACCELERATOR`]), [`OPEN_AGENT_KEY`] and
-/// [`QUARTER_TILING_KEYS`] (else none) when installed.
+/// [`WINDOW_TOGGLE_KEYS`] (else none) when installed.
 pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
     let read = |key: &str, default: &[&str]| -> Vec<String> {
         match settings.filter(|s| {
@@ -752,7 +756,7 @@ pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
         (Action::OpenAgent, read(OPEN_AGENT_KEY, &[])),
     ]
     .into_iter()
-    .chain(QUARTER_TILING_KEYS.map(|(key, action)| (Action::Window(action), read(key, &[]))))
+    .chain(WINDOW_TOGGLE_KEYS.map(|(key, action)| (Action::Window(action), read(key, &[]))))
     .flat_map(|(action, accels)| {
         accels
             .into_iter()
@@ -1326,7 +1330,7 @@ impl ShortcutsOverlay {
                     self.results.append(&title);
                     if heading == Category::Tiling {
                         let note = gtk::Label::new(Some(
-                            "Super+Shift+T switches the session between floating windows and \
+                            "Super+Shift+T switches the session between its layout and \
                              scroll mode's strip of columns; the marked shortcuts work in \
                              scroll mode.",
                         ));
@@ -1511,6 +1515,11 @@ mod tests {
                 W::ToggleTiledBottomRight,
                 "Tile window to bottom right",
             ),
+            (
+                "toggle-mosaic-float",
+                W::ToggleMosaicFloat,
+                "Float window above the mosaic",
+            ),
         ];
         let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
         let own_schema = xml
@@ -1558,6 +1567,7 @@ mod tests {
             ("toggle-tiled-top-right", W::ToggleTiledTopRight),
             ("toggle-tiled-bottom-left", W::ToggleTiledBottomLeft),
             ("toggle-tiled-bottom-right", W::ToggleTiledBottomRight),
+            ("toggle-mosaic-float", W::ToggleMosaicFloat),
         ] {
             let quarter = |b: &Binding| b.action == Action::Window(action);
             assert!(!own_bindings(Some(&own)).iter().any(quarter));
@@ -1645,6 +1655,7 @@ mod tests {
         assert_eq!(find("Terminal").category, Category::Custom);
         assert!(!all.iter().any(|e| e.title == "Unbound"));
         assert!(find("Cycle the column width").scroll_mode);
+        assert!(find("Hide or show the top bar").scroll_mode);
         assert!(!find("Switch between floating and scroll mode").scroll_mode);
         assert_eq!(find("Switch applications").category, Category::Windows);
         // Category order: Popular's rows come from every category.

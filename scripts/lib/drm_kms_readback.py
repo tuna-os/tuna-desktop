@@ -185,14 +185,19 @@ def resources(fd):
 
 
 def crtc_properties(fd, crtc):
-    req = ObjGetProperties(obj_id=crtc, obj_type=DRM_MODE_OBJECT_CRTC)
+    return object_properties(fd, crtc, DRM_MODE_OBJECT_CRTC)
+
+
+def object_properties(fd, obj, obj_type):
+    """{property name: value} of one KMS object."""
+    req = ObjGetProperties(obj_id=obj, obj_type=obj_type)
     fcntl.ioctl(fd, OBJ_GETPROPERTIES, req)
     n = req.count_props
     props = (ctypes.c_uint32 * n)()
     values = (ctypes.c_uint64 * n)()
     req = ObjGetProperties(props_ptr=ctypes.addressof(props),
                            prop_values_ptr=ctypes.addressof(values), count_props=n,
-                           obj_id=crtc, obj_type=DRM_MODE_OBJECT_CRTC)
+                           obj_id=obj, obj_type=obj_type)
     fcntl.ioctl(fd, OBJ_GETPROPERTIES, req)
     out = {}
     for prop, value in zip(props, values):

@@ -24,6 +24,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::broker::{Contribution, Session};
+use crate::capability::Capability;
 use crate::limits::MAX_FRAME;
 use crate::protocol::{write_frame_within, Event, FrameReader, NotifyAction};
 use crate::supervisor::{Decision, RestartBudget};
@@ -95,6 +96,15 @@ pub enum FromShell {
     /// Ask for the full state on a live link when the shell needs to
     /// resynchronize. A new connection receives a snapshot automatically.
     Reconnect,
+    /// The capabilities the user took back, by extension id. This is the
+    /// whole setting, not a delta: an extension without an entry has
+    /// nothing revoked. The shell sends it first on every connection and
+    /// again whenever the setting changes. The broker launches no
+    /// extension until the first one arrives, and relaunches a running
+    /// extension whose set changed.
+    SetRevoked {
+        revoked: BTreeMap<String, BTreeSet<Capability>>,
+    },
     Press {
         extension: String,
         key: String,
@@ -188,7 +198,7 @@ impl Hub {
     /// extension did not draw yield `None`.
     pub fn route(&self, request: &FromShell) -> Option<(String, Event)> {
         let (id, event) = match request {
-            FromShell::Reconnect => return None,
+            FromShell::Reconnect | FromShell::SetRevoked { .. } => return None,
             FromShell::Press {
                 extension,
                 key,
@@ -363,7 +373,6 @@ impl ShellView {
 mod tests {
     use super::*;
     use crate::broker::{Outcome, Session};
-    use crate::capability::Capability;
     use crate::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS};
     use crate::manifest::Manifest;
     use crate::protocol::{write_frame, Request};
@@ -488,6 +497,32 @@ mod tests {
         assert_eq!(v.lost(t + Duration::from_secs(1)), Decision::Disable);
         assert_eq!(v.state(), LinkState::Unavailable);
         assert!(v.shown().is_empty());
+    }
+
+    #[test]
+    fn set_revoked_round_trips_and_rejects_unknown_capabilities() {
+        let message = FromShell::SetRevoked {
+            revoked: BTreeMap::from([(
+                "org.example.Test".into(),
+                BTreeSet::from([Capability::AddQuickSettingsToggle]),
+            )]),
+        };
+        let json = serde_json::json!({
+            "type": "set_revoked",
+            "revoked": {"org.example.Test": ["add-quick-settings-toggle"]},
+        });
+        assert_eq!(serde_json::to_value(&message).unwrap(), json);
+        assert_eq!(
+            serde_json::from_slice::<FromShell>(&frame(&message)).unwrap(),
+            message
+        );
+        assert!(Hub::new().route(&message).is_none());
+
+        let unknown = serde_json::json!({
+            "type": "set_revoked",
+            "revoked": {"org.example.Test": ["no-such-capability"]},
+        });
+        assert!(serde_json::from_value::<FromShell>(unknown).is_err());
     }
 
     #[test]

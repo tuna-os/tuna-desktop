@@ -3968,6 +3968,69 @@ class S3AbsoluteDeadline(unittest.TestCase):
         self.assertIn("no guest-exec", receipt["scope"])
 
 
+def suspend_menu_observation():
+    """The power button monitors before the shell's Suspend row is pressed
+    and after the wake: shell -> session manager (compositor 4242) -> logind,
+    with older traffic below the mark."""
+    earlier = {"index": 2, "member": "Suspend", "sender": ":1.9", "sender_pid": 9, "args": ["boolean false"]}
+    mark = {"session_count": 5, "system_count": 3}
+    return mark, {
+        "session_count": 9, "system_count": 7,
+        "owners": {"shell": [":1.20", 4300], "session_manager": [":1.5", 4242]},
+        "end_session": [{"index": 1, "sender": ":1.8", "member": "Suspend", "args": [], "reply": None},
+                        {"index": 6, "sender": ":1.20", "member": "Suspend", "args": [], "reply": None}],
+        "dialog": [{"index": 3, "type": "method call", "member": "Open"}],
+        "system": [earlier, {"index": 4, "member": "SuspendWithFlags", "sender": ":1.77", "sender_pid": 4242,
+                             "args": ["uint64 16"]}],
+        "prepare": [{"index": 5, "member": "PrepareForSleep", "args": ["boolean true"]},
+                    {"index": 6, "member": "PrepareForSleep", "args": ["boolean false"]}]}
+
+
+class SuspendMenuRequest(unittest.TestCase):
+    """#1210: the unlocked suspend is the shell's Suspend row, carried to
+    real logind by the compositor's session manager (V-SUSPEND-MENU)."""
+
+    def judge(self, change=lambda observed: None):
+        mark, observed = suspend_menu_observation()
+        change(observed)
+        return lane.suspend_menu_requested(observed, mark, 4242)
+
+    def test_the_whole_chain_passes(self):
+        chain = self.judge()
+        self.assertEqual(chain["request"]["index"], 6)
+        self.assertEqual(chain["logind"]["index"], 4)
+        self.assertEqual(chain["prepare"]["index"], 5)
+
+    def test_each_broken_link_fails(self):
+        def logind(**fields):
+            return lambda observed: observed["system"][-1].update(fields)
+        def again(kind, **fields):
+            return lambda observed: observed[kind].append({**observed[kind][-1], "index": 8, **fields})
+        for name, change in (
+                ("request not from the shell", lambda o: o["end_session"][-1].update(sender=":1.8")),
+                ("no request", lambda o: o["end_session"].pop()),
+                ("manager not the compositor", lambda o: o["owners"].update(session_manager=[":1.5", 999])),
+                ("no manager", lambda o: o["owners"].update(session_manager=None)),
+                ("no shell", lambda o: o["owners"].update(shell=None)),
+                ("shell is the compositor", lambda o: o["owners"].update(shell=[":1.20", 4242])),
+                ("logind called by another process", logind(sender_pid=77)),
+                ("logind caller unknown", logind(sender_pid=None)),
+                ("direct Suspend", logind(member="Suspend", args=["boolean false"])),
+                ("inhibitors not skipped", logind(args=["uint64 0"])),
+                ("logind never called", lambda o: o["system"].pop()),
+                ("no PrepareForSleep", lambda o: o["prepare"].clear()),
+                ("only the wake announced", lambda o: o["prepare"].pop(0)),
+                ("PrepareForSleep before the call", lambda o: o["prepare"][0].update(index=3)),
+                ("duplicate request", again("end_session")),
+                ("second caller's request", again("end_session", sender=":1.8")),
+                ("duplicate logind call", again("system")),
+                ("another power call", again("system", member="PowerOff")),
+                ("another session request", again("end_session", member="Reboot")),
+                ("end-session dialog opened", again("dialog"))):
+            with self.subTest(name):
+                self.assertIsNone(self.judge(change))
+
+
 class SleepDelayGate(unittest.TestCase):
     """G3: the unlocked desktop's logind sleep delay inhibitor, released
     only once the lock showed on every output."""
@@ -4037,10 +4100,14 @@ class SleepDelayGate(unittest.TestCase):
         self.assertLess(start, unlocked)
         self.assertLess(end, prelocked)
 
-    def run_block(self, before_state, after_state):
+    def run_block(self, before_state, after_state, observed=None, menu_error=None, suspend_error=None):
         source, body, start, end = self.lifecycle_block()
         events, records = [], {}
         before = self.snapshot()
+        mark, after_wake = suspend_menu_observation()
+        replies = {"sleep-inhibitors": [{"inhibitors": [self.row()], "listing": "Tuna Desktop sleep delay"}],
+                   "power-button-start": [{}], "power-button-stop": [{"action_restored": True}],
+                   "power-button-observe": [mark, observed or after_wake]}
         unlocked = {**before, "state": {**before["state"], "locked": False}}
         def inventory(label):
             events.append(("inventory", label))
@@ -4052,8 +4119,17 @@ class SleepDelayGate(unittest.TestCase):
                     events.append(("await", label))
                     return state
             raise RuntimeError("state never observed")
-        agent = SimpleNamespace(run=lambda action: events.append(("agent", action))
-                                or {"inhibitors": [self.row()], "listing": "Tuna Desktop sleep delay"})
+        def open_menu_row(qmp, agent, row):
+            events.append(("menu-row", row))
+            if menu_error:
+                raise RuntimeError(menu_error)
+        def suspend_and_check(label, test_id, request):
+            events.append(("suspend", test_id))
+            request()
+            events.append(("woke", test_id))
+            if suspend_error:
+                raise RuntimeError(suspend_error)
+        agent = SimpleNamespace(run=lambda action: events.append(("agent", action)) or replies[action].pop(0))
         with tempfile.TemporaryDirectory() as tmp:
             scope = dict(inventory=inventory, await_state=await_state, agent=agent, evidence=tmp,
                          os=lane.os, json=json, before=before,
@@ -4063,7 +4139,8 @@ class SleepDelayGate(unittest.TestCase):
                          sleep_delay_released_locked=lane.sleep_delay_released_locked,
                          record=lambda name, ok, detail: events.append(("record", name))
                          or records.__setitem__(name, ok),
-                         suspend_and_check=lambda label, test_id: events.append(("suspend", test_id)),
+                         suspend_and_check=suspend_and_check, open_power_menu_row=open_menu_row,
+                         suspend_menu_requested=lane.suspend_menu_requested,
                          qmp=SimpleNamespace(keys=lambda *keys: events.append(("keys", keys)),
                                              type_text=lambda text: events.append(("type", text))),
                          time=SimpleNamespace(sleep=lambda _: None))
@@ -4072,19 +4149,71 @@ class SleepDelayGate(unittest.TestCase):
             finally:
                 with open(os.path.join(tmp, "sleep-delay-before.json")) as stream:
                     self.assertEqual(json.load(stream)["sleep_delay"], before_state)
+                self.events, self.records = events, records
+                receipt = Path(tmp, "suspend-menu.json")
+                self.receipt = json.loads(receipt.read_text()) if receipt.exists() else None
         return events, records
 
     def test_lifecycle_gates_the_unlocked_suspend_on_the_delay_record(self):
         after = {**self.RECORD, "prepared": 1, "released_locked": 1}
         events, records = self.run_block(dict(self.RECORD), after)
-        self.assertEqual(records, {"V-SLEEP-DELAY-INHIBITOR": True, "V-SUSPEND-LOCKED-FRAME": True})
-        self.assertEqual(events[:4], [("inventory", "sleep-delay-before"), ("agent", "sleep-inhibitors"),
-                                      ("record", "V-SLEEP-DELAY-INHIBITOR"), ("suspend", "V-SUSPEND-UNLOCKED")])
+        self.assertEqual(records, {"V-SLEEP-DELAY-INHIBITOR": True, "V-SUSPEND-MENU": True,
+                                   "V-SUSPEND-LOCKED-FRAME": True})
+        # The menu row is the request: nothing asks the guest between it and
+        # the wake, and the monitors are read and stopped only afterwards.
+        self.assertEqual(events[:11], [
+            ("inventory", "sleep-delay-before"), ("agent", "sleep-inhibitors"),
+            ("record", "V-SLEEP-DELAY-INHIBITOR"), ("agent", "power-button-start"),
+            ("suspend", "V-SUSPEND-UNLOCKED"), ("agent", "power-button-observe"), ("menu-row", "Suspend"),
+            ("woke", "V-SUSPEND-UNLOCKED"), ("agent", "power-button-observe"), ("record", "V-SUSPEND-MENU"),
+            ("agent", "power-button-stop")])
+        self.assertEqual(self.receipt["mark"], suspend_menu_observation()[0])
+        self.assertEqual(self.receipt["observed"], suspend_menu_observation()[1])
+        self.assertEqual(self.receipt["stop"], {"action_restored": True})
         self.assertIn(("type", "tuna"), events)
         # The wake can leave the prompt open: Escape before the Enter that
         # raises the curtain, or that Enter submits an empty password.
         keys = [event for event in events if event[0] == "keys"]
         self.assertEqual(keys[:2], [("keys", ("esc",)), ("keys", ("ret",))])
+
+    def test_a_failed_menu_suspend_is_recorded_and_always_stops_the_monitors(self):
+        elsewhere = suspend_menu_observation()[1]
+        elsewhere["system"][-1]["sender_pid"] = 77
+        for name, faults, message in (
+                ("menu never opened", {"menu_error": "the shell never showed quick settings"}, "quick settings"),
+                ("suspend failed", {"suspend_error": "real suspend did not occur"}, "did not occur"),
+                ("another caller", {"observed": elsewhere}, "Suspend row did not reach logind")):
+            with self.subTest(name):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.run_block(dict(self.RECORD), None, **faults)
+                self.assertIs(self.records["V-SUSPEND-MENU"], False)
+                self.assertEqual(self.events[-1], ("agent", "power-button-stop"))
+                self.assertIn("mark", self.receipt)
+
+    def test_suspend_request_is_the_callers_and_defaults_to_the_guest_agent(self):
+        source = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        lifecycle = next(n for n in ast.parse(source.read_text()).body
+                         if isinstance(n, ast.FunctionDef) and n.name == "run_lifecycle")
+        check = next(n for n in lifecycle.body if isinstance(n, ast.FunctionDef) and n.name == "suspend_and_check")
+        first = next(i for i, n in enumerate(check.body) if "suspend-request.json" in ast.dump(n)) - 1
+        last = next(i for i, n in enumerate(check.body) if isinstance(n, ast.While))
+        check.body = check.body[first:last + 1]
+        for args, wanted in (((), ("agent", "suspend")),
+                             (("unlocked-", "V-SUSPEND-UNLOCKED"), ("agent", "suspend")),
+                             (("unlocked-", "V-SUSPEND-UNLOCKED", "menu"), ("menu",))):
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as tmp:
+                events = []
+                statuses = ["running", "suspended"]
+                scope = dict(agent=SimpleNamespace(run=lambda action: events.append(("agent", action)) or {}),
+                             qmp=SimpleNamespace(cmd=lambda name: events.append(("qmp", name))
+                                                 or {"status": statuses.pop(0)}),
+                             evidence=tmp, os=lane.os, json=json,
+                             time=SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None))
+                exec(compile(ast.Module(body=[check], type_ignores=[]), str(source), "exec"), scope)
+                if args[2:]:
+                    args = (*args[:2], lambda: events.append(("menu",)) or {})
+                scope["suspend_and_check"](*args)
+                self.assertEqual(events, [wanted, ("qmp", "query-status"), ("qmp", "query-status")])
 
     def test_no_inhibitor_means_no_suspend(self):
         with self.assertRaisesRegex(RuntimeError, "no compositor sleep delay inhibitor"):
@@ -6216,9 +6345,8 @@ class ShellMenuEndSession(unittest.TestCase):
         self.assertEqual(guest.system[0]["member"], "Reboot")
         self.fails("power-off", "session-replaced", "disturbed the session")
 
-    def test_agent_observation_feeds_the_lane_from_dbus_monitor_text(self):
-        """The guest agent's own power_button_observe parses dbus-monitor
-        output into the end-session records the lane judges."""
+    def agent_observation(self, session_text, system_text="", pids=()):
+        """The guest agent's own power_button_observe over dbus-monitor text."""
         import pathlib
         source = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
         wanted = {"dbus_monitor_messages", "power_button_observe", "END_SESSION_METHODS",
@@ -6233,29 +6361,34 @@ class ShellMenuEndSession(unittest.TestCase):
             state, saved = temp / "state.json", temp / "saved.json"
             state.write_text(json.dumps({"layers": [{"namespace": lane.END_SESSION_LAYER}]}))
             saved.write_text(json.dumps({"session_monitor": os.getpid(), "system_monitor": os.getpid()}))
-            system.write_text("")
-            session.write_text(
-                "method call time=1.0 sender=:1.20 -> destination=org.gnome.SessionManager serial=12 "
-                "path=/org/gnome/SessionManager; interface=org.gnome.SessionManager; member=Reboot\n"
-                "method call time=1.1 sender=:1.5 -> destination=org.gnome.Shell serial=40 "
-                "path=/org/gnome/SessionManager/EndSessionDialog; "
-                "interface=org.gnome.SessionManager.EndSessionDialog; member=Open\n"
-                "   uint32 2\n   uint32 0\n   uint32 60\n   array [\n   ]\n"
-                "method return time=1.2 sender=:1.20 -> destination=:1.5 serial=41 reply_serial=40\n"
-                "signal time=9.0 sender=:1.20 -> destination=(null destination) serial=42 "
-                "path=/org/gnome/SessionManager/EndSessionDialog; "
-                "interface=org.gnome.SessionManager.EndSessionDialog; member=Canceled\n"
-                f"error time=9.1 sender=:1.5 -> destination=:1.20 error_name={lane.END_SESSION_CANCELLED} "
-                "reply_serial=12\n   string \"Operation was cancelled\"\n")
+            system.write_text(system_text)
+            session.write_text(session_text)
             owners = {"org.gnome.Shell": [":1.20", 2000], "org.gnome.SessionManager": [":1.5", 1000]}
             scope = {"json": json, "pathlib": pathlib, "POWER_BUTTON_SESSION_LOG": session,
                      "POWER_BUTTON_SYSTEM_LOG": system, "POWER_BUTTON_STATE": saved, "STATE": state,
                      "power_button_log": lambda path: scope["dbus_monitor_messages"](path.read_text()),
-                     "system_bus_pid": lambda name: None, "gsd_plugin_row": lambda plugin: {"ok": True},
+                     "system_bus_pid": dict(pids).get, "gsd_plugin_row": lambda plugin: {"ok": True},
                      "logind_inhibitors": lambda: [], "logind_preparing_for_shutdown": lambda: False,
                      "bus_owner": owners.get, "OWNER": SimpleNamespace(pw_name="tuna-test", pw_uid=1000)}
             exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), scope)
-            observed = scope["power_button_observe"]()
+            return scope["power_button_observe"]()
+
+    def test_agent_observation_feeds_the_lane_from_dbus_monitor_text(self):
+        """The guest agent's own power_button_observe parses dbus-monitor
+        output into the end-session records the lane judges."""
+        observed = self.agent_observation(
+            "method call time=1.0 sender=:1.20 -> destination=org.gnome.SessionManager serial=12 "
+            "path=/org/gnome/SessionManager; interface=org.gnome.SessionManager; member=Reboot\n"
+            "method call time=1.1 sender=:1.5 -> destination=org.gnome.Shell serial=40 "
+            "path=/org/gnome/SessionManager/EndSessionDialog; "
+            "interface=org.gnome.SessionManager.EndSessionDialog; member=Open\n"
+            "   uint32 2\n   uint32 0\n   uint32 60\n   array [\n   ]\n"
+            "method return time=1.2 sender=:1.20 -> destination=:1.5 serial=41 reply_serial=40\n"
+            "signal time=9.0 sender=:1.20 -> destination=(null destination) serial=42 "
+            "path=/org/gnome/SessionManager/EndSessionDialog; "
+            "interface=org.gnome.SessionManager.EndSessionDialog; member=Canceled\n"
+            f"error time=9.1 sender=:1.5 -> destination=:1.20 error_name={lane.END_SESSION_CANCELLED} "
+            "reply_serial=12\n   string \"Operation was cancelled\"\n")
         case = lane.END_SESSION_CASES["restart"]
         mark = {"session_count": 0, "system_count": 0}
         opened = lane.end_session_opened(observed, mark, case, 1000)
@@ -6267,6 +6400,25 @@ class ShellMenuEndSession(unittest.TestCase):
         self.assertIsNone(lane.end_session_opened(observed, mark, lane.END_SESSION_CASES["power-off"], 1000))
         self.assertIsNone(lane.end_session_opened(observed, mark, case, 999))
         self.assertIsNone(lane.end_session_opened(observed, {"session_count": 1, "system_count": 0}, case, 1000))
+
+    def test_agent_observation_reports_the_menu_suspend_from_dbus_monitor_text(self):
+        """The agent's Suspend records, session bus and system bus, satisfy
+        V-SUSPEND-MENU's judge."""
+        observed = self.agent_observation(
+            "method call time=1.0 sender=:1.20 -> destination=org.gnome.SessionManager serial=12 "
+            "path=/org/gnome/SessionManager; interface=org.gnome.SessionManager; member=Suspend\n",
+            "method call time=1.1 sender=:1.77 -> destination=org.freedesktop.login1 serial=5 "
+            "path=/org/freedesktop/login1; interface=org.freedesktop.login1.Manager; member=SuspendWithFlags\n"
+            "   uint64 16\n"
+            "signal time=1.2 sender=:1.3 -> destination=(null destination) serial=90 "
+            "path=/org/freedesktop/login1; interface=org.freedesktop.login1.Manager; member=PrepareForSleep\n"
+            "   boolean true\n", {":1.77": 1000})
+        mark = {"session_count": 0, "system_count": 0}
+        self.assertIsNotNone(lane.suspend_menu_requested(observed, mark, 1000))
+        source = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        rules = next(node for node in ast.parse(source.read_text()).body if isinstance(node, ast.Assign)
+                     and node.targets[0].id == "POWER_BUTTON_SESSION_RULES")
+        self.assertIn("END_SESSION_METHODS", ast.dump(rules), "the session monitor follows the same methods")
 
     def test_focus_helper_reports_countdown_labels_only_in_end_session_mode(self):
         path = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-shell-focus"
@@ -6359,6 +6511,498 @@ class ShellMenuEndSession(unittest.TestCase):
                      "Wrong Person will be logged out automatically in 60 seconds",
                      valid["label"] + ". diary.txt"):
             self.assertFalse(lane.countdown_showing([title, countdown(text)], case, 60))
+
+
+def lifecycle_functions(*wanted, **scope):
+    """The guest agent's own top-level functions and constants `wanted`."""
+    source = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+    body = [node for node in ast.parse(source.read_text()).body
+            if (isinstance(node, ast.FunctionDef) and node.name in wanted)
+            or (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id in wanted
+                                                     for target in node.targets))]
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), scope)
+    return scope
+
+
+class FakeSessionBus:
+    """The compositor's session manager as Gio reaches it (session_manager.rs):
+    GetInhibitors lists the held inhibitors alone. A client's refusal is an
+    Inhibitor object only EndSessionDialog.Open names, exported while its
+    dialog is open; GetClientId is not set on a held one."""
+    MANAGER, INHIBITOR = "org.gnome.SessionManager", "/org/gnome/SessionManager/Inhibitor"
+
+    def __init__(self, held=(), refusals=()):
+        self.held, self.refusals = dict(held), dict(refusals)
+
+    def call_sync(self, name, path, interface, method, *_):
+        assert name == self.MANAGER, name
+        if method == "GetInhibitors":
+            assert (path, interface) == ("/org/gnome/SessionManager", self.MANAGER)
+            value = list(self.held)
+        else:
+            assert interface == f"{self.MANAGER}.Inhibitor", interface
+            row = {**self.held, **self.refusals}.get(path, {})
+            if method not in row:
+                raise FakeGLibError(f"{method} on {path}")
+            value = row[method]
+        return SimpleNamespace(unpack=lambda: (value,))
+
+    def observe(self, client_path, events, paths):
+        """The guest agent's end_session_client_observe, its probe included,
+        run against this bus."""
+        import contextlib
+        import io
+        import re
+        bus = self
+        gio = SimpleNamespace(BusType=SimpleNamespace(SESSION=2), DBusCallFlags=SimpleNamespace(NONE=0),
+                              bus_get_sync=lambda *_: bus)
+        glib = SimpleNamespace(Error=FakeGLibError, VariantType=SimpleNamespace(new=str))
+        repository = SimpleNamespace(Gio=gio, GLib=glib)
+
+        def call(executable, flag, script, *arguments, user=False):
+            assert (executable, flag, user) == (sys.executable, "-c", True)
+            printed = io.StringIO()
+            modules = {"gi": SimpleNamespace(repository=repository), "gi.repository": repository}
+            with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["-c", *arguments]), \
+                    contextlib.redirect_stdout(printed):
+                exec(compile(script, "end-session-client-probe", "exec"), {"__name__": "__main__"})
+            return printed.getvalue()
+        with tempfile.TemporaryDirectory() as temp:
+            state, log = Path(temp) / "state.json", Path(temp) / "client.log"
+            state.write_text(json.dumps({"pid": 1, "client_path": client_path, "existing_clients": []}))
+            log.write_text("".join(json.dumps(event) + "\n" for event in events))
+            return lifecycle_functions(
+                "end_session_client_observe", "SESSION_INHIBITOR_PATH", json=json, re=re, sys=sys, call=call,
+                END_SESSION_CLIENT_STATE=state, END_SESSION_CLIENT_LOG=log)["end_session_client_observe"](*paths)
+
+
+class FakeGLibError(Exception):
+    """GLib.Error, as the probe catches it."""
+
+
+class FakeProofGuest(FakeEndSessionGuest):
+    """FakeEndSessionGuest with the #1210 fixtures: a client that refuses
+    QueryEndSession beside the session's own, and the AccountsService name."""
+    CLIENTS = ["/org/gnome/SessionManager/Client1", "/org/gnome/SessionManager/Client2"]
+    PROOF = "/org/gnome/SessionManager/Client9"
+    HELD, REFUSAL = f"{FakeSessionBus.INHIBITOR}3", f"{FakeSessionBus.INHIBITOR}4"
+
+    def __init__(self, fault=None):
+        super().__init__(fault)
+        self.bus = FakeSessionBus({self.HELD: {"GetAppId": "other", "GetReason": "busy", "GetFlags": 1}})
+        self.names, self.events, self.client = [], [], False
+
+    def ask(self, case):
+        if self.client:
+            # The request first, then the round, then Open.
+            fault, self.fault = self.fault, "no-dialog"
+            super().ask(case)
+            self.fault = fault
+            for path in [*self.CLIENTS, self.PROOF]:
+                if fault != "client-not-asked" or path != self.CLIENTS[1]:
+                    self.message(kind="client", type="signal", sender=self.MANAGER[0], destination=":1.30",
+                                 path=path, member="QueryEndSession", args=["uint32 0"])
+            self.events.append({"event": "query", "flags": 0})
+            self.bus.refusals[self.REFUSAL] = {
+                "GetAppId": "org.tuna.EndSessionProof", "GetReason": "Proof unsaved document", "GetFlags": 1,
+                "GetClientId": self.PROOF}
+            self.message(kind="dialog", type="method call", sender=self.MANAGER[0],
+                         destination="org.gnome.Shell", member="Open",
+                         args=[f"uint32 {self.TYPES[case]}", "uint32 0", "uint32 60"],
+                         inhibitors=[self.HELD] + ([] if fault == "refusal-not-in-open" else [self.REFUSAL]))
+            self.dialog = {"case": case, "opened": self.clock, "focus": "Cancel"}
+            return
+        super().ask(case)
+
+    def answer(self, label):
+        super().answer(label)
+        self.bus.refusals.clear()
+        if self.client and self.fault != "no-cancel-signal":
+            self.events.append({"event": "cancel"})
+
+    def run(self, action, *arguments):
+        if action == "end-session-client-start":
+            self.client = True
+            return {"client_path": self.PROOF, "existing_clients": list(self.CLIENTS)}
+        if action == "end-session-client-observe":
+            self.clock += 0.3
+            return self.bus.observe(self.PROOF, self.events, arguments)
+        if action == "end-session-client-stop":
+            self.client = False
+            return {"stopped": True}
+        if action == "accounts-realname":
+            self.names.append(arguments[0])
+            self.logout_name = {"proof": "Tuna Proof", "live": "Tuna Live", "restore": "Proof Person"}[arguments[0]]
+            if arguments[0] == "live" and self.fault == "name-not-followed":
+                self.fault = "wrong-user"
+            return {"mode": arguments[0]}
+        answer = super().run(action, *arguments)
+        if action == "power-button-observe":
+            answer["client_signals"] = [m for m in self.messages if m["kind"] == "client"]
+        return answer
+
+
+class EndSessionClientsAndAccounts(unittest.TestCase):
+    """#1210: V-QUERY-END-SESSION and V-END-SESSION-ACCOUNTS."""
+
+    def drive(self, case, fault=None, message=None):
+        guest, result = FakeProofGuest(fault), {}
+        with patch.object(lane, "time", guest):
+            if message is None:
+                case(guest, guest, guest.identity, result)
+            else:
+                with self.assertRaisesRegex(RuntimeError, message):
+                    case(guest, guest, guest.identity, result)
+        self.assertIsNone(guest.dialog, "no countdown left running")
+        self.assertFalse(guest.client, "the fixture client is always stopped")
+        self.assertEqual(guest.system, [], "logind never asked")
+        return guest, result
+
+    def test_every_client_is_asked_and_the_dialog_is_given_the_refusal(self):
+        guest, result = self.drive(lane.query_end_session_case)
+        self.assertEqual([(row["path"], row["client_id"]) for row in result["during"]["inhibitors"]],
+                         [(guest.HELD, None), (guest.REFUSAL, guest.PROOF)])
+        self.assertEqual(result["problems"], [])
+        self.assertEqual(guest.pressed[-1], ("ret",), "Return on the focused Cancel")
+
+    def test_a_missed_client_or_cancel_fails_the_gate(self):
+        self.drive(lane.query_end_session_case, "client-not-asked", "not asked before the dialog.*Client2")
+        self.drive(lane.query_end_session_case, "no-cancel-signal", "CancelEndSession")
+        self.drive(lane.query_end_session_case, "refusal-not-in-open", "not one inhibitor given to the dialog")
+        guest, _ = self.drive(lane.query_end_session_case, "no-restart-row", "power menu's rows")
+        self.assertEqual(guest.pressed[-1], ("esc",))
+
+    def test_the_query_verdict_fails_on_every_broken_link(self):
+        proof, own = FakeProofGuest.PROOF, FakeProofGuest.CLIENTS[0]
+        def signal(path, index, **fields):
+            return {"index": index, "type": "signal", "sender": ":1.5", "path": path,
+                    "member": "QueryEndSession", **fields}
+        def verdict(change=lambda record: None):
+            record = {"observed": {"owners": {"session_manager": [":1.5", 1000]},
+                                   "client_signals": [signal(own, 11), signal(proof, 12)]},
+                      "mark": {"session_count": 10, "system_count": 0},
+                      "opened": {"request": {"index": 10}, "open": {"index": 13, "inhibitors": ["/I3", "/I4"]}},
+                      "client": {"client_path": proof, "existing_clients": [own]},
+                      "during": {"events": [{"event": "query"}],
+                                 "inhibitors": [{"path": "/I4", "client_id": proof, **lane.PROOF_CLIENT},
+                                                {"path": "/I3", "client_id": None, "app_id": "other",
+                                                 "reason": "busy"}]},
+                      "after": {"events": [{"event": "query"}, {"event": "cancel"}]}}
+            change(record)
+            return lane.query_end_session_problems(**record)
+        self.assertEqual(verdict(), [])
+        def signals(*items):
+            return lambda r: r["observed"].update(client_signals=list(items))
+        for why, change in (
+                ("no client but the fixture", lambda r: r["client"].update(existing_clients=[])),
+                ("own client not asked", signals(signal(proof, 12))),
+                ("fixture not asked", signals(signal(own, 11))),
+                ("asked only after Open", signals(signal(own, 11), signal(proof, 14))),
+                ("asked before the request", signals(signal(own, 9), signal(proof, 12))),
+                ("asked by another process", signals(signal(own, 11, sender=":1.99"), signal(proof, 12))),
+                ("another signal", signals(signal(own, 11, member="Stop"), signal(proof, 12))),
+                ("no manager", lambda r: r["observed"]["owners"].update(session_manager=None)),
+                ("fixture never heard it", lambda r: r["during"].update(events=[])),
+                ("no refusal", lambda r: r["during"]["inhibitors"].pop(0)),
+                ("refusal not given to the dialog", lambda r: r["opened"]["open"].update(inhibitors=["/I3"])),
+                ("refusal without its reason", lambda r: r["during"]["inhibitors"][0].update(reason="")),
+                ("refusal listed twice", lambda r: r["during"]["inhibitors"].append(r["during"]["inhibitors"][0])),
+                ("no CancelEndSession", lambda r: r["after"]["events"].pop())):
+            with self.subTest(why):
+                self.assertTrue(verdict(change))
+
+    def test_log_out_follows_the_account_name_and_restores_it(self):
+        guest, result = self.drive(lane.end_session_accounts_case)
+        self.assertEqual(guest.names, ["proof", "live", "restore"])
+        self.assertEqual(guest.pressed[-1], ("ret",))
+        self.assertIn("opened", result)
+
+    def test_a_stale_name_or_disturbed_session_fails_and_still_restores(self):
+        for fault, message in (("name-not-followed", "new AccountsService name"),
+                               ("wrong-user", "60 s countdown"),
+                               ("no-dialog", "did not open"),
+                               ("session-replaced", "disturbed the session")):
+            with self.subTest(fault=fault):
+                guest, _ = self.drive(lane.end_session_accounts_case, fault, message)
+                self.assertEqual(guest.names[-1], "restore")
+
+    def test_the_refusal_is_read_from_opens_inhibitors_not_from_get_inhibitors(self):
+        """From dbus-monitor's text to the verdict's row by the guest agent's
+        own code: Open's multi-line array names the refusal, GetInhibitors
+        never does."""
+        guest = FakeProofGuest()
+        guest.client = True
+        guest.ask("restart")
+        listed = guest.bus.call_sync("org.gnome.SessionManager", "/org/gnome/SessionManager",
+                                     "org.gnome.SessionManager", "GetInhibitors").unpack()[0]
+        self.assertNotIn(guest.REFUSAL, listed)
+        request = ("method call time=1.0 sender=:1.20 -> destination=org.gnome.SessionManager serial=12 "
+                   "path=/org/gnome/SessionManager; interface=org.gnome.SessionManager; member=Reboot\n")
+        lines = ("method call time=1.1 sender=:1.5 -> destination=org.gnome.Shell serial=40 "
+                 "path=/org/gnome/SessionManager/EndSessionDialog; "
+                 "interface=org.gnome.SessionManager.EndSessionDialog; member=Open\n"
+                 "   uint32 2\n   uint32 0\n   uint32 60\n   array [\n"
+                 f'      object path "{guest.HELD}"\n      object path "{guest.REFUSAL}"\n   ]\n'
+                 ).splitlines(keepends=True)
+        mark = {"session_count": 0, "system_count": 0}
+        case = lane.END_SESSION_CASES["restart"]
+        observation = ShellMenuEndSession.agent_observation
+        # dbus-monitor writes line by line: an Open still being written is
+        # not one without inhibitors.
+        for written in range(len(lines)):
+            observed = observation(self, request + "".join(lines[:written]))
+            self.assertIsNone(lane.end_session_opened(observed, mark, case, 1000), written)
+        opened = lane.end_session_opened(observation(self, request + "".join(lines)), mark, case, 1000)
+        self.assertEqual(opened["open"]["inhibitors"], [guest.HELD, guest.REFUSAL])
+        during = guest.run("end-session-client-observe", *opened["open"]["inhibitors"])
+        self.assertEqual(during["inhibitors"], [
+            {"path": guest.HELD, "app_id": "other", "reason": "busy", "flags": 1, "client_id": None},
+            {"path": guest.REFUSAL, **lane.PROOF_CLIENT, "flags": 1, "client_id": guest.PROOF}])
+        self.assertEqual(guest.run("end-session-client-observe")["inhibitors"], [], "none asked for")
+        with self.assertRaisesRegex(ValueError, "not a session inhibitor"):
+            guest.run("end-session-client-observe", "/org/gnome/SessionManager")
+
+    def test_dbus_monitor_text_keeps_the_client_signals_path(self):
+        scope = lifecycle_functions("dbus_monitor_messages", re=__import__("re"))
+        messages = scope["dbus_monitor_messages"](
+            "signal time=2.0 sender=:1.5 -> destination=:1.30 serial=11 "
+            "path=/org/gnome/SessionManager/Client2; "
+            "interface=org.gnome.SessionManager.ClientPrivate; member=QueryEndSession\n   uint32 0\n")
+        self.assertEqual([(m["type"], m["sender"], m["path"], m["member"]) for m in messages],
+                         [("signal", ":1.5", "/org/gnome/SessionManager/Client2", "QueryEndSession")])
+
+    def test_accounts_fixture_waits_for_the_service_and_restores_the_original(self):
+        import shlex
+        for sticks in (True, False):
+            with self.subTest(sticks=sticks), tempfile.TemporaryDirectory() as temp:
+                clock = [0.0]
+                service = {"name": "Original", "pending": [], "set": []}
+                def call(*args, **_):
+                    if "FindUserByName" in args:
+                        return 'o "/org/freedesktop/Accounts/User1000"'
+                    if "SetRealName" in args:
+                        service["set"].append(args[-1])
+                        service["pending"] = [service["name"]] * 2 + [args[-1]] if sticks else []
+                        return ""
+                    if service["pending"]:
+                        service["name"] = service["pending"].pop(0)
+                    return json.dumps({"type": "s", "data": service["name"]})
+                def sleep(seconds):
+                    clock[0] += seconds
+                scope = lifecycle_functions(
+                    "accounts_realname", "set_real_name", "read_real_name", "ACCOUNTS_REALNAME_MODES",
+                    json=json, shlex=shlex, call=call, OWNER=SimpleNamespace(pw_name="tuna-test"),
+                    time=SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep),
+                    ACCOUNTS_REALNAME_STATE=Path(temp) / "realname.json")
+                if not sticks:
+                    with self.assertRaisesRegex(RuntimeError, "never reported"):
+                        scope["accounts_realname"]("proof")
+                    continue
+                for mode, name in (("proof", "Tuna Proof"), ("live", "Tuna Live"), ("restore", "Original")):
+                    self.assertEqual(scope["accounts_realname"](mode), {"mode": mode})
+                    self.assertEqual(service["name"], name, "the service reports the name before the lane goes on")
+                self.assertFalse((Path(temp) / "realname.json").exists())
+                scope["accounts_realname"]("restore")
+                self.assertEqual(service["set"], ["Tuna Proof", "Tuna Live", "Original"])
+                with self.assertRaises(ValueError):
+                    scope["accounts_realname"]("arbitrary")
+
+
+class FakePowerGuest(FakeEndSessionGuest):
+    """The guest as V-LOCKDOWN leaves it: tuna-test still logged in, in a
+    session whose power menu offers Suspend alone. It reboots, shows the
+    greeter only when nobody is logged in, and powers off. It is also QEMU.
+    `receipt` turns logind's method into the serial records that log it."""
+    COMPOSITOR_PID, SHELL_PID = 600, 601
+
+    def __init__(self, serial, fault=None, receipt=None):
+        super().__init__(fault, logout_name=None)
+        self.serial, self.boot, self.down_until = serial, 1, 0.0
+        self.receipt = receipt or self.whole_receipt
+        self.logged_in = self.locked_down = True
+        self.prompt = self.typed = self.monitored = False
+        self.exit_code = None
+
+    @classmethod
+    def whole_receipt(cls, method):
+        return [(cls.COMPOSITOR_PID, f"tuna-compositor: session manager: logind {method} sent")]
+
+    def log(self, *records):
+        """Session stderr as the serial console shows it."""
+        with open(self.serial, "a") as stream:
+            for pid, text in records:
+                stream.write(f"[{self.clock:12.6f}] gdm-wayland-session[{pid}]: {text}\n")
+
+    def reboot(self):
+        self.boot += 1
+        self.down_until = self.clock + 20
+        self.logged_in = self.locked_down = self.quick = self.menu = self.monitored = False
+        self.dialog = None
+
+    def request_reboot(self):
+        self.reboot()
+
+    def close(self):
+        pass
+
+    def focusable(self):
+        controls = super().focusable()
+        return [c for c in controls if not (self.locked_down and c in self.ROW_CASE)]
+
+    def keys(self, *names, **_):
+        if not self.logged_in:
+            self.clock += 0.2
+            if names == ("esc",):
+                self.prompt = self.typed = False
+            elif names == ("ret",) and self.typed:
+                self.logged_in = True
+                # Sheared as in run 38102898073: the bare prefix comes first.
+                self.log((self.SHELL_PID, "tuna-shell-gtk: keybindings:"), (self.SHELL_PID, "82"),
+                         (self.SHELL_PID, " grabs, maximize on"))
+            elif names == ("ret",):
+                self.prompt = True
+            return
+        if names == ("tab",) and self.dialog:
+            self.clock += 0.2
+            title = self.TITLES[self.dialog["case"]]
+            self.dialog["focus"] = title if self.dialog["focus"] == "Cancel" else "Cancel"
+            return
+        super().keys(*names)
+
+    def type_text(self, _text):
+        self.typed = self.prompt
+
+    def answer(self, label):
+        if label == "Cancel":
+            super().answer(label)
+            return
+        assert not self.monitored, "the bus monitors are stopped before the guest goes down"
+        self.dialog = None
+        if self.fault == "logind-refused":
+            return
+        method = "Reboot" if label == "Restart" else "PowerOff"
+        self.log(*self.receipt(method))
+        if self.fault == "stays-up":
+            return
+        if label == "Restart":
+            self.reboot()
+        else:
+            self.exit_code = 1 if self.fault == "qemu-error" else 0
+
+    def cmd(self, name, **args):
+        if name != "screendump":
+            return super().cmd(name, **args)
+        pixel = lambda i: bytes([(i * 31) % 256, (i * 67) % 256, (i * 113) % 256])
+        row = b"".join(pixel(0 if self.fault == "black-greeter" else i) for i in range(lane.WIDTH))
+        Path(args["filename"]).write_bytes(f"P6\n{lane.WIDTH} {lane.HEIGHT}\n255\n".encode() + row * lane.HEIGHT)
+        return {}
+
+    def wait(self, timeout):
+        if self.exit_code is None:
+            raise lane.subprocess.TimeoutExpired("qemu", timeout)
+        return self.exit_code
+
+    def run(self, action, *arguments):
+        if self.clock < self.down_until or self.exit_code is not None:
+            self.clock += 0.3
+            raise TimeoutError("the guest is down")
+        if action == "greeter":
+            self.clock += 0.3
+            return {"probe_uid": 0, "manager_active": True, "manager": "gdm", "boot_id": f"boot-{self.boot}",
+                    "compositor_pids": ["1000"] if self.logged_in else [],
+                    "greeter_uids": [] if self.logged_in else [120],
+                    "greeter_pids": [] if self.logged_in else ["200"],
+                    "greeter_sessions": [{"Active": "no" if self.logged_in else "yes", "User": "120",
+                                          "Service": "gdm-launch-environment"}],
+                    "greeter_shells": [], "greeter_kind": "tuna-greeter",
+                    "greeter_compositors": [{"uid": 120, "pid": 199, "argv": ["tuna-compositor", "--greeter"],
+                                             "unit": "tuna-greeter.service"}],
+                    "greeter_clients": [{"uid": 120, "pid": 200, "ppid": 199}]}
+        if action == "inventory":
+            return {"processes": [{"executable": "tuna-compositor", "pid": 1000}]}
+        if action in ("power-button-start", "power-button-stop"):
+            self.monitored = action == "power-button-start"
+            return {}
+        return super().run(action, *arguments)
+
+
+class ConfirmedPowerGates(unittest.TestCase):
+    """#1210: V-RESTART and V-POWER-OFF, from the state V-LOCKDOWN leaves."""
+
+    def drive(self, fault=None, receipt=None):
+        with tempfile.TemporaryDirectory() as out:
+            os.mkdir(os.path.join(out, "lifecycle"))
+            serial = os.path.join(out, "serial.log")
+            Path(serial).write_text("")
+            guest, recorded = FakePowerGuest(serial, fault, receipt), {}
+            guest.frame = lambda path: None
+            def record(gate, ok, detail):
+                self.assertNotIn(gate, recorded, "one verdict per gate")
+                recorded[gate] = (ok, detail)
+            with patch.object(lane, "time", guest), \
+                    patch.object(lane.guest_agent, "GuestAgent", lambda _path: guest), \
+                    patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)):
+                lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record)
+            evidence = json.loads(Path(out, "lifecycle", "confirmed-power.json").read_text())
+        self.assertEqual(set(recorded), set(lane.CONFIRMED_POWER_GATES))
+        return guest, recorded, evidence
+
+    def test_both_gates_pass_from_the_session_lockdown_left_logged_in(self):
+        _, recorded, evidence = self.drive()
+        self.assertTrue(recorded["V-RESTART"][0], recorded)
+        self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
+        self.assertEqual(evidence, {"lane_boot": "boot-1", "before_restart": "boot-2",
+                                    "after_restart": "boot-3", "qemu_exit": 0})
+
+    def test_a_logind_receipt_split_across_serial_records_still_counts(self):
+        """One eprintln! can reach the serial console in pieces, with the
+        shell's between them; journald drops a piece's trailing space."""
+        compositor, shell = FakePowerGuest.COMPOSITOR_PID, FakePowerGuest.SHELL_PID
+        for prefix in ("tuna-compositor: session manager: logind", "tuna-compositor: session manager: logind "):
+            with self.subTest(prefix=prefix):
+                _, recorded, _ = self.drive(receipt=lambda method: [
+                    (compositor, prefix), (shell, "tuna-shell-gtk: end session: confirmed"),
+                    (compositor, method), (shell, "tuna-shell-gtk: quick settings: closed"),
+                    (compositor, " sent")])
+                self.assertTrue(recorded["V-RESTART"][0], recorded)
+                self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
+
+    def test_only_the_session_managers_receipt_for_the_method_counts(self):
+        compositor, shell = FakePowerGuest.COMPOSITOR_PID, FakePowerGuest.SHELL_PID
+        receipt = "tuna-compositor: session manager: logind Reboot sent"
+        for why, records in (
+                ("another method", [(compositor, receipt.replace("Reboot", "PowerOff"))]),
+                ("unfinished", [(compositor, "tuna-compositor: session manager: logind"), (compositor, "Reboot")]),
+                ("pieces of two processes", [(compositor, "tuna-compositor: session manager: logind"),
+                                             (shell, "Reboot sent")]),
+                ("quoted by another record", [(shell, f"tuna-shell-gtk: saw {receipt}")])):
+            with self.subTest(why):
+                _, recorded, _ = self.drive("stays-up", receipt=lambda _method, records=records: records)
+                self.assertFalse(recorded["V-RESTART"][0])
+                self.assertIn("never reached logind's Reboot", recorded["V-RESTART"][1])
+
+    def test_a_restart_that_logind_refuses_or_ignores_fails_both(self):
+        for fault, message in (("logind-refused", "never reached logind's Reboot"),
+                               ("stays-up", "still the old boot"),
+                               ("black-greeter", "not painted a settled frame"),
+                               ("no-restart-row", "power menu's rows"),
+                               ("manager-not-compositor", "did not open")):
+            with self.subTest(fault=fault):
+                guest, recorded, _ = self.drive(fault)
+                self.assertFalse(recorded["V-RESTART"][0])
+                self.assertIn(message, recorded["V-RESTART"][1])
+                self.assertEqual(recorded["V-POWER-OFF"], (False, "not run: V-RESTART failed"))
+                self.assertIsNone(guest.dialog, "no countdown left running")
+
+    def test_a_power_off_that_does_not_end_qemu_cleanly_fails(self):
+        _, recorded, _ = self.drive("qemu-error")
+        self.assertTrue(recorded["V-RESTART"][0])
+        self.assertFalse(recorded["V-POWER-OFF"][0])
+        with patch.object(FakePowerGuest, "wait", side_effect=lane.subprocess.TimeoutExpired("qemu", 90)):
+            _, recorded, _ = self.drive()
+        self.assertTrue(recorded["V-RESTART"][0])
+        self.assertFalse(recorded["V-POWER-OFF"][0])
+        self.assertIn("TimeoutExpired", recorded["V-POWER-OFF"][1])
 
 
 class VirglScanoutCapture(unittest.TestCase):

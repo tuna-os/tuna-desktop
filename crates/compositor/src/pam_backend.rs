@@ -744,14 +744,27 @@ fn run_gdm_job(
             break None;
         };
         for step in conversation.map(event) {
+            sequence += 1;
             let message = match step {
                 Step::Finish(finish) => break 'drive Some(finish),
+                Step::Abort => break 'drive None,
+                _ if sequence as usize > rounds => break 'drive None,
+                Step::Choose { prompt, choices } => {
+                    // The single-password attempt has nobody to ask.
+                    let Some(Ok(key)) = job
+                        .relay
+                        .as_mut()
+                        .map(|relay| relay.ask_choice(sequence, prompt, choices))
+                    else {
+                        break 'drive None;
+                    };
+                    if conversation.select(key.as_str()).is_err() {
+                        break 'drive None;
+                    }
+                    continue;
+                }
                 Step::Relay(message) => message,
             };
-            sequence += 1;
-            if sequence as usize > rounds {
-                break 'drive None;
-            }
             let style = message.style;
             let answer = if let Some(relay) = &mut job.relay {
                 match relay.ask(sequence, vec![message]) {

@@ -88,6 +88,7 @@ state records its state observation next to its stills and clips.
 | P-NT-02 | Do Not Disturb and history | stage:notifications `nested` + stage:calendar `nested` | No adequate capture | list/DND/group/expanded stills; lock-screen privacy needs Corral (P-NT-03) |
 | P-PN-03 | Quick settings grid | stage:quick-settings `nested` | No adequate capture | grid, wifi/wired/bt menus, agent dialog, mic, OSDs, power menu; absent-daemon and error variants open |
 | P-WM-01 | Alt-Tab switcher | stage:switcher `nested` + stage:transitions `clip` | Observed subset | popup + thumbnails stills + fade clip; keyboard-focus and overflow variants open |
+| P-WM-21 | Scroll-mode windowed fullscreen | `unproven` | No adequate capture | the fullscreen state and the kept column are proof-gated (G-SCROLL-WINDOWED-FULLSCREEN); no visual-capture stage collects them yet |
 | P-WM-02 | Maximize and half tiling | stage:windows `nested` + stage:transitions `clip` | Observed subset | maximized/tiled stills + size-change clip |
 | P-WM-03 | Dynamic workspaces and switching | stage:overview `nested` + stage:transitions `clip` | No adequate capture | popup + slide clip; Shift-move-window visuals open |
 | P-WM-04 | Drag-to-move and resize | stage:windows `partial` | Observed subset | tile-preview drag captured; explicit resize visuals unproven |
@@ -168,7 +169,7 @@ state records its state observation next to its stills and clips.
 | P-AN-10 | Lock, flash, wallpaper, ripple transitions | stage:system `partial` | Transition clip required | lock stills only; curtain/flash/crossfade/ripple/startup transitions unproven |
 | P-SY-11 | Clipboard kept after the copying app closes | `nonvisual` | No adequate capture | pasted bytes are checked by socketpair clients (`crates/compositor/tests/data_device.rs`) and by real GTK apps in G-CLIPBOARD-PERSIST |
 | P-WM-10 | Server-side frames on X11 windows | `unproven` | No adequate capture | tuna-x11-frames frames implemented and proof-gated (G-X11-FRAME, G-X11-FRAME-ACTIONS, G-X11-FRAME-CSD, G-X11-FRAME-RECOVERY); no capture stage state shows a framed X11 window yet |
-| P-WM-11 | "Not responding" dialog | `unproven` | No adequate capture | dialog implemented and proof-gated (G-CLOSE-DIALOG, G-X11-PING); a capture state with a hung client, and its paired GNOME 51 frame, are still needed |
+| P-WM-11 | "Not responding" dialog | `unproven` | No adequate capture | dialog implemented and proof-gated (G-CLOSE-DIALOG, G-X11-PING, and V-CLOSE-DIALOG on the installed image); a capture state with a hung client, and its paired GNOME 51 frame, are still needed |
 | P-PN-04 | World Clocks and Weather in the calendar | `missing-product` | No adequate capture | calendar popover has neither section |
 | P-NT-04 | Media players in the notification list | `missing-product` | No adequate capture | no media section on main; lock-screen and calendar media are in open PRs |
 | P-PN-05 | Airplane Mode and keyboard backlight toggles | `unproven` | No adequate capture | tiles implemented; need gsd-rfkill and a keyboard backlight (fixture or hardware) to show |
@@ -213,6 +214,7 @@ state records its state observation next to its stills and clips.
 | P-WM-16 | Scroll-mode client drag-and-drop | `unproven` | No adequate capture | edge scrolling and hover activation are proof-gated (G-SCROLL-DND-EDGE, G-SCROLL-DND-HOVER); no visual-capture stage collects them yet |
 | P-WM-17 | Scroll-mode view position per workspace | `unproven` | No adequate capture | the restored offset is proof-gated (G-SCROLL-WORKSPACE-VIEW); no visual-capture stage collects it yet |
 | P-WM-18 | Quarter tiling at work-area corners (opt-in) | `unproven` | No adequate capture | the previews and quarter geometry are proof-gated (G-CORNER-TILING); no visual-capture stage collects them yet |
+| P-WM-22 | Scroll-mode insert hint | `unproven` | No adequate capture | the hint areas and turning them off are proof-gated (G-SCROLL-INSERT-HINT); no visual-capture stage collects them yet |
 | P-EX-13 | Extension OS sandbox | `unproven` | No adequate capture | Landlock enforcement is cargo-tested and has nothing to show; no visual-capture stage collects the settings rows that list an extension's declared needs yet |
 | P-EX-14 | Bump at the first and last workspace (opt-in) | `unproven` | No adequate capture | the bump and stretch are proof-gated in the nested session (G-WS-EDGE-OFF, G-WS-EDGE-BUMP, G-WS-EDGE-MOTION, G-WS-EDGE-STRETCH); no visual-capture stage collects them yet |
 | P-EX-15 | Editable Quick Settings (opt-in) | `unproven` | No adequate capture | the editor and its restart persistence are proof-gated in the nested session (G-QS-EDIT, G-QS-EDIT-RESTART); no visual-capture stage collects it yet |

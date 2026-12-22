@@ -44,6 +44,14 @@ pub struct OverviewWindow {
     pub workspace: u32,
     /// Its desktop geometry (global logical space).
     pub geometry: Rectangle<i32, Logical>,
+    /// Where the desktop draws it: `geometry`, or its slot in Mosaic's
+    /// stash. Only the open and close [`transition`] starts from here.
+    pub drawn: Rectangle<i32, Logical>,
+    /// Whether the desktop shows it: a stashed window's dialogs wait
+    /// hidden, and fade in and out with the overview.
+    pub shown: bool,
+    /// Its place in the desktop's paint order, bottom to top.
+    pub depth: usize,
 }
 
 /// A workspace drawn as a card.
@@ -1730,22 +1738,31 @@ pub fn transition(
         let Some(window) = windows.iter().find(|w| w.id == preview.id) else {
             continue;
         };
-        let rect = lerp_rect(window.geometry, preview.rect, p);
+        if !window.shown && p == 0.0 {
+            continue;
+        }
+        let rect = lerp_rect(window.drawn, preview.rect, p);
+        // Relative to the real size, whatever size the desktop draws.
         let scale = f64::from(rect.size.w) / f64::from(window.geometry.size.w.max(1));
         out.previews.push(Preview {
             rect,
-            exact: lerp_exact(window.geometry.to_f64(), preview.exact, p),
+            exact: lerp_exact(window.drawn.to_f64(), preview.exact, p),
             scale,
+            alpha: if window.shown {
+                preview.alpha
+            } else {
+                preview.alpha * p as f32
+            },
             ..*preview
         });
     }
     out
 }
 
-/// Put the active workspace's window clones in window stacking order
-/// (`windows`, bottom to top), leaving every other preview where it is
-/// drawn: neighbouring and thumbnail clones below, a dragged clone on
-/// top. The layout assigns slots in creation order (GNOME's stable
+/// Put the active workspace's window clones in the desktop's paint order
+/// ([`OverviewWindow::depth`], then `windows`, bottom to top), leaving
+/// every other preview where it is drawn: neighbouring and thumbnail
+/// clones below, a dragged clone on top. The layout assigns slots in creation order (GNOME's stable
 /// sequence), but GNOME stacks the clones as the windows are stacked
 /// (workspace.js `syncStacking`, run on every restack), so while a
 /// swipe holds them over the desktop the focused window stays on top.
@@ -1764,7 +1781,7 @@ pub fn stack_active_previews(layout: &mut OverviewLayout, windows: &[OverviewWin
         windows
             .iter()
             .position(|w| w.id == id)
-            .unwrap_or(usize::MAX)
+            .map_or((usize::MAX, 0), |at| (windows[at].depth, at))
     };
     let mut active: Vec<Preview> = slots.iter().map(|i| layout.previews[*i]).collect();
     active.sort_by_key(|p| rank(p.id));
@@ -2724,10 +2741,14 @@ mod tests {
     }
 
     fn win(id: u64, ws: u32, x: i32, y: i32, w: i32, h: i32) -> OverviewWindow {
+        let geometry = Rectangle::new((x, y).into(), (w, h).into());
         OverviewWindow {
             id,
             workspace: ws,
-            geometry: Rectangle::new((x, y).into(), (w, h).into()),
+            geometry,
+            drawn: geometry,
+            shown: true,
+            depth: 0,
         }
     }
 

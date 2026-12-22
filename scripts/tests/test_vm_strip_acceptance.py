@@ -231,7 +231,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(source.count("chord('meta_l', 'shift', 't')"), 2)
         self.assertNotIn("chord('meta_l', 't')", source)
         self.assertIn("held = ready('scroll', extra=before_beta)", source)
-        self.assertIn("bar[0] == found['beta']['rect'][0] - 4", source)
+        self.assertIn("bar[2] == INSERT_HINT and bar[0] == hint", source)
         self.assertIn("cancel control did not start after Beta", source)
         self.assertIn("with Image.open(png) as frame:", source)
         self.assertIn("colored_frame((png_image.width, png_image.height, png_image.tobytes())", source)
@@ -315,6 +315,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(proof.strip_insert(column(16) + column(1280), 700, 400), ('column', 1))
         self.assertEqual(proof.strip_insert(column(16) + column(1280), 1200, 400), ('column', 1))
         self.assertEqual(proof.strip_insert([], 600, 400), ('column', 0))
+
+    def test_insert_hint_mirrors_the_compositor_geometry(self):
+        column = lambda x: [[x, 48, 616, 736]]
+        columns = [column(648), column(1280)]
+        self.assertEqual(proof.insert_hint_x(columns, 0), 332)
+        self.assertEqual(proof.insert_hint_x(columns, 1), 1122)
+        # Half of the hint stays on the output past either end.
+        self.assertEqual(proof.insert_hint_x(columns, 2), 1130)
+        self.assertEqual(proof.insert_hint_x([column(16)], 0), -150)
 
     def test_actual_drag_targets_choose_the_intended_gaps(self):
         # Geometry of the installed proof after its grip step widened (+53)

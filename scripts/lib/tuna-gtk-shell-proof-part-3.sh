@@ -1535,6 +1535,37 @@ cstate '.focused_rect[2] == 616' "Super+Shift+F restored preset" ||
     fail G-SCROLL-LAYOUTS "Super+Shift+F changed the preset width"
 cstate '.layers | any(.namespace == "tuna-panel")' "Super+Shift+F restores panel" ||
     fail G-SCROLL-LAYOUTS "Super+Shift+F did not restore the panel"
+# niri's toggle-windowed-fullscreen (#2029): GTK is told it is fullscreen
+# while the window stays the same column and the panel stays up.
+SCROLL_TOLD="$ARTIFACTS/scroll-windowed-fullscreen.txt"
+scroll_told_generation=100
+# Wait up to 5 s for the probe's GTK to say its window's fullscreen is $1.
+scroll_told() {
+    scroll_told_end=$(($(date +%s) + 5))
+    while :; do
+        scroll_told_generation=$((scroll_told_generation + 1))
+        rm -f "$SCROLL_TOLD"
+        printf '{"generation":%s,"request":"report-fullscreen","out":"%s"}\n' \
+            "$scroll_told_generation" "$SCROLL_TOLD" >"$SCROLL_REQUESTS"
+        sleep 0.3
+        [ "$(cat "$SCROLL_TOLD" 2>/dev/null)" != "$1" ] || return 0
+        [ "$(date +%s)" -lt "$scroll_told_end" ] || return 1
+    done
+}
+windowed_rect="$(jq -c .focused_rect "$CSTATE")"
+scroll_told false || fail G-SCROLL-WINDOWED-FULLSCREEN "the probe says it is fullscreen before the chord"
+xdotool key super+ctrl+shift+f
+cstate ".focused_windowed_fullscreen and .focused_rect == $windowed_rect" "windowed fullscreen" ||
+    fail G-SCROLL-WINDOWED-FULLSCREEN "Super+Ctrl+Shift+F did not keep the column in windowed fullscreen: $(jq -c '{focused_windowed_fullscreen, focused_rect}' "$CSTATE"), was $windowed_rect"
+scroll_told true || fail G-SCROLL-WINDOWED-FULLSCREEN "GTK was not told it is fullscreen"
+cstate ".focused_rect == $windowed_rect and (.layers | any(.namespace == \"tuna-panel\"))" "column and panel kept" ||
+    fail G-SCROLL-WINDOWED-FULLSCREEN "the fullscreen client moved its column or hid the panel"
+scrot "$ARTIFACTS/24k-scroll-windowed-fullscreen.png" >/dev/null
+xdotool key super+ctrl+shift+f
+cstate "(.focused_windowed_fullscreen | not) and .focused_rect == $windowed_rect" "windowed fullscreen off" ||
+    fail G-SCROLL-WINDOWED-FULLSCREEN "a second Super+Ctrl+Shift+F did not end windowed fullscreen"
+scroll_told false || fail G-SCROLL-WINDOWED-FULLSCREEN "GTK was not told it left fullscreen"
+pass G-SCROLL-WINDOWED-FULLSCREEN "Super+Ctrl+Shift+F tells the focused column's GTK client it is fullscreen and back while the column keeps its rectangle and the panel stays"
 scroll_preset_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
 scroll_request 3 maximize
 strip_whole "maximize kept a column" || fail G-SCROLL-LAYOUTS "maximize escaped the strip"
@@ -1599,8 +1630,8 @@ pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel up focu
 strip_swipe_sequence=40
 strip_swipe() {
     strip_swipe_sequence=$((strip_swipe_sequence + 1))
-    printf '{"phase":"%s","dx":%s,"dy":%s,"time":%s,"sequence":%s}\n' \
-        "$1" "$2" "$3" "$4" "$strip_swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+    printf '{"phase":"%s","dx":%s,"dy":%s,"time":%s,"fingers":%s,"sequence":%s}\n' \
+        "$1" "$2" "$3" "$4" "${5:-3}" "$strip_swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
     mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
     cstate ".proof_swipe_sequence == $strip_swipe_sequence" "strip swipe phase $strip_swipe_sequence" 5 ||
         fail G-SCROLL-SWIPE "the compositor never read synthetic swipe phase $strip_swipe_sequence"
@@ -1646,6 +1677,52 @@ cstate '.overview_open and .session_mode == "scroll"' "four fingers up" ||
 xdotool key Escape
 cstate '.overview_open == false' "overview closed after four fingers" || fail G-SCROLL-SWIPE "overview did not close"
 pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically; four fingers open the overview"
+# strip-swipe-fingers (#2028): the sideways swipe that scrolls the strip.
+# With any other count, or 'disabled', GNOME's workspace tracker takes the
+# swipe and the strip stays where it is; held still and lifted under half
+# way, that returns to the same workspace.
+strip_fingers_start() {
+    tuna_gsettings_set org.tuna.shell.strip strip-swipe-fingers "$1"
+    cstate ".strip_swipe_fingers == $2" "strip-swipe-fingers $1" 10 ||
+        fail G-SCROLL-SWIPE-FINGERS "the compositor did not follow strip-swipe-fingers $1"
+    for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+    cstate ".focused == $swipe_first and .strip_offset == 0 and .strip_view == 0" "strip at its start for $1" ||
+        fail G-SCROLL-SWIPE-FINGERS "the strip is not at its start before the $1 swipes"
+}
+# strip_fingers_still SETTING FINGERS TIME: the swipe leaves the strip alone.
+strip_fingers_still() {
+    strip_swipe begin 0 0 "$3" "$2"
+    strip_swipe update -150 0 "$(($3 + 10))"
+    cstate ".touchpad_swipe.active and .touchpad_swipe.fingers == $2 and .touchpad_swipe.orientation == \"horizontal\" and (.strip_swipe | not) and .strip_offset == 0 and .strip_view == 0" "$2 fingers leave the strip with $1" ||
+        fail G-SCROLL-SWIPE-FINGERS "a $2-finger sideways swipe scrolled the strip with strip-swipe-fingers $1"
+    strip_swipe end 0 0 "$(($3 + 600))"
+    cstate "(.touchpad_swipe.active | not) and .strip_offset == 0 and .focused == $swipe_first and .active_workspace == $swipe_ws" "$2 fingers lifted with $1" ||
+        fail G-SCROLL-SWIPE-FINGERS "a $2-finger sideways swipe moved the strip or focus with strip-swipe-fingers $1"
+}
+cstate ".focused == $full_column" "focus back before the finger settings" ||
+    fail G-SCROLL-SWIPE-FINGERS "focus did not return to column $full_column after the overview closed"
+strip_fingers_start four 4
+strip_fingers_still four 3 44000
+strip_swipe begin 0 0 45000 4
+strip_swipe update -150 0 45010
+cstate ".strip_swipe and .touchpad_swipe.fingers == 4 and .strip_offset > 100 and .strip_view == .strip_offset and .active_workspace == $swipe_ws" "view follows four fingers" ||
+    fail G-SCROLL-SWIPE-FINGERS "a four-finger left swipe did not scroll the strip with strip-swipe-fingers four"
+strip_swipe end 0 0 45600
+strip_fingers_start disabled null
+strip_fingers_still disabled 3 46000
+strip_fingers_still disabled 4 47000
+# Back to the default, whose flick lands on the same column as before.
+tuna_gsettings_reset org.tuna.shell.strip strip-swipe-fingers
+cstate '.strip_swipe_fingers == 3' "strip-swipe-fingers default" 10 ||
+    fail G-SCROLL-SWIPE-FINGERS "the compositor did not follow the strip-swipe-fingers reset"
+strip_swipe begin 0 0 48000
+strip_swipe update -150 0 48010
+strip_swipe update -150 0 48020
+strip_swipe end 0 0 48020
+cstate "(.strip_swipe | not) and .focused == $full_column and .strip_offset > 0" "default flick" ||
+    fail G-SCROLL-SWIPE-FINGERS "three fingers did not scroll the strip after strip-swipe-fingers was reset"
+strip_whole "column whole after the finger settings" || fail G-SCROLL-SWIPE-FINGERS "the swipe-focused column is not whole"
+pass G-SCROLL-SWIPE-FINGERS "strip-swipe-fingers four scrolls the strip with four fingers and not three, disabled with neither, live; the default is three"
 # niri's Mod+F maximize-column and Mod+C center-column (#1648). Closing
 # the overview gives focus back asynchronously ("overview focus
 # restored"), so wait for the column the swipe snapped to before reading
@@ -1732,6 +1809,31 @@ xdotool key super+shift+equal
 sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10)) and \$a[3] + \$b[3] == $((2 * sizes_even))" "taller" "Super+Shift+= did not grow the window by a tenth"
 xdotool key super+shift+minus
 sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "shorter" "Super+Shift+- did not shrink the window by a tenth"
+# niri's double click on a resize edge, with GNOME's Super+middle resize: in
+# P1's right third it toggles the full width, in its bottom third it resets
+# the height. $1, $2: jq expressions over P1's rectangle for the point.
+sizes_double_click() {
+    read -r sizes_x sizes_y <<EOF
+$(jq -r ".windows[] | select(.id == $sizes_p1) | .rect | \"\($1 | floor) \($2 | floor)\"" "$CSTATE")
+EOF
+    xdotool mousemove --window "$WID" "$sizes_x" "$sizes_y" keydown super click 2 click 2 keyup super
+}
+sizes_double_click '.[0] + .[2] - 40' '.[1] + .[3] / 2'
+sizes_are "\$a[2] == $((WIDTH - 32)) and \$b[2] == $((WIDTH - 32)) and \$a[3] == $sizes_even" "full width by double click" \
+    "a Super+middle double click on the right side did not give the column the full width"
+# Past the 400ms in which another press would still belong to this one.
+sleep 1
+sizes_double_click '.[0] + .[2] - 40' '.[1] + .[3] / 2'
+sizes_are "\$a[2] == $sizes_third and \$b[2] == $sizes_third and \$a[3] == $sizes_even" "width back by double click" \
+    "a second Super+middle double click did not give the column its width back"
+xdotool key super+shift+equal
+sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10))" "taller again" "Super+Shift+= did not grow the window before the double click"
+# The state names the new height before the windows draw it: a click at the
+# new bottom edge would still land on the window below.
+sleep 1
+sizes_double_click '.[0] + .[2] / 2' '.[1] + .[3] - 30'
+sizes_are "\$a[2] == $sizes_third and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset by double click" \
+    "a Super+middle double click on the bottom did not reset the window's height"
 # switch-preset-window-height: past the even half is 2/3 of the work area.
 xdotool key super+ctrl+shift+r
 sizes_are "\$a[3] == $(((HEIGHT - 32 - 16) * 2 / 3 - 16)) and \$a[3] + \$b[3] == $((2 * sizes_even))" "height preset" "Super+Ctrl+Shift+R did not step to the next height preset"
@@ -1747,7 +1849,7 @@ cstate "(.windows | length) == $sizes_count and .focused == $full_column" "sizes
 xdotool key super+c
 strip_whole "focused column whole after the sizes gate" || fail G-SCROLL-SIZES "the focused column is not whole after the gate"
 cstate ".focused_rect[2] == $full_before" "width kept" || fail G-SCROLL-SIZES "the gate changed another column's width"
-pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets and Super+Ctrl+R resets the height"
+pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets, Super+Ctrl+R resets the height, and a Super+middle double click toggles the full width on a side and resets the height on the bottom"
 # niri's Mod+W tabbed display (#1667): the focused window stays the shown
 # tab, and the display survives a Super+Shift+T round trip.
 xdotool key super+w
@@ -1804,6 +1906,26 @@ cstate ".focused == $full_column" "focus back on its column after the tabs" ||
     fail G-SCROLL-TABS "focus did not return to column $full_column after the tab click"
 strip_whole "column whole after the tabs" || fail G-SCROLL-TABS "the strip was not restored after the tab click"
 pass G-SCROLL-TABS "Super+W toggles the focused column's tabbed display, its focused window stays the shown tab, the display survives Super+Shift+T, and clicking a segment of the drawn tab indicator shows that tab"
+# PaperWM's Super+Ctrl+B (#2030): the top bar goes and comes back, and no
+# window, view, focus or workspace changes with it.
+top_bar_layout() {
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-top-bar.json"
+    jq -c '[.active_workspace, .focused, .strip_offset, ([.windows[] | [.id, .rect]] | sort)]' "$ARTIFACTS/scroll-top-bar.json"
+}
+cstate '.layers | any(.namespace == "tuna-panel")' "top bar up before the toggle" ||
+    fail G-SCROLL-TOP-BAR "the top bar is not up in scroll mode"
+top_bar_before="$(top_bar_layout)"
+xdotool key super+ctrl+b
+cstate '.layers | any(.namespace == "tuna-panel") | not' "Super+Ctrl+B hides the top bar" ||
+    fail G-SCROLL-TOP-BAR "Super+Ctrl+B did not hide the top bar"
+[ "$(top_bar_layout)" = "$top_bar_before" ] ||
+    fail G-SCROLL-TOP-BAR "hiding the top bar moved the strip: $top_bar_before then $(top_bar_layout)"
+xdotool key super+ctrl+b
+cstate '.layers | any(.namespace == "tuna-panel")' "Super+Ctrl+B shows the top bar" ||
+    fail G-SCROLL-TOP-BAR "a second Super+Ctrl+B did not bring the top bar back"
+[ "$(top_bar_layout)" = "$top_bar_before" ] ||
+    fail G-SCROLL-TOP-BAR "showing the top bar moved the strip: $top_bar_before then $(top_bar_layout)"
+pass G-SCROLL-TOP-BAR "Super+Ctrl+B hides the top bar in scroll mode and shows it again, without moving the strip"
 xdotool key Super_L
 cstate '.overview_open and .session_mode == "scroll" and (.previews | length) > 0' "occupied scroll overview previews" || fail G-SCROLL-OVERVIEW "overview changed mode"
 sleep 1
@@ -1848,6 +1970,20 @@ dialog_centered() {
         (\$d[1] - ([32, \$p[1] + (\$p[3] - \$d[3]) / 2] | max) | fabs) <= 1 and
         \$d[3] < \$p[3]" "$1" 10
 }
+# Alt+Tab above follows recent focus, so it may have left another column
+# focused and this one off screen; opening a dialog there rightly scrolls
+# to it. Start from the parent focused and whole.
+for scroll_direction in Left Right; do
+    for _ in 1 2 3 4 5 6; do
+        snapshot_state "$CSTATE" "$ARTIFACTS/scroll-dialog-parent.json"
+        [ "$(jq .focused "$ARTIFACTS/scroll-dialog-parent.json")" != "$scroll_parent" ] || break 2
+        xdotool key "super+$scroll_direction"
+        sleep 0.5
+    done
+done
+cstate ".focused == $scroll_parent" "dialog parent focused" ||
+    fail G-SCROLL-DIALOG "the dialogs' parent column did not take focus"
+strip_whole "dialog parent whole" || fail G-SCROLL-DIALOG "the dialogs' parent column is not whole"
 scroll_dialog_generation=4
 for scroll_dialog in alert chooser; do
     scroll_columns="$(columns_now)"
@@ -1891,29 +2027,29 @@ pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus,
 sleep 1
 
 # The scroll-mode setting (#1492, #1497): Super+Shift+T saved its last
-# flip in org.tuna.shell.strip enabled; the key moves the session live,
+# switch in org.tuna.shell.wm layout-mode; the key moves the session live,
 # and Quick Settings' "Scrolling" toggle shows it and sets it.
-strip_key() {
+layout_key() {
     end=$(($(date +%s) + 5))
-    until [ "$(gsettings get org.tuna.shell.strip enabled)" = "$1" ]; do
+    until [ "$(gsettings get org.tuna.shell.wm layout-mode)" = "'$1'" ]; do
         [ "$(date +%s)" -lt "$end" ] || return 1
         sleep 0.2
     done
 }
-strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.strip enabled)"
-tuna_gsettings_set org.tuna.shell.strip enabled true
+layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.wm layout-mode)"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
 cstate '.session_mode == "scroll"' "scroll from the key" ||
-    fail G-SCROLL-SETTING "setting org.tuna.shell.strip enabled did not enter scroll mode"
-tuna_gsettings_set org.tuna.shell.strip enabled false
+    fail G-SCROLL-SETTING "layout-mode scrolling did not enter scroll mode"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
 cstate '.session_mode == "gnome"' "floating from the key" ||
-    fail G-SCROLL-SETTING "clearing org.tuna.shell.strip enabled did not leave scroll mode"
+    fail G-SCROLL-SETTING "layout-mode windowed did not leave scroll mode"
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scrolling.json" 20 --press "Scrolling" ||
     fail G-SCROLL-SETTING "could not press the Scrolling quick-settings toggle"
 cstate '.session_mode == "scroll"' "scroll from quick settings" ||
     fail G-SCROLL-SETTING "the Scrolling toggle did not enter scroll mode"
-strip_key true || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
+layout_key scrolling || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
 sleep 1
 scrot "$ARTIFACTS/24o-scroll-quick-settings.png" >/dev/null
 xdotool key Escape
@@ -1921,8 +2057,8 @@ sleep 0.5
 xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating after the toggle" ||
     fail G-SCROLL-SETTING "Super+Shift+T did not leave scroll mode after the toggle"
-strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
-pass G-SCROLL-SETTING "org.tuna.shell.strip enabled moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
+layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
+pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
 sleep 1
 
 # GNOME's workspace switcher popup: a dark pill above the bottom edge

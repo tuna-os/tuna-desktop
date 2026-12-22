@@ -452,7 +452,9 @@ moved to `userVerifier.js` and the auth services):
   and per-begin re-authentication channels, calls in order),
   `conversation.rs` (`ShellUserVerifier` and the auth services as the
   machine's `Host`: mechanisms, SSSD's JSON, ChoiceList), `auth_ui.rs`
-  (choice list, button, web login dialog with QR code), `timed_login.rs`,
+  (button, web login dialog with QR code, and the choice list of
+  `crates/auth-prompt/src/choice_list.rs`, shared with the lock screen),
+  `timed_login.rs`,
   `conflict.rs`, `logind.rs`, `smartcard.rs` (gsd-smartcard tokens; in
   `crates/auth-prompt`, shared with the lock screen),
   `accounts.rs` (AccountsService list), `sessions.rs` (libgdm's session
@@ -469,7 +471,8 @@ moved to `userVerifier.js` and the auth services):
 - The AuthPrompt machine gained GNOME's non-entry steps (`Ask`: choice
   list, button, web login, answered through the same query sequence),
   `cancel_requested`, soft `restart`, and the entry area's visibility
-  (`clear()` hides it until a question); the lock screen ignores them.
+  (`clear()` hides it until a question); of these the lock screen uses
+  the choice list.
 - `crates/osk` (`tuna-osk`): GNOME's on-screen keyboard, shared with the
   shell; the login screen uses its `PromptKeyboard`, which edits only the
   prompt, and GNOME Initial Setup's panel its `SessionKeyboard`, the

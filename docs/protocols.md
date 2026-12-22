@@ -426,8 +426,11 @@ never issued, or one past its 10 seconds, is ignored.
 - **Acquire and release.** A commit is held until its acquire point
   signals, through the point's eventfd on the event loop (Mutter's
   transaction waits the same way); a point already signalled applies at
-  once. The release point is signalled when the compositor lets go of the
-  buffer.
+  once. A later commit on the surface, a null one included, waits behind a
+  held one. The release point is signalled when the compositor lets go of the
+  buffer. Destroying the surface (or disconnecting) discards its held commits
+  and signals their release points at once, even if the syncobj surface was
+  destroyed first.
 - **Deviations.** Mutter posts `surface_exists` on the `wl_surface`; Tuna
   Desktop posts it on the manager, as the protocol defines the error. Mutter
   signals the release point with the GPU fence of the last frame that read

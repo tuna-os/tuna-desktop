@@ -18,6 +18,7 @@ use crate::focus_policy::{RawFocusSettings, MUTTER_SCHEMA, WM_SCHEMA};
 use crate::night_light::ReadError;
 use crate::night_light_settings::CacheStatus;
 use crate::wake::Wake;
+use crate::windows::LayoutMode;
 use gio::{glib, prelude::*};
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, Weak};
@@ -38,20 +39,29 @@ const KEY_CHECK_ALIVE_TIMEOUT: &str = "check-alive-timeout";
 /// Mutter's Wayland settings (`meta-settings.c` `wayland_settings`).
 const WAYLAND_SCHEMA: &str = "org.gnome.mutter.wayland";
 const KEY_XWAYLAND_GRAB_ACCESS_RULES: &str = "xwayland-grab-access-rules";
+/// Tuna Desktop's window layout (`share/glib-2.0/schemas`, #2039).
+pub(crate) const LAYOUT_SCHEMA: &str = "org.tuna.shell.wm";
+const KEY_LAYOUT_MODE: &str = "layout-mode";
+/// The layout Super+Shift+T and Quick Settings leave scroll mode for.
+const KEY_PREVIOUS_LAYOUT_MODE: &str = "previous-layout-mode";
+/// The `enabled` keys `layout-mode` replaced, at their old paths: read
+/// once to migrate the user's choice, then reset.
+const STRIP_DEPRECATED_SCHEMA: &str = "org.tuna.shell.strip.deprecated";
+const MOSAIC_DEPRECATED_SCHEMA: &str = "org.tuna.shell.mosaic.deprecated";
+const KEY_DEPRECATED_ENABLED: &str = "enabled";
 /// Tuna Desktop's scroll-mode keys (`share/glib-2.0/schemas`, #1497).
 pub(crate) const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
-const KEY_STRIP_ENABLED: &str = "enabled";
 const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
 const KEY_OPEN_WINDOW_POSITION: &str = "open-window-position";
 const KEY_CENTER_FOCUSED_COLUMN: &str = "center-focused-column";
 const KEY_STRIP_GAPS: &str = "gaps";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
+const KEY_INSERT_HINT: &str = "insert-hint";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
-/// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`); its
-/// `enabled` key shares the strip's name, so the watch filter covers it.
+const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
+/// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`).
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
-/// Where a window Mosaic has no room for goes (#2177). Read only when the
-/// installed schema has it.
+/// Where a window Mosaic has no room for goes (#2177).
 const KEY_MOSAIC_OVERFLOW: &str = "overflow";
 /// Tuna Desktop's launcher placement rules (`share/glib-2.0/schemas`, #1686).
 pub(crate) const LAUNCHER_SCHEMA: &str = "org.tuna.shell.launcher";
@@ -62,6 +72,9 @@ const KEY_EDGE_FEEDBACK: &str = "edge-feedback";
 /// Scroll mode's three-finger swipes: `niri` or `gnome` (#1648). Read
 /// only when the installed schema has it.
 const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
+/// The fingers that scroll the strip sideways: `three`, `four` or
+/// `disabled` (#2028). Read only when the installed schema has it.
+const KEY_STRIP_SWIPE_FINGERS: &str = "strip-swipe-fingers";
 /// GNOME's high-contrast switch, which the selection honours.
 const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const KEY_HIGH_CONTRAST: &str = "high-contrast";
@@ -86,8 +99,8 @@ pub(crate) struct RawWmPreferences {
     pub(crate) strip: Option<RawStripSettings>,
     /// `high-contrast`; `None` when the schema lacks it.
     pub(crate) high_contrast: Option<bool>,
-    /// `org.tuna.shell.mosaic enabled`; `None` when not installed.
-    pub(crate) mosaic: Option<bool>,
+    /// `org.tuna.shell.wm layout-mode`; `None` when not installed.
+    pub(crate) layout: Option<RawLayout>,
     /// `org.tuna.shell.mosaic overflow`'s nick; `None` when the schema
     /// lacks it.
     pub(crate) mosaic_overflow: Option<String>,
@@ -97,15 +110,24 @@ pub(crate) struct RawWmPreferences {
     pub(crate) edge_feedback: Option<bool>,
 }
 
+/// The window layout as read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RawLayout {
+    /// `layout-mode`.
+    pub(crate) mode: LayoutMode,
+    /// `previous-layout-mode`.
+    pub(crate) previous: LayoutMode,
+}
+
 /// `org.tuna.shell.strip` as read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RawStripSettings {
-    /// Whether the session is in scroll mode.
-    pub(crate) enabled: bool,
     /// `focus-indicator`'s nick.
     pub(crate) focus_indicator: String,
     /// `touchpad-swipe`'s nick; `None` when the schema lacks the key.
     pub(crate) touchpad_swipe: Option<String>,
+    /// `strip-swipe-fingers`' nick; `None` when the schema lacks the key.
+    pub(crate) strip_swipe_fingers: Option<String>,
     /// `open-window-position`'s nick; `None` when the schema lacks the key.
     pub(crate) open_window_position: Option<String>,
     /// `center-focused-column`'s nick; `None` when the schema lacks it.
@@ -114,8 +136,12 @@ pub(crate) struct RawStripSettings {
     pub(crate) gaps: Option<i32>,
     /// `preset-column-widths`; `None` when the schema lacks it.
     pub(crate) preset_column_widths: Option<Vec<f64>>,
+    /// `insert-hint`; `None` when the schema lacks it.
+    pub(crate) insert_hint: Option<bool>,
     /// `default-column-width`; `None` when the schema lacks it.
     pub(crate) default_column_width: Option<f64>,
+    /// `focus-follows-mouse-max-scroll`; `None` when the schema lacks it.
+    pub(crate) focus_follows_mouse_max_scroll: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
@@ -140,12 +166,19 @@ struct Shared {
 }
 trait NativeReader {
     fn read(&mut self) -> Result<RawWmPreferences, ReadError>;
-    /// Write `org.tuna.shell.strip enabled` (no-op without the schema).
-    fn write_strip_enabled(&mut self, _enabled: bool) {}
+    /// Write `org.tuna.shell.wm layout-mode` (no-op without the schema).
+    fn write_layout_mode(&mut self, _mode: LayoutMode) {}
+    /// Write `org.tuna.shell.wm previous-layout-mode`.
+    fn write_previous_layout_mode(&mut self, _mode: LayoutMode) {}
     /// Write `org.tuna.shell.strip open-window-position`.
     fn write_open_window_position(&mut self, _nick: &'static str) {}
     #[cfg(test)]
     fn change(&self) {
+        panic!("not a native watch fixture");
+    }
+    /// Change one `org.tuna.shell.strip` key to `value`, in GVariant text.
+    #[cfg(test)]
+    fn set_strip_key(&self, _key: &str, _value: &str) {
         panic!("not a native watch fixture");
     }
 }
@@ -264,39 +297,21 @@ impl Reader {
             ),
         }
     }
-    /// Persist a keyboard session-mode flip on the owned worker; the
-    /// frame consumer never calls GIO itself.
-    pub(crate) fn write_strip_enabled(&self, enabled: bool) {
-        let stopped = self
-            .shared
-            .state
-            .lock()
-            .map(|s| s.stopped || s.status == CacheStatus::Quarantined)
-            .unwrap_or(true);
-        if stopped {
-            return;
-        }
-        let source = glib::idle_source_new(
-            Some("tuna-wm-preferences-write"),
-            glib::Priority::DEFAULT,
-            move || {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    LOCAL.with(|local| {
-                        if let Some(native) =
-                            local.borrow_mut().as_mut().and_then(|l| l.native.as_mut())
-                        {
-                            native.write_strip_enabled(enabled);
-                        }
-                    })
-                }));
-                glib::ControlFlow::Break
-            },
-        );
-        source.attach(Some(&self.shared.context));
-        self.shared.wake.signal();
+    /// Persist a keyboard layout switch on the owned worker; the frame
+    /// consumer never calls GIO itself.
+    pub(crate) fn write_layout_mode(&self, mode: LayoutMode) {
+        self.write(move |native| native.write_layout_mode(mode));
     }
-    /// Persist a Super+Shift+W cycle, like [`Self::write_strip_enabled`].
+    /// Persist the layout scroll mode goes back to.
+    pub(crate) fn write_previous_layout_mode(&self, mode: LayoutMode) {
+        self.write(move |native| native.write_previous_layout_mode(mode));
+    }
+    /// Persist a Super+Shift+W cycle, like [`Self::write_layout_mode`].
     pub(crate) fn write_open_window_position(&self, nick: &'static str) {
+        self.write(move |native| native.write_open_window_position(nick));
+    }
+    /// Run one write on the owned worker, in the order requested.
+    fn write(&self, write: impl Fn(&mut dyn NativeReader) + Send + 'static) {
         let stopped = self
             .shared
             .state
@@ -315,7 +330,7 @@ impl Reader {
                         if let Some(native) =
                             local.borrow_mut().as_mut().and_then(|l| l.native.as_mut())
                         {
-                            native.write_open_window_position(nick);
+                            write(native.as_mut());
                         }
                     })
                 }));
@@ -498,30 +513,47 @@ fn schema_matches(schema: &gio::SettingsSchema, keys: &[(&str, &str)]) -> bool {
     })
 }
 
-/// Watch `settings` on the owned context; only the keys read here re-read.
+/// Watch `settings` on the owned context. Any change re-reads, with no
+/// list of key names to keep in step with [`GioReader::read`]: a key left
+/// off one would silently stop being live (#1671). A change to a key not
+/// read here only repeats a cheap, idempotent read.
 fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerId {
-    settings.connect_changed(None, move |_, key| {
-        if key == KEY_POINTER_REST
-            || key == KEY_CHECK_ALIVE_TIMEOUT
-            || key == KEY_XWAYLAND_GRAB_ACCESS_RULES
-            || key == KEY_STRIP_ENABLED
-            || key == KEY_FOCUS_INDICATOR
-            || key == KEY_OPEN_WINDOW_POSITION
-            || key == KEY_TOUCHPAD_SWIPE
-            || key == KEY_CENTER_FOCUSED_COLUMN
-            || key == KEY_STRIP_GAPS
-            || key == KEY_PRESET_COLUMN_WIDTHS
-            || key == KEY_HIGH_CONTRAST
-            || key == KEY_LAUNCHER_APP_IDS
-            || key == KEY_EDGE_FEEDBACK
-            || key == KEY_MOSAIC_OVERFLOW
-            || WM_KEYS.iter().any(|(known, _)| *known == key)
-        {
-            if let Some(shared) = shared.upgrade() {
-                shared.request(Instant::now());
-            }
+    settings.connect_changed(None, move |_, _| {
+        if let Some(shared) = shared.upgrade() {
+            shared.request(Instant::now());
         }
     })
+}
+
+/// Carry the user's `org.tuna.shell.strip enabled` and
+/// `org.tuna.shell.mosaic enabled` over to `layout-mode`, then reset them.
+/// A `layout-mode` the user already set wins. If the new key cannot be
+/// written the old ones stay, for the next login to try again.
+fn migrate_layout_mode(
+    layout: &gio::Settings,
+    strip: Option<&gio::Settings>,
+    mosaic: Option<&gio::Settings>,
+) {
+    let chosen = |settings: Option<&gio::Settings>| {
+        settings?.user_value(KEY_DEPRECATED_ENABLED)?.get::<bool>()
+    };
+    let Some((mode, previous)) = LayoutMode::migrate(chosen(strip), chosen(mosaic)) else {
+        return;
+    };
+    if layout.user_value(KEY_LAYOUT_MODE).is_none() {
+        let written = layout
+            .set_string(KEY_PREVIOUS_LAYOUT_MODE, previous.nick())
+            .and_then(|()| layout.set_string(KEY_LAYOUT_MODE, mode.nick()));
+        if let Err(error) = written {
+            eprintln!("tuna-compositor: could not migrate layout-mode: {error}");
+            return;
+        }
+        // Greppable end-to-end signal for the CI proof.
+        eprintln!("tuna-compositor: layout-mode migrated to {}", mode.nick());
+    }
+    for settings in [strip, mosaic].into_iter().flatten() {
+        settings.reset(KEY_DEPRECATED_ENABLED);
+    }
 }
 
 struct GioReader {
@@ -534,10 +566,14 @@ struct GioReader {
     check_alive: bool,
     /// `org.gnome.mutter.wayland`, when installed with the grab rules key.
     wayland: Option<gio::Settings>,
-    /// `org.tuna.shell.strip`, when installed with both keys.
+    /// `org.tuna.shell.wm`, when installed with both layout keys.
+    layout: Option<gio::Settings>,
+    /// `org.tuna.shell.strip`, when installed with `focus-indicator`.
     strip: Option<gio::Settings>,
     /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
     touchpad_swipe: bool,
+    /// Whether `strip` has `strip-swipe-fingers` (an enum).
+    strip_swipe_fingers: bool,
     /// Whether `strip` has `open-window-position` (an enum, read as its nick).
     open_position: bool,
     /// Whether `strip` has `center-focused-column` (an enum).
@@ -546,14 +582,16 @@ struct GioReader {
     strip_gaps: bool,
     /// Whether `strip` has `preset-column-widths` (an array of doubles).
     strip_presets: bool,
+    /// Whether `strip` has `insert-hint` (a boolean).
+    strip_insert_hint: bool,
     /// Whether `strip` has `default-column-width` (a double).
     strip_default_width: bool,
+    /// Whether `strip` has `focus-follows-mouse-max-scroll` (a double).
+    strip_hover_max_scroll: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
-    /// `org.tuna.shell.mosaic`, when installed with `enabled`.
+    /// `org.tuna.shell.mosaic`, when installed with `overflow`.
     mosaic: Option<gio::Settings>,
-    /// Whether `mosaic` has `overflow` (an enum, read as its nick).
-    mosaic_overflow: bool,
     /// `org.tuna.shell.launcher`, when installed with `app-ids`.
     launcher: Option<gio::Settings>,
     /// `org.tuna.shell.workspaces`, when installed with `edge-feedback`.
@@ -571,6 +609,13 @@ impl GioReader {
         let wayland = source.lookup(WAYLAND_SCHEMA, true);
         let mut reader =
             Self::from_schemas(&wm, mutter.as_ref(), wayland.as_ref(), None, shared.clone())?;
+        reader.add_layout_schemas(
+            source.lookup(LAYOUT_SCHEMA, true).as_ref(),
+            source.lookup(STRIP_DEPRECATED_SCHEMA, true).as_ref(),
+            source.lookup(MOSAIC_DEPRECATED_SCHEMA, true).as_ref(),
+            None,
+            shared.clone(),
+        );
         reader.add_strip_schemas(
             source.lookup(STRIP_SCHEMA, true).as_ref(),
             source.lookup(A11Y_SCHEMA, true).as_ref(),
@@ -632,14 +677,46 @@ impl GioReader {
         shared: Weak<Shared>,
     ) {
         self.mosaic = mosaic
-            .filter(|schema| schema_matches(schema, &[(KEY_STRIP_ENABLED, "b")]))
+            .filter(|schema| schema_matches(schema, &[(KEY_MOSAIC_OVERFLOW, "s")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
-        self.mosaic_overflow = self.mosaic.is_some()
-            && mosaic.is_some_and(|schema| schema_matches(schema, &[(KEY_MOSAIC_OVERFLOW, "s")]));
         if let Some(settings) = &self.mosaic {
             self.handlers
                 .push((settings.clone(), watch(settings, shared)));
         }
+    }
+    /// Watch the optional window layout too, once the user's choice in the
+    /// two keys it replaced is carried over.
+    fn add_layout_schemas(
+        &mut self,
+        layout: Option<&gio::SettingsSchema>,
+        strip_deprecated: Option<&gio::SettingsSchema>,
+        mosaic_deprecated: Option<&gio::SettingsSchema>,
+        backend: Option<&gio::SettingsBackend>,
+        shared: Weak<Shared>,
+    ) {
+        self.layout = layout
+            .filter(|schema| {
+                schema_matches(
+                    schema,
+                    &[(KEY_LAYOUT_MODE, "s"), (KEY_PREVIOUS_LAYOUT_MODE, "s")],
+                )
+            })
+            .map(|schema| gio::Settings::new_full(schema, backend, None));
+        let Some(settings) = &self.layout else {
+            return;
+        };
+        let deprecated = |schema: Option<&gio::SettingsSchema>| {
+            schema
+                .filter(|schema| schema_matches(schema, &[(KEY_DEPRECATED_ENABLED, "b")]))
+                .map(|schema| gio::Settings::new_full(schema, backend, None))
+        };
+        migrate_layout_mode(
+            settings,
+            deprecated(strip_deprecated).as_ref(),
+            deprecated(mosaic_deprecated).as_ref(),
+        );
+        self.handlers
+            .push((settings.clone(), watch(settings, shared)));
     }
     /// Watch the optional scroll-mode and high-contrast keys too.
     fn add_strip_schemas(
@@ -650,15 +727,13 @@ impl GioReader {
         shared: Weak<Shared>,
     ) {
         self.strip = strip
-            .filter(|schema| {
-                schema_matches(
-                    schema,
-                    &[(KEY_STRIP_ENABLED, "b"), (KEY_FOCUS_INDICATOR, "s")],
-                )
-            })
+            .filter(|schema| schema_matches(schema, &[(KEY_FOCUS_INDICATOR, "s")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
         self.touchpad_swipe = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_TOUCHPAD_SWIPE, "s")]));
+        self.strip_swipe_fingers = self.strip.is_some()
+            && strip
+                .is_some_and(|schema| schema_matches(schema, &[(KEY_STRIP_SWIPE_FINGERS, "s")]));
         self.open_position = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_OPEN_WINDOW_POSITION, "s")]));
@@ -670,9 +745,15 @@ impl GioReader {
         self.strip_presets = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
+        self.strip_insert_hint = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_INSERT_HINT, "b")]));
         self.strip_default_width = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_DEFAULT_COLUMN_WIDTH, "d")]));
+        self.strip_hover_max_scroll = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(schema, &[(KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "d")])
+            });
         self.a11y = a11y
             .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
@@ -713,16 +794,19 @@ impl GioReader {
             pointer_rest,
             check_alive,
             wayland,
+            layout: None,
             strip: None,
             touchpad_swipe: false,
+            strip_swipe_fingers: false,
             open_position: false,
             strip_centering: false,
             strip_gaps: false,
             strip_presets: false,
+            strip_insert_hint: false,
             strip_default_width: false,
+            strip_hover_max_scroll: false,
             a11y: None,
             mosaic: None,
-            mosaic_overflow: false,
             launcher: None,
             workspaces: None,
             handlers,
@@ -746,15 +830,30 @@ impl NativeReader for GioReader {
                     .set_int(KEY_STRIP_GAPS, 24)
                     .expect("set the strip gaps fixture");
             }
+            if self.strip_insert_hint {
+                strip
+                    .set_boolean(KEY_INSERT_HINT, false)
+                    .expect("set the insert-hint fixture");
+            }
             if self.strip_presets {
                 strip
                     .set_value(KEY_PRESET_COLUMN_WIDTHS, &[0.25, 0.5, 0.75].to_variant())
                     .expect("set the strip width presets fixture");
             }
+            if self.strip_swipe_fingers {
+                strip
+                    .set_string(KEY_STRIP_SWIPE_FINGERS, "four")
+                    .expect("set the strip-swipe-fingers fixture");
+            }
             if self.strip_default_width {
                 strip
                     .set_double(KEY_DEFAULT_COLUMN_WIDTH, 0.0)
                     .expect("set the default-column-width fixture");
+            }
+            if self.strip_hover_max_scroll {
+                strip
+                    .set_double(KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, 0.25)
+                    .expect("set the focus-follows-mouse-max-scroll fixture");
             }
         } else {
             self.wm.set_string(KEY_FOCUS_MODE, "sloppy").unwrap();
@@ -769,7 +868,7 @@ impl NativeReader for GioReader {
                     .expect("set the launcher app-ids fixture");
             }
         }
-        if let Some(mosaic) = self.mosaic.as_ref().filter(|_| self.mosaic_overflow) {
+        if let Some(mosaic) = &self.mosaic {
             mosaic
                 .set_string(KEY_MOSAIC_OVERFLOW, "new-workspace")
                 .expect("set the mosaic overflow fixture");
@@ -779,6 +878,14 @@ impl NativeReader for GioReader {
                 .set_boolean(KEY_EDGE_FEEDBACK, true)
                 .expect("set the edge-feedback fixture");
         }
+    }
+    #[cfg(test)]
+    fn set_strip_key(&self, key: &str, value: &str) {
+        let value = glib::Variant::parse(None, value).expect("parse the strip key fixture");
+        let strip = self.strip.as_ref().expect("the strip schema fixture");
+        strip
+            .set_value(key, &value)
+            .expect("set the strip key fixture");
     }
     fn read(&mut self) -> Result<RawWmPreferences, ReadError> {
         // Watches connected BEFORE these reads; GSettings emits `changed`
@@ -820,10 +927,6 @@ impl NativeReader for GioReader {
         };
         let strip = match &self.strip {
             Some(strip) => Some(RawStripSettings {
-                enabled: strip
-                    .value(KEY_STRIP_ENABLED)
-                    .get::<bool>()
-                    .ok_or_else(error)?,
                 focus_indicator: strip
                     .value(KEY_FOCUS_INDICATOR)
                     .get::<String>()
@@ -832,6 +935,16 @@ impl NativeReader for GioReader {
                     Some(
                         strip
                             .value(KEY_TOUCHPAD_SWIPE)
+                            .get::<String>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                strip_swipe_fingers: if self.strip_swipe_fingers {
+                    Some(
+                        strip
+                            .value(KEY_STRIP_SWIPE_FINGERS)
                             .get::<String>()
                             .ok_or_else(error)?,
                     )
@@ -850,6 +963,16 @@ impl NativeReader for GioReader {
                 },
                 gaps: if self.strip_gaps {
                     Some(strip.value(KEY_STRIP_GAPS).get::<i32>().ok_or_else(error)?)
+                } else {
+                    None
+                },
+                insert_hint: if self.strip_insert_hint {
+                    Some(
+                        strip
+                            .value(KEY_INSERT_HINT)
+                            .get::<bool>()
+                            .ok_or_else(error)?,
+                    )
                 } else {
                     None
                 },
@@ -878,6 +1001,16 @@ impl NativeReader for GioReader {
                 } else {
                     None
                 },
+                focus_follows_mouse_max_scroll: if self.strip_hover_max_scroll {
+                    Some(
+                        strip
+                            .value(KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL)
+                            .get::<f64>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
                 open_window_position: if self.open_position {
                     Some(
                         strip
@@ -899,16 +1032,11 @@ impl NativeReader for GioReader {
             ),
             None => None,
         };
-        let mosaic = match &self.mosaic {
-            Some(mosaic) => Some(
-                mosaic
-                    .value(KEY_STRIP_ENABLED)
-                    .get::<bool>()
-                    .ok_or_else(error)?,
-            ),
-            None => None,
-        };
-        let mosaic_overflow = match self.mosaic.as_ref().filter(|_| self.mosaic_overflow) {
+        let layout = self.layout.as_ref().map(|settings| RawLayout {
+            mode: LayoutMode::from_nick(&settings.string(KEY_LAYOUT_MODE)),
+            previous: LayoutMode::from_nick(&settings.string(KEY_PREVIOUS_LAYOUT_MODE)),
+        });
+        let mosaic_overflow = match &self.mosaic {
             Some(mosaic) => Some(
                 mosaic
                     .value(KEY_MOSAIC_OVERFLOW)
@@ -940,24 +1068,30 @@ impl NativeReader for GioReader {
             xwayland_grab_access_rules,
             strip,
             high_contrast,
-            mosaic,
+            layout,
             mosaic_overflow,
             launcher_app_ids,
             edge_feedback,
         })
     }
-    fn write_strip_enabled(&mut self, enabled: bool) {
-        if let Some(strip) = &self.strip {
-            if strip.boolean(KEY_STRIP_ENABLED) != enabled {
-                let _ = strip.set_boolean(KEY_STRIP_ENABLED, enabled);
-            }
-        }
+    fn write_layout_mode(&mut self, mode: LayoutMode) {
+        self.write_layout(KEY_LAYOUT_MODE, mode);
+    }
+    fn write_previous_layout_mode(&mut self, mode: LayoutMode) {
+        self.write_layout(KEY_PREVIOUS_LAYOUT_MODE, mode);
     }
     fn write_open_window_position(&mut self, nick: &'static str) {
         self.write_position(nick);
     }
 }
 impl GioReader {
+    fn write_layout(&self, key: &str, mode: LayoutMode) {
+        if let Some(layout) = &self.layout {
+            if layout.string(key) != mode.nick() {
+                let _ = layout.set_string(key, mode.nick());
+            }
+        }
+    }
     fn write_position(&self, nick: &str) {
         if let Some(strip) = self.strip.as_ref().filter(|_| self.open_position) {
             if strip.string(KEY_OPEN_WINDOW_POSITION) != nick {
@@ -1058,20 +1192,24 @@ mod tests {
         </enum><enum id='org.tuna.shell.CenterFocusedColumn'>\
         <value nick='never' value='0'/><value nick='always' value='1'/>\
         <value nick='on-overflow' value='2'/>\
+        </enum><enum id='org.tuna.shell.StripSwipeFingers'>\
+        <value nick='three' value='0'/><value nick='four' value='1'/>\
+        <value nick='disabled' value='2'/>\
         </enum><schema id='org.tuna.shell.strip' path='/tuna/strip-proof/'>\
-        <key name='enabled' type='b'><default>false</default></key>\
+        <key name='strip-swipe-fingers' enum='org.tuna.shell.StripSwipeFingers'><default>'three'</default></key>\
         <key name='focus-indicator' type='s'><default>'follow'</default></key>\
         <key name='open-window-position' enum='org.tuna.shell.OpenWindowPosition'><default>'right'</default></key>\
         <key name='center-focused-column' enum='org.tuna.shell.CenterFocusedColumn'><default>'never'</default></key>\
         <key name='gaps' type='i'><default>16</default></key>\
         <key name='preset-column-widths' type='ad'><default>[0.3333333333, 0.5, 0.6666666667]</default></key>\
+        <key name='insert-hint' type='b'><default>true</default></key>\
         <key name='default-column-width' type='d'><range min='0.0' max='1.0'/><default>0.5</default></key>\
+        <key name='focus-follows-mouse-max-scroll' type='d'><range min='0.0' max='1.0'/><default>0.0</default></key>\
         </schema>";
 
     const MOSAIC_XML: &str = "<enum id='org.tuna.shell.MosaicOverflow'>\
         <value nick='transient' value='0'/><value nick='new-workspace' value='1'/>\
         </enum><schema id='org.tuna.shell.mosaic' path='/tuna/mosaic-proof/'>\
-        <key name='enabled' type='b'><default>false</default></key>\
         <key name='overflow' enum='org.tuna.shell.MosaicOverflow'><default>'transient'</default></key>\
         </schema>";
 
@@ -1105,6 +1243,13 @@ mod tests {
                     Some(&backend),
                     shared.clone(),
                 )?;
+                reader.add_layout_schemas(
+                    schemas.lookup(LAYOUT_SCHEMA, false).as_ref(),
+                    None,
+                    None,
+                    Some(&backend),
+                    shared.clone(),
+                );
                 let strip = schemas.lookup(STRIP_SCHEMA, false);
                 reader.add_strip_schemas(strip.as_ref(), None, Some(&backend), shared.clone());
                 let mosaic = schemas.lookup(MOSAIC_SCHEMA, false);
@@ -1197,6 +1342,10 @@ mod tests {
         );
         assert_eq!(first.strip.as_ref().and_then(|strip| strip.gaps), Some(16));
         assert_eq!(
+            first.strip.as_ref().and_then(|strip| strip.insert_hint),
+            Some(true)
+        );
+        assert_eq!(
             first
                 .strip
                 .as_ref()
@@ -1210,6 +1359,18 @@ mod tests {
                 .and_then(|strip| strip.default_column_width),
             Some(0.5)
         );
+        assert_eq!(
+            first
+                .strip
+                .as_ref()
+                .and_then(|strip| strip.focus_follows_mouse_max_scroll),
+            Some(0.0)
+        );
+        let fingers = |read: &RawWmPreferences| {
+            let strip = read.strip.as_ref()?;
+            strip.strip_swipe_fingers.clone()
+        };
+        assert_eq!(fingers(&first).as_deref(), Some("three"));
 
         let source = glib::idle_source_new(
             Some("tuna-wm-preferences-open-position-watch-proof"),
@@ -1249,6 +1410,10 @@ mod tests {
             Some(24)
         );
         assert_eq!(
+            changed.strip.as_ref().and_then(|strip| strip.insert_hint),
+            Some(false)
+        );
+        assert_eq!(
             changed
                 .strip
                 .as_ref()
@@ -1262,6 +1427,79 @@ mod tests {
                 .and_then(|strip| strip.default_column_width),
             Some(0.0)
         );
+        assert_eq!(
+            changed
+                .strip
+                .as_ref()
+                .and_then(|strip| strip.focus_follows_mouse_max_scroll),
+            Some(0.25)
+        );
+        assert_eq!(fingers(&changed).as_deref(), Some("four"));
+        retire(&reader);
+    }
+
+    /// Each key alone must cause the re-read. The test above changes many
+    /// keys at once, so one the watch missed would hide behind the others.
+    #[test]
+    fn each_strip_key_changed_alone_is_read_live() {
+        const CHANGES: [(&str, &str); 10] = [
+            (KEY_FOCUS_INDICATOR, "'ring'"),
+            (KEY_CENTER_FOCUSED_COLUMN, "'on-overflow'"),
+            (KEY_STRIP_GAPS, "24"),
+            (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
+            (KEY_INSERT_HINT, "false"),
+            (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
+            (KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "0.25"),
+            (KEY_OPEN_WINDOW_POSITION, "'left'"),
+            (KEY_TOUCHPAD_SWIPE, "'gnome'"),
+            (KEY_STRIP_SWIPE_FINGERS, "'four'"),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ship.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+        );
+        // A key added to the shipped schema must be added here too.
+        let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let mut shipped: Vec<String> = schemas
+            .lookup(STRIP_SCHEMA, false)
+            .unwrap()
+            .list_keys()
+            .iter()
+            .map(|key| key.to_string())
+            .collect();
+        shipped.sort();
+        let mut covered = CHANGES.map(|(key, _)| key);
+        covered.sort();
+        assert_eq!(shipped, covered);
+
+        let (wake, mut loop_) = wake_loop();
+        // A frozen poll clock: only the `changed` callback may re-read.
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let mut before = completed(&reader, &mut loop_, poll_at).strip;
+        assert!(before.is_some());
+        for (key, value) in CHANGES {
+            // Names the key if the wait below fails.
+            eprintln!("changing only {key}");
+            let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
+                LOCAL.with(|local| {
+                    let local = local.borrow();
+                    let native = local.as_ref().unwrap().native.as_ref().unwrap();
+                    native.set_strip_key(key, value);
+                });
+                glib::ControlFlow::Break
+            });
+            source.attach(Some(&reader.shared.context));
+            let after = completed(&reader, &mut loop_, poll_at).strip;
+            assert_ne!(after, before, "{key} was re-read but not picked up");
+            before = after;
+        }
         retire(&reader);
     }
 
@@ -1488,7 +1726,6 @@ mod tests {
         let poll_at = Instant::now();
         let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
         let first = completed(&reader, &mut loop_, poll_at);
-        assert_eq!(first.mosaic, Some(false));
         assert_eq!(first.mosaic_overflow.as_deref(), Some("transient"));
         let source = glib::idle_source_new(
             Some("tuna-wm-preferences-mosaic-watch"),
@@ -1513,8 +1750,141 @@ mod tests {
         retire(&reader);
     }
 
+    /// The shipped layout, strip and mosaic settings on one backend, the
+    /// last two with the keys `layout-mode` replaced.
+    fn shipped_layout_settings(dir: &std::path::Path) -> [gio::Settings; 3] {
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        compile(dir, xml);
+        let schemas = gio::SettingsSchemaSource::from_directory(dir, None, false).unwrap();
+        let backend = gio::memory_settings_backend_new();
+        [
+            LAYOUT_SCHEMA,
+            STRIP_DEPRECATED_SCHEMA,
+            MOSAIC_DEPRECATED_SCHEMA,
+        ]
+        .map(|id| {
+            let schema = schemas.lookup(id, false).unwrap();
+            gio::Settings::new_full(&schema, Some(&backend), None)
+        })
+    }
+
     #[test]
-    fn ship_schema_has_mosaic_off_with_transient_overflow() {
+    fn deprecated_enabled_keys_migrate_once_to_layout_mode() {
+        for (strip_on, mosaic_on, mode, previous) in [
+            (Some(true), Some(true), "scrolling", "mosaic"),
+            (Some(true), None, "scrolling", "windowed"),
+            (None, Some(true), "mosaic", "mosaic"),
+            (Some(false), Some(true), "mosaic", "mosaic"),
+            (Some(false), None, "windowed", "windowed"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let [layout, strip, mosaic] = shipped_layout_settings(dir.path());
+            // The old keys are where the old schemas kept them.
+            let path = |settings: &gio::Settings| settings.path().unwrap().to_string();
+            assert_eq!(path(&strip), "/org/tuna/shell/strip/");
+            assert_eq!(path(&mosaic), "/org/tuna/shell/mosaic/");
+            for (settings, on) in [(&strip, strip_on), (&mosaic, mosaic_on)] {
+                if let Some(on) = on {
+                    settings.set_boolean("enabled", on).unwrap();
+                }
+            }
+            migrate_layout_mode(&layout, Some(&strip), Some(&mosaic));
+            assert_eq!(layout.string(KEY_LAYOUT_MODE), mode);
+            assert_eq!(layout.string(KEY_PREVIOUS_LAYOUT_MODE), previous);
+            assert!(strip.user_value("enabled").is_none());
+            assert!(mosaic.user_value("enabled").is_none());
+            // A later login leaves a new choice alone.
+            layout.set_string(KEY_LAYOUT_MODE, "windowed").unwrap();
+            migrate_layout_mode(&layout, Some(&strip), Some(&mosaic));
+            assert_eq!(layout.string(KEY_LAYOUT_MODE), "windowed");
+        }
+    }
+
+    #[test]
+    fn migration_never_overrides_a_chosen_layout_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let [layout, strip, mosaic] = shipped_layout_settings(dir.path());
+        // Nothing set: the default stays a default.
+        migrate_layout_mode(&layout, Some(&strip), Some(&mosaic));
+        assert!(layout.user_value(KEY_LAYOUT_MODE).is_none());
+        layout.set_string(KEY_LAYOUT_MODE, "mosaic").unwrap();
+        strip.set_boolean("enabled", true).unwrap();
+        migrate_layout_mode(&layout, Some(&strip), Some(&mosaic));
+        assert_eq!(layout.string(KEY_LAYOUT_MODE), "mosaic");
+        assert!(strip.user_value("enabled").is_none());
+    }
+
+    #[test]
+    fn layout_mode_writes_are_read_back_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let tuna = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        std::fs::write(dir.path().join("tuna.gschema.xml"), tuna).unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(
+            first.layout,
+            Some(RawLayout {
+                mode: LayoutMode::Windowed,
+                previous: LayoutMode::Windowed,
+            })
+        );
+        reader.write_previous_layout_mode(LayoutMode::Mosaic);
+        reader.write_layout_mode(LayoutMode::Scrolling);
+        // Two writes: a read may land between them and publish the first alone.
+        let halfway = Some(RawLayout {
+            mode: LayoutMode::Windowed,
+            previous: LayoutMode::Mosaic,
+        });
+        let mut changed = completed(&reader, &mut loop_, poll_at);
+        while changed.layout == halfway {
+            changed = completed(&reader, &mut loop_, poll_at);
+        }
+        assert_eq!(
+            changed.layout,
+            Some(RawLayout {
+                mode: LayoutMode::Scrolling,
+                previous: LayoutMode::Mosaic,
+            })
+        );
+        retire(&reader);
+    }
+
+    #[test]
+    fn ship_schema_has_one_layout_mode_instead_of_two_enabled_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        compile(dir.path(), xml);
+        let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        for replaced in ["org.tuna.shell.strip", "org.tuna.shell.mosaic"] {
+            let schema = schemas.lookup(replaced, false).unwrap();
+            assert!(!schema.has_key("enabled"), "{replaced} enabled is replaced");
+        }
+        // No description sends the user to a replaced key.
+        let text = xml.split_whitespace().collect::<Vec<_>>().join(" ");
+        for replaced in ["org.tuna.shell.strip", "org.tuna.shell.mosaic"] {
+            let key = format!("{replaced} enabled");
+            assert!(!text.contains(&key), "a description names {key}");
+        }
+        let schema = schemas.lookup("org.tuna.shell.wm", false).unwrap();
+        assert!(schema_matches(&schema, &[("layout-mode", "s")]));
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        // GNOME Shell 51's layout.
+        assert_eq!(settings.string("layout-mode"), "windowed");
+        for nick in ["windowed", "mosaic", "scrolling"] {
+            settings.set_string("layout-mode", nick).unwrap();
+        }
+        assert!(settings.set_string("layout-mode", "other").is_err());
+    }
+
+    #[test]
+    fn ship_schema_has_transient_mosaic_overflow_by_default() {
         use crate::windows::MosaicOverflow;
         let dir = tempfile::tempdir().unwrap();
         let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
@@ -1523,7 +1893,6 @@ mod tests {
         let schema = schemas.lookup(MOSAIC_SCHEMA, false).unwrap();
         let backend = gio::memory_settings_backend_new();
         let settings = gio::Settings::new_full(&schema, Some(&backend), None);
-        assert!(!settings.boolean(KEY_STRIP_ENABLED));
         assert_eq!(settings.string(KEY_MOSAIC_OVERFLOW), "transient");
         // Every nick the schema offers is one the compositor knows.
         for policy in [MosaicOverflow::Transient, MosaicOverflow::NewWorkspace] {
@@ -1533,6 +1902,24 @@ mod tests {
             assert_eq!(MosaicOverflow::from_nick(policy.nick()), policy);
         }
         assert!(settings.set_string(KEY_MOSAIC_OVERFLOW, "other").is_err());
+    }
+
+    #[test]
+    fn ship_schema_scrolls_the_strip_with_three_fingers_by_default() {
+        use crate::touchpad_swipe::StripSwipeFingers;
+        let dir = tempfile::tempdir().unwrap();
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        compile(dir.path(), xml);
+        let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = schemas.lookup(STRIP_SCHEMA, false).unwrap();
+        assert!(schema_matches(&schema, &[(KEY_STRIP_SWIPE_FINGERS, "s")]));
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        assert_eq!(settings.string(KEY_STRIP_SWIPE_FINGERS), "three");
+        for (nick, count) in [("three", Some(3)), ("four", Some(4)), ("disabled", None)] {
+            settings.set_string(KEY_STRIP_SWIPE_FINGERS, nick).unwrap();
+            assert_eq!(StripSwipeFingers::from_nick(nick).count(), count);
+        }
     }
 
     #[test]

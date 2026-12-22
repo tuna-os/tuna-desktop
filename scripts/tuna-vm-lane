@@ -640,6 +640,29 @@ def end_session_opened(observed, mark, case, compositor_pid):
     return {"request": requests[0], "open": opened[0]}
 
 
+def suspend_menu_requested(observed, mark, compositor_pid):
+    """The one suspend since `mark`: the shell's `Suspend` call on the
+    session manager the compositor `compositor_pid` owns, that compositor's
+    `SuspendWithFlags(SD_LOGIND_SKIP_INHIBITORS)` to logind and logind's
+    PrepareForSleep(true) after it, with no dialog and no other power
+    request; else None."""
+    shell, manager = observed["owners"]["shell"], observed["owners"]["session_manager"]
+    if shell is None or manager is None or manager[1] != compositor_pid or shell[1] == compositor_pid:
+        return None
+    requests = [request for request in observed["end_session"] if request["index"] >= mark["session_count"]]
+    calls = [call for call in observed["system"] if call["index"] >= mark["system_count"]]
+    if (len(requests) != 1 or requests[0]["member"] != "Suspend" or requests[0]["sender"] != shell[0]
+            or len(calls) != 1 or calls[0]["member"] != "SuspendWithFlags" or calls[0]["args"] != ["uint64 16"]
+            or calls[0]["sender_pid"] != compositor_pid):
+        return None
+    if any(item["index"] >= mark["session_count"] and item["type"] == "method call" and item["member"] == "Open"
+           for item in observed["dialog"]):
+        return None
+    prepare = next((item for item in observed["prepare"] if item["index"] > calls[0]["index"]
+                    and item["member"] == "PrepareForSleep" and item["args"] == ["boolean true"]), None)
+    return None if prepare is None else {"request": requests[0], "logind": calls[0], "prepare": prepare}
+
+
 def end_session_reply(observed, opened):
     """The manager's current reply to the opened request, else None."""
     return next((request["reply"] for request in observed["end_session"]
@@ -747,6 +770,166 @@ def end_session_menu_case(qmp, agent, name, identity, frame):
         raise RuntimeError(f"cancelling the {case['row']} dialog disturbed the session")
     result["reply"] = reply
     return result
+
+
+def await_end_session_dialog(agent, mark, name, compositor_pid):
+    """(observation, opened) once `name`'s menu row, chosen since `mark`, has
+    the session manager's 60 s dialog up with Cancel focused; bounded."""
+    case = END_SESSION_CASES[name]
+    deadline = time.monotonic() + 15
+    while True:
+        observed = agent.run("power-button-observe")
+        opened = end_session_opened(observed, mark, case, compositor_pid)
+        if opened is not None:
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{case['row']} did not open the session manager's 60 s end-session dialog")
+        time.sleep(0.2)
+    await_shell_controls(agent, lambda controls: countdown_showing(controls, case, 60)
+                         and (shell_control(controls, "Cancel") or {}).get("focused"),
+                         5, f"{case['row']}'s 60 s countdown with Cancel focused")
+    return observed, opened
+
+
+def end_session_cancelled(observed, opened, name):
+    """The shell cancelled the opened dialog and took it down, and the
+    request failed as cancelled (Logout(0) was already answered when its
+    dialog opened)."""
+    shell = observed["owners"]["shell"]
+    if shell is None or END_SESSION_LAYER in (observed["layers"] or []):
+        return False
+    if not any(item["type"] == "signal" and item["member"] == "Canceled" and item["sender"] == shell[0]
+               and item["index"] > opened["open"]["index"] for item in observed["dialog"]):
+        return False
+    reply = end_session_reply(observed, opened)
+    if name == "log-out":
+        return reply is not None and reply["type"] == "method return"
+    return reply is not None and reply["type"] == "error" and reply["error_name"] == END_SESSION_CANCELLED
+
+
+def await_end_session_cancelled(agent, opened, name):
+    deadline = time.monotonic() + 10
+    while True:
+        observed = agent.run("power-button-observe")
+        if end_session_cancelled(observed, opened, name):
+            return observed
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Cancel did not cancel the {END_SESSION_CASES[name]['row']} dialog")
+        time.sleep(0.2)
+
+
+def original_compositor(identity):
+    if len(identity["compositor"]) != 1:
+        raise RuntimeError("one original compositor is required")
+    return identity["compositor"][0][0]
+
+
+# The fixture client's registration and refusal (tuna-vm-lifecycle
+# end-session-client-start).
+PROOF_CLIENT = {"app_id": "org.tuna.EndSessionProof", "reason": "Proof unsaved document"}
+
+
+def query_end_session_problems(observed, mark, opened, client, during, after):
+    """V-QUERY-END-SESSION's verdict (gnome-session 51 gsm-manager.c): between
+    the shell's request and EndSessionDialog.Open the manager sent
+    QueryEndSession to the fixture client and to every client the session
+    already had; the fixture's refusal is the one inhibitor given to that Open
+    whose GetClientId names it; and Cancel sent it CancelEndSession. `during`
+    is the fixture's record and those inhibitors' answers with the dialog up,
+    `after` its record once the dialog was cancelled."""
+    problems = []
+    manager = observed["owners"]["session_manager"]
+    asked = {item["path"] for item in observed["client_signals"]
+             if manager is not None and item["type"] == "signal" and item["sender"] == manager[0]
+             and item["member"] == "QueryEndSession" and item["index"] >= mark["session_count"]
+             and opened["request"]["index"] < item["index"] < opened["open"]["index"]}
+    if not client["existing_clients"]:
+        problems.append("the session had no registered client of its own")
+    silent = sorted(set(client["existing_clients"]) - asked)
+    if silent:
+        problems.append(f"session clients not asked before the dialog: {silent}")
+    if client["client_path"] not in asked:
+        problems.append("the fixture client was not asked before the dialog")
+    if "query" not in [event["event"] for event in during["events"]]:
+        problems.append("the fixture client never received QueryEndSession")
+    objections = [row for row in during["inhibitors"] if row["client_id"] == client["client_path"]
+                  and row["path"] in opened["open"]["inhibitors"]]
+    if len(objections) != 1 or any(objections[0][key] != value for key, value in PROOF_CLIENT.items()):
+        problems.append("the refusal is not one inhibitor given to the dialog and naming the fixture client: "
+                        f"{during['inhibitors']}")
+    if "cancel" not in [event["event"] for event in after["events"]]:
+        problems.append("Cancel did not send the fixture client CancelEndSession")
+    return problems
+
+
+def query_end_session_case(qmp, agent, identity, result):
+    """V-QUERY-END-SESSION (#1210): register a client that refuses
+    QueryEndSession, choose Restart… by physical keys, cancel by Return.
+    Fills `result` as it goes and raises on any failure, after Escape so no
+    countdown is left running. Needs the power button fixture's monitors."""
+    before = identity()
+    compositor_pid = original_compositor(before)
+    client = result["client"] = agent.run("end-session-client-start")
+    settled = False
+    try:
+        mark = agent.run("power-button-observe")
+        open_power_menu_row(qmp, agent, END_SESSION_CASES["restart"]["row"])
+        observed, opened = await_end_session_dialog(agent, mark, "restart", compositor_pid)
+        during = agent.run("end-session-client-observe", *opened["open"]["inhibitors"])
+        result.update(opened=opened, signals=observed["client_signals"], during=during)
+        qmp.keys("ret")
+        cancelled = await_end_session_cancelled(agent, opened, "restart")
+        settled = True
+        # The client hears CancelEndSession on its own connection.
+        deadline = time.monotonic() + 5
+        while True:
+            after = result["after"] = agent.run("end-session-client-observe")
+            if any(event["event"] == "cancel" for event in after["events"]) or time.monotonic() >= deadline:
+                break
+            time.sleep(0.2)
+    finally:
+        if not settled:
+            qmp.keys("esc")
+        result["stopped"] = agent.run("end-session-client-stop")
+    result["problems"] = query_end_session_problems(observed, mark, opened, client, during, after)
+    if not logind_untouched(cancelled, mark) or identity() != before:
+        result["problems"].append("the cancelled Restart… disturbed the session")
+    if result["problems"]:
+        raise RuntimeError("; ".join(result["problems"]))
+
+
+def end_session_accounts_case(qmp, agent, identity, result):
+    """V-END-SESSION-ACCOUNTS (#1210): Log Out… names the user by the real
+    AccountsService RealName and follows a change while it is open. The
+    shell-controls observer canonicalizes a title or countdown only when it
+    carries the name AccountsService reports at that moment, and
+    accounts-realname returns only once the service reports the new name, so a
+    dialog still showing the old one has no countdown here. Raises on any
+    failure, after Escape; the original name is always restored."""
+    case = END_SESSION_CASES["log-out"]
+    before = identity()
+    compositor_pid = original_compositor(before)
+    settled = opening = False
+    try:
+        result["first"] = agent.run("accounts-realname", "proof")
+        mark = agent.run("power-button-observe")
+        opening = True
+        open_power_menu_row(qmp, agent, case["row"])
+        _, opened = await_end_session_dialog(agent, mark, "log-out", compositor_pid)
+        result["opened"] = opened
+        result["live"] = agent.run("accounts-realname", "live")
+        await_shell_controls(agent, lambda controls: any(countdown_showing(controls, case, seconds)
+                                                         for seconds in (60, 50, 40)),
+                             10, "the open Log Out… dialog's new AccountsService name")
+        qmp.keys("ret")
+        cancelled = await_end_session_cancelled(agent, opened, "log-out")
+        settled = True
+        if not logind_untouched(cancelled, mark) or identity() != before:
+            raise RuntimeError("the cancelled Log Out… disturbed the session")
+    finally:
+        if opening and not settled:
+            qmp.keys("esc")
+        result["restored"] = agent.run("accounts-realname", "restore")
 
 
 def safe_navigation_diagnostic(value):
@@ -2880,7 +3063,9 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
            f"plain F{away} stays, exact app/process identities, body difference {keys_delta:.2%}, "
            f"fresh count/client repaint {keys_pixels} pixels")
 
-    def suspend_and_check(label="", test_id="V-SUSPEND"):
+    def suspend_and_check(label="", test_id="V-SUSPEND", request=lambda: agent.run("suspend")):
+        # `request` asks for the suspend and returns its JSON receipt. No
+        # guest-agent call may follow it: the guest is going to sleep.
         def gpu_snapshot(phase):
             # Retain device/console selection alongside guest DRM ownership.
             # QEMU monitor output contains hardware configuration, not app input.
@@ -2908,9 +3093,9 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         with open(os.path.join(evidence, f"{label}gpu-trace-start.json"), "w") as stream:
             json.dump({"log": os.path.basename(gpu_log), "offset": os.path.getsize(gpu_log)
                        if os.path.exists(gpu_log) else 0, "events": gpu_events}, stream, indent=2)
-        request = agent.run("suspend")
+        requested = request()
         with open(os.path.join(evidence, f"{label}suspend-request.json"), "w") as stream:
-            json.dump(request, stream, indent=2)
+            json.dump(requested, stream, indent=2)
         deadline = time.monotonic() + 30
         suspended = False
         while time.monotonic() < deadline:
@@ -3003,7 +3188,36 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
            "listed by systemd-inhibit for the session user's compositor PID")
     if not delay_held:
         raise RuntimeError("no compositor sleep delay inhibitor on the unlocked desktop")
-    suspend_and_check("unlocked-", "V-SUSPEND-UNLOCKED")
+    # The request is the shell's own Suspend row by physical keys (#1210),
+    # judged from both buses once the first observations after wake are made.
+    suspend_menu = {}
+
+    def press_suspend():
+        suspend_menu["mark"] = agent.run("power-button-observe")
+        open_power_menu_row(qmp, agent, "Suspend")
+        return {"pressed": "Suspend in the shell's power menu"}
+
+    agent.run("power-button-start")
+    try:
+        compositor_pid = next(p["pid"] for p in before["processes"] if p["executable"] == "tuna-compositor")
+        suspend_and_check("unlocked-", "V-SUSPEND-UNLOCKED", press_suspend)
+        suspend_menu["observed"] = agent.run("power-button-observe")
+        suspend_menu["chain"] = suspend_menu_requested(suspend_menu["observed"], suspend_menu["mark"], compositor_pid)
+        if suspend_menu["chain"] is None:
+            raise RuntimeError("the shell's Suspend row did not reach logind through the session manager alone")
+        record("V-SUSPEND-MENU", True,
+               "physical Super+S/Tab/Return on Suspend: the shell asks org.gnome.SessionManager.Suspend once, the "
+               "original compositor's manager alone calls logind SuspendWithFlags(16), PrepareForSleep(true) follows, "
+               "no end-session dialog and no other power request")
+    except RuntimeError as error:
+        record("V-SUSPEND-MENU", False, f"shell menu Suspend: {error}")
+        raise
+    finally:
+        try:
+            suspend_menu["stop"] = agent.run("power-button-stop")
+        finally:
+            with open(os.path.join(evidence, "suspend-menu.json"), "w") as stream:
+                json.dump(suspend_menu, stream, indent=2)
     delay_after = None
     try:
         retaken = await_state(lambda value: (sleep_delay_record(value["state"].get("sleep_delay")) or {}).get("held") is True,
@@ -3469,6 +3683,29 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                 "compositor": [(p["pid"], p["start_ticks"]) for p in value["processes"]
                                if p["executable"] == "tuna-compositor"]}
 
+    def end_session_gate(gate, case, passed, evidence_name):
+        # One gate under the bus monitors, its evidence written either way.
+        result = {}
+        agent.run("power-button-start")
+        try:
+            case(qmp, agent, menu_identity, result)
+        except RuntimeError as error:
+            record(gate, False, str(error))
+            raise
+        finally:
+            try:
+                result["stop"] = agent.run("power-button-stop")
+            finally:
+                with open(os.path.join(evidence, evidence_name), "w") as stream:
+                    json.dump(result, stream, indent=2)
+        record(gate, True, passed)
+
+    end_session_gate("V-QUERY-END-SESSION", query_end_session_case,
+                     "Restart… by physical keys: every registered session client and a fixture client get "
+                     "QueryEndSession before EndSessionDialog.Open, the fixture's refusal is the one inhibitor "
+                     "Open is given whose GetClientId names it, and Cancel sends it CancelEndSession",
+                     "query-end-session.json")
+
     menu = {}
     agent.run("power-button-start")
     try:
@@ -3489,6 +3726,10 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         menu["stop"] = agent.run("power-button-stop")
         with open(os.path.join(evidence, "end-session-menu.json"), "w") as stream:
             json.dump(menu, stream, indent=2)
+    end_session_gate("V-END-SESSION-ACCOUNTS", end_session_accounts_case,
+                     "Log Out… by physical keys names the user by the real AccountsService RealName and follows a "
+                     "change while it is open; Cancel leaves the session, and the original name is restored",
+                     "end-session-accounts.json")
     if orca_failure:
         departing_orca = None
         with open(os.path.join(evidence, "orca-before-logout.json"), "w") as stream:
@@ -3899,6 +4140,168 @@ def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_gree
     finally:
         agent.close()
 
+
+
+def await_new_greeter(qmp, agent_path, scratch_ppm, old_boot_id, *, published=False, timeout=180):
+    """(agent, boot ID) once a boot other than `old_boot_id` shows a painted,
+    settled GDM greeter: Tuna's login screen in the current-build lane."""
+    ready = greeter_ready if published else tuna_greeter_ready
+    deadline = time.monotonic() + timeout
+    agent, previous, last = None, None, "no guest answer"
+    try:
+        while time.monotonic() < deadline:
+            try:
+                if agent is None:
+                    agent = guest_agent.GuestAgent(agent_path)
+                greeter = agent.run("greeter")
+            except (OSError, RuntimeError, ValueError) as error:
+                # The old boot going down, or the new one not up yet.
+                last, previous = f"{type(error).__name__}: {error}", None
+                if agent is not None:
+                    agent.close()
+                    agent = None
+                time.sleep(1)
+                continue
+            if greeter.get("boot_id") in (None, "", old_boot_id):
+                last, previous = "still the old boot", None
+            elif not ready(greeter):
+                last, previous = "the greeter is not ready", None
+            else:
+                qmp.cmd("screendump", filename=scratch_ppm, format="ppm")
+                image = read_ppm(scratch_ppm)
+                painted = greeter_colors(image) >= 8
+                if painted and previous is not None and difference(previous, image) < GREETER_REPAINT_TOLERANCE:
+                    found, agent = agent, None
+                    return found, greeter["boot_id"]
+                last, previous = "the greeter has not painted a settled frame", image if painted else None
+            time.sleep(1)
+    finally:
+        if agent is not None:
+            agent.close()
+    raise RuntimeError(f"no new boot reached the GDM greeter within {timeout} s: {last}")
+
+
+def log_in_again(qmp, agent, out, serial_path, label):
+    """Log the fixture user in from the greeter, as gdm_login does, and
+    leave the plain desktop."""
+    offset = len(read_text(serial_path))
+    for attempt, selection in enumerate((("ret",), ("tab", "ret"), ("user", "ret")), 1):
+        qmp.keys("esc")
+        time.sleep(2)
+        for key in selection:
+            if key == "user":
+                qmp.type_text("tuna")
+                qmp.keys("minus")
+                qmp.type_text("test")
+            else:
+                qmp.keys(key)
+            time.sleep(1)
+        time.sleep(2)
+        qmp.frame(os.path.join(out, f"gdm-{label}-attempt-{attempt}.png"))
+        qmp.type_text("tuna")
+        qmp.keys("ret")
+        started, login = await_login(agent, time.monotonic() + 60)
+        if started:
+            break
+        if login is not None:
+            raise RuntimeError(f"the {label} login started a session that is not Tuna Desktop")
+    else:
+        raise RuntimeError(f"the {label} login did not start Tuna Desktop")
+    deadline = time.monotonic() + 60
+    while SHELL_RE.search(read_text(serial_path)[offset:]) is None:
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"the shell never came up after the {label} login")
+        time.sleep(0.5)
+    # The session opens on the overview; Escape leaves the desktop.
+    time.sleep(6)
+    qmp.keys("esc")
+    time.sleep(2)
+
+
+def logind_request_logged(trace, method):
+    """Whether the compositor's session manager logged that logind took
+    `method`. Sheared records are reassembled first; journald drops the
+    trailing space of a record split just before the method's name (as the
+    bare keybindings prefix of run 38102898073 lost its own)."""
+    receipt = re.compile(rf"tuna-compositor: session manager: logind ?{re.escape(method)} sent")
+    return any(receipt.match(record) for record in session_records(trace))
+
+
+def confirm_end_session(qmp, agent, serial_path, name, button, method):
+    """Choose `name` from the power menu and confirm it on `button`, all by
+    physical keys; returns once the compositor's session manager logs that
+    logind took `method`. Nothing asks the guest after the confirming Return."""
+    compositor_pid = original_compositor(
+        {"compositor": [(p["pid"],) for p in agent.run("inventory")["processes"]
+                        if p["executable"] == "tuna-compositor"]})
+    confirmed = False
+    agent.run("power-button-start")
+    try:
+        try:
+            mark = agent.run("power-button-observe")
+            open_power_menu_row(qmp, agent, END_SESSION_CASES[name]["row"])
+            await_end_session_dialog(agent, mark, name, compositor_pid)
+        finally:
+            agent.run("power-button-stop")
+        offset = len(read_text(serial_path))
+        press_shell_control(qmp, agent, button)
+        confirmed = True
+    finally:
+        if not confirmed:
+            qmp.keys("esc")
+    deadline = time.monotonic() + 20
+    while not logind_request_logged(read_text(serial_path)[offset:], method):
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"confirming {button} never reached logind's {method}")
+        time.sleep(0.2)
+
+
+CONFIRMED_POWER_GATES = ("V-RESTART", "V-POWER-OFF")
+
+
+def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, published=False):
+    """V-RESTART and V-POWER-OFF (#1210): confirm Restart… and Power Off… on
+    the installed image and let real logind carry them out. Last on the boot,
+    since the power off ends the VM.
+
+    V-LOCKDOWN leaves its session logged in, started under a locked
+    disable-log-out that hides these very rows. The guest is first rebooted
+    through its agent, so both gates start from a fresh greeter whatever ran
+    before; V-RESTART counts only the boot after that one."""
+    scratch_ppm = os.path.join(out, "confirmed-power-greeter.ppm")
+    result, agent = {}, None
+    gate = "V-RESTART"
+    try:
+        agent = guest_agent.GuestAgent(agent_path)
+        result["lane_boot"] = agent.run("greeter")["boot_id"]
+        agent.request_reboot()
+        agent.close()
+        agent, result["before_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["lane_boot"],
+                                                            published=published)
+        log_in_again(qmp, agent, out, serial_path, "restart")
+        confirm_end_session(qmp, agent, serial_path, "restart", "Restart", "Reboot")
+        agent.close()
+        agent, result["after_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["before_restart"],
+                                                           published=published)
+        record(gate, True, "Restart… confirmed by physical keys: the session manager's logind Reboot restarts the "
+                           f"guest ({result['before_restart']} -> {result['after_restart']}) to a painted GDM greeter")
+        gate = "V-POWER-OFF"
+        log_in_again(qmp, agent, out, serial_path, "power-off")
+        confirm_end_session(qmp, agent, serial_path, "power-off", "Power Off", "PowerOff")
+        agent.close()
+        result["qemu_exit"] = vm.wait(timeout=90)
+        record(gate, result["qemu_exit"] == 0,
+               "Power Off… confirmed by physical keys: the session manager's logind PowerOff ends the VM, "
+               f"QEMU exit status {result['qemu_exit']}")
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        record(gate, False, f"{type(error).__name__}: {error}")
+        if gate == "V-RESTART":
+            record("V-POWER-OFF", False, "not run: V-RESTART failed")
+    finally:
+        if agent is not None:
+            agent.close()
+        with open(os.path.join(out, "lifecycle", "confirmed-power.json"), "w") as stream:
+            json.dump(result, stream, indent=2)
 
 
 def ppm_pixels(path):
@@ -5470,7 +5873,10 @@ def main():
             time.sleep(2)
         # V-NO-UPDATER's evidence, from the guest that ran every gate.
         updaters = observe_updaters(agent_path)
-        qmp.cmd("quit")
+        if a.tour and results.get("V-LIFECYCLE", (False,))[0]:
+            run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, published=a.published)
+        if vm.poll() is None:
+            qmp.cmd("quit")
     finally:
         try:
             vm.wait(timeout=30)
@@ -5520,6 +5926,9 @@ def main():
             results.setdefault(gate, (False, "the lifecycle never reached the installed shell gates"))
         for gate in LOCKDOWN_GATES:
             results.setdefault(gate, (False, "the lifecycle never reached the installed lockdown gates"))
+
+        for gate in ("V-QUERY-END-SESSION", "V-END-SESSION-ACCOUNTS", *CONFIRMED_POWER_GATES):
+            results.setdefault(gate, (False, "the lifecycle never reached the end-session gates"))
 
         results.setdefault(PANEL_LAYOUT_GATE, (False, "the tour never reached the installed panel layout gate"))
     if a.profile == "autotz":

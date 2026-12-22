@@ -12,9 +12,13 @@
 //! and focused; titles are read from the surface role data; stacking is
 //! insertion order with focus raising to top. All code here is original.
 
+mod accelerators;
 mod alive;
 mod attention;
+mod modifiers;
 mod mosaic;
+pub(crate) mod mosaic_order;
+pub use mosaic::stash_buffer;
 mod switcher;
 mod tablet_input;
 mod toplevel_drag;
@@ -70,7 +74,7 @@ use smithay::{
     },
     desktop::{Window, WindowSurface},
     input::{
-        keyboard::{xkb, FilterResult, KeyboardHandle, Keycode, ModifiersState, XkbConfig},
+        keyboard::{xkb, FilterResult, KeyboardHandle, Keycode, XkbConfig},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -90,6 +94,8 @@ use crate::{
     xdg_session::{ToplevelState, WindowState},
     State, WindowRequest,
 };
+use accelerators::{accelerator_matches, accelerator_mods, AdmittedGrab};
+use modifiers::{builtin_opener, is_modifier};
 use tuna_shell_control::{SwitcherAction, PANEL_HEIGHT};
 
 /// Default floating size for a newly mapped window.
@@ -124,6 +130,10 @@ struct ManagedWindow {
     /// This window's height inside its strip column (niri
     /// `WindowHeight`). A single-window column is always full height.
     strip_height: TileHeight,
+    /// The last pointer press that asked to resize this strip window (its
+    /// event time and xdg edges): a second one soon after is a double
+    /// click.
+    resize_click: Option<(u32, u32)>,
     /// Not placed yet: the client picks its own size from an empty
     /// configure and is placed at that size on its first commit, as
     /// Mutter does.
@@ -145,6 +155,10 @@ struct ManagedWindow {
     /// Hidden (GNOME's minimize): off the screen and out of focus, still
     /// in the overview and Alt+Tab; activating it brings it back.
     minimized: bool,
+    /// niri's windowed fullscreen: the client is told it is fullscreen
+    /// while the window stays a [`WindowLayout::Strip`] column. Only ever
+    /// set on such a column: [`Self::set_layout`] ends it with the layout.
+    windowed_fullscreen: bool,
     /// Always on Top: stacked above every window without it.
     above: bool,
     /// Always on Visible Workspace: shown on every workspace.
@@ -164,6 +178,16 @@ struct ManagedWindow {
     /// Verified app id from the client's `wp_security_context_v1` context,
     /// read at map time; `None` for host and X11 windows (#1686).
     security_app_id: Option<String>,
+}
+
+impl ManagedWindow {
+    /// Change the presentation layout. Every change goes through here, so
+    /// that windowed fullscreen ends however a window stops being a strip
+    /// column.
+    fn set_layout(&mut self, layout: WindowLayout) {
+        self.layout = layout;
+        self.windowed_fullscreen &= layout == WindowLayout::Strip;
+    }
 }
 
 /// Compositor-side presentation layout (002 window actions).
@@ -491,6 +515,60 @@ pub enum SessionMode {
     Scroll,
 }
 
+/// The window layout the user chose (`org.tuna.shell.wm layout-mode`,
+/// #2039).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LayoutMode {
+    /// GNOME's floating windows (the default).
+    #[default]
+    Windowed,
+    /// Mosaic, the experiment that arranges floating windows.
+    Mosaic,
+    /// Scroll mode's strip of columns.
+    Scrolling,
+}
+
+impl LayoutMode {
+    /// The GSettings nick.
+    pub fn nick(self) -> &'static str {
+        match self {
+            Self::Windowed => "windowed",
+            Self::Mosaic => "mosaic",
+            Self::Scrolling => "scrolling",
+        }
+    }
+
+    /// Parse a nick; unknown values fall back to the default.
+    pub fn from_nick(nick: &str) -> Self {
+        match nick {
+            "mosaic" => Self::Mosaic,
+            "scrolling" => Self::Scrolling,
+            _ => Self::Windowed,
+        }
+    }
+
+    /// The layout, and the one to go back to from scrolling, that the two
+    /// `enabled` keys `layout-mode` replaced asked for. Each is `None`
+    /// when the user never set it; with neither set there is nothing to
+    /// migrate. Scrolling took precedence over Mosaic.
+    pub fn migrate(strip: Option<bool>, mosaic: Option<bool>) -> Option<(Self, Self)> {
+        if strip.is_none() && mosaic.is_none() {
+            return None;
+        }
+        let under = if mosaic == Some(true) {
+            Self::Mosaic
+        } else {
+            Self::Windowed
+        };
+        let mode = if strip == Some(true) {
+            Self::Scrolling
+        } else {
+            under
+        };
+        Some((mode, under))
+    }
+}
+
 /// Floating window manager over one workspace.
 ///
 /// Owns the [`StateModel`] and the surface↔model index. The [`State`]
@@ -631,6 +709,9 @@ const EDGE_TOP: u32 = 1;
 const EDGE_BOTTOM: u32 = 2;
 const EDGE_LEFT: u32 = 4;
 const EDGE_RIGHT: u32 = 8;
+/// Longest time between the two presses of a double click on a resize edge
+/// (niri's `DOUBLE_CLICK_TIME`), in milliseconds.
+const RESIZE_DOUBLE_CLICK_MS: u32 = 400;
 /// Smallest size an interactive resize may reach.
 pub const MIN_WINDOW_SIZE: (i32, i32) = (120, 80);
 /// niri's `dnd-edge-view-scroll` trigger width: how close to the output's
@@ -671,17 +752,6 @@ pub fn resized(
         y = start.loc.y + start.size.h - h;
     }
     Rectangle::new((x, y).into(), (w, h).into())
-}
-
-/// A physical key whose press the compositor consumed. `grab` holds the
-/// accelerator grab and its admission generation it fired, or `None`
-/// for a key consumed for another reason (Escape cancelling the strip
-/// pointer); `mode` is the action mode at the press.
-#[derive(Clone, Copy)]
-struct HeldAccelerator {
-    keycode: u32,
-    grab: Option<(tuna_shell_control::AcceleratorGrab, u64)>,
-    mode: u32,
 }
 
 /// Mutter's sticky mouse focus: an activation in sloppy or mouse mode
@@ -732,9 +802,24 @@ enum Chrome {
     Unmanaged,
 }
 
+/// The last pointer button press, as far as double clicks on a strip
+/// window's resize edges go.
+#[derive(Debug, Clone, Copy)]
+struct ResizePress {
+    button: u32,
+    /// Event time, milliseconds (wraps).
+    time: u32,
+    /// Whether it completed a double click, once it asked for a resize: a
+    /// client may ask twice for one press.
+    double_click: Option<bool>,
+}
+
 pub struct WindowManager {
     /// Active interactive move/resize, if any (#58).
     grab: Option<PointerGrab>,
+    /// The press a strip resize may start from; `None` once the window
+    /// menu's Resize ran, which is no click.
+    resize_press: Option<ResizePress>,
     /// Where the grab's pointer or touch point is: the pointer position,
     /// or the touch point driving a move begun from a touch.
     grab_pos: Point<f64, Logical>,
@@ -808,21 +893,9 @@ pub struct WindowManager {
     /// touch capability only then).
     touch: Option<smithay::input::touch::TouchHandle<State>>,
     pointer_pos: Point<f64, Logical>,
-    /// org.gnome.Shell accelerator grabs (GrabAccelerators), as plain
-    /// accelerators for the wm-key ownership check and traces.
-    accelerators: Vec<tuna_shell_control::Accelerator>,
-    /// The same grabs with their GNOME flags and admission generation.
-    accelerator_grabs: Vec<(tuna_shell_control::AcceleratorGrab, u64)>,
-    /// Last admission generation handed out (0 is never admitted).
-    accelerator_generation: u64,
-    /// Keys whose press fired an accelerator (or cancelled the strip
-    /// pointer): their repeats and release are swallowed too.
-    accel_held: Vec<HeldAccelerator>,
-    /// Released GRAB_TRIGGER_RELEASE grabs `(action, time, mode)`,
-    /// drained by the runtime.
-    accel_released: Vec<(u32, u32, u32)>,
-    /// Fired accelerators `(action, time, mode)`, drained by the runtime.
-    accel_fired: Vec<(u32, u32, u32)>,
+    /// The shell's accelerator grabs, the keys held on them and what
+    /// they fired (see [`accelerators`]).
+    accelerators: accelerators::Accelerators,
     /// Input is going to the session-lock surface.
     lock_input_active: bool,
     /// The session is locked: from `engage_lock` (or the first
@@ -847,28 +920,22 @@ pub struct WindowManager {
     last_active_workspace: Option<u32>,
     /// The Alt-Tab switcher: its chords, session and drive events.
     switcher: switcher::Switcher,
-    /// Control held (either side), for switcher chords.
-    ctrl_held: bool,
+    /// Shift, Ctrl, Alt and Super holds (see [`modifiers`]).
+    modifiers: modifiers::HeldModifiers,
     /// Workspace-switcher popups `(index, count)` for the shell.
     workspace_popups: Vec<(u32, u32)>,
     /// A workspace key or wheel step that had nowhere to go: -1 before the
     /// first workspace, 1 past the last. The runtime shows it as the edge
     /// bump ([`crate::workspace_slide::WorkspaceSlide::bump`]) when asked.
     edge_bump: Option<i32>,
-    /// Super held (either side) for workspace keybindings.
-    super_held: bool,
     /// Key repeat as last set: rate (keys/s, 0 off) and delay (ms).
     repeat: (i32, i32),
     a11y_shadow: crate::a11y_shadow::Shadow,
     keymap_generation: u64,
-    /// Shift held (either side) for move-window keybindings.
-    shift_held: bool,
-    /// Alt held (either side) for the Alt-Tab switcher.
-    alt_held: bool,
     /// Built-in source changes are deferred until runtime releases old-map aids.
     input_source_switches: Vec<bool>,
     /// Session window-management mode (scrollable-tiling spec).
-    /// Gnome by default; Super+Shift+T flips the whole session.
+    /// Gnome by default; Super+Shift+T switches the whole session.
     mode: SessionMode,
     /// Horizontal strip view offset in logical pixels, per workspace.
     /// Each target is clamped to that workspace's strip overflow.
@@ -910,8 +977,14 @@ pub struct WindowManager {
     /// niri's live scrolling-layout options.
     strip_gap: i32,
     strip_presets: Vec<f64>,
+    /// Whether a strip move shows where it would drop
+    /// (`org.tuna.shell.strip insert-hint`).
+    insert_hint: bool,
     /// Width of columns opened from now on; 0 lets the window choose.
     strip_default_width: f64,
+    /// Farthest pointer focus may scroll the view, as a fraction of the
+    /// work-area width.
+    strip_hover_max_scroll: f64,
     center_focused_column: CenterFocusedColumn,
     /// How the focused strip column is marked (`org.tuna.shell.strip
     /// focus-indicator`, #1497).
@@ -926,11 +999,14 @@ pub struct WindowManager {
     /// The PaperWM-style selection: the window it marks and its spring in
     /// strip coordinates (the columns' own, before the view's offset).
     selection: Option<(u64, crate::animation::ColumnSpring)>,
-    /// Session mode flips made from the keyboard, for the runtime to write
-    /// back to `org.tuna.shell.strip enabled` so the choice persists.
-    mode_writes: Vec<bool>,
+    /// Layouts chosen from the keyboard, for the runtime to write back to
+    /// `org.tuna.shell.wm layout-mode` so the choice persists.
+    mode_writes: Vec<LayoutMode>,
     /// Super+Shift+W cycles not yet written to `open-window-position`.
     position_writes: Vec<OpenWindowPosition>,
+    /// Super+Ctrl+B's choice, kept for the session; it applies in scroll
+    /// mode only ([`Self::top_bar_hidden`]).
+    top_bar_off: bool,
     /// Last strip column id handed out.
     next_strip_column: u64,
     /// Tile heights of the column under a direct strip resize, for
@@ -1019,7 +1095,9 @@ pub struct WindowManager {
     suspension: crate::suspend::Suspension,
     /// Mutter's `demands-attention` and `urgent` flags.
     attention: attention::Attention,
-    /// Mosaic mode (experiment, `org.tuna.shell.mosaic`).
+    /// Mosaic mode (experiment, `org.tuna.shell.mosaic`). It stays on
+    /// underneath scroll mode, which is how leaving scroll mode finds the
+    /// previous layout.
     mosaic: mosaic::Mosaic,
     /// Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
     launcher_app_ids: HashSet<String>,
@@ -1285,12 +1363,7 @@ impl WindowManager {
             pointer,
             touch: None,
             pointer_pos: (0.0, 0.0).into(),
-            accelerators: Vec::new(),
-            accelerator_grabs: Vec::new(),
-            accelerator_generation: 0,
-            accel_held: Vec::new(),
-            accel_released: Vec::new(),
-            accel_fired: Vec::new(),
+            accelerators: accelerators::Accelerators::default(),
             lock_input_active: false,
             session_locked: false,
             unlock_quarantined: HashSet::new(),
@@ -1300,13 +1373,14 @@ impl WindowManager {
             menu_requests: Vec::new(),
             last_active_workspace: None,
             switcher: switcher::Switcher::default(),
-            ctrl_held: false,
+            modifiers: modifiers::HeldModifiers::default(),
             workspace_popups: Vec::new(),
             edge_bump: None,
             swallowed_button: None,
             focus_awaits_surface: None,
             x11_input_focus: None,
             grab: None,
+            resize_press: None,
             grab_pos: Point::default(),
             touch_grab: None,
             touch_swallowed: Default::default(),
@@ -1331,7 +1405,9 @@ impl WindowManager {
             strip_tabbed: HashSet::new(),
             strip_gap: Self::STRIP_GAP,
             strip_presets: Self::STRIP_PRESETS.to_vec(),
+            insert_hint: true,
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
+            strip_hover_max_scroll: 0.0,
             center_focused_column: CenterFocusedColumn::default(),
             focus_indicator: FocusIndicator::default(),
             open_position: OpenWindowPosition::default(),
@@ -1340,19 +1416,17 @@ impl WindowManager {
             selection: None,
             mode_writes: Vec::new(),
             position_writes: Vec::new(),
+            top_bar_off: false,
             next_strip_column: 0,
             strip_resize_heights: Vec::new(),
             strip_hints: HashMap::new(),
             strip_stacking: Vec::new(),
             scroll_dialogs: HashSet::new(),
             workspace_slide: Default::default(),
-            super_held: false,
             // add_keyboard below: 200 ms delay, 200 keys/s.
             repeat: (200, 200),
             a11y_shadow: Default::default(),
             keymap_generation: 1,
-            shift_held: false,
-            alt_held: false,
             input_source_switches: Vec::new(),
             overview_open: false,
             pre_overview_focus: None,
@@ -1556,12 +1630,14 @@ impl WindowManager {
     /// overview (#54). Excludes verified launcher windows (#1686).
     pub fn overview_windows(&self) -> Vec<crate::overview::OverviewWindow> {
         let parents = self.transient_parents();
+        let depths = self.mosaic_paint_order(&parents);
         self.stacking
             .iter()
             .filter(|id| !self.is_launcher_family(**id, &parents))
             .filter_map(|id| {
                 let entry = self.model.window(*id)?;
                 let window = self.windows.get(id)?;
+                let (drawn, shown) = self.mosaic_desktop_place(*id, &parents)?;
                 Some(crate::overview::OverviewWindow {
                     id: *id,
                     // A sticky window sits on whichever workspace shows.
@@ -1571,6 +1647,9 @@ impl WindowManager {
                         entry.workspace
                     },
                     geometry: window.geometry,
+                    drawn,
+                    shown,
+                    depth: depths.iter().position(|other| other == id)?,
                 })
             })
             .collect()
@@ -1741,7 +1820,7 @@ impl WindowManager {
             if window.layout != WindowLayout::Strip {
                 continue;
             }
-            window.layout = WindowLayout::Floating;
+            window.set_layout(WindowLayout::Floating);
             if let Some(restore) = window.restore {
                 window.geometry.size = restore.size;
             }
@@ -2083,7 +2162,10 @@ impl WindowManager {
         if self.workspace_slide.running() {
             return self.sliding_entries();
         }
-        let visible: HashSet<_> = self.visible_entries().into_iter().map(|e| e.0).collect();
+        let mut visible: HashSet<_> = self.visible_entries().into_iter().map(|e| e.0).collect();
+        for id in self.mosaic_hidden_dialogs() {
+            visible.remove(&id);
+        }
         let active = self.model.active_workspace();
         self.presentation_order()
             .into_iter()
@@ -2128,6 +2210,15 @@ impl WindowManager {
             )
         })
     }
+
+    /// Whether `id` is a scroll-mode column whose client is told it is
+    /// fullscreen ([`Self::set_windowed_fullscreen`]).
+    pub fn is_windowed_fullscreen(&self, id: u64) -> bool {
+        self.windows
+            .get(&id)
+            .is_some_and(|window| window.windowed_fullscreen)
+    }
+
     /// Shell-published dash icon bounds for `id`.
     pub fn icon_geometry(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
         self.icon_geometries.get(&id).copied()
@@ -2266,6 +2357,7 @@ impl WindowManager {
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
         let mut hidden = self.hidden_by_minimize();
         hidden.extend(self.hidden_by_tabs());
+        hidden.extend(self.mosaic_hidden_dialogs());
         self.presentation_order()
             .iter()
             .filter_map(|id| {
@@ -2315,6 +2407,7 @@ impl WindowManager {
             .reconcile_dynamic_workspaces_with_remap(&keep_alive, &retained)
         {
             self.remap_strip_offsets(&indices);
+            self.remap_mosaic(&indices);
             self.remap_mosaic_homes(&indices);
             self.workspace_tracker.remap(&indices);
             let active = self.model.active_workspace();
@@ -2585,9 +2678,10 @@ impl WindowManager {
     /// transient of a fullscreen window (a dialog over a fullscreen
     /// video keeps the bar hidden). Any other window above it on that
     /// output brings the bar back, as does un-fullscreening, minimizing
-    /// or leaving the workspace.
+    /// or leaving the workspace. A window in the Mosaic stash counts at its
+    /// slot, and its hidden dialogs do not count.
     pub fn fullscreen_outputs(&self, outputs: &[(String, Rectangle<i32, Logical>)]) -> Vec<String> {
-        let entries = self.visible_entries();
+        let entries = self.presented_entries();
         let mut decided: Vec<&str> = Vec::new();
         let mut fullscreen = Vec::new();
         for (id, _, geometry) in entries.iter().rev() {
@@ -2635,7 +2729,7 @@ impl WindowManager {
     /// `has_window_near_panel`, `window_proximity.js`): see
     /// [`reaches_panel`]. Minimized and hidden windows never do.
     pub fn window_near_panel(&self, panel: Rectangle<i32, Logical>) -> bool {
-        self.visible_entries().iter().any(|(id, _, frame)| {
+        self.presented_entries().iter().any(|(id, _, frame)| {
             !self.is_launcher(*id)
                 && self.lifecycle_kind(*id).is_some()
                 && reaches_panel(panel, *frame)
@@ -2667,6 +2761,8 @@ impl WindowManager {
                 let loc = window.geometry.loc - origin;
                 let frame = Rectangle::new(loc, window.geometry.size);
                 let radius = match window.layout {
+                    // Told it is fullscreen, the client draws no corners.
+                    WindowLayout::Strip if window.windowed_fullscreen => 0,
                     WindowLayout::Floating | WindowLayout::Strip => {
                         crate::background_effect::WINDOW_CORNER_RADIUS
                     }
@@ -2698,7 +2794,7 @@ impl WindowManager {
         let focused = self.model.focused();
         let focused_app = focused.map(|id| (id, app_of(id)));
         let mut overlap = crate::control::DockOverlap::default();
-        for (id, _, frame) in self.visible_entries() {
+        for (id, _, frame) in self.presented_entries() {
             if self.is_launcher(id) || self.lifecycle_kind(id).is_none() {
                 continue;
             }
@@ -3052,11 +3148,13 @@ impl WindowManager {
                 restore: None,
                 strip_column,
                 strip_height: TileHeight::AUTO,
+                resize_click: None,
                 unplaced,
                 client_size: None,
                 restore_unplaced: false,
                 awaits_own_size: false,
                 minimized: false,
+                windowed_fullscreen: false,
                 above: false,
                 sticky: false,
                 x11_parent: None,
@@ -3457,7 +3555,7 @@ impl WindowManager {
         let area = Self::work_area(state);
         if let Some(window) = self.windows.get_mut(&id) {
             window.restore = Some(window.geometry);
-            window.layout = WindowLayout::Maximized;
+            window.set_layout(WindowLayout::Maximized);
             window.geometry = area;
             eprintln!("tuna-compositor: window {id} auto-maximized");
         }
@@ -3678,11 +3776,13 @@ impl WindowManager {
                 restore: None,
                 strip_column,
                 strip_height: TileHeight::AUTO,
+                resize_click: None,
                 unplaced: false,
                 client_size: None,
                 restore_unplaced: false,
                 awaits_own_size: false,
                 minimized: false,
+                windowed_fullscreen: false,
                 above: false,
                 sticky: false,
                 x11_parent: None,
@@ -4432,9 +4532,10 @@ impl WindowManager {
                     // Relative to the surface (Mutter adds it to the
                     // buffer origin), not the window geometry: GTK's
                     // shadow margin is part of it.
-                    if let Some(window) = self.windows.get(&id) {
-                        let loc = crate::popup::surface_origin(&wl, window.geometry.loc);
-                        self.menu_requests.push((id, loc.x + x, loc.y + y));
+                    let local = Point::from((f64::from(x), f64::from(y)));
+                    if let Some(at) = self.surface_point(id, &wl, local) {
+                        let at = at.to_i32_round();
+                        self.menu_requests.push((id, at.x, at.y));
                     }
                 }
             }
@@ -4829,6 +4930,11 @@ impl WindowManager {
         let layout = window.layout;
         let maximized = layout == WindowLayout::Maximized
             || (layout == WindowLayout::Strip && self.strip_column_width(id).full);
+        let fullscreen = window.windowed_fullscreen
+            || matches!(
+                layout,
+                WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+            );
         match window.surface.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 // An unplaced floating window gets no size: the client
@@ -4848,6 +4954,7 @@ impl WindowManager {
                     size,
                     activated,
                     maximized,
+                    fullscreen,
                     only_changes,
                 );
             }
@@ -4857,7 +4964,7 @@ impl WindowManager {
                 // window carrying the surface is larger by the invisible
                 // borders, and the window manager places the client
                 // inside it (meta_window_x11_move_resize_internal).
-                // _NET_WM_STATE follows the layout, on the client and its
+                // _NET_WM_STATE follows the state told, on the client and its
                 // frame (meta_window_x11_set_net_wm_state): GTK draws a
                 // maximized frame without shadow and a fullscreen one
                 // without title bar, and the frame's extents follow. So
@@ -4868,11 +4975,7 @@ impl WindowManager {
                 if only_changes
                     && surface.is_activated() == activated
                     && surface.is_maximized() == maximized
-                    && surface.is_fullscreen()
-                        == matches!(
-                            layout,
-                            WindowLayout::Fullscreen | WindowLayout::StripFullscreen
-                        )
+                    && surface.is_fullscreen() == fullscreen
                     && surface.edge_constraints() == Some(edges)
                     && surface.geometry() == buffer
                 {
@@ -4880,12 +4983,7 @@ impl WindowManager {
                 }
                 if surface.set_activated(activated).is_err()
                     || surface.set_maximized(maximized).is_err()
-                    || surface
-                        .set_fullscreen(matches!(
-                            layout,
-                            WindowLayout::Fullscreen | WindowLayout::StripFullscreen
-                        ))
-                        .is_err()
+                    || surface.set_fullscreen(fullscreen).is_err()
                     || surface.set_edge_constraints(edges).is_err()
                     || surface.configure(Some(buffer)).is_err()
                 {
@@ -4904,6 +5002,7 @@ impl WindowManager {
         size: Option<Size<i32, Logical>>,
         activated: bool,
         maximized: bool,
+        fullscreen: bool,
         only_changes: bool,
     ) {
         surface.with_pending_state(|pending| {
@@ -4913,9 +5012,9 @@ impl WindowManager {
             } else {
                 pending.states.unset(xdg_toplevel::State::Activated);
             }
-            // Exactly one presentation state: managed layouts advertise
-            // theirs, floating advertises none. Edge states follow
-            // after it (see `edge_states`).
+            // Managed layouts advertise their presentation state (a strip
+            // column may be told both), floating advertises none. Edge
+            // states follow after it (see `edge_states`).
             for state in [
                 xdg_toplevel::State::Maximized,
                 xdg_toplevel::State::Fullscreen,
@@ -4926,14 +5025,8 @@ impl WindowManager {
             {
                 pending.states.unset(state);
             }
-            match layout {
-                WindowLayout::Fullscreen | WindowLayout::StripFullscreen => {
-                    pending.states.set(xdg_toplevel::State::Fullscreen);
-                }
-                WindowLayout::Floating
-                | WindowLayout::Maximized
-                | WindowLayout::Strip
-                | WindowLayout::Tiled(_) => {}
+            if fullscreen {
+                pending.states.set(xdg_toplevel::State::Fullscreen);
             }
             if maximized {
                 pending.states.set(xdg_toplevel::State::Maximized);
@@ -5027,6 +5120,7 @@ impl WindowManager {
             });
         } else {
             order.sort_by_key(|id| self.is_launcher_family(*id, &parents));
+            self.mosaic_stack_covered(&mut order);
         }
         order
     }
@@ -5095,6 +5189,69 @@ impl WindowManager {
                 .map(|(_, tile)| StripInsert::Tile { column, tile })
         });
         (remaining, into.unwrap_or(StripInsert::Column(slot)))
+    }
+
+    /// Where a strip move would drop, as niri draws it
+    /// (`insert_hint_area`): 300px across the gap a new column would
+    /// take, or beside the first or last column, at least half of it on
+    /// screen; or the column's width at the boundary between two of its
+    /// windows, 150px to each side.
+    fn strip_insert_hint(
+        &self,
+        state: &State,
+        owner: StripPointer,
+    ) -> Option<Rectangle<i32, Logical>> {
+        const SIZE: i32 = 300;
+        let gap = self.strip_gap;
+        let (columns, insert) = self.strip_insert_target(owner.id);
+        let drawn = |id: &u64| self.geometry(*id).map(|g| self.shifted(*id, g));
+        match insert {
+            StripInsert::Tile { column, tile } => {
+                let (column, members) = columns.get(column)?;
+                let first = drawn(members.first()?)?;
+                let last = drawn(members.last()?)?;
+                let bottom = last.loc.y.saturating_add(last.size.h);
+                let (y, h) = if tile == 0 {
+                    (first.loc.y, SIZE / 2)
+                } else if tile >= members.len() || self.strip_tabbed.contains(column) {
+                    // Tabs share one slot: only its top and bottom exist.
+                    (bottom.saturating_sub(SIZE / 2), SIZE / 2)
+                } else {
+                    let top = drawn(&members[tile])?.loc.y;
+                    (top.saturating_sub(gap / 2 + SIZE / 2), SIZE)
+                };
+                Some(Rectangle::new(
+                    (first.loc.x, y).into(),
+                    (first.size.w, h).into(),
+                ))
+            }
+            StripInsert::Column(slot) => {
+                let edge = |index: usize| {
+                    let (_, members) = columns.get(index)?;
+                    drawn(members.first()?)
+                };
+                let x = if columns.is_empty() {
+                    // The only column starts at the strip's start.
+                    owner.work.loc.x.saturating_add(gap)
+                } else if slot == 0 {
+                    edge(0)?.loc.x.saturating_sub(gap + SIZE)
+                } else if let Some(next) = edge(slot) {
+                    next.loc.x.saturating_sub(gap / 2 + SIZE / 2)
+                } else {
+                    let last = edge(columns.len() - 1)?;
+                    last.loc.x.saturating_add(last.size.w).saturating_add(gap)
+                };
+                let view = state.primary_size().w;
+                Some(Rectangle::new(
+                    (
+                        x.min(view - SIZE / 2).max(-SIZE / 2),
+                        owner.work.loc.y.saturating_add(gap),
+                    )
+                        .into(),
+                    (SIZE, (owner.work.size.h - 2 * gap).max(1)).into(),
+                ))
+            }
+        }
     }
 
     /// Drop the dragged window where [`strip_insert_target`] points: as
@@ -5195,6 +5352,11 @@ impl WindowManager {
         pointer: Point<f64, Logical>,
         button: Option<u32>,
     ) {
+        // A miniature only comes forward (the press focused it): its frame
+        // is not under the pointer, and a grab would hold the swap back.
+        if self.mosaic_stash(id).is_some() {
+            return;
+        }
         self.settle(id);
         self.let_go_osk_slide(id);
         if self.mode == SessionMode::Scroll {
@@ -5264,7 +5426,7 @@ impl WindowManager {
             })
             .collect();
         let windows: Vec<Rectangle<i32, Logical>> = self
-            .visible_entries()
+            .presented_entries()
             .into_iter()
             .filter(|(other, _, _)| *other != id)
             .map(|(other, _, geometry)| self.shifted(other, geometry))
@@ -5391,8 +5553,10 @@ impl WindowManager {
         }
     }
 
-    /// Start resizing `id` from `edges` with the pointer.
+    /// Start resizing `id` from `edges` with the pointer, for the window
+    /// menu: no press on a resize edge, so never half a double click.
     fn begin_resize(&mut self, state: &mut State, id: u64, edges: u32) {
+        self.resize_press = None;
         self.begin_resize_from(state, id, edges, self.pointer_pos);
     }
 
@@ -5419,9 +5583,17 @@ impl WindowManager {
         pointer: Point<f64, Logical>,
         button: Option<u32>,
     ) {
+        // A miniature only comes forward (the press focused it): its frame
+        // is not under the pointer, and a grab would hold the swap back.
+        if self.mosaic_stash(id).is_some() {
+            return;
+        }
         self.settle(id);
         self.let_go_osk_slide(id);
         if self.mode == SessionMode::Scroll {
+            if self.strip_resize_double_click(state, id, edges, button) {
+                return;
+            }
             let Some(edges) = self.strip_resize_edges(id, edges) else {
                 return;
             };
@@ -5462,6 +5634,56 @@ impl WindowManager {
             });
             self.note_grab_start(id);
         }
+    }
+
+    /// niri's double click on a resize edge: the second press within
+    /// [`RESIZE_DOUBLE_CLICK_MS`] that asks to resize `id` toggles its
+    /// column's full width (left or right edge) and resets its height (top
+    /// or bottom edge) instead, by the edges both presses share. Edges that
+    /// cannot be dragged count too. Whether the press was that second one,
+    /// which starts no resize.
+    fn strip_resize_double_click(
+        &mut self,
+        state: &mut State,
+        id: u64,
+        edges: u32,
+        button: Option<u32>,
+    ) -> bool {
+        if self.strip_pointer_owner(state, id, button).is_none() {
+            return false;
+        }
+        let Some(press) = self
+            .resize_press
+            .as_mut()
+            .filter(|press| Some(press.button) == button)
+        else {
+            return false;
+        };
+        if let Some(double_click) = press.double_click {
+            return double_click;
+        }
+        let Some(window) = self.windows.get_mut(&id) else {
+            return false;
+        };
+        let shared = window
+            .resize_click
+            .filter(|(time, _)| press.time.wrapping_sub(*time) <= RESIZE_DOUBLE_CLICK_MS)
+            .map_or(0, |(_, last)| last & edges);
+        press.double_click = Some(shared != 0);
+        if shared == 0 {
+            window.resize_click = Some((press.time, edges));
+            return false;
+        }
+        // A quick third press resizes again.
+        window.resize_click = None;
+        if shared & (EDGE_LEFT | EDGE_RIGHT) != 0 {
+            let full = !self.strip_column_width(id).full;
+            self.set_strip_column_full_width(state, id, full);
+        }
+        if shared & (EDGE_TOP | EDGE_BOTTOM) != 0 {
+            self.reset_window_height(state, id);
+        }
+        true
     }
 
     /// The edges a strip resize of `id` may move (niri
@@ -5557,6 +5779,16 @@ impl WindowManager {
         self.grab.is_some()
     }
 
+    /// The window an interactive move or resize holds.
+    fn grab_window(&self) -> Option<u64> {
+        match self.grab? {
+            PointerGrab::Move { id, .. } | PointerGrab::Resize { id, .. } => Some(id),
+            PointerGrab::StripMove { owner, .. } | PointerGrab::StripResize { owner, .. } => {
+                Some(owner.id)
+            }
+        }
+    }
+
     /// The window owning a native move, not a pending client request or resize.
     pub(crate) fn interactive_move_window(&self) -> Option<u64> {
         match self.grab? {
@@ -5603,8 +5835,8 @@ impl WindowManager {
                 edges,
                 pointer_start,
                 width_start,
+                width_before,
                 height_start,
-                ..
             } => {
                 let mut changed = false;
                 if edges & (EDGE_LEFT | EDGE_RIGHT) != 0 {
@@ -5620,7 +5852,10 @@ impl WindowManager {
                     );
                     let column = self.windows[&owner.id].strip_column;
                     let current = self.strip_column_width(owner.id);
-                    if current.fixed != Some(width) {
+                    // A press that has not moved leaves a full or preset
+                    // width as it is, for a double click to toggle.
+                    let unmoved = delta == 0 && current == width_before;
+                    if !unmoved && current.fixed != Some(width) {
                         self.strip_widths.insert(
                             column,
                             ColumnWidth {
@@ -5709,8 +5944,10 @@ impl WindowManager {
     }
 
     /// End the grab on button release. A move dropped at the top edge
-    /// maximizes; at a side edge it tiles that half (GNOME snapping).
-    fn end_grab(&mut self, state: &mut State) {
+    /// maximizes; at a side edge it tiles that half (GNOME snapping); on a
+    /// Mosaic slot it takes that slot, unless the grab was `cancelled`
+    /// rather than let go.
+    fn end_grab(&mut self, state: &mut State, cancelled: bool) {
         let point = self.grab_point();
         let Some(grab) = self.grab.take() else {
             return;
@@ -5743,98 +5980,55 @@ impl WindowManager {
             }
             return;
         }
-        if let PointerGrab::Move { id, .. } = grab {
+        if let PointerGrab::Move { id, keyboard, .. } = grab {
             self.move_edges = None;
             // A user move picks the output the window returns to.
             self.note_preferred_output(state, id);
-            // A snapping move never tiles, and its release is ignored.
+            // A snapping move never tiles, and its release is ignored: on
+            // a Mosaic slot too, as is a launcher's.
             let snapped = std::mem::take(&mut self.move_snapping);
-            if !self.workspace_policy.edge_tiling || snapped || self.is_launcher(id) {
+            if snapped || self.is_launcher(id) {
                 return;
             }
-            match snap_target_for_outputs_with_corners(
-                point,
-                &state.output_slices(),
-                state.primary_size().w,
-                self.workspace_policy.corner_tiling,
-            ) {
+            // `edge-tiling` governs the screen edges only, not Mosaic.
+            let snap = if self.workspace_policy.edge_tiling {
+                snap_target_for_outputs_with_corners(
+                    point,
+                    &state.output_slices(),
+                    state.primary_size().w,
+                    self.workspace_policy.corner_tiling,
+                )
+            } else {
+                None
+            };
+            match snap {
                 Some(Snap::Maximize) => {
                     self.set_maximized(state, id, true);
                 }
                 Some(Snap::Tile(side)) => {
                     self.set_tiled(state, id, side);
                 }
-                None => {}
+                // Not a drop: a click that ends a keyboard move, wherever
+                // the pointer is, or a touch the device cancelled.
+                None if keyboard || cancelled => {}
+                None => self.mosaic_drop(state, id, point),
             }
         }
     }
 
     /// GNOME's tile preview while a moved window is over a snap edge:
     /// the dragged window and the area it would fill on release (the
-    /// work area, or one half of it). A strip move shows a narrow bar
-    /// instead: upright in the gap a new column would take, or across a
-    /// column where the window would join it.
+    /// work area, or one half of it). A strip move shows niri's insert
+    /// hint instead ([`strip_insert_hint`](Self::strip_insert_hint)),
+    /// unless `org.tuna.shell.strip insert-hint` is off.
     pub fn tile_preview(&self, state: &State) -> Option<(u64, Rectangle<i32, Logical>)> {
-        if let Some(PointerGrab::StripMove {
-            owner,
-            geometry_start,
-            ..
-        }) = self.grab
-        {
-            if !self.strip_pointer_valid(state, owner) {
+        if let Some(PointerGrab::StripMove { owner, .. }) = self.grab {
+            if !self.insert_hint || !self.strip_pointer_valid(state, owner) {
                 return None;
             }
-            let (remaining, insert) = self.strip_insert_target(owner.id);
-            let drawn = |id: u64| self.geometry(id).map(|g| self.shifted(id, g));
-            let first = |column: &(u64, Vec<u64>)| column.1.first().and_then(|id| drawn(*id));
-            if let StripInsert::Tile { column, tile } = insert {
-                let members = &remaining[column].1;
-                let column_rect = first(&remaining[column])?;
-                let y = match members.get(tile) {
-                    Some(id) => drawn(*id)?.loc.y,
-                    None => {
-                        let last = drawn(*members.last()?)?;
-                        last.loc
-                            .y
-                            .saturating_add(last.size.h)
-                            .saturating_add(self.strip_gap)
-                    }
-                };
-                return Some((
-                    owner.id,
-                    Rectangle::new(
-                        (column_rect.loc.x, y.saturating_sub(self.strip_gap / 2 + 4)).into(),
-                        (column_rect.size.w, 8).into(),
-                    ),
-                ));
-            }
-            let StripInsert::Column(slot) = insert else {
-                return None;
-            };
-            let x = remaining
-                .get(slot)
-                .and_then(|column| first(column).map(|g| g.loc.x))
-                .or_else(|| {
-                    remaining.last().and_then(first).map(|g| {
-                        g.loc
-                            .x
-                            .saturating_add(g.size.w)
-                            .saturating_add(self.strip_gap)
-                    })
-                })
-                .unwrap_or(geometry_start.loc.x);
-            // A narrow insertion bar, never the half-screen snapping area.
-            return Some((
-                owner.id,
-                Rectangle::new(
-                    (
-                        x.saturating_sub(4),
-                        owner.work.loc.y.saturating_add(self.strip_gap),
-                    )
-                        .into(),
-                    (8, (owner.work.size.h - 2 * self.strip_gap).max(1)).into(),
-                ),
-            ));
+            return self
+                .strip_insert_hint(state, owner)
+                .map(|hint| (owner.id, hint));
         }
         if !self.workspace_policy.edge_tiling {
             return None;
@@ -5870,7 +6064,11 @@ impl WindowManager {
     /// layers they hang off paint above windows).
     pub fn placed_popups(&self, state: &State) -> Vec<crate::popup::PlacedPopup> {
         let mut out = Vec::new();
-        for (id, window, geometry) in self.visible_entries() {
+        for (id, window, geometry) in self.presented_entries() {
+            // A miniature is drawn without its popups.
+            if self.mosaic_stash(id).is_some() {
+                continue;
+            }
             let geometry = self.shifted(id, geometry);
             if let Some(surface) = window.wl_surface() {
                 let origin = crate::popup::surface_origin(&surface, geometry.loc);
@@ -5915,19 +6113,64 @@ impl WindowManager {
     /// non-reactive so the drag finds the target beneath).
     pub fn window_at(&self, pos: Point<f64, Logical>) -> Option<u64> {
         let active = self.model.active_workspace();
-        self.presentation_order().into_iter().rev().find(|id| {
+        let order = self.presentation_order();
+        let hidden = self.mosaic_hidden_dialogs();
+        let eligible = |id: &u64| {
             !self.toplevel_dragged(*id)
+                && !hidden.contains(id)
                 && self.model.window(*id).is_some_and(|entry| {
                     (entry.workspace == active || self.on_all_workspaces(*id))
+                        && self.windows.get(id).is_some_and(|w| !w.minimized)
+                })
+        };
+        order
+            .iter()
+            .rev()
+            .find(|id| {
+                eligible(id)
+                    && !self.mosaic_stash_covered(**id)
+                    && self
+                        .mosaic_stash(**id)
+                        .is_some_and(|(rect, _)| contains(self.shifted(**id, rect), pos))
+            })
+            .copied()
+            .or_else(|| {
+                order.into_iter().rev().find(|id| {
+                    eligible(id)
                         && self.windows.get(id).is_some_and(|w| {
-                            if w.minimized {
-                                return false;
+                            // A stashed window is not drawn at its geometry.
+                            if let Some((slot, _)) = self.mosaic_stash(*id) {
+                                return contains(self.shifted(*id, slot), pos);
                             }
                             let frame = self.shifted(*id, w.geometry);
                             contains(frame, pos) || Self::border_takes_input(w, frame, pos)
                         })
                 })
-        })
+            })
+    }
+
+    /// The origin to report for window `id`'s `surface` with an input
+    /// event at `pos`, so that `pos` minus it is the point of the surface
+    /// under the pointer, touch point or tablet tool. That is where the
+    /// surface is: its window rect is the xdg geometry, and the surface
+    /// starts up-left of it by the client-side shadow. A window drawn
+    /// scaled in a Mosaic stash slot undoes the scale instead.
+    pub fn input_origin(
+        &self,
+        id: u64,
+        surface: &WlSurface,
+        pos: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        if let Some((slot, scale)) = self.mosaic_stash(id) {
+            let slot = self.shifted(id, slot).loc.to_f64();
+            let geometry = crate::popup::window_geometry_loc(surface).to_f64();
+            return pos - ((pos - slot).upscale(1.0 / scale) + geometry);
+        }
+        self.windows
+            .get(&id)
+            .map(|window| crate::popup::surface_origin(surface, window.geometry.loc))
+            .unwrap_or_default()
+            .to_f64()
     }
 
     /// Whether `pos`, outside the rectangle `frame` of `window`, is on
@@ -6037,7 +6280,12 @@ impl WindowManager {
             if let Some(id) = under {
                 self.check_alive(id);
             }
-            self.pointer_crossing(state, under);
+            // A press or a closed popup re-delivers motion where the pointer
+            // already is; in the strip only real motion crosses
+            // ([`Self::repick_pointer_window`]).
+            if self.mode != SessionMode::Scroll || travelled > 0.0 {
+                self.pointer_crossing(state, under);
+            }
         }
     }
 
@@ -6088,12 +6336,10 @@ impl WindowManager {
             // An attached modal dialog blocks pointer input to its parent,
             // even where the parent's content is exposed beside the dialog.
             .filter(|id| self.modal_target(*id) == *id)
-            .and_then(|id| self.windows.get(&id))
-            .and_then(|window| {
+            .and_then(|id| self.windows.get(&id).map(|window| (id, window)))
+            .and_then(|(id, window)| {
                 let surface = window.surface.wl_surface()?.into_owned();
-                // The window rect is its xdg geometry; the surface origin
-                // sits up-left of it by the client-side shadow.
-                let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
+                let origin = self.input_origin(id, &surface, pos);
                 // A mapped subsurface whose input region holds the point
                 // takes it, as Mutter picks the topmost surface of the
                 // tree: GTK 4 draws Connections' address popover in a
@@ -6103,15 +6349,15 @@ impl WindowManager {
                 // offload) leave the point to the window as before.
                 if let Some((sub, at)) = smithay::desktop::utils::under_from_surface_tree(
                     &surface,
-                    pos,
-                    origin,
+                    pos - origin,
+                    (0, 0),
                     smithay::desktop::WindowSurfaceType::SUBSURFACE,
                 )
                 .filter(|(under, _)| *under != surface)
                 {
-                    return Some((sub, at.to_f64()));
+                    return Some((sub, origin + at.to_f64()));
                 }
-                Some((surface, (origin.x as f64, origin.y as f64).into()))
+                Some((surface, origin))
             });
         (target, Some(under))
     }
@@ -6223,18 +6469,44 @@ impl WindowManager {
     }
 
     /// Whether pointer crossings may move keyboard focus now: sloppy or
-    /// mouse mode on the floating desktop, with no grab, overview, modal
-    /// shell surface or popup holding input. The scrollable strip keeps
-    /// click focus (Tuna's own layout; focus there scrolls the view).
+    /// mouse mode, with no grab, strip swipe, overview, modal shell surface
+    /// or popup holding input. In the scrollable strip, focus scrolls the
+    /// view, so [`Self::hover_scroll_allowed`] limits it further.
     fn pointer_focus_active(&self, state: &State) -> bool {
         self.focus_policy.mode.follows_pointer()
-            && self.mode == SessionMode::Gnome
             && self.grab.is_none()
+            && !self.strip_swiping()
             && !self.overview_open
             && self.overview_held.is_none()
             && self.exclusive_held.is_none()
             && !self.lock_input_active
             && !state.popup_grab_active()
+    }
+
+    /// Whether pointer focus may go to `id` in the strip: showing its
+    /// column scrolls the view by at most `focus-follows-mouse-max-scroll`.
+    /// A window with no column to show needs no scroll.
+    fn hover_scroll_allowed(&self, state: &State, id: u64) -> bool {
+        if self.mode != SessionMode::Scroll {
+            return true;
+        }
+        let limit = self.strip_hover_max_scroll * f64::from(Self::work_area(state).size.w);
+        self.strip_follow_offset(state, self.modal_target(id))
+            .is_none_or(|target| (target - self.strip_offset()).abs() <= limit)
+    }
+
+    /// Whether a crossing into `window` still holds when its delayed focus
+    /// is due. The strip can scroll under a still pointer without a
+    /// crossing, so there the scene is picked again; the floating desktop
+    /// repicks as it changes.
+    fn still_under_pointer(&self, state: &State, window: Option<u64>) -> bool {
+        if self.mode != SessionMode::Scroll {
+            return true;
+        }
+        let pos = self.pointer_pos;
+        let (_, crossing) = self.pointer_pick(state, pos);
+        // On a popup the pointer has not left the window beneath.
+        crossing.unwrap_or_else(|| self.window_at(pos)) == window
     }
 
     /// Integer pointer position, as Mutter's pointer-rest poll compares it.
@@ -6282,16 +6554,26 @@ impl WindowManager {
     }
 
     /// display.c focus_mouse_mode: focus without raising, queue auto-raise,
-    /// or in mouse mode unfocus over no window.
+    /// or in mouse mode unfocus over no window. The strip keeps focus over
+    /// its gaps, and refuses a window too far to scroll to.
     fn focus_mouse_mode(
         &mut self,
         state: &mut State,
         target: Option<u64>,
         now: std::time::Instant,
     ) {
+        // Focus brings a miniature forward and puts another in the slot
+        // under the pointer, which would be focused next, without end. It
+        // takes a press.
+        if target.is_some_and(|id| self.mosaic_stash(id).is_some()) {
+            return;
+        }
         let focused = self.model.focused();
         match self.focus_policy.focus_mouse_mode(target, focused) {
             crate::focus_policy::Enter::Focus { id, auto_raise } => {
+                if !self.hover_scroll_allowed(state, id) {
+                    return;
+                }
                 if focused != Some(self.modal_target(id)) {
                     self.apply_focus_raise(state, Some(id), false);
                 }
@@ -6299,8 +6581,10 @@ impl WindowManager {
                     self.auto_raise = Some((id, now + delay));
                 }
             }
-            crate::focus_policy::Enter::Unfocus => self.apply_focus_raise(state, None, false),
-            crate::focus_policy::Enter::Nothing => {}
+            crate::focus_policy::Enter::Unfocus if self.mode != SessionMode::Scroll => {
+                self.apply_focus_raise(state, None, false);
+            }
+            crate::focus_policy::Enter::Unfocus | crate::focus_policy::Enter::Nothing => {}
         }
     }
 
@@ -6317,7 +6601,7 @@ impl WindowManager {
         }
         self.sticky_focus = None;
         if let Some(under) = self.pointer_window {
-            if self.pointer_focus_active(state) {
+            if self.pointer_focus_active(state) && self.still_under_pointer(state, under) {
                 self.focus_mouse_mode(state, under, std::time::Instant::now());
             }
         }
@@ -6326,10 +6610,13 @@ impl WindowManager {
     /// Clutter's repick after the scene changed under a stationary
     /// pointer (a window mapped, closed, restacked or the workspace
     /// switched): the surface beneath gets pointer enter, and in sloppy
-    /// or mouse focus mode the window crossing moves keyboard focus.
+    /// or mouse focus mode the window crossing moves keyboard focus. Not in
+    /// the strip: focus scrolls the view, which would bring the next column
+    /// under the pointer and focus that too. The crossing is left
+    /// unrecorded, so the next real motion makes it.
     pub fn repick_pointer_window(&mut self, state: &mut State) {
         self.repick_pointer_surface(state);
-        if !self.pointer_focus_active(state) {
+        if self.mode == SessionMode::Scroll || !self.pointer_focus_active(state) {
             return;
         }
         let pos = self.pointer_pos;
@@ -6371,6 +6658,7 @@ impl WindowManager {
                 } else if rest
                     .window
                     .is_none_or(|id| self.pointer_window == Some(Some(id)))
+                    && self.still_under_pointer(state, rest.window)
                 {
                     self.focus_mouse_mode(state, rest.window, now);
                 }
@@ -6462,7 +6750,14 @@ impl WindowManager {
                 Self::strip_grab_owner(grab).is_none_or(|owner| owner.button == button)
             })
         {
-            self.end_grab(state);
+            self.end_grab(state, false);
+        }
+        if pressed {
+            self.resize_press = Some(ResizePress {
+                button,
+                time,
+                double_click: None,
+            });
         }
         // A blocked parent click activates its modal dialog and is consumed.
         // Do this before Super+drag so the parent cannot be moved through it.
@@ -6702,8 +6997,8 @@ impl WindowManager {
             .filter(|id| self.modal_target(*id) == *id)?;
         let window = self.windows.get(&id)?;
         let surface = window.surface.wl_surface()?.into_owned();
-        let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
-        Some((surface, origin.to_f64()))
+        let origin = self.input_origin(id, &surface, pos);
+        Some((surface, origin))
     }
 
     /// A touch begin is a primary press for focus
@@ -6913,7 +7208,7 @@ impl WindowManager {
         self.touch_points.remove(&slot);
         state.touch_presses.remove(&slot);
         if self.touch_grab == Some(slot) {
-            self.end_grab(state);
+            self.end_grab(state, false);
             return;
         }
         if self.touch_swallowed.remove(&slot) {
@@ -6962,7 +7257,7 @@ impl WindowManager {
     /// get `wl_touch.cancel` and a touch-driven move ends.
     pub fn cancel_touch(&mut self, state: &mut State) {
         if self.touch_grab.is_some() {
-            self.end_grab(state);
+            self.end_grab(state, true);
         }
         self.cancel_client_touches(state);
         self.touch_points.clear();
@@ -7540,11 +7835,7 @@ impl WindowManager {
                 keycode.saturating_add(XKB_X11_OFFSET).into(),
                 KeyState::Pressed,
             );
-            self.accel_held.push(HeldAccelerator {
-                keycode,
-                grab: None,
-                mode: 0,
-            });
+            self.accelerators.hold(keycode, 0);
             return true;
         }
         let mode = if self.lock_input_active {
@@ -7556,35 +7847,18 @@ impl WindowManager {
         } else {
             tuna_shell_control::MODE_NORMAL
         };
-        // A grabbed accelerator's release follows its press: swallowed.
-        // The original physical key is always cleared, even after a
-        // rebind or lock; modifiers are not re-resolved (they may be
-        // lifted first). Only a still-installed GRAB_TRIGGER_RELEASE grab
-        // in the press's mode reports the release.
-        if !pressed {
-            if let Some(i) = self
-                .accel_held
-                .iter()
-                .position(|held| held.keycode == keycode)
-            {
-                let held = self.accel_held.remove(i);
-                if let Some(grab) = held.grab {
-                    if self.grab_admitted(&grab)
-                        && held.mode == mode
-                        && grab.0.flags & tuna_shell_control::GRAB_TRIGGER_RELEASE != 0
-                        && !state.shortcuts_inhibited()
-                    {
-                        self.accel_released
-                            .push((grab.0.accelerator.action, time, mode));
-                    }
-                }
-                keyboard.input_discard(
-                    state,
-                    keycode.saturating_add(XKB_X11_OFFSET).into(),
-                    KeyState::Released,
-                );
-                return true;
-            }
+        // The release of a key whose press was consumed is swallowed.
+        if !pressed
+            && self
+                .accelerators
+                .release(keycode, time, mode, state.shortcuts_inhibited())
+        {
+            keyboard.input_discard(
+                state,
+                keycode.saturating_add(XKB_X11_OFFSET).into(),
+                KeyState::Released,
+            );
+            return true;
         }
         let mode_mask = if self.lock_input_active {
             tuna_shell_control::MODE_LOCK_SCREEN | tuna_shell_control::MODE_UNLOCK_SCREEN
@@ -7594,36 +7868,17 @@ impl WindowManager {
         // A window with approved shortcut inhibition receives the shell's
         // grabbed accelerators too. Lock input always remains compositor-owned.
         let inhibited = !self.lock_input_active && state.shortcuts_inhibited();
-        // A held grab's duplicate key-down keeps its original identity:
-        // it is consumed, activates again only without
-        // GRAB_IGNORE_AUTOREPEAT, and never creates a second release.
-        let held = self
-            .accel_held
-            .iter()
-            .find(|held| held.keycode == keycode)
-            .and_then(|held| held.grab.map(|grab| (grab, held.mode)));
-        if let Some((grab, held_mode)) = held.filter(|_| pressed) {
+        // The duplicate key-down of a key held on a grab is consumed too.
+        if pressed && self.accelerators.repeat(keycode, time, mode, inhibited) {
             keyboard.input_discard(
                 state,
                 keycode.saturating_add(XKB_X11_OFFSET).into(),
                 KeyState::Pressed,
             );
-            if grab.0.flags & tuna_shell_control::GRAB_IGNORE_AUTOREPEAT == 0
-                && held_mode == mode
-                && !inhibited
-                && self.grab_admitted(&grab)
-            {
-                self.accel_fired
-                    .push((grab.0.accelerator.action, time, mode));
-            }
             return true;
         }
-        let grabs: Vec<(tuna_shell_control::AcceleratorGrab, u64)> = if pressed && !inhibited {
-            self.accelerator_grabs
-                .iter()
-                .filter(|(g, _)| g.accelerator.modes & mode_mask != 0)
-                .copied()
-                .collect()
+        let grabs = if pressed && !inhibited {
+            self.accelerators.active_in(mode_mask)
         } else {
             Vec::new()
         };
@@ -7638,7 +7893,7 @@ impl WindowManager {
         // `Some(None)` is a key swallowed without an action (see
         // [`lock_super_chord_is_swallowed`]).
         let lock_input = self.lock_input_active;
-        let intercepted = keyboard.input::<Option<(tuna_shell_control::AcceleratorGrab, u64)>, _>(
+        let intercepted = keyboard.input::<Option<AdmittedGrab>, _>(
             state,
             keycode.saturating_add(XKB_X11_OFFSET).into(),
             if pressed {
@@ -7678,12 +7933,8 @@ impl WindowManager {
         );
         if let Some(None) = intercepted {
             // Swallowed: its release must not reach the lock surface either.
-            if pressed && !self.accel_held.iter().any(|h| h.keycode == keycode) {
-                self.accel_held.push(HeldAccelerator {
-                    keycode,
-                    grab: None,
-                    mode,
-                });
+            if pressed && !self.accelerators.is_held(keycode) {
+                self.accelerators.hold(keycode, mode);
             }
         }
         if let Some(Some((grab, generation))) = intercepted {
@@ -7704,21 +7955,10 @@ impl WindowManager {
                     self.lock_input_active,
                 );
             }
-            self.accel_held.push(HeldAccelerator {
-                keycode,
-                grab: Some((grab, generation)),
-                mode,
-            });
-            self.accel_fired.push((action, time, mode));
+            self.accelerators
+                .fire(keycode, (grab, generation), time, mode);
         }
         true
-    }
-
-    /// Whether this exact grab (same flags, same admission generation)
-    /// is still installed: a removed or re-created grab never receives
-    /// a repeat or release from an earlier physical press.
-    fn grab_admitted(&self, grab: &(tuna_shell_control::AcceleratorGrab, u64)) -> bool {
-        self.accelerator_grabs.contains(grab)
     }
 
     /// GNOME's Hide: take the window off the screen and hand focus to
@@ -7866,6 +8106,7 @@ impl WindowManager {
             WindowAction::ToggleTiledBottomRight => {
                 self.toggle_tiled(state, id, TileSide::BottomRight)
             }
+            WindowAction::ToggleMosaicFloat => self.toggle_mosaic_float(state, id),
             WindowAction::MoveToWorkspace { workspace } => {
                 self.move_to_workspace(state, id, workspace)
             }
@@ -8254,44 +8495,19 @@ impl WindowManager {
     /// their admission generation; removed and re-created grabs get a
     /// new one, so an earlier physical press cannot report to them.
     pub fn set_accelerator_grabs(&mut self, grabs: Vec<tuna_shell_control::AcceleratorGrab>) {
-        let previous = std::mem::take(&mut self.accelerator_grabs);
-        let mut admitted = Vec::new();
-        for grab in grabs
-            .into_iter()
-            .take(tuna_shell_control::MAX_ACCELERATORS)
-            .filter(|g| g.flags & !tuna_shell_control::SUPPORTED_GRAB_FLAGS == 0)
-        {
-            let generation = match previous.iter().find(|(old, _)| *old == grab) {
-                Some((_, generation)) => *generation,
-                None => {
-                    // u64 admissions cannot run out in a session; saturating
-                    // keeps exhaustion from wrapping onto an old generation.
-                    self.accelerator_generation = self.accelerator_generation.saturating_add(1);
-                    self.accelerator_generation
-                }
-            };
-            admitted.push((grab, generation));
-        }
-        self.accelerators = admitted.iter().map(|(g, _)| g.accelerator).collect();
-        self.accelerator_grabs = admitted;
+        self.accelerators.set_grabs(grabs);
     }
 
     /// Crossing the lock boundary invalidates pre-lock repeats and
     /// releases; the physical keys stay owned until their real release.
     pub fn invalidate_held_accelerators(&mut self) {
-        for held in &mut self.accel_held {
-            if let Some((_, generation)) = held.grab.as_mut() {
-                *generation = 0;
-            }
-        }
-        self.accel_released.clear();
-        self.accel_fired.clear();
+        self.accelerators.invalidate_held();
     }
 
     /// Releases of GRAB_TRIGGER_RELEASE grabs since the last call:
     /// `(action, time, mode)`.
     pub fn take_accelerators_released(&mut self) -> Vec<(u32, u32, u32)> {
-        std::mem::take(&mut self.accel_released)
+        self.accelerators.take_released()
     }
 
     pub fn trace_media_accelerators(&self, locked: bool) {
@@ -8301,7 +8517,7 @@ impl WindowManager {
         trace_media(
             "accelerators-runtime-applied",
             serde_json::json!({
-                "media": self.accelerators.iter()
+                "media": self.accelerators.installed().iter()
                     .filter(|a| matches!(a.keysym, 0x1008ff11 | 0x1008ff12 | 0x1008ff13 | 0x1008ffb2))
                     .map(|a| [a.action, a.keysym, a.mods, a.modes]).collect::<Vec<_>>(),
             }),
@@ -8316,7 +8532,7 @@ impl WindowManager {
 
     /// Accelerators fired since the last call: `(action, time, mode)`.
     pub fn take_accelerators_fired(&mut self) -> Vec<(u32, u32, u32)> {
-        std::mem::take(&mut self.accel_fired)
+        self.accelerators.take_fired()
     }
 
     /// Move a window by a delta, keeping it on its workspace. A manual
@@ -8365,7 +8581,7 @@ impl WindowManager {
             if let Some(restore) = window.restore.take() {
                 window.geometry = restore;
             }
-            window.layout = WindowLayout::Floating;
+            window.set_layout(WindowLayout::Floating);
             window.restore = None;
             // Never placed floating (opened in scroll mode before its
             // first commit): a Wayland client picks its own
@@ -8999,6 +9215,15 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll {
             return;
         }
+        if let Some(offset) = self.strip_follow_offset(state, id) {
+            self.set_strip_offset(offset);
+        }
+    }
+
+    /// The view offset that shows `id`'s column as the centering mode
+    /// wants, within the strip's ends; `None` when it has no column on the
+    /// active workspace.
+    fn strip_follow_offset(&self, state: &State, id: u64) -> Option<f64> {
         let focused = self.strip_anchor(id);
         let work = Self::work_area(state);
         let mut start = 0;
@@ -9011,7 +9236,7 @@ impl WindowManager {
             }
             start += w + self.strip_gap;
         }
-        let Some(width) = width else { return };
+        let width = width?;
         // Column `start` sits at gap + start - offset in the view.
         let offset = if self.should_center_strip_column(width, work.size.w) {
             self.center_strip_offset(start, width, work.size.w)
@@ -9026,7 +9251,7 @@ impl WindowManager {
             }
             offset
         };
-        self.set_strip_offset(offset.clamp(0.0, self.strip_max_offset(state)));
+        Some(offset.clamp(0.0, self.strip_max_offset(state)))
     }
 
     fn strip_offset_for_workspace(&self, workspace: u32) -> f64 {
@@ -9136,6 +9361,12 @@ impl WindowManager {
         true
     }
 
+    /// Apply `org.tuna.shell.strip insert-hint` (niri's `insert-hint`
+    /// `off`). Returns whether it changed.
+    pub fn set_insert_hint(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.insert_hint, on) != on
+    }
+
     /// Apply `org.tuna.shell.strip default-column-width`: the work-area
     /// fraction columns opened from now on take, or 0 for the width their
     /// window chooses. Columns already in the strip keep theirs.
@@ -9144,6 +9375,18 @@ impl WindowManager {
             width
         } else {
             Self::STRIP_DEFAULT_PROPORTION
+        };
+    }
+
+    /// Apply `org.tuna.shell.strip focus-follows-mouse-max-scroll`: how
+    /// far, as a fraction of the work-area width, sloppy and mouse focus
+    /// may scroll the view to show the hovered column. Takes effect from
+    /// the next hover; neither the view nor the focus moves now.
+    pub fn set_strip_hover_max_scroll(&mut self, limit: f64) {
+        self.strip_hover_max_scroll = if (0.0..=1.0).contains(&limit) {
+            limit
+        } else {
+            0.0
         };
     }
 
@@ -9157,9 +9400,56 @@ impl WindowManager {
         self.high_contrast = on;
     }
 
-    /// Session mode flips made from the keyboard since the last call.
-    pub fn take_mode_writes(&mut self) -> Vec<bool> {
+    /// Whether Super+Ctrl+B has hidden the top bar. Only scroll mode hides
+    /// it: the chord that brings it back exists nowhere else.
+    pub fn top_bar_hidden(&self) -> bool {
+        self.mode == SessionMode::Scroll && self.top_bar_off
+    }
+
+    /// Layouts chosen from the keyboard since the last call.
+    pub fn take_mode_writes(&mut self) -> Vec<LayoutMode> {
         std::mem::take(&mut self.mode_writes)
+    }
+
+    /// The window layout in force.
+    pub fn layout_mode(&self) -> LayoutMode {
+        match self.mode {
+            SessionMode::Scroll => LayoutMode::Scrolling,
+            SessionMode::Gnome => self.previous_layout_mode(),
+        }
+    }
+
+    /// The layout leaving scroll mode goes back to; outside scroll mode,
+    /// the one in force.
+    pub fn previous_layout_mode(&self) -> LayoutMode {
+        if self.mosaic_enabled() {
+            LayoutMode::Mosaic
+        } else {
+            LayoutMode::Windowed
+        }
+    }
+
+    /// Switch to `mode`. Scrolling keeps the current layout as the one to
+    /// go back to.
+    pub fn set_layout_mode(&mut self, state: &mut State, mode: LayoutMode) {
+        let scroll = mode == LayoutMode::Scrolling;
+        if scroll != (self.mode == SessionMode::Scroll) {
+            self.set_scroll(state, scroll);
+        }
+        if !scroll {
+            self.set_mosaic(mode == LayoutMode::Mosaic);
+        }
+    }
+
+    /// Switch to scroll mode, or from it back to the previous layout.
+    /// Returns the layout now in force.
+    pub fn toggle_scrolling(&mut self, state: &mut State) -> LayoutMode {
+        let mode = match self.layout_mode() {
+            LayoutMode::Scrolling => self.previous_layout_mode(),
+            _ => LayoutMode::Scrolling,
+        };
+        self.set_layout_mode(state, mode);
+        mode
     }
 
     /// Open-window-position cycles made from the keyboard since the last
@@ -9642,7 +9932,7 @@ impl WindowManager {
         time: u32,
     ) -> bool {
         if self.mode != SessionMode::Scroll
-            || !self.super_held
+            || !self.modifiers.super_held()
             || source != ScrollSource::Wheel
             || self.overview_open
         {
@@ -9658,7 +9948,7 @@ impl WindowManager {
         let right = detents(&mut self.strip_wheel.0, horizontal);
         let down = detents(&mut self.strip_wheel.1, vertical);
         let mut columns = right;
-        if self.shift_held {
+        if self.modifiers.shift_held() {
             // One wheel click is one column. A backend that reports a
             // Shift+wheel click on both axes (the nested X11 one does) must
             // not move two, so the vertical detent wins and the horizontal
@@ -10376,6 +10666,11 @@ impl WindowManager {
         if self.is_launcher(id) {
             return false;
         }
+        // Real fullscreen replaces the windowed one, and a client leaving
+        // fullscreen leaves whichever it was told.
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.windowed_fullscreen = false;
+        }
         // A scroll column keeps its identity and width while fullscreen;
         // only its presented geometry changes.
         let scroll_column = self.mode == SessionMode::Scroll
@@ -10401,6 +10696,26 @@ impl WindowManager {
         } else {
             self.restore_window(id)
         }
+    }
+
+    /// niri's windowed fullscreen: tell `id`'s client it is fullscreen
+    /// (or no longer) while the window stays the scroll-mode column it is,
+    /// for sharing a presentation or video in a window. A column covering
+    /// its output returns to the strip first. Leaving the strip (scroll
+    /// mode ending, the column becoming a dialog), real fullscreen and the
+    /// client's own unfullscreen request end it. False for a window that
+    /// is no strip column.
+    pub fn set_windowed_fullscreen(&mut self, state: &mut State, id: u64, on: bool) -> bool {
+        let Some(window) = self.windows.get_mut(&id).filter(|window| {
+            matches!(
+                window.layout,
+                WindowLayout::Strip | WindowLayout::StripFullscreen
+            )
+        }) else {
+            return false;
+        };
+        window.windowed_fullscreen = on;
+        self.apply_layout(state, id, WindowLayout::Strip)
     }
 
     /// Fullscreen a window on the output `xdg_toplevel.set_fullscreen`
@@ -10573,7 +10888,7 @@ impl WindowManager {
         }
         let old = window.geometry;
         let only_changes = only_changes && window.layout == layout;
-        window.layout = layout;
+        window.set_layout(layout);
         window.geometry = area;
         self.configure_with(id, self.model.focused() == Some(id), only_changes);
         if !only_changes || old.size != area.size {
@@ -10831,6 +11146,7 @@ impl WindowManager {
             .filter(|(_, workspace)| self.model.workspaces().contains(workspace))
             .collect();
         self.remap_strip_offsets(&indices);
+        self.remap_mosaic(&indices);
         self.remap_mosaic_homes(&indices);
         self.detach_strip_column(id);
         true
@@ -11076,8 +11392,8 @@ impl WindowManager {
             keycode, pressed, ..
         } = input
         {
-            self.track_workspace_modifiers(*keycode, *pressed);
-            self.track_switcher_modifiers(*keycode, *pressed);
+            self.modifiers.track_workspace(*keycode, *pressed);
+            self.modifiers.track_switcher(*keycode, *pressed);
         }
     }
 
@@ -11094,7 +11410,7 @@ impl WindowManager {
             if !*pressed {
                 self.unlock_quarantined
                     .remove(&keycode.saturating_add(XKB_X11_OFFSET).into());
-                self.accel_held.retain(|held| held.keycode != *keycode);
+                self.accelerators.forget(*keycode);
             }
             keyboard.input_discard(
                 state,
@@ -11106,26 +11422,6 @@ impl WindowManager {
                 },
             );
         }
-    }
-
-    /// Track Super/Shift hold state for workspace keybindings. The
-    /// modifier events themselves still forward to clients. Under
-    /// `TUNA_MODIFIER_TRACE` every transition is logged once: a press
-    /// the harness never sent (or a release it never delivered) shows
-    /// up here first. An event reaches this twice (`note_modifiers`
-    /// runs before `on_input`), so only a change of state is a line.
-    fn track_workspace_modifiers(&mut self, keycode: u32, pressed: bool) {
-        let (name, held) = if keycode == SUPER_LEFT_KEYCODE || keycode == SUPER_RIGHT_KEYCODE {
-            ("super", &mut self.super_held)
-        } else if keycode == SHIFT_LEFT_KEYCODE || keycode == SHIFT_RIGHT_KEYCODE {
-            ("shift", &mut self.shift_held)
-        } else {
-            return;
-        };
-        if let Some(line) = modifier_trace_line(*MODIFIER_TRACE, name, keycode, *held, pressed) {
-            eprintln!("{line}");
-        }
-        *held = pressed;
     }
 
     /// Focus the topmost window on `workspace`, or unfocus when empty.
@@ -11417,19 +11713,6 @@ static MODIFIER_TRACE: std::sync::LazyLock<bool> =
 static WINDOW_TRACE: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("TUNA_WINDOW_TRACE").is_some());
 
-/// The trace line for a Super/Shift/Alt/Ctrl event, when tracing is on
-/// and the event changes the held state.
-fn modifier_trace_line(
-    enabled: bool,
-    name: &str,
-    keycode: u32,
-    held: bool,
-    pressed: bool,
-) -> Option<String> {
-    (enabled && held != pressed)
-        .then(|| format!("tuna-compositor: modifier {name} keycode={keycode} pressed={pressed}"))
-}
-
 /// Overview trigger keycodes (evdev, 002 R1).
 pub const SUPER_LEFT_KEYCODE: u32 = 125;
 /// Space (evdev): Super+Space switches input source.
@@ -11493,6 +11776,9 @@ pub const O_KEYCODE: u32 = 24;
 pub const HOME_KEYCODE: u32 = 102;
 pub const END_KEYCODE: u32 = 107;
 pub const C_KEYCODE: u32 = 46;
+/// evdev KEY_B: in strip mode Super+Ctrl+B hides or shows the top bar
+/// (PaperWM's `toggle-top-and-position-bar`). GNOME 51 does not bind it.
+pub const B_KEYCODE: u32 = 48;
 /// evdev KEY_LEFTBRACE / KEY_RIGHTBRACE: in strip mode Super+[ and Super+]
 /// drift the view (PaperWM `drift-left/right`); with Shift they consume or
 /// expel (niri `consume-or-expel-window-left/right`).
@@ -12136,7 +12422,7 @@ impl WindowManager {
     /// compositor's built-in defaults for them then stand aside, so
     /// rebound keys win and unbound ones reach clients.
     fn shell_owns_wm_keys(&self) -> bool {
-        !self.accelerators.is_empty()
+        !self.accelerators.installed().is_empty()
     }
 
     /// Active layout and repeat, for the state file.
@@ -12173,8 +12459,8 @@ impl WindowManager {
     /// never reach clients (taps queue `Step`, Shift reverses,
     /// releases are swallowed), Alt release queues `Commit`, Escape
     /// queues `Cancel`; the Alt/Escape releases still reach clients.
-    /// Alt+F4 asks the focused client to close (cancelling an open
-    /// switcher with it); its press is consumed too.
+    /// Alt+F4 asks the focused client to close (an open switcher takes
+    /// the F4 for itself); its press is consumed too.
     pub fn on_input(&mut self, state: &mut State, input: ManagerInput) {
         if self.discard_quarantined_key_input(state, &input) {
             return;
@@ -12185,8 +12471,8 @@ impl WindowManager {
                 pressed,
                 time,
             } => {
-                self.track_workspace_modifiers(keycode, pressed);
-                self.track_switcher_modifiers(keycode, pressed);
+                self.modifiers.track_workspace(keycode, pressed);
+                self.modifiers.track_switcher(keycode, pressed);
                 // Exclusive shell overlays own their navigation chords. Normal
                 // workspace/window/switcher shortcuts must not steal Alt arrows.
                 // Explicit popup-mode system accelerators still run below.
@@ -12200,16 +12486,7 @@ impl WindowManager {
                     self.inhibited_key(state, keycode, pressed, time);
                     return;
                 }
-                let modifier = self.is_alt(keycode)
-                    || matches!(
-                        keycode,
-                        SUPER_LEFT_KEYCODE
-                            | SUPER_RIGHT_KEYCODE
-                            | SHIFT_LEFT_KEYCODE
-                            | SHIFT_RIGHT_KEYCODE
-                            | CTRL_LEFT_KEYCODE
-                            | CTRL_RIGHT_KEYCODE
-                    );
+                let modifier = is_modifier(keycode);
                 if !pressed && self.switcher.take_swallowed(keycode) {
                     // The switcher took the press: the release too.
                 } else if let Some((kind, opener)) = self.switcher_chord(state, keycode, pressed) {
@@ -12219,13 +12496,17 @@ impl WindowManager {
                 } else if pressed
                     && keycode == GRAVE_KEYCODE
                     && !self.switcher.has_shell_keys()
-                    && (self.switcher.is_open() || self.alt_held || self.super_held)
+                    && (self.switcher.is_open()
+                        || self.modifiers.alt_held()
+                        || self.modifiers.super_held())
                 {
                     // GNOME's switch-group (Alt+Above_Tab): the selected
                     // app's windows, opening the switcher when closed.
                     self.switcher.swallow(keycode);
-                    self.switcher
-                        .step_group(self.builtin_opener(), !self.shift_held);
+                    self.switcher.step_group(
+                        builtin_opener(self.modifiers.alt_held()),
+                        !self.modifiers.shift_held(),
+                    );
                 } else if pressed
                     && self.switcher.is_open()
                     && !modifier
@@ -12235,7 +12516,9 @@ impl WindowManager {
                     // GNOME's switcher holds the keyboard: arrows, Q, W
                     // and F4 act on it, every other key goes nowhere.
                     self.switcher.press_key(keycode);
-                } else if keycode == SPACE_KEYCODE && self.super_held && !self.shell_owns_wm_keys()
+                } else if keycode == SPACE_KEYCODE
+                    && self.modifiers.super_held()
+                    && !self.shell_owns_wm_keys()
                 {
                     // GNOME's next input source; press and release stay
                     // with the compositor.
@@ -12245,7 +12528,7 @@ impl WindowManager {
                     }
                 } else if keycode == TAB_KEYCODE
                     && !self.switcher.has_shell_keys()
-                    && (self.alt_held || self.super_held)
+                    && (self.modifiers.alt_held() || self.modifiers.super_held())
                 {
                     // Alt+Tab and Super+Tab (GNOME's switch-applications
                     // defaults). The whole chord stays invisible to apps:
@@ -12254,9 +12537,15 @@ impl WindowManager {
                     // either).
                     if pressed {
                         // Released, the opening modifier commits.
-                        self.switcher.step(self.builtin_opener(), !self.shift_held);
+                        self.switcher.step(
+                            builtin_opener(self.modifiers.alt_held()),
+                            !self.modifiers.shift_held(),
+                        );
                     }
-                } else if keycode == F4_KEYCODE && self.alt_held && !self.shell_owns_wm_keys() {
+                } else if keycode == F4_KEYCODE
+                    && self.modifiers.alt_held()
+                    && !self.shell_owns_wm_keys()
+                {
                     // Alt+F4 closes the focused window politely. An open
                     // switcher cancels with it: committing onto a window
                     // the user just closed would surprise. Press and
@@ -12437,7 +12726,11 @@ impl WindowManager {
         if !pressed && self.switcher.take_swallowed(keycode) {
             return;
         }
-        if pressed && keycode == ESCAPE_KEYCODE && self.super_held && state.restore_shortcuts() {
+        if pressed
+            && keycode == ESCAPE_KEYCODE
+            && self.modifiers.super_held()
+            && state.restore_shortcuts()
+        {
             eprintln!("tuna-compositor: shortcuts restored");
             self.switcher.swallow(keycode);
             return;
@@ -12458,21 +12751,21 @@ impl WindowManager {
             {
                 continue;
             }
-            let origin = self
+            let window = self
                 .windows
-                .values()
-                .find(|w| w.surface.wl_surface().is_some_and(|s| *s == surface))
-                .map(|w| crate::popup::surface_origin(&surface, w.geometry.loc))
-                .or_else(|| {
-                    crate::layer::layer_layout(state)
-                        .into_iter()
-                        .find(|(s, _, _)| *s == surface)
-                        .map(|(_, (x, y), _)| Point::from((x, y)))
-                });
-            let Some(origin) = origin else {
+                .iter()
+                .find(|(_, w)| w.surface.wl_surface().is_some_and(|s| *s == surface))
+                .map(|(id, _)| *id);
+            let pos = match window {
+                Some(id) => self.surface_point(id, &surface, local),
+                None => crate::layer::layer_layout(state)
+                    .into_iter()
+                    .find(|(s, _, _)| *s == surface)
+                    .map(|(_, (x, y), _)| Point::from((f64::from(x), f64::from(y))) + local),
+            };
+            let Some(pos) = pos else {
                 continue;
             };
-            let pos = origin.to_f64() + local;
             let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
             self.pointer_motion(state, pos, time);
         }
@@ -12544,7 +12837,16 @@ impl WindowManager {
             })
     }
 
+    /// The origin of `surface` for an event at the pointer's position.
     fn surface_origin_of(&self, state: &State, surface: &WlSurface) -> Point<f64, Logical> {
+        if self.mosaic_stashed_surface(surface) {
+            // Scaled in its slot: the origin the last pick reported.
+            if let (Some((picked, origin)), _) = self.pointer_pick(state, self.pointer_pos) {
+                if picked == *surface {
+                    return origin;
+                }
+            }
+        }
         self.constrained_surface_geometry(state, surface)
             .map(|(origin, _)| origin)
             .unwrap_or_default()
@@ -12594,6 +12896,7 @@ impl WindowManager {
     /// Active constraints and eligible pending constraints own the next
     /// motion before native barriers. Ineligible persistent registrations
     /// can later reactivate; they do not permanently swallow corner input.
+    /// A miniature in Mosaic's stash holds none (see `constrain`).
     pub fn pointer_constraint_owns_motion(&self, state: &State) -> bool {
         use smithay::wayland::pointer_constraints::with_pointer_constraint;
         let Some(pointer) = self.pointer.as_ref() else {
@@ -12602,7 +12905,9 @@ impl WindowManager {
         let Some(surface) = pointer.current_focus() else {
             return false;
         };
-        if !with_pointer_constraint(&surface, pointer, |constraint| constraint.is_some()) {
+        if !with_pointer_constraint(&surface, pointer, |constraint| constraint.is_some())
+            || self.mosaic_stashed_surface(&surface)
+        {
             return false;
         }
         let mut owns_motion = false;
@@ -12631,6 +12936,17 @@ impl WindowManager {
             return Some(pos);
         };
         if !with_pointer_constraint(&surface, pointer, |constraint| constraint.is_some()) {
+            return Some(pos);
+        }
+        // Mutter gives a constraint to the focused window alone, which is
+        // never in Mosaic's stash; the regions are full size there, and
+        // would hold the pointer somewhere the miniature is not.
+        if self.mosaic_stashed_surface(&surface) {
+            with_pointer_constraint(&surface, pointer, |constraint| {
+                if let Some(constraint) = constraint.filter(|constraint| constraint.is_active()) {
+                    constraint.deactivate();
+                }
+            });
             return Some(pos);
         }
         let mut position = Some(pos);
@@ -12681,33 +12997,42 @@ impl WindowManager {
     /// everything else — modifiers included — still reaches clients.
     fn on_workspace_key(&mut self, state: &mut State, keycode: u32, pressed: bool, time: u32) {
         let builtin = !self.shell_owns_wm_keys();
-        if builtin && pressed && self.super_held && !self.shift_held && keycode == H_KEYCODE {
+        if builtin
+            && pressed
+            && self.modifiers.super_held()
+            && !self.modifiers.shift_held()
+            && keycode == H_KEYCODE
+        {
             // GNOME's minimize binding: Super+H hides the focused window.
             if let Some(id) = self.model.focused() {
                 self.minimize(state, id);
             }
-        } else if pressed && self.super_held && self.shift_held && keycode == T_KEYCODE {
-            // Whole-session mode toggle (scrollable-tiling spec):
-            // Super+Shift+T flips floating/strip and re-lays out every
-            // window in place. Consumed like the other Super chords;
-            // the release still reaches clients.
-            let scroll = self.mode != SessionMode::Scroll;
-            self.set_scroll(state, scroll);
-            // Persist the choice (`org.tuna.shell.strip enabled`, #1492).
-            self.mode_writes.push(scroll);
         } else if pressed
-            && self.super_held
+            && self.modifiers.super_held()
+            && self.modifiers.shift_held()
+            && keycode == T_KEYCODE
+        {
+            // Whole-session mode toggle (scrollable-tiling spec):
+            // Super+Shift+T enters scroll mode, or goes back to the layout
+            // before it, and re-lays out every window in place. Consumed
+            // like the other Super chords; the release still reaches
+            // clients.
+            let mode = self.toggle_scrolling(state);
+            // Persist the choice (`layout-mode`, #1492, #2039).
+            self.mode_writes.push(mode);
+        } else if pressed
+            && self.modifiers.super_held()
             && self.mode == SessionMode::Scroll
             && self.strip_chord(state, keycode)
         {
             // Consumed by a scroll-mode chord.
         } else if builtin
             && pressed
-            && self.super_held
+            && self.modifiers.super_held()
             && (keycode == PAGE_UP_KEYCODE || keycode == PAGE_DOWN_KEYCODE)
         {
             let delta = if keycode == PAGE_UP_KEYCODE { -1 } else { 1 };
-            let switched = if self.shift_held {
+            let switched = if self.modifiers.shift_held() {
                 self.move_focused_relative(state, delta)
             } else {
                 self.switch_relative_key(state, delta)
@@ -12728,7 +13053,7 @@ impl WindowManager {
                 self.workspace_popups.push(self.workspace_popup());
             }
         } else if pressed
-            && self.super_held
+            && self.modifiers.super_held()
             && Self::is_arrow(keycode)
             && (builtin || self.mode == SessionMode::Scroll)
         {
@@ -12740,7 +13065,7 @@ impl WindowManager {
                 // column one slot. Consumed in all cases, like the gnome
                 // chords.
                 let delta = if keycode == ARROW_LEFT_KEYCODE { -1 } else { 1 };
-                if self.shift_held {
+                if self.modifiers.shift_held() {
                     self.move_focused_in_strip(state, delta);
                 } else {
                     self.focus_neighbor_in_strip(state, delta);
@@ -12751,7 +13076,7 @@ impl WindowManager {
                 // gnome meaning below, which forced membership turns back
                 // into its column.
                 let delta = if keycode == ARROW_UP_KEYCODE { -1 } else { 1 };
-                if self.shift_held {
+                if self.modifiers.shift_held() {
                     self.move_in_column(state, delta);
                 } else {
                     self.focus_in_column(state, delta);
@@ -12790,7 +13115,11 @@ impl WindowManager {
     /// scroll mode none of these is taken. False when the chord is not
     /// one of them, so it goes on as usual.
     fn strip_chord(&mut self, state: &mut State, keycode: u32) -> bool {
-        let (shift, ctrl, alt) = (self.shift_held, self.ctrl_held, self.alt_held);
+        let (shift, ctrl, alt) = (
+            self.modifiers.shift_held(),
+            self.modifiers.ctrl_held(),
+            self.modifiers.alt_held(),
+        );
         let step = match keycode {
             MINUS_KEYCODE | LEFT_BRACE_KEYCODE | COMMA_KEYCODE | ARROW_LEFT_KEYCODE
             | ARROW_UP_KEYCODE | HOME_KEYCODE => -1,
@@ -12817,6 +13146,11 @@ impl WindowManager {
             }
             W_KEYCODE if !shift && !ctrl && !alt => {
                 self.toggle_column_tabbed(state);
+            }
+            // PaperWM's `toggle-top-and-position-bar`: the bar only, its
+            // place in the work area stays so nothing moves.
+            B_KEYCODE if ctrl && !shift && !alt => {
+                self.top_bar_off = !self.top_bar_off;
             }
             // PaperWM's take mode: Super+T picks the focused window up,
             // Super+Ctrl+T adds another, and Super+T again drops them all
@@ -12852,6 +13186,13 @@ impl WindowManager {
                 } else if let Some(id) = self.model.focused() {
                     let fullscreen = self.is_fullscreen(id);
                     self.set_fullscreen(state, id, !fullscreen);
+                }
+            }
+            // niri's `toggle-windowed-fullscreen`.
+            F_KEYCODE if shift && ctrl && !alt => {
+                if let Some(id) = self.model.focused() {
+                    let on = !self.is_windowed_fullscreen(id);
+                    self.set_windowed_fullscreen(state, id, on);
                 }
             }
             C_KEYCODE if !shift && !alt => {
@@ -12962,12 +13303,24 @@ impl WindowManager {
         true
     }
 
-    /// niri `reset-window-height`: the focused window of a shared column
-    /// goes back to an automatic height; in a tabbed column every window
-    /// does, since the one with the fixed height may be hidden.
+    /// niri `reset-window-height` on the focused window.
     fn reset_tile_height(&mut self, state: &mut State) -> bool {
         self.cancel_strip_pointer(state);
-        let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
+        let Some((focused, ..)) = self.strip_focus_columns() else {
+            return false;
+        };
+        self.reset_window_height(state, focused)
+    }
+
+    /// Window `id` of a shared column goes back to an automatic height; in
+    /// a tabbed column every window does, since the one with the fixed
+    /// height may be hidden. A lone window stays full height.
+    fn reset_window_height(&mut self, state: &mut State, id: u64) -> bool {
+        let Some(workspace) = self.model.window(id).map(|entry| entry.workspace) else {
+            return false;
+        };
+        let columns = self.strip_columns_on(workspace);
+        let Some((index, _)) = Self::strip_locate(&columns, id) else {
             return false;
         };
         let (column, members) = &columns[index];
@@ -12979,7 +13332,7 @@ impl WindowManager {
                 self.set_strip_height(*id, TileHeight::AUTO);
             }
         } else {
-            self.set_strip_height(focused, TileHeight::AUTO);
+            self.set_strip_height(id, TileHeight::AUTO);
         }
         self.relayout_strip(state);
         true
@@ -13316,92 +13669,14 @@ impl WindowManager {
         }
     }
 
-    /// Whether `keycode` is either Alt side.
-    fn is_alt(&self, keycode: u32) -> bool {
-        keycode == ALT_LEFT_KEYCODE || keycode == ALT_RIGHT_KEYCODE
-    }
-
-    /// Track Alt and Ctrl hold state for the switcher. The modifier
-    /// events themselves still forward to clients. Under
-    /// `TUNA_MODIFIER_TRACE` every transition is logged once, as for
-    /// Super and Shift: a press the harness never sent (or a release
-    /// it never delivered) shows up here first.
-    fn track_switcher_modifiers(&mut self, keycode: u32, pressed: bool) {
-        let (name, held) = if self.is_alt(keycode) {
-            ("alt", &mut self.alt_held)
-        } else if keycode == CTRL_LEFT_KEYCODE || keycode == CTRL_RIGHT_KEYCODE {
-            ("ctrl", &mut self.ctrl_held)
-        } else {
-            return;
-        };
-        if let Some(line) = modifier_trace_line(*MODIFIER_TRACE, name, keycode, *held, pressed) {
-            eprintln!("{line}");
-        }
-        *held = pressed;
-    }
-
-    /// The modifiers held now, as `MOD_*` bits.
-    ///
-    /// A latch bit only counts when the seat's XKB machine agrees it is
-    /// held (with no seat yet, the latch stands alone). A press delivered
-    /// without its release — a backend/XTest edge the G-CYCLE-KEYS proof
-    /// watched turn Super+F1 into Super+Alt — leaves the latch set while
-    /// nothing is physically held; the seat still advances on every event
-    /// it sees, so the intersection clears the stale bit while a genuine
-    /// hold (both sides set) keeps matching.
+    /// The modifiers held now, as `MOD_*` bits, where the latch and the
+    /// seat agree ([`modifiers::HeldModifiers::bits`]).
     fn held_mods(&self) -> u32 {
         let seat = self
             .keyboard
             .clone()
             .map(|keyboard| keyboard.modifier_state());
-        Self::combine_mods(
-            self.shift_held,
-            self.ctrl_held,
-            self.alt_held,
-            self.super_held,
-            seat,
-        )
-    }
-
-    /// Intersect the press/release latch with the seat's XKB modifier
-    /// state, as `MOD_*` bits. With no seat yet the latch stands alone;
-    /// once the seat exists both sides must agree, so a stale bit on
-    /// either side clears instead of matching a chord it should not.
-    fn combine_mods(
-        shift: bool,
-        ctrl: bool,
-        alt: bool,
-        logo: bool,
-        seat: Option<ModifiersState>,
-    ) -> u32 {
-        use tuna_shell_control::{MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
-        let (shift, ctrl, alt, logo) = match seat {
-            None => (shift, ctrl, alt, logo),
-            Some(state) => (
-                shift && state.shift,
-                ctrl && state.ctrl,
-                alt && state.alt,
-                logo && state.logo,
-            ),
-        };
-        [
-            (shift, MOD_SHIFT),
-            (ctrl, MOD_CTRL),
-            (alt, MOD_ALT),
-            (logo, MOD_LOGO),
-        ]
-        .into_iter()
-        .filter(|(held, _)| *held)
-        .fold(0, |bits, (_, bit)| bits | bit)
-    }
-
-    /// The built-in chords' opener: Alt when held, else Super.
-    fn builtin_opener(&self) -> u32 {
-        if self.alt_held {
-            tuna_shell_control::MOD_ALT
-        } else {
-            tuna_shell_control::MOD_LOGO
-        }
+        self.modifiers.bits(seat)
     }
 
     /// The shell's switcher chord this press makes, with the modifiers
@@ -13962,81 +14237,7 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn modifier_trace_is_opt_in_and_one_line_per_transition() {
-        // Off by default: no per-keypress line reaches the journal.
-        assert_eq!(modifier_trace_line(false, "super", 125, false, true), None);
-        // On: a press and a release are one line each; the second
-        // sighting of the same event (note_modifiers, then on_input) is
-        // not a transition.
-        assert_eq!(
-            modifier_trace_line(true, "super", 125, false, true).as_deref(),
-            Some("tuna-compositor: modifier super keycode=125 pressed=true")
-        );
-        assert_eq!(modifier_trace_line(true, "super", 125, true, true), None);
-        assert_eq!(
-            modifier_trace_line(true, "shift", 42, true, false).as_deref(),
-            Some("tuna-compositor: modifier shift keycode=42 pressed=false")
-        );
-        assert_eq!(modifier_trace_line(true, "shift", 42, false, false), None);
-    }
-
     use super::*;
-
-    #[test]
-    fn shifted_keysyms_grab_with_shift_held_like_mutter() {
-        use tuna_shell_control::{MOD_LOGO, MOD_SHIFT};
-        let (slash, question, a, upper_a, one, bang) = (0x2f, 0x3f, 0x61, 0x41, 0x31, 0x21);
-        // <Super>question fires on Super+Shift+/ (the key that types ?).
-        assert!(accelerator_matches(
-            question,
-            MOD_LOGO,
-            &[slash],
-            question,
-            MOD_LOGO | MOD_SHIFT
-        ));
-        // <Super><Shift>question is the same chord.
-        assert!(accelerator_matches(
-            question,
-            MOD_LOGO | MOD_SHIFT,
-            &[slash],
-            question,
-            MOD_LOGO | MOD_SHIFT
-        ));
-        // Super alone on / is not Super+?.
-        assert!(!accelerator_matches(
-            question,
-            MOD_LOGO,
-            &[slash],
-            slash,
-            MOD_LOGO
-        ));
-        // Letters and digits keep their exact modifiers: Shift is not
-        // swallowed when the grab's keysym is the key's own.
-        assert!(accelerator_matches(a, MOD_LOGO, &[a], a, MOD_LOGO));
-        assert!(!accelerator_matches(
-            a,
-            MOD_LOGO,
-            &[a],
-            upper_a,
-            MOD_LOGO | MOD_SHIFT
-        ));
-        assert!(!accelerator_matches(
-            one,
-            MOD_LOGO,
-            &[one],
-            bang,
-            MOD_LOGO | MOD_SHIFT
-        ));
-        // Extra modifiers never match.
-        assert!(!accelerator_matches(
-            question,
-            MOD_LOGO,
-            &[slash],
-            question,
-            MOD_SHIFT
-        ));
-    }
 
     #[test]
     fn a_fixed_dock_shrinks_the_work_area_like_a_strut() {
@@ -14087,47 +14288,6 @@ mod tests {
         assert!(!at(0, -600, 1280, 600));
         // Partly on the bar's output counts, as Mutter's monitor would.
         assert!(at(1200, 32, 400, 300));
-    }
-
-    #[test]
-    fn stale_latch_bits_clear_against_the_seat_while_genuine_holds_match() {
-        use tuna_shell_control::{MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
-        // No seat yet: the latch stands alone.
-        assert_eq!(
-            WindowManager::combine_mods(false, false, true, true, None),
-            MOD_ALT | MOD_LOGO
-        );
-        let seat = |shift: bool, ctrl: bool, alt: bool, logo: bool| {
-            Some(ModifiersState {
-                shift,
-                ctrl,
-                alt,
-                logo,
-                ..ModifiersState::default()
-            })
-        };
-        // Both sides agree: genuine holds keep matching.
-        assert_eq!(
-            WindowManager::combine_mods(true, true, true, true, seat(true, true, true, true)),
-            MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_LOGO
-        );
-        // The G-CYCLE-KEYS failure: Alt released (seat free) but the
-        // latch stuck, so Super+F1 arrived as Super+Alt.
-        assert_eq!(
-            WindowManager::combine_mods(false, false, true, true, seat(false, false, false, true)),
-            MOD_LOGO
-        );
-        // A latch the seat never saw clears the same way.
-        assert_eq!(
-            WindowManager::combine_mods(
-                true,
-                false,
-                false,
-                false,
-                seat(false, false, false, false)
-            ),
-            0
-        );
     }
 
     #[test]
@@ -14644,25 +14804,6 @@ pub(crate) fn committed_size(
     Some(geometry.map(|g| g.size).unwrap_or(buffer))
 }
 
-/// Whether a key press with `raw` (unmodified) and `modified` keysyms
-/// under `mods` fires a grab of `keysym` with `grab_mods`. A keysym the
-/// key only gives on its Shift level matches with Shift held too, as
-/// Mutter resolves `<Super>question` to Super+Shift and the key that
-/// types `?` (keybindings.c `get_keycodes_for_keysym` adds the level's
-/// modifiers), so `<Super>question` and `<Super><Shift>question` are one
-/// chord.
-fn accelerator_matches(keysym: u32, grab_mods: u32, raw: &[u32], modified: u32, mods: u32) -> bool {
-    if grab_mods == mods && (raw.contains(&keysym) || modified == keysym) {
-        return true;
-    }
-    let shift = tuna_shell_control::MOD_SHIFT;
-    grab_mods & shift == 0
-        && mods == grab_mods | shift
-        && modified == keysym
-        && !raw.contains(&keysym)
-}
-
-/// The control schema's modifier bits for xkb's current modifiers.
 /// GNOME never inserts text into the unlock entry for a Super chord: a
 /// chord with the logo modifier that no lock-mode grab claimed (Super+Shift+V
 /// with the clipboard history, which is not bound while locked) is dropped
@@ -14673,23 +14814,6 @@ fn lock_super_chord_is_swallowed(mods: u32, raw: &[u32]) -> bool {
         .iter()
         .all(|k| (0xffe1..=0xffee).contains(k) || *k == 0xfe03);
     mods & tuna_shell_control::MOD_LOGO != 0 && !raw.is_empty() && !modifier_key
-}
-
-fn accelerator_mods(m: &smithay::input::keyboard::ModifiersState) -> u32 {
-    let mut bits = 0;
-    if m.shift {
-        bits |= tuna_shell_control::MOD_SHIFT;
-    }
-    if m.ctrl {
-        bits |= tuna_shell_control::MOD_CTRL;
-    }
-    if m.alt {
-        bits |= tuna_shell_control::MOD_ALT;
-    }
-    if m.logo {
-        bits |= tuna_shell_control::MOD_LOGO;
-    }
-    bits
 }
 
 /// GNOME normal/dialog/modal-dialog/utility eligibility. X11 modal dialogs

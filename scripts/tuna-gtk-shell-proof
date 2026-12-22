@@ -445,6 +445,9 @@
 #   G-WELLBEING-LIMIT a spent daily limit posts its high-urgency notice
 #                  (no 10 minute warning for a 10 s limit, as GNOME) and
 #                  requests grayscale, live; limit off removes it (#354)
+#   G-WELLBEING-PARENTAL a Malcontent timer stand-in is consumed by the
+#                  live shell: crossing 60 s warns, deadline reaches the
+#                  non-authenticating hard-lock state, and an extension clears it
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
 #                  10 min warning, reaching (Time for bed + grayscale),
 #                  leaving at 03:00 rollover, and earliest-wins with a
@@ -845,23 +848,30 @@
 #                    column 10px out, behind it; 'ring' and 'none' live
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
-#   G-SCROLL-SETTING org.tuna.shell.strip enabled moves the session live;
+#   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
 #                    Super+Shift+T and the Scrolling toggle write it
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still
 #                    open the overview (#1648)
+#   G-SCROLL-SWIPE-FINGERS strip-swipe-fingers gives the strip four-finger
+#                    sideways swipes, or none, live (#2028)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
+#                    column's client it is fullscreen, in place (#2029)
 #   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
 #                    and Super+Shift+-/= by a tenth, Super+Ctrl+F expands a
 #                    column, Super+Ctrl+C centers the whole columns,
 #                    Super+Ctrl+Shift+R and Super+Ctrl+R step and reset
-#                    the height
+#                    the height; a Super+middle double click toggles the
+#                    full width on a side, resets the height on the bottom
 #   G-SCROLL-TABS    Super+W tabs the focused column (niri Mod+W), its
 #                    focused window stays the shown tab, it survives
 #                    Super+Shift+T, and clicking a segment of the tab
 #                    indicator shows that tab (#1667)
+#   G-SCROLL-TOP-BAR Super+Ctrl+B hides the top bar and shows it again
+#                    without moving the strip (PaperWM, #2030)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field
@@ -876,7 +886,7 @@
 #               switch-applications; the three test windows are three apps), and
 #               releasing Alt focuses the highlighted one
 #   G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK,
-#   G-SOUND-ALERT-THEME
+#   G-QS-MIC-FEEDBACK, G-SOUND-ALERT-THEME
 #               bells, input-feedback-sounds, slider feedback and the alert
 #               sound chosen in GNOME Settings (#353, #1733);
 #               see scripts/lib/tuna-sound-alerts-proof.sh, which
@@ -1418,7 +1428,7 @@ fail() {
 extension_broker_gate() {
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --test broker -- --test-threads=1 ||
         fail G-EXTENSION-BROKER "the standalone broker lifecycle or notification-link integration test failed"
-    pass G-EXTENSION-BROKER "the standalone broker restarts pre-Hello extensions and routes notifications and their actions"
+    pass G-EXTENSION-BROKER "the standalone broker withholds revoked capabilities, restarts pre-Hello extensions and routes notifications and their actions"
 }
 
 showing() {
@@ -2004,7 +2014,7 @@ fi
 tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'no-preference'
 # Tuna Desktop's own keys (scroll mode, #1497) for the compositor and shell
 # under test, whether or not the host has the package's schema installed.
-if ! gsettings range org.tuna.shell.strip focus-indicator >/dev/null 2>&1; then
+if ! gsettings range org.tuna.shell.wm layout-mode >/dev/null 2>&1; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
     glib-compile-schemas --strict "$ARTIFACTS/schemas"
@@ -2329,6 +2339,11 @@ mkdir -p "$ARTIFACTS/wellbeing"
 TUNA_WELLBEING_CLOCK="$ARTIFACTS/wellbeing/clock"
 rm -f "$TUNA_WELLBEING_CLOCK"
 export TUNA_WELLBEING_CLOCK
+# The parental-limit proof feeds estimated-time changes through this
+# instrumented file stand-in; ordinary sessions never honor this variable.
+TUNA_MALCONTENT_TIMER_STUB="$ARTIFACTS/wellbeing/malcontent-limit"
+rm -f "$TUNA_MALCONTENT_TIMER_STUB"
+export TUNA_MALCONTENT_TIMER_STUB
 # Only the ordinary complete clean source build can supply current-run media
 # provenance. Comparison binaries, installed/partial proofs and inherited shell
 # overrides remain useful diagnostics but cannot qualify canonical media.
@@ -2829,8 +2844,9 @@ close_dialog_click() {
         showing "$ARTIFACTS/a11y-close-dialog-$2.json" "$close_label" || return 1
     done
     scrot -o "$ARTIFACTS/close-dialog-$2.png" >/dev/null
-    # GTK's bounds leave out the card's padding, so place the button by its
-    # size against the card's edges, not by its reported origin.
+    # GTK's origins depend on its version: 4.14 reports a widget's content
+    # box, 4.22 leaves out its ancestors' padding. Sizes are right in both and
+    # the card is centered, so place the button by size against its edges.
     grid_origin tuna-close-dialog
     close_xy="$(jq -er --arg name "$1" --argjson ox "$grid_origin_x" --argjson oy "$grid_origin_y" '
         def box($n): [.[] | select(.showing and .role != "label" and .name == $n and (.bounds[2] // 0) > 0)][0].bounds;
@@ -2838,7 +2854,8 @@ close_dialog_click() {
         | [box("Force Quit"), box("Wait")] as $row
         | ([$row[][0]] | min) as $left
         | (($card[2] - ([$row[] | .[0] + .[2]] | max) + $left) / 2) as $pad
-        | "\($ox + $card[0] + $pad + $button[0] - $left + $button[2] / 2 | floor) \($oy + $card[1] + $card[3] - $pad - $button[3] / 2 | floor)"
+        | box("Not Responding") as $frame
+        | "\($ox + ($frame[2] - $card[2]) / 2 + $pad + $button[0] - $left + $button[2] / 2 | floor) \($oy + ($frame[3] + $card[3]) / 2 - $pad - $button[3] / 2 | floor)"
         ' "$ARTIFACTS/a11y-close-dialog-$2.json")" || return 1
     xdotool mousemove --window "$WID" "${close_xy% *}" "${close_xy#* }" click 1
 }
