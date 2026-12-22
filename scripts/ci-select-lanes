@@ -196,6 +196,9 @@ CODE_OWNED = [
     ("crates/compositor/src/pointer_aids.rs", ["drm-smoke", "gtk-shell"]),
     ("crates/compositor/src/runtime/aids.rs", ["drm-smoke", "gtk-shell"]),
     ("crates/shell-gtk/src/pointer_a11y.rs", ["drm-smoke", "gtk-shell"]),
+    # The screen magnifier's zoom region per output and scale:
+    # D-MAGNIFIER-MULTI in the same leg; gtk-shell proves the nested M-*.
+    ("crates/compositor/src/magnifier.rs", ["drm-smoke", "desktop-proofs", "gtk-shell"]),
     # The background blur's GTK 4.24 rounded regions and fractional scales
     # run only in blur-parity's Fedora container (the gtk-shell lane's
     # GTK 4.14 sends no ext-background-effect region).
@@ -495,6 +498,9 @@ OWNED = [
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
+    # The agent-driven session, its proof and the MCP server it drives live.
+    ("scripts/tuna-agent*", ["desktop-proofs"]),
+    ("scripts/lib/tuna_agent/*", ["desktop-proofs"]),
     ("scripts/tuna-drm-smoke", ["drm-smoke"]),
     # G-SCROLL-PARITY, run by the drm-smoke job after tuna-drm-smoke.
     ("scripts/tuna-scroll-parity-proof", ["drm-smoke"]),
@@ -653,6 +659,9 @@ NO_LANE = [
     # is code and still selects lanes; check enforces its layering.
     ".crate-boundaries.toml",
     "scripts/tuna-crate-boundaries",
+    # The sweep that reruns a failed ci run once (rerun-failed-ci.yml): the
+    # check job runs its tests (#2112).
+    "scripts/tuna-ci-rerun",
     # The gtk-office-suite qualification lane reporter: only the check job
     # runs its unit tests, and no ci.yml lane runs it yet (#1757).
     "scripts/tuna-office-suite-lane",

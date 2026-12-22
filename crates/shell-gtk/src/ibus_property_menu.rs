@@ -969,7 +969,7 @@ fn trusted_sender(peer: Option<&Peer>, sender: Option<&str>) -> bool {
 /// read a check box but not operate it. A widget-local action group is
 /// what GTK exports for any other widget; its one action clicks the button,
 /// and GTK withholds it while the button is insensitive. The end-session
-/// dialog's update box needs the same.
+/// dialog's update box and the Quick Settings editor's rows need the same.
 pub(crate) fn expose_toggle_action(button: &gtk::CheckButton) {
     let toggle = gio::SimpleAction::new("toggle", None);
     let weak = button.downgrade();

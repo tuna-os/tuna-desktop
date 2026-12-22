@@ -247,6 +247,7 @@ gtk-shell	assertions.txt	G-QS-LOCATION-ABSENT
 gtk-shell	assertions.txt	G-QS-MENU-KEY
 gtk-shell	assertions.txt	G-QS-MIC
 gtk-shell	assertions.txt	G-QS-MIC-EVENT
+gtk-shell	assertions.txt	G-QS-MIC-FEEDBACK
 gtk-shell	assertions.txt	G-QS-NIGHT
 gtk-shell	assertions.txt	G-QS-OPEN
 gtk-shell	assertions.txt	G-QS-POWER
@@ -595,6 +596,7 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-ARRANGE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-COVER-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-MIGRATE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-NEW-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ORDER
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-OVERFLOW
@@ -720,6 +722,7 @@ gtk-shell	shortcuts-overlay/assertions.txt	G-SHORTCUTS-OVERLAY
 gtk-shell	slow-portal/assertions.txt	P-NO-PORTAL
 gtk-shell	slow-portal/assertions.txt	P-SHELL-NAME
 gtk-shell	slow-portal/assertions.txt	P-SLOW-PORTAL
+gtk-shell	sound-alerts/assertions.txt	G-QS-MIC-FEEDBACK
 gtk-shell	sound-alerts/assertions.txt	G-QS-VOLUME-FEEDBACK
 gtk-shell	sound-alerts/assertions.txt	G-SHELL-CAIRO
 gtk-shell	sound-alerts/assertions.txt	G-SOUND-ALERT-THEME
@@ -1052,6 +1055,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-QS-LOCATION-ABSENT
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-MENU-KEY
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-MIC
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-MIC-EVENT
+tuna-deb-installed-proof	controls/assertions.txt	G-QS-MIC-FEEDBACK
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-NIGHT
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-OPEN
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-POWER
