@@ -122,6 +122,20 @@ class RerunOnce(unittest.TestCase):
     def test_a_job_timeout_in_its_own_step_is_not_rerun(self):
         self.assertEqual(one(job("check", "cancelled"), GATE).sweep(), [])
 
+    def test_only_a_failure_without_a_failed_step_is_a_lost_runner(self):
+        passed = job("check")["steps"]
+        for conclusion, posted in (("timed_out", []), ("cancelled", []), ("failure", [1])):
+            for steps in ([], passed):
+                with self.subTest(conclusion=conclusion, steps=len(steps)):
+                    ended = dict(job("check", conclusion), steps=steps)
+                    self.assertEqual(one(ended, GATE).sweep(), posted)
+
+    def test_a_quarantined_job_that_timed_out_is_rerun_once(self):
+        api = one(dict(job("colour-native", "timed_out"), steps=[]), GATE)
+        self.assertEqual(api.sweep(), [1])
+        self.assertEqual(api.sweep(), [1])
+        self.assertEqual(one(dict(job("colour-native", "cancelled"), steps=[]), GATE).sweep(), [])
+
     def test_a_second_red_run_of_the_same_commit_is_not_rerun(self):
         for other in ({}, {"conclusion": "success", "run_attempt": 2}):
             api = API([run(1, **other), run(2)], {1: [job("colour-native", "failure"), GATE],

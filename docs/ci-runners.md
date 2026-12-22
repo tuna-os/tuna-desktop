@@ -477,7 +477,9 @@ the last 3 hours, using [`scripts/tuna-ci-rerun`](../scripts/tuna-ci-rerun).
 It reruns a run's failed jobs only when **every** failed job is one of:
 
 - **Infrastructure**: the runner died (the job failed with no failed step), or
-  the first step that failed is runner setup or a checkout.
+  the first step that failed is runner setup or a checkout. A job that timed
+  out or was cancelled with no failed step is not treated as a lost runner:
+  unless it is a quarantined job that timed out, it is left alone.
 - **Quarantined**: named, and not past its expiry date, in
   [`.github/flaky-jobs.yml`](../.github/flaky-jobs.yml).
 

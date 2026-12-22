@@ -120,13 +120,16 @@ def classify(jobs, flaky):
             continue
         if job["conclusion"] == "cancelled" and "(" in name and base(name) in failed:
             continue  # fail-fast stopped this leg
-        if step is None or INFRA_STEP.match(step):
-            # No failed step: the runner died, or never started the job.
+        # A failure with no failed step: the runner died, or never started the
+        # job. A timeout or cancellation without one does not prove that.
+        infra = INFRA_STEP.match(step) if step else job["conclusion"] == "failure"
+        if infra:
             causes.append(f"{name!r} infra ({step or 'runner lost'!r})")
         elif name in flaky and job["conclusion"] != "cancelled":
             causes.append(f"{name!r} quarantined flake")
         else:
-            return False, f"{name!r} failed in {step!r}: unclassified, needs a new commit"
+            what = f"failed in {step!r}" if step else f"ended {job['conclusion']} with no failed step"
+            return False, f"{name!r} {what}: unclassified, needs a new commit"
     return bool(causes), "; ".join(causes) or "no failed job found"
 
 
