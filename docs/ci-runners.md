@@ -326,15 +326,23 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   the actions `check` uses onto the cluster. The PVC `tuna-desktop-cache`
   (a hostPath on each node) keeps apt archives, rustup, cargo and `ci-tool`
   installs, and up to five flock'd cargo target slots (at least one per run
-  Kueue admits on that node), each wiped past 30 GB; rustc output is
-  shared through the cluster's `sccache` WebDAV cache
+  Kueue admits on that node), each wiped past 60 GB
+  (`CI_PAC_TARGET_MAX_GB`). The last `check.yaml` built with
+  `CARGO_PROFILE_{DEV,TEST}_DEBUG=line-tables-only`, which makes a slot
+  about 18 GB; full debuginfo makes it 39–43 GB. Leftovers can grow each
+  slot to the cap, so before restoring it, allow at least 300 GB per node
+  (5 × 60 GB; the size is checked only when a run starts) or lower the cap.
+  Rustc output is shared through the cluster's `sccache` WebDAV cache
   (`sccache.build-cache`, key prefix `tuna-desktop`), and the log ends with
   `sccache --show-stats`. Uploaded artifacts are kept only in
   the run's workspace. A job needing `github.token`, a secret or another
   job's artifacts cannot run there (the test rejects one).
 - Logs: the check's details link, or
   `kubectl -n pac-tuna-os logs <pod> -c step-check`. Each step prints
-  `=== [n/N]` and `--- [n/N] <outcome>`. Reproduce on a commit with the
+  `=== [n/N]` and `--- [n/N] <outcome>`, and a failed job's output ends with
+  the failing step's name and last lines, because PaC copies only the log's
+  last 40 lines into the check. A restored `check.yaml` must print nothing
+  after them (`sccache --show-stats` goes before). Reproduce on a commit with the
   file rendered by hand (`{{ revision }}` etc.) and `kubectl create -f`.
 
 The proof lanes stay on GitHub for now: `gtk-shell`'s and `journey`'s
