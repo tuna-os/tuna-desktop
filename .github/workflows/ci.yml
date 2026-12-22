@@ -272,9 +272,6 @@ jobs:
             . -> target
             third-party/reis -> target
             third-party/smithay -> target
-      # Workspace crate layering (#784, .crate-boundaries.toml): reads
-      # `cargo metadata`, builds nothing, takes about a second.
-      - run: scripts/tuna-crate-boundaries
       # smithay links system libxkbcommon via the xkbcommon crate;
       # the GTK shell needs GTK4/libadwaita dev files; the Xwayland
       # keyboard grab test spawns a real Xwayland.
@@ -305,6 +302,90 @@ jobs:
         with:
           tool: gtk4-layer-shell
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
+      # pam_wrapper runs the lock screen's PAM path for real (#62); it is
+      # required here so the test can never silently skip.
+      - run: cargo test --workspace
+        env:
+          TUNA_REQUIRE_PAM_WRAPPER: "1"
+          # The lockdown round trip (#357) needs the installed schema.
+          TUNA_REQUIRE_LOCKDOWN_SCHEMA: "1"
+          # Colour output proof must render/read real EGL pixels, never
+          # silently pass by skipping missing emulated GPU support.
+          TUNA_REQUIRE_COLOR_GL: "1"
+      - name: Prove private PAM helper conversations and retirement
+        id: private-pam-helper-proof
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/private-pam-helper-proof"
+          git rev-parse HEAD > "$RUNNER_TEMP/private-pam-helper-proof/source.txt"
+          sha256sum crates/compositor/src/pam_helper.rs crates/compositor/src/main.rs crates/compositor/tests/pam_helper.rs crates/compositor/tests/fixtures/pam_conversation.c > "$RUNNER_TEMP/private-pam-helper-proof/source-sha256.txt"
+          cargo test --locked -p tuna-compositor --test pam_helper -- --exact private_pam_helper_actual_binary_conversation_and_retirement --nocapture 2>&1 | tee "$RUNNER_TEMP/private-pam-helper-proof/test.log"
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/private-pam-helper-proof/test.log"
+          grep -Eq '^private PAM helper executable sha256: [a-f0-9]{64}$' "$RUNNER_TEMP/private-pam-helper-proof/test.log"
+        env:
+          TUNA_REQUIRE_PAM_WRAPPER: "1"
+      # Upload whenever the proof ran (pass or fail); a proof skipped by an
+      # earlier failure produced nothing, so uploading would only add a
+      # misleading "No files were found" annotation (#720).
+      - name: Retain private PAM helper proof
+        if: ${{ !cancelled() && steps.private-pam-helper-proof.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: private-pam-helper-proof
+          path: ${{ runner.temp }}/private-pam-helper-proof/
+          if-no-files-found: error
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      - name: Shortcut inhibition consent proof
+        run: scripts/tuna-shortcut-proof
+      # ext-session-lock in the actual nested runtime (#729): a foreign
+      # client's lock is refused, the shell's engages the lock, and real
+      # host input reaches only the lock surface (or nothing without one).
+      - name: Session lock runtime proof
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test session_lock_runtime -- --exact actual_runtime_grants_only_the_shell_lock_and_input_reaches_only_its_curtain --nocapture
+        env:
+          TUNA_REQUIRE_SESSION_LOCK_RUNTIME: "1"
+      # The keyboard brings its own icons to a process without the shell's
+      # (the greeter): every key icon resolves on a real display.
+      - name: On-screen keyboard icons on a display
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-osk --test icons
+      # Every listed test just passed: the parity-ledger job resolves
+      # the ledger's cargo:<name> references against this list.
+      - &check-test-list
+        run: cargo test --workspace -q -- --list --format terse > test-list.txt
+      - id: test-strategy
+        run: scripts/tuna-test-strategy --test-list test-list.txt --report test-strategy-report.md
+      - run: python3 scripts/lib/victory-signal-tests.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && steps.test-strategy.outcome != 'skipped' }}
+        with:
+          name: executed-test-strategy-report
+          path: test-strategy-report.md
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      - &check-test-list-upload
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-list
+          path: test-list.txt
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+
+  check-scripts:
+    # The proof, CI and packaging scripts' own tests: a part of check that
+    # builds none of the workspace, so it runs beside it (#2057).
+    timeout-minutes: 30
+    runs-on: *runner-24
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - *check-toolchain
+      - *check-apt
+      - *check-apt-meson
+      - *check-tool-checkout
+      - *check-layer-shell
       - run: scripts/tuna-a11y-baseline check
       # The rename to Tuna Desktop (#505): the script's self-test, and
       # a guard that no branch brings the old name back.
@@ -506,6 +587,30 @@ jobs:
       - run: /usr/bin/python3 scripts/tests/test_stock_slideshow_proof.py
       - name: Test polkit helper stub protocol
         run: python3 scripts/tests/test_tuna_polkit_helper_stub.py
+
+  check-lint:
+    # Formatting, clippy, the vendored crates' tests and the dependency
+    # audit: the other part of check that runs beside it (#2057).
+    timeout-minutes: 30
+    runs-on: *runner-24
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - *check-toolchain
+      - *check-cache-platform
+      - *check-rust-cache
+      - *check-apt
+      - *check-apt-meson
+      - *check-tool-checkout
+      - *check-layer-shell
+      # Workspace crate layering (#784, .crate-boundaries.toml): reads
+      # `cargo metadata`, builds nothing, takes about a second.
+      - run: scripts/tuna-crate-boundaries
       - run: cargo fmt --all -- --check
       - name: Check bounded EIS transport regression tests
         run: |
@@ -543,71 +648,6 @@ jobs:
       - name: Audit locked dependencies
         # Inline so the merge-ref workflow can audit a head predating its wrapper.
         run: cargo audit --file "$GITHUB_WORKSPACE/Cargo.lock"
-      # pam_wrapper runs the lock screen's PAM path for real (#62); it is
-      # required here so the test can never silently skip.
-      - run: cargo test --workspace
-        env:
-          TUNA_REQUIRE_PAM_WRAPPER: "1"
-          # The lockdown round trip (#357) needs the installed schema.
-          TUNA_REQUIRE_LOCKDOWN_SCHEMA: "1"
-          # Colour output proof must render/read real EGL pixels, never
-          # silently pass by skipping missing emulated GPU support.
-          TUNA_REQUIRE_COLOR_GL: "1"
-      - name: Prove private PAM helper conversations and retirement
-        id: private-pam-helper-proof
-        run: |
-          set -o pipefail
-          mkdir -p "$RUNNER_TEMP/private-pam-helper-proof"
-          git rev-parse HEAD > "$RUNNER_TEMP/private-pam-helper-proof/source.txt"
-          sha256sum crates/compositor/src/pam_helper.rs crates/compositor/src/main.rs crates/compositor/tests/pam_helper.rs crates/compositor/tests/fixtures/pam_conversation.c > "$RUNNER_TEMP/private-pam-helper-proof/source-sha256.txt"
-          cargo test --locked -p tuna-compositor --test pam_helper -- --exact private_pam_helper_actual_binary_conversation_and_retirement --nocapture 2>&1 | tee "$RUNNER_TEMP/private-pam-helper-proof/test.log"
-          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/private-pam-helper-proof/test.log"
-          grep -Eq '^private PAM helper executable sha256: [a-f0-9]{64}$' "$RUNNER_TEMP/private-pam-helper-proof/test.log"
-        env:
-          TUNA_REQUIRE_PAM_WRAPPER: "1"
-      # Upload whenever the proof ran (pass or fail); a proof skipped by an
-      # earlier failure produced nothing, so uploading would only add a
-      # misleading "No files were found" annotation (#720).
-      - name: Retain private PAM helper proof
-        if: ${{ !cancelled() && steps.private-pam-helper-proof.outcome != 'skipped' }}
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: private-pam-helper-proof
-          path: ${{ runner.temp }}/private-pam-helper-proof/
-          if-no-files-found: error
-          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
-      - name: Shortcut inhibition consent proof
-        run: scripts/tuna-shortcut-proof
-      # ext-session-lock in the actual nested runtime (#729): a foreign
-      # client's lock is refused, the shell's engages the lock, and real
-      # host input reaches only the lock surface (or nothing without one).
-      - name: Session lock runtime proof
-        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test session_lock_runtime -- --exact actual_runtime_grants_only_the_shell_lock_and_input_reaches_only_its_curtain --nocapture
-        env:
-          TUNA_REQUIRE_SESSION_LOCK_RUNTIME: "1"
-      # The keyboard brings its own icons to a process without the shell's
-      # (the greeter): every key icon resolves on a real display.
-      - name: On-screen keyboard icons on a display
-        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-osk --test icons
-      # Every listed test just passed: the parity-ledger job resolves
-      # the ledger's cargo:<name> references against this list.
-      - &check-test-list
-        run: cargo test --workspace -q -- --list --format terse > test-list.txt
-      - id: test-strategy
-        run: scripts/tuna-test-strategy --test-list test-list.txt --report test-strategy-report.md
-      - run: python3 scripts/lib/victory-signal-tests.py
-      - uses: actions/upload-artifact@v7.0.2
-        if: ${{ !cancelled() && steps.test-strategy.outcome != 'skipped' }}
-        with:
-          name: executed-test-strategy-report
-          path: test-strategy-report.md
-          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
-      - &check-test-list-upload
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: test-list
-          path: test-list.txt
-          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   journey-package:
     # Same choice as check's runs-on, on the Ubuntu 26.04 runners.
@@ -2832,6 +2872,8 @@ jobs:
       # and gone after destroy.
       - run: sudo apt-get install -y --no-install-recommends python3-pil jq
       - run: python3 scripts/lib/background-effect-oracle-tests.py
+      # G-SHELL-BLUR-OSK's judge on synthetic captures (#1946).
+      - run: python3 scripts/lib/tuna-shell-blur-tests.py
       - run: shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/run-background-effect.sh tests/blur-reference/no-shell.sh
       - run: |
           mkdir -p blur-candidate
@@ -4387,19 +4429,19 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [select-lanes, check, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and all(.[]; .result == "success" or .result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and all(.[]; .result == "success" or .result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset
-    # 28229332): the lane selection and check. Nothing else, so a pull
-    # request merges as soon as check is green, without waiting on the proof
+    # 28229332): the lane selection and check's three jobs. Nothing else, so
+    # a pull request merges as soon as they are green, without waiting on the proof
     # lanes in the hosted queue. The proof lanes
     # report through ci-gate's job above as "proof-lanes". Skipped, under
     # its own name, on push, schedule and dispatch, where ci-gate's job is
@@ -4407,11 +4449,11 @@ jobs:
     name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'ci-gate' || 'pr-gate' }}
     timeout-minutes: 5
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
-    needs: [select-lanes, check]
+    needs: [select-lanes, check, check-scripts, check-lint]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success"' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success"' <<<"$RESULTS" >/dev/null
