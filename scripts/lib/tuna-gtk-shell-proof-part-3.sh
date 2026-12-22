@@ -2178,7 +2178,7 @@ swipe_at() {
         "$1" "$2" "$3" "$swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
     mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
     swipe_consumed "$swipe_sequence"
-    sleep "${4:-0.2}"
+    sleep 0.2
 }
 held_at() {
     cstate "(.workspace_slide.in_flight | .following and ((.position - (.strip | index($gesture_home)) - $1) | . < 0.001 and . > -0.001)) and .active_workspace == $gesture_home" "$2"
@@ -2211,11 +2211,22 @@ cstate ".active_workspace == $edge_swipe_home and (.workspace_slide.in_flight | 
     fail G-WS-EDGE-STRETCH "the first-workspace swipe did not stretch past the edge by less than 0.12: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
 snapshot_state "$CSTATE" "$ARTIFACTS/workspace-edge-stretch.json"
 edge_stretch_position="$(jq -r '.workspace_slide.in_flight.position' "$CSTATE")"
-swipe_at end 0 90420 0
-cstate ".workspace_slide.in_flight != null and (.workspace_slide.in_flight | (.following | not) and .to_slot == 0 and .position > $edge_stretch_position and .position < 0 and .record.gesture and .record.motion == \"slide\" and .record.to == $edge_swipe_home)" "edge stretch springs toward home" ||
+# The spring-back takes about 120 ms, less than one state poll: freeze the
+# animation clock over the release and sample it part way.
+anim_clock 0
+cstate '.animation_clock_manual' "edge stretch clock frozen" ||
+    fail G-WS-EDGE-STRETCH "the animation clock did not freeze"
+swipe_at end 0 90420
+anim_clock 60
+cstate ".workspace_slide.in_flight | (.following | not) and .to_slot == 0 and .position > $edge_stretch_position and .position < 0 and .record.gesture and .record.motion == \"slide\" and .record.to == $edge_swipe_home" "edge stretch springs toward home" ||
     fail G-WS-EDGE-STRETCH "releasing the stretched swipe did not start a fresh spring-back toward the first workspace: $(jq -c '.workspace_slide' "$CSTATE")"
+# The longest release is 400 ms.
+anim_clock 400
 slide_settled "$edge_swipe_home" "edge stretch settled" ||
     fail G-WS-EDGE-STRETCH "the edge stretch did not spring back to the first workspace"
+rm -f "$TUNA_ANIMATION_CLOCK"
+cstate '(.animation_clock_manual | not)' "edge stretch clock resumed" ||
+    fail G-WS-EDGE-STRETCH "the animation clock did not resume"
 
 tuna_gsettings_reset org.tuna.shell.workspaces edge-feedback
 cstate '(.workspace_slide.edge_feedback | not)' "swipe edge feedback off" ||
