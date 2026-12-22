@@ -206,7 +206,10 @@ class Selection(unittest.TestCase):
 
     def test_owned_paths_run_their_lane_without_rotation(self):
         self.assertEqual(pr("scripts/tuna-scroll-proof"), ["desktop-proofs"])
-        for path in ("crates/compositor/src/dnd_overview.rs",
+        for path in ("crates/compositor/src/windows.rs",
+                     "crates/compositor/src/wm_preferences.rs",
+                     "crates/compositor/tests/windows.rs",
+                     "crates/compositor/src/dnd_overview.rs",
                      "crates/compositor/src/runtime.rs",
                      "crates/compositor/src/mosaic_layout.rs",
                      "crates/compositor/src/windows/mosaic.rs",

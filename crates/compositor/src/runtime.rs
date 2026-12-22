@@ -8736,6 +8736,12 @@ impl Runtime {
                 ) {
                     self.active_at = now;
                 }
+                if self
+                    .manager
+                    .set_insert_hint(strip.insert_hint.unwrap_or(true))
+                {
+                    self.active_at = now;
+                }
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
                 let fingers = strip
                     .strip_swipe_fingers
