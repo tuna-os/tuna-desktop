@@ -681,12 +681,31 @@ class Workflow(unittest.TestCase):
         self.assertEqual(download, {'name': 'marlin-vm', 'path': 'report-artifact'})
         report, gate = step['env']['REPORT'], step['env']['GATE']
 
+        def run_step(root):
+            summary = root / 'summary.md'
+            summary.unlink(missing_ok=True)
+            ran = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=root,
+                                 env={**os.environ, **step['env'], 'GITHUB_STEP_SUMMARY': str(summary)},
+                                 capture_output=True, text=True, timeout=30)
+            return ran, summary.read_text() if summary.exists() else ''
+
+        def assert_reported(ran, summary, verdict):
+            # Release tooling needs every job of the run green, so a FAIL
+            # verdict is an annotation and a summary line, never a red job.
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            line = f'{gate} (report-only): {verdict}'
+            level = 'notice' if verdict.startswith('PASS') else 'warning'
+            lines = ran.stdout.splitlines()
+            self.assertTrue(any(out.startswith(line) for out in lines), ran.stdout)
+            annotations = [out for out in lines if out.startswith('::')]
+            self.assertEqual(len(annotations), 1, ran.stdout)
+            self.assertTrue(annotations[0].startswith(f'::{level}::{line}'), ran.stdout)
+            self.assertEqual(len(summary.splitlines()), 1, summary)
+            self.assertTrue(summary.startswith(line), summary)
+
         with tempfile.TemporaryDirectory() as tmp:
             # A failed download leaves no directory at all.
-            ran = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=tmp,
-                                 env={**os.environ, **step['env']}, capture_output=True, text=True, timeout=30)
-            self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
-            self.assertIn(f'{gate} (report-only): FAIL result file missing', ran.stdout)
+            assert_reported(*run_step(Path(tmp)), 'FAIL result file missing')
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -700,23 +719,25 @@ class Workflow(unittest.TestCase):
                     (gates_dir / name).unlink(missing_ok=True)
                     if text is not None:
                         (gates_dir / name).write_text(text)
-                return subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=root,
-                                      env={**os.environ, **step['env']},
-                                      capture_output=True, text=True, timeout=30)
+                return run_step(root)
 
             cases = (
-                (json.dumps({'passed': True, 'detail': 'it worked'}), 0, 'PASS it worked'),
-                (json.dumps({'passed': False, 'detail': 'it broke'}), 1, 'FAIL it broke'),
-                ('{not json', 1, 'FAIL could not read result:'),
-                (None, 1, 'FAIL result file missing'),
+                (json.dumps({'passed': True, 'detail': 'it worked'}), 'PASS it worked'),
+                (json.dumps({'passed': False, 'detail': 'it broke'}), 'FAIL it broke'),
+                # A detail must not start a workflow command of its own.
+                (json.dumps({'passed': False, 'detail': 'it broke\n::error::x'}), 'FAIL it broke ::error::x'),
+                (json.dumps({'passed': False, 'detail': 'lone \ud800'}), 'FAIL lone ?'),
+                ('{not json', 'FAIL could not read result:'),
+                ('[]', 'FAIL could not read result:'),
+                (None, 'FAIL result file missing'),
             )
-            for content, status, verdict in cases:
+            for content, verdict in cases:
                 # Evidence is only printed: absent or malformed, the verdict stands.
                 for evidence in (None, '{"peak": 4242}', '{broken evidence'):
                     with self.subTest(content=content, evidence=evidence):
-                        ran = run_report(content, evidence)
-                        self.assertEqual(ran.returncode, status, ran.stdout + ran.stderr)
-                        self.assertIn(f'{gate} (report-only): {verdict}', ran.stdout)
+                        ran, summary = run_report(content, evidence)
+                        assert_reported(ran, summary, verdict)
+                        self.assertFalse(any(out.startswith('::error::') for out in ran.stdout.splitlines()))
                         if evidence is not None:
                             self.assertIn(evidence, ran.stdout)
 

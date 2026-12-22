@@ -3876,6 +3876,10 @@ jobs:
         with:
           name: marlin-vm
           path: report-artifact
+      # This step never fails: the release tooling (tuna-beta-plan,
+      # vm_release.py, native_product.py) needs the entire ci run to be
+      # successful, so a red report would block releases. The verdict is an
+      # annotation and a step summary line instead.
       - name: Report gate result
         env:
           REPORT: sound-feedback
@@ -3890,35 +3894,41 @@ jobs:
             cat "$evidence_file" || true
             echo
           fi
-          if [ -z "$result_file" ]; then
-            echo "$GATE (report-only): FAIL result file missing; downloaded files:"
+          if [ -n "$result_file" ]; then
+            cat "$result_file" || true
+            echo
+          else
+            echo "No $REPORT-result.json; downloaded files:"
             find report-artifact -type f -print
-            exit 1
           fi
-
-          cat "$result_file"
           python3 - "$result_file" <<'PY'
           import json
           import os
           import sys
 
           path = sys.argv[1]
-          gate = os.environ["GATE"]
-          try:
-              with open(path, encoding="utf-8") as result_file:
-                  result = json.load(result_file)
-              if not isinstance(result, dict):
-                  raise ValueError("result must be a JSON object")
-              passed = result.get("passed") is True
-              detail = result.get("detail", "")
-              if not isinstance(detail, str):
-                  detail = str(detail)
-              status = "PASS" if passed else "FAIL"
-              print(f"{gate} (report-only): {status} {detail}")
-              sys.exit(0 if passed else 1)
-          except (OSError, ValueError) as error:
-              print(f"{gate} (report-only): FAIL could not read result: {error}")
-              sys.exit(1)
+          passed = False
+          if not path:
+              detail = "result file missing"
+          else:
+              try:
+                  with open(path, encoding="utf-8") as result_file:
+                      result = json.load(result_file)
+                  if not isinstance(result, dict):
+                      raise ValueError("result must be a JSON object")
+                  passed = result.get("passed") is True
+                  detail = str(result.get("detail", ""))
+              except (OSError, ValueError, RecursionError) as error:
+                  detail = f"could not read result: {error}"
+          # One printable line, so the detail cannot start a workflow command.
+          detail = " ".join(detail.encode("utf-8", "replace").decode("utf-8").split())
+          status = "PASS" if passed else "FAIL"
+          verdict = f"{os.environ['GATE']} (report-only): {status} {detail}"
+          print(verdict)
+          level = "notice" if passed else "warning"
+          print(f"::{level}::" + verdict.replace("%", "%25"))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(verdict + "\n")
           PY
 
   # Native Core applications (#397, docs/vm-lifecycle.md). One boot cannot
