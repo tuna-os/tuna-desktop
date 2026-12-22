@@ -3115,7 +3115,7 @@ jobs:
       image: quay.io/fedora/fedora:45 # zizmor: ignore[unpinned-images] lane tests the current Fedora 45 updates on purpose
       options: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
     steps:
-      - run: dnf -y install git rpm-build rpmdevtools dnf-plugins-core tar gzip
+      - run: dnf -y install git rpm-build rpmdevtools dnf5-plugins tar gzip
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -3150,10 +3150,10 @@ jobs:
       # The proof's tools, after the build; names from packaging/dev/Containerfile.
       - name: Install the proof's tools
         run: |
-          dnf -y install --setopt=install_weak_deps=False --skip-unavailable \
+          dnf -y install --setopt=install_weak_deps=False \
             sudo procps-ng which jq gettext ShellCheck rsync xorg-x11-server-Xvfb xorg-x11-server-Xwayland xorg-x11-xauth xdotool scrot \
-            xwininfo xprop xorg-x11-apps wayland-utils ffmpeg-free pam_wrapper dbus-daemon dbus-x11 at-spi2-core python3-gobject python3-pyatspi \
-            python3-pillow python3-pyyaml pipewire wireplumber pipewire-pulseaudio gstreamer1-plugins-good gstreamer1-plugin-pipewire \
+            xwininfo xprop xeyes xev wayland-utils ffmpeg-free pam_wrapper dbus-daemon dbus-x11 at-spi2-core python3-gobject python3-pyatspi \
+            python3-pillow python3-pyyaml pipewire wireplumber pipewire-pulseaudio gstreamer1-plugins-good pipewire-gstreamer \
             gsettings-desktop-schemas gnome-settings-daemon gnome-keyring libsecret libnotify ibus ibus-gtk3 ibus-gtk4 \
             xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak mesa-dri-drivers mesa-libEGL \
             abattis-cantarell-fonts google-noto-sans-cjk-fonts glibc-all-langpacks

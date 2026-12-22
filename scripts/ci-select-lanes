@@ -93,8 +93,8 @@ MERGE_QUEUE = ["gtk-shell-smoke"]
 CORE = ["desktop-proofs", "gtk-shell"]
 
 # Interchangeable end-to-end coverage of the same build, rotated per run.
-# nix-package and fedora-package are not here: it is a release build from scratch, run where the
-# flake or a shared input changes and on main.
+# nix-package and fedora-package are not here: each is a release build from scratch,
+# run where its recipe or a shared input changes and on main.
 # marlin-image is not here: ci.yml runs it on push, schedule and dispatch
 # only (it rebuilds what marlin-vm builds), so a pull request rotating it
 # would pay for arch-package and run nothing.

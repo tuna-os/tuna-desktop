@@ -138,6 +138,10 @@ class Selection(unittest.TestCase):
         self.assertIn("dnf -y builddep", job)
         self.assertNotIn("--nodeps", job)
         self.assertNotIn("--skip-broken", job)
+        # Fedora 45's dnf is dnf5: builddep comes from dnf5-plugins. A tool
+        # Fedora does not package must fail the lane, not skip a gate.
+        self.assertIn("dnf5-plugins", job)
+        self.assertNotIn("--skip-unavailable", job)
         self.assertIn("fedora-package", ci.split("\n  ci-gate:", 1)[1].split("\n    steps:", 1)[0])
 
     def test_docs_only_runs_no_lane(self):
