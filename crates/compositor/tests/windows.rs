@@ -10934,12 +10934,8 @@ fn mosaic_holds_layout_while_a_window_covers_the_work_area() {
     assert_eq!(f.manager.mosaic_summary()["tiled"], tiled);
 }
 
-/// Mosaic (experiment): a dialog stays over its parent when Mosaic moves
-/// the parent, and a window moved to another output is arranged there.
-#[test]
-fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
-    use tuna_shell_control::{Direction, WindowAction};
-    let mut f = layout_windows();
+/// Map a dialog of beta's client over beta.
+fn open_beta_dialog(f: &mut Fixture) -> (u64, WlSurface, XdgSurface, XdgToplevel) {
     let qh = f.queue_b.handle();
     let surface = f
         .client_b
@@ -10961,7 +10957,6 @@ fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
     pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| c.synced);
     f.manager.reconcile(&mut f.comp.state);
     sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
-    let _keep_alive = (surface, dialog_xdg, dialog_top);
     let dialog = f
         .manager
         .model()
@@ -10969,6 +10964,16 @@ fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
         .find(|w| w.title == "dialog")
         .unwrap()
         .id;
+    (dialog, surface, dialog_xdg, dialog_top)
+}
+
+/// Mosaic (experiment): a dialog stays over its parent when Mosaic moves
+/// the parent, and a window moved to another output is arranged there.
+#[test]
+fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
+    use tuna_shell_control::{Direction, WindowAction};
+    let mut f = layout_windows();
+    let (dialog, ..) = open_beta_dialog(&mut f);
     let parent_before = f.manager.geometry(f.id_b).unwrap().loc;
     let dialog_before = f.manager.geometry(dialog).unwrap().loc;
 
@@ -11163,6 +11168,88 @@ fn mosaic_float_restores_a_shrunk_windows_own_size() {
             && floated.loc.y + 700 <= 800,
         "{floated:?}"
     );
+}
+
+/// Mosaic (experiment, #2038): floating a shrunk window moves it back inside
+/// the work area, and its dialog with it.
+#[test]
+fn mosaic_float_carries_the_dialogs_of_a_window_moved_inside() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let mut f = layout_windows();
+    let (dialog, ..) = open_beta_dialog(&mut f);
+    assert!(f.manager.resize_window(f.id_a, 1000, 700));
+    assert!(f.manager.resize_window(f.id_b, 900, 700));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let loc = |f: &Fixture, id| f.manager.geometry(id).unwrap().loc;
+    let (beta_tiled, dialog_tiled) = (loc(&f, f.id_b), loc(&f, dialog));
+
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, ToggleMosaicFloat));
+    f.manager.reconcile(&mut f.comp.state);
+    let moved = loc(&f, f.id_b) - beta_tiled;
+    assert_ne!((moved.x, moved.y), (0, 0), "beta had to move");
+    assert_eq!(loc(&f, dialog) - dialog_tiled, moved);
+}
+
+/// Mosaic (experiment, #2038): a window that grows back to its own size when
+/// it is floated stays on its output, even if from its tile's corner it
+/// would lie mostly on the next one.
+#[test]
+fn mosaic_float_keeps_a_grown_window_on_its_output() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1920, 1080);
+    assert!(f.manager.resize_window(f.id_a, 1278, 760));
+    assert!(f.manager.resize_window(f.id_b, 1278, 760));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let tiled = f.manager.mosaic_summary()["tiled"].clone();
+    assert_eq!(tiled, serde_json::json!([f.id_a, f.id_b]));
+    let tile = f.manager.geometry(f.id_b).unwrap();
+    assert!(tile.loc.x + 1278 / 2 > 1280, "{tile:?}");
+
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, ToggleMosaicFloat));
+    f.manager.reconcile(&mut f.comp.state);
+    let floated = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!((floated.size.w, floated.size.h), (1278, 760));
+    assert!(
+        floated.loc.x >= 0 && floated.loc.x + 1278 <= 1280,
+        "{floated:?}"
+    );
+}
+
+/// Mosaic (experiment, #2038): a window maximized or made fullscreen while
+/// its dialog has the focus covers the floated windows, dialog on top;
+/// restored, both are under them again.
+#[test]
+fn mosaic_window_covers_the_floated_ones_while_its_dialog_is_focused() {
+    use tuna_shell_control::WindowAction::{ToggleFullscreen, ToggleMaximize, ToggleMosaicFloat};
+    let mut f = layout_windows();
+    let (dialog, ..) = open_beta_dialog(&mut f);
+    let (alpha, beta) = (f.id_a, f.id_b);
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let act = |f: &mut Fixture, id, action| {
+        assert!(f.manager.window_action(&mut f.comp.state, id, action));
+        f.manager.reconcile(&mut f.comp.state);
+    };
+    act(&mut f, alpha, ToggleMosaicFloat);
+    assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.stacking_order(), [beta, dialog, alpha]);
+    for cover in [ToggleMaximize, ToggleFullscreen] {
+        act(&mut f, beta, cover);
+        assert_eq!(f.manager.model().focused(), Some(dialog), "{cover:?}");
+        let covered = f.manager.stacking_order();
+        assert_eq!(covered, [alpha, beta, dialog], "{cover:?}");
+        act(&mut f, beta, cover);
+        let restored = f.manager.stacking_order();
+        assert_eq!(restored, [beta, dialog, alpha], "undo {cover:?}");
+    }
 }
 
 /// Mosaic (experiment, #2038): under `new-workspace` a floated window that

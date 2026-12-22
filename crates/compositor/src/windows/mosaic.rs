@@ -355,27 +355,34 @@ impl WindowManager {
         self.mosaic.pending.retain(|move_| move_.id != id);
         if self.mosaic.requested.contains_key(&id) {
             if let Some(own) = self.mosaic.own.get(&id).copied() {
+                // The output it is tiled on: grown from its tile's corner,
+                // it may lie mostly on the next one.
+                let outputs = state.output_slices();
+                let output = self
+                    .windows
+                    .get(&id)
+                    .and_then(|window| Self::output_of(window.geometry, &outputs));
                 self.mosaic_request_size(id, own);
-                self.mosaic_keep_inside(state, id);
+                if let Some((_, rect)) = output {
+                    self.mosaic_keep_inside(id, Self::mosaic_work_area(state, *rect));
+                }
             }
         }
         true
     }
 
-    /// Move `id`, just grown, back inside its output's work area.
-    fn mosaic_keep_inside(&mut self, state: &State, id: u64) {
-        let outputs = state.output_slices();
+    /// Move `id`, just grown, back inside `work`, its dialogs with it.
+    fn mosaic_keep_inside(&mut self, id: u64, work: Rect) {
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
-        let geometry = window.geometry;
-        let Some((_, rect)) = Self::output_of(geometry, &outputs) else {
-            return;
-        };
-        let work = Self::mosaic_work_area(state, *rect);
-        let x = geometry.loc.x.min(work.x + work.w - geometry.size.w);
-        let y = geometry.loc.y.min(work.y + work.h - geometry.size.h);
-        window.geometry.loc = (x.max(work.x), y.max(work.y)).into();
+        let Rectangle { loc: old, size } = window.geometry;
+        let x = old.x.min(work.x + work.w - size.w).max(work.x);
+        let y = old.y.min(work.y + work.h - size.h).max(work.y);
+        if (x, y) != (old.x, old.y) {
+            window.geometry.loc = (x, y).into();
+            self.mosaic_carry_transients(&HashMap::from([(id, (x - old.x, y - old.y))]));
+        }
     }
 
     /// Keep the floated windows, with their dialogs, above the mosaic on
@@ -390,18 +397,22 @@ impl WindowManager {
             self.mosaic.covers.clear();
             return;
         }
-        // Just maximized, the focused window goes over the floated ones,
-        // which it was under as a tile.
+        // Just maximized, the window with the focus, or whose dialog has it,
+        // goes over the floated ones, which it was under as a tile.
         let covering = self.windows.iter().filter(|(_, w)| covers(w.layout));
         let covering = covering.map(|(id, _)| *id).collect();
         let before = std::mem::replace(&mut self.mosaic.covers, covering);
-        if let Some(id) = self.model.focused() {
-            if self.mosaic.covers.contains(&id) && !before.contains(&id) {
-                self.raise_family(id);
+        let parents = self.transient_parents();
+        if let Some(focused) = self.model.focused() {
+            let newly = |id| self.mosaic.covers.contains(id) && !before.contains(id);
+            if crate::transient_family::ancestors(focused, &parents)
+                .iter()
+                .any(newly)
+            {
+                self.raise_family(focused);
             }
         }
         let workspace = self.model.active_workspace();
-        let parents = self.transient_parents();
         let flagged = |flag: &dyn Fn(u64) -> bool| {
             let own = self.windows.keys().copied().filter(|id| flag(*id));
             crate::transient_family::inherit_flags(

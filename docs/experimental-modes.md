@@ -74,11 +74,13 @@ gsettings set org.tuna.shell.keybindings toggle-mosaic-float "['<Super>F6']"
 
 The same action tiles the window again.
 
-- A floated window gets its own size back if Mosaic had shrunk it. It then
-  stays where the user puts it, at the size the user gives it, and the
+- A floated window gets its own size back if Mosaic had shrunk it, moving
+  with its dialogs as far as it must to stay in its output's work area. It
+  then stays where the user puts it, at the size the user gives it, and the
   others are laid out as if it were not there.
 - It stays above the tiled and overflowing windows, even when one of them
-  has the focus. A window that is maximized or made fullscreen covers it.
+  has the focus. A window that is maximized or made fullscreen while it, or
+  one of its dialogs, has the focus covers it.
 - Tiled again, it takes its old place in the window order.
 - `new-workspace` never moves it, and does not count it when deciding
   whether another window is alone on its workspace.
