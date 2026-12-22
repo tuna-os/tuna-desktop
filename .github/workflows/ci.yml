@@ -1413,6 +1413,7 @@ jobs:
         run: |
           bash scripts/lib/tuna-gnome-reference-tests.sh
           node --input-type=module --check < tests/gnome-reference/workspace-motion.js
+          node --input-type=module --check < tests/gnome-reference/close-dialog.js
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable

@@ -70,6 +70,22 @@ scripts/lib/tuna-parity-compare.py target/gnome-reference target/tuna-parity tar
 | 18-overview-search | "calc" typed in the overview: the app result under the focused entry (external search providers off on both sides, since the host and the image install different ones) |
 | 19-app-popover | a fourth test window opening its header-bar menu by itself (an xdg popup; headless input is not reliable in GNOME's reference), placed by the cascade's first free slot |
 | 11b-unlock-prompt | the unlock prompt, set to what a real session shows: the user's name and GDM's Password question (the stubbed display manager has no PAM conversation or AccountsService) |
+| 24-close-dialog | the "not responding" dialog over a window whose client is held with SIGSTOP; captured on its own (below) |
+
+`24-close-dialog` (P-WM-11) is not part of the default run on either side. Each
+side starts from the empty desktop, opens the same `Hung` window, stops its
+process and lets the unanswered ping bring up the shell's own dialog:
+
+```sh
+scripts/tuna-gnome-reference --close-dialog
+scripts/tuna-parity-capture --close-dialog-only
+scripts/lib/tuna-close-dialog-compare target/gnome-reference target/tuna-parity target/parity-compare
+```
+
+The last command compares the whole frame and the window's rectangle, and says
+so when the two sides placed the window differently. The
+`gnome-reference-capture` workflow runs all three with mode `close-dialog` and
+uploads the pair as `gnome51-close-dialog`. The pair has not been measured yet.
 
 Both sides run the same services: the stubs serve power-profiles and
 logind only, since GNOME's NetworkManager and BlueZ clients need more
