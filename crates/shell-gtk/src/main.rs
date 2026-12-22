@@ -1511,6 +1511,15 @@ fn quick_settings_move(
     Some(order)
 }
 
+/// Show `text` on a Quick Settings editor button, but name it `name` for
+/// assistive technology. `set_label` makes GTK take the accessible name from
+/// the visible label, which wins over a `Label` property until it is reset.
+fn label_qs_button(button: &gtk::Button, text: &str, name: &str) {
+    button.set_label(text);
+    button.reset_relation(gtk::AccessibleRelation::LabelledBy);
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+}
+
 /// GNOME's quick-settings grid (`QuickSettingsLayout`): two 12em
 /// columns (176px at 11pt), 12px apart; hidden toggles leave no gap; an open toggle
 /// menu takes a full-width row under its toggle's row.
@@ -1582,8 +1591,8 @@ impl QsGrid {
             editor.append(&heading);
             heading
         });
-        let edit_button = gtk::Button::with_label("Edit");
-        edit_button.update_property(&[gtk::accessible::Property::Label("Edit Quick Settings")]);
+        let edit_button = gtk::Button::new();
+        label_qs_button(&edit_button, "Edit", "Edit Quick Settings");
         edit_button.set_visible(
             settings
                 .as_ref()
@@ -1842,20 +1851,14 @@ impl QsGrid {
         }
         self.grid.set_visible(false);
         self.editor.set_visible(true);
-        self.edit_button.set_label("Done");
-        self.edit_button
-            .update_property(&[gtk::accessible::Property::Label(
-                "Finish editing Quick Settings",
-            )]);
+        label_qs_button(&self.edit_button, "Done", "Finish editing Quick Settings");
     }
 
     /// Show the grid again.
     fn close_editor(&self) {
         self.editor.set_visible(false);
         self.grid.set_visible(true);
-        self.edit_button.set_label("Edit");
-        self.edit_button
-            .update_property(&[gtk::accessible::Property::Label("Edit Quick Settings")]);
+        label_qs_button(&self.edit_button, "Edit", "Edit Quick Settings");
     }
 
     fn editor_row(self: &Rc<Self>, id: &str, title: &str) -> QsEditorRow {
@@ -1882,8 +1885,8 @@ impl QsGrid {
             });
         }
         let move_button = |text: &str, label: String, direction: QsMove| {
-            let button = gtk::Button::with_label(text);
-            button.update_property(&[gtk::accessible::Property::Label(&label)]);
+            let button = gtk::Button::new();
+            label_qs_button(&button, text, &label);
             let (grid, id) = (Rc::downgrade(self), id.to_owned());
             button.connect_clicked(move |button| {
                 let Some(grid) = grid.upgrade() else { return };

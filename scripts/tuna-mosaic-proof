@@ -32,7 +32,7 @@ Gates (assertions.txt):
   G-MOSAIC-RELAYOUT  closing the overflow window and one tiled window
                      re-arranges the rest, still valid
   G-MOSAIC-SHRINK    the evaluation's eight windows (one fixed-size): all
-                     tile, shrunk together toward their minimum (at least
+                     tile, shrunk toward their minimum (at least
                      360x240, never below the client's), the fixed one at
                      its own size, disjoint inside the work area (#1720)
   G-MOSAIC-GROW      closing five of them lets the other three grow back

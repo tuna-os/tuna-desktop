@@ -249,6 +249,21 @@ impl Lifecycle {
         self.stack.clear();
         self.known = ids;
     }
+    /// The renderer is being replaced. Close and minimize effects of dead
+    /// windows end now, since their copies died with its context, and no
+    /// cached element may carry an old texture into the next copy. Effects
+    /// of live windows hold no texture and go on.
+    pub fn invalidate_textures(&mut self) {
+        self.cache.clear();
+        for ghost in std::mem::take(&mut self.ghosts) {
+            let effect = if ghost.minimizing.is_some() {
+                "minimize"
+            } else {
+                "destroy"
+            };
+            self.record(ghost.id, effect, ghost.running.kind, "gpu-reset");
+        }
+    }
     pub fn running(&self) -> bool {
         !self.opening.is_empty()
             || !self.ghosts.is_empty()
@@ -967,6 +982,94 @@ mod tests {
     use tuna_shell_control::motion::MotionLevel;
     fn policy(level: MotionLevel) -> MotionPolicy {
         MotionPolicy::new(level, 1.0)
+    }
+    #[test]
+    fn no_ghost_or_cached_element_survives_a_renderer_replacement() {
+        use smithay::backend::egl::{native::EGLSurfacelessDisplay, EGLContext, EGLDisplay};
+        use smithay::backend::renderer::{element::Id, Offscreen};
+        let renderer = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }
+            .and_then(|display| EGLContext::new(&display))
+            .ok()
+            .and_then(|context| unsafe { GlesRenderer::new(context) }.ok());
+        let Some(mut renderer) = renderer else {
+            eprintln!("skipped: no surfaceless EGL");
+            return;
+        };
+        let run = |start| Running {
+            kind: Kind::Normal,
+            start,
+        };
+        let min_run = MinRun {
+            start: Duration::ZERO,
+            icon: Rectangle::default(),
+            monitor_sized: false,
+        };
+        let mut ghost = |id, minimizing| Ghost {
+            id,
+            before: None,
+            order: 0,
+            parent: None,
+            geometry: Rectangle::from_size((8.0, 8.0).into()),
+            live_source_size: None,
+            snapshot: Snapshot {
+                texture: renderer
+                    .create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, (8, 8).into())
+                    .unwrap(),
+                id: Id::new(),
+            },
+            pixels: 64,
+            running: run(Duration::ZERO),
+            minimizing,
+        };
+        let mut life = Lifecycle {
+            known: HashSet::from([3]),
+            ghosts: vec![ghost(1, None), ghost(2, Some(min_run))],
+            opening: HashMap::from([(3, run(Duration::ZERO))]),
+            ..Default::default()
+        };
+        life.cache.insert(
+            3,
+            Cached {
+                geometry: Rectangle::default(),
+                presentation: Rectangle::default(),
+                scale: 1.0,
+                kind: Kind::Normal,
+                parent: None,
+                resizing: false,
+                restoring: false,
+                stashed: false,
+                stashed_on_top: false,
+                resize_snapshot: None,
+                brightness: 1.0,
+                order: 0,
+                elements: Vec::new(),
+            },
+        );
+
+        life.invalidate_textures();
+
+        assert_eq!(life.ghosts().count(), 0);
+        assert!(life.cache.is_empty());
+        let ended: Vec<_> = life
+            .history
+            .iter()
+            .map(|r| {
+                (
+                    r["window"].as_u64(),
+                    r["effect"].as_str(),
+                    r["outcome"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            ended,
+            [
+                (Some(1), Some("destroy"), Some("gpu-reset")),
+                (Some(2), Some("minimize"), Some("gpu-reset")),
+            ]
+        );
+        // The live window keeps its map effect and does not replay it.
+        assert!(life.known.contains(&3) && life.opening.contains_key(&3));
     }
     #[test]
     fn retained_restore_uses_live_size_rounding_not_endpoint_rounding() {
