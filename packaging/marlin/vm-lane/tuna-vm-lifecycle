@@ -8,6 +8,7 @@ import os
 import pathlib
 import pwd
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -20,6 +21,7 @@ import time
 import uuid
 import base64
 import stat
+import zlib
 import contextlib
 import traceback
 
@@ -1217,9 +1219,31 @@ END_SESSION_CLIENT_LOG = pathlib.Path(RUNTIME, "tuna-vm-end-session-client.log")
 SESSION_INHIBITOR_PATH = r"/org/gnome/SessionManager/Inhibitor[0-9]+"
 
 
-def read_real_name(user_path):
+# The second account whose real logind session Restart… lists (#1210). Its
+# names are the only other-user labels tuna-vm-shell-focus lets out.
+OTHER_USER = "tuna-zz-other"
+OTHER_USER_NAMES = {"start": "Tuna Other Proof", "live": "Tuna Other Live"}
+OTHER_USER_UNIT = "tuna-vm-other-user.service"
+# Under /run: accounts-daemon has a private /tmp.
+OTHER_USER_ICON = pathlib.Path("/run/tuna-vm-other-user.png")
+ACCOUNTS_STATE = pathlib.Path("/var/lib/AccountsService")
+ACTIVE_VT = pathlib.Path("/sys/class/tty/tty0/active")
+DEVICES = pathlib.Path("/dev")
+
+
+def account_property(user_path, name):
     return json.loads(call("busctl", "--system", "--json=short", "get-property", "org.freedesktop.Accounts",
-                           user_path, "org.freedesktop.Accounts.User", "RealName"))["data"]
+                           user_path, "org.freedesktop.Accounts.User", name))["data"]
+
+
+def read_real_name(user_path):
+    return account_property(user_path, "RealName")
+
+
+def account_path(name):
+    return shlex.split(call("busctl", "--system", "call", "org.freedesktop.Accounts",
+                            "/org/freedesktop/Accounts", "org.freedesktop.Accounts",
+                            "FindUserByName", "s", name))[1]
 
 
 def set_real_name(user_path, name):
@@ -1244,14 +1268,116 @@ def accounts_realname(mode):
         return {"mode": "restore"}
     if mode not in ACCOUNTS_REALNAME_MODES:
         raise ValueError("unknown accounts realname mode")
-    user_path = shlex.split(call("busctl", "--system", "call", "org.freedesktop.Accounts",
-                                 "/org/freedesktop/Accounts", "org.freedesktop.Accounts",
-                                 "FindUserByName", "s", OWNER.pw_name))[1]
+    user_path = account_path(OWNER.pw_name)
     if not ACCOUNTS_REALNAME_STATE.exists():
         original = read_real_name(user_path)
         ACCOUNTS_REALNAME_STATE.write_text(json.dumps({"path": user_path, "real_name": original}))
     set_real_name(user_path, ACCOUNTS_REALNAME_MODES[mode])
     return {"mode": mode}
+
+
+def await_fixture(predicate, timeout, what):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise RuntimeError(what)
+        time.sleep(0.1)
+
+
+def solid_png(size, rgb):
+    """A size x size 8-bit RGB PNG of one colour."""
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    rows = (b"\0" + bytes(rgb) * size) * size
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def other_user_sessions(uid):
+    """Every session logind lists for `uid`, its user manager's included."""
+    return [fields[0] for fields in map(str.split, call("loginctl", "list-sessions", "--no-legend",
+                                                        "--no-pager").splitlines())
+            if len(fields) > 1 and fields[1] == str(uid)]
+
+
+def unused_vt():
+    """A VT past logind's automatic gettys that the kernel has not allocated
+    (it adds /dev/vcsN when a VT is first opened)."""
+    return next(vt for vt in range(12, 64) if not (DEVICES / f"vcs{vt}").exists())
+
+
+def other_user_start():
+    call("useradd", "-m", "-U", "-s", "/bin/bash", OTHER_USER)
+    uid = pwd.getpwnam(OTHER_USER).pw_uid
+    set_real_name(account_path(OTHER_USER), OTHER_USER_NAMES["start"])
+    vt, active = unused_vt(), ACTIVE_VT.read_text()
+    # Type=exec returns once PAM, so pam_systemd, has opened the session.
+    call("systemd-run", "--quiet", "--collect", f"--unit={OTHER_USER_UNIT}", "--service-type=exec",
+         f"--property=User={OTHER_USER}", "--property=PAMName=login", f"--property=TTYPath=/dev/tty{vt}",
+         "sleep", "infinity")
+    sessions = []
+    for session in other_user_sessions(uid):
+        properties = dict(line.split("=", 1) for line in call(
+            "loginctl", "show-session", session, "--property=Id", "--property=Name", "--property=Class",
+            "--property=Type", "--property=State", "--property=VTNr").splitlines() if "=" in line)
+        if not properties["Class"].startswith("manager"):
+            sessions.append(properties)
+    if (len(sessions) != 1 or sessions[0]["Name"] != OTHER_USER or sessions[0]["Class"] != "user"
+            or sessions[0]["Type"] != "tty" or sessions[0]["State"] == "closing"):
+        raise RuntimeError(f"logind does not list one open tty user session for the second account: {sessions}")
+    if ACTIVE_VT.read_text() != active:
+        raise RuntimeError("the second account's session switched the VT")
+    return {"session": sessions[0]["Id"], "vt": vt, "logind": sessions[0]}
+
+
+def other_user_live():
+    """Rename the account and give it a magenta avatar while its row shows."""
+    user_path = account_path(OTHER_USER)
+    set_real_name(user_path, OTHER_USER_NAMES["live"])
+    OTHER_USER_ICON.write_bytes(solid_png(64, (255, 0, 255)))
+    call("busctl", "--system", "call", "org.freedesktop.Accounts", user_path,
+         "org.freedesktop.Accounts.User", "SetIconFile", "s", str(OTHER_USER_ICON))
+    def icon_exists():
+        icon = account_property(user_path, "IconFile")
+        return bool(icon) and pathlib.Path(icon).is_file()
+    await_fixture(icon_exists, 5, "AccountsService never reported an existing IconFile")
+    return {"mode": "live"}
+
+
+def other_user_stop():
+    """End the session, then remove the account and every trace of it;
+    harmless when there is none."""
+    def account():
+        try:
+            return pwd.getpwnam(OTHER_USER)
+        except KeyError:
+            return None
+    call("systemctl", "stop", OTHER_USER_UNIT, check=False)
+    found = account()
+    if found is not None:
+        uid = found.pw_uid
+        # Its user manager would linger, and userdel refuses a busy user.
+        call("loginctl", "terminate-user", str(uid), check=False)
+        await_fixture(lambda: not other_user_sessions(uid) and not call("pgrep", "-u", str(uid), check=False),
+                      20, "the second account's session did not end")
+        call("userdel", "-r", OTHER_USER, check=False)
+        if account() is not None:
+            raise RuntimeError("the second account was not removed")
+        # The login screen lists what AccountsService has cached.
+        await_fixture(lambda: f"/org/freedesktop/Accounts/User{uid}" not in shlex.split(
+            call("busctl", "--system", "call", "org.freedesktop.Accounts", "/org/freedesktop/Accounts",
+                 "org.freedesktop.Accounts", "ListCachedUsers")),
+            15, "AccountsService still lists the removed second account")
+    for trace in (ACCOUNTS_STATE / "users" / OTHER_USER, ACCOUNTS_STATE / "icons" / OTHER_USER, OTHER_USER_ICON):
+        trace.unlink(missing_ok=True)
+    return {"stopped": True}
+
+
+def end_session_other_user(mode):
+    modes = {"start": other_user_start, "live": other_user_live, "stop": other_user_stop}
+    if mode not in modes:
+        raise ValueError("unknown end-session other user mode")
+    return modes[mode]()
 
 
 def end_session_client_start():
@@ -3939,6 +4065,10 @@ print(json.dumps(result))
         if len(sys.argv) != 3:
             raise ValueError("accounts-realname requires one fixed mode")
         result = accounts_realname(sys.argv[2])
+    elif action == "end-session-other-user":
+        if len(sys.argv) != 3:
+            raise ValueError("end-session-other-user requires one fixed mode")
+        result = end_session_other_user(sys.argv[2])
     elif action == "end-session-client-observe":
         result = end_session_client_observe(*sys.argv[2:])
     elif action in ("end-session-client-start", "end-session-client-stop"):
