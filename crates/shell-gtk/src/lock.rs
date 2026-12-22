@@ -119,6 +119,9 @@ struct Screen {
     notifications: NotificationsBox,
     /// "Log in as another user" (unlockDialog.js `_otherUserButton`).
     other_user: gtk::Button,
+    /// The methods running beside the prompt (unlockDialog.js
+    /// `_authIndicatorButton`).
+    auth_indicator: gtk::Revealer,
 }
 
 impl Screen {
@@ -142,6 +145,8 @@ impl Screen {
         self.cancel.set_visible(view.back);
         // `updateEntry`: the caps-lock warning belongs to hidden input.
         self.caps.set_visible(view.secret && caps_locked());
+        self.auth_indicator
+            .set_reveal_child(view.background_fingerprint);
         let (text, kind) = view
             .message
             .as_ref()
@@ -160,6 +165,38 @@ impl Screen {
             kind == Some(MessageKind::Hint),
         );
     }
+}
+
+/// authMenuButton.js `AuthMenuButtonIndicator`, as the unlock dialog
+/// places it: bottom left (bottom right in RTL), the icon and description
+/// of the method that runs beside the prompt, fading over GNOME's
+/// `VISIBILITY_ANIMATION_TIME`. Fingerprint is the only such method
+/// (authServices.js `RoleProperties`), and with one item GNOME's button
+/// opens no menu, so this is a labelled group rather than a button that
+/// does nothing.
+fn auth_indicator() -> gtk::Revealer {
+    let icon = gtk::Image::from_icon_name("fingerprint-auth-symbolic");
+    icon.add_css_class("login-dialog-auth-menu-button-indicator-icon");
+    let description = gtk::Label::new(Some("Unlock with fingerprint"));
+    description.add_css_class("login-dialog-auth-menu-button-indicator-description");
+    let methods = gtk::Box::builder()
+        .accessible_role(gtk::AccessibleRole::Group)
+        .build();
+    methods.add_css_class("login-dialog-auth-menu-button-indicator");
+    methods.update_property(&[gtk::accessible::Property::Label(
+        "Background Authentication Methods",
+    )]);
+    methods.append(&icon);
+    methods.append(&description);
+    gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::Crossfade)
+        .transition_duration(200)
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::End)
+        .can_target(false)
+        .opacity(0.0)
+        .child(&methods)
+        .build()
 }
 
 fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
@@ -954,35 +991,41 @@ impl LockUi {
         bar.set_valign(gtk::Align::Start);
         overlay.add_overlay(&bar);
         // unlockDialog.js `_otherUserButton`: bottom right (bottom left in
-        // RTL), one button's size in from both edges (UnlockDialogLayout),
-        // faded with the prompt and reachable only while the prompt is the
-        // page shown.
-        let other_user = gtk::Button::from_icon_name(crate::user_switch::OTHER_USER_ICON);
+        // RTL), clear of both edges by the button group's padding, faded
+        // with the prompt and reachable only while the prompt is the page
+        // shown.
+        // A label child, not `with_label`: that names the button by its
+        // text, over the accessible label below.
+        let other_user = gtk::Button::builder()
+            .child(&gtk::Label::new(Some(crate::user_switch::LABEL)))
+            .build();
         other_user.add_css_class("login-dialog-button");
         other_user.add_css_class("switch-user-button");
         other_user.update_property(&[gtk::accessible::Property::Label(
             crate::user_switch::OTHER_USER_LABEL,
         )]);
-        other_user.set_tooltip_text(Some(crate::user_switch::OTHER_USER_LABEL));
         other_user.set_halign(gtk::Align::End);
         other_user.set_valign(gtk::Align::End);
         other_user.set_visible(self.other_user_visible());
         other_user.set_opacity(0.0);
         other_user.set_can_target(false);
         other_user.set_can_focus(false);
+        let auth_indicator = auth_indicator();
         {
-            let (_, natural) = other_user.preferred_size();
-            other_user.set_margin_end(natural.width());
-            other_user.set_margin_bottom(natural.height());
-        }
-        {
-            let (button, curtain) = (other_user.downgrade(), curtain.clone());
+            let (button, indicator, curtain) = (
+                other_user.downgrade(),
+                auth_indicator.downgrade(),
+                curtain.clone(),
+            );
             prompt.connect_opacity_notify(move |prompt| {
                 if let Some(button) = button.upgrade() {
                     let shown = curtain.active() == Page::Prompt && prompt.opacity() > 0.0;
                     button.set_opacity(prompt.opacity());
                     button.set_can_target(shown);
                     button.set_can_focus(shown);
+                }
+                if let Some(indicator) = indicator.upgrade() {
+                    indicator.set_opacity(prompt.opacity());
                 }
             });
         }
@@ -995,6 +1038,7 @@ impl LockUi {
             });
         }
         overlay.add_overlay(&other_user);
+        overlay.add_overlay(&auth_indicator);
         // GNOME's NotificationsBox: the bottom of the column under the
         // clock and the prompt, raising them when it is taller.
         let notifications = NotificationsBox::new();
@@ -1509,6 +1553,7 @@ impl LockUi {
             _hint: hint_fade,
             notifications,
             other_user,
+            auth_indicator,
         };
         screen.apply(&self.auth.borrow().view());
         self.screens.borrow_mut().push(screen);
@@ -1847,6 +1892,10 @@ mod auth_transport_ui_tests {
             &AuthEvent::FingerprintScan { swipe: false },
         );
         assert_eq!(message.label(), "(or place finger on reader)");
+        // Once the reader has waited GNOME's 500 ms, the method shows.
+        let methods = ui.screens.borrow()[0].auth_indicator.clone();
+        assert!(!methods.reveals_child());
+        assert!(pump_until(Duration::from_secs(3), || methods.reveals_child()));
         assert!(message.has_css_class("login-dialog-message-hint"));
         ui.auth_event(
             password2,

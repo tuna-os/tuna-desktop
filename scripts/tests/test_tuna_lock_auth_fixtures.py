@@ -5,7 +5,8 @@ Drives scripts/lib/tuna-fprintd-mock.py on a private dbus-daemon with
 real D-Bus clients, scripts/lib/tuna-pam-otp.c compiled and stacked
 behind pam_matrix under pam_wrapper, and scripts/lib/tuna-pam-fprint.c
 (the pam_fprintd stand-in, #1162 F5) against the mock, through libpam's
-own pam_authenticate and pam_acct_mgmt. These prove the fixtures the
+own pam_authenticate and pam_acct_mgmt; and scripts/lib/tuna-seat-mock.py
+(logind's seat and AccountsService, #1454) as the shell reads it. These prove the fixtures the
 nested proof (scripts/tuna-lock-auth-proof) relies on; they make no
 product claim.
 
@@ -30,6 +31,7 @@ from gi.repository import Gio, GLib  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MOCK = ROOT / "scripts/lib/tuna-fprintd-mock.py"
+SEAT_MOCK = ROOT / "scripts/lib/tuna-seat-mock.py"
 OTP_SOURCE = ROOT / "scripts/lib/tuna-pam-otp.c"
 FPRINT_SOURCE = ROOT / "scripts/lib/tuna-pam-fprint.c"
 PAM_WRAPPER = pathlib.Path("/usr/lib/x86_64-linux-gnu/libpam_wrapper.so")
@@ -389,6 +391,63 @@ class OtpPamModule(unittest.TestCase):
 
 @unittest.skipUnless(PAM_PRESENT or os.environ.get("TUNA_REQUIRE_PAM_WRAPPER"),
                      "pam_wrapper/pam_matrix not installed")
+class SeatMock(MockBus):
+    def setUp(self):
+        super().setUp()
+        self.seat_log = self.tmp / "seat.jsonl"
+        self.seat = subprocess.Popen(
+            [sys.executable, str(SEAT_MOCK), "--address", self.address, "--log", str(self.seat_log)],
+            stdout=subprocess.PIPE, text=True)
+        self.assertEqual(self.seat.stdout.readline().strip(), "tuna-seat-mock: ready")
+
+    def tearDown(self):
+        self.seat.terminate()
+        self.seat.wait(timeout=5)
+        self.seat.stdout.close()
+        super().tearDown()
+
+    def ask(self, conn, name, path, iface, member, args):
+        return conn.call_sync(name, path, iface, member, args, None,
+                              Gio.DBusCallFlags.NONE, 5000, None).unpack()
+
+    def manager(self, conn, member, args):
+        return self.ask(conn, "org.freedesktop.login1", "/org/freedesktop/login1",
+                        "org.freedesktop.login1.Manager", member, args)
+
+    def get(self, conn, path, iface, name, bus="org.freedesktop.login1"):
+        return self.ask(conn, bus, path, "org.freedesktop.DBus.Properties", "Get",
+                        GLib.Variant("(ss)", (iface, name)))[0]
+
+    def test_a_seat_that_can_switch_to_gdms_login_session(self):
+        conn = self.client()
+        self.assertTrue(self.get(conn, "/org/freedesktop/Accounts", "org.freedesktop.Accounts",
+                                 "HasMultipleUsers", bus="org.freedesktop.Accounts"))
+        user, = self.manager(conn, "GetUser", GLib.Variant("(u)", (os.getuid(),)))
+        (ident, path), = self.get(conn, user, "org.freedesktop.login1.User", "Sessions")
+        self.assertEqual(ident, "c1")
+        iface = "org.freedesktop.login1.Session"
+        self.assertEqual(self.manager(conn, "GetSessionByPID", GLib.Variant("(u)", (1,))), (path,))
+        self.assertEqual([self.get(conn, path, iface, name) for name in ("Type", "State", "Class")],
+                         ["wayland", "active", "user"])
+        self.assertFalse(self.get(conn, path, iface, "Service").startswith("gdm"))
+        seat, = self.manager(conn, "GetSeat", GLib.Variant("(s)", ("seat0",)))
+        self.assertEqual(self.get(conn, path, iface, "Seat"), ("seat0", seat))
+        self.assertTrue(self.get(conn, seat, "org.freedesktop.login1.Seat", "CanMultiSession"))
+        sessions = dict(self.get(conn, seat, "org.freedesktop.login1.Seat", "Sessions"))
+        self.assertEqual([self.get(conn, sessions["c5"], iface, name) for name in ("Class", "Service")],
+                         ["greeter", "gdm-launch-environment"])
+
+    def test_activation_is_recorded_and_only_of_the_login_session(self):
+        conn = self.client()
+        self.manager(conn, "ActivateSessionOnSeat", GLib.Variant("(ss)", ("c5", "seat0")))
+        with self.assertRaises(GLib.Error):
+            self.manager(conn, "ActivateSessionOnSeat", GLib.Variant("(ss)", ("c9", "seat0")))
+        calls = [json.loads(line) for line in self.seat_log.read_text().splitlines()]
+        self.assertEqual([(c["member"], c["args"], c["outcome"]) for c in calls],
+                         [("ActivateSessionOnSeat", ["c5", "seat0"], "ok"),
+                          ("ActivateSessionOnSeat", ["c9", "seat0"], "refused")])
+
+
 class FprintPamModule(MockBus):
     """tuna-pam-fprint.c against the mock: pam_fprintd's do_auth loop."""
     PLACE = [4, "Place your finger on the fingerprint reader"]

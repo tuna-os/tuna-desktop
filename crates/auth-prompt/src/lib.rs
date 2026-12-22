@@ -56,6 +56,10 @@ pub const INIT_ERROR: &str = "Authentication error";
 /// lock conversation (a 30 s backend phase, then a cancel of at most
 /// about 10 s), so it only catches a wait nothing else will end.
 pub const LOCK_STALL_RESET_MS: u64 = 45_000;
+/// authServicesLegacy.js `FINGERPRINT_READY_TIMEOUT_MS`: how long the
+/// reader must have been waiting before the prompt names fingerprint as a
+/// method running in the background.
+pub const FINGERPRINT_READY_TIMEOUT_MS: u64 = 500;
 
 /// userVerifier.js `MessageType`, in priority order (`NONE` is a hidden
 /// message: `None` text).
@@ -226,6 +230,11 @@ pub struct View {
     pub entry: bool,
     /// The entry's hint is a question's (`clear()` blanks it otherwise).
     pub hinted: bool,
+    /// Fingerprint runs beside the prompt (authServicesLegacy.js
+    /// `_setFingerprintReady`): the one mechanism GNOME lists as a
+    /// background method (`RoleProperties` without `selectable`) in the
+    /// unlock dialog's `AuthMenuButtonIndicator`.
+    pub background_fingerprint: bool,
 }
 
 /// One-shot work for the widgets.
@@ -295,6 +304,11 @@ pub struct AuthMachine {
     fingerprint_problem: bool,
     /// Fingerprint said Unavailable: no hint, no restart until a reset.
     fingerprint_unavailable: bool,
+    /// authServicesLegacy.js `mechanism.ready`: the reader waits beside
+    /// the prompt. Soft resets keep it.
+    fingerprint_ready: bool,
+    /// The [`FINGERPRINT_READY_TIMEOUT_MS`] wait before it, by timer token.
+    fingerprint_ready_wait: Option<u64>,
     /// Password said Unavailable this lock cycle: single-password unlock.
     legacy: bool,
     legacy_pending: Option<u64>,
@@ -356,6 +370,8 @@ impl AuthMachine {
             password_problem: false,
             fingerprint_problem: false,
             fingerprint_unavailable: false,
+            fingerprint_ready: false,
+            fingerprint_ready_wait: None,
             legacy: false,
             legacy_pending: None,
             retiring: Vec::new(),
@@ -401,6 +417,7 @@ impl AuthMachine {
             loading: self.loading,
             entry: self.entry,
             hinted: self.hinted,
+            background_fingerprint: self.fingerprint_ready,
         }
     }
 
@@ -592,6 +609,7 @@ impl AuthMachine {
         self.preemptive_input = false;
         self.resume_wanted = false;
         self.fingerprint_unavailable = false;
+        self.set_fingerprint_ready(false);
         self.clear_message_queue();
         self.drop_waiters();
         self.clear_entry();
@@ -667,9 +685,11 @@ impl AuthMachine {
                     MessageKind::Hint,
                     false,
                 );
+                self.await_fingerprint_ready();
             }
             (AuthService::Fingerprint, AuthEvent::Unavailable) => {
                 self.fingerprint_unavailable = true;
+                self.set_fingerprint_ready(false);
                 self.filter_service_messages(host, service, MessageKind::Error);
                 if self.shown == Some((AuthService::Fingerprint, MessageKind::Hint)) {
                     self.message = None;
@@ -740,6 +760,7 @@ impl AuthMachine {
             }
             AuthService::Fingerprint => {
                 self.fingerprint = None;
+                self.fingerprint_ready_wait = None;
                 (
                     std::mem::take(&mut self.fingerprint_problem),
                     self.fingerprint_unavailable,
@@ -808,6 +829,8 @@ impl AuthMachine {
             {
                 self.soft_restart(host);
             }
+        } else if self.fingerprint_ready_wait == Some(token) {
+            self.set_fingerprint_ready(true);
         } else if self.stall == Some(token) {
             self.stall = None;
             if self.stalled() {
@@ -939,7 +962,36 @@ impl AuthMachine {
         }
         self.password_problem = false;
         self.fingerprint_problem = false;
+        self.fingerprint_ready_wait = None;
         self.begin_wanted = false;
+    }
+
+    /// authServicesLegacy.js `_handleOnConversationStarted`: fingerprint
+    /// counts as ready 500 ms after its conversation started. Here the
+    /// wait starts with the first scan: the compositor also begins the
+    /// service without a reader or enrolled prints and only then says it
+    /// is unavailable, where GNOME looked for a reader beforehand.
+    fn await_fingerprint_ready(&mut self) {
+        if self.fingerprint_ready || self.fingerprint_ready_wait.is_some() {
+            return;
+        }
+        let token = self.token();
+        self.fingerprint_ready_wait = Some(token);
+        self.effects.push(Effect::Timer {
+            token,
+            ms: FINGERPRINT_READY_TIMEOUT_MS,
+        });
+    }
+
+    /// authServicesLegacy.js `_setFingerprintReady`.
+    fn set_fingerprint_ready(&mut self, ready: bool) {
+        self.fingerprint_ready_wait = None;
+        if self.fingerprint_ready != ready {
+            self.fingerprint_ready = ready;
+            self.effects.push(Effect::Trace(format!(
+                "lock auth method service=fingerprint ready={ready}"
+            )));
+        }
     }
 
     /// authPrompt.js `begin`; the services start once every cancelled
@@ -979,6 +1031,8 @@ impl AuthMachine {
                 self.fingerprint = Some(id);
                 self.trace_begin(AuthService::Fingerprint, id);
             }
+        } else {
+            self.set_fingerprint_ready(false);
         }
     }
 
@@ -2257,6 +2311,79 @@ mod tests {
             services,
             vec![AuthService::Password, AuthService::Fingerprint]
         );
+    }
+
+    /// authServicesLegacy.js `_handleOnConversationStarted` and
+    /// `_setFingerprintReady`: the method shows once the reader has waited
+    /// 500 ms, stays over a soft reset, and goes with the service or the
+    /// prompt.
+    #[test]
+    fn background_fingerprint_shows_while_the_reader_is_ready() {
+        let scan = AuthEvent::FingerprintScan { swipe: false };
+        let ready_timer = |m: &mut AuthMachine| {
+            timers(&m.take_effects())
+                .into_iter()
+                .find(|(_, ms)| *ms == FINGERPRINT_READY_TIMEOUT_MS)
+                .map(|(token, _)| token)
+        };
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (pw, fp) = started(&mut m, &host);
+        assert!(!m.view().background_fingerprint);
+        assert_eq!(ready_timer(&mut m), None, "no reader is waiting yet");
+        m.event(&host, fp, FP, &scan);
+        assert!(!m.view().background_fingerprint, "not before 500 ms");
+        let token = ready_timer(&mut m).unwrap();
+        m.event(&host, fp, FP, &scan);
+        assert_eq!(ready_timer(&mut m), None, "one timer at a time");
+        m.timeout(&host, token);
+        assert!(m.view().background_fingerprint);
+        assert!(traces(&m.take_effects())
+            .contains(&"lock auth method service=fingerprint ready=true".to_owned()));
+
+        // A soft reset (Back, a wrong password) keeps the mechanism.
+        m.restart(&host);
+        assert!(m.view().background_fingerprint);
+        m.result(&host, pw, false);
+        m.result(&host, fp, false);
+        let fp = host.begins().last().unwrap().1;
+        host.take();
+
+        // Max tries, or no enrolled prints: the service is unavailable.
+        m.event(&host, fp, FP, &AuthEvent::Unavailable);
+        assert!(!m.view().background_fingerprint);
+        assert!(traces(&m.take_effects())
+            .contains(&"lock auth method service=fingerprint ready=false".to_owned()));
+        m.result(&host, fp, false);
+
+        // The clock takes the prompt, its methods and a pending timer.
+        for landed in [false, true] {
+            let host = Fake::new();
+            let mut m = AuthMachine::new(1.0);
+            let (_, fp) = started(&mut m, &host);
+            m.event(&host, fp, FP, &scan);
+            let token = ready_timer(&mut m).unwrap();
+            if landed {
+                m.timeout(&host, token);
+            }
+            assert!(m.cancel(&host));
+            m.timeout(&host, token);
+            assert!(!m.view().background_fingerprint);
+        }
+    }
+
+    #[test]
+    fn a_fingerprint_that_ends_before_it_is_ready_never_shows() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (_, fp) = started(&mut m, &host);
+        m.event(&host, fp, FP, &AuthEvent::FingerprintScan { swipe: false });
+        let pending = timers(&m.take_effects());
+        m.result(&host, fp, false);
+        for (token, _) in pending {
+            m.timeout(&host, token);
+        }
+        assert!(!m.view().background_fingerprint);
     }
 
     #[test]

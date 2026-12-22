@@ -103,9 +103,8 @@ pub fn switch_user_visible(allowed: bool, facts: &SeatFacts, locked: bool) -> bo
 }
 
 /// The unlock dialog's other-user button (unlockDialog.js
-/// `_otherUserButton`): its accessible name and symbolic icon.
+/// `_otherUserButton`): its accessible name; it shows [`LABEL`].
 pub const OTHER_USER_LABEL: &str = "Log in as another user";
-pub const OTHER_USER_ICON: &str = "system-users-symbolic";
 
 /// unlockDialog.js `_updateUserSwitchVisibility`: the user manager can
 /// switch, `org.gnome.desktop.screensaver user-switch-enabled` is on and

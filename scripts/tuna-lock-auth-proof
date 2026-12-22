@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tuna-lock-auth-proof: multi-step and fingerprint authentication on the
-# lock screen in the nested session (#366, ledger P-LK-02).
+# lock screen in the nested session (#366, ledger P-LK-02), its
+# auth-method indicator and its other-user button (#1454, P-AN-10).
 #
 # Usage:
 #   scripts/tuna-lock-auth-proof [--display :N] [--artifacts DIR]
@@ -16,7 +17,10 @@
 # service (#1162 F5) is scripts/lib/tuna-pam-fprint.c, pam_fprintd's loop
 # over fprintd's D-Bus API, then an account stack the proof can expire.
 # fprintd is scripts/lib/tuna-fprintd-mock.py on a private bus handed to
-# the compositor only as DBUS_SYSTEM_BUS_ADDRESS. GNOME 51's behaviour:
+# the compositor only as DBUS_SYSTEM_BUS_ADDRESS. The session runs as a
+# hardware one (TUNA_SESSION_KIND), which offers user switching;
+# scripts/lib/tuna-seat-mock.py brings logind's seat and AccountsService
+# to the same bus for the last case only. GNOME 51's behaviour:
 # https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/gdm/authPrompt.js
 # https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/gdm/authServicesLegacy.js
 # https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/unlockDialog.js
@@ -50,6 +54,15 @@
 #   G-LOCK-AUTH-NO-PRINTS
 #     F-NO-PRINTS   without enrolled prints there is no hint and no claim;
 #                   the password unlocks
+#   G-LOCK-AUTH-METHOD
+#     M-AUTH-METHOD the bottom-left indicator names fingerprint while the
+#                   reader waits beside the prompt; it is absent on the
+#                   clock, after max tries and without enrolled prints
+#   G-LOCK-OTHER-USER
+#     S-OTHER-USER  no button without a seat that can switch; with one,
+#                   "Log in as another user" shows bottom right with the
+#                   prompt; a click activates GDM's login session on the
+#                   seat, brings the clock back and stays locked
 #   G-LOCK-AUTH-HYGIENE
 #     Z-HYGIENE     no secret in any log; no panic; the compositor's
 #                   `lock conversation` trace is one JSON object per line
@@ -74,7 +87,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,59p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,72p' "$0"; exit 0 ;;
         *) echo "tuna-lock-auth-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -84,9 +97,11 @@ LOG="$ARTIFACTS/nested.log"
 ASSERTIONS="$ARTIFACTS/assertions.txt"
 CSTATE="$ARTIFACTS/compositor-state.json"
 FP_LOG="$ARTIFACTS/fprintd-calls.jsonl"
+SEAT_LOG="$ARTIFACTS/seat-calls.jsonl"
 : >"$ASSERTIONS"
 : >"$LOG"
 : >"$FP_LOG"
+: >"$SEAT_LOG"
 rm -f "$ARTIFACTS/receipt.json" "$CSTATE" "$ARTIFACTS/pam-otp-sha256.txt" "$ARTIFACTS/pam-fprint-sha256.txt" "$ARTIFACTS"/*.png "$ARTIFACTS"/a11y-*.json
 PY=/usr/bin/python3
 [ -x "$PY" ] || PY=python3
@@ -125,6 +140,7 @@ XVFB_PID=""
 ATSPI_PID=""
 SYSBUS_PID=""
 MOCK_PID=""
+SEAT_PID=""
 COMPOSITOR_PID=""
 CURRENT_CASE="SETUP"
 FAILED_CASE=""
@@ -138,6 +154,8 @@ ledger_id() {
         X-*) echo G-LOCK-AUTH-FPRINT-EXPIRED ;;
         E-*) echo G-LOCK-AUTH-FPRINT-MAXTRIES ;;
         F-*) echo G-LOCK-AUTH-NO-PRINTS ;;
+        M-*) echo G-LOCK-AUTH-METHOD ;;
+        S-*) echo G-LOCK-OTHER-USER ;;
         Z-*) echo G-LOCK-AUTH-HYGIENE ;;
         *) echo "G-LOCK-AUTH-$1" ;;
     esac
@@ -188,6 +206,7 @@ finish() {
     # their buses are still there; then the buses and services.
     stop_pid "$COMPOSITOR_PID"
     stop_pid "$MOCK_PID"
+    stop_pid "$SEAT_PID"
     stop_pid "$SYSBUS_PID"
     stop_pid "$ATSPI_PID"
     stop_pid "$XVFB_PID"
@@ -243,6 +262,7 @@ receipt = {
                              if (out / 'pam-fprint-sha256.txt').exists() else None),
     'fixtures': {name: sha(root / name) for name in (
         'scripts/tuna-lock-auth-proof', 'scripts/lib/tuna-fprintd-mock.py',
+        'scripts/lib/tuna-seat-mock.py',
         'scripts/lib/tuna-pam-otp.c', 'scripts/lib/tuna-pam-fprint.c',
         'scripts/lib/tuna-proof-session-launch')},
     'bin_dir': str(bins), 'cases': cases,
@@ -250,12 +270,14 @@ receipt = {
                 'leftover_pids': (out / 'leftover-pids.txt').read_text().split()},
     'scope': 'nested winit session on Xvfb; PAM via pam_wrapper (tuna-lock: pam_matrix + '
              'tuna-pam-otp; tuna-lock-fingerprint: tuna-pam-fprint + an expirable account '
-             'stack), fprintd via a D-Bus mock on a private bus; real compositor, private '
+             'stack), fprintd, logind\'s seat and AccountsService via D-Bus mocks on a '
+             'private bus; real compositor, private '
              'PAM helpers, shell, GTK widgets, X11 input and AT-SPI',
     'not_covered': ['the legacy single-password fallback (password service Unavailable)',
                     'real fprintd/libfprint hardware and polkit',
                     'installed PAM stacks (pam_unix, pam_fprintd itself, OTP modules)',
-                    'smartcard and web login'],
+                    'smartcard and web login',
+                    'a real seat switch to GDM (ActivateSessionOnSeat is recorded, not run)'],
 }
 (out / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
 RECEIPT
@@ -370,6 +392,15 @@ dump() {
 }
 showing() { jq -e --arg n "$2" 'any(.[]; .name == $n and .showing)' "$ARTIFACTS/a11y-$1.json" >/dev/null; }
 hidden() { ! showing "$@"; }
+# corner DUMP NAME left|right: the node's centre is in that bottom corner of
+# the lock window (the outer third, the lowest quarter).
+corner() {
+    jq -e --arg n "$2" --arg side "$3" --argjson w "$WIDTH" --argjson h "$HEIGHT" '
+        first(.[] | select(.name == $n and .showing and .bounds != null)) | .bounds |
+        (.[0] + .[2] / 2) as $x | (.[1] + .[3] / 2) as $y |
+        $y > $h * 3 / 4 and (if $side == "left" then $x < $w / 3 else $x > $w * 2 / 3 end)' \
+        "$ARTIFACTS/a11y-$1.json" >/dev/null
+}
 shot() {
     geom="$(xdotool getwindowgeometry --shell "$WID")"
     gx="$(echo "$geom" | sed -n 's/^X=//p')"
@@ -412,6 +443,9 @@ OTP_INFO="A verification code was sent to your device"
 GENERIC_FAILURE="Sorry, password authentication didn’t work. Please try again."
 NO_MATCH="Failed to match fingerprint"
 MAX_TRIES="You reached the maximum fingerprint authentication attempts, please try another method"
+AUTH_METHODS="Background Authentication Methods"
+AUTH_METHOD="Unlock with fingerprint"
+OTHER_USER="Log in as another user"
 ACCOUNT_EXPIRED="Your account was given a time limit that’s now passed."
 
 # The password service's newest event is an unanswered step-1 Password
@@ -568,7 +602,7 @@ chmod 600 "$RUN_PRIV/pam/services/tuna-lock-fingerprint"
     sha256sum "$BIN_DIR/tuna-compositor" "$BIN_DIR/tuna-shell-gtk"
 } >"$ARTIFACTS/manifest.txt"
 
-env DBUS_SYSTEM_BUS_ADDRESS="$SYS_ADDR" TUNA_LOCK_TRACE=1 TUNA_PROOF_BIN_DIR="$BIN_DIR" \
+env DBUS_SYSTEM_BUS_ADDRESS="$SYS_ADDR" TUNA_SESSION_KIND=hardware TUNA_LOCK_TRACE=1 TUNA_PROOF_BIN_DIR="$BIN_DIR" \
     LD_PRELOAD="$PAM_WRAPPER_LIB" PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR="$RUN_PRIV/pam/services" \
     RUST_BACKTRACE=1 \
     "$ROOT/scripts/lib/tuna-proof-session-launch" 0 "$ROOT" "tuna-lock-auth-$$" >>"$LOG" 2>&1 &
@@ -843,6 +877,7 @@ still_locked 0 || fail E-MAX-TRIES "max tries unlocked the session"
 dump E-2-after
 shot E-2-after
 showing E-2-after "Password" || fail E-MAX-TRIES "the prompt went back to the clock after max tries"
+hidden E-2-after "$AUTH_METHOD" || fail E-MAX-TRIES "the auth-method indicator still names fingerprint after max tries"
 hidden E-2-after "$MAX_TRIES" || fail E-MAX-TRIES "the maximum-attempts message outstayed its read time"
 # The rest of the password completes what was typed before max tries.
 m2="$(mark)"
@@ -867,6 +902,7 @@ sleep 2
 dump F-1-password
 shot F-1-password
 hidden F-1-password "$HINT_PRESS" || fail F-NO-PRINTS "a fingerprint hint shows without enrolled prints"
+hidden F-1-password "$AUTH_METHOD" || fail F-NO-PRINTS "the auth-method indicator names fingerprint without enrolled prints"
 tnone "$m" "message type=hint text=$HINT_PRESS" || fail F-NO-PRINTS "a fingerprint hint was traced"
 case " $(fp_calls "$f") " in *" Claim "*) fail F-NO-PRINTS "fprintd was claimed without enrolled prints" ;; esac
 fp_detail="the shell did not begin fingerprint"
@@ -880,6 +916,80 @@ fi
 to_code_step
 unlock_with_code
 pass F-NO-PRINTS "no enrolled prints: no hint, no claim ($fp_detail); password and code unlock"
+
+# --- M: the auth-method indicator ---------------------------------------
+# unlockDialog.js _authIndicatorButton: fingerprint is the one mechanism
+# the user does not select, listed while its reader is ready
+# (authServicesLegacy.js _setFingerprintReady, 500 ms after it started).
+# E and F above check that it goes after max tries and without prints.
+CURRENT_CASE=M-AUTH-METHOD
+fp SetEnrolled true >/dev/null
+lock_session
+dump M-0-clock
+hidden M-0-clock "$AUTH_METHOD" || fail M-AUTH-METHOD "the indicator shows over the clock"
+m="$(mark)"
+lift
+twait "$m" "method service=fingerprint ready=true" 20 >/dev/null ||
+    fail M-AUTH-METHOD "fingerprint never became ready beside the prompt"
+sleep 0.8
+dump M-1-ready
+shot M-1-ready
+showing M-1-ready "Password" || fail M-AUTH-METHOD "the prompt is not asking for the Password"
+showing M-1-ready "$AUTH_METHODS" || fail M-AUTH-METHOD "no '$AUTH_METHODS' on screen"
+showing M-1-ready "$AUTH_METHOD" || fail M-AUTH-METHOD "'$AUTH_METHOD' is not on screen"
+corner M-1-ready "$AUTH_METHOD" left || fail M-AUTH-METHOD "the indicator is not at the bottom left"
+hidden M-1-ready "$OTHER_USER" || fail M-AUTH-METHOD "'$OTHER_USER' shows without a seat that can switch"
+m2="$(mark)"
+xdotool key Escape
+twait "$m2" "method service=fingerprint ready=false" 10 >/dev/null ||
+    fail M-AUTH-METHOD "Escape to the clock kept the method"
+sleep 1
+dump M-2-clock
+hidden M-2-clock "$AUTH_METHOD" || fail M-AUTH-METHOD "the indicator is still showing on the clock"
+still_locked 0 || fail M-AUTH-METHOD "the session unlocked"
+pass M-AUTH-METHOD "'$AUTH_METHOD' ('$AUTH_METHODS') shows bottom left once the reader waits beside the prompt; absent on the clock, after max tries and without enrolled prints"
+
+# --- S: the other-user button -------------------------------------------
+# unlockDialog.js _updateUserSwitchVisibility and _otherUserClicked. The
+# session is still locked, on the clock, and had no logind so far (M above
+# saw no button); the seat appears live.
+CURRENT_CASE=S-OTHER-USER
+"$PY" "$ROOT/scripts/lib/tuna-seat-mock.py" --address "$SYS_ADDR" --log "$SEAT_LOG" \
+    >"$ARTIFACTS/seat-mock.out" 2>"$ARTIFACTS/seat-mock.err" &
+SEAT_PID=$!
+for _ in $(seq 1 50); do grep -q '^tuna-seat-mock: ready' "$ARTIFACTS/seat-mock.out" && break; sleep 0.1; done
+grep -q '^tuna-seat-mock: ready' "$ARTIFACTS/seat-mock.out" || fail S-OTHER-USER "the seat mock did not start"
+seat_until() {
+    for _ in $(seq 1 50); do jq -es "any(.[]; $1)" "$SEAT_LOG" >/dev/null 2>&1 && return 0; sleep 0.2; done
+    return 1
+}
+seat_until '.member == "GetSeat" and .args == ["seat0"]' || fail S-OTHER-USER "the shell did not read the new seat"
+m="$(mark)"
+lift
+await_step1 20 || fail S-OTHER-USER "the prompt is not asking for the Password"
+sleep 0.8
+dump S-1-prompt
+shot S-1-prompt
+showing S-1-prompt "$OTHER_USER" || fail S-OTHER-USER "'$OTHER_USER' is not showing with a seat that can switch"
+corner S-1-prompt "$OTHER_USER" right || fail S-OTHER-USER "the button is not at the bottom right"
+jq -es 'any(.[]; .member == "ActivateSessionOnSeat") | not' "$SEAT_LOG" >/dev/null ||
+    fail S-OTHER-USER "the seat switched before the click"
+click_node S-1-prompt "$OTHER_USER" || fail S-OTHER-USER "the button has no on-screen bounds to click"
+seat_until '.member == "ActivateSessionOnSeat" and .args == ["c5", "seat0"] and .outcome == "ok"' ||
+    fail S-OTHER-USER "the click did not activate GDM's login session on seat0"
+twait_with -Fx "$m" "tuna-shell-gtk: switch user: activated login session c5" 10 >/dev/null ||
+    fail S-OTHER-USER "the shell did not report the switch"
+still_locked 1 || fail S-OTHER-USER "switching users unlocked the session"
+dump S-2-switched
+shot S-2-switched
+hidden S-2-switched "Password" || fail S-OTHER-USER "the prompt was not cancelled by the switch"
+[ "$(jq -s '[.[] | select(.member == "ActivateSessionOnSeat")] | length' "$SEAT_LOG")" = 1 ] ||
+    fail S-OTHER-USER "one click switched more than once"
+# Back from the login screen: the password still unlocks this session.
+lift
+to_code_step
+unlock_with_code
+pass S-OTHER-USER "no button without a seat; '$OTHER_USER' shows bottom right once seat0 can switch; a click calls logind ActivateSessionOnSeat(c5, seat0) for GDM's login session, cancels the prompt and stays locked; password and code then unlock"
 
 # --- Z: hygiene ---------------------------------------------------------
 CURRENT_CASE=Z-HYGIENE
