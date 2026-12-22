@@ -11341,7 +11341,7 @@ fn mosaic_shrinks_the_least_recently_used_window_first() {
     assert!(f.manager.resize_window(f.id_b, 800, 600));
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
-    f.manager.set_mosaic(true);
+    f.manager.set_mosaic(&f.comp.state, true);
     f.manager.reconcile(&mut f.comp.state);
     let summary = f.manager.mosaic_summary();
     assert_eq!(summary["overflow"], serde_json::json!([]), "{summary}");
