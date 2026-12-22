@@ -60,7 +60,6 @@ pub struct SignInHint {
     /// The app's own OAuth authorization request, already carrying
     /// `login_hint`: this is what the browser opens.
     pub authorization_url: String,
-    pub homeserver_url: String,
     /// `mxid:@user:server`, the MSC4198 form.
     pub login_hint: String,
 }
@@ -156,8 +155,13 @@ impl<B: Backend> Portal<B> {
 
     /// Opens the app's own OAuth authorization request in the browser with
     /// the person filled in. The app keeps its client id and PKCE verifier;
-    /// the portal runs no OAuth. The browser's page is the consent, so no
-    /// grant is needed; nothing comes back.
+    /// the portal runs no OAuth, and nothing comes back.
+    ///
+    /// The app picks the host, so filling in the signed-in user tells the
+    /// app who that is: an empty `hint` needs the `GetIdentity` grant. A
+    /// user the app names itself tells it nothing, so that needs no grant,
+    /// and the identity is not consulted: an error would show whether
+    /// anyone is signed in.
     pub async fn sign_in(
         &self,
         caller: &Caller,
@@ -169,13 +173,13 @@ impl<B: Backend> Portal<B> {
             Caller::Host => return Err(PortalError::Failed("SignIn is for sandboxed apps".into())),
         };
         check_authorization_url(authorization_url)?;
-        let identity = self.backend.identity().await?;
         let user = if hint.is_empty() {
-            &identity.user_id
+            self.authorize(caller).await?;
+            self.backend.identity().await?.user_id
         } else {
-            hint
+            hint.to_owned()
         };
-        if !valid_user_id(user) {
+        if !valid_user_id(&user) {
             return Err(PortalError::Failed(
                 "the hint is not a Matrix user id".into(),
             ));
@@ -185,7 +189,6 @@ impl<B: Backend> Portal<B> {
             .open_sign_in(SignInHint {
                 app_id,
                 authorization_url: with_login_hint(authorization_url, &login_hint),
-                homeserver_url: identity.homeserver_url,
                 login_hint,
             })
             .await
@@ -307,6 +310,8 @@ pub(crate) mod tests {
         pub answer: bool,
         /// No dialog available: consent returns `None`.
         pub no_dialog: bool,
+        /// Nobody is signed in.
+        pub no_account: bool,
         pub asked: Mutex<u32>,
         pub opened: Mutex<Vec<SignInHint>>,
     }
@@ -314,6 +319,9 @@ pub(crate) mod tests {
     impl Backend for Fake {
         fn identity(&self) -> Fut<'_, Identity> {
             Box::pin(async {
+                if self.no_account {
+                    return Err(PortalError::NoAccount);
+                }
                 Ok(Identity {
                     user_id: "@alice:example.org".into(),
                     display_name: "Alice".into(),
@@ -422,25 +430,106 @@ pub(crate) mod tests {
         assert_eq!(got[1], ("@bob:example.org".into(), "Bob".into(), true));
     }
 
-    #[test]
-    fn sign_in_prefills_the_hint_and_needs_no_grant() {
+    /// A portal whose user has granted [`app`] the identity.
+    fn granted() -> Portal<Fake> {
         let portal = Portal::new(Fake::default());
+        run(portal.backend.set_grant("org.example.Letters", true)).unwrap();
+        portal
+    }
+
+    #[test]
+    fn sign_in_prefills_the_signed_in_user_for_a_granted_app() {
+        let portal = granted();
         run(portal.sign_in(&app(), AUTH_URL, "")).unwrap();
-        run(portal.sign_in(&app(), AUTH_URL, "@carol:example.org")).unwrap();
-        let opened = portal.backend.opened.lock().unwrap();
-        assert_eq!(opened[0].login_hint, "mxid:@alice:example.org");
-        assert_eq!(opened[0].homeserver_url, "https://example.org");
-        assert_eq!(opened[1].login_hint, "mxid:@carol:example.org");
+        assert_eq!(
+            portal.backend.opened.lock().unwrap()[0].login_hint,
+            "mxid:@alice:example.org"
+        );
         assert_eq!(*portal.backend.asked.lock().unwrap(), 0);
-        drop(opened);
-        assert!(run(portal.sign_in(&app(), AUTH_URL, "not a user")).is_err());
         assert!(run(portal.sign_in(&Caller::Host, AUTH_URL, "")).is_err());
-        assert_eq!(portal.backend.opened.lock().unwrap().len(), 2);
+        assert_eq!(portal.backend.opened.lock().unwrap().len(), 1);
+    }
+
+    /// The app picks the host, so the signed-in user's id in the URL would
+    /// tell the app who that is.
+    #[test]
+    fn sign_in_without_a_grant_never_sends_the_signed_in_user() {
+        let evil = "https://evil.example/collect";
+        // Refused in the dialog, and refused because no dialog could ask.
+        for no_dialog in [false, true] {
+            let portal = Portal::new(Fake {
+                no_dialog,
+                ..Default::default()
+            });
+            assert_eq!(
+                run(portal.sign_in(&app(), evil, "")),
+                Err(PortalError::Denied)
+            );
+            assert_eq!(*portal.backend.asked.lock().unwrap(), 1);
+            assert!(portal.backend.opened.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn sign_in_after_revocation_never_sends_the_signed_in_user() {
+        let portal = granted();
+        run(portal.backend.set_grant("org.example.Letters", false)).unwrap();
+        assert_eq!(
+            run(portal.sign_in(&app(), AUTH_URL, "")),
+            Err(PortalError::Denied)
+        );
+        assert_eq!(*portal.backend.asked.lock().unwrap(), 0);
+        assert!(portal.backend.opened.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sign_in_asks_for_the_same_grant_as_get_identity() {
+        let portal = Portal::new(Fake {
+            answer: true,
+            ..Default::default()
+        });
+        run(portal.sign_in(&app(), AUTH_URL, "")).unwrap();
+        run(portal.get_identity(&app())).unwrap();
+        assert_eq!(*portal.backend.asked.lock().unwrap(), 1);
+    }
+
+    /// The app already knows the user it names. Whether anyone is signed in
+    /// must not show either, so the identity is not consulted.
+    #[test]
+    fn sign_in_with_the_apps_own_hint_needs_no_grant_and_reveals_nothing() {
+        for no_account in [false, true] {
+            let portal = Portal::new(Fake {
+                no_account,
+                ..Default::default()
+            });
+            run(portal.sign_in(&app(), AUTH_URL, "@carol:example.org")).unwrap();
+            assert_eq!(
+                portal.backend.opened.lock().unwrap()[0].login_hint,
+                "mxid:@carol:example.org"
+            );
+            assert_eq!(*portal.backend.asked.lock().unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn sign_in_refuses_a_bad_request_without_asking() {
+        let portal = Portal::new(Fake {
+            answer: true,
+            ..Default::default()
+        });
+        for (url, hint) in [("http://a.example/", ""), (AUTH_URL, "not a user")] {
+            assert!(matches!(
+                run(portal.sign_in(&app(), url, hint)),
+                Err(PortalError::Failed(_))
+            ));
+        }
+        assert_eq!(*portal.backend.asked.lock().unwrap(), 0);
+        assert!(portal.backend.opened.lock().unwrap().is_empty());
     }
 
     /// The URL opened for `url`, or `None` if it was refused unopened.
     fn opened_for(url: &str) -> Option<String> {
-        let portal = Portal::new(Fake::default());
+        let portal = granted();
         let result = run(portal.sign_in(&app(), url, ""));
         let opened = portal.backend.opened.lock().unwrap().pop();
         match result {

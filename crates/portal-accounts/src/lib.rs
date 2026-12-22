@@ -8,7 +8,8 @@
 //! grants in the permission store and queries `org.tunaos.Identity1`;
 //! consent asks through the desktop Access dialog, and an app without a
 //! grant is refused if no verdict can be obtained. `SignIn` opens the app's
-//! own OAuth authorization request in the browser with the person filled in.
+//! own OAuth authorization request in the browser with the person filled in;
+//! filling in the signed-in user needs the same grant as `GetIdentity`.
 //! Follow-ups: the Settings → Apps revocation row (in tuna-os/ohio), D-Bus
 //! activation packaging, and the Flatpak test-app proof journey.
 

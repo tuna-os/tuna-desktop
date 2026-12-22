@@ -704,13 +704,26 @@ mod tests {
     const AUTH_URL: &str = "https://auth.example.org/authorize?client_id=app&code_challenge=c";
 
     #[test]
-    fn sign_in_opens_the_prefilled_url_and_replies_with_nothing() {
+    fn sign_in_opens_the_prefilled_url_once_granted_and_replies_with_nothing() {
         let open = FakeOpenUri::default();
-        let (b, server) = backend("bound", FakeStore::default());
+        let store = FakeStore::default();
+        let (b, server) = backend("bound", store.clone());
         zbus::block_on(server.object_server().at(DESKTOP_PATH, open.clone())).unwrap();
         let portal = crate::core::Portal::new(b);
         let app = crate::caller::Caller::Flatpak("org.example.App".into());
 
+        // No grant and no dialog to ask with: the user's id goes nowhere.
+        assert_eq!(
+            zbus::block_on(portal.sign_in(&app, AUTH_URL, "")),
+            Err(PortalError::Denied)
+        );
+        assert!(open.calls.lock().unwrap().is_empty());
+
+        store
+            .rows
+            .lock()
+            .unwrap()
+            .insert("org.example.App".into(), encode_grant(true));
         let reply: Result<(), _> = zbus::block_on(portal.sign_in(&app, AUTH_URL, ""));
         assert_eq!(reply, Ok(()));
         let want = (
@@ -742,7 +755,7 @@ mod tests {
             }
             let portal = crate::core::Portal::new(b);
             assert!(matches!(
-                zbus::block_on(portal.sign_in(&app, AUTH_URL, "")),
+                zbus::block_on(portal.sign_in(&app, AUTH_URL, "@a:example.org")),
                 Err(PortalError::Failed(_))
             ));
         }

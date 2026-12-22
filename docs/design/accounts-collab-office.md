@@ -460,7 +460,7 @@ does in tuna-desktop. Flatpak apps reach it with
 |---|---|---|
 | `GetIdentity()` | Matrix user id, display name, avatar, homeserver URL, p2panda public key | Once per app, kept in the permission store and revocable (a Settings → Apps row is part of phase 3) |
 | `ResolveCollaborators([keys or user ids])` | for each one: user id, display name, `verified` | Same grant as `GetIdentity` |
-| `SignIn(authorization_url, hint)` | nothing; opens the app's **own** OAuth authorization request (its client id and PKCE, for its own device) in the browser, with the user prefilled as an MSC4198 `login_hint` where the server supports it. `hint` is a Matrix user id; empty means the signed-in user | The browser's sign-in page is the consent |
+| `SignIn(authorization_url, hint)` | nothing; opens the app's **own** OAuth authorization request (its client id and PKCE, for its own device) in the browser, with the user prefilled as an MSC4198 `login_hint` where the server supports it. `hint` is a Matrix user id; empty means the signed-in user | Empty `hint`: same grant as `GetIdentity`. A user the app names itself: none; the browser's sign-in page is the consent |
 
 It never returns a token, the identity's private key, or another app's
 data. That follows the maintainer's concern in GOA #438 and ADR 0013's
@@ -469,7 +469,10 @@ data. That follows the maintainer's concern in GOA #438 and ADR 0013's
 It refuses an authorization URL that is not `https://`, has no host, is
 longer than 4096 bytes, has a fragment or an unencoded character, or already
 carries a `login_hint`, `access_token`, `refresh_token`, `token` or
-`password` parameter.
+`password` parameter. The app chooses the host that receives the
+`login_hint`, so the portal fills in the signed-in user only for an app that
+holds the `GetIdentity` grant; otherwise any app could learn who is signed in
+by opening a page of its own.
 
 Once it has been used in Tuna, the method set becomes a proposal to
 xdg-desktop-portal, coordinated with Modal's Contacts portal so that there
