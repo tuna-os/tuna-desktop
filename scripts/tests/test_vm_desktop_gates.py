@@ -1,5 +1,6 @@
 """Harness logic of the installed desktop gates (V-CURSOR, V-APP-POPOVER,
-V-WINDOW-BUTTONS, V-MINIMIZE-ANIMATION, V-TRAY, V-XWAYLAND, V-MULTI-OUTPUT).
+V-WINDOW-BUTTONS, V-MINIMIZE-ANIMATION, V-TRAY, V-A11Y-CLIENT, V-NIGHT-LIGHT,
+V-XWAYLAND, V-MULTI-OUTPUT).
 
 Synthetic compositor snapshots and fake guest transports only: no guest, GTK
 or framebuffer qualification; the marlin-vm lane proves the gates.
@@ -12,6 +13,7 @@ import io
 import json
 import os
 import pwd
+import re
 import sys
 import tempfile
 import time
@@ -289,6 +291,111 @@ class Pixels(unittest.TestCase):
         self.assertEqual(gates.clip([-10, 790, 100, 100]), [0, 790, 90, 10])
         with self.assertRaises(gates.GateError):
             gates.changed_pixels(left, (4, 4, bytes(48)), [0, 0, 1, 1])
+
+    def test_installed_night_light_pixels_match_gnome_reference_for_window_and_cursor(self):
+        width, height = 12, 6
+        neutral_pixels = bytearray(bytes((204, 102, 51)) * width * height)
+        regions = [
+            {"name": "fixture-window", "kind": "window", "rect": [1, 1, 3, 3],
+             "baseline": [204, 102, 51]},
+            {"name": "rendered-cursor", "kind": "cursor", "rect": [7, 1, 2, 2],
+             "background": [204, 102, 51]},
+        ]
+        reference_colors = {
+            bytes((204, 102, 51)): bytes((204, 69, 18)),
+            bytes((224, 27, 36)): bytes((224, 18, 13)),
+        }
+        for y in range(1, 3):
+            for x in range(7, 9):
+                offset = (y * width + x) * 3
+                neutral_pixels[offset:offset + 3] = bytes((224, 27, 36))
+        neutral = (width, height, bytes(neutral_pixels))
+        warm_pixels = bytearray(neutral[2])
+        for region in regions:
+            x, y, w, h = region["rect"]
+            for row in range(y, y + h):
+                for column in range(x, x + w):
+                    offset = (row * width + column) * 3
+                    source = neutral_pixels[offset:offset + 3]
+                    warm_pixels[offset:offset + 3] = reference_colors[bytes(source)]
+        warm = (width, height, bytes(warm_pixels))
+        self.assertEqual(gates.night_light_pixel_problems(neutral, warm, regions), [])
+
+        wrong_cursor = bytearray(warm[2])
+        wrong_cursor[(1 * width + 7) * 3:(1 * width + 7) * 3 + 3] = bytes((224, 27, 36))
+        wrong = (width, height, bytes(wrong_cursor))
+        self.assertTrue(gates.night_light_pixel_problems(neutral, wrong, regions))
+        self.assertTrue(gates.night_light_pixel_problems(neutral, warm, regions[:1]))
+
+        no_cursor = (width, height, bytes((204, 102, 51)) * width * height)
+        no_cursor_warm = (width, height, bytes((204, 69, 18)) * (width * height))
+        self.assertIn("no visible cursor pixels",
+                      gates.night_light_pixel_problems(no_cursor, no_cursor_warm, regions)[0])
+
+    def test_installed_night_light_gate_is_emitted_and_served_by_the_guest(self):
+        self.assertIn("V-NIGHT-LIGHT", gates.GATES)
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('action == "gates-night-light"', source)
+
+
+class NightLightCleanup(unittest.TestCase):
+    def test_enabled_but_inactive_night_light_restores_its_live_state(self):
+        original = {"enabled": True, "temperature": 2700, "active": False,
+                    "current_temperature": 6500}
+        fixture = {"fixture": {"app_id": "org.tuna.VmGates.nl.main"}}
+        value = {"scene": scene(windows=[{"app_id": fixture["fixture"]["app_id"], "rect": [0, 0, 100, 100]}])}
+        with tempfile.TemporaryDirectory() as out:
+            gate = gates.Gates(None, None, out, lambda *args: None, read_ppm=None)
+            gate.guest = mock.Mock(side_effect=lambda action, *args, **kwargs:
+                                   original if action == "gates-night-light" and args == ("get",)
+                                   else fixture if action == "gates-start" else {})
+            gate.state = mock.Mock(return_value={"scene": {"pointer_position": [82, 50]}})
+            gate.wait_night_light = mock.Mock(side_effect=[value, {}, {}])
+            gate.frame = mock.Mock(side_effect=[(4, 4, bytes(4 * 4 * 3)), (4, 4, bytes(4 * 4 * 3))])
+            gate.move = mock.Mock()
+            gate.save = mock.Mock()
+            with mock.patch.object(gates, "night_light_pixel_problems", return_value=[]) as pixel_check:
+                gate.night_light()
+
+        self.assertEqual(gate.wait_night_light.call_args_list,
+                         [mock.call(False, 6500), mock.call(True, 2700), mock.call(False, 6500)])
+        self.assertIn(mock.call("gates-night-light", "set", "true", "2700"), gate.guest.call_args_list)
+        regions = pixel_check.call_args.args[2]
+        self.assertEqual({region["kind"] for region in regions}, {"window", "cursor"})
+        self.assertEqual(gate.move.call_args_list, [mock.call(82, 50), mock.call(1200, 780)])
+
+
+class GuestNightLightSettings(unittest.TestCase):
+    """The guest helper against the text gsettings and gdbus really print."""
+    def run_helper(self, *args):
+        calls = []
+
+        def call_user(*command, timeout=15):
+            calls.append(command)
+            if command[:2] == ("gsettings", "get"):
+                return {"night-light-enabled": "true", "night-light-temperature": "uint32 2700"}[command[-1]]
+            if command[-1] == "Temperature":
+                return "(<uint32 6500>,)"
+            if command[-1] == "NightLightActive":
+                return "(<false>,)"
+            return "()" if command[0] == "gdbus" else ""
+        scope = guest_scope("night_light_settings")
+        scope.update(call_user=call_user, re=re)
+        return scope["night_light_settings"](*args), calls
+
+    def test_typed_gsettings_temperature_is_parsed_by_every_action(self):
+        for args in (("get",), ("set", "true", "2700"), ("preview",)):
+            with self.subTest(args=args):
+                value, _ = self.run_helper(*args)
+                self.assertEqual(value, {"enabled": True, "temperature": 2700, "active": False,
+                                         "current_temperature": 6500})
+
+    def test_preview_ends_well_inside_the_30_second_cleanup_wait(self):
+        _, calls = self.run_helper("preview")
+        duration = next(int(c[-1]) for c in calls if c[-2].endswith(".NightLightPreview"))
+        # Up to 5 s easing in, then a frame; 5 s easing out after expiry.
+        self.assertGreaterEqual(duration, 15)
+        self.assertLessEqual(duration + 5, 25)
 
 
 class Tray(unittest.TestCase):

@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// The schemas [`input_settings`] reads, in the order of its slice.
-pub const INPUT_SCHEMAS: [&str; 14] = [
+pub const INPUT_SCHEMAS: [&str; 15] = [
     "org.gnome.desktop.input-sources",
     "org.gnome.desktop.peripherals.keyboard",
     "org.gnome.desktop.peripherals.touchpad",
@@ -26,6 +26,7 @@ pub const INPUT_SCHEMAS: [&str; 14] = [
     "org.gnome.desktop.peripherals.trackball",
     "org.gnome.desktop.peripherals.pointingstick",
     TOUCHSCREEN_SCHEMA,
+    CORNER_TILING_SCHEMA,
 ];
 /// GNOME's keyboard accessibility schema.
 pub const KEYBOARD_A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.keyboard";
@@ -33,6 +34,8 @@ pub const KEYBOARD_A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.keyboard";
 pub const MOUSE_A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.mouse";
 /// gnome-settings-daemon's touchscreen schema (orientation lock).
 pub const TOUCHSCREEN_SCHEMA: &str = "org.gnome.settings-daemon.peripherals.touchscreen";
+/// Tuna's opt-in quarter tiling preference.
+pub const CORNER_TILING_SCHEMA: &str = "org.tuna.shell.wm";
 
 /// Tuna's colour-vision filter schema (#1643): `enabled` and `filter`.
 pub const COLOR_FILTER_SCHEMA: &str = "org.tuna.shell.color-filter";
@@ -216,6 +219,11 @@ pub fn input_settings(all: &[Option<gio::Settings>], right_to_left: bool) -> Inp
         out.cursor_theme = iface.string("cursor-theme").to_string();
         out.cursor_size = u32::try_from(iface.int("cursor-size")).unwrap_or(0);
         out.locate_pointer = iface.boolean("locate-pointer");
+    }
+    if let Some(wm) = get(14) {
+        if has(wm, "corner-tiling") {
+            out.workspace_policy.corner_tiling = wm.boolean("corner-tiling");
+        }
     }
     out.right_to_left = right_to_left;
     out.motion = motion_policy(get(4), get(5));
