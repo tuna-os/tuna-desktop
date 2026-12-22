@@ -110,21 +110,27 @@ def bad_step(job):
     return next((step["name"] for step in steps if step.get("conclusion") in BAD), None)
 
 
+def consequence(job, bad):
+    """Whether another of an attempt's bad jobs explains this one."""
+    name, step = job["name"], bad_step(job)
+    broken = {base(other["name"]) for other in bad}
+    if name in GATES:
+        return bool(broken - set(GATES))
+    if step and JOIN_STEP.match(step) and broken.intersection(JOINS.get(name, ())):
+        return True
+    # fail-fast stopped this leg
+    return job["conclusion"] == "cancelled" and "(" in name and any(
+        base(other["name"]) == base(name) and other["conclusion"] != "cancelled" for other in bad)
+
+
 def classify(jobs, flaky):
     """(rerun?, reason) for the jobs of a completed failed run."""
     bad = [job for job in jobs if job.get("conclusion") in BAD]
-    failed = {base(job["name"]) for job in bad if job["conclusion"] != "cancelled"}
-    broken = {base(job["name"]) for job in bad}
     causes = []
     for job in bad:
         name, step = job["name"], bad_step(job)
-        # Consequences of another job's failure; that job is judged itself.
-        if name in GATES and broken - set(GATES):
-            continue
-        if step and JOIN_STEP.match(step) and broken.intersection(JOINS.get(name, ())):
-            continue
-        if job["conclusion"] == "cancelled" and "(" in name and base(name) in failed:
-            continue  # fail-fast stopped this leg
+        if consequence(job, bad):
+            continue  # the job that caused it is judged itself
         # A failure with no failed step: the runner died, or never started the
         # job. A timeout or cancellation without one does not prove that.
         infra = INFRA_STEP.match(step) if step else job["conclusion"] == "failure"
@@ -230,17 +236,30 @@ def date_range(text):
     return first, last
 
 
-def outcome(name, jobs):
+def outcome(bad, jobs):
     """What became of a bad job in the next attempt; None: jobs not readable."""
     if jobs is None:
         return "other (unreadable)"
-    job = next((job for job in jobs if job["name"] == name), None)
+    job = next((job for job in jobs if job["name"] == bad["name"]), None)
     if job is None:
         return "other (absent)"
     result = job.get("conclusion") or job["status"]
-    # A cancelled rerun proves nothing about the job.
+    # Being cancelled, before or after, proves nothing about the job.
+    if bad["conclusion"] == "cancelled":
+        return f"other ({result})"
     return {"success": "recovered", "failure": "failed again",
             "timed_out": "failed again"}.get(result, f"other ({result})")
+
+
+def upstream(bad):
+    """The jobs behind a red gate, among an attempt's bad jobs."""
+    causes = [job for job in bad if job["name"] not in GATES and not consequence(job, bad)]
+    failed = [f"{job['name']!r} {job['conclusion']}" for job in causes if job["conclusion"] != "cancelled"]
+    # Named apart: cancelled does not prove that the job itself was at fault.
+    cancelled = [repr(job["name"]) for job in causes if job["conclusion"] == "cancelled"]
+    if not cancelled:
+        return ", ".join(failed) or "none red"
+    return f"{', '.join(failed) or 'none failed'}; cancelled: {', '.join(cancelled)}"
 
 
 def report(get, first, last):
@@ -253,7 +272,8 @@ def report(get, first, last):
         for run in listing(get, f"{RUNS}?created={day}T00:00:00Z..{day}T23:59:59Z", "workflow_runs"):
             runs[run["id"]] = run
     reran = [run for _, run in sorted(runs.items()) if run["run_attempt"] > 1]
-    counts, gates, unreadable = collections.defaultdict(collections.Counter), [], 0
+    counts, caused = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
+    cancelled, gates, unreadable = collections.Counter(), [], 0
     for run in reran:
         print(f"Run {run['id']}: {run['event']} {run['head_sha']}, {run['run_attempt']} attempts, "
               f"{run['conclusion'] or run['status']}", flush=True)
@@ -267,23 +287,34 @@ def report(get, first, last):
                 print(f"  attempt {number}: unreadable ({error})")
         for number, (jobs, following) in enumerate(zip(attempts, attempts[1:]), 1):
             bad = [job for job in jobs or [] if job.get("conclusion") in BAD]
-            causes = [repr(job["name"]) for job in bad if job["name"] not in GATES]
             for job in bad:
                 name, step = job["name"], bad_step(job)
-                result = outcome(name, following)
-                counts[name][result.split(" (")[0]] += 1
-                note = " (consequence)" if name in GATES and causes else ""
+                result, follows = outcome(job, following), consequence(job, bad)
                 print(f"  attempt {number}: {name!r} {job['conclusion']} in "
-                      f"{repr(step) if step else 'no failed step'}: {result}{note}")
+                      f"{repr(step) if step else 'no failed step'}: {result}{' (consequence)' if follows else ''}")
+                if job["conclusion"] == "cancelled":
+                    cancelled[name] += 1
+                    continue
+                kind = result.split(" (")[0]
+                counts[name][kind] += 1
+                caused[name][kind] += follows
                 if name == "ci-gate" and result == "recovered":
-                    gates.append(f"  run {run['id']} attempt {number}: {', '.join(causes) or 'none red'}")
+                    gates.append(f"  run {run['id']} attempt {number}: {upstream(bad)}")
+
+    def tally(name, kind):
+        note = f" ({caused[name][kind]} as a consequence)" if caused[name][kind] else ""
+        return f"{kind} {counts[name][kind]}{note}"
     totals = [f"ci runs created {first}..{last}: {len(runs)} runs, {len(reran)} rerun, "
               f"{sum(run['run_attempt'] - 1 for run in reran)} additional attempts, "
               f"{unreadable} unreadable attempts",
-              "Bad jobs by outcome in the next attempt:"]
-    for name, count in sorted(counts.items(), key=lambda item: (-item[1]["recovered"], item[0])):
-        other = f", other {count['other']}" if count["other"] else ""
-        totals.append(f"  {name!r}: recovered {count['recovered']}, failed again {count['failed again']}{other}")
+              "Failed jobs by outcome in the next attempt:"]
+    # Most recoveries of a job's own first.
+    for name in sorted(counts, key=lambda name: (caused[name]["recovered"] - counts[name]["recovered"], name)):
+        kinds = ["recovered", "failed again", *(["other"] if counts[name]["other"] else [])]
+        totals.append(f"  {name!r}: {', '.join(tally(name, kind) for kind in kinds)}")
+    if cancelled:
+        totals.append("Cancelled, not counted above: "
+                      + ", ".join(f"{name!r} {count}" for name, count in sorted(cancelled.items())))
     return "\n".join([*totals, f"Recovered ci-gate: {len(gates)}", *gates]) + "\n"
 
 

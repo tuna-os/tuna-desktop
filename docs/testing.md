@@ -2782,11 +2782,23 @@ Still open in #2112: which job failed in each of the 10 runs. At least 3 of
 them are unexplained. The report mode of
 [`scripts/tuna-ci-rerun`](../scripts/tuna-ci-rerun) lists, for every rerun of
 the `ci` runs created on the given UTC dates (both included, at most 14 days),
-each job that was red, its first failed step and whether the next attempt
-recovered it. Its totals come last and name, for every recovered `ci-gate`,
-the other jobs that were red in the same attempt, or `none red`. It only
-reads. Run it from the workflow, whose run summary holds the totals, or
-locally:
+each job that failed or was cancelled, the first step that did, and its
+outcome in the next attempt. It marks as consequences the same jobs the sweep
+does ([Reruns](ci-runners.md#reruns-classify-first-then-once)): gates, joins red
+because of a shard, and matrix legs stopped by fail-fast.
+
+Its totals come last. Per job, they count the failures that recovered or
+failed again, and how many of those were consequences. Cancelled jobs are
+listed apart, since a cancelled job did not fail and so cannot recover. For
+every recovered `ci-gate`, the totals name the jobs that failed in the same
+attempt, with their conclusions and without the consequences. A cancelled job
+that no failed job explains follows as `cancelled:`, and `none red` means no
+other job was red. The `native-core-apps` join and legs are not recognised as
+consequences, so they can appear beside the leg that failed.
+
+The report only reads. To compare two periods, use ranges of equal length:
+`2026-12-13..2026-12-20` is 8 days. Run it from the workflow, whose run
+summary holds the totals, or locally:
 
 ```sh
 gh workflow run rerun-failed-ci.yml --ref main -f report=2026-12-13..2026-12-20

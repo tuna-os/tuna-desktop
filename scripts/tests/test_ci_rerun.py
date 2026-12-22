@@ -339,7 +339,62 @@ class Report(unittest.TestCase):
         self.assertIn("'ci-gate' failure in 'Run the proof': recovered (consequence)\n", out)
         self.assertIn("'proof-lanes' failure in 'Run the proof': recovered (consequence)\n", out)
         self.assertNotRegex(out, "'colour-native' .*consequence")
-        self.assertTrue(out.endswith("Recovered ci-gate: 1\n  run 1 attempt 1: 'colour-native'\n"), out)
+        self.assertIn("  'colour-native': recovered 1, failed again 0\n", out)
+        self.assertIn("  'ci-gate': recovered 1 (1 as a consequence), failed again 0\n", out)
+        self.assertTrue(out.endswith("Recovered ci-gate: 1\n  run 1 attempt 1: 'colour-native' failure\n"), out)
+
+    def test_a_cancelled_sibling_neither_recovers_nor_causes(self):
+        shards = [job("gtk-shell-shard (1)", "cancelled"), job("gtk-shell-shard (3)", "failure")]
+        out = self.report([*shards, job("ci-gate", "failure")],
+                          [job("gtk-shell-shard (1)"), job("gtk-shell-shard (3)"), job("ci-gate")])
+        self.assertIn("'gtk-shell-shard (1)' cancelled in 'Run the proof': other (success) (consequence)\n", out)
+        self.assertNotIn("  'gtk-shell-shard (1)': ", out)
+        self.assertIn("  'gtk-shell-shard (3)': recovered 1, failed again 0\n", out)
+        self.assertIn("\nCancelled, not counted above: 'gtk-shell-shard (1)' 1\n", out)
+        self.assertTrue(out.endswith("Recovered ci-gate: 1\n  run 1 attempt 1: 'gtk-shell-shard (3)' failure\n"), out)
+
+    def test_a_join_red_because_of_its_shard_is_a_consequence(self):
+        for name, shard, step in (
+                ("journey", "journey-shard (2)", "Require every gate of a full unsharded run"),
+                ("gtk-shell", "gtk-shell-shard (3)", "Require every gtk-shell shard to have passed")):
+            with self.subTest(name=name):
+                red = [job(shard, "timed_out"), job(name, "failure", step), job("ci-gate", "failure")]
+                out = self.report(red, red, [job(shard), job(name), job("ci-gate")])
+                self.assertIn(f"attempt 2: '{name}' failure in '{step}': recovered (consequence)\n", out)
+                self.assertIn(f"  '{shard}': recovered 1, failed again 1\n", out)
+                self.assertIn(f"  '{name}': recovered 1 (1 as a consequence), "
+                              "failed again 1 (1 as a consequence)\n", out)
+                self.assertTrue(out.endswith(f"Recovered ci-gate: 1\n  run 1 attempt 2: '{shard}' timed_out\n"), out)
+
+    def test_a_join_that_failed_its_own_proof_is_a_cause(self):
+        out = self.report([job("gtk-shell-shard (3)", "failure"), job("gtk-shell", "failure"),
+                           job("ci-gate", "failure")],
+                          [job("gtk-shell-shard (3)"), job("gtk-shell"), job("ci-gate")])
+        self.assertIn("  'gtk-shell': recovered 1, failed again 0\n", out)
+        self.assertTrue(out.endswith("attempt 1: 'gtk-shell-shard (3)' failure, 'gtk-shell' failure\n"), out)
+
+    def test_an_attempt_cancelled_as_a_whole_recovers_nothing(self):
+        names = ("check", "journey-shard (1)", "journey", "ci-gate")
+        out = self.report([job(name, "cancelled") for name in names], [job(name) for name in names])
+        self.assertIn("attempt 1: 'check' cancelled in 'Run the proof': other (success)\n", out)
+        self.assertNotRegex(out, r"(?m)^  '.*: recovered \d")
+        self.assertTrue(out.endswith("Cancelled, not counted above: 'check' 1, 'ci-gate' 1, 'journey' 1, "
+                                     "'journey-shard (1)' 1\nRecovered ci-gate: 0\n"), out)
+
+    def test_a_recovered_gate_names_jobs_that_were_only_cancelled(self):
+        # A matrix leg with a name of its own is not known to be a sibling.
+        for red, named in ((["native-core-apps-web"], "none failed; cancelled: 'native-core-apps-web'"),
+                           (["check", "journey"], "none failed; cancelled: 'check', 'journey'")):
+            with self.subTest(red=red):
+                out = self.report([*[job(name, "cancelled") for name in red], job("ci-gate", "failure")],
+                                  [*map(job, red), job("ci-gate")])
+                self.assertIn("'ci-gate' failure in 'Run the proof': recovered (consequence)\n", out)
+                self.assertTrue(out.endswith(f"Recovered ci-gate: 1\n  run 1 attempt 1: {named}\n"), out)
+        out = self.report([job("native-core-apps-web", "cancelled"), job("native-core-apps-data", "failure"),
+                           job("ci-gate", "failure")],
+                          [job("native-core-apps-web"), job("native-core-apps-data"), job("ci-gate")])
+        self.assertTrue(out.endswith("attempt 1: 'native-core-apps-data' failure; "
+                                     "cancelled: 'native-core-apps-web'\n"), out)
 
     def test_a_recovered_gate_with_none_red(self):
         out = self.report([job("check"), job("ci-gate", "failure")], [job("check"), job("ci-gate")])
