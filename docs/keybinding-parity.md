@@ -63,6 +63,7 @@ Not in GNOME 51, so none of them takes a key GNOME or Dakota binds.
 | `<Super><Shift>t` | Floating ⇄ scroll (strip) mode for the whole session | proof:G-SCROLL |
 | `<Super>r`, `<Super><Alt>r` (+ Shift: heights) | Scroll mode only: next/previous width preset | proof:G-SCROLL |
 | `<Super>=`, `<Super>-` (+ Shift: heights), `<Super>Home`/`End`, `<Super>i`/`o`, `<Super>,`/`.`, `<Super>[`/`]`, `<Super><Shift>f`, `<Super>BackSpace` | Scroll mode only: PaperWM's chords ([niri-parity.md](niri-parity.md)); they win over GNOME's binding where it has one | tests/windows.rs |
+| `<Super><Ctrl>Home`/`End` | Scroll mode only: move the column to the first or last place | proof:G-SCROLL-COLUMNS |
 | `<Super>f`, `<Super>c` | Scroll mode only: full width and back, center the column | proof:G-SCROLL-FULL-CENTER |
 | `<Super><Ctrl>f`, `<Super><Ctrl>c` | Scroll mode only: expand the column to the available width, center the whole columns in view | proof:G-SCROLL-SIZES |
 | `<Super><Ctrl><Shift>r` (+ Alt: backwards), `<Super><Ctrl>r` | Scroll mode only, in a shared column: next height preset, automatic height | proof:G-SCROLL-SIZES |
