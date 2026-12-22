@@ -402,8 +402,9 @@
       <description>
         Take the focused window out of the Mosaic layout, to float above it
         where it is placed, or put it back. Unbound by default, as GNOME 51
-        has no such shortcut; does nothing unless org.tuna.shell.mosaic
-        enabled is on and arranging windows.
+        has no such shortcut; does nothing unless org.tuna.shell.wm
+        layout-mode is "mosaic", or while the window is maximized,
+        fullscreen or tiled to an edge.
       </description>
     </key>
   </schema>

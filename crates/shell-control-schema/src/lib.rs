@@ -6412,3 +6412,54 @@ mod workspace_edge_wire_tests {
         assert_eq!(edge[0], effects + 1);
     }
 }
+
+#[cfg(test)]
+mod mosaic_float_wire_tests {
+    use super::*;
+
+    #[test]
+    fn window_menu_ends_with_the_0_88_mosaic_fields_and_round_trips() {
+        for (mosaic_floated, mosaic_can_toggle, tail) in [
+            (None, false, &[0, 0][..]),
+            (Some(false), true, &[1, 0, 1]),
+            (Some(true), false, &[1, 1, 0]),
+        ] {
+            let message = Message::WindowMenu {
+                window: 300,
+                x: 1,
+                y: -1,
+                maximized: true,
+                above: false,
+                sticky: true,
+                workspace_left: false,
+                workspace_right: true,
+                mosaic_floated,
+                mosaic_can_toggle,
+            };
+            let frame = encode_frame(&message);
+            // After the variant tag: the varint window id, the zigzag
+            // position and the older flags, then what 0.88 appended.
+            assert_eq!(&frame[5..15], &[0xac, 0x02, 2, 1, 1, 0, 1, 0, 1, tail[0]]);
+            assert_eq!(&frame[14..], tail);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn toggle_mosaic_float_follows_the_0_87_quarter_tiling_actions() {
+        let tag = |action: WindowAction| {
+            let mut buffer = [0_u8; 16];
+            postcard::to_slice(&action, &mut buffer).unwrap().to_vec()
+        };
+        let quarter = tag(WindowAction::ToggleTiledBottomRight)[0];
+        assert_eq!(tag(WindowAction::ToggleMosaicFloat), [quarter + 1]);
+        let command = Message::Command {
+            id: 1,
+            kind: CommandKind::WindowAction {
+                window: 300,
+                action: WindowAction::ToggleMosaicFloat,
+            },
+        };
+        assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+    }
+}
