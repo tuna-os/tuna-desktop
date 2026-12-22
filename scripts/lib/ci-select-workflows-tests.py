@@ -116,7 +116,8 @@ class WorkflowSync(unittest.TestCase):
             "${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}")
 
     def test_main_ci_runs_are_never_cancelled_in_progress(self):
-        # Every running main run must finish, dispatched ones included (#2148).
+        # Guards existing behaviour: performance-baseline.yml needs a completed
+        # main run, and merges land faster than a run finishes.
         self.assertEqual(
             load("ci.yml")["concurrency"]["cancel-in-progress"],
             "${{ github.ref != 'refs/heads/main' }}")
