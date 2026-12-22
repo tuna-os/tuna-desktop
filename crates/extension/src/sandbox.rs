@@ -9,7 +9,9 @@
 //!   degrades: the extension runs and [`Status`] says what is missing.
 //!
 //! Unix-socket connects (the session bus, a daemon's local socket) are
-//! not filtered by Landlock. There is no cgroup scope or D-Bus filter yet.
+//! not filtered by Landlock, and there is no D-Bus filter yet. The cgroup
+//! scope is the shell's part (`app_scope::place_extension` in
+//! `crates/shell-host`).
 
 use std::ffi::{CString, OsString};
 use std::io;
@@ -358,6 +360,45 @@ mod tests {
         let dirs = private_dirs(&m, &lookup);
         assert!(dirs.contains(&rt.join("tuna/extensions/org.t.A")));
         assert!(dirs.contains(&home.join(".cache/tuna/extensions/org.t.A")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The in-tree manifests ported to declared needs (#1903) validate,
+    /// opt in, and ask for no more than their code uses.
+    #[test]
+    fn ported_in_tree_manifests_declare_their_needs() {
+        let base = std::env::temp_dir().join(format!("tuna-sandbox-ported-{}", std::process::id()));
+        let (home, rt) = (base.join("home"), base.join("run"));
+        let lookup = |k: &str| -> Option<OsString> {
+            match k {
+                "HOME" => Some(home.clone().into_os_string()),
+                "XDG_RUNTIME_DIR" => Some(rt.clone().into_os_string()),
+                _ => None,
+            }
+        };
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/tuna/extensions");
+        let load = |id: &str| {
+            let path = dir.join(format!("{id}.toml"));
+            Manifest::parse(&std::fs::read_to_string(&path).unwrap(), &path, true).unwrap()
+        };
+        let grants = |plan: &Plan, path: &Path, write: bool| {
+            plan.paths
+                .iter()
+                .any(|r| r.path.as_bytes() == path.as_os_str().as_bytes() && r.write == write)
+        };
+
+        let power = load("org.tuna.extensions.PowerStatus");
+        assert!(power.sandbox.as_ref().is_some_and(|s| s.is_empty()));
+        assert!(plan(&power, &lookup).ports.is_empty());
+
+        let syncthing = load("org.tuna.extensions.Syncthing");
+        assert!(syncthing.sandbox.is_some());
+        let p = plan(&syncthing, &lookup);
+        assert_eq!(p.ports, vec![8384]);
+        assert!(grants(&p, &rt.join("dconf"), true));
+        assert!(grants(&p, &home.join(".config/dconf"), false));
+        // The API key is never read (#1657), so its directory stays shut.
+        assert!(!grants(&p, &home.join(".config/syncthing"), false));
         let _ = std::fs::remove_dir_all(&base);
     }
 

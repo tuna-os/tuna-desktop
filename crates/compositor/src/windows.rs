@@ -15,6 +15,7 @@
 mod alive;
 mod attention;
 mod mosaic;
+mod switcher;
 mod tablet_input;
 mod toplevel_drag;
 #[cfg(feature = "xwayland")]
@@ -88,7 +89,7 @@ use crate::{
     xdg_session::{ToplevelState, WindowState},
     State, WindowRequest,
 };
-use tuna_shell_control::{switcher_keys, SwitcherAction, PANEL_HEIGHT};
+use tuna_shell_control::{SwitcherAction, PANEL_HEIGHT};
 
 /// Default floating size for a newly mapped window.
 const DEFAULT_WIDTH: i32 = 800;
@@ -544,10 +545,16 @@ struct StripPointer {
 }
 
 /// One strip column's width choice (niri `ColumnWidth`): a Super+R preset
-/// slot (`None` is the default) or a pointer-resized fixed width, which
-/// preset cycling clears.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+/// slot (`None` is the width it opened with) or a fixed width (resized, or
+/// chosen by its window), which preset cycling clears.
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct ColumnWidth {
+    /// Work-area fraction the column opened with (`default-column-width`
+    /// at that time).
+    proportion: f64,
+    /// Its window was asked to choose the width and has not committed one
+    /// yet; until then the column is laid out at `proportion`.
+    awaits_client: bool,
     preset: Option<usize>,
     fixed: Option<i32>,
     /// Super+F's full work-area width (niri `maximize-column`), over
@@ -589,6 +596,25 @@ struct StripColumnLayout {
     width: i32,
     tiles: Vec<(u64, i32, i32)>,
 }
+
+/// One tab of a tabbed column's indicator, where it is drawn this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabIndicator {
+    /// The member window this tab shows.
+    pub id: u64,
+    /// The segment on screen, in logical coordinates.
+    pub rect: Rectangle<i32, Logical>,
+    /// Whether this is the tab the column shows.
+    pub active: bool,
+    /// The column's opacity this frame ([`WindowManager::render_alpha`]).
+    pub alpha: f32,
+}
+
+/// niri's default `tab-indicator` width and its gap from the column.
+const TAB_INDICATOR_WIDTH: i32 = 4;
+const TAB_INDICATOR_MARGIN: i32 = 5;
+/// Space between two tabs of an indicator.
+const TAB_INDICATOR_SPACING: i32 = 4;
 
 /// xdg_toplevel ResizeEdge bits.
 const EDGE_TOP: u32 = 1;
@@ -809,13 +835,8 @@ pub struct WindowManager {
     menu_requests: Vec<(u64, i32, i32)>,
     /// The active workspace at the last reconcile.
     last_active_workspace: Option<u32>,
-    /// The modifiers of the chord that opened the switcher, Shift
-    /// aside: releasing them all commits (GNOME's modifier mask).
-    switcher_opener: u32,
-    /// The shell's switcher chords (GNOME's `switch-applications` and
-    /// `switch-group` keys); `None` until it sends them, and then the
-    /// built-in Alt/Super+Tab and Above_Tab stand aside.
-    switcher_keys: Option<Vec<tuna_shell_control::SwitcherKey>>,
+    /// The Alt-Tab switcher: its chords, session and drive events.
+    switcher: switcher::Switcher,
     /// Control held (either side), for switcher chords.
     ctrl_held: bool,
     /// Workspace-switcher popups `(index, count)` for the shell.
@@ -834,15 +855,6 @@ pub struct WindowManager {
     shift_held: bool,
     /// Alt held (either side) for the Alt-Tab switcher.
     alt_held: bool,
-    /// Whether an Alt-Tab switcher session is open (Alt held past a
-    /// Tab tap). Guards Escape-cancel consumption and Alt-release
-    /// commit so plain Escape/Alt keep reaching clients.
-    switcher_open: bool,
-    /// Switcher drive events queued for the hub broadcast, drained by
-    /// the runtime after each input event.
-    switcher_queue: Vec<SwitcherAction>,
-    /// Keys the open switcher took: their releases stay invisible too.
-    switcher_swallowed: Vec<u32>,
     /// Built-in source changes are deferred until runtime releases old-map aids.
     input_source_switches: Vec<bool>,
     /// Session window-management mode (scrollable-tiling spec).
@@ -877,8 +889,9 @@ pub struct WindowManager {
     /// (niri's `dnd-edge-view-scroll`); set each tick by the runtime.
     client_dnd_edge: Option<(Point<f64, Logical>, Rectangle<i32, Logical>)>,
     /// Width choice per strip column ([`ManagedWindow::strip_column`]):
-    /// Super+R preset slot or a pointer-resized fixed width. Columns
-    /// with no member left drop their entry.
+    /// recorded when the column enters the strip, so a later
+    /// `default-column-width` leaves it alone. Columns with no member left
+    /// drop their entry.
     strip_widths: HashMap<u64, ColumnWidth>,
     /// Strip columns shown as tabs (niri `toggle-column-tabbed-display`,
     /// Super+W). Every member takes the column's full height; only the
@@ -887,6 +900,8 @@ pub struct WindowManager {
     /// niri's live scrolling-layout options.
     strip_gap: i32,
     strip_presets: Vec<f64>,
+    /// Width of columns opened from now on; 0 lets the window choose.
+    strip_default_width: f64,
     center_focused_column: CenterFocusedColumn,
     /// How the focused strip column is marked (`org.tuna.shell.strip
     /// focus-indicator`, #1497).
@@ -1272,8 +1287,7 @@ impl WindowManager {
             tablet: tablet_input::TabletFocus::default(),
             menu_requests: Vec::new(),
             last_active_workspace: None,
-            switcher_opener: 0,
-            switcher_keys: None,
+            switcher: switcher::Switcher::default(),
             ctrl_held: false,
             workspace_popups: Vec::new(),
             edge_bump: None,
@@ -1305,6 +1319,7 @@ impl WindowManager {
             strip_tabbed: HashSet::new(),
             strip_gap: Self::STRIP_GAP,
             strip_presets: Self::STRIP_PRESETS.to_vec(),
+            strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
             center_focused_column: CenterFocusedColumn::default(),
             focus_indicator: FocusIndicator::default(),
             open_position: OpenWindowPosition::default(),
@@ -1326,9 +1341,6 @@ impl WindowManager {
             keymap_generation: 1,
             shift_held: false,
             alt_held: false,
-            switcher_open: false,
-            switcher_queue: Vec::new(),
-            switcher_swallowed: Vec::new(),
             input_source_switches: Vec::new(),
             overview_open: false,
             pre_overview_focus: None,
@@ -2814,6 +2826,7 @@ impl WindowManager {
         }
         self.place_committed(state);
         self.adopt_client_sizes();
+        self.adopt_strip_widths(state);
         self.refresh_mosaic(state);
         self.sync_scroll_dialogs(state);
         self.refresh_strip_hints(state);
@@ -4806,9 +4819,16 @@ impl WindowManager {
         match window.surface.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 // An unplaced floating window gets no size: the client
-                // picks its own.
-                let size = (!(window.unplaced && layout == WindowLayout::Floating))
+                // picks its own. One opening a column whose width it
+                // chooses is told the height alone.
+                let mut size = (!(window.unplaced && layout == WindowLayout::Floating))
                     .then_some(window.geometry.size);
+                if layout == WindowLayout::Strip {
+                    let width = self.strip_column_width(id);
+                    if width.awaits_client && !width.full {
+                        size = Some((0, window.geometry.size.h).into());
+                    }
+                }
                 Self::configure_wayland(
                     toplevel,
                     &layout,
@@ -5127,11 +5147,7 @@ impl WindowManager {
         self.reset_strip_edge();
         if let PointerGrab::StripResize { width_before, .. } = grab {
             if let Some(column) = self.windows.get(&owner.id).map(|w| w.strip_column) {
-                if width_before == ColumnWidth::default() {
-                    self.strip_widths.remove(&column);
-                } else {
-                    self.strip_widths.insert(column, width_before);
-                }
+                self.strip_widths.insert(column, width_before);
             }
             for (id, height) in std::mem::take(&mut self.strip_resize_heights) {
                 self.set_strip_height(id, height);
@@ -5590,13 +5606,14 @@ impl WindowManager {
                         owner.work.size.w.saturating_mul(4).max(MIN_WINDOW_SIZE.0),
                     );
                     let column = self.windows[&owner.id].strip_column;
-                    let current = self.strip_widths.get(&column).copied().unwrap_or_default();
+                    let current = self.strip_column_width(owner.id);
                     if current.fixed != Some(width) {
                         self.strip_widths.insert(
                             column,
                             ColumnWidth {
                                 fixed: Some(width),
                                 full: false,
+                                awaits_client: false,
                                 ..current
                             },
                         );
@@ -6052,6 +6069,9 @@ impl WindowManager {
         // sloppy and mouse modes (pointer_crossing).
         let under = self.window_at(pos);
         let target = under
+            // A tab segment is the compositor's, not the resize border of
+            // the window around it.
+            .filter(|_| self.tab_at(state, pos).is_none())
             // An attached modal dialog blocks pointer input to its parent,
             // even where the parent's content is exposed beside the dialog.
             .filter(|id| self.modal_target(*id) == *id)
@@ -6440,6 +6460,15 @@ impl WindowManager {
         if pressed && !strip_owned && self.x11_grab_press(state, button, time) {
             return;
         }
+        // The strip's tab indicators are the compositor's own.
+        if pressed
+            && button == crate::focus_policy::BUTTON_LEFT
+            && !strip_owned
+            && self.press_tab(state, self.pointer_pos)
+        {
+            self.swallowed_button = Some(button);
+            return;
+        }
         if pressed && !self.overview_open && !strip_owned {
             let pos = self.pointer_pos;
             if self.chrome_at(state, pos).is_none() && self.popup_at(state, pos).is_none() {
@@ -6675,6 +6704,9 @@ impl WindowManager {
         slot: u32,
         pos: Point<f64, Logical>,
     ) -> bool {
+        if self.grab.is_none() && self.press_tab(state, pos) {
+            return true;
+        }
         let on_popup = self.popup_at(state, pos).is_some();
         // The xdg-shell grab rule, as for a press: a touch on another
         // client's surface (or nothing) dismisses the grabbed popups and
@@ -8258,18 +8290,7 @@ impl WindowManager {
 
     /// Replace the switcher's chords (the shell's GNOME keybindings).
     pub fn set_switcher_keys(&mut self, keys: Vec<tuna_shell_control::SwitcherKey>) {
-        // Fixed-shape receipt for the CI journey: count plus the
-        // direct-cycle chords, so a rebound key that never arrives
-        // names the applied list instead of failing silently.
-        eprintln!(
-            "tuna-compositor: switcher keys: {} chords, cycle-group {:?}, cycle-windows {:?}",
-            keys.len(),
-            keys.iter()
-                .find(|k| k.kind == tuna_shell_control::SwitcherKeyKind::CycleGroup),
-            keys.iter()
-                .find(|k| k.kind == tuna_shell_control::SwitcherKeyKind::CycleWindows)
-        );
-        self.switcher_keys = Some(keys);
+        self.switcher.set_keys(keys);
     }
 
     /// Accelerators fired since the last call: `(action, time, mode)`.
@@ -8412,18 +8433,112 @@ impl WindowManager {
     /// Strip column width presets as work-area fractions, cycled with
     /// Super+R (niri preset-column-widths).
     const STRIP_PRESETS: [f64; 3] = [0.3333333333, 0.5, 0.6666666667];
-    /// Width used by niri's default-column-width (not configurable in this
-    /// settings slice).
+    /// niri's default `default-column-width`, also the width a column is
+    /// laid out at until its window has chosen one.
     const STRIP_DEFAULT_PROPORTION: f64 = 0.5;
     /// niri's `cooldown-ms=150` on its Super+wheel workspace binds.
     const STRIP_WHEEL_COOLDOWN_MS: u32 = 150;
 
-    /// Work-area fraction for a column's preset slot, or the default.
+    /// The width a column opening now starts with.
+    fn new_column_width(&self) -> ColumnWidth {
+        let chosen_by_client = self.strip_default_width <= 0.0;
+        ColumnWidth {
+            proportion: if chosen_by_client {
+                Self::STRIP_DEFAULT_PROPORTION
+            } else {
+                self.strip_default_width
+            },
+            awaits_client: chosen_by_client,
+            preset: None,
+            fixed: None,
+            full: false,
+        }
+    }
+
+    /// Record the width of `id`'s column as the window enters the strip.
+    /// Where the window chooses (`default-column-width` 0), a placed
+    /// window's floating width is its choice; one that has not drawn yet
+    /// is asked for it ([`Self::adopt_strip_widths`]).
+    fn open_strip_column(&mut self, state: &State, id: u64) {
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        if matches!(
+            window.layout,
+            WindowLayout::Strip | WindowLayout::StripFullscreen
+        ) {
+            return;
+        }
+        let column = window.strip_column;
+        let own = (!window.unplaced).then(|| floating_rect(window).size.w);
+        let mut width = self
+            .strip_widths
+            .get(&column)
+            .copied()
+            .unwrap_or_else(|| self.new_column_width());
+        if let Some(own) = own.filter(|_| width.awaits_client) {
+            width.fixed = Some(self.fit_client_width(state, own));
+            width.awaits_client = false;
+        }
+        self.strip_widths.insert(column, width);
+    }
+
+    /// A width a window chose for its column, at most the work area's
+    /// width inside the gaps.
+    fn fit_client_width(&self, state: &State, width: i32) -> i32 {
+        let work_w = Self::work_area(state).size.w;
+        if work_w <= 0 {
+            return width;
+        }
+        width.min(Self::strip_width(work_w, self.strip_gap, 1.0))
+    }
+
+    /// Columns whose window was asked to choose its width take the one it
+    /// committed in answer (niri's `default-column-width {}`).
+    fn adopt_strip_widths(&mut self, state: &mut State) {
+        let answered: Vec<(u64, u64, i32)> = self
+            .stacking
+            .iter()
+            .filter_map(|id| {
+                let window = self.windows.get(id)?;
+                if window.layout != WindowLayout::Strip
+                    || !self.strip_widths.get(&window.strip_column)?.awaits_client
+                {
+                    return None;
+                }
+                let WindowSurface::Wayland(toplevel) = window.surface.underlying_surface() else {
+                    return None;
+                };
+                toplevel.current_state().size.filter(|size| size.w == 0)?;
+                let size = committed_size(toplevel.wl_surface())?;
+                (size.w > 0).then_some((*id, window.strip_column, size.w))
+            })
+            .collect();
+        if answered.is_empty() {
+            return;
+        }
+        for (id, column, chosen) in answered {
+            let fixed = self.fit_client_width(state, chosen);
+            if let Some(width) = self.strip_widths.get_mut(&column) {
+                // The first window of the column to answer decides.
+                if std::mem::take(&mut width.awaits_client) {
+                    width.fixed = Some(fixed);
+                }
+            }
+            // First shown at the width it chose, not springing to it.
+            self.column_animations.remove(&id);
+        }
+        self.follow_focus(state);
+        self.relayout_strip(state);
+    }
+
+    /// Work-area fraction for a column's preset slot, or the one it
+    /// opened with.
     fn strip_proportion(&self, width: ColumnWidth) -> f64 {
         width
             .preset
             .and_then(|slot| self.strip_presets.get(slot).copied())
-            .unwrap_or(Self::STRIP_DEFAULT_PROPORTION)
+            .unwrap_or(width.proportion)
     }
 
     /// One column width for a work area at a proportion (niri
@@ -8444,7 +8559,7 @@ impl WindowManager {
             .get(&id)
             .and_then(|window| self.strip_widths.get(&window.strip_column))
             .copied()
-            .unwrap_or_default()
+            .unwrap_or_else(|| self.new_column_width())
     }
 
     /// A client's xdg (or ICCCM) minimum and maximum window size; zero
@@ -8492,7 +8607,7 @@ impl WindowManager {
         let width = members
             .first()
             .map(|id| self.strip_column_width(*id))
-            .unwrap_or_default();
+            .unwrap_or_else(|| self.new_column_width());
         let base = if width.full {
             Self::strip_width(work_w, self.strip_gap, 1.0)
         } else {
@@ -8813,7 +8928,7 @@ impl WindowManager {
                 Self::strip_width(
                     work.size.w,
                     self.strip_gap,
-                    self.strip_proportion(ColumnWidth::default()),
+                    self.strip_proportion(self.new_column_width()),
                 ),
                 (work.size.h - 2 * self.strip_gap).max(1),
             )
@@ -8998,6 +9113,17 @@ impl WindowManager {
             self.relayout_strip(state);
         }
         true
+    }
+
+    /// Apply `org.tuna.shell.strip default-column-width`: the work-area
+    /// fraction columns opened from now on take, or 0 for the width their
+    /// window chooses. Columns already in the strip keep theirs.
+    pub fn set_strip_default_width(&mut self, width: f64) {
+        self.strip_default_width = if (0.0..=1.0).contains(&width) {
+            width
+        } else {
+            Self::STRIP_DEFAULT_PROPORTION
+        };
     }
 
     /// Whether high contrast is on (the selection draws opaque).
@@ -9648,9 +9774,9 @@ impl WindowManager {
                         .iter()
                         .enumerate()
                         .min_by(|(_, a), (_, b)| {
-                            (*a - Self::STRIP_DEFAULT_PROPORTION)
+                            (*a - current.proportion)
                                 .abs()
-                                .total_cmp(&(*b - Self::STRIP_DEFAULT_PROPORTION).abs())
+                                .total_cmp(&(*b - current.proportion).abs())
                         })
                         .map(|(index, _)| index)
                 })
@@ -9663,6 +9789,8 @@ impl WindowManager {
                 preset: Some(next),
                 fixed: None,
                 full: false,
+                awaits_client: false,
+                ..current
             },
         );
         self.follow_focus(state);
@@ -10100,6 +10228,11 @@ impl WindowManager {
             // was left; windows opened since keep their stacking order
             // after them.
             self.restore_strip_stacking();
+            for id in self.stacking.clone() {
+                if !self.is_launcher(id) && !self.scroll_attached(id) {
+                    self.open_strip_column(state, id);
+                }
+            }
             self.strip_offsets.clear();
             for workspace in self.model.workspaces().to_vec() {
                 let offset = self.strip_resting_offset(state, workspace);
@@ -10375,6 +10508,9 @@ impl WindowManager {
             .get(&id)
             .is_some_and(|w| w.unplaced && w.layout == WindowLayout::Floating)
             && layout == WindowLayout::Strip;
+        if layout == WindowLayout::Strip {
+            self.open_strip_column(state, id);
+        }
         self.settle(id);
         // No output, no work area to fit: the window keeps its geometry
         // and takes the layout, fitted once an output returns
@@ -11306,20 +11442,6 @@ pub const W_KEYCODE: u32 = 17;
 pub const CTRL_LEFT_KEYCODE: u32 = 29;
 pub const CTRL_RIGHT_KEYCODE: u32 = 97;
 
-/// The keysym the open switcher hears for an evdev key it acts on
-/// (GNOME's AppSwitcherPopup: arrows, Q, W, F4).
-fn switcher_keysym(keycode: u32) -> Option<u32> {
-    Some(match keycode {
-        ARROW_LEFT_KEYCODE => switcher_keys::LEFT,
-        ARROW_UP_KEYCODE => switcher_keys::UP,
-        ARROW_RIGHT_KEYCODE => switcher_keys::RIGHT,
-        ARROW_DOWN_KEYCODE => switcher_keys::DOWN,
-        F4_KEYCODE => switcher_keys::F4,
-        Q_KEYCODE => switcher_keys::Q,
-        W_KEYCODE => switcher_keys::W,
-        _ => return None,
-    })
-}
 /// Strip preset-cycle key (evdev): Super+R steps the focused column
 /// forward through the width presets, Super+Shift+R backward. Only
 /// consumed in scroll mode; in gnome mode the press reaches clients
@@ -12038,14 +12160,12 @@ impl WindowManager {
                 // workspace/window/switcher shortcuts must not steal Alt arrows.
                 // Explicit popup-mode system accelerators still run below.
                 if crate::layer::exclusive_popup_keyboard_layer(state).is_some() {
-                    if !pressed && self.switcher_swallowed.contains(&keycode) {
-                        self.switcher_swallowed.retain(|k| *k != keycode);
-                    } else {
+                    if pressed || !self.switcher.take_swallowed(keycode) {
                         self.keyboard_key(state, keycode, pressed, time);
                     }
                     return;
                 }
-                if !self.switcher_open && state.shortcuts_inhibited() {
+                if !self.switcher.is_open() && state.shortcuts_inhibited() {
                     self.inhibited_key(state, keycode, pressed, time);
                     return;
                 }
@@ -12059,96 +12179,41 @@ impl WindowManager {
                             | CTRL_LEFT_KEYCODE
                             | CTRL_RIGHT_KEYCODE
                     );
-                if !pressed && self.switcher_swallowed.contains(&keycode) {
+                if !pressed && self.switcher.take_swallowed(keycode) {
                     // The switcher took the press: the release too.
-                    self.switcher_swallowed.retain(|k| *k != keycode);
                 } else if let Some((kind, opener)) = self.switcher_chord(state, keycode, pressed) {
                     // One of the shell's switcher chords. The press and
                     // its release stay invisible to apps.
-                    self.switcher_swallowed.push(keycode);
-                    use tuna_shell_control::SwitcherKeyKind as K;
-                    if matches!(
-                        kind,
-                        K::CycleWindows
-                            | K::CycleWindowsBackward
-                            | K::CycleGroup
-                            | K::CycleGroupBackward
-                    ) {
-                        if self.switcher_open {
-                            // The open popup holds the keyboard (pushModal
-                            // leaves no NORMAL action mode), so the cycle
-                            // keybinding never fires: the popup's handler
-                            // passes the action on and only Escape or Tab
-                            // dismiss it (switcherPopup.js:211-219). GNOME's
-                            // default cycle-windows, Alt+Escape, cancels.
-                            if matches!(keycode, ESCAPE_KEYCODE | TAB_KEYCODE) {
-                                self.switcher_open = false;
-                                self.push_switcher(SwitcherAction::Cancel);
-                            }
-                            return;
-                        }
-                        self.push_switcher(SwitcherAction::Cycle {
-                            forward: matches!(kind, K::CycleWindows | K::CycleGroup),
-                            group: matches!(kind, K::CycleGroup | K::CycleGroupBackward),
-                        });
-                        return;
-                    }
-                    let reopen = !self.switcher_open;
-                    if reopen {
-                        self.switcher_opener = opener;
-                    }
-                    self.switcher_open = true;
-                    self.push_switcher(match kind {
-                        K::Applications => SwitcherAction::Step { forward: true },
-                        K::ApplicationsBackward => SwitcherAction::Step { forward: false },
-                        K::Group => SwitcherAction::StepWindow { forward: true },
-                        K::GroupBackward => SwitcherAction::StepWindow { forward: false },
-                        K::Windows => SwitcherAction::StepAllWindows { forward: true },
-                        K::WindowsBackward => SwitcherAction::StepAllWindows { forward: false },
-                        _ => unreachable!("cycle keys returned above"),
-                    });
-                    if reopen && opener == 0 {
-                        // No modifier to hold it open: GNOME picks at once.
-                        self.switcher_open = false;
-                        self.push_switcher(SwitcherAction::Commit);
-                    }
+                    self.switcher.press_chord(keycode, kind, opener);
                 } else if pressed
                     && keycode == GRAVE_KEYCODE
-                    && self.switcher_keys.is_none()
-                    && (self.switcher_open || self.alt_held || self.super_held)
+                    && !self.switcher.has_shell_keys()
+                    && (self.switcher.is_open() || self.alt_held || self.super_held)
                 {
                     // GNOME's switch-group (Alt+Above_Tab): the selected
                     // app's windows, opening the switcher when closed.
-                    if !self.switcher_open {
-                        self.switcher_opener = self.builtin_opener();
-                    }
-                    self.switcher_open = true;
-                    self.switcher_swallowed.push(keycode);
-                    self.push_switcher(SwitcherAction::StepWindow {
-                        forward: !self.shift_held,
-                    });
+                    self.switcher.swallow(keycode);
+                    self.switcher
+                        .step_group(self.builtin_opener(), !self.shift_held);
                 } else if pressed
-                    && self.switcher_open
+                    && self.switcher.is_open()
                     && !modifier
-                    && (keycode != TAB_KEYCODE || self.switcher_keys.is_some())
+                    && (keycode != TAB_KEYCODE || self.switcher.has_shell_keys())
                     && keycode != ESCAPE_KEYCODE
                 {
                     // GNOME's switcher holds the keyboard: arrows, Q, W
                     // and F4 act on it, every other key goes nowhere.
-                    self.switcher_swallowed.push(keycode);
-                    if let Some(keysym) = switcher_keysym(keycode) {
-                        self.push_switcher(SwitcherAction::Key { keysym });
-                    }
+                    self.switcher.press_key(keycode);
                 } else if keycode == SPACE_KEYCODE && self.super_held && !self.shell_owns_wm_keys()
                 {
                     // GNOME's next input source; press and release stay
                     // with the compositor.
                     if pressed {
-                        self.switcher_swallowed.push(keycode);
+                        self.switcher.swallow(keycode);
                         self.input_source_switches.push(false);
                     }
                 } else if keycode == TAB_KEYCODE
-                    && self.switcher_keys.is_none()
+                    && !self.switcher.has_shell_keys()
                     && (self.alt_held || self.super_held)
                 {
                     // Alt+Tab and Super+Tab (GNOME's switch-applications
@@ -12157,14 +12222,8 @@ impl WindowManager {
                     // that never saw the press must not see the release
                     // either).
                     if pressed {
-                        if !self.switcher_open {
-                            // Released, this modifier commits.
-                            self.switcher_opener = self.builtin_opener();
-                        }
-                        self.switcher_open = true;
-                        self.push_switcher(SwitcherAction::Step {
-                            forward: !self.shift_held,
-                        });
+                        // Released, the opening modifier commits.
+                        self.switcher.step(self.builtin_opener(), !self.shift_held);
                     }
                 } else if keycode == F4_KEYCODE && self.alt_held && !self.shell_owns_wm_keys() {
                     // Alt+F4 closes the focused window politely. An open
@@ -12173,23 +12232,14 @@ impl WindowManager {
                     // release both stay invisible: a client that never
                     // saw the press must not see the release either.
                     if pressed {
-                        if self.switcher_open {
-                            self.switcher_open = false;
-                            self.push_switcher(SwitcherAction::Cancel);
-                        }
+                        self.switcher.cancel();
                         self.close_focused();
                     }
-                } else if pressed && keycode == ESCAPE_KEYCODE && self.switcher_open {
-                    self.switcher_open = false;
-                    self.push_switcher(SwitcherAction::Cancel);
+                } else if pressed && keycode == ESCAPE_KEYCODE && self.switcher.is_open() {
+                    self.switcher.cancel();
                 } else {
-                    if !pressed
-                        && self.switcher_open
-                        && modifier
-                        && self.held_mods() & self.switcher_opener == 0
-                    {
-                        self.switcher_open = false;
-                        self.push_switcher(SwitcherAction::Commit);
+                    if !pressed && modifier && self.switcher.is_open() {
+                        self.switcher.modifiers_released(self.held_mods());
                     }
                     self.on_workspace_key(state, keycode, pressed, time);
                 }
@@ -12353,13 +12403,12 @@ impl WindowManager {
     /// except Super+Escape, Mutter's restore-shortcuts, which hands the
     /// shortcuts back (press and release stay with the compositor).
     fn inhibited_key(&mut self, state: &mut State, keycode: u32, pressed: bool, time: u32) {
-        if !pressed && self.switcher_swallowed.contains(&keycode) {
-            self.switcher_swallowed.retain(|k| *k != keycode);
+        if !pressed && self.switcher.take_swallowed(keycode) {
             return;
         }
         if pressed && keycode == ESCAPE_KEYCODE && self.super_held && state.restore_shortcuts() {
             eprintln!("tuna-compositor: shortcuts restored");
-            self.switcher_swallowed.push(keycode);
+            self.switcher.swallow(keycode);
             return;
         }
         self.keyboard_key(state, keycode, pressed, time);
@@ -12590,7 +12639,7 @@ impl WindowManager {
     /// Queued switcher drive events, drained by the runtime into the
     /// hub broadcast after each input event.
     pub fn take_switcher_queue(&mut self) -> Vec<SwitcherAction> {
-        std::mem::take(&mut self.switcher_queue)
+        self.switcher.take_queue()
     }
 
     /// Super-chord window actions (002 workspaces and window actions).
@@ -12825,12 +12874,15 @@ impl WindowManager {
         let width = self.strip_column_pixels(&columns[index].1, work_w);
         let max = Self::strip_width(work_w, self.strip_gap, 1.0).max(MIN_WINDOW_SIZE.0);
         let next = (width + step * work_w / 10).clamp(MIN_WINDOW_SIZE.0, max);
+        let current = self.strip_column_width(focused);
         self.strip_widths.insert(
             column,
             ColumnWidth {
                 preset: None,
                 fixed: Some(next),
                 full: false,
+                awaits_client: false,
+                ..current
             },
         );
         self.follow_focus(state);
@@ -12943,6 +12995,99 @@ impl WindowManager {
         ids
     }
 
+    /// The tab indicators drawn this frame (niri
+    /// `src/layout/tab_indicator.rs`): for each tabbed column with several
+    /// members, one segment per member in the gap left of the column,
+    /// together spanning the shown window's height. A strip without gaps
+    /// has no room for one, and a fullscreen tab covers it.
+    pub fn tab_indicators(&self) -> Vec<TabIndicator> {
+        let width = TAB_INDICATOR_WIDTH.min(self.strip_gap);
+        if self.mode != SessionMode::Scroll || self.strip_tabbed.is_empty() || width <= 0 {
+            return Vec::new();
+        }
+        let margin = TAB_INDICATOR_MARGIN.min(self.strip_gap - width);
+        let drawn: HashMap<u64, (Window, Rectangle<i32, Logical>)> = self
+            .render_entries()
+            .into_iter()
+            .map(|(id, window, rect)| (id, (window, rect)))
+            .collect();
+        let mut tabs = Vec::new();
+        for workspace in self.model.workspaces() {
+            for (column, members) in self.strip_columns_on(*workspace) {
+                if members.len() < 2 || !self.strip_tabbed.contains(&column) {
+                    continue;
+                }
+                let active = self.tab_active(&members);
+                let Some((window, shown)) = drawn
+                    .get(&active)
+                    .filter(|_| self.window_layout(active) == Some(WindowLayout::Strip))
+                else {
+                    continue;
+                };
+                let alpha = self.render_alpha(window);
+                let count = members.len() as i64;
+                let span = i64::from(shown.size.h) + i64::from(TAB_INDICATOR_SPACING);
+                // The rounding spreads over the tabs, so the last one ends
+                // where the window does.
+                let start = |index: i64| (index * span / count) as i32;
+                for (index, id) in (0..).zip(members) {
+                    let height = start(index + 1) - start(index) - TAB_INDICATOR_SPACING;
+                    tabs.push(TabIndicator {
+                        id,
+                        rect: Rectangle::new(
+                            (
+                                shown.loc.x.saturating_sub(margin + width),
+                                shown.loc.y.saturating_add(start(index)),
+                            )
+                                .into(),
+                            (width, height.max(1)).into(),
+                        ),
+                        active: id == active,
+                        alpha,
+                    });
+                }
+            }
+        }
+        tabs
+    }
+
+    /// The member whose tab segment is under `pos`. The gap a segment is
+    /// drawn in is also inside the invisible resize border of the windows
+    /// beside it, which the segment wins over; popups, shell chrome, and
+    /// windows drawn over the strip win over the segment.
+    fn tab_at(&self, state: &State, pos: Point<f64, Logical>) -> Option<u64> {
+        if self.overview_open {
+            return None;
+        }
+        let tab = self
+            .tab_indicators()
+            .into_iter()
+            .find(|tab| contains(tab.rect, pos))?;
+        let covered = self.window_at(pos).is_some_and(|id| {
+            self.window_layout(id) != Some(WindowLayout::Strip)
+                || self
+                    .render_geometry(id)
+                    .is_some_and(|frame| contains(frame, pos))
+        });
+        (!covered && self.chrome_at(state, pos).is_none() && self.popup_at(state, pos).is_none())
+            .then_some(tab.id)
+    }
+
+    /// A primary press or touch at `pos` on a tab segment shows that tab by
+    /// focusing its window; under an open popup grab it only closes the
+    /// popups, as any press outside them does. Returns whether it hit one.
+    fn press_tab(&mut self, state: &mut State, pos: Point<f64, Logical>) -> bool {
+        let Some(id) = self.tab_at(state, pos) else {
+            return false;
+        };
+        if state.popup_grab_active() {
+            state.dismiss_popup_grab();
+        } else {
+            self.apply_focus_raise(state, Some(id), false);
+        }
+        true
+    }
+
     /// The members of tabbed strip columns other than their active tab,
     /// which stay off screen in scroll mode.
     fn hidden_by_tabs(&self) -> HashSet<u64> {
@@ -12962,11 +13107,12 @@ impl WindowManager {
     }
 
     /// The tab a tabbed column shows: its member focused most recently,
-    /// else its first. `members` must not be empty.
+    /// itself or through a dialog attached to it, else its first. `members`
+    /// must not be empty.
     fn tab_active(&self, members: &[u64]) -> u64 {
         self.focus_history
             .iter()
-            .copied()
+            .map(|id| self.strip_anchor(*id))
             .find(|id| members.contains(id))
             .unwrap_or(members[0])
     }
@@ -13088,66 +13234,18 @@ impl WindowManager {
     }
 
     /// The shell's switcher chord this press makes, with the modifiers
-    /// that hold the switcher open. Matched as Mutter matches: the key's
-    /// base-level keysym in the active layout and the exact modifiers;
-    /// Shift on a forward chord steps backward, as in GNOME's popup.
+    /// that hold the switcher open.
     fn switcher_chord(
         &self,
         state: &mut State,
         keycode: u32,
         pressed: bool,
     ) -> Option<(tuna_shell_control::SwitcherKeyKind, u32)> {
-        use tuna_shell_control::{SwitcherKeyKind as K, KEYSYM_ABOVE_TAB, MOD_SHIFT};
-        let keys = self
-            .switcher_keys
-            .as_ref()
-            .filter(|k| pressed && !k.is_empty())?;
-        let sym = self.base_keysym(state, keycode);
-        let mods = self.held_mods();
-        let key = keys.iter().find(|k| {
-            let same = if k.keysym == KEYSYM_ABOVE_TAB {
-                keycode == GRAVE_KEYCODE
-            } else {
-                sym == Some(k.keysym)
-            };
-            same && (k.mods == mods || k.mods | MOD_SHIFT == mods)
-        });
-        if key.is_none()
-            && keys.iter().any(|k| {
-                matches!(
-                    k.kind,
-                    K::CycleGroup
-                        | K::CycleGroupBackward
-                        | K::CycleWindows
-                        | K::CycleWindowsBackward
-                ) && Some(k.keysym) == sym
-            })
-        {
-            // Fixed-shape near-miss receipt for the CI journey: the
-            // direct-cycle key arrived with the rebound keysym but the
-            // modifiers did not match, so no Cycle action queued. Every
-            // F-key tap without its chord is one, so it is a
-            // `TUNA_MODIFIER_TRACE` line, not a session log line.
-            if *MODIFIER_TRACE {
-                eprintln!("tuna-compositor: cycle chord near-miss: sym={sym:?} mods={mods}");
-            }
+        if !pressed || !self.switcher.has_chords() {
+            return None;
         }
-        let key = key?;
-        let flip = mods & MOD_SHIFT != 0 && key.mods & MOD_SHIFT == 0;
-        let kind = match (key.kind, flip) {
-            (K::Applications, true) => K::ApplicationsBackward,
-            (K::ApplicationsBackward, true) => K::Applications,
-            (K::Group, true) => K::GroupBackward,
-            (K::GroupBackward, true) => K::Group,
-            (K::Windows, true) => K::WindowsBackward,
-            (K::WindowsBackward, true) => K::Windows,
-            (K::CycleWindows, true) => K::CycleWindowsBackward,
-            (K::CycleWindowsBackward, true) => K::CycleWindows,
-            (K::CycleGroup, true) => K::CycleGroupBackward,
-            (K::CycleGroupBackward, true) => K::CycleGroup,
-            (kind, false) => kind,
-        };
-        Some((kind, key.mods & !MOD_SHIFT))
+        let sym = self.base_keysym(state, keycode);
+        self.switcher.chord(keycode, sym, self.held_mods())
     }
 
     /// The keysym `keycode` types at the base level of the active layout.
@@ -13184,14 +13282,6 @@ impl WindowManager {
                 })
             })
         })
-    }
-
-    /// Queue one switcher drive event with a greppable trail for the
-    /// CI journey (an empty switcher renders nothing, so pixels alone
-    /// cannot prove the drive arrived).
-    fn push_switcher(&mut self, action: SwitcherAction) {
-        eprintln!("tuna-compositor: switcher {action:?}");
-        self.switcher_queue.push(action);
     }
 }
 
@@ -13826,24 +13916,6 @@ mod tests {
         assert!(!at(0, -600, 1280, 600));
         // Partly on the bar's output counts, as Mutter's monitor would.
         assert!(at(1200, 32, 400, 300));
-    }
-
-    #[test]
-    fn evdev_switcher_wire_mapping_uses_shared_keys_and_refuses_unmapped_input() {
-        for (code, keysym) in [
-            (ARROW_LEFT_KEYCODE, 0xff51),
-            (ARROW_UP_KEYCODE, 0xff52),
-            (ARROW_RIGHT_KEYCODE, 0xff53),
-            (ARROW_DOWN_KEYCODE, 0xff54),
-            (F4_KEYCODE, 0xffc1),
-            (Q_KEYCODE, 0x71),
-            (W_KEYCODE, 0x77),
-        ] {
-            assert_eq!(switcher_keysym(code), Some(keysym));
-        }
-        for code in [0, TAB_KEYCODE, GRAVE_KEYCODE, CTRL_LEFT_KEYCODE, u32::MAX] {
-            assert_eq!(switcher_keysym(code), None);
-        }
     }
 
     #[test]
