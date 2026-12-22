@@ -32,7 +32,7 @@ case "$1" in
                             *:/out:Z) cp "$TUNA_GREF_TEST_DIR/spoken.fixture" "${arg%:/out:Z}/spoken.log" ;;
                         esac
                     done
-                    printf 'GREF orca done\n'
+                    printf 'GREF orca step overview overview.visible=false\nGREF orca done\n'
                     exit 0
                 fi
                 if [ "$TUNA_GREF_TEST_MODE" = fail-twice ]; then
@@ -132,7 +132,8 @@ run_orca() {
             --orca --out "$TMP/out-$1" >"$TMP/$1.stdout" 2>"$TMP/$1.stderr"
 }
 steps="overview dash-enter dash-first dash-second dash-close app-grid app-grid-close
-    calendar calendar-tab calendar-arrow calendar-close group-switcher"
+    calendar calendar-tab calendar-tab-2 calendar-tab-3 calendar-tab-4 calendar-tab-5
+    calendar-day calendar-arrow calendar-close group-switcher group-switcher-overview"
 mkdir -p "$TMP/orca-complete" "$TMP/orca-missing" "$TMP/orca-local"
 {
     echo 'fake startup speech'
@@ -158,6 +159,8 @@ for text in 'fake startup speech' 'fake overview' '(silent)' '::error::fake spee
     grep -Fxq "  | $text" "$TMP/orca-complete.stdout"
 done
 grep -Fxq 'fake packages' "$TMP/orca-complete.stdout"
+# Whether the overview was open at each step is in the job log too.
+grep -Fxq 'GREF orca step overview overview.visible=false' "$TMP/orca-complete.stdout"
 grep -Fxq 'fake packages' "$TMP/orca-complete.summary"
 # Speech never reads as a workflow command (the runner skips leading spaces).
 if grep -E '^[[:space:]]*::' "$TMP/orca-complete.stdout" | grep -v '^::notice title='; then
@@ -165,7 +168,7 @@ if grep -E '^[[:space:]]*::' "$TMP/orca-complete.stdout" | grep -v '^::notice ti
     exit 1
 fi
 [ "$(grep -c '^::notice title=' "$TMP/orca-complete.stdout")" = 5 ]
-grep -Fxq '::notice title=GNOME 51 Orca calendar::=== calendar%0A  | 100%25 fake%0A  | ::error::fake speech%0A=== calendar-tab%0A  | fake calendar-tab%0A=== calendar-arrow%0A  | fake calendar-arrow%0A=== calendar-close%0A  | fake calendar-close' \
+grep -Fxq '::notice title=GNOME 51 Orca calendar::=== calendar%0A  | 100%25 fake%0A  | ::error::fake speech%0A=== calendar-tab%0A  | fake calendar-tab%0A=== calendar-tab-2%0A  | fake calendar-tab-2%0A=== calendar-tab-3%0A  | fake calendar-tab-3%0A=== calendar-tab-4%0A  | fake calendar-tab-4%0A=== calendar-tab-5%0A  | fake calendar-tab-5%0A=== calendar-day%0A  | fake calendar-day%0A=== calendar-arrow%0A  | fake calendar-arrow%0A=== calendar-close%0A  | fake calendar-close' \
     "$TMP/orca-complete.stdout"
 # Every step reaches exactly one notice.
 for step in $steps; do
