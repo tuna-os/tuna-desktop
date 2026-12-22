@@ -134,6 +134,112 @@ fn white_point_falls_back_to_ctm_then_to_the_renderer() {
     );
 }
 
+const HDR_CAPS: CrtcColorCaps = CrtcColorCaps {
+    gamma_lut_size: 4,
+    ctm: true,
+};
+
+fn ramp_update(vcgt: Option<&Vcgt>, temperature: u32) -> WhitePointUpdate {
+    WhitePointUpdate::Program(Programming::GammaLut(generate_gamma_lut(
+        vcgt,
+        temperature,
+        HDR_CAPS.gamma_lut_size,
+    )))
+}
+
+#[test]
+fn bt2100_outputs_keep_night_light_off_crtc_and_clear_prior_lut() {
+    let mut wp = WhitePoint::default();
+    // HDR from the start: nothing to program, the renderer warms the scene.
+    let hdr = wp.update_output(true, HDR_CAPS, false, None, None, 2700);
+    assert_eq!(hdr.update, WhitePointUpdate::Unchanged);
+    assert!(hdr.renderer_night_light);
+    // The same request in SDR warms the CRTC, not the renderer.
+    let sdr = wp.update_output(false, HDR_CAPS, false, None, None, 2700);
+    assert_eq!(sdr.update, ramp_update(None, 2700));
+    assert!(!sdr.renderer_night_light);
+    // Entering HDR clears that ramp exactly once.
+    let hdr = wp.update_output(true, HDR_CAPS, false, None, None, 2700);
+    assert_eq!(hdr.update, ramp_update(None, 6500));
+    assert!(hdr.renderer_night_light);
+    let again = wp.update_output(true, HDR_CAPS, false, None, None, 2700);
+    assert_eq!(again.update, WhitePointUpdate::Unchanged);
+    // Leaving HDR warms the CRTC again.
+    let sdr = wp.update_output(false, HDR_CAPS, false, None, None, 2700);
+    assert_eq!(sdr.update, ramp_update(None, 2700));
+}
+
+#[test]
+fn bt2100_outputs_keep_the_profile_vcgt_under_night_light() {
+    let vcgt = Vcgt([
+        icc::Curve::Table(vec![0, 40000, 65535]),
+        icc::Curve::Table(vec![0, 30000, 60000]),
+        icc::Curve::Table(vec![0, 20000, 50000]),
+    ]);
+    let mut wp = WhitePoint::default();
+    let hdr = wp.update_output(true, HDR_CAPS, true, Some(&vcgt), None, 2700);
+    assert_eq!(hdr.update, ramp_update(Some(&vcgt), 6500));
+    assert!(hdr.renderer_night_light);
+    // A temperature step is the renderer's alone.
+    let step = wp.update_output(true, HDR_CAPS, true, Some(&vcgt), None, 3000);
+    assert_eq!(step.update, WhitePointUpdate::Unchanged);
+    assert!(step.renderer_night_light);
+}
+
+#[test]
+fn bt2100_calibration_sessions_program_their_ramp_and_suspend_night_light() {
+    let raw = GammaLut {
+        red: vec![0, 1, 2, 3],
+        green: vec![4, 5, 6, 7],
+        blue: vec![8, 9, 10, 11],
+    };
+    let mut wp = WhitePoint::default();
+    // Open without a ramp: the default temperature on both paths.
+    let open = wp.update_output(true, HDR_CAPS, false, None, Some(None), 2700);
+    assert_eq!(open.update, ramp_update(None, 6500));
+    assert!(!open.renderer_night_light);
+    let ramp = wp.update_output(true, HDR_CAPS, false, None, Some(Some(&raw)), 2700);
+    assert_eq!(
+        ramp.update,
+        WhitePointUpdate::Program(Programming::GammaLut(raw))
+    );
+    assert!(!ramp.renderer_night_light);
+    // Closed: the tool's ramp leaves the CRTC and Night Light returns.
+    let closed = wp.update_output(true, HDR_CAPS, false, None, None, 2700);
+    assert_eq!(closed.update, ramp_update(None, 6500));
+    assert!(closed.renderer_night_light);
+}
+
+#[test]
+fn a_failed_or_lost_return_to_identity_is_programmed_again() {
+    // (HDR, the temperature that leaves this output's CRTC at identity)
+    for (hdr, temperature) in [(true, 2700), (false, 6500)] {
+        let identity = |wp: &mut WhitePoint| {
+            wp.update_output(hdr, HDR_CAPS, false, None, None, temperature)
+                .update
+        };
+        let mut wp = WhitePoint::default();
+        wp.update_output(false, HDR_CAPS, false, None, None, 2700);
+        assert_eq!(identity(&mut wp), ramp_update(None, 6500), "hdr {hdr}");
+        // The kernel refused it (the caller invalidates): the warm ramp is
+        // still on the CRTC, so the next frame tries again.
+        wp.invalidate();
+        assert_eq!(identity(&mut wp), ramp_update(None, 6500), "hdr {hdr}");
+        assert_eq!(identity(&mut wp), WhitePointUpdate::Unchanged);
+        // Another VT's ramp after a resume is cleared the same way.
+        wp.invalidate();
+        assert_eq!(identity(&mut wp), ramp_update(None, 6500), "hdr {hdr}");
+        assert_eq!(identity(&mut wp), WhitePointUpdate::Unchanged);
+    }
+    // With nothing to program there is nothing to retry.
+    let mut none = WhitePoint::default();
+    none.invalidate();
+    assert_eq!(
+        none.update(CrtcColorCaps::default(), false, None, None, 6500),
+        WhitePointUpdate::Unchanged
+    );
+}
+
 #[test]
 fn calibration_sessions_program_raw_ramps_at_the_default_temperature() {
     let caps = CrtcColorCaps {

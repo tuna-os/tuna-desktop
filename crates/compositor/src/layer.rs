@@ -759,12 +759,16 @@ impl State {
     /// Every mapped layer surface (only the supervised shell may create
     /// them, [`is_shell_peer`]) and the popups it opened from them (quick
     /// settings, menus).
-    pub fn shell_layer_surfaces(&self) -> Vec<WlSurface> {
+    pub fn shell_layer_surfaces(&self) -> Vec<(WlSurface, tuna_shell_control::BlurPart)> {
+        use tuna_shell_control::BlurPart;
         let mut surfaces = Vec::new();
         for record in &self.panel_surfaces {
-            surfaces.push(record.surface.clone());
+            surfaces.push((
+                record.surface.clone(),
+                BlurPart::of_namespace(&record.namespace),
+            ));
             for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(&record.surface) {
-                surfaces.push(popup.wl_surface().clone());
+                surfaces.push((popup.wl_surface().clone(), BlurPart::Popup));
             }
         }
         surfaces

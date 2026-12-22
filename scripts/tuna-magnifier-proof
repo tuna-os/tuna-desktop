@@ -21,8 +21,11 @@
 #   M-KEYS     Super+Alt+8 toggles, Super+Alt+=/- step the zoom factor
 #   M-CURSOR   the magnified sprite's footprint is twice the unmagnified one
 #   M-INVERT   invert-lightness recolours the magnified pixels
+#   M-SATURATION, M-BRIGHTNESS, M-CONTRAST the Clutter color effects
+#              recolour the magnified pixels, each channel by its own key
 #   M-CROSSHAIRS cross-hairs drawn through the magnified pointer
 #   M-HALF     left-half screen position: zoom on the left, desktop on the right
+#   M-CARET    the view follows a live text client's caret (AT-SPI)
 #   M-DISABLE  disabling restores the unmagnified frame
 #   M-LOCK     the locked frame (magnified) holds only lock UI, no window pixels
 # Writes assertions.txt for the parity ledger.
@@ -47,7 +50,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,28p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,32p' "$0"; exit 0 ;;
         *) echo "tuna-magnifier-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -82,7 +85,9 @@ BIN_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
 OWNED_XVFB=""
 COMPOSITOR_PID=""
 CLIENT_PID=""
+CARET_PID=""
 cleanup() {
+    if [ -n "$CARET_PID" ]; then kill "$CARET_PID" 2>/dev/null || true; fi
     if [ -n "$CLIENT_PID" ]; then kill "$CLIENT_PID" 2>/dev/null || true; fi
     if [ -n "$COMPOSITOR_PID" ]; then kill "$COMPOSITOR_PID" 2>/dev/null || true; fi
     if [ -n "$OWNED_XVFB" ]; then kill "$OWNED_XVFB" 2>/dev/null || true; fi
@@ -362,11 +367,14 @@ reject() {
 close() { [ $(($1 - $2)) -le "$3" ] && [ $(($2 - $1)) -le "$3" ]; }
 # Mouse tracking follows pointer motion (GNOME's PointerWatcher), so
 # step off the target first: a pointer already there sends no motion.
+# The host window reports fractions of its size, so a position can come
+# back as 434.99999999999994.
+pointer_at() { cstate ".pointer_position | ((.[0] - $1) | fabs) < 0.01 and ((.[1] - $2) | fabs) < 0.01" 10; }
 point() {
     xdotool mousemove --window "$WID" $(($1 + 3)) "$2"
-    cstate ".pointer_position == [$(($1 + 3)), $2]" 10 || fail "$3" "pointer never reached ($(($1 + 3)), $2)"
+    pointer_at $(($1 + 3)) "$2" || fail "$3" "pointer never reached ($(($1 + 3)), $2)"
     xdotool mousemove --window "$WID" "$1" "$2"
-    cstate ".pointer_position == [$1, $2]" 10 || fail "$3" "pointer never reached ($1, $2)"
+    pointer_at "$1" "$2" || fail "$3" "pointer never reached ($1, $2)"
 }
 
 # M-ATSPI-FOCUS: a GTK window with its AT-SPI bridge on; focus moves
@@ -587,6 +595,47 @@ tuna_gsettings_set org.gnome.desktop.a11y.magnifier invert-lightness false
 snapshot '.invert_lightness == false' || fail M-INVERT "invert-lightness never reset"
 pass M-INVERT "invert lightness turns green into 93 217 160 and orange into 255 122 25"
 
+# M-SATURATION, M-BRIGHTNESS, M-CONTRAST: MagShaderEffects' other
+# effects, one at a time, each channel by its own key. The expected
+# colours are mutter 51's clutter-desaturate-effect.c and
+# clutter-brightness-contrast-effect.c on the probe's green and orange;
+# magnifier.rs's `color_effects_give_the_live_proofs_colors` computes the
+# same ones.
+color_keys() { # KEY VALUE...
+    while [ $# -gt 0 ]; do
+        tuna_gsettings_set org.gnome.desktop.a11y.magnifier "$1" "$2"
+        shift 2
+    done
+}
+NEUTRAL='.color_saturation == 1 and .brightness == [0, 0, 0] and .contrast == [0, 0, 0]'
+# color_gate GATE LABEL SNAPSHOT GREEN ORANGE WHAT
+color_gate() {
+    snapshot "$3" || fail "$1" "the $6 keys never reached the snapshot"
+    grab "$2" "$1"
+    expect "$1" "$2" 440 520 "$4" 8 "the green half with $6"
+    expect "$1" "$2" 840 520 "$5" 8 "the orange half with $6"
+}
+snapshot "$NEUTRAL" || fail M-SATURATION "the color effects were not neutral to start with"
+color_keys color-saturation 0.25
+color_gate M-SATURATION 16-saturation '.color_saturation == 0.25' \
+    "98 129 115" "152 119 94" "saturation 0.25"
+color_keys color-saturation 1.0
+pass M-SATURATION "saturation 0.25 turns green into 98 129 115 and orange into 152 119 94"
+color_keys brightness-red 0.5 brightness-green -0.5 brightness-blue 0.25
+color_gate M-BRIGHTNESS 16-brightness '.color_saturation == 1 and .brightness == [0.5, -0.5, 0.25]' \
+    "147 81 143" "243 49 64" "brightness 0.5 -0.5 0.25"
+color_keys brightness-red 0.0 brightness-green 0.0 brightness-blue 0.0
+pass M-BRIGHTNESS "brightness 0.5 -0.5 0.25 turns green into 147 81 143 and orange into 243 49 64"
+color_keys contrast-red -0.5 contrast-green 0.25 contrast-blue 0.5
+color_gate M-CONTRAST 16-contrast '.brightness == [0, 0, 0] and .contrast == [-0.5, 0.25, 0.5]' \
+    "90 179 73" "170 82 0" "contrast -0.5 0.25 0.5"
+color_keys contrast-red 0.0 contrast-green 0.0 contrast-blue 0.0
+snapshot "$NEUTRAL" || fail M-CONTRAST "the color effects never reset"
+grab 16-neutral M-CONTRAST
+expect M-CONTRAST 16-neutral 440 520 "$GREEN" 8 "the green half with every effect reset"
+expect M-CONTRAST 16-neutral 840 520 "$ORANGE" 8 "the orange half with every effect reset"
+pass M-CONTRAST "contrast -0.5 0.25 0.5 turns green into 90 179 73 and orange into 170 82 0; reset restores both"
+
 # M-CROSSHAIRS: opaque red hairs through the magnified pointer.
 tuna_gsettings_set org.gnome.desktop.a11y.magnifier cross-hairs-color '#ff0000'
 tuna_gsettings_set org.gnome.desktop.a11y.magnifier cross-hairs-opacity 1.0
@@ -620,6 +669,71 @@ reject M-HALF 18-half 1270 $((CY + 60)) "$ORANGE" 16 "magnified content at the r
 tuna_gsettings_set org.gnome.desktop.a11y.magnifier screen-position 'full-screen'
 snapshot '.screen_position == "full-screen"' || fail M-HALF "screen-position never reset"
 pass M-HALF "left-half view zooms beside the unmagnified right half"
+
+# M-CARET: only the caret moves the view. A GTK 3 client with no
+# text-input caret, so the positions are its AT-SPI caret events', as in
+# gnome-shell's focusCaretTracker.
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier mouse-tracking 'none'
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier caret-tracking 'centered'
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier mag-factor 4.0
+snapshot '.mag_factor == 4.0 and .mouse_tracking == "none" and .focus_tracking == "none" and .caret_tracking == "centered"' ||
+    fail M-CARET "caret tracking alone at factor 4 never reached the snapshot"
+CARET="$ARTIFACTS/caret.json"
+rm -f "$CARET"
+WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-caret-probe.py" "$CARET" \
+    >"$ARTIFACTS/caret-probe.log" 2>&1 &
+CARET_PID=$!
+cstate '.focused_app_id == "tuna-caret-probe"' "caret probe focus" ||
+    fail M-CARET "the caret probe never took the focus: $(tail -3 "$ARTIFACTS/caret-probe.log")"
+sleep 2
+crect() {
+    jq -r '.windows[] | select(.app_id == "tuna-caret-probe") | .rect | "\(.[0]) \(.[1])"' "$CSTATE"
+}
+read -r CWX CWY <<EOF
+$(crect)
+EOF
+[ -n "$CWY" ] || fail M-CARET "the caret probe has no window rect"
+# clamp V LO HI: the region of interest (320x200 at factor 4) stays on
+# screen, as scroll-at-edges is off.
+clamp() { if [ "$1" -lt "$2" ]; then echo "$2"; elif [ "$1" -gt "$3" ]; then echo "$3"; else echo "$1"; fi; }
+# caret_gate LABEL POSITION COLOUR WHAT: the client's caret is at
+# POSITION, the view centers on it, and what the live frame shows just
+# above it, 10 px right, is COLOUR.
+caret_gate() {
+    for _ in $(seq 1 50); do
+        jq -e ".position == $2 and .length == 36" "$CARET" >/dev/null 2>&1 && break
+        sleep 0.1
+    done
+    read -r cx cy ey <<EOF
+$(jq -r "select(.position == $2 and .length == 36) | \"\(.caret[0] + $CWX) \(.caret[1] + $CWY) \(.entry[1] + $CWY)\"" "$CARET")
+EOF
+    [ -n "$ey" ] || fail M-CARET "the client's caret is not at $2 of 36: $(cat "$CARET")"
+    vx="$(clamp "$cx" 160 $((WIDTH - 160)))"
+    vy="$(clamp "$cy" 100 $((HEIGHT - 100)))"
+    cstate "$REGION.center as \$c | ((\$c[0] - $vx) | fabs) <= 2 and ((\$c[1] - $vy) | fabs) <= 2" 20 ||
+        fail M-CARET "the view did not center on the caret at ($cx, $cy), $4"
+    grab "$1" M-CARET
+    expect M-CARET "$1" $((WIDTH / 2 + (cx + 10 - vx) * 4)) $((HEIGHT / 2 + (ey - 30 - vy) * 4)) "$3" 16 "the color above the caret, $4"
+}
+xdotool type --delay 20 mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
+caret_gate 19-caret-end 36 "$ORANGE" "after typing"
+CARET_END="($cx,$cy)"
+xdotool key --clearmodifiers Home
+caret_gate 19-caret-home 0 "$GREEN" "after Home"
+CARET_HOME="($cx,$cy)"
+xdotool key --clearmodifiers --repeat 3 --delay 50 Right
+caret_gate 19-caret-right 3 "$GREEN" "after three Rights"
+pass M-CARET "the view follows a live client's caret: typed to $CARET_END over orange, Home to $CARET_HOME over green, three Rights to ($cx,$cy)"
+kill "$CARET_PID" 2>/dev/null || true
+wait "$CARET_PID" 2>/dev/null || true
+CARET_PID=""
+cstate '.windows | all(.app_id != "tuna-caret-probe")' "caret probe closed" ||
+    fail M-CARET "the caret probe never unmapped"
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier caret-tracking 'none'
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier mouse-tracking 'centered'
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier mag-factor 2.0
+snapshot '.mag_factor == 2.0 and .mouse_tracking == "centered" and .caret_tracking == "none"' ||
+    fail M-CARET "the tracking keys never reset"
 
 tuna_gsettings_set org.gnome.desktop.a11y.applications screen-magnifier-enabled false
 snapshot '.enabled == false' || fail M-DISABLE "disabling never reached the snapshot"
