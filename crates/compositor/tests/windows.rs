@@ -4166,6 +4166,16 @@ fn super_ctrl_wheel_moves_the_column_like_niri() {
     assert_eq!(axes(&f), before, "bound wheel reached a client");
 }
 
+/// One vertical Super+Ctrl+wheel scroll.
+fn super_ctrl_wheel(f: &mut ThreeFixture, vertical: f64, time: u32) {
+    let (manager, comp) = (&mut f.manager, &mut f.comp);
+    press(manager, comp, SUPER_LEFT_KEYCODE);
+    press(manager, comp, CTRL_LEFT_KEYCODE);
+    scroll(manager, comp, ScrollSource::Wheel, 0.0, vertical, time);
+    release(manager, comp, CTRL_LEFT_KEYCODE);
+    release(manager, comp, SUPER_LEFT_KEYCODE);
+}
+
 /// niri's Mod+Ctrl+wheel down/up: the whole column, dialogs included,
 /// goes to the workspace below/above and focus follows, at most once per
 /// 150 ms. It lands right of the column focused last there.
@@ -4187,26 +4197,12 @@ fn super_ctrl_wheel_moves_the_column_between_workspaces() {
     let workspaces = |f: &ThreeFixture| {
         [a, b, dialog, c].map(|id| f.manager.model().window(id).unwrap().workspace)
     };
-    let wheel = |f: &mut ThreeFixture, vertical: f64, time: u32| {
-        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
-        press(&mut f.manager, &mut f.comp, CTRL_LEFT_KEYCODE);
-        scroll(
-            &mut f.manager,
-            &mut f.comp,
-            ScrollSource::Wheel,
-            0.0,
-            vertical,
-            time,
-        );
-        release(&mut f.manager, &mut f.comp, CTRL_LEFT_KEYCODE);
-        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
-    };
     // Nothing above the first workspace.
-    wheel(&mut f, -120.0, 7000);
+    super_ctrl_wheel(&mut f, -120.0, 7000);
     assert_eq!(workspaces(&f), [0, 0, 0, 0]);
     assert_eq!(rects3(&f), shared);
 
-    wheel(&mut f, 120.0, 7200);
+    super_ctrl_wheel(&mut f, 120.0, 7200);
     assert_eq!(workspaces(&f), [1, 1, 1, 0]);
     assert_eq!(f.manager.model().active_workspace(), 1);
     assert_eq!(f.manager.model().focused(), Some(a));
@@ -4215,17 +4211,122 @@ fn super_ctrl_wheel_moves_the_column_between_workspaces() {
     assert_centered_on(&f.manager, dialog, a);
 
     // 50 ms later: still cooling down.
-    wheel(&mut f, -120.0, 7250);
+    super_ctrl_wheel(&mut f, -120.0, 7250);
     assert_eq!(workspaces(&f), [1, 1, 1, 0]);
 
     // Back up it lands right of C, the column focused last there.
-    wheel(&mut f, -120.0, 7400);
+    super_ctrl_wheel(&mut f, -120.0, 7400);
     assert_eq!(workspaces(&f), [0, 0, 0, 0]);
     assert_eq!(f.manager.model().active_workspace(), 0);
     assert_eq!(f.manager.model().focused(), Some(a));
     let [a_rect, b_rect, c_rect] = rects3(&f);
     assert_eq!(a_rect.loc.x, c_rect.loc.x + c_rect.size.w + 16);
     assert_eq!((b_rect.loc.x, b_rect.size.w), (a_rect.loc.x, 826));
+}
+
+/// Moves windows to workspace 1 one by one, the last ending up focused
+/// there, and goes back to workspace 0.
+fn send_to_second_workspace(f: &mut ThreeFixture, ids: &[u64]) {
+    for id in ids {
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+        assert!(f.manager.focus(&mut f.comp.state, Some(*id)));
+        assert!(f.manager.move_focused_relative(&mut f.comp.state, 1));
+        f.manager.reconcile(&mut f.comp.state);
+    }
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+/// A dialog alone on the target workspace is a column there until its
+/// parent's column arrives: it floats at once and the columns are in order
+/// before the next reconcile.
+#[test]
+fn super_ctrl_wheel_moves_a_column_to_its_dialogs_workspace() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    let (dialog, _surface, _xdg, _top) = map_strip_dialog(&mut f, "sent ahead");
+    send_to_second_workspace(&mut f, &[dialog, c, b]);
+    assert_eq!(f.manager.window_layout(dialog), Some(WindowLayout::Strip));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+
+    super_ctrl_wheel(&mut f, 120.0, 7000);
+    assert_eq!(f.manager.model().active_workspace(), 1);
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert_eq!(
+        f.manager.window_layout(dialog),
+        Some(WindowLayout::Floating)
+    );
+    // Right of B, the column focused last there.
+    assert_eq!(strip_order(&f), [b, a, c]);
+    let [a_rect, b_rect, c_rect] = rects3(&f);
+    assert_eq!(a_rect.loc.x, b_rect.loc.x + b_rect.size.w + 16);
+    assert_eq!(c_rect.loc.x, a_rect.loc.x + a_rect.size.w + 16);
+    assert_centered_on(&f.manager, dialog, a);
+    let offset = f.manager.strip_offset();
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(rects3(&f), [a_rect, b_rect, c_rect]);
+    assert_eq!(f.manager.strip_offset(), offset);
+}
+
+/// The reverse: a column holding a dialog arrives where the dialog's
+/// parent is. The dialog floats, the rest of the column stays a column.
+#[test]
+fn super_ctrl_wheel_moves_a_dialogs_column_to_its_parents_workspace() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    let full_height = f.manager.geometry(a).unwrap().size.h;
+    let (dialog, _surface, _xdg, _top) = map_strip_dialog(&mut f, "comes back");
+    send_to_second_workspace(&mut f, &[dialog, c]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    // C and the dialog share a column on workspace 1.
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert!(f.manager.geometry(c).unwrap().size.h < full_height);
+
+    super_ctrl_wheel(&mut f, -120.0, 7000);
+    assert_eq!(f.manager.model().active_workspace(), 0);
+    assert_eq!(f.manager.model().focused(), Some(dialog));
+    assert_eq!(
+        f.manager.window_layout(dialog),
+        Some(WindowLayout::Floating)
+    );
+    assert_eq!(strip_order(&f), [a, c, b]);
+    let [a_rect, b_rect, c_rect] = rects3(&f);
+    assert_eq!(c_rect.loc.x, a_rect.loc.x + a_rect.size.w + 16);
+    assert_eq!(b_rect.loc.x, c_rect.loc.x + c_rect.size.w + 16);
+    assert_eq!(c_rect.size.h, full_height);
+    assert_centered_on(&f.manager, dialog, a);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(rects3(&f), [a_rect, b_rect, c_rect]);
+}
+
+/// Focus on a dialog counts as focus on its parent's column when a column
+/// arrives.
+#[test]
+fn super_ctrl_wheel_lands_right_of_the_column_whose_dialog_had_focus() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    let (dialog, _surface, _xdg, _top) = map_strip_dialog(&mut f, "focused last");
+    for id in [c, dialog, b] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+    }
+    super_ctrl_wheel(&mut f, 120.0, 7000);
+    assert_eq!(f.manager.model().active_workspace(), 1);
+    super_ctrl_wheel(&mut f, -120.0, 7200);
+    assert_eq!(f.manager.model().active_workspace(), 0);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert_eq!(strip_order(&f), [a, b, c]);
 }
 
 /// Outside scroll mode the column binds are the focused client's.

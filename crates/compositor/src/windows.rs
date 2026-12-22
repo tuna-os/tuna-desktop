@@ -10144,18 +10144,16 @@ impl WindowManager {
     /// columns. The windows must be exactly the strip's current ones.
     /// A window left alone in its column goes back to full height.
     fn write_strip_columns(&mut self, workspace: u32, columns: Vec<(u64, Vec<u64>)>) -> bool {
+        let members: HashSet<u64> = self
+            .strip_columns_on(workspace)
+            .into_iter()
+            .flat_map(|(_, members)| members)
+            .collect();
         let positions: Vec<usize> = self
             .stacking
             .iter()
             .enumerate()
-            .filter(|(_, id)| {
-                self.windows.contains_key(id)
-                    && !self.scroll_attached(**id)
-                    && self
-                        .model
-                        .window(**id)
-                        .is_some_and(|entry| entry.workspace == workspace)
-            })
+            .filter(|(_, id)| members.contains(id))
             .map(|(index, _)| index)
             .collect();
         let flat: Vec<u64> = columns
@@ -10470,8 +10468,8 @@ impl WindowManager {
     /// Move the focused column, its windows and their dialogs together,
     /// to the workspace above/below (negative/positive delta) and follow
     /// it (niri `move-column-to-workspace-up/down`). It lands right of the
-    /// column focused last there. False with no column, or no workspace
-    /// that way.
+    /// column focused last there, itself or through a dialog. False with
+    /// no column, or no workspace that way.
     fn move_column_to_workspace(&mut self, state: &mut State, delta: i32) -> bool {
         self.cancel_strip_pointer(state);
         let Some(focused) = self.model.focused() else {
@@ -10485,13 +10483,7 @@ impl WindowManager {
         let Some(target) = current.checked_add_signed(delta) else {
             return false;
         };
-        let column = columns.remove(index);
-        let mut arranged = self.strip_columns_on(target);
-        let slot = self
-            .focus_history
-            .iter()
-            .find_map(|id| Self::strip_locate(&arranged, *id))
-            .map_or(arranged.len(), |(last, _)| last + 1);
+        let (column, mut moved) = columns.remove(index);
         // Read the dialogs before the first window moves: one is attached
         // only while its parent is on the same workspace.
         let family: Vec<u64> = self
@@ -10499,7 +10491,7 @@ impl WindowManager {
             .keys()
             .copied()
             .filter(|id| {
-                column.1.contains(&self.strip_anchor(*id))
+                moved.contains(&self.strip_anchor(*id))
                     && self
                         .model
                         .window(*id)
@@ -10522,9 +10514,32 @@ impl WindowManager {
         if !self.activate_workspace(target) {
             return false;
         }
-        arranged.insert(slot, column);
+        // Read the target's columns only now: a dialog that was a column of
+        // its own on either workspace floats once its parent is there too.
+        moved.retain(|id| !self.scroll_attached(*id));
+        let mut arranged = self.strip_columns_on(target);
+        for (_, members) in &mut arranged {
+            members.retain(|id| !moved.contains(id));
+        }
+        arranged.retain(|(_, members)| !members.is_empty());
+        // The moved windows and their dialogs have no column in `arranged`,
+        // so this finds the column focused last before they came.
+        let slot = self
+            .focus_history
+            .iter()
+            .find_map(|id| Self::strip_locate(&arranged, self.strip_anchor(*id)))
+            .map_or(arranged.len(), |(last, _)| last + 1);
+        if !moved.is_empty() {
+            arranged.insert(slot, (column, moved));
+        }
+        if !self.write_strip_columns(target, arranged) {
+            return false;
+        }
+        self.sync_scroll_dialogs(state);
         self.apply_focus(state, Some(focused));
-        self.finish_strip_change(state, target, arranged)
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
     }
 
     /// Re-resolve every strip column (after slot moves, preset
