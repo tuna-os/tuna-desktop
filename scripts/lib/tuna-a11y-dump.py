@@ -2,14 +2,16 @@
 """Dump one application's AT-SPI accessible tree as JSON (#71).
 
 Usage: tuna-a11y-dump.py APP_NAME OUT.json [TIMEOUT_S] [--press NAME]
-                          [--when-showing NAME] [--set NAME VALUE]
-                          [--pid PID] [--strict]
+                          [--when-showing NAME] [--focus NAME]
+                          [--set NAME VALUE] [--pid PID] [--strict]
 
 With --press, also performs the first action (click) of the first
 showing node named NAME, as a screen-reader user would, then dumps.
 With --when-showing NAME (requires --press), dumps first and presses in
 the same pass only if a node named NAME is showing; otherwise exits 3
 without pressing. The dump is the tree the press acted on.
+With --focus, gives the first showing node named NAME the keyboard focus,
+for controls that offer no action (GTK 4 check boxes), then dumps.
 With --set, sets the value of the first showing node named NAME that
 has one (a slider), the way assistive technology moves it.
 With --pid, only dumps the tree whose application process matches PID
@@ -119,6 +121,22 @@ def press(acc, target):
     return False
 
 
+def focus(acc, target):
+    """Give TARGET the keyboard focus, for controls without an action."""
+    try:
+        if (acc.name == target and acc.getRoleName() != "label"
+                and acc.getState().contains(pyatspi.STATE_SHOWING)
+                and acc.queryComponent().grabFocus()):
+            return True
+        for i in range(acc.childCount):
+            child = acc.getChildAtIndex(i)
+            if child is not None and focus(child, target):
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def set_value(acc, target, value):
     try:
         if acc.name == target and acc.getState().contains(pyatspi.STATE_SHOWING):
@@ -151,6 +169,11 @@ def main():
     if "--press" in args:
         i = args.index("--press")
         target = args[i + 1]
+        del args[i:i + 2]
+    focused = None
+    if "--focus" in args:
+        i = args.index("--focus")
+        focused = args[i + 1]
         del args[i:i + 2]
     when = None
     if "--when-showing" in args:
@@ -194,6 +217,11 @@ def main():
                         print(f"tuna-a11y-dump: nothing named {target} to press", file=sys.stderr)
                         return 1
                     time.sleep(1.5)
+                if focused is not None:
+                    if not focus(app, focused):
+                        print(f"tuna-a11y-dump: nothing named {focused} to focus", file=sys.stderr)
+                        return 1
+                    time.sleep(0.5)
                 if setting is not None:
                     if not set_value(app, *setting):
                         print(f"tuna-a11y-dump: nothing named {setting[0]} to set", file=sys.stderr)

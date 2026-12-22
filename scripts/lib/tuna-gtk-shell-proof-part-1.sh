@@ -170,6 +170,16 @@ qs_dark_before_night() {
         | index("Dark Style") as $dark | index("Night Light") as $night
         | $dark != null and $night != null and $dark < $night' "$1" >/dev/null
 }
+# GTK 4 check boxes offer no AT-SPI action: focus the editor's row NAME and
+# press Space, as a keyboard user does. Dumps the result to FILE.
+qs_check_box_toggle() {
+    qs_dump "$1" --focus "$2" || return 1
+    jq -e --arg n "$2" 'any(.[]; .name == $n and .role == "check box" and .focused)' \
+        "$ARTIFACTS/$1" >/dev/null || return 1
+    xdotool key space
+    sleep 1.5
+    qs_dump "$1"
+}
 qs_editor_reset() {
     tuna_gsettings_reset org.tuna.shell.quick-settings editable
     tuna_gsettings_reset org.tuna.shell.quick-settings layout
@@ -199,7 +209,7 @@ qs_editor_proof() {
         fail G-QS-EDIT "the editor has no accessible reorder control"
     qs_dump a11y-qs-reordered.json --press "Move Dark Style up" ||
         fail G-QS-EDIT "could not reorder Dark Style"
-    qs_dump a11y-qs-hidden.json --press "Wi-Fi" ||
+    qs_check_box_toggle a11y-qs-hidden.json "Wi-Fi" ||
         fail G-QS-EDIT "could not remove Wi-Fi from the visible layout"
     qs_dump a11y-qs-grid.json --press "Finish editing Quick Settings" ||
         fail G-QS-EDIT "could not finish editing Quick Settings"
@@ -219,7 +229,7 @@ qs_editor_proof() {
         fail G-QS-EDIT "could not reopen the editor"
     qs_wifi_unchecked "$ARTIFACTS/a11y-qs-editor-again.json" ||
         fail G-QS-EDIT "the reopened editor does not show Wi-Fi unchecked"
-    qs_dump a11y-qs-added.json --press "Wi-Fi" ||
+    qs_check_box_toggle a11y-qs-added.json "Wi-Fi" ||
         fail G-QS-EDIT "could not add Wi-Fi back to the Quick Settings layout"
     case "$(gsettings get org.tuna.shell.quick-settings hidden)" in
         "[]" | "@as []") ;;
