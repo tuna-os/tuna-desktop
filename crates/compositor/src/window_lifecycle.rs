@@ -293,6 +293,11 @@ impl Lifecycle {
             self.policy,
         ))
     }
+    /// Whether `id` is drawn by its map or restore effect: from its own
+    /// size, not scaled by a mosaic spring.
+    pub fn arriving(&self, id: u64) -> bool {
+        self.opening.contains_key(&id) || self.restoring.contains_key(&id)
+    }
     pub fn is_minimizing(&self, id: u64) -> bool {
         self.minimizing.contains_key(&id)
     }

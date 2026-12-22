@@ -544,7 +544,8 @@ impl WindowManager {
     }
 
     /// How much to scale `id`, whose client committed `committed`, to draw
-    /// it at `drawn` while it springs to its place; `None` when it does not.
+    /// it at `drawn` while it springs to its place; `None` when it does not,
+    /// or its opening effect draws it instead.
     pub fn mosaic_scale(
         &self,
         id: u64,
@@ -553,7 +554,8 @@ impl WindowManager {
     ) -> Option<(f64, f64)> {
         let springs = self.mosaic_springs(id)
             && self.mode != SessionMode::Scroll
-            && self.window_layout(id) == Some(WindowLayout::Floating);
+            && self.window_layout(id) == Some(WindowLayout::Floating)
+            && !self.window_lifecycle.arriving(id);
         (springs && committed.w > 0 && committed.h > 0).then(|| {
             (
                 f64::from(drawn.w) / f64::from(committed.w),

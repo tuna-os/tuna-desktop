@@ -3974,7 +3974,7 @@ impl WindowManager {
                         .and_then(|window| window.surface.wl_surface())
                         .as_deref()
             })
-            .map(|start| start.location)
+            .map(|start| self.pressed_point(state, start.focus, start.location))
         else {
             return;
         };
@@ -4481,6 +4481,7 @@ impl WindowManager {
                     self.set_fullscreen(state, id, false);
                 }
                 WindowRequest::Move(serial, origin) if self.grab.is_none() => {
+                    let origin = self.drag_origin(state, serial, origin);
                     if let Some(slot) = state.touch_press(serial).map(|press| press.slot) {
                         self.begin_touch_grab(state, slot, |manager, state| {
                             manager.begin_move_owned(state, id, origin, None);
@@ -4491,6 +4492,7 @@ impl WindowManager {
                     }
                 }
                 WindowRequest::Resize(edges, serial, origin) if self.grab.is_none() => {
+                    let origin = self.drag_origin(state, serial, origin);
                     if let Some(slot) = state.touch_press(serial).map(|press| press.slot) {
                         self.begin_touch_grab(state, slot, |manager, state| {
                             manager.begin_resize_owned(state, id, edges, origin, None);
@@ -6167,7 +6169,20 @@ impl WindowManager {
         }
         self.sticky_motion(state, travelled);
         let (target, crossing) = self.pointer_pick(state, pos);
-        self.pointer_local = target.as_ref().map(|(_, origin)| pos - *origin);
+        // A held button keeps its surface, wherever that is by now.
+        let held = self
+            .pointer
+            .as_ref()
+            .and_then(crate::pointer_grab::HeldGrab::surface);
+        state.held_focus = held
+            .as_ref()
+            .and_then(|surface| Some((surface.clone(), self.surface_focus(state, surface, pos)?)));
+        let heard = if held.is_some() {
+            &state.held_focus
+        } else {
+            &target
+        };
+        self.pointer_local = heard.as_ref().map(|(_, origin)| pos - *origin);
         if let Some(pointer) = self.pointer.clone() {
             let before = pointer.current_focus();
             pointer.motion(
@@ -6783,6 +6798,9 @@ impl WindowManager {
                     },
                 },
             );
+            if pressed {
+                crate::pointer_grab::HeldGrab::take_over(state, &pointer, serial);
+            }
             // wl_seat v5+: clients act on pointer events only at a
             // frame boundary (GTK4 drops unframed clicks).
             pointer.frame(state);
@@ -7067,6 +7085,14 @@ impl WindowManager {
             // under the point is for a touch drag-and-drop, whose target
             // follows the finger (`meta_wayland_drag_grab` on touch).
             let under = self.touch_target(state, pos);
+            state.held_focus = state
+                .touch_presses
+                .get(&slot)
+                .map(|press| press.surface.clone())
+                .and_then(|surface| {
+                    let origin = self.surface_focus(state, &surface, pos)?;
+                    Some((surface, origin))
+                });
             touch.motion(
                 state,
                 under,
@@ -12657,6 +12683,76 @@ impl WindowManager {
                     Rectangle::new(popup.rect.loc - popup.origin, popup.rect.size),
                 )
             })
+    }
+
+    /// Where `surface` is drawn: that of a window, layer or popup, or a
+    /// mapped subsurface of one.
+    fn placed_surface(&self, state: &State, surface: &WlSurface) -> Option<SurfacePlacement> {
+        use smithay::backend::renderer::utils::with_renderer_surface_state;
+        let mut root = surface.clone();
+        let mut offset = Point::<i32, Logical>::default();
+        while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+            offset += with_renderer_surface_state(&root, |state| state.view())??.offset;
+            root = parent;
+        }
+        let (placement, _) = self.constrained_surface_geometry(state, &root)?;
+        Some(SurfacePlacement {
+            origin: placement.to_global(offset.to_f64()),
+            ..placement
+        })
+    }
+
+    /// The origin to hand Smithay with an event at `pos` for `surface`, as
+    /// that is drawn now.
+    fn surface_focus(
+        &self,
+        state: &State,
+        surface: &WlSurface,
+        pos: Point<f64, Logical>,
+    ) -> Option<Point<f64, Logical>> {
+        Some(self.placed_surface(state, surface)?.focus(pos))
+    }
+
+    /// Where a drag a client asks for with the press or touch `serial`, at
+    /// `location`, starts: [`Self::pressed_point`].
+    fn drag_origin(
+        &self,
+        state: &State,
+        serial: smithay::utils::Serial,
+        location: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        let focus = if state.touch_press(serial).is_some() {
+            let touch = state.seat.get_touch();
+            touch
+                .and_then(|touch| touch.sequence_start_data(serial))
+                .and_then(|start| start.focus)
+        } else {
+            let pointer = state.seat.get_pointer();
+            pointer
+                .and_then(|pointer| pointer.grab_start_data())
+                .and_then(|start| start.focus)
+        };
+        self.pressed_point(state, focus, location)
+    }
+
+    /// Where the point of a surface pressed at `location` is by now, for a
+    /// drag its client asks for after the press: the window may have sprung
+    /// on in between (#2035), and what was pressed stays under the pointer.
+    /// `focus` is the surface and its origin at the press. In scroll mode a
+    /// drag goes by how far the pointer travelled, not by the strip's view.
+    fn pressed_point(
+        &self,
+        state: &State,
+        focus: Option<(WlSurface, Point<f64, Logical>)>,
+        location: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        focus
+            .filter(|_| self.mode != SessionMode::Scroll)
+            .and_then(|(surface, origin)| {
+                let placement = self.placed_surface(state, &surface)?;
+                Some(placement.to_global(location - origin))
+            })
+            .unwrap_or(location)
     }
 
     fn effective_constraint_region(

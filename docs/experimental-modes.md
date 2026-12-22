@@ -215,8 +215,9 @@ Moves and resizes are animated with scroll mode's springs
 (`crate::animation::ColumnSpring`). A window's geometry and its configure
 are at the target at once. Only where it is drawn, and where the pointer
 hits it, trails behind. Pointer, touch and tablet input reach the client at
-the point of its surface that is drawn there, and popups stay at their
-anchors.
+the point of its surface that is drawn there, also while a button, finger or
+pen is held down and the window moves on. A client's own drag keeps the point
+that was pressed under the pointer. Popups stay at their anchors.
 
 - When a window opens, closes, changes size or overflows, the windows
   already in the mosaic spring to their new places. Their contents are

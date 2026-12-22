@@ -29,7 +29,7 @@ use smithay::reexports::wayland_server::Resource as _;
 #[derive(Debug)]
 struct ToolFocus {
     handle: TabletToolHandle,
-    /// The surface the tip went down on and its origin, until it lifts.
+    /// The surface the tip went down on and its origin then, until it lifts.
     grab: Option<(WlSurface, Point<f64, Logical>)>,
 }
 
@@ -232,7 +232,11 @@ impl WindowManager {
                     return;
                 };
                 let target = match self.tablet.tools.get(&tool).and_then(|t| t.grab.clone()) {
-                    Some(grab) => Some(grab),
+                    // Where it is now: a window may move under the pen.
+                    Some((surface, origin)) => {
+                        let origin = self.surface_focus(state, &surface, pos).unwrap_or(origin);
+                        Some((surface, origin))
+                    }
                     None => self.tablet_target(state, pos, lock),
                 };
                 Self::tablet_cursor(state, &tool, pos, target.is_some());
