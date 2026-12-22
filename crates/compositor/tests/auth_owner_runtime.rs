@@ -202,7 +202,24 @@ fn client() {
             password: Secret("controlled-only".into()),
         },
     );
-    wait(|| root.join("started-2").exists());
+    // Name a refusal: this wait sometimes ran into the parent's deadline in
+    // CI, which could not tell a denied attempt from one never answered.
+    let asked = Instant::now();
+    while !root.join("started-2").exists() {
+        match replacement.read_frame() {
+            Ok(Message::CommandResult { id: 3, status }) => {
+                panic!("attempt 2 was answered before its helper started: {status:?}")
+            }
+            Ok(_) | Err(ControlError::WouldBlock) => {}
+            Err(error) => panic!("replacement closed: {error:?}"),
+        }
+        assert!(
+            asked.elapsed() < Duration::from_secs(15),
+            "attempt 2 was never answered: {}",
+            state(&root)["auth_owner"]
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_pam_helper_image(&root, 2);
     std::fs::write(root.join("release-2"), b"1").unwrap();
     result(&mut replacement, 3, true);
