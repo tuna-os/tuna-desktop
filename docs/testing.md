@@ -1215,7 +1215,11 @@ same policy, Mutter's 100 ms repeat drop), G-XSETTINGS-SOUNDS (the
 distribution gsd-xsettings owns XSETTINGS and publishes
 `input-feedback-sounds` as `Net/EnableInputFeedbackSounds`),
 G-QS-VOLUME-FEEDBACK (a real drag of the quick-settings volume slider sounds
-once at its end, a scroll once, a playing sink or `event-sounds` off never)
+once at its end, a scroll once, a playing sink or `event-sounds` off never),
+G-QS-MIC-FEEDBACK (a real drag of the microphone slider sounds once at its end
+over an idle default source, even with the sink playing; an app recording from
+that source or `event-sounds` off never; zero mutes the source and raising it
+unmutes)
 and G-SOUND-ALERT-THEME (the `__custom` sound theme GNOME Settings writes for
 a chosen alert is what the next bell and the shell's own player ask for,
 nothing plays with `audible-bell` off, and a reset returns to `freedesktop`).
@@ -1227,6 +1231,9 @@ idle, the default again: the full proof's G-QS-SOUND-MENU leaves the HDMI
 output selected. Its scroll is one wheel notch through the compositor's proof
 input, because the nested winit backend turns an `xdotool click 5` into two
 notches (button press and release).
+The microphone gate shows the slider with a fixture recording stream and sets
+the default source's state through the fixture's `source-state` file
+(`running` when absent); it restores every fixture file it changes.
 A `canberra-gtk-play` stand-in logs every event sound to `canberra-calls`;
 none of these gates plays or captures audio.
 The `gtk-shell` CI job runs this focused slice before the full shell proof,
