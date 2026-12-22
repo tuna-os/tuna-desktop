@@ -7627,6 +7627,13 @@ impl Runtime {
             eprintln!("tuna-compositor: blur effects: {params:?}");
             self.state.protocols.background_effects.set_effects(params);
         }
+        for style in outcome.blur_part_styles {
+            eprintln!("tuna-compositor: blur part style: {style:?}");
+            self.state
+                .protocols
+                .background_effects
+                .set_part_style(style);
+        }
         if let Some(blur) = outcome.overview_blur {
             self.overview_blur =
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
@@ -10494,7 +10501,6 @@ impl Scene {
         if blurred.is_empty() {
             return self;
         }
-        let style = state.protocols.background_effects.style();
         for (index, element) in self.elements.iter().enumerate() {
             let Some(surface) = blurred.iter().find(|b| b.id == *element.id()) else {
                 continue;
@@ -10513,14 +10519,13 @@ impl Scene {
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
             let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
             let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
-            let (radius, brightness, effects) = if surface.styled {
-                (style.radius, style.brightness, style.effects)
-            } else {
-                (
+            let (radius, brightness, effects) = match (surface.styled, surface.style) {
+                (true, Some(style)) => (style.radius, style.brightness, style.effects),
+                _ => (
                     crate::background_blur::BLUR_RADIUS,
                     1.0,
                     crate::background_blur::EffectParams::default(),
-                )
+                ),
             };
             let behind = crate::background_blur::Behind {
                 index: under,
