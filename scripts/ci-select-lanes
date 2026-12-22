@@ -424,6 +424,11 @@ OWNED = [
     ("scripts/lib/tuna-gsd-rfkill-kbd-stub.py", ["gtk-shell"]),
     # Shared by G-PANEL-LAYOUT / G-DASH-FAVORITES-RUNNING and installed V-PANEL-LAYOUT (#1198, #1199).
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell", "marlin-vm"]),
+    # G-NIGHT-LIGHT-PIXELS rendered tint and cursor pixel gate. Only gtk-shell
+    # sources the shell slice; vm_desktop_gates.py also loads the checker for
+    # the installed V-NIGHT-LIGHT.
+    ("scripts/lib/tuna-night-light-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-night-light-pixels.py", ["gtk-shell", "journey", "marlin-vm"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),
     ("scripts/tuna-release", ["journey"]),

@@ -1535,16 +1535,30 @@ cstate '.focused_rect[2] == 616' "Super+Shift+F restored preset" ||
     fail G-SCROLL-LAYOUTS "Super+Shift+F changed the preset width"
 cstate '.layers | any(.namespace == "tuna-panel")' "Super+Shift+F restores panel" ||
     fail G-SCROLL-LAYOUTS "Super+Shift+F did not restore the panel"
+scroll_preset_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
 scroll_request 3 maximize
 strip_whole "maximize kept a column" || fail G-SCROLL-LAYOUTS "maximize escaped the strip"
-cstate '.focused_rect[2] == 616' "maximize kept width" || fail G-SCROLL-LAYOUTS "maximize changed the preset"
+cstate ".focused_rect[0] == 16 and .focused_rect[2] == $((WIDTH - 32))" "maximize widened column" ||
+    fail G-SCROLL-LAYOUTS "maximize did not widen the column to the work area"
 scroll_request 4 unmaximize
 strip_whole "unmaximize kept a column" || fail G-SCROLL-LAYOUTS "unmaximize escaped the strip"
-cstate '.focused_rect[2] == 616' "unmaximize kept width" || fail G-SCROLL-LAYOUTS "unmaximize changed the preset"
+cstate ".focused_rect[2] == $scroll_preset_w" "unmaximize restored column" ||
+    fail G-SCROLL-LAYOUTS "unmaximize did not restore the earlier column width"
+# Unmaximize restores the width, not the view, which maximize scrolled to
+# this column's left edge. Walk to the parent column and back so both are on
+# screen again: the drag below then drops the probe before its parent, the
+# column order the move, wheel, swipe and dialog gates start from.
+xdotool key super+Left
+cstate ".focused == $scroll_parent" "parent column focused before the drag" ||
+    fail G-SCROLL-LAYOUTS "Super+Left did not reach the parent column after unmaximize"
+xdotool key super+Right
+cstate ".focused == $scroll_probe and any(.windows[]; .id == $scroll_parent and .rect[0] >= 16)" "parent and probe columns in view" ||
+    fail G-SCROLL-LAYOUTS "the parent column is not in view beside the probe before the drag"
+strip_whole "probe column whole before the drag" || fail G-SCROLL-LAYOUTS "the probe column is not whole before the drag"
 fx="$(jq -r '.focused_rect[0]' "$CSTATE")"
 drag $((fx + 200)) 70 2 100
 strip_whole "edge tiling kept a column" || fail G-SCROLL-LAYOUTS "edge snap escaped strip"
-pass G-SCROLL-LAYOUTS "fullscreen covers the output and restores its scroll column; maximize and edge tiling retain strip membership"
+pass G-SCROLL-LAYOUTS "fullscreen covers the output and restores its scroll column; maximize widens and restores a column; edge tiling retains strip membership"
 xdotool key super+shift+Left
 sleep 1
 moved_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
