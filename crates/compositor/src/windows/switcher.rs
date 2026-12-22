@@ -13,10 +13,10 @@
 //! Alt+F4) as a [`KeyDisposition`] for the caller.
 
 use tuna_shell_control::{
-    switcher_keys, SwitcherAction, SwitcherKey, SwitcherKeyKind, KEYSYM_ABOVE_TAB, MOD_ALT,
-    MOD_LOGO, MOD_SHIFT,
+    switcher_keys, SwitcherAction, SwitcherKey, SwitcherKeyKind, KEYSYM_ABOVE_TAB, MOD_SHIFT,
 };
 
+use super::modifiers::builtin_opener;
 use super::{
     ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, ESCAPE_KEYCODE,
     F4_KEYCODE, GRAVE_KEYCODE, MODIFIER_TRACE, Q_KEYCODE, SPACE_KEYCODE, TAB_KEYCODE, W_KEYCODE,
@@ -127,15 +127,6 @@ impl Switcher {
     /// Keep a key's release from reaching clients.
     pub(super) fn swallow(&mut self, keycode: u32) {
         self.swallowed.push(keycode);
-    }
-
-    /// The built-in chords' opener: Alt when held, else Super.
-    fn builtin_opener(alt_held: bool) -> u32 {
-        if alt_held {
-            MOD_ALT
-        } else {
-            MOD_LOGO
-        }
     }
 
     /// The shell's switcher chord this press makes, with the modifiers
@@ -261,7 +252,7 @@ impl Switcher {
             // GNOME's switch-group (Alt+Above_Tab): the selected app's
             // windows, opening the switcher when closed.
             if !self.open {
-                self.opener = Self::builtin_opener(ctx.alt_held);
+                self.opener = builtin_opener(ctx.alt_held);
             }
             self.open = true;
             self.swallow(keycode);
@@ -301,7 +292,7 @@ impl Switcher {
             if pressed {
                 if !self.open {
                     // Released, this modifier commits.
-                    self.opener = Self::builtin_opener(ctx.alt_held);
+                    self.opener = builtin_opener(ctx.alt_held);
                 }
                 self.open = true;
                 self.push(SwitcherAction::Step {
@@ -312,15 +303,10 @@ impl Switcher {
         }
         if keycode == F4_KEYCODE && ctx.alt_held && !ctx.shell_owns_wm_keys {
             // Alt+F4 closes the focused window politely. An open
-            // switcher cancels with it: committing onto a window the
-            // user just closed would surprise. Press and release both
+            // switcher took the press above. Press and release both
             // stay invisible: a client that never saw the press must not
             // see the release either.
             if pressed {
-                if self.open {
-                    self.open = false;
-                    self.push(SwitcherAction::Cancel);
-                }
                 return KeyDisposition::Close;
             }
             return KeyDisposition::Consumed;
@@ -340,7 +326,7 @@ impl Switcher {
 
 /// The keysym the open switcher hears for an evdev key it acts on
 /// (GNOME's AppSwitcherPopup: arrows, Q, W, F4).
-pub(super) fn switcher_keysym(keycode: u32) -> Option<u32> {
+fn switcher_keysym(keycode: u32) -> Option<u32> {
     Some(match keycode {
         ARROW_LEFT_KEYCODE => switcher_keys::LEFT,
         ARROW_UP_KEYCODE => switcher_keys::UP,
@@ -355,21 +341,41 @@ pub(super) fn switcher_keysym(keycode: u32) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ALT_LEFT_KEYCODE;
+    use super::super::modifiers::is_modifier;
+    use super::super::{ALT_LEFT_KEYCODE, CTRL_LEFT_KEYCODE};
     use super::*;
+    use tuna_shell_control::{MOD_ALT, MOD_LOGO};
 
-    fn ctx(keycode: u32, pressed: bool) -> KeyContext {
+    /// The context [`super::super::WindowManager`] builds for a key with
+    /// `mods` held: the latches agree with the bits, and only a modifier
+    /// key is flagged as one.
+    fn ctx(keycode: u32, pressed: bool, mods: u32) -> KeyContext {
         KeyContext {
             keycode,
             pressed,
-            modifier: false,
-            shift_held: false,
-            alt_held: false,
-            super_held: false,
+            modifier: is_modifier(keycode),
+            shift_held: mods & MOD_SHIFT != 0,
+            alt_held: mods & MOD_ALT != 0,
+            super_held: mods & MOD_LOGO != 0,
             shell_owns_wm_keys: false,
-            mods: 0,
+            mods,
             base_keysym: None,
         }
+    }
+
+    /// A switcher the built-in Alt+Tab opened, its queue drained.
+    fn opened() -> Switcher {
+        let mut switcher = Switcher::default();
+        assert_eq!(
+            switcher.on_key(ctx(TAB_KEYCODE, true, MOD_ALT)),
+            KeyDisposition::Consumed
+        );
+        assert!(switcher.is_open());
+        assert_eq!(
+            switcher.take_queue(),
+            vec![SwitcherAction::Step { forward: true }]
+        );
+        switcher
     }
 
     #[test]
@@ -383,41 +389,29 @@ mod tests {
 
     #[test]
     fn builtin_alt_tab_steps_and_alt_release_commits() {
-        let mut switcher = Switcher::default();
-        let press = KeyContext {
-            alt_held: true,
-            modifier: true,
-            mods: MOD_ALT,
-            ..ctx(TAB_KEYCODE, true)
-        };
-        assert_eq!(switcher.on_key(press), KeyDisposition::Consumed);
-        assert!(switcher.is_open());
-        assert_eq!(
-            switcher.take_queue(),
-            vec![SwitcherAction::Step { forward: true }]
-        );
+        let mut switcher = opened();
 
-        // Shift+Tab steps back.
-        let press = KeyContext {
-            shift_held: true,
-            mods: MOD_ALT | MOD_SHIFT,
-            ..press
-        };
-        assert_eq!(switcher.on_key(press), KeyDisposition::Consumed);
-        assert_eq!(
-            switcher.take_queue(),
-            vec![SwitcherAction::Step { forward: false }]
-        );
+        // Another Tab steps on, and Shift+Tab steps back.
+        for (mods, forward) in [(MOD_ALT, true), (MOD_ALT | MOD_SHIFT, false)] {
+            assert_eq!(
+                switcher.on_key(ctx(TAB_KEYCODE, false, mods)),
+                KeyDisposition::Consumed
+            );
+            assert_eq!(
+                switcher.on_key(ctx(TAB_KEYCODE, true, mods)),
+                KeyDisposition::Consumed
+            );
+            assert_eq!(
+                switcher.take_queue(),
+                vec![SwitcherAction::Step { forward }]
+            );
+        }
 
         // Releasing Alt (the opener) commits; the release passes on.
-        let release = KeyContext {
-            keycode: ALT_LEFT_KEYCODE,
-            pressed: false,
-            modifier: true,
-            mods: 0,
-            ..ctx(ALT_LEFT_KEYCODE, false)
-        };
-        assert_eq!(switcher.on_key(release), KeyDisposition::Pass);
+        assert_eq!(
+            switcher.on_key(ctx(ALT_LEFT_KEYCODE, false, 0)),
+            KeyDisposition::Pass
+        );
         assert!(!switcher.is_open());
         assert_eq!(switcher.take_queue(), vec![SwitcherAction::Commit]);
     }
@@ -439,8 +433,7 @@ mod tests {
         ]);
         let press = KeyContext {
             base_keysym: Some(0xff09),
-            mods: MOD_ALT | MOD_SHIFT,
-            ..ctx(TAB_KEYCODE, true)
+            ..ctx(TAB_KEYCODE, true, MOD_ALT | MOD_SHIFT)
         };
         assert_eq!(switcher.on_key(press), KeyDisposition::Consumed);
         assert_eq!(
@@ -458,7 +451,7 @@ mod tests {
         }]);
         let press = KeyContext {
             base_keysym: Some(0x20),
-            ..ctx(SPACE_KEYCODE, true)
+            ..ctx(SPACE_KEYCODE, true, 0)
         };
         assert_eq!(switcher.on_key(press), KeyDisposition::Consumed);
         assert!(!switcher.is_open());
@@ -473,23 +466,15 @@ mod tests {
 
     #[test]
     fn an_open_switcher_holds_the_keyboard_until_it_closes() {
-        let mut switcher = Switcher::default();
-        let press = KeyContext {
-            alt_held: true,
-            modifier: true,
-            mods: MOD_ALT,
-            ..ctx(TAB_KEYCODE, true)
-        };
-        switcher.on_key(press);
-        switcher.take_queue();
+        let mut switcher = opened();
 
         // Arrows reach the popup; their releases stay swallowed.
         assert_eq!(
-            switcher.on_key(ctx(ARROW_LEFT_KEYCODE, true)),
+            switcher.on_key(ctx(ARROW_LEFT_KEYCODE, true, MOD_ALT)),
             KeyDisposition::Consumed
         );
         assert_eq!(
-            switcher.on_key(ctx(ARROW_LEFT_KEYCODE, false)),
+            switcher.on_key(ctx(ARROW_LEFT_KEYCODE, false, MOD_ALT)),
             KeyDisposition::Consumed
         );
         assert_eq!(
@@ -501,7 +486,7 @@ mod tests {
 
         // Escape cancels and is consumed.
         assert_eq!(
-            switcher.on_key(ctx(ESCAPE_KEYCODE, true)),
+            switcher.on_key(ctx(ESCAPE_KEYCODE, true, MOD_ALT)),
             KeyDisposition::Consumed
         );
         assert!(!switcher.is_open());
@@ -509,26 +494,35 @@ mod tests {
     }
 
     #[test]
-    fn alt_f4_closes_the_window_and_cancels_an_open_switcher() {
+    fn alt_f4_closes_the_window_when_the_switcher_is_closed() {
         let mut switcher = Switcher::default();
-        let press = KeyContext {
-            alt_held: true,
-            modifier: true,
-            mods: MOD_ALT,
-            ..ctx(TAB_KEYCODE, true)
-        };
-        switcher.on_key(press);
-        switcher.take_queue();
-
-        let f4 = KeyContext {
-            alt_held: true,
-            modifier: true,
-            mods: MOD_ALT,
-            ..ctx(F4_KEYCODE, true)
-        };
-        assert_eq!(switcher.on_key(f4), KeyDisposition::Close);
+        assert_eq!(
+            switcher.on_key(ctx(F4_KEYCODE, true, MOD_ALT)),
+            KeyDisposition::Close
+        );
         assert!(!switcher.is_open());
-        assert_eq!(switcher.take_queue(), vec![SwitcherAction::Cancel]);
+        // The client never saw the press, so not the release either.
+        assert_eq!(
+            switcher.on_key(ctx(F4_KEYCODE, false, MOD_ALT)),
+            KeyDisposition::Consumed
+        );
+        assert!(switcher.take_queue().is_empty());
+    }
+
+    #[test]
+    fn alt_f4_goes_to_an_open_switcher_and_leaves_it_open() {
+        let mut switcher = opened();
+        assert_eq!(
+            switcher.on_key(ctx(F4_KEYCODE, true, MOD_ALT)),
+            KeyDisposition::Consumed
+        );
+        assert!(switcher.is_open());
+        assert_eq!(
+            switcher.take_queue(),
+            vec![SwitcherAction::Key {
+                keysym: switcher_keys::F4
+            }]
+        );
     }
 
     #[test]
@@ -544,7 +538,7 @@ mod tests {
         ] {
             assert_eq!(switcher_keysym(code), Some(keysym));
         }
-        for code in [0, TAB_KEYCODE, GRAVE_KEYCODE, 29, u32::MAX] {
+        for code in [0, TAB_KEYCODE, GRAVE_KEYCODE, CTRL_LEFT_KEYCODE, u32::MAX] {
             assert_eq!(switcher_keysym(code), None);
         }
     }
