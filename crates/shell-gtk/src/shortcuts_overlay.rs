@@ -11,8 +11,8 @@
 //! rebound key shows its new chord, and an open overlay rebuilds when
 //! any of them changes. Dakota's and Bluefin's overrides are dconf and
 //! schema-override defaults of those same keys, so they show as set. The
-//! compositor's own chords (scroll mode, Super+Shift+T) and the touch
-//! gestures are listed beside them.
+//! compositor's own chords (scroll mode, Super+Shift+T, Mosaic) and the
+//! touch gestures are listed beside them.
 //!
 //! The layout follows ChromeOS's shortcut viewer, drawn natively with
 //! libadwaita: categories in a sidebar on the left, a search over the
@@ -109,6 +109,32 @@ impl Category {
     }
 }
 
+/// The window mode a compositor chord needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Scroll mode (the strip chords).
+    Scroll,
+    /// The Mosaic experiment (`org.tuna.shell.mosaic enabled`).
+    Mosaic,
+}
+
+impl Mode {
+    /// The row's tag.
+    fn title(self) -> &'static str {
+        match self {
+            Mode::Scroll => "Scroll mode",
+            Mode::Mosaic => "Mosaic",
+        }
+    }
+
+    fn spoken(self) -> &'static str {
+        match self {
+            Mode::Scroll => " (scroll mode)",
+            Mode::Mosaic => " (Mosaic)",
+        }
+    }
+}
+
 /// One shortcut row: an action, every chord bound to it and its touch
 /// gestures.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,8 +144,8 @@ pub struct Entry {
     /// Mutter accelerator strings, as bound.
     pub accels: Vec<String>,
     pub gestures: Vec<&'static str>,
-    /// Only in scroll mode (the compositor's strip chords).
-    pub scroll_mode: bool,
+    /// Only in this window mode (the compositor's own chords).
+    pub mode: Option<Mode>,
     /// Also listed under [`Category::Popular`].
     pub popular: bool,
 }
@@ -131,7 +157,7 @@ impl Entry {
             title: title.into(),
             accels: Vec::new(),
             gestures: Vec::new(),
-            scroll_mode: false,
+            mode: None,
             popular: false,
         }
     }
@@ -186,8 +212,8 @@ impl Entry {
             out.push_str("gesture: ");
             out.push_str(gesture);
         }
-        if self.scroll_mode {
-            out.push_str(" (scroll mode)");
+        if let Some(mode) = self.mode {
+            out.push_str(mode.spoken());
         }
         out
     }
@@ -489,6 +515,32 @@ const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
     ("Move the column's bottom window out", "<Super>period", true),
 ];
 
+/// The compositor's Mosaic chords (`crates/compositor/src/windows.rs`
+/// `mosaic_key`): fixed keys, active only while `org.tuna.shell.mosaic
+/// enabled` is on.
+const MOSAIC_CHORDS: [(&str, &str); 8] = [
+    ("Focus the window on the left", "<Super><Control>Left"),
+    ("Focus the window on the right", "<Super><Control>Right"),
+    ("Focus the window above", "<Super><Control>Up"),
+    ("Focus the window below", "<Super><Control>Down"),
+    (
+        "Swap the window with the one on the left",
+        "<Super><Control><Shift>Left",
+    ),
+    (
+        "Swap the window with the one on the right",
+        "<Super><Control><Shift>Right",
+    ),
+    (
+        "Swap the window with the one above",
+        "<Super><Control><Shift>Up",
+    ),
+    (
+        "Swap the window with the one below",
+        "<Super><Control><Shift>Down",
+    ),
+];
+
 /// The touch gestures GNOME 51 has (swipeTracker.js, keyboard.js), as
 /// `(category, title, gesture)`: the title merges with a keyboard row of
 /// the same action.
@@ -637,7 +689,9 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
                 }
             }
             existing.popular |= entry.popular;
-            existing.scroll_mode &= entry.scroll_mode;
+            if existing.mode != entry.mode {
+                existing.mode = None;
+            }
         } else {
             out.push(entry);
         }
@@ -665,7 +719,13 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
     for (title, accel, scroll) in SCROLL_CHORDS {
         let mut entry = Entry::new(Category::Tiling, title);
         entry.accels.push(accel.to_owned());
-        entry.scroll_mode = scroll;
+        entry.mode = scroll.then_some(Mode::Scroll);
+        add(entry);
+    }
+    for (title, accel) in MOSAIC_CHORDS {
+        let mut entry = Entry::new(Category::Tiling, title);
+        entry.accels.push(accel.to_owned());
+        entry.mode = Some(Mode::Mosaic);
         add(entry);
     }
     for (category, title, gesture) in GESTURES {
@@ -1309,8 +1369,8 @@ impl ShortcutsOverlay {
                     if heading == Category::Tiling {
                         let note = gtk::Label::new(Some(
                             "Super+Shift+T switches the session between floating windows and \
-                             scroll mode's strip of columns; the marked shortcuts work in \
-                             scroll mode.",
+                             scroll mode's strip of columns; the marked shortcuts work only \
+                             in scroll mode, or only while the Mosaic experiment is on.",
                         ));
                         note.add_css_class("dimmed");
                         note.set_wrap(true);
@@ -1331,8 +1391,8 @@ impl ShortcutsOverlay {
                 .title(gtk::glib::markup_escape_text(&entry.title).as_str())
                 .build();
             row.add_css_class("tuna-shortcut-row");
-            if entry.scroll_mode {
-                let tag = gtk::Label::new(Some("Scroll mode"));
+            if let Some(mode) = entry.mode {
+                let tag = gtk::Label::new(Some(mode.title()));
                 tag.add_css_class("tuna-scroll-tag");
                 tag.set_valign(gtk::Align::Center);
                 row.add_suffix(&tag);
@@ -1507,6 +1567,31 @@ mod tests {
     }
 
     #[test]
+    fn mosaic_chords_are_free_in_gnome_51() {
+        let mut taken: Vec<String> = keybindings::bindings(None, None, None, None, false, &[])
+            .into_iter()
+            .map(|b| b.accelerator)
+            .collect();
+        taken.extend(keybindings::switcher_keys(None).into_iter().map(|(a, _)| a));
+        // Every default GNOME 51 ships, grabbed by the shell or not.
+        taken.extend(
+            include_str!("testdata/gnome51-keybinding-defaults.txt")
+                .lines()
+                .flat_map(|line| line.split('\'').skip(1).step_by(2))
+                .map(str::to_owned),
+        );
+        let taken: Vec<(u32, u32)> = taken
+            .iter()
+            .filter_map(|a| crate::shell_dbus::parse_accelerator(a))
+            .collect();
+        assert!(taken.len() > 100);
+        for (title, accel) in MOSAIC_CHORDS {
+            let chord = crate::shell_dbus::parse_accelerator(accel).unwrap();
+            assert!(!taken.contains(&chord), "{title}: {accel}");
+        }
+    }
+
+    #[test]
     fn rows_merge_per_action_and_follow_rebinding() {
         let sources = Sources {
             bindings: vec![
@@ -1539,8 +1624,16 @@ mod tests {
         assert!(overview.popular);
         assert_eq!(find("Terminal").category, Category::Custom);
         assert!(!all.iter().any(|e| e.title == "Unbound"));
-        assert!(find("Cycle the column width").scroll_mode);
-        assert!(!find("Switch between floating and scroll mode").scroll_mode);
+        assert_eq!(find("Cycle the column width").mode, Some(Mode::Scroll));
+        assert_eq!(find("Switch between floating and scroll mode").mode, None);
+        // Mosaic's chords (#2034), marked as working only there.
+        let focus = find("Focus the window on the left");
+        assert_eq!(focus.accels, ["<Super><Control>Left"]);
+        assert_eq!(focus.mode, Some(Mode::Mosaic));
+        assert_eq!(focus.spoken(), "Super+Ctrl+← (Mosaic)");
+        let swap = find("Swap the window with the one below");
+        assert_eq!(swap.accels, ["<Super><Control><Shift>Down"]);
+        assert_eq!(swap.category, Category::Tiling);
         assert_eq!(find("Switch applications").category, Category::Windows);
         // Category order: Popular's rows come from every category.
         let categories: Vec<Category> = all.iter().map(|e| e.category).collect();

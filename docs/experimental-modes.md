@@ -187,6 +187,17 @@ A window floats centred over the work area when it starts to overflow.
 After that it stays where it is, or where the user drags it, until it
 fits again.
 
+From the keyboard (#2034), Super+Ctrl+arrows focus the neighbouring
+window: the next one on the same shelf, or the nearest one of the next
+shelf. With Shift the focused window swaps places with that neighbour in
+the layout order, and the mosaic is laid out again. Nothing happens at the
+edge, while a maximized or fullscreen window covers the mosaic, or when
+the sizes do not let the window move that way with every tiled window
+still tiled. From an overflowing window the arrows focus the nearest tiled
+window that way; Alt+Tab goes back to it. With Mosaic off, in scroll mode
+and in the overview the keys are not taken, and a binding the user gives
+the same keys in the shell wins.
+
 While the user moves or resizes a window with the pointer, Mosaic waits.
 When the grab ends it arranges again: a tiled window dragged by hand drops
 back into its place, and a resized one is laid out at its new size. The
@@ -200,25 +211,27 @@ workspace it returns to).
 ### Proofs
 
 - **Unit tests.**
-  - `cargo test -p tuna-compositor --lib mosaic_layout`: 22 tests,
-    covering the algorithm, overflow, re-layout and determinism.
+  - `cargo test -p tuna-compositor --lib mosaic_layout`: 27 tests,
+    covering the algorithm, overflow, re-layout, keyboard neighbours and
+    swaps, and determinism.
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
     overflow window, and does nothing in scroll mode. Dialogs move with
     their parent, and a window on a second output stays there. Both
     overflow policies are covered, with the 200 ms debounce, the way back
-    and renumbered workspaces.
+    and renumbered workspaces, and so are the keyboard chords.
 - **Nested proof.**
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
-  opens four libadwaita windows of different sizes, then a fifth,
-  fixed-size one that is too large. It drags a tiled window and the
-  overflowing one, then closes two. Then it opens the evaluation's eight
+  opens four libadwaita windows of different sizes, moves focus and swaps
+  two of them from the keyboard, then opens a fifth, fixed-size one that is
+  too large. It drags a tiled window and the overflowing one, then closes
+  two. Then it opens the evaluation's eight
   windows (one fixed-size), which all tile shrunk, and closes five so the
   rest grow back, then opens the four windows of #1721 forward and in
   reverse. Last, it sets `overflow` to `new-workspace`: a window that does
   not fit, then a maximized and a fullscreen one, each go to their own
   workspace and come back. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
-  `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
+  `G-MOSAIC-KEYS`, `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
   `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
   `G-MOSAIC-NEW-WORKSPACE` and `G-MOSAIC-COVER-WORKSPACE` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
@@ -227,7 +240,6 @@ workspace it returns to).
 ### Limits of the first slice
 
 - There is no drag to rearrange.
-- The keyboard cannot move windows within the mosaic.
 - Windows snap to their new positions with no animation.
 - A tiled window the user drags by hand drops back into its place.
 - Only the primary output is arranged.

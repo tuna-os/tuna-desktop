@@ -15,6 +15,9 @@ Gates (assertions.txt):
   G-MOSAIC-SETTING   the compositor reads the key: mosaic enabled and active
   G-MOSAIC-ARRANGE   four windows of different sizes: all tiled, each at its
                      own size, none overlapping, all inside the work area
+  G-MOSAIC-KEYS      Super+Ctrl+Left and Right focus the neighbouring tiled
+                     window without moving any; with Shift the focused window
+                     changes places with it, and back (#2034)
   G-MOSAIC-OVERFLOW  a fifth, fixed-size window too big to fit even with
                      everyone shrunk floats (overflow) and the four tiled
                      windows do not move
@@ -274,6 +277,36 @@ try:
     for (gw, gh), (ww, wh) in zip(got, want):
         assert abs(gw - ww) <= 4 and abs(gh - wh) <= 4, f"window sizes {got} are not their own {want}"
     results.append(f"G-MOSAIC-ARRANGE pass 4 windows {got} disjoint inside work area {work}")
+
+    # Keyboard (#2034): walk along the focused window's row, then swap in it.
+    # Rows [2, 2]: every window has exactly one neighbour beside it.
+    def chord(keys):
+        subprocess.run(["xdotool", "key", keys], env=env, check=True)
+
+    def centre_x(d, wid):
+        return rects(d)[wid][0] + rects(d)[wid][2] / 2
+
+    start = four["focused"]
+    assert start in four["mosaic"]["tiled"], f"focused window {start} is not tiled"
+    row = [i for i, r in rects(four).items()
+           if r[1] < rects(four)[start][1] + rects(four)[start][3] and rects(four)[start][1] < r[1] + r[3]]
+    assert len(row) == 2, f"windows {row} share a row, not two"
+    other = next(i for i in row if i != start)
+    way, back = ("Right", "Left") if centre_x(four, other) > centre_x(four, start) else ("Left", "Right")
+    chord(f"super+ctrl+{way}")
+    wait(lambda d: d["focused"] == other and rects(d) == rects(four), "keys-focus", timeout=10)
+    chord(f"super+ctrl+{back}")
+    wait(lambda d: d["focused"] == start and rects(d) == rects(four), "keys-focus-back", timeout=10)
+    chord(f"super+ctrl+shift+{way}")
+    swapped = wait(lambda d: d["focused"] == start
+                   and (centre_x(d, start) > centre_x(d, other)) == (way == "Right"),
+                   "keys-swap", timeout=10)
+    screenshot("01b-swapped")
+    valid_arrangement(swapped, "swapped")
+    chord(f"super+ctrl+shift+{back}")
+    wait(lambda d: d["focused"] == start and rects(d) == rects(four), "keys-swap-back", timeout=10)
+    results.append(f"G-MOSAIC-KEYS pass super+ctrl+{way} focuses window {other} from {start}; "
+                   f"with shift they change places, and back")
 
     before = {i: rects(four)[i] for i in four["mosaic"]["tiled"]}
     # Drag a tiled window away: Mosaic waits out the grab, then puts it back.

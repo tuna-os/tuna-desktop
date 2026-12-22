@@ -46,6 +46,8 @@
 //!   and a single window larger than the work area overflows too. Windows
 //!   that overflow leave the others where they are.
 
+use tuna_shell_control::Direction;
+
 /// Scores closer than this are a tie.
 const SCORE_EPSILON: f64 = 1e-9;
 
@@ -187,6 +189,103 @@ impl Default for Layout {
             shelves: Vec::new(),
             shrink: NATURAL,
         }
+    }
+}
+
+impl Layout {
+    /// The tiled windows shelf by shelf as they stand on screen, which is
+    /// not always the input order (#1721).
+    fn on_screen(&self) -> Vec<Vec<(u64, Rect)>> {
+        // Columns are rows of the transposed problem.
+        let mut placed: Vec<(u64, Rect)> = match self.orientation {
+            Some(Orientation::Columns) => self
+                .placed
+                .iter()
+                .map(|(id, r)| (*id, r.transposed()))
+                .collect(),
+            _ => self.placed.clone(),
+        };
+        // A shelf's windows share a centre line, give or take rounding.
+        placed.sort_by_key(|(_, r)| 2 * r.y + r.h);
+        let mut rest = placed.into_iter();
+        self.shelves
+            .iter()
+            .map(|&count| {
+                let mut shelf: Vec<_> = rest.by_ref().take(count).collect();
+                shelf.sort_by_key(|(_, r)| r.x);
+                shelf
+            })
+            .collect()
+    }
+
+    /// The tiled window next to tiled window `id` in `direction`: the next
+    /// one on its shelf, or across shelves the one of the next shelf whose
+    /// centre is nearest along it. `None` at the edge of the mosaic.
+    pub fn neighbour(&self, id: u64, direction: Direction) -> Option<u64> {
+        let shelves = self.on_screen();
+        let (shelf, index) = shelves.iter().enumerate().find_map(|(shelf, members)| {
+            let index = members.iter().position(|(other, _)| *other == id)?;
+            Some((shelf, index))
+        })?;
+        let along = matches!(direction, Direction::Left | Direction::Right)
+            == (self.orientation != Some(Orientation::Columns));
+        let back = matches!(direction, Direction::Left | Direction::Up);
+        let step = |at: usize| {
+            if back {
+                at.checked_sub(1)
+            } else {
+                at.checked_add(1)
+            }
+        };
+        if along {
+            return shelves[shelf].get(step(index)?).map(|(id, _)| *id);
+        }
+        let centre = |r: &Rect| 2 * r.x + r.w;
+        let from = centre(&shelves[shelf][index].1);
+        shelves
+            .get(step(shelf)?)?
+            .iter()
+            .min_by_key(|(_, r)| (centre(r) - from).abs())
+            .map(|(id, _)| *id)
+    }
+
+    /// The order of `tiles` (which this layout arranges in `work`) that
+    /// swaps tiled window `id` with its neighbour in `direction`. `None`
+    /// without a neighbour, or when the sizes do not let the window move
+    /// that way with every tiled window still tiled.
+    pub fn swapped(
+        &self,
+        work: Rect,
+        tiles: &[Tile],
+        id: u64,
+        direction: Direction,
+    ) -> Option<Vec<u64>> {
+        let other = self.neighbour(id, direction)?;
+        // Start from the order on screen, so that only the two windows
+        // change places, and put the overflowing ones last, so that they
+        // cannot take the room of a tiled one.
+        let mut order: Vec<u64> = self.on_screen().iter().flatten().map(|(i, _)| *i).collect();
+        let a = order.iter().position(|i| *i == id)?;
+        let b = order.iter().position(|i| *i == other)?;
+        order.swap(a, b);
+        order.extend(&self.overflow);
+        let reordered: Vec<Tile> = order
+            .iter()
+            .filter_map(|id| tiles.iter().find(|t| t.id == *id).copied())
+            .collect();
+        let after = layout(work, &reordered);
+        let centre = |layout: &Layout| {
+            let (_, r) = layout.placed.iter().find(|(i, _)| *i == id)?;
+            Some((2 * r.x + r.w, 2 * r.y + r.h))
+        };
+        let (from, to) = (centre(self)?, centre(&after)?);
+        let moved = match direction {
+            Direction::Left => to.0 < from.0,
+            Direction::Right => to.0 > from.0,
+            Direction::Up => to.1 < from.1,
+            Direction::Down => to.1 > from.1,
+        };
+        (moved && after.overflow == self.overflow).then_some(order)
     }
 }
 
@@ -903,5 +1002,128 @@ mod tests {
             ..Layout::default()
         };
         assert!(validate(WORK, &tiles, &missing).is_err());
+    }
+
+    use Direction::{Down, Left, Right, Up};
+
+    /// Three equal windows: 1 alone on the top row, 2 and 3 below it.
+    fn one_over_two() -> (Vec<Tile>, Layout) {
+        let tiles: Vec<Tile> = (1..=3).map(|id| tile(id, 600, 300)).collect();
+        let out = checked(WORK, &tiles);
+        assert_eq!(out.orientation, Some(Orientation::Rows));
+        assert_eq!(out.shelves, vec![1, 2]);
+        (tiles, out)
+    }
+
+    #[test]
+    fn neighbours_follow_the_shelves() {
+        let (_, rows) = one_over_two();
+        assert_eq!(rows.neighbour(2, Right), Some(3));
+        assert_eq!(rows.neighbour(3, Left), Some(2));
+        assert_eq!(rows.neighbour(2, Up), Some(1));
+        assert_eq!(rows.neighbour(3, Up), Some(1));
+        assert_eq!(rows.neighbour(1, Down), Some(2));
+        for (id, edge) in [
+            (1, Up),
+            (1, Left),
+            (1, Right),
+            (2, Left),
+            (3, Right),
+            (3, Down),
+        ] {
+            assert_eq!(rows.neighbour(id, edge), None, "{id} {edge:?}");
+        }
+        assert_eq!(rows.neighbour(9, Left), None);
+
+        // The transposed problem: 1 alone in the left column.
+        let columns = Layout {
+            placed: rows
+                .placed
+                .iter()
+                .map(|(id, r)| (*id, r.transposed()))
+                .collect(),
+            orientation: Some(Orientation::Columns),
+            ..rows
+        };
+        assert_eq!(columns.neighbour(2, Down), Some(3));
+        assert_eq!(columns.neighbour(3, Left), Some(1));
+        assert_eq!(columns.neighbour(1, Right), Some(2));
+        assert_eq!(columns.neighbour(1, Down), None);
+    }
+
+    #[test]
+    fn swapping_exchanges_neighbours_only() {
+        let (tiles, out) = one_over_two();
+        assert_eq!(out.swapped(WORK, &tiles, 2, Right), Some(vec![1, 3, 2]));
+        assert_eq!(out.swapped(WORK, &tiles, 3, Up), Some(vec![3, 2, 1]));
+        assert_eq!(out.swapped(WORK, &tiles, 1, Up), None);
+
+        // scripts/tuna-mosaic-proof's four windows: there and back.
+        let four = [
+            tile(1, 560, 380),
+            tile(2, 360, 440),
+            tile(3, 480, 280),
+            tile(4, 320, 260),
+        ];
+        let out = checked(WORK, &four);
+        assert_eq!(out.neighbour(4, Left), Some(3));
+        assert_eq!(out.swapped(WORK, &four, 4, Left), Some(vec![1, 2, 4, 3]));
+        let swapped = [four[0], four[1], four[3], four[2]];
+        let there = checked(WORK, &swapped);
+        assert_eq!(there.neighbour(4, Right), Some(3));
+        assert_eq!(
+            there.swapped(WORK, &swapped, 4, Right),
+            Some(vec![1, 2, 3, 4])
+        );
+    }
+
+    #[test]
+    fn swaps_move_the_window_its_way_and_keep_every_tile() {
+        let mut rng = Lcg(2034);
+        let (mut asked, mut made) = (0, 0);
+        for _ in 0..200 {
+            let tiles: Vec<Tile> = (1..=rng.next(2, 7) as u64)
+                .map(|id| {
+                    let (w, h) = (rng.next(200, 800), rng.next(150, 600));
+                    Tile::shrinkable(id, w, h, 360, 240)
+                })
+                .collect();
+            let before = checked(WORK, &tiles);
+            for (id, from) in &before.placed {
+                for direction in [Left, Right, Up, Down] {
+                    let Some(other) = before.neighbour(*id, direction) else {
+                        continue;
+                    };
+                    assert_ne!(other, *id);
+                    asked += 1;
+                    let Some(order) = before.swapped(WORK, &tiles, *id, direction) else {
+                        continue;
+                    };
+                    made += 1;
+                    let reordered: Vec<Tile> = order
+                        .iter()
+                        .map(|id| *tiles.iter().find(|t| t.id == *id).unwrap())
+                        .collect();
+                    let after = checked(WORK, &reordered);
+                    assert_eq!(after.overflow, before.overflow);
+                    let to = after.placed.iter().find(|(i, _)| i == id).unwrap().1;
+                    let (dx, dy) = (
+                        2 * to.x + to.w - 2 * from.x - from.w,
+                        2 * to.y + to.h - 2 * from.y - from.h,
+                    );
+                    assert!(
+                        match direction {
+                            Left => dx < 0,
+                            Right => dx > 0,
+                            Up => dy < 0,
+                            Down => dy > 0,
+                        },
+                        "{id} {direction:?}: {from:?} -> {to:?}"
+                    );
+                }
+            }
+        }
+        println!("{made} of {asked} swaps possible");
+        assert!(made * 10 >= asked * 9, "{made} of {asked} swaps possible");
     }
 }

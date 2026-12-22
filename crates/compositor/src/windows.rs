@@ -12682,6 +12682,8 @@ impl WindowManager {
             && self.strip_chord(state, keycode)
         {
             // Consumed by a scroll-mode chord.
+        } else if pressed && self.super_held && self.mosaic_key(state, keycode) {
+            // Consumed by Mosaic's Super+Ctrl+arrows.
         } else if builtin
             && pressed
             && self.super_held
@@ -12764,6 +12766,31 @@ impl WindowManager {
         } else {
             self.keyboard_key(state, keycode, pressed, time);
         }
+    }
+
+    /// Mosaic's Super+Ctrl(+Shift)+arrows (#2034), which GNOME 51 leaves
+    /// free. One the shell grabbed (the user bound it) stays the shell's.
+    /// False when the key is not one of them, or Mosaic is not on.
+    fn mosaic_key(&mut self, state: &mut State, keycode: u32) -> bool {
+        use tuna_shell_control::{Direction, MODE_NORMAL, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
+        let direction = match keycode {
+            ARROW_LEFT_KEYCODE => Direction::Left,
+            ARROW_RIGHT_KEYCODE => Direction::Right,
+            ARROW_UP_KEYCODE => Direction::Up,
+            ARROW_DOWN_KEYCODE => Direction::Down,
+            _ => return false,
+        };
+        let mods = self.held_mods();
+        if mods & !MOD_SHIFT != MOD_LOGO | MOD_CTRL {
+            return false;
+        }
+        let keysym = self.base_keysym(state, keycode);
+        if self.accelerators.iter().any(|grab| {
+            Some(grab.keysym) == keysym && grab.mods == mods && grab.modes & MODE_NORMAL != 0
+        }) {
+            return false;
+        }
+        self.mosaic_chord(state, direction, mods & MOD_SHIFT != 0)
     }
 
     /// Scroll mode's Super chords, PaperWM's defaults plus niri's
