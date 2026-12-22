@@ -47,6 +47,60 @@ impl Orientation {
     }
 }
 
+/// `org.tuna.shell.strip strip-swipe-fingers`: how many fingers scroll
+/// the strip sideways in scroll mode (#2028).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum StripSwipeFingers {
+    /// niri's.
+    #[default]
+    Three,
+    Four,
+    Disabled,
+}
+
+impl StripSwipeFingers {
+    /// An unknown nick is the default.
+    pub fn from_nick(nick: &str) -> Self {
+        match nick {
+            "four" => Self::Four,
+            "disabled" => Self::Disabled,
+            _ => Self::Three,
+        }
+    }
+
+    pub fn count(self) -> Option<u32> {
+        match self {
+            Self::Three => Some(3),
+            Self::Four => Some(4),
+            Self::Disabled => None,
+        }
+    }
+}
+
+/// Whose gesture a swipe is in scroll mode, outside the overview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollModeSwipe {
+    /// Moves the strip's view (niri's horizontal gesture).
+    Strip,
+    /// Switches workspaces (niri's vertical gesture).
+    Workspaces,
+    /// GNOME's tracker for the axis.
+    Gnome,
+}
+
+impl ScrollModeSwipe {
+    /// A sideways swipe with `strip` fingers is the strip's and a
+    /// vertical one with three switches workspaces; every other swipe
+    /// keeps GNOME's gesture.
+    pub fn of(orientation: Orientation, fingers: u32, strip: StripSwipeFingers) -> Self {
+        match orientation {
+            Orientation::Horizontal if strip.count() == Some(fingers) => Self::Strip,
+            Orientation::Vertical if fingers == GESTURE_FINGER_COUNT => Self::Workspaces,
+            _ => Self::Gnome,
+        }
+    }
+}
+
 /// What one update of a shell swipe does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Step {
@@ -199,6 +253,27 @@ mod tests {
             );
             assert_eq!(swipe.end(), Some(Some(Orientation::Vertical)));
             assert!(!swipe.active());
+        }
+    }
+
+    #[test]
+    fn strip_swipe_fingers_pick_the_sideways_swipe_that_scrolls_the_strip() {
+        use ScrollModeSwipe::{Gnome, Strip, Workspaces};
+        for (nick, sideways) in [
+            ("three", [Strip, Gnome, Gnome]),
+            ("four", [Gnome, Strip, Gnome]),
+            ("disabled", [Gnome, Gnome, Gnome]),
+            ("unknown", [Strip, Gnome, Gnome]),
+        ] {
+            let strip = StripSwipeFingers::from_nick(nick);
+            let of = |orientation| [3, 4, 5].map(|n| ScrollModeSwipe::of(orientation, n, strip));
+            assert_eq!(of(Orientation::Horizontal), sideways, "{nick}");
+            // The key leaves the vertical gestures alone.
+            assert_eq!(
+                of(Orientation::Vertical),
+                [Workspaces, Gnome, Gnome],
+                "{nick}"
+            );
         }
     }
 

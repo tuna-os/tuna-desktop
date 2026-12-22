@@ -1599,8 +1599,8 @@ pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel up focu
 strip_swipe_sequence=40
 strip_swipe() {
     strip_swipe_sequence=$((strip_swipe_sequence + 1))
-    printf '{"phase":"%s","dx":%s,"dy":%s,"time":%s,"sequence":%s}\n' \
-        "$1" "$2" "$3" "$4" "$strip_swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+    printf '{"phase":"%s","dx":%s,"dy":%s,"time":%s,"fingers":%s,"sequence":%s}\n' \
+        "$1" "$2" "$3" "$4" "${5:-3}" "$strip_swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
     mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
     cstate ".proof_swipe_sequence == $strip_swipe_sequence" "strip swipe phase $strip_swipe_sequence" 5 ||
         fail G-SCROLL-SWIPE "the compositor never read synthetic swipe phase $strip_swipe_sequence"
@@ -1646,6 +1646,52 @@ cstate '.overview_open and .session_mode == "scroll"' "four fingers up" ||
 xdotool key Escape
 cstate '.overview_open == false' "overview closed after four fingers" || fail G-SCROLL-SWIPE "overview did not close"
 pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically; four fingers open the overview"
+# strip-swipe-fingers (#2028): the sideways swipe that scrolls the strip.
+# With any other count, or 'disabled', GNOME's workspace tracker takes the
+# swipe and the strip stays where it is; held still and lifted under half
+# way, that returns to the same workspace.
+strip_fingers_start() {
+    tuna_gsettings_set org.tuna.shell.strip strip-swipe-fingers "$1"
+    cstate ".strip_swipe_fingers == $2" "strip-swipe-fingers $1" 10 ||
+        fail G-SCROLL-SWIPE-FINGERS "the compositor did not follow strip-swipe-fingers $1"
+    for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+    cstate ".focused == $swipe_first and .strip_offset == 0 and .strip_view == 0" "strip at its start for $1" ||
+        fail G-SCROLL-SWIPE-FINGERS "the strip is not at its start before the $1 swipes"
+}
+# strip_fingers_still SETTING FINGERS TIME: the swipe leaves the strip alone.
+strip_fingers_still() {
+    strip_swipe begin 0 0 "$3" "$2"
+    strip_swipe update -150 0 "$(($3 + 10))"
+    cstate ".touchpad_swipe.active and .touchpad_swipe.fingers == $2 and .touchpad_swipe.orientation == \"horizontal\" and (.strip_swipe | not) and .strip_offset == 0 and .strip_view == 0" "$2 fingers leave the strip with $1" ||
+        fail G-SCROLL-SWIPE-FINGERS "a $2-finger sideways swipe scrolled the strip with strip-swipe-fingers $1"
+    strip_swipe end 0 0 "$(($3 + 600))"
+    cstate "(.touchpad_swipe.active | not) and .strip_offset == 0 and .focused == $swipe_first and .active_workspace == $swipe_ws" "$2 fingers lifted with $1" ||
+        fail G-SCROLL-SWIPE-FINGERS "a $2-finger sideways swipe moved the strip or focus with strip-swipe-fingers $1"
+}
+cstate ".focused == $full_column" "focus back before the finger settings" ||
+    fail G-SCROLL-SWIPE-FINGERS "focus did not return to column $full_column after the overview closed"
+strip_fingers_start four 4
+strip_fingers_still four 3 44000
+strip_swipe begin 0 0 45000 4
+strip_swipe update -150 0 45010
+cstate ".strip_swipe and .touchpad_swipe.fingers == 4 and .strip_offset > 100 and .strip_view == .strip_offset and .active_workspace == $swipe_ws" "view follows four fingers" ||
+    fail G-SCROLL-SWIPE-FINGERS "a four-finger left swipe did not scroll the strip with strip-swipe-fingers four"
+strip_swipe end 0 0 45600
+strip_fingers_start disabled null
+strip_fingers_still disabled 3 46000
+strip_fingers_still disabled 4 47000
+# Back to the default, whose flick lands on the same column as before.
+tuna_gsettings_reset org.tuna.shell.strip strip-swipe-fingers
+cstate '.strip_swipe_fingers == 3' "strip-swipe-fingers default" 10 ||
+    fail G-SCROLL-SWIPE-FINGERS "the compositor did not follow the strip-swipe-fingers reset"
+strip_swipe begin 0 0 48000
+strip_swipe update -150 0 48010
+strip_swipe update -150 0 48020
+strip_swipe end 0 0 48020
+cstate "(.strip_swipe | not) and .focused == $full_column and .strip_offset > 0" "default flick" ||
+    fail G-SCROLL-SWIPE-FINGERS "three fingers did not scroll the strip after strip-swipe-fingers was reset"
+strip_whole "column whole after the finger settings" || fail G-SCROLL-SWIPE-FINGERS "the swipe-focused column is not whole"
+pass G-SCROLL-SWIPE-FINGERS "strip-swipe-fingers four scrolls the strip with four fingers and not three, disabled with neither, live; the default is three"
 # niri's Mod+F maximize-column and Mod+C center-column (#1648). Closing
 # the overview gives focus back asynchronously ("overview focus
 # restored"), so wait for the column the swipe snapped to before reading
@@ -1887,29 +1933,29 @@ pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus,
 sleep 1
 
 # The scroll-mode setting (#1492, #1497): Super+Shift+T saved its last
-# flip in org.tuna.shell.strip enabled; the key moves the session live,
+# switch in org.tuna.shell.wm layout-mode; the key moves the session live,
 # and Quick Settings' "Scrolling" toggle shows it and sets it.
-strip_key() {
+layout_key() {
     end=$(($(date +%s) + 5))
-    until [ "$(gsettings get org.tuna.shell.strip enabled)" = "$1" ]; do
+    until [ "$(gsettings get org.tuna.shell.wm layout-mode)" = "'$1'" ]; do
         [ "$(date +%s)" -lt "$end" ] || return 1
         sleep 0.2
     done
 }
-strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.strip enabled)"
-tuna_gsettings_set org.tuna.shell.strip enabled true
+layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.wm layout-mode)"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
 cstate '.session_mode == "scroll"' "scroll from the key" ||
-    fail G-SCROLL-SETTING "setting org.tuna.shell.strip enabled did not enter scroll mode"
-tuna_gsettings_set org.tuna.shell.strip enabled false
+    fail G-SCROLL-SETTING "layout-mode scrolling did not enter scroll mode"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
 cstate '.session_mode == "gnome"' "floating from the key" ||
-    fail G-SCROLL-SETTING "clearing org.tuna.shell.strip enabled did not leave scroll mode"
+    fail G-SCROLL-SETTING "layout-mode windowed did not leave scroll mode"
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scrolling.json" 20 --press "Scrolling" ||
     fail G-SCROLL-SETTING "could not press the Scrolling quick-settings toggle"
 cstate '.session_mode == "scroll"' "scroll from quick settings" ||
     fail G-SCROLL-SETTING "the Scrolling toggle did not enter scroll mode"
-strip_key true || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
+layout_key scrolling || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
 sleep 1
 scrot "$ARTIFACTS/24o-scroll-quick-settings.png" >/dev/null
 xdotool key Escape
@@ -1917,8 +1963,8 @@ sleep 0.5
 xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating after the toggle" ||
     fail G-SCROLL-SETTING "Super+Shift+T did not leave scroll mode after the toggle"
-strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
-pass G-SCROLL-SETTING "org.tuna.shell.strip enabled moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
+layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
+pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
 sleep 1
 
 # GNOME's workspace switcher popup: a dark pill above the bottom edge

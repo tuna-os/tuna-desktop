@@ -1,5 +1,5 @@
-//! Mosaic mode (experiment, off by default): `org.tuna.shell.mosaic
-//! enabled` arranges the active workspace's floating windows with
+//! Mosaic mode (experiment, off by default): `org.tuna.shell.wm
+//! layout-mode` = `mosaic` arranges the active workspace's floating windows with
 //! [`crate::mosaic_layout`] whenever the set of windows, their sizes, the
 //! workspace or the work area changes. See `docs/experimental-modes.md`.
 //!
@@ -39,8 +39,10 @@
 //!   grab ends it arranges again, so a dragged window drops back into
 //!   its place (drag to rearrange is a later slice).
 //! - Scroll mode wins: while the strip is on Mosaic does nothing.
-//! - One work area, the primary output's, as scroll mode's one strip.
-//!   Windows on the other outputs are left alone.
+//! - Each output is laid out separately (#2036): its own work area, window
+//!   order and overflow, for the windows lying mostly on it. An unplugged
+//!   output keeps its order, so its windows return to their places when it
+//!   is plugged back in.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -97,16 +99,15 @@ impl MosaicOverflow {
 /// Mosaic's state inside the window manager.
 #[derive(Debug, Default)]
 pub(super) struct Mosaic {
-    /// `org.tuna.shell.mosaic enabled`.
+    /// `layout-mode` is `mosaic`, or was before scroll mode.
     enabled: bool,
     /// `org.tuna.shell.mosaic overflow`.
     policy: MosaicOverflow,
-    /// Every window that has taken part, oldest first: the layout order.
-    order: Vec<u64>,
-    /// The inputs of the arrangement last applied.
-    applied: Option<Inputs>,
-    /// What that arrangement was, for the state snapshot.
-    last: Option<Applied>,
+    /// Each output's layout, by output name. An unplugged output keeps
+    /// its entry while a window it had is open.
+    outputs: BTreeMap<String, OutputLayout>,
+    /// The primary output's name at the last arrangement.
+    primary: Option<String>,
     /// An interactive move or resize held a refresh back: arrange again
     /// once it ends.
     held: bool,
@@ -123,6 +124,62 @@ pub(super) struct Mosaic {
     moved: BTreeMap<u64, Moved>,
     /// The workspace moves waiting out [`MOVE_DEBOUNCE`], the next first.
     pending: Vec<Pending>,
+}
+
+/// One output's layout.
+#[derive(Debug, Default)]
+struct OutputLayout {
+    /// Every window that has taken part here, oldest first: the layout
+    /// order. A window that moves to another output leaves it.
+    order: Vec<u64>,
+    /// The inputs of the arrangement last applied.
+    applied: Option<Inputs>,
+    /// What that arrangement was; `None` while unplugged.
+    last: Option<Applied>,
+    /// The transient window in front, if any overflows.
+    front: Option<u64>,
+}
+
+impl OutputLayout {
+    /// This output's part of the state snapshot.
+    fn summary(&self) -> serde_json::Map<String, serde_json::Value> {
+        let last = self.last.as_ref();
+        let stash: Vec<_> = last
+            .map_or(&[][..], |l| &l.stash)
+            .iter()
+            .map(|(id, r, scale)| {
+                serde_json::json!({
+                    "id": id,
+                    "rect": [r.x, r.y, r.w, r.h],
+                    "scale": scale,
+                })
+            })
+            .collect();
+        let mut summary = serde_json::Map::new();
+        for (key, value) in [
+            (
+                "work_area",
+                serde_json::json!(last.map(|l| [l.work.x, l.work.y, l.work.w, l.work.h])),
+            ),
+            (
+                "tiled",
+                serde_json::json!(last.map_or(&[][..], |l| &l.tiled)),
+            ),
+            (
+                "overflow",
+                serde_json::json!(last.map_or(&[][..], |l| &l.overflow)),
+            ),
+            (
+                "shrink",
+                serde_json::json!(last.map_or(mosaic_layout::NATURAL, |l| l.shrink)),
+            ),
+            ("front", serde_json::json!(last.and(self.front))),
+            ("stash", serde_json::json!(stash)),
+        ] {
+            summary.insert(key.to_owned(), value);
+        }
+        summary
+    }
 }
 
 /// How long a window must not fit (or fit again) before it moves to
@@ -165,12 +222,16 @@ fn near(a: (i32, i32), b: (i32, i32)) -> bool {
     (a.0 - b.0).abs() <= SIZE_SLACK && (a.1 - b.1).abs() <= SIZE_SLACK
 }
 
+/// Every output's name and rectangle ([`State::output_slices`]).
+type Outputs = [(String, Rectangle<i32, Logical>)];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Inputs {
     workspace: u32,
     work: Rect,
     tiles: Vec<Tile>,
-    /// The focused window: it decides which transient is in front.
+    /// The focused window, if it is one of the tiles: it decides which
+    /// transient is in front.
     focused: Option<u64>,
 }
 
@@ -180,8 +241,6 @@ struct Applied {
     tiled: Vec<u64>,
     overflow: Vec<u64>,
     shrink: u32,
-    /// The transient window in front, if any overflows.
-    front: Option<u64>,
     /// Stashed transients in open order: id, slot, scale in permille.
     stash: Vec<(u64, Rect, u32)>,
 }
@@ -194,8 +253,11 @@ impl WindowManager {
             return;
         }
         self.mosaic.enabled = enabled;
-        self.mosaic.applied = None;
-        self.mosaic.last = None;
+        for layout in self.mosaic.outputs.values_mut() {
+            layout.applied = None;
+            layout.last = None;
+            layout.front = None;
+        }
         if !enabled {
             self.mosaic_restore_sizes();
         }
@@ -205,7 +267,7 @@ impl WindowManager {
         );
     }
 
-    /// Whether `org.tuna.shell.mosaic enabled` is on.
+    /// Whether Mosaic is the layout, or the one scroll mode goes back to.
     pub fn mosaic_enabled(&self) -> bool {
         self.mosaic.enabled
     }
@@ -256,68 +318,69 @@ impl WindowManager {
         self.mosaic.enabled && self.mode != SessionMode::Scroll
     }
 
-    /// The last arrangement, for `TUNA_COMPOSITOR_STATE`.
+    /// The last arrangement, for `TUNA_COMPOSITOR_STATE`: the primary
+    /// output's at the top level, and every output's under `outputs`.
     pub fn mosaic_summary(&self) -> serde_json::Value {
-        let last = self.mosaic.last.as_ref();
-        serde_json::json!({
-            "enabled": self.mosaic.enabled,
-            "active": self.mosaic_active(),
-            "work_area": last.map(|l| [l.work.x, l.work.y, l.work.w, l.work.h]),
-            "tiled": last.map(|l| l.tiled.clone()).unwrap_or_default(),
-            "overflow_policy": self.mosaic.policy.nick(),
-            "moved": self
-                .mosaic
-                .moved
-                .iter()
-                .map(|(id, moved)| serde_json::json!({"id": id, "home": moved.home}))
-                .collect::<Vec<_>>(),
-            "overflow": last.map(|l| l.overflow.clone()).unwrap_or_default(),
-            "shrink": last.map_or(mosaic_layout::NATURAL, |l| l.shrink),
-            "front": last.and_then(|l| l.front),
-            "stash": last
-                .map(|l| {
-                    l.stash
-                        .iter()
-                        .map(|(id, r, scale)| {
-                            serde_json::json!({
-                                "id": id,
-                                "rect": [r.x, r.y, r.w, r.h],
-                                "scale": scale,
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
-            "own_sizes": self
-                .mosaic
-                .own
-                .iter()
-                .map(|(id, (w, h))| (id.to_string(), serde_json::json!([w, h])))
-                .collect::<serde_json::Map<_, _>>(),
-        })
+        let outputs = &self.mosaic.outputs;
+        let mut summary = self
+            .mosaic
+            .primary
+            .as_ref()
+            .and_then(|name| outputs.get(name))
+            .map_or_else(|| OutputLayout::default().summary(), OutputLayout::summary);
+        let moved: Vec<_> = self
+            .mosaic
+            .moved
+            .iter()
+            .map(|(id, moved)| serde_json::json!({"id": id, "home": moved.home}))
+            .collect();
+        let own_sizes: serde_json::Map<_, _> = self
+            .mosaic
+            .own
+            .iter()
+            .map(|(id, (w, h))| (id.to_string(), serde_json::json!([w, h])))
+            .collect();
+        let connected: serde_json::Map<_, _> = outputs
+            .iter()
+            .filter(|(_, layout)| layout.last.is_some())
+            .map(|(name, layout)| (name.clone(), layout.summary().into()))
+            .collect();
+        for (key, value) in [
+            ("enabled", serde_json::json!(self.mosaic.enabled)),
+            ("active", serde_json::json!(self.mosaic_active())),
+            (
+                "overflow_policy",
+                serde_json::json!(self.mosaic.policy.nick()),
+            ),
+            ("moved", serde_json::json!(moved)),
+            ("own_sizes", own_sizes.into()),
+            ("outputs", connected.into()),
+        ] {
+            summary.insert(key.to_owned(), value);
+        }
+        summary.into()
     }
 
-    /// Whether `id` takes part in the arrangement of `workspace` on the
-    /// output named `primary` (the window lies mostly on it).
-    fn mosaic_member(
-        &self,
-        id: u64,
-        workspace: u32,
-        primary: Option<&str>,
-        outputs: &[(String, Rectangle<i32, Logical>)],
-    ) -> bool {
+    /// Whether window `id` lies mostly on `output`.
+    fn mosaic_on_output(&self, id: u64, output: &str, outputs: &Outputs) -> bool {
+        self.windows
+            .get(&id)
+            .and_then(|window| Self::output_of(window.geometry, outputs))
+            .is_some_and(|(name, _)| name == output)
+    }
+
+    /// Whether `id` takes part in the arrangement of `workspace` on
+    /// `output`.
+    fn mosaic_member(&self, id: u64, workspace: u32, output: &str, outputs: &Outputs) -> bool {
         let Some(window) = self.windows.get(&id) else {
             return false;
         };
-        let on_primary = primary.is_none()
-            || Self::output_of(window.geometry, outputs)
-                .is_some_and(|(name, _)| Some(name.as_str()) == primary);
         let on_workspace = self
             .model
             .window(id)
             .is_some_and(|entry| entry.workspace == workspace || entry.on_all_workspaces);
         on_workspace
-            && on_primary
+            && self.mosaic_on_output(id, output, outputs)
             && window.layout == WindowLayout::Floating
             && !window.unplaced
             && !window.minimized
@@ -437,62 +500,45 @@ impl WindowManager {
     }
 
     /// Whether maximized or fullscreen window `id` covers the work area of
-    /// `workspace` on the primary output.
-    fn mosaic_covers(
-        &self,
-        id: u64,
-        workspace: u32,
-        primary: Option<&str>,
-        outputs: &[(String, Rectangle<i32, Logical>)],
-    ) -> bool {
+    /// `workspace` on `output`.
+    fn mosaic_covers(&self, id: u64, workspace: u32, output: &str, outputs: &Outputs) -> bool {
         self.windows
             .get(&id)
             .is_some_and(|window| covers(window.layout))
-            && self.mosaic_shows(id, workspace, primary, outputs)
+            && self.mosaic_shows(id, workspace, output, outputs)
     }
 
-    /// Whether window `id`, in any layout, is shown on `workspace` on the
-    /// primary output.
-    fn mosaic_shows(
-        &self,
-        id: u64,
-        workspace: u32,
-        primary: Option<&str>,
-        outputs: &[(String, Rectangle<i32, Logical>)],
-    ) -> bool {
-        self.windows.get(&id).is_some_and(|window| {
-            !window.minimized
-                && window.surface.alive()
-                && (primary.is_none()
-                    || Self::output_of(window.geometry, outputs)
-                        .is_some_and(|(name, _)| Some(name.as_str()) == primary))
-        }) && self
-            .model
-            .window(id)
-            .is_some_and(|e| e.workspace == workspace || e.on_all_workspaces)
+    /// Whether window `id`, in any layout, is shown on `workspace` on
+    /// `output`.
+    fn mosaic_shows(&self, id: u64, workspace: u32, output: &str, outputs: &Outputs) -> bool {
+        self.windows
+            .get(&id)
+            .is_some_and(|window| !window.minimized && window.surface.alive())
+            && self.mosaic_on_output(id, output, outputs)
+            && self
+                .model
+                .window(id)
+                .is_some_and(|e| e.workspace == workspace || e.on_all_workspaces)
     }
 
-    /// Whether any window covers the work area of `workspace`.
-    fn mosaic_covered(
-        &self,
-        workspace: u32,
-        primary: Option<&str>,
-        outputs: &[(String, Rectangle<i32, Logical>)],
-    ) -> bool {
+    /// Whether any window covers the work area of `workspace` on `output`.
+    fn mosaic_covered(&self, workspace: u32, output: &str, outputs: &Outputs) -> bool {
         self.windows
             .keys()
-            .any(|id| self.mosaic_covers(*id, workspace, primary, outputs))
+            .any(|id| self.mosaic_covers(*id, workspace, output, outputs))
     }
 
-    /// The primary output's work area, in global coordinates.
-    fn mosaic_work_area(state: &State) -> Rect {
-        let primary = state
-            .outputs
-            .iter()
-            .find(|entry| entry.primary)
-            .map(|entry| Rectangle::new(entry.loc.into(), entry.size));
-        let work = Self::placement_work_area(state, primary);
+    /// The work area of the output at `rect`, in global coordinates.
+    fn mosaic_work_area(state: &State, rect: Rectangle<i32, Logical>) -> Rect {
+        let work = Self::placement_work_area(state, Some(rect));
         Rect::new(work.loc.x, work.loc.y, work.size.w, work.size.h)
+    }
+
+    /// Have every output arrange again, whatever changed.
+    fn mosaic_forget_applied(&mut self) {
+        for layout in self.mosaic.outputs.values_mut() {
+            layout.applied = None;
+        }
     }
 
     /// Re-arrange the active workspace when its inputs changed (a window
@@ -500,7 +546,7 @@ impl WindowManager {
     /// workspace or the work area changed). Runs once per refresh.
     pub(super) fn refresh_mosaic(&mut self, state: &mut State) {
         if !self.mosaic_active() {
-            self.mosaic.applied = None;
+            self.mosaic_forget_applied();
             self.mosaic.held = false;
             self.mosaic_forget_moves();
             self.mosaic.covering.clear();
@@ -531,7 +577,7 @@ impl WindowManager {
         }
     }
 
-    /// Lay the active workspace out, if anything changed.
+    /// Lay the active workspace out on each output where anything changed.
     fn arrange_mosaic(&mut self, state: &mut State) {
         // Never move windows under the user's pointer grab: a resize
         // re-commits sizes and would re-arrange on every step.
@@ -540,49 +586,93 @@ impl WindowManager {
             return;
         }
         if std::mem::take(&mut self.mosaic.held) {
-            self.mosaic.applied = None;
+            self.mosaic_forget_applied();
         }
         let workspace = self.model.active_workspace();
         let outputs = state.output_slices();
-        let primary = state
-            .outputs
-            .iter()
-            .find(|entry| entry.primary)
-            .map(|entry| entry.name.clone());
-        // A maximized or fullscreen window covers everything: hold the
-        // layout, and apply it once when that window is restored.
-        if self.mosaic_covered(workspace, primary.as_deref(), &outputs) {
-            return;
-        }
-        let member = |manager: &Self, id: u64| {
-            manager.mosaic_member(id, workspace, primary.as_deref(), &outputs)
-        };
-        let live: Vec<u64> = {
-            let mut ids: Vec<u64> = self.windows.keys().copied().collect();
-            ids.sort_unstable();
-            ids
-        };
-        self.mosaic
-            .order
-            .retain(|id| live.binary_search(id).is_ok());
-        self.mosaic
-            .own
-            .retain(|id, _| live.binary_search(id).is_ok());
-        self.mosaic
-            .requested
-            .retain(|id, _| live.binary_search(id).is_ok());
-        for id in &live {
-            if !self.mosaic.order.contains(id) && member(self, *id) {
-                self.mosaic.order.push(*id);
+        self.mosaic.primary = state.primary_output_name();
+        self.mosaic_track_orders(&outputs);
+        for (output, rect) in &outputs {
+            // A maximized or fullscreen window covers everything there:
+            // hold the layout, and apply it once that window is restored.
+            if !self.mosaic_covered(workspace, output, &outputs) {
+                let work = Self::mosaic_work_area(state, *rect);
+                self.arrange_mosaic_output(workspace, output, work, &outputs);
             }
         }
-        let members: Vec<u64> = self
-            .mosaic
-            .order
+    }
+
+    /// Follow windows opening, closing and changing output, and outputs
+    /// coming and going.
+    fn mosaic_track_orders(&mut self, outputs: &Outputs) {
+        let mut layouts = std::mem::take(&mut self.mosaic.outputs);
+        let windows = &self.windows;
+        self.mosaic.own.retain(|id, _| windows.contains_key(id));
+        self.mosaic
+            .requested
+            .retain(|id, _| windows.contains_key(id));
+        layouts.retain(|name, layout| {
+            let connected = outputs.iter().any(|(output, _)| output == name);
+            layout.order.retain(|id| {
+                windows.get(id).is_some_and(|window| {
+                    // An unplugged output remembers its windows, which are
+                    // on another one meanwhile.
+                    !connected
+                        || Self::output_of(window.geometry, outputs)
+                            .is_none_or(|(output, _)| output == name)
+                })
+            });
+            if !connected {
+                layout.applied = None;
+                layout.last = None;
+            }
+            connected || !layout.order.is_empty()
+        });
+        // Windows from an unplugged output come in that output's order,
+        // then the others, oldest first.
+        let mut ids: Vec<u64> = windows.keys().copied().collect();
+        ids.sort_unstable();
+        let unplugged: Vec<u64> = layouts
+            .iter()
+            .filter(|(name, _)| !outputs.iter().any(|(output, _)| output == *name))
+            .flat_map(|(_, layout)| layout.order.iter().copied())
+            .collect();
+        for (output, _) in outputs {
+            let layout = layouts.entry(output.clone()).or_default();
+            for id in unplugged.iter().chain(&ids) {
+                let Some(workspace) = self.model.window(*id).map(|entry| entry.workspace) else {
+                    continue;
+                };
+                if !layout.order.contains(id) && self.mosaic_member(*id, workspace, output, outputs)
+                {
+                    layout.order.push(*id);
+                }
+            }
+        }
+        self.mosaic.outputs = layouts;
+    }
+
+    /// The windows arranged on `workspace` of `output`, in layout order.
+    fn mosaic_members(&self, workspace: u32, output: &str, outputs: &Outputs) -> Vec<u64> {
+        self.mosaic
+            .outputs
+            .get(output)
+            .map_or(&[][..], |layout| &layout.order)
             .iter()
             .copied()
-            .filter(|id| member(self, *id))
-            .collect();
+            .filter(|id| self.mosaic_member(*id, workspace, output, outputs))
+            .collect()
+    }
+
+    /// Lay `workspace` out on `output`, if anything changed there.
+    fn arrange_mosaic_output(
+        &mut self,
+        workspace: u32,
+        output: &str,
+        work: Rect,
+        outputs: &Outputs,
+    ) {
+        let members = self.mosaic_members(workspace, output, outputs);
         for id in &members {
             if let Some(size) = self.mosaic_size(*id) {
                 self.mosaic_track_own(*id, size);
@@ -594,15 +684,20 @@ impl WindowManager {
             .collect();
         let inputs = Inputs {
             workspace,
-            work: Self::mosaic_work_area(state),
+            work,
+            focused: self
+                .model
+                .focused()
+                .filter(|id| tiles.iter().any(|tile| tile.id == *id)),
             tiles,
-            focused: self.model.focused(),
         };
-        if self.mosaic.applied.as_ref() == Some(&inputs) {
+        let Some(layout) = self.mosaic.outputs.get(output) else {
+            return;
+        };
+        if layout.applied.as_ref() == Some(&inputs) {
             return;
         }
-        let arranged = mosaic_layout::layout(inputs.work, &inputs.tiles);
-        let work = inputs.work;
+        let arranged = mosaic_layout::layout(work, &inputs.tiles);
         let mut targets: Vec<(u64, (i32, i32))> = arranged
             .placed
             .iter()
@@ -611,15 +706,13 @@ impl WindowManager {
         // Overflowing windows are transient: one is in front, centred, as
         // the newest window would open in GNOME; the rest are stashed.
         let mut overflow: Vec<u64> = arranged.overflow.clone();
-        overflow.sort_by_key(|id| self.mosaic.order.iter().position(|o| o == id));
-        let previous_front = self.mosaic.last.as_ref().and_then(|l| l.front);
+        overflow.sort_by_key(|id| layout.order.iter().position(|o| o == id));
         let front = inputs
             .focused
             .filter(|id| overflow.contains(id))
-            .or(previous_front.filter(|id| overflow.contains(id)))
+            .or(layout.front.filter(|id| overflow.contains(id)))
             .or(overflow.last().copied());
-        let overflowing: &[u64] = self
-            .mosaic
+        let overflowing: &[u64] = layout
             .last
             .as_ref()
             .map_or(&[], |last| last.overflow.as_slice());
@@ -673,22 +766,25 @@ impl WindowManager {
         }
         self.pointer_scene_dirty.set(true);
         eprintln!(
-            "tuna-compositor: mosaic layout workspace={} tiled={} overflow={} shelves={:?} shrink={}",
+            "tuna-compositor: mosaic layout output={} workspace={} tiled={} overflow={} shelves={:?} shrink={}",
+            output,
             workspace,
             arranged.placed.len(),
             arranged.overflow.len(),
             arranged.shelves,
             arranged.shrink,
         );
-        self.mosaic.last = Some(Applied {
-            work,
-            tiled: arranged.placed.iter().map(|(id, _)| *id).collect(),
-            overflow: arranged.overflow,
-            shrink: arranged.shrink,
-            front,
-            stash,
-        });
-        self.mosaic.applied = Some(inputs);
+        if let Some(layout) = self.mosaic.outputs.get_mut(output) {
+            layout.last = Some(Applied {
+                work,
+                tiled: arranged.placed.iter().map(|(id, _)| *id).collect(),
+                overflow: arranged.overflow,
+                shrink: arranged.shrink,
+                stash,
+            });
+            layout.front = front;
+            layout.applied = Some(inputs);
+        }
     }
 
     /// Move every transient window (dialogs) by the delta Mosaic moved
@@ -764,8 +860,8 @@ impl WindowManager {
     }
 
     /// The active workspace's windows that must leave it: the covering
-    /// ones, and those the layout has no room for, newest first. Never a
-    /// window that is already alone there.
+    /// ones, and those their output has no room for, newest first. Never a
+    /// window that is already alone on its output there.
     fn mosaic_departures(&self, state: &State) -> Vec<u64> {
         // A fixed number of workspaces has no room for a new one.
         if self.model.fixed_workspace_count().is_some() {
@@ -773,13 +869,27 @@ impl WindowManager {
         }
         let workspace = self.model.active_workspace();
         let outputs = state.output_slices();
-        let primary = state.primary_output_name();
+        let mut leaving: Vec<u64> = outputs
+            .iter()
+            .flat_map(|(output, _)| self.mosaic_output_departures(workspace, output, &outputs))
+            .collect();
+        leaving.sort_unstable_by(|a, b| b.cmp(a));
+        leaving
+    }
+
+    /// [`mosaic_departures`](Self::mosaic_departures) of one output.
+    fn mosaic_output_departures(
+        &self,
+        workspace: u32,
+        output: &str,
+        outputs: &Outputs,
+    ) -> Vec<u64> {
         let shown: Vec<u64> = self
             .windows
             .keys()
             .copied()
             .filter(|id| {
-                self.mosaic_shows(*id, workspace, primary.as_deref(), &outputs)
+                self.mosaic_shows(*id, workspace, output, outputs)
                     && self.transient_parent(*id).is_none()
                     && !self.is_launcher(*id)
                     && !self.on_all_workspaces(*id)
@@ -795,11 +905,11 @@ impl WindowManager {
             .collect();
         // While one covers the others the layout is held, and out of date.
         if leaving.is_empty() {
-            if let Some(last) = &self.mosaic.last {
+            let layout = self.mosaic.outputs.get(output);
+            if let Some(last) = layout.and_then(|layout| layout.last.as_ref()) {
                 leaving.extend(last.overflow.iter().filter(|id| shown.contains(id)));
             }
         }
-        leaving.sort_unstable_by(|a, b| b.cmp(a));
         leaving
     }
 
@@ -818,8 +928,6 @@ impl WindowManager {
             return Vec::new();
         }
         let outputs = state.output_slices();
-        let primary = state.primary_output_name();
-        let work = Self::mosaic_work_area(state);
         let moved: Vec<(u64, u32, u32)> = self
             .mosaic
             .moved
@@ -828,20 +936,29 @@ impl WindowManager {
             .collect();
         let mut returning = Vec::new();
         for (id, home, at) in moved {
-            if !self.mosaic_member(id, at, primary.as_deref(), &outputs)
-                || self.mosaic_covered(home, primary.as_deref(), &outputs)
+            // Home is that workspace on the output the window is on now.
+            let Some((output, rect)) = self
+                .windows
+                .get(&id)
+                .and_then(|window| Self::output_of(window.geometry, &outputs))
+            else {
+                continue;
+            };
+            if !self.mosaic_member(id, at, output, &outputs)
+                || self.mosaic_covered(home, output, &outputs)
             {
                 continue;
             }
+            let work = Self::mosaic_work_area(state, *rect);
             // The home layout with this window back in its place.
             let members: Vec<u64> = self
                 .mosaic
-                .order
+                .outputs
+                .get(output)
+                .map_or(&[][..], |layout| &layout.order)
                 .iter()
                 .copied()
-                .filter(|other| {
-                    *other == id || self.mosaic_member(*other, home, primary.as_deref(), &outputs)
-                })
+                .filter(|other| *other == id || self.mosaic_member(*other, home, output, &outputs))
                 .collect();
             for member in &members {
                 if let Some(size) = self.mosaic_size(*member) {

@@ -60,6 +60,15 @@ the compositor's state document:
                     Left then Escape cancels without a capture and the next
                     Enter captures A (P-SY-10, gnome-shell 51 screenshot.js
                     `_rebuildMonitorBins`, `_moveFocus`)
+  D-MAGNIFIER-MULTI with A at scale 1 and B at scale 2 and the screen
+                    magnifier at 2 following the pointer, each output has its
+                    own zoom region over its own physical pixels: the
+                    pointer's output centres on it, the other holds its
+                    nearest edge. A capture of each output shows a marker
+                    window exactly where that region puts it, first on B, then
+                    on A, and nothing of it on the other; magnifier off, it is
+                    back unmagnified (P-A11Y-03, #1201). Per-output captures
+                    and compositor state, not scanout pixels.
   D-LID-DOCKED      with A as the built-in panel (the proof-only
                     TUNA_PROOF_BUILTIN_CONNECTOR) and a uinput lid switch,
                     closing the lid turns A's CRTC off in the kernel and
@@ -1156,18 +1165,22 @@ def run(args):
             send("tap KEY_C")
 
         def picture(path):
-            """(size, marker share) of a saved PNG once it reads whole."""
+            """A saved PNG's pixels once it reads whole."""
             def load():
                 try:
                     return GdkPixbuf.Pixbuf.new_from_file(str(path))
                 except GLib.Error:
                     return None
-            pb = wait_for(f"{path.name} readable", load, 5)
-            share = dual.color_share(pb.get_pixels(), pb.get_width(), pb.get_height(),
-                                     pb.get_rowstride(), pb.get_n_channels(), dual.MARKER_RGB)
-            return (pb.get_width(), pb.get_height()), share
+            return wait_for(f"{path.name} readable", load, 5)
 
-        def capture(label, keys, expected, marker):
+        def measure(pb, reader):
+            """(size, what `reader` finds of the marker) of a picture."""
+            size = pb.get_width(), pb.get_height()
+            return size, reader(pb.get_pixels(), *size, pb.get_rowstride(), pb.get_n_channels(),
+                                dual.MARKER_RGB)
+
+        def shoot(label, keys):
+            """Screen mode's capture after `keys`."""
             before = shots()
             open_screen_mode(label)
             for key in keys:
@@ -1176,7 +1189,10 @@ def run(args):
             wait_state(f"{label}: the screenshot UI closes", dual.check_no_screenshot_layers)
             path = sorted(new)[-1]
             shutil.copy(path, out / f"shot-{label}.png")
-            got, share = picture(path)
+            return picture(path)
+
+        def capture(label, keys, expected, marker):
+            got, share = measure(shoot(label, keys), dual.color_share)
             problems = dual.check_capture(label, got, share, expected, marker)
             if problems:
                 raise GateFailure("; ".join(problems))
@@ -1201,6 +1217,70 @@ def run(args):
                f"{A} at 1 ({wa}x{ha}), {B} at 2 ({lb}x{lhb} logical, {wm}x{hm}): Print and C mapped one overlay "
                f"per monitor; with the pointer on {B}, Enter saved {A} {first}; Right Right Enter saved {B} "
                f"{right}; reopened, Enter kept {B} {kept}; Left Escape saved nothing and Enter then saved {A} {left}")
+
+        # D-MAGNIFIER-MULTI: a zoom region per output, each at its own
+        # scale; the monitors.xml of D-SCREENSHOT-KEYS-MULTI still holds.
+        gate[0] = "D-MAGNIFIER-MULTI"
+        a11y_apps = "org.gnome.desktop.a11y.applications"
+        a11y_magnifier = "org.gnome.desktop.a11y.magnifier"
+        mag = 2.0
+        frames = {A: {"offset": (0, 0), "scale": 1, "size": (wa, ha)},
+                  B: {"offset": (wa, 0), "scale": 2, "size": (wm, hm)}}
+        # Screen mode's keys to one output, whichever was selected last.
+        select = {A: ["KEY_LEFT", "KEY_ENTER"], B: ["KEY_RIGHT", "KEY_ENTER"]}
+        start_session("magnifier")
+        wait_state("magnifier outputs", lambda s: dual.check_outputs(s, monitors)
+                   + dual.check_magnifier_off(s))
+        open_client(MARKER_CLIENT, B)
+
+        def marker_on(label, name, center=None, factor=1):
+            """Capture `name`: the marker is where the zoom puts it, or
+            nowhere when its window is on the other output."""
+            want = dual.marker_rect(window(MARKER_CLIENT)["rect"], frames[name], center, factor)
+            got, found = measure(shoot(label, select[name]), dual.color_box)
+            problems = dual.check_marker_box(label, got, found, frames[name], want)
+            if problems:
+                raise GateFailure("; ".join(problems))
+            return found and found[0]
+
+        def magnified(name, other):
+            """With the marker window on `name`, the pointer over it (off
+            its middle) zooms `name` there and `other` at its edge."""
+            x, y, w, h = window(MARKER_CLIENT)["rect"]
+            point_to(x + w * 0.4, y + h * 0.4)
+            regions = {}
+
+            def settled(s):
+                regions.update((s.get("magnifier") or {}).get("regions", {}))
+                return dual.check_magnifier_regions(s, frames, mag)
+            wait_state(f"magnifier regions with the pointer on {name}", settled)
+            box = marker_on(f"magnified-{name}", name, regions[name]["center"], mag)
+            marker_on(f"magnified-{name}-other", other, regions[other]["center"], mag)
+            return f"{name} centred on {regions[name]['center']} showed it at {box}, " \
+                   f"{other} held {regions[other]['center']} without it"
+
+        plain_b = marker_on("magnifier-before", B)
+        for key, value in (("mag-factor", str(mag)), ("mouse-tracking", "centered"),
+                           ("focus-tracking", "none"), ("caret-tracking", "none"),
+                           ("screen-position", "full-screen")):
+            gsettings(a11y_magnifier, key, value)
+        gsettings(a11y_apps, "screen-magnifier-enabled", "true")
+        zoomed_b = magnified(B, A)
+        drag(MARKER_CLIENT, round(wa * 0.3), round(ha * 0.3))
+        zoomed_a = magnified(A, B)
+        gsettings(a11y_apps, "screen-magnifier-enabled", "false")
+        wait_state("magnifier off again", dual.check_magnifier_off)
+        plain_a = marker_on("magnifier-after", A)
+        for schema, key in ((a11y_apps, "screen-magnifier-enabled"), (a11y_magnifier, "mag-factor"),
+                            (a11y_magnifier, "mouse-tracking"), (a11y_magnifier, "focus-tracking"),
+                            (a11y_magnifier, "caret-tracking"), (a11y_magnifier, "screen-position")):
+            subprocess.run(["gsettings", "reset", schema, key], env=env, check=True)
+        close_clients()
+        stop_session()
+        record("D-MAGNIFIER-MULTI", True,
+               f"{A} at 1 ({wa}x{ha}), {B} at 2 ({wm}x{hm}), factor {mag:g}: a region per output over its own "
+               f"pixels; the marker on {B}, unmagnified at {plain_b}: {zoomed_b}; moved to {A}: {zoomed_a}; "
+               f"magnifier off, it was unmagnified at {plain_a}")
 
         # D-LID-DOCKED: Mutter's lid-is-closed with A as the laptop panel.
         gate[0] = "D-LID-DOCKED"

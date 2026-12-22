@@ -85,7 +85,7 @@ run by itself, so labelling never cancels a run in progress.
 
 | Runner (when opted in) | Lanes |
 | --- | --- |
-| `tuna-ci-24.04` | check, desktop-proofs, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
+| `tuna-ci-24.04` | check, desktop-proofs, grid-cancel-comparison, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
 | `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
 | GitHub-hosted, always | arch-package, nix-package, fedora-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
@@ -149,7 +149,7 @@ runners; the same aliases can move them.
 
 ## Private GTK AT-SPI comparison dependency
 
-The grid-cancel comparison in `desktop-proofs` stages Ubuntu GTK
+The `grid-cancel-comparison` job stages Ubuntu GTK
 `4.14.5+ds-0ubuntu0.10` with upstream commit
 `21d3eb76b68d6758122eddaf00b5823f9b2d7f34` using the existing
 workflow-owned `ci-tool` action. The installer checks both Ubuntu source
@@ -263,16 +263,17 @@ it can affect:
   minutes are free for this public repository, and with 180 hosted runners
   the 10-15 minutes `check` takes (run 42332450103: `cargo test` 194 s,
   `maintained-media-tests` 69 s, apt 52 s) were pure delay on every proof
-  run. The gates still fail when `check` does. `desktop-proofs` and
-  `gtk-shell` check out the event commit `check` tests, and wait for `check`
-  to finish just before their admission steps, which still require this
-  run attempt's `check` to have succeeded.
-  `desktop-proofs` is one job for three short nested-session proofs that
-  share a build: the grid-cancel comparison, then `tuna-app-content` and
-  `tuna-scroll-proof` on the comparison's fixed build. Each keeps its own
-  step and artifact (`grid-cancel-comparison`, `app-content-shots`,
-  `scroll-proof-shots`), and the last two run even when an earlier proof
-  failed.
+  run. The gates still fail when `check` does. `grid-cancel-comparison`
+  and `gtk-shell` check out the event commit `check` tests and list `check`
+  in `needs:`, because their admission steps require this run attempt's
+  `check` to have succeeded; neither holds a runner while `check` runs
+  (#2102). `gtk-shell` starts after its shards, which run beside `check`.
+  The `desktop-proofs` lane is two jobs. `desktop-proofs` starts beside
+  `check` and runs `tuna-app-content` and `tuna-scroll-proof` on one shared
+  build; each keeps its own step and artifact (`app-content-shots`,
+  `scroll-proof-shots`) and runs even when an earlier proof failed.
+  `grid-cancel-comparison` runs the grid-cancel comparison after `check`
+  and uploads the artifact of that name.
 - `scripts/ci-select-lanes` picks the lanes: docs, other non-runtime files and
   the tooling of other workflows (its `NO_LANE` list) pick none, a lane's own
   proof script picks that lane, an edit confined to some jobs of `ci.yml`
@@ -351,7 +352,7 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
 
 The proof lanes stay on GitHub for now: `gtk-shell`'s and `journey`'s
 shards hand artifacts to their aggregator jobs and `parity-ledger`,
-`desktop-proofs` reads GitHub's API with the job token, the package lanes
+`grid-cancel-comparison` reads GitHub's API with the job token, the package lanes
 download `arch-package`'s artifact, and `drm-smoke`, `hotplug`,
 `colour-native` and `marlin-vm` need `/dev/kvm` or `/dev/dri`
 (karnataka has KubeVirt and both devices; a later phase).
@@ -413,8 +414,10 @@ not cancel an in-progress `main` run: successful main CI supplies the
 performance baseline. Scheduled runs are on `main`, so they are never
 cancelled either (#2105). Native concurrency keeps at most one running and one
 pending run per group; it replaces older pending runs, not every main run
-finishing in order. Existing schedule, manual and performance concurrency
-policies remain unchanged.
+finishing in order. Each scheduled or dispatched `ci` run has its own group:
+a push neither replaces it nor is cancelled by it. Pushes to `main` still
+share one running and one pending slot. The other workflows' schedule, manual
+and performance concurrency policies are their own.
 
 `ci-gate` runs `if: ${{ !cancelled() }}`, so a cancelled run (superseded, or
 cancelled by hand) skips it instead of queueing it. With `if: always()` the
@@ -469,6 +472,91 @@ run status. A dry run should only print `Would cancel`; an apply pass should
 cancel only the closed PR's queued run. The offline suite covers open heads,
 running/scheduled/manual work, reopened/shared PRs, missing associations and
 API/list failures without contacting GitHub.
+
+## Reruns: classify first, then once
+
+A failed `ci` run is classified before anything reruns
+([policy](https://github.com/tuna-os/ci/blob/main/docs/rerun-policy.md)).
+[`rerun-failed-ci.yml`](../.github/workflows/rerun-failed-ci.yml) sweeps every
+20 minutes (subject to GitHub schedule delays) over the runs that failed in
+the last 3 hours, using [`scripts/tuna-ci-rerun`](../scripts/tuna-ci-rerun).
+It reruns a run's failed jobs only when **every** failed job is one of:
+
+- **Infrastructure**: the runner died (the job failed with no failed step), or
+  the first step that failed is runner setup or a checkout. A job that timed
+  out or was cancelled with no failed step is not treated as a lost runner:
+  unless it is a quarantined job that timed out, it is left alone.
+- **Quarantined**: named, and not past its expiry date, in
+  [`.github/flaky-jobs.yml`](../.github/flaky-jobs.yml).
+
+Gates, the joins of sharded lanes (`gtk-shell`, `journey`) and matrix legs
+stopped by fail-fast are consequences: the job that caused them is judged
+instead. A quarantined `ci-gate` therefore never excuses a red `check`. Any
+other failure is treated as deterministic and needs a new commit; that
+includes a job that ran out of time in its own steps and a failed package
+download, which the job metadata cannot tell from a real one.
+
+A commit gets one automatic rerun: a run already on a second attempt, or a
+commit with another failed or rerun run, is left alone. So are runs that are
+not the newest of their ref (a rerun rejoins the ref's concurrency group and
+could cancel the newer run), pull requests that are closed or have moved on,
+runs whose head repository is a fork, merge groups and dispatches. These
+checks read the run, its ref and its pull request right before the rerun, the
+pull request's head last. Do not dispatch `ci` as a retry.
+
+To quarantine a job, add an entry with its tracking issue and an expiry date a
+few weeks out. It still runs and still fails its gate. The issue stays open
+until the entry is removed; the sweep warns about an entry whose issue is
+closed. An expired entry stops counting and the sweep warns about it: fix the
+flake, or renew the entry with evidence. The sweep has the same safeguards as
+the cleanup above: default branch code only, job-level permissions (plus
+`issues: read` for the closed-issue warning), and a dry run unless `apply` is
+set.
+
+```sh
+just rerun-policy
+GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
+  python3 scripts/tuna-ci-rerun
+```
+
+## Measuring evidence uploads
+
+[`scripts/ci-evidence-measure`](../scripts/ci-evidence-measure) compares `ci`
+before and after a change: job-minutes per day, jobs per run, peak concurrent
+job slots, wall critical path, failure rate and upload wall time, overall and
+by event, plus the slowest upload steps. It only reads the API. By default it
+compares the 7 days on each side of 2026-12-22T05:22:51Z, when uploads of
+already-compressed files stopped being compressed again
+([#2103](https://github.com/tuna-os/tuna-desktop/issues/2103)). Until the
+second window ends (2026-12-29T05:22:51Z) the report is labelled `PARTIAL`.
+
+[`ci-evidence-measure.yml`](../.github/workflows/ci-evidence-measure.yml) runs
+it on demand, from the default branch only. The report goes to the run summary
+and the `ci-evidence-measure` artifact; `post=true` also comments it on #2103.
+
+```sh
+gh workflow run ci-evidence-measure.yml --ref main
+gh workflow run ci-evidence-measure.yml --ref main -f post=true
+# Or locally:
+GH_TOKEN=$(gh auth token) python3 scripts/ci-evidence-measure \
+  --repo tuna-os/tuna-desktop --out /tmp/ci-evidence
+```
+
+`GITHUB_TOKEN` has a limited hourly request budget, shared by every workflow
+here, so the jobs of at most 200 runs per window are read (`--max-job-runs`).
+Figures from a sample are marked as estimates or lower bounds.
+
+What is uploaded today:
+
+- A passing pull request skips the bulk raw evidence of `gtk-shell`
+  (`native-minimize-proof`, `native-wellbeing-proof`, `window-motion-proofs`
+  and `gtk-shell-binaries`).
+- `scripts/ci-prepare-artifacts --detach` moves the proof executables out of
+  the `gtk-shell` evidence into the `gtk-shell-binaries` upload.
+- Push, schedule, dispatch and failed runs still upload the bulk evidence.
+
+Whether those remaining uploads need stripping, or a move to ORAS, is decided
+from the measured upload times.
 
 ## Security model
 

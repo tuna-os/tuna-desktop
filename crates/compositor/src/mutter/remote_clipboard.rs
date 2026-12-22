@@ -691,6 +691,11 @@ impl crate::State {
                 // nor kept in the clipboard history.
                 self.clipboard_manager.forget();
                 self.clipboard_history.remote_selection();
+                #[cfg(feature = "xwayland")]
+                self.offer_selection_to_x11(
+                    smithay::wayland::selection::SelectionTarget::Clipboard,
+                    Some(mime_types.clone()),
+                );
                 set_data_device_selection(
                     &self.dh,
                     &self.seat,
@@ -700,6 +705,11 @@ impl crate::State {
             }
             Effect::Clear => {
                 clear_data_device_selection(&self.dh, &self.seat);
+                #[cfg(feature = "xwayland")]
+                self.offer_selection_to_x11(
+                    smithay::wayland::selection::SelectionTarget::Clipboard,
+                    None,
+                );
                 self.clipboard_history.cleared();
             }
             Effect::Read {
@@ -723,6 +733,19 @@ impl crate::State {
                 if let Some(CompositorSelection::Retained(generation)) = current {
                     // The compositor holds a gone client's copy: serve it.
                     let result = if self.clipboard_manager.serve(generation, &mime_type, fd) {
+                        Ok(())
+                    } else {
+                        Err(fdo::Error::Failed(
+                            "The selection does not offer this mime type".into(),
+                        ))
+                    };
+                    let _ = reply.send(result);
+                    return;
+                }
+                #[cfg(feature = "xwayland")]
+                if current == Some(CompositorSelection::X11) {
+                    let clipboard = smithay::wayland::selection::SelectionTarget::Clipboard;
+                    let result = if self.read_x11_selection(clipboard, mime_type, fd) {
                         Ok(())
                     } else {
                         Err(fdo::Error::Failed(
