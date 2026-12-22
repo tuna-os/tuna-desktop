@@ -178,6 +178,11 @@ CODE_OWNED = [
     ("crates/compositor/src/display_config.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime/display.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime/orientation.rs", ["drm-smoke"]),
+    # Hover click's pie timer and gesture crosshair on a second output:
+    # D-A11Y-DWELL-OUTPUT in the same leg; gtk-shell proves the clicks.
+    ("crates/compositor/src/pointer_aids.rs", ["drm-smoke", "gtk-shell"]),
+    ("crates/compositor/src/runtime/aids.rs", ["drm-smoke", "gtk-shell"]),
+    ("crates/shell-gtk/src/pointer_a11y.rs", ["drm-smoke", "gtk-shell"]),
     # The background blur's GTK 4.24 rounded regions and fractional scales
     # run only in blur-parity's Fedora container (the gtk-shell lane's
     # GTK 4.14 sends no ext-background-effect region).

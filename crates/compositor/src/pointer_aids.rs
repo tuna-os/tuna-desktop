@@ -454,6 +454,7 @@ impl PointerAids {
             "secondary_click": self.settings.secondary_click,
             "dwell_click": self.settings.dwell_click,
             "dwell_gesture": self.settings.dwell_gesture,
+            "dwell_ms": self.settings.dwell_ms,
             "click_type": format!("{:?}", self.click).to_lowercase(),
             "dwelling": self.dwell.is_some(),
             "gesture": self.gesture.is_some(),
@@ -685,6 +686,31 @@ mod tests {
         let out = run(&mut aids, &[(motion(400.0, 60.0, 0), 0)], 1000);
         assert_eq!(clicks(&out, &[]), vec![(BUTTON_PRIMARY, false)]);
         assert_eq!(aids.click_type(), DwellClick::Primary);
+    }
+
+    /// #1203: the chooser's proof holds dwells off with a long time, then
+    /// shortens it. The state names the time the next dwell takes; one
+    /// already running keeps the time it started with.
+    #[test]
+    fn a_new_dwell_time_is_reported_and_leaves_the_running_dwell_alone() {
+        let mut aids = dwell(Settings {
+            dwell_ms: 60_000,
+            ..window_mode()
+        });
+        assert_eq!(aids.summary()["dwell_ms"], 60_000);
+        run(&mut aids, &[(motion(100.0, 100.0, 0), 0)], 200);
+        aids.set_click_type(DwellClick::Secondary);
+        aids.configure(&window_mode(), 200);
+        assert_eq!(aids.summary()["dwell_ms"], 500);
+        assert!(aids.poll(5000, (100.0, 100.0).into()).is_empty());
+        assert_eq!(aids.click_type(), DwellClick::Secondary);
+        // Moving away starts one with the new time.
+        aids.process(motion(200.0, 100.0, 5000), 5000);
+        aids.poll(5100, (200.0, 100.0).into());
+        assert_eq!(
+            clicks(&aids.poll(5600, (200.0, 100.0).into()), &[]),
+            vec![(BUTTON_SECONDARY, true), (BUTTON_SECONDARY, false)]
+        );
     }
 
     #[test]
