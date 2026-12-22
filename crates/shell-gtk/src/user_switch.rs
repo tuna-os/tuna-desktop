@@ -106,13 +106,25 @@ pub fn switch_user_visible(allowed: bool, facts: &SeatFacts, locked: bool) -> bo
 /// `_otherUserButton`): its accessible name; it shows [`LABEL`].
 pub const OTHER_USER_LABEL: &str = "Log in as another user";
 
-/// unlockDialog.js `_updateUserSwitchVisibility` (gnome-shell 51.0,
-/// js/ui/unlockDialog.js:1057-1063), term by term: the user manager
-/// `can_switch()` and `has_multiple_users`, `org.gnome.desktop.screensaver
-/// user-switch-enabled` is on, `disable-user-switching` allows it
-/// (`allowed`) and the prompt is on screen (`_promptBox.visible`). So a
-/// machine with one account has no button, however able its seat:
+/// unlockDialog.js `_updateUserSwitchVisibility`, term by term.
+/// gnome-shell 51.0, js/ui/unlockDialog.js:1057-1063, verbatim:
+///
+/// ```js
+/// _updateUserSwitchVisibility() {
+///     this._otherUserButton.visible = this._userManager.can_switch() &&
+///         this._userManager.has_multiple_users &&
+///         this._screenSaverSettings.get_boolean('user-switch-enabled') &&
+///         !this._lockdownSettings.get_boolean('disable-user-switching') &&
+///         this._promptBox.visible;
+/// }
+/// ```
+///
 /// <https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/unlockDialog.js#L1057-1063>
+///
+/// `allowed` is the `disable-user-switching` term. A machine with one
+/// account has no button, however able its seat, as in GNOME; the system
+/// menu's row ([`switch_user_visible`]) has the same `has_multiple_users`
+/// term (js/misc/systemActions.js:428-438).
 pub fn other_user_visible(
     allowed: bool,
     facts: &SeatFacts,
