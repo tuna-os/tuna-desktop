@@ -157,6 +157,9 @@ CODE_OWNED = [
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
     ("crates/shell-gtk/src/dock.rs", ["hotplug", "gtk-shell"]),
     ("crates/compositor/src/drm/*", ["hotplug"]),
+    # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
+    # back from a kernel.
+    ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
     ("crates/compositor/src/windows.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
@@ -489,6 +492,7 @@ OWNED = [
     ("scripts/tuna-idle-wakeups-proof", ["drm-smoke"]),
     ("scripts/lib/drm_dual.py", ["drm-smoke"]),
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
+    ("scripts/lib/drm_cursor_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
     # The screenshot UI's per-monitor screen selectors: the two-output leg's
     # D-SCREENSHOT-KEYS-MULTI proves them, the GTK shell proof its keys.

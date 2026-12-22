@@ -710,6 +710,41 @@ pub struct CursorElements {
     pub ripples: usize,
 }
 
+impl CursorElements {
+    /// Leave the pointer out, for an output whose cursor plane shows it
+    /// (#1931). The ripples stay: they are drawn into the frame.
+    #[cfg(feature = "drm")]
+    pub(crate) fn remove_sprite(&mut self) {
+        self.images.truncate(self.ripples);
+        self.surface.clear();
+    }
+
+    /// Whether the pointer itself touches an output of `bounds` at `scale`.
+    #[cfg(feature = "drm")]
+    pub(crate) fn sprite_visible(&self, scale: f64, bounds: Rectangle<i32, Physical>) -> bool {
+        use smithay::backend::renderer::element::Element;
+        self.images
+            .iter()
+            .skip(self.ripples)
+            .any(|e| visible_geometry(e.geometry(1.0.into()), bounds))
+            || self
+                .surface
+                .iter()
+                .any(|e| visible_geometry(e.geometry(scale.into()), bounds))
+    }
+}
+
+/// The theme image an output at scale 1 shows, for its cursor plane.
+#[cfg(feature = "drm")]
+#[derive(Clone, Copy)]
+pub struct PlaneImage<'a> {
+    pub image: &'a CursorImage,
+    /// Frames in its animation, 1 for a still image.
+    pub frames: usize,
+    /// Drawn at its own pixel size, as a plane must show it.
+    pub unscaled: bool,
+}
+
 /// GNOME's cursor theme state and locate-pointer, owned by the runtime.
 pub struct Cursor {
     theme: String,
@@ -951,6 +986,23 @@ impl Cursor {
         now: Duration,
     ) -> CursorElements {
         self.sprite(renderer, what, hotspot, scale, now).0
+    }
+
+    /// The theme image `what` shows at scale 1, for the cursor plane
+    /// (#1931); `None` for a hidden pointer or a client's surface.
+    #[cfg(feature = "drm")]
+    pub(crate) fn plane_image(&mut self, what: &Pointer) -> Option<PlaneImage<'_>> {
+        let Pointer::Named(icon, _) = what else {
+            return None;
+        };
+        let size = self.size;
+        let loaded = self.loaded(*icon, 1.0);
+        let image = &loaded.frames.first()?.image;
+        Some(PlaneImage {
+            image,
+            frames: loaded.frames.len(),
+            unscaled: image.nominal == size,
+        })
     }
 
     /// The logical size of the pointer image last shown, for the
@@ -2171,6 +2223,27 @@ mod tests {
         assert_eq!(image(32, 32).logical(48), ((48.0, 48.0), (12.0, 6.0)));
         // Size 48 at scale 1 draws twice size 24.
         assert_eq!(image(48, 48).logical(48).0, (48.0, 48.0));
+    }
+
+    /// The bytes and size the cursor plane gets (#1931) are the theme's.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn the_cursor_plane_gets_theme_images_and_knows_when_they_are_scaled() {
+        let root = tempfile::tempdir().unwrap();
+        theme(root.path(), "Plane", None, &["default"]);
+        let mut cursor = Cursor::new();
+        cursor.dirs = vec![root.path().into()];
+        cursor.chain = vec!["Plane".into()];
+        cursor.clear_cache();
+        let arrow = Pointer::Named(CursorIcon::Default, "default");
+        let image = cursor.plane_image(&arrow).unwrap();
+        let nominal = image.image.nominal;
+        assert_eq!((image.frames, image.unscaled), (1, nominal == DEFAULT_SIZE));
+        // A size the theme lacks is drawn scaled, which no plane can do.
+        cursor.size = nominal + 7;
+        cursor.clear_cache();
+        assert!(!cursor.plane_image(&arrow).unwrap().unscaled);
+        assert!(cursor.plane_image(&Pointer::Hidden).is_none());
     }
 
     #[test]

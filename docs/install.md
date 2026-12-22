@@ -6,7 +6,9 @@
 > session needs a seat from logind or seatd. Hardware support is new: it is
 > proven on the kernel's virtual KMS device in CI (`scripts/tuna-drm-smoke`)
 > and not yet qualified on real GPUs. The compositor draws the cursor,
-> including client cursor images, into each frame; no KMS cursor plane is used.
+> including client cursor images, into each frame. `TUNA_HW_CURSOR=1` tries a
+> KMS cursor plane instead where one can show the pointer; it is off by
+> default ([ADR 0015](adr/0015-off-main-loop-hardware-cursor.md)).
 
 ## Test-drive in a VM (one command)
 

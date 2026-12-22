@@ -594,6 +594,16 @@ class Selection(unittest.TestCase):
                 self.assertEqual(pr(f"scripts/lib/tuna-uinput-{name}.py", run=run),
                                  ["drm-smoke", "arch-package", "marlin-vm"], name)
 
+    def test_the_cursor_plane_always_runs_drm_smoke(self):
+        # #1931: D-CURSOR-PLANE is the only proof against a kernel. The
+        # rest of drm/ still reaches drm-smoke by rotation alone.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/cursor_plane.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
+            self.assertEqual(pr("scripts/lib/drm_cursor_plane.py", run=run),
+                             ["drm-smoke", "arch-package", "marlin-vm"], run)
+
     def test_touchpad_gestures_always_run_drm_smoke(self):
         # P-IN-02: D-TOUCHPAD-SWIPE is the only real-libinput proof of the
         # touchpad gestures. Its GTK client runs that lane alone; the

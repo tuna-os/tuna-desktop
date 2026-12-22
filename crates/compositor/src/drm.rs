@@ -20,9 +20,10 @@
 //!
 //! The compositor draws the pointer itself on top of each frame
 //! (`crate::cursor::draw`, called from `runtime.rs`): cursor themes,
-//! requested shapes and client cursor surfaces. No KMS cursor plane is
-//! used yet; [`cursor_thread::SharedPointer`] mirrors the position for the
-//! cursor thread (#1931) that will drive one.
+//! requested shapes and client cursor surfaces. With `TUNA_HW_CURSOR=1` a
+//! KMS cursor plane shows it instead where it can ([`cursor_plane`]), still
+//! moved from the main loop; [`cursor_thread::SharedPointer`] mirrors the
+//! position for the cursor thread (#1931, ADR 0015) that will move it.
 
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::Fourcc;
@@ -49,6 +50,7 @@ use smithay::utils::{DeviceFd, Logical, Physical, Point, Rectangle, Size};
 use crate::windows::ManagerInput;
 
 pub mod color;
+pub mod cursor_plane;
 pub mod cursor_thread;
 pub mod input_drain;
 pub mod lease;
@@ -153,6 +155,8 @@ pub struct DrmOutput {
     privacy: privacy::PrivacyScreen,
     /// The CRTC takes no white point: the renderer tints instead.
     pub tint_fallback: bool,
+    /// The CRTC's cursor plane, with `TUNA_HW_CURSOR=1` (#1931).
+    pub(crate) cursor_plane: Option<cursor_plane::CursorPlane>,
 }
 
 /// Mutter's mode spec of a kernel mode: resolution, refresh rate as
@@ -267,12 +271,23 @@ impl DrmOutput {
         self.paced_until = None;
     }
 
+    /// Take the pointer off the cursor plane: the CRTC goes off, changes
+    /// mode or leaves the session. The render loop shows it again.
+    fn reset_cursor_plane(&mut self) {
+        if let Some(plane) = &mut self.cursor_plane {
+            plane.reset();
+        }
+    }
+
     /// Turn the CRTC off (GNOME Settings disabled the monitor): queued
     /// frames are dropped, never presented.
     fn switch_off(&mut self) {
         if !self.enabled {
             return;
         }
+        // Before the CRTC: the kernel refuses to disable one whose cursor
+        // plane still has a framebuffer.
+        self.reset_cursor_plane();
         for flip in self.surface.discard_pending_frames() {
             flip.discarded();
         }
@@ -502,6 +517,7 @@ fn discover_output(
     };
     let mut color = color::CrtcColor::new(drm, crtc);
     color.reset(drm);
+    let cursor_plane = cursor_plane::CursorPlane::from_env(&name, drm, gbm, crtc);
     let privacy = privacy::discover(drm, handle);
     let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
     let output = Output::new(
@@ -567,6 +583,7 @@ fn discover_output(
         white_point: Default::default(),
         privacy,
         tint_fallback: false,
+        cursor_plane,
     }))
 }
 
@@ -1363,6 +1380,7 @@ impl DrmBackend {
             out.rollback_mode = replaced.map(|(_, mode, _)| *mode);
             out.rollback_color_mode = replaced.map(|(_, _, color)| *color);
             out.awaiting_configuration_commit = true;
+            out.reset_cursor_plane();
             if !out.enabled {
                 out.surface.reset_buffers();
                 out.pending = false;
@@ -1835,6 +1853,7 @@ impl DrmBackend {
                 self.drm.pause();
                 // Another VT owns the screen now.
                 for out in &mut self.outputs {
+                    out.reset_cursor_plane();
                     out.scanout_lock.reset();
                 }
             }
@@ -1862,6 +1881,9 @@ impl DrmBackend {
                             out.name
                         );
                         self.wake_scanout_blocked = true;
+                    }
+                    if let Some(plane) = &mut out.cursor_plane {
+                        plane.reclaim();
                     }
                     out.surface.reset_buffers();
                     out.pending = false;
@@ -1934,6 +1956,7 @@ impl DrmBackend {
             out.last_frame = None;
             out.damage_tracker = None;
             out.wake_trace = trace;
+            out.reset_cursor_plane();
         }
         // Reset actual connector/plane state too: an active VT does not imply
         // that the kernel restored its framebuffer.
@@ -1958,6 +1981,11 @@ impl DrmBackend {
     /// next activation does it.
     pub fn power_off(&mut self, disable_outputs: bool) {
         self.powered_off = true;
+        if self.active {
+            for out in &mut self.outputs {
+                out.reset_cursor_plane();
+            }
+        }
         if !disable_outputs || self.outputs_disabled {
             return;
         }
@@ -2031,6 +2059,9 @@ impl DrmBackend {
                     }
                 };
                 out.pending = false;
+                if let Some(plane) = &mut out.cursor_plane {
+                    plane.scanned_out();
+                }
                 let (time, sequence) = match metadata.as_ref() {
                     Some(meta) => (
                         match meta.time {
@@ -2603,6 +2634,30 @@ impl DrmBackend {
         }
         self.pointer = pos;
         self.shared_pointer.resync(pos);
+        if !self.active {
+            return;
+        }
+        // On the plane a move needs no repaint (#1931). The plane is only in
+        // use at scale 1, where logical and physical pixels are the same.
+        for out in &mut self.outputs {
+            let rect = Rectangle::new(out.loc.into(), out.logical_size().into()).to_f64();
+            if let Some(plane) = &mut out.cursor_plane {
+                let local = pos - rect.loc;
+                plane.track(rect.contains(pos).then(|| local.to_physical(1.0)));
+            }
+        }
+    }
+
+    /// Each output's cursor plane for the state file, `None` without
+    /// `TUNA_HW_CURSOR=1`. `locked` leaves the positions out.
+    pub fn cursor_planes(&self, locked: bool) -> Option<Vec<serde_json::Value>> {
+        let planes: Vec<_> = self
+            .outputs
+            .iter()
+            .filter_map(|out| out.cursor_plane.as_ref())
+            .map(|plane| plane.snapshot(locked))
+            .collect();
+        (!planes.is_empty()).then_some(planes)
     }
 
     /// Handle the cursor thread reads the pointer position through (#1931).
@@ -2625,6 +2680,15 @@ impl DrmBackend {
             .first()
             .map(|o| (o.size.w, o.size.h).into())
             .unwrap_or_else(|| (1, 1).into())
+    }
+}
+
+impl Drop for DrmBackend {
+    /// The cursor planes go before the CRTCs they are on.
+    fn drop(&mut self) {
+        for out in &mut self.outputs {
+            out.reset_cursor_plane();
+        }
     }
 }
 
