@@ -1803,7 +1803,15 @@ mod tests {
         );
         reader.write_previous_layout_mode(LayoutMode::Mosaic);
         reader.write_layout_mode(LayoutMode::Scrolling);
-        let changed = completed(&reader, &mut loop_, poll_at);
+        // Two writes: a read may land between them and publish the first alone.
+        let halfway = Some(RawLayout {
+            mode: LayoutMode::Windowed,
+            previous: LayoutMode::Mosaic,
+        });
+        let mut changed = completed(&reader, &mut loop_, poll_at);
+        while changed.layout == halfway {
+            changed = completed(&reader, &mut loop_, poll_at);
+        }
         assert_eq!(
             changed.layout,
             Some(RawLayout {

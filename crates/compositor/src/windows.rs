@@ -18,6 +18,7 @@ mod attention;
 mod modifiers;
 mod mosaic;
 pub(crate) mod mosaic_order;
+pub use mosaic::stash_buffer;
 mod switcher;
 mod tablet_input;
 mod toplevel_drag;
@@ -1625,12 +1626,14 @@ impl WindowManager {
     /// overview (#54). Excludes verified launcher windows (#1686).
     pub fn overview_windows(&self) -> Vec<crate::overview::OverviewWindow> {
         let parents = self.transient_parents();
+        let depths = self.mosaic_paint_order(&parents);
         self.stacking
             .iter()
             .filter(|id| !self.is_launcher_family(**id, &parents))
             .filter_map(|id| {
                 let entry = self.model.window(*id)?;
                 let window = self.windows.get(id)?;
+                let (drawn, shown) = self.mosaic_desktop_place(*id, &parents)?;
                 Some(crate::overview::OverviewWindow {
                     id: *id,
                     // A sticky window sits on whichever workspace shows.
@@ -1640,6 +1643,9 @@ impl WindowManager {
                         entry.workspace
                     },
                     geometry: window.geometry,
+                    drawn,
+                    shown,
+                    depth: depths.iter().position(|other| other == id)?,
                 })
             })
             .collect()
@@ -2152,7 +2158,10 @@ impl WindowManager {
         if self.workspace_slide.running() {
             return self.sliding_entries();
         }
-        let visible: HashSet<_> = self.visible_entries().into_iter().map(|e| e.0).collect();
+        let mut visible: HashSet<_> = self.visible_entries().into_iter().map(|e| e.0).collect();
+        for id in self.mosaic_hidden_dialogs() {
+            visible.remove(&id);
+        }
         let active = self.model.active_workspace();
         self.presentation_order()
             .into_iter()
@@ -2344,6 +2353,7 @@ impl WindowManager {
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
         let mut hidden = self.hidden_by_minimize();
         hidden.extend(self.hidden_by_tabs());
+        hidden.extend(self.mosaic_hidden_dialogs());
         self.presentation_order()
             .iter()
             .filter_map(|id| {
@@ -2393,6 +2403,7 @@ impl WindowManager {
             .reconcile_dynamic_workspaces_with_remap(&keep_alive, &retained)
         {
             self.remap_strip_offsets(&indices);
+            self.remap_mosaic(&indices);
             self.remap_mosaic_homes(&indices);
             self.workspace_tracker.remap(&indices);
             let active = self.model.active_workspace();
@@ -2663,9 +2674,10 @@ impl WindowManager {
     /// transient of a fullscreen window (a dialog over a fullscreen
     /// video keeps the bar hidden). Any other window above it on that
     /// output brings the bar back, as does un-fullscreening, minimizing
-    /// or leaving the workspace.
+    /// or leaving the workspace. A window in the Mosaic stash counts at its
+    /// slot, and its hidden dialogs do not count.
     pub fn fullscreen_outputs(&self, outputs: &[(String, Rectangle<i32, Logical>)]) -> Vec<String> {
-        let entries = self.visible_entries();
+        let entries = self.presented_entries();
         let mut decided: Vec<&str> = Vec::new();
         let mut fullscreen = Vec::new();
         for (id, _, geometry) in entries.iter().rev() {
@@ -2713,7 +2725,7 @@ impl WindowManager {
     /// `has_window_near_panel`, `window_proximity.js`): see
     /// [`reaches_panel`]. Minimized and hidden windows never do.
     pub fn window_near_panel(&self, panel: Rectangle<i32, Logical>) -> bool {
-        self.visible_entries().iter().any(|(id, _, frame)| {
+        self.presented_entries().iter().any(|(id, _, frame)| {
             !self.is_launcher(*id)
                 && self.lifecycle_kind(*id).is_some()
                 && reaches_panel(panel, *frame)
@@ -2778,7 +2790,7 @@ impl WindowManager {
         let focused = self.model.focused();
         let focused_app = focused.map(|id| (id, app_of(id)));
         let mut overlap = crate::control::DockOverlap::default();
-        for (id, _, frame) in self.visible_entries() {
+        for (id, _, frame) in self.presented_entries() {
             if self.is_launcher(id) || self.lifecycle_kind(id).is_none() {
                 continue;
             }
@@ -4516,9 +4528,10 @@ impl WindowManager {
                     // Relative to the surface (Mutter adds it to the
                     // buffer origin), not the window geometry: GTK's
                     // shadow margin is part of it.
-                    if let Some(window) = self.windows.get(&id) {
-                        let loc = crate::popup::surface_origin(&wl, window.geometry.loc);
-                        self.menu_requests.push((id, loc.x + x, loc.y + y));
+                    let local = Point::from((f64::from(x), f64::from(y)));
+                    if let Some(at) = self.surface_point(id, &wl, local) {
+                        let at = at.to_i32_round();
+                        self.menu_requests.push((id, at.x, at.y));
                     }
                 }
             }
@@ -5103,6 +5116,7 @@ impl WindowManager {
             });
         } else {
             order.sort_by_key(|id| self.is_launcher_family(*id, &parents));
+            self.mosaic_stack_covered(&mut order);
         }
         order
     }
@@ -5271,6 +5285,11 @@ impl WindowManager {
         pointer: Point<f64, Logical>,
         button: Option<u32>,
     ) {
+        // A miniature only comes forward (the press focused it): its frame
+        // is not under the pointer, and a grab would hold the swap back.
+        if self.mosaic_stash(id).is_some() {
+            return;
+        }
         self.settle(id);
         self.let_go_osk_slide(id);
         if self.mode == SessionMode::Scroll {
@@ -5340,7 +5359,7 @@ impl WindowManager {
             })
             .collect();
         let windows: Vec<Rectangle<i32, Logical>> = self
-            .visible_entries()
+            .presented_entries()
             .into_iter()
             .filter(|(other, _, _)| *other != id)
             .map(|(other, _, geometry)| self.shifted(other, geometry))
@@ -5497,6 +5516,11 @@ impl WindowManager {
         pointer: Point<f64, Logical>,
         button: Option<u32>,
     ) {
+        // A miniature only comes forward (the press focused it): its frame
+        // is not under the pointer, and a grab would hold the swap back.
+        if self.mosaic_stash(id).is_some() {
+            return;
+        }
         self.settle(id);
         self.let_go_osk_slide(id);
         if self.mode == SessionMode::Scroll {
@@ -5686,6 +5710,16 @@ impl WindowManager {
     /// Whether an interactive move/resize is in progress.
     pub fn grab_active(&self) -> bool {
         self.grab.is_some()
+    }
+
+    /// The window an interactive move or resize holds.
+    fn grab_window(&self) -> Option<u64> {
+        match self.grab? {
+            PointerGrab::Move { id, .. } | PointerGrab::Resize { id, .. } => Some(id),
+            PointerGrab::StripMove { owner, .. } | PointerGrab::StripResize { owner, .. } => {
+                Some(owner.id)
+            }
+        }
     }
 
     /// The window owning a native move, not a pending client request or resize.
@@ -6016,7 +6050,11 @@ impl WindowManager {
     /// layers they hang off paint above windows).
     pub fn placed_popups(&self, state: &State) -> Vec<crate::popup::PlacedPopup> {
         let mut out = Vec::new();
-        for (id, window, geometry) in self.visible_entries() {
+        for (id, window, geometry) in self.presented_entries() {
+            // A miniature is drawn without its popups.
+            if self.mosaic_stash(id).is_some() {
+                continue;
+            }
             let geometry = self.shifted(id, geometry);
             if let Some(surface) = window.wl_surface() {
                 let origin = crate::popup::surface_origin(&surface, geometry.loc);
@@ -6061,19 +6099,64 @@ impl WindowManager {
     /// non-reactive so the drag finds the target beneath).
     pub fn window_at(&self, pos: Point<f64, Logical>) -> Option<u64> {
         let active = self.model.active_workspace();
-        self.presentation_order().into_iter().rev().find(|id| {
+        let order = self.presentation_order();
+        let hidden = self.mosaic_hidden_dialogs();
+        let eligible = |id: &u64| {
             !self.toplevel_dragged(*id)
+                && !hidden.contains(id)
                 && self.model.window(*id).is_some_and(|entry| {
                     (entry.workspace == active || self.on_all_workspaces(*id))
+                        && self.windows.get(id).is_some_and(|w| !w.minimized)
+                })
+        };
+        order
+            .iter()
+            .rev()
+            .find(|id| {
+                eligible(id)
+                    && !self.mosaic_stash_covered(**id)
+                    && self
+                        .mosaic_stash(**id)
+                        .is_some_and(|(rect, _)| contains(self.shifted(**id, rect), pos))
+            })
+            .copied()
+            .or_else(|| {
+                order.into_iter().rev().find(|id| {
+                    eligible(id)
                         && self.windows.get(id).is_some_and(|w| {
-                            if w.minimized {
-                                return false;
+                            // A stashed window is not drawn at its geometry.
+                            if let Some((slot, _)) = self.mosaic_stash(*id) {
+                                return contains(self.shifted(*id, slot), pos);
                             }
                             let frame = self.shifted(*id, w.geometry);
                             contains(frame, pos) || Self::border_takes_input(w, frame, pos)
                         })
                 })
-        })
+            })
+    }
+
+    /// The origin to report for window `id`'s `surface` with an input
+    /// event at `pos`, so that `pos` minus it is the point of the surface
+    /// under the pointer, touch point or tablet tool. That is where the
+    /// surface is: its window rect is the xdg geometry, and the surface
+    /// starts up-left of it by the client-side shadow. A window drawn
+    /// scaled in a Mosaic stash slot undoes the scale instead.
+    pub fn input_origin(
+        &self,
+        id: u64,
+        surface: &WlSurface,
+        pos: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        if let Some((slot, scale)) = self.mosaic_stash(id) {
+            let slot = self.shifted(id, slot).loc.to_f64();
+            let geometry = crate::popup::window_geometry_loc(surface).to_f64();
+            return pos - ((pos - slot).upscale(1.0 / scale) + geometry);
+        }
+        self.windows
+            .get(&id)
+            .map(|window| crate::popup::surface_origin(surface, window.geometry.loc))
+            .unwrap_or_default()
+            .to_f64()
     }
 
     /// Whether `pos`, outside the rectangle `frame` of `window`, is on
@@ -6239,12 +6322,10 @@ impl WindowManager {
             // An attached modal dialog blocks pointer input to its parent,
             // even where the parent's content is exposed beside the dialog.
             .filter(|id| self.modal_target(*id) == *id)
-            .and_then(|id| self.windows.get(&id))
-            .and_then(|window| {
+            .and_then(|id| self.windows.get(&id).map(|window| (id, window)))
+            .and_then(|(id, window)| {
                 let surface = window.surface.wl_surface()?.into_owned();
-                // The window rect is its xdg geometry; the surface origin
-                // sits up-left of it by the client-side shadow.
-                let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
+                let origin = self.input_origin(id, &surface, pos);
                 // A mapped subsurface whose input region holds the point
                 // takes it, as Mutter picks the topmost surface of the
                 // tree: GTK 4 draws Connections' address popover in a
@@ -6254,15 +6335,15 @@ impl WindowManager {
                 // offload) leave the point to the window as before.
                 if let Some((sub, at)) = smithay::desktop::utils::under_from_surface_tree(
                     &surface,
-                    pos,
-                    origin,
+                    pos - origin,
+                    (0, 0),
                     smithay::desktop::WindowSurfaceType::SUBSURFACE,
                 )
                 .filter(|(under, _)| *under != surface)
                 {
-                    return Some((sub, at.to_f64()));
+                    return Some((sub, origin + at.to_f64()));
                 }
-                Some((surface, (origin.x as f64, origin.y as f64).into()))
+                Some((surface, origin))
             });
         (target, Some(under))
     }
@@ -6467,6 +6548,12 @@ impl WindowManager {
         target: Option<u64>,
         now: std::time::Instant,
     ) {
+        // Focus brings a miniature forward and puts another in the slot
+        // under the pointer, which would be focused next, without end. It
+        // takes a press.
+        if target.is_some_and(|id| self.mosaic_stash(id).is_some()) {
+            return;
+        }
         let focused = self.model.focused();
         match self.focus_policy.focus_mouse_mode(target, focused) {
             crate::focus_policy::Enter::Focus { id, auto_raise } => {
@@ -6896,8 +6983,8 @@ impl WindowManager {
             .filter(|id| self.modal_target(*id) == *id)?;
         let window = self.windows.get(&id)?;
         let surface = window.surface.wl_surface()?.into_owned();
-        let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
-        Some((surface, origin.to_f64()))
+        let origin = self.input_origin(id, &surface, pos);
+        Some((surface, origin))
     }
 
     /// A touch begin is a primary press for focus
@@ -11038,6 +11125,7 @@ impl WindowManager {
             .filter(|(_, workspace)| self.model.workspaces().contains(workspace))
             .collect();
         self.remap_strip_offsets(&indices);
+        self.remap_mosaic(&indices);
         self.remap_mosaic_homes(&indices);
         self.detach_strip_column(id);
         true
@@ -12642,21 +12730,21 @@ impl WindowManager {
             {
                 continue;
             }
-            let origin = self
+            let window = self
                 .windows
-                .values()
-                .find(|w| w.surface.wl_surface().is_some_and(|s| *s == surface))
-                .map(|w| crate::popup::surface_origin(&surface, w.geometry.loc))
-                .or_else(|| {
-                    crate::layer::layer_layout(state)
-                        .into_iter()
-                        .find(|(s, _, _)| *s == surface)
-                        .map(|(_, (x, y), _)| Point::from((x, y)))
-                });
-            let Some(origin) = origin else {
+                .iter()
+                .find(|(_, w)| w.surface.wl_surface().is_some_and(|s| *s == surface))
+                .map(|(id, _)| *id);
+            let pos = match window {
+                Some(id) => self.surface_point(id, &surface, local),
+                None => crate::layer::layer_layout(state)
+                    .into_iter()
+                    .find(|(s, _, _)| *s == surface)
+                    .map(|(_, (x, y), _)| Point::from((f64::from(x), f64::from(y))) + local),
+            };
+            let Some(pos) = pos else {
                 continue;
             };
-            let pos = origin.to_f64() + local;
             let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
             self.pointer_motion(state, pos, time);
         }
@@ -12728,7 +12816,16 @@ impl WindowManager {
             })
     }
 
+    /// The origin of `surface` for an event at the pointer's position.
     fn surface_origin_of(&self, state: &State, surface: &WlSurface) -> Point<f64, Logical> {
+        if self.mosaic_stashed_surface(surface) {
+            // Scaled in its slot: the origin the last pick reported.
+            if let (Some((picked, origin)), _) = self.pointer_pick(state, self.pointer_pos) {
+                if picked == *surface {
+                    return origin;
+                }
+            }
+        }
         self.constrained_surface_geometry(state, surface)
             .map(|(origin, _)| origin)
             .unwrap_or_default()
@@ -12778,6 +12875,7 @@ impl WindowManager {
     /// Active constraints and eligible pending constraints own the next
     /// motion before native barriers. Ineligible persistent registrations
     /// can later reactivate; they do not permanently swallow corner input.
+    /// A miniature in Mosaic's stash holds none (see `constrain`).
     pub fn pointer_constraint_owns_motion(&self, state: &State) -> bool {
         use smithay::wayland::pointer_constraints::with_pointer_constraint;
         let Some(pointer) = self.pointer.as_ref() else {
@@ -12786,7 +12884,9 @@ impl WindowManager {
         let Some(surface) = pointer.current_focus() else {
             return false;
         };
-        if !with_pointer_constraint(&surface, pointer, |constraint| constraint.is_some()) {
+        if !with_pointer_constraint(&surface, pointer, |constraint| constraint.is_some())
+            || self.mosaic_stashed_surface(&surface)
+        {
             return false;
         }
         let mut owns_motion = false;
@@ -12815,6 +12915,17 @@ impl WindowManager {
             return Some(pos);
         };
         if !with_pointer_constraint(&surface, pointer, |constraint| constraint.is_some()) {
+            return Some(pos);
+        }
+        // Mutter gives a constraint to the focused window alone, which is
+        // never in Mosaic's stash; the regions are full size there, and
+        // would hold the pointer somewhere the miniature is not.
+        if self.mosaic_stashed_surface(&surface) {
+            with_pointer_constraint(&surface, pointer, |constraint| {
+                if let Some(constraint) = constraint.filter(|constraint| constraint.is_active()) {
+                    constraint.deactivate();
+                }
+            });
             return Some(pos);
         }
         let mut position = Some(pos);

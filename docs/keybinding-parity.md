@@ -69,6 +69,7 @@ Not in GNOME 51, so none of them takes a key GNOME or Dakota binds.
 | `<Super><Shift>[`, `<Super><Shift>]` | Scroll mode only: consume/expel windows between columns | proof:G-SCROLL-COLUMNS |
 | `<Super>Left`/`Right`, `<Super><Shift>Left`/`Right` | Scroll mode only: focus and move columns (instead of tiling and `move-to-monitor`) | proof:G-SCROLL |
 | `<Super>Up`/`Down` (+ Shift) | Scroll mode only, in a shared column: focus and move windows in it | proof:G-SCROLL-COLUMNS |
+| `<Super><Ctrl>` + arrows (+ Shift: swap) | Mosaic only: focus the neighbouring window, or swap the focused window with it | proof:G-MOSAIC-KEYS |
 
 ## Extensions Tuna replaces
 

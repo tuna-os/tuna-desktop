@@ -186,6 +186,10 @@ struct Cached {
     parent: Option<u64>,
     resizing: bool,
     restoring: bool,
+    /// The rectangle its miniature in Mosaic's stash is drawn in.
+    miniature: Option<Rect>,
+    /// And above every window: nothing maximized or fullscreen covers it.
+    stashed_on_top: bool,
     resize_snapshot: Option<
         smithay::backend::renderer::element::texture::TextureRenderElement<
             smithay::backend::renderer::gles::GlesTexture,
@@ -204,6 +208,89 @@ struct MinRun {
     start: Duration,
     icon: RectF,
     monitor_sized: bool,
+    /// Minimized as a miniature: it leaves from there, as Mosaic forgets
+    /// the slot of a minimized window.
+    stashed: Option<Stashed>,
+}
+/// A miniature in Mosaic's stash as last drawn.
+#[derive(Clone, Copy)]
+struct Stashed {
+    /// Where its whole buffer (shadows included) was.
+    buffer: RectF,
+    /// Above every window.
+    on_top: bool,
+}
+/// How a miniature of Mosaic's stash is drawn this frame: at rest in its
+/// slot, or on its way to or from there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Miniature {
+    /// Where its whole buffer (shadows included) lies.
+    pub buffer: RectF,
+    /// What it is cut to: the window without the client's shadow.
+    pub clip: Rect,
+    pub alpha: f32,
+    /// Above every window; else it keeps its place in the stack.
+    pub on_top: bool,
+}
+/// Whether `id` is drawn as a miniature above every window.
+pub fn miniature_on_top(manager: &crate::windows::WindowManager, id: u64) -> bool {
+    match manager.window_lifecycle().minimizing.get(&id) {
+        Some(run) => run.stashed.is_some_and(|stashed| stashed.on_top),
+        None => manager.mosaic_drawn_stash(id).is_some() && !manager.mosaic_stash_covered(id),
+    }
+}
+/// The miniature window `id` is drawn as this frame, if it is one. `size`
+/// is the buffer's of its `surface`.
+pub fn miniature(
+    manager: &crate::windows::WindowManager,
+    id: u64,
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    size: smithay::utils::Size<i32, Logical>,
+) -> Option<Miniature> {
+    // The window in its buffer at the size it committed, which its slot is
+    // made for: the manager's geometry may still be waiting for an answer.
+    let body = Rect::new(
+        crate::popup::window_geometry_loc(surface),
+        crate::windows::committed_size(surface).unwrap_or(size),
+    );
+    let life = manager.window_lifecycle();
+    let on_top = miniature_on_top(manager, id);
+    let moving = |(buffer, alpha): (RectF, f32)| {
+        let sx = buffer.size.w / f64::from(size.w.max(1));
+        let sy = buffer.size.h / f64::from(size.h.max(1));
+        let clip = RectF::new(
+            (
+                buffer.loc.x + f64::from(body.loc.x) * sx,
+                buffer.loc.y + f64::from(body.loc.y) * sy,
+            )
+                .into(),
+            (f64::from(body.size.w) * sx, f64::from(body.size.h) * sy).into(),
+        );
+        Miniature {
+            buffer,
+            clip: clip.to_i32_round(),
+            alpha,
+            on_top,
+        }
+    };
+    if let Some(run) = life.minimizing.get(&id) {
+        return life.minimizing_frame(id, run.stashed?.buffer).map(moving);
+    }
+    let (slot, scale) = manager.mosaic_drawn_stash(id)?;
+    let buffer = crate::windows::stash_buffer(slot, scale, body.loc, size);
+    let effect = life.restoring_frame(id, buffer).or_else(|| {
+        let frame = life.opening_frame(id)?;
+        Some((rect_f(buffer, frame), frame.alpha))
+    });
+    Some(effect.map_or(
+        Miniature {
+            buffer,
+            clip: slot,
+            alpha: 1.0,
+            on_top,
+        },
+        moving,
+    ))
 }
 struct Running {
     kind: Kind,
@@ -296,8 +383,14 @@ impl Lifecycle {
     pub fn is_minimizing(&self, id: u64) -> bool {
         self.minimizing.contains_key(&id)
     }
+    /// The rectangle the last frame drew `id`'s miniature in, if it was one.
+    pub fn drawn_miniature(&self, id: u64) -> Option<Rect> {
+        self.cache.get(&id)?.miniature
+    }
+    /// The minimize frame of `id`, whose window otherwise shows at `normal`.
     pub fn minimizing_frame(&self, id: u64, normal: RectF) -> Option<(RectF, f32)> {
         let run = self.minimizing.get(&id)?;
+        let normal = run.stashed.map_or(normal, |stashed| stashed.buffer);
         let d = crate::minimize::duration(self.policy).as_secs_f64();
         let progress = if d > 0.0 {
             self.now.saturating_sub(run.start).as_secs_f64() / d
@@ -538,7 +631,12 @@ pub fn step_frame(
         life.opening.remove(&id);
         life.restoring.remove(&id);
         if let Some((icon, monitor_sized)) = targets.get(&id) {
+            let mut stashed = None;
             if let Some(cached) = life.cache.get(&id) {
+                stashed = cached.miniature.map(|_| Stashed {
+                    buffer: cached.presentation,
+                    on_top: cached.stashed_on_top,
+                });
                 let kind = cached.kind;
                 life.record(id, "minimize", kind, "started-live");
             }
@@ -548,6 +646,7 @@ pub fn step_frame(
                     start: now,
                     icon: *icon,
                     monitor_sized: *monitor_sized,
+                    stashed,
                 },
             );
         }
@@ -565,6 +664,7 @@ pub fn step_frame(
             .end(id, crate::size_change::Outcome::Cancelled, now);
     }
     let entries = manager.render_entries();
+    let waiting = manager.mosaic_hidden_dialogs();
     // Register actor clocks before caching. Minimize cancels prior effects;
     // its cache contains untransformed imports for safe promotion after death.
     // Hidden transients still run their map clock; becoming visible later
@@ -592,7 +692,9 @@ pub fn step_frame(
             life.ghosts.retain(|g| g.id != id);
             life.minimizing.remove(&id);
             life.opening.remove(&id);
-            if hidden.contains(&id) {
+            // Nor does a dialog return on screen that waits with its parent
+            // in Mosaic's stash.
+            if hidden.contains(&id) || waiting.contains(&id) {
                 continue;
             }
             if let Some((icon, monitor_sized)) = targets.get(&id) {
@@ -609,6 +711,7 @@ pub fn step_frame(
                         start: now,
                         icon: *icon,
                         monitor_sized: *monitor_sized,
+                        stashed: None,
                     },
                 );
                 if let Some(kind) = kind {
@@ -668,7 +771,20 @@ pub fn step_frame(
                 presentation = rect(buffer_geometry, f);
                 fade = f.alpha;
             }
-            let resizing = manager.size_changes().frame(*id);
+            // A miniature in Mosaic's stash closes from where it is drawn.
+            // A minimize keeps its start: its ghost runs the effect itself.
+            let stash = miniature(manager, *id, &surface, size);
+            if let Some(miniature) = stash {
+                let run = manager.window_lifecycle().minimizing.get(id);
+                (presentation, fade) = match run.and_then(|run| run.stashed) {
+                    Some(start) => (start.buffer, 1.0),
+                    None => (miniature.buffer, miniature.alpha),
+                };
+            }
+            let resizing = manager
+                .size_changes()
+                .frame(*id)
+                .filter(|_| stash.is_none());
             let mut resize_snapshot = None;
             let mut origin = (0, 0).into();
             if let Some((f, snapshot)) = resizing {
@@ -734,6 +850,8 @@ pub fn step_frame(
                     parent: manager.transient_parent(*id),
                     resizing: resizing.is_some(),
                     restoring: restoring.is_some(),
+                    miniature: stash.map(|miniature| miniature.clip),
+                    stashed_on_top: stash.is_some_and(|miniature| miniature.on_top),
                     resize_snapshot,
                     brightness: manager.modal_dim().multiplier(*id),
                     order: index,
@@ -840,16 +958,22 @@ pub fn step_frame(
             );
             life.ghosts.push(Ghost {
                 id,
-                before: next.get(old.order).copied().flatten(),
+                // Uncovered miniatures are drawn above every window.
+                before: next
+                    .get(old.order)
+                    .copied()
+                    .flatten()
+                    .filter(|_| !old.stashed_on_top),
                 order: old.order,
                 parent: old.parent,
                 geometry: retained_geometry(
                     old.geometry,
                     old.presentation,
-                    minimizing || old.restoring,
+                    minimizing || old.restoring || old.miniature.is_some(),
                 ),
                 pixels,
-                live_source_size: (minimizing || old.restoring).then_some(old.geometry.size),
+                live_source_size: (minimizing || old.restoring || old.miniature.is_some())
+                    .then_some(old.geometry.size),
                 snapshot: Snapshot {
                     texture,
                     id: smithay::backend::renderer::element::Id::new(),
@@ -982,6 +1106,7 @@ mod tests {
             start: Duration::ZERO,
             icon: Rectangle::default(),
             monitor_sized: false,
+            stashed: None,
         };
         let mut ghost = |id, minimizing| Ghost {
             id,
@@ -1016,6 +1141,8 @@ mod tests {
                 parent: None,
                 resizing: false,
                 restoring: false,
+                miniature: None,
+                stashed_on_top: false,
                 resize_snapshot: None,
                 brightness: 1.0,
                 order: 0,
@@ -1114,6 +1241,7 @@ mod tests {
                 start: Duration::ZERO,
                 icon,
                 monitor_sized: false,
+                stashed: None,
             },
         );
         let normal = Rect::new((100, 200).into(), (500, 350).into()).to_f64();
