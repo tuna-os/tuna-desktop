@@ -21,5 +21,6 @@ The register distinguishes decided choices from remaining release gates. Record 
 | Tiling requirement for 1.0 | Release scope review | Proposed later; promote only by evidence-backed scope change |
 | Package/session upgrade rollback per distro | 006 release | Open; blocks daily-driver release |
 | Performance regression thresholds | 006 release; #315 | Decided: GNOME-relative budgets that only ratchet tighter ([0009](0009-performance-regression-budgets.md)) |
+| Hardware cursor off the compositor main loop: KMS cursor plane, then an input thread | #1931; #1045 step 1 | Accepted; mechanism revisable ([0015](0015-off-main-loop-hardware-cursor.md)); the plane is behind `TUNA_HW_CURSOR=1`, the thread and stall proof are open |
 | Monorepo vs split-off repos | All | Decided: monorepo, preserve seams ([004](0004-no-split-preserve-seams.md)) |
 | v1 beta track, all-TunaOS v1 scope, waived GPU/power comparison, emulated proof for device-only rows | 006 release; v1 definition | Decided ([0008](0008-v1-beta-track-and-release-scope.md)) |

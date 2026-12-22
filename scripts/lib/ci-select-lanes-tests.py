@@ -74,7 +74,7 @@ class Selection(unittest.TestCase):
                 self.assertEqual(m.select("merge_group", run, 2, changed)[0], ["gtk-shell-smoke"])
 
     def test_desktop_proofs_replace_their_three_lanes(self):
-        # One job runs the grid-cancel comparison, app content and the
+        # One lane runs the grid-cancel comparison, app content and the
         # scroll-mode strip; each proof's inputs select it.
         for old in ("app-content", "scroll-proof", "grid-cancel-comparison"):
             self.assertNotIn(old, m.LANES)
@@ -123,6 +123,26 @@ class Selection(unittest.TestCase):
         for run in range(len(m.ROTATION)):
             self.assertEqual(pr("flake.nix", "flake.lock", run=run), ["nix-package"])
         self.assertNotIn("nix-package", m.ROTATION)
+
+    def test_the_copr_spec_runs_the_fedora_package_lane(self):
+        # #1365: the spec is built into an RPM only by fedora-package.
+        for run in range(len(m.ROTATION)):
+            self.assertEqual(pr("packaging/copr/tuna-desktop.spec", run=run), ["fedora-package"])
+        self.assertNotIn("fedora-package", m.ROTATION)
+
+    def test_the_fedora_package_job_proves_the_installed_rpm(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("\n  fedora-package:\n", 1)[1].split("\n  marlin-image:\n", 1)[0]
+        self.assertIn("TUNA_PROOF_BIN_DIR: /usr/bin", job)
+        self.assertIn("scripts/tuna-gtk-shell-proof --smoke-only --artifacts fedora-package-artifacts", job)
+        self.assertIn("dnf -y builddep", job)
+        self.assertNotIn("--nodeps", job)
+        self.assertNotIn("--skip-broken", job)
+        # Fedora 45's dnf is dnf5: builddep comes from dnf5-plugins. A tool
+        # Fedora does not package must fail the lane, not skip a gate.
+        self.assertIn("dnf5-plugins", job)
+        self.assertNotIn("--skip-unavailable", job)
+        self.assertIn("fedora-package", ci.split("\n  ci-gate:", 1)[1].split("\n    steps:", 1)[0])
 
     def test_docs_only_runs_no_lane(self):
         self.assertEqual(pr("README.md", "docs/perf/x.md", ".github/workflows/fuzz.yml",
@@ -180,6 +200,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/tuna-scroll-proof"), ["desktop-proofs"])
         for path in ("crates/compositor/src/dnd_overview.rs",
                      "crates/compositor/src/runtime.rs",
+                     "crates/compositor/src/windows/mosaic.rs",
                      "crates/compositor/tests/data_device.rs"):
             self.assertIn("desktop-proofs", pr(path), path)
         # The vkms gates (D-*) live in the DRM smoke; its qualification
@@ -220,7 +241,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/tuna-gtk-shell-proof"), ["journey", "gtk-shell"])
         self.assertEqual(pr("scripts/lib/tuna-proof-shards.manifest"), ["journey", "gtk-shell"])
         # G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK
-        # (#353) and G-SOUND-ALERT-THEME (#1733) are sourced into it, with
+        # (#353), G-QS-MIC-FEEDBACK and G-SOUND-ALERT-THEME (#1733) are sourced into it, with
         # their pixel reader.
         for path in ("scripts/lib/tuna-sound-alerts-proof.sh", "scripts/lib/tuna-bell-pixels.py"):
             self.assertEqual(pr(path), ["journey", "gtk-shell"], path)
@@ -573,6 +594,7 @@ class Selection(unittest.TestCase):
                      "scripts/tuna-site", "scripts/lib/tuna-site-tests.py", "site/style.css",
                      "site/site.js", ".github/workflows/pages.yml",
                      "scripts/bench-vs-gnome", "scripts/himachal-bench.sh",
+                     "scripts/tuna-ci-rerun", ".github/flaky-jobs.yml",
                      "scripts/lib/bench_workload.py", "scripts/lib/bench_report.py",
                      "scripts/lib/bench_parity.py"):
             self.assertEqual(pr(path, "docs/x.md", run=3), [], path)
@@ -620,6 +642,16 @@ class Selection(unittest.TestCase):
                 self.assertEqual(pr(f"scripts/lib/tuna-uinput-{name}.py", run=run),
                                  ["drm-smoke", "arch-package", "marlin-vm"], name)
 
+    def test_the_cursor_plane_always_runs_drm_smoke(self):
+        # #1931: D-CURSOR-PLANE is the only proof against a kernel. The
+        # rest of drm/ still reaches drm-smoke by rotation alone.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/cursor_plane.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
+            self.assertEqual(pr("scripts/lib/drm_cursor_plane.py", run=run),
+                             ["drm-smoke", "arch-package", "marlin-vm"], run)
+
     def test_touchpad_gestures_always_run_drm_smoke(self):
         # P-IN-02: D-TOUCHPAD-SWIPE is the only real-libinput proof of the
         # touchpad gestures. Its GTK client runs that lane alone; the
@@ -627,9 +659,10 @@ class Selection(unittest.TestCase):
         for run in range(len(m.ROTATION)):
             self.assertEqual(pr("scripts/lib/tuna-touchpad-client.py", run=run),
                              ["drm-smoke", "arch-package", "marlin-vm"], run)
-            lanes = pr("crates/compositor/src/touchpad_swipe.rs", run=run)
-            self.assertIn("drm-smoke", lanes, run)
-            self.assertTrue(set(m.CORE) <= set(lanes), run)
+            for tracker in ("touchpad_swipe", "workspace_slide"):
+                lanes = pr(f"crates/compositor/src/{tracker}.rs", run=run)
+                self.assertIn("drm-smoke", lanes, (tracker, run))
+                self.assertTrue(set(m.CORE) <= set(lanes), (tracker, run))
     def test_native_desktop_driver_runs_the_vm_lane_that_drives_it(self):
         # #1013: a shared-driver change runs the VM lane whose autotz profile
         # drives it, not whatever slice the rotation picks.
@@ -934,6 +967,8 @@ jobs:
         self.assertEqual(lanes("journey"), {"journey", "parity-ledger", "docs-shots"})
         # The consolidated proofs' shots feed docs-shots; the smoke feeds nothing.
         self.assertEqual(lanes("desktop-proofs"), {"desktop-proofs", "parity-ledger", "docs-shots"})
+        # The comparison is that lane's second job; nothing downloads its artifact.
+        self.assertEqual(lanes("grid-cancel-comparison"), {"desktop-proofs"})
         self.assertEqual(lanes("gtk-shell-smoke"), {"gtk-shell-smoke"})
         # The shard jobs belong to their lanes and feed their aggregators'
         # consumers.
@@ -1311,7 +1346,7 @@ class WorkflowSync(unittest.TestCase):
         self.assertEqual(cache["with"]["save-if"], "false")
 
     def test_desktop_proofs_keep_each_proof_and_artifact(self):
-        for old in ("app-content", "scroll-proof", "grid-cancel-comparison"):
+        for old in ("app-content", "scroll-proof"):
             self.assertNotIn(old, self.jobs)
         job = self.jobs["desktop-proofs"]
         steps = job["steps"]
@@ -1319,21 +1354,48 @@ class WorkflowSync(unittest.TestCase):
 
         def index(command):
             return next(i for i, run in enumerate(runs) if command in run)
-        grid = index("scripts/tuna-grid-cancel-comparison")
-        # The comparison admits a clean checkout, so it runs before the
-        # other proofs; they reuse its fixed build and run when it failed.
+        # Beside check. Both proofs reuse one build, which has a step of its
+        # own so that a cold cache does not eat into a proof's timeout.
+        self.assertEqual(self.needs(job), ["select-lanes"])
+        build = index("cargo build --locked -p tuna-compositor -p tuna-shell-gtk")
         for command in ("scripts/tuna-app-content --artifacts", "scripts/tuna-scroll-proof --artifacts"):
             step = steps[index(command)]
             with self.subTest(command=command):
-                self.assertGreater(index(command), grid)
+                self.assertGreater(index(command), build)
                 self.assertEqual(step.get("if"),
                                  "${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}")
-                self.assertEqual(step["env"]["CARGO_TARGET_DIR"], job["env"]["CARGO_TARGET_DIR"] + "/fixed")
-        self.assertLessEqual({"grid-cancel-comparison", "app-content-shots", "scroll-proof-shots"},
-                             set(m._upload_names(job)))
-        # The comparison admits only the job it runs in.
+                self.assertEqual(step["env"]["CARGO_TARGET_DIR"], steps[build]["env"]["CARGO_TARGET_DIR"])
+        self.assertLessEqual({"app-content-shots", "scroll-proof-shots"}, set(m._upload_names(job)))
+
+    def test_the_grid_cancel_comparison_starts_after_check(self):
+        # Its admission requires this run attempt's check to have succeeded
+        # (#2102): `needs: check`, in the job the contract admits.
+        job = self.jobs["grid-cancel-comparison"]
+        self.assertEqual(self.needs(job), ["select-lanes", "check"])
+        self.assertEqual(job["if"], self.jobs["desktop-proofs"]["if"])
+        self.assertEqual(job["permissions"], {"actions": "read", "contents": "read"})
+        runs = [str(step.get("run", "")) for step in job["steps"]]
+        for command in ("scripts/gtk-atspi-root-proof --artifacts",
+                        "scripts/tuna-grid-cancel-comparison --artifacts"):
+            self.assertEqual(sum(command in run for run in runs), 1, command)
+        self.assertIn("grid-cancel-comparison", m._upload_names(job))
         contract = (ROOT / "scripts/lib/grid_cancel_comparison.py").read_text()
-        self.assertIn('\nJOB = "desktop-proofs"\n', contract)
+        self.assertIn('\nJOB = "grid-cancel-comparison"\n', contract)
+        # It still holds the ledger and the aggregate gate.
+        self.assertIn("grid-cancel-comparison", self.needs(self.jobs["parity-ledger"]))
+        self.assertIn("needs.grid-cancel-comparison.result == 'success'", self.jobs["parity-ledger"]["if"])
+        self.assertIn("grid-cancel-comparison", self.needs(self.jobs["ci-gate"]))
+
+    def test_no_job_polls_the_api_for_another_job(self):
+        # A polling step holds a runner slot while it waits (#2102); a job
+        # that needs another's result lists it in `needs:`.
+        for name, job in self.jobs.items():
+            for step in job.get("steps", []):
+                run = str(step.get("run", ""))
+                with self.subTest(job=name, step=step.get("name")):
+                    self.assertFalse("gh api" in run and re.search(r"\bsleep\b", run))
+        # The authentication admission in gtk-shell requires check's success.
+        self.assertEqual(self.needs(self.jobs["gtk-shell"]), ["select-lanes", "check", "gtk-shell-shard"])
 
     def test_package_proofs_run_each_lane_alone(self):
         # #2144: five lanes on the Arch package share one job. Each keeps its

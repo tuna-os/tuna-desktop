@@ -1262,6 +1262,9 @@ pub struct Runtime {
     /// `org.tuna.shell.strip touchpad-swipe` is `niri` (the default):
     /// scroll mode's three-finger swipes follow niri.
     strip_swipe_niri: bool,
+    /// `org.tuna.shell.strip strip-swipe-fingers`: the sideways swipe
+    /// that scrolls the strip while `strip_swipe_niri`.
+    strip_swipe_fingers: crate::touchpad_swipe::StripSwipeFingers,
     swipe_target: SwipeTarget,
     /// The overview's animations (#499): the open/close transition,
     /// the swipe driving it, and the settled scene's own motion.
@@ -2191,6 +2194,7 @@ impl Runtime {
             proof_polling: false,
             shell_swipe: Default::default(),
             strip_swipe_niri: true,
+            strip_swipe_fingers: Default::default(),
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
@@ -3715,6 +3719,7 @@ impl Runtime {
                 })
                 .collect::<Vec<_>>(),
             "strip_swipe": self.manager.strip_swiping(),
+            "strip_swipe_fingers": self.strip_swipe_fingers.count(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
             // the selection reaches 10px past it).
@@ -4053,6 +4058,15 @@ impl Runtime {
                 self.input_settings.workspace_policy.only_on_primary,
             );
             flight.insert("per_output".into(), per_output.into());
+            // How far each window drawn this frame is shifted by the
+            // strip (0 for a window on every workspace).
+            let window_dx: serde_json::Map<_, _> = self
+                .manager
+                .render_entries()
+                .into_iter()
+                .map(|(id, ..)| (id.to_string(), self.manager.slide_dx(id).into()))
+                .collect();
+            flight.insert("window_dx".into(), window_dx.into());
         }
         doc["transitions"] = self.transitions_diagnostics();
         native_keyboard_observer::publish(&self.manager, &self.state, &mut doc);
@@ -4210,6 +4224,9 @@ impl Runtime {
         if let Backend::Drm(drm) = &self.backend {
             doc["tablets"] = drm.tablets_introspect();
             doc["touchscreens"] = drm.touchscreens_introspect();
+            if let Some(planes) = drm.cursor_planes(self.is_locked()) {
+                doc["cursor_planes"] = serde_json::json!(planes);
+            }
         }
         let doc = crate::grid_trace::operation(&self.state, "state_serialize", || doc.to_string());
         publisher.publish(doc);
@@ -4795,27 +4812,33 @@ impl Runtime {
     ///
     /// In scroll mode outside the overview a three-finger swipe follows
     /// niri 26.04 instead (`on_gesture_swipe_update`, #1648): horizontal
-    /// moves the strip's view, vertical switches workspaces. Four or more
-    /// fingers keep GNOME's trackers, so a four-finger vertical swipe
-    /// opens the overview as niri's does. `org.tuna.shell.strip
-    /// touchpad-swipe 'gnome'` keeps GNOME's mapping in scroll mode too.
+    /// moves the strip's view, vertical switches workspaces. Other swipes
+    /// keep GNOME's trackers, so a four-finger vertical swipe opens the
+    /// overview as niri's does. `org.tuna.shell.strip strip-swipe-fingers`
+    /// gives the strip four-finger horizontal swipes instead, or none
+    /// (#2028); `touchpad-swipe 'gnome'` keeps GNOME's mapping in scroll
+    /// mode too.
     fn begin_swipe_target(&mut self, orientation: crate::touchpad_swipe::Orientation, time: u32) {
-        use crate::touchpad_swipe::Orientation;
-        if self.niri_swipe() {
-            self.swipe_target = match orientation {
-                Orientation::Horizontal
-                    if self.manager.strip_swipe_begin(&mut self.state, time) =>
-                {
+        use crate::touchpad_swipe::{Orientation, ScrollModeSwipe};
+        match self.scroll_mode_swipe(orientation) {
+            ScrollModeSwipe::Strip => {
+                self.swipe_target = if self.manager.strip_swipe_begin(&mut self.state, time) {
                     SwipeTarget::Strip
-                }
-                Orientation::Horizontal => SwipeTarget::None,
-                Orientation::Vertical if self.swipe_over_secondary() => SwipeTarget::None,
-                Orientation::Vertical => {
+                } else {
+                    SwipeTarget::None
+                };
+                return;
+            }
+            ScrollModeSwipe::Workspaces => {
+                self.swipe_target = if self.swipe_over_secondary() {
+                    SwipeTarget::None
+                } else {
                     self.workspace_swipe_begin(time);
                     SwipeTarget::Workspaces
-                }
-            };
-            return;
+                };
+                return;
+            }
+            ScrollModeSwipe::Gnome => {}
         }
         self.swipe_target = match orientation {
             Orientation::Vertical => {
@@ -4878,13 +4901,25 @@ impl Runtime {
         }
     }
 
-    /// Whether a three-finger swipe now follows niri's scroll-mode
-    /// mapping rather than GNOME's.
-    fn niri_swipe(&self) -> bool {
-        self.strip_swipe_niri
-            && self.shell_swipe.fingers() == crate::touchpad_swipe::GESTURE_FINGER_COUNT
+    /// Whether the held swipe follows niri's scroll-mode mapping now, and
+    /// how, or GNOME's.
+    fn scroll_mode_swipe(
+        &self,
+        orientation: crate::touchpad_swipe::Orientation,
+    ) -> crate::touchpad_swipe::ScrollModeSwipe {
+        use crate::touchpad_swipe::ScrollModeSwipe;
+        if self.strip_swipe_niri
             && self.manager.session_mode() == crate::windows::SessionMode::Scroll
             && !self.control.overview_open()
+        {
+            ScrollModeSwipe::of(
+                orientation,
+                self.shell_swipe.fingers(),
+                self.strip_swipe_fingers,
+            )
+        } else {
+            ScrollModeSwipe::Gnome
+        }
     }
 
     /// The fingers lifted (`interrupted`: the swipe was lost): finish
@@ -8599,6 +8634,15 @@ impl Runtime {
                     self.active_at = now;
                 }
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
+                let fingers = strip
+                    .strip_swipe_fingers
+                    .as_deref()
+                    .map(crate::touchpad_swipe::StripSwipeFingers::from_nick)
+                    .unwrap_or_default();
+                if fingers != self.strip_swipe_fingers {
+                    self.strip_swipe_fingers = fingers;
+                    self.publish_state();
+                }
                 if let Some(nick) = &strip.open_window_position {
                     let key = crate::windows::OpenWindowPosition::from_nick(nick);
                     let (apply, written) = follow_open_position(
@@ -9428,6 +9472,18 @@ impl Runtime {
                         }
                     })
                     .collect();
+                // Mirrored outputs composite the pointer: one plane cannot
+                // show it on every clone (#1931).
+                let mirrored: Vec<bool> = outputs
+                    .iter()
+                    .map(|out| {
+                        out.mirror_of.is_some()
+                            || outputs.iter().any(|other| {
+                                other.enabled
+                                    && other.mirror_of.as_deref() == Some(out.name.as_str())
+                            })
+                    })
+                    .collect();
                 let owner = |at: &smithay::utils::Point<i32, Logical>| {
                     rects.iter().position(|r| r.contains(*at)).unwrap_or(0)
                 };
@@ -9582,7 +9638,7 @@ impl Runtime {
                         Some(out.name.as_str()),
                         locked,
                     );
-                    let cursor = self.cursor.elements(
+                    let mut cursor = self.cursor.elements(
                         renderer,
                         &cursor_what,
                         cursor_pos_override.unwrap_or(pointer),
@@ -9603,6 +9659,36 @@ impl Runtime {
                         zoom_inputs,
                         accent,
                     );
+                    // The cursor plane shows the pointer (#1931): the frame
+                    // leaves the sprite out, so a pure move changes nothing
+                    // in it and queues no flip.
+                    let output = Rectangle::new(out.loc.into(), out.logical_size().into()).to_f64();
+                    if let Some(plane) = &mut out.cursor_plane {
+                        let magnification = self.cursor.shake.magnification(cursor_now);
+                        let candidate = crate::drm::cursor_plane::Candidate {
+                            crtc_lit: out.last_frame.is_some(),
+                            over_output: output.contains(pointer),
+                            locked,
+                            tablet_tool: cursor_pos_override.is_some(),
+                            // Not loaded where scale already rules it out.
+                            image: (out.scale == 1.0)
+                                .then(|| self.cursor.plane_image(&cursor_what))
+                                .flatten(),
+                            magnification,
+                            magnifier: zoom_plan.is_some(),
+                            hdr,
+                            tinted: cursor_tint.is_some(),
+                            scale: out.scale,
+                            transform: out.transform,
+                            mirrored: mirrored[index],
+                        };
+                        let drawn =
+                            cursor.sprite_visible(view.scale, Rectangle::from_size(logical));
+                        if plane.present(&candidate, (pointer - output.loc).to_physical(1.0), drawn)
+                        {
+                            cursor.remove_sprite();
+                        }
+                    }
                     use crate::native_repaint::{Cover, FrameSignature, Tracked};
                     let [cursor_images, cursor_surface] =
                         crate::cursor::tracked(&cursor, view.scale, Rectangle::from_size(logical));
@@ -9686,6 +9772,10 @@ impl Runtime {
                         &signature,
                         timing_work,
                     ) {
+                        // This very image is on screen already.
+                        if let Some(plane) = &mut out.cursor_plane {
+                            plane.scanned_out();
+                        }
                         continue;
                     }
                     // Timing-only frame (#1180): same image, callbacks or
@@ -9699,6 +9789,9 @@ impl Runtime {
                         crate::frame_timing::pending_presentation(&mine),
                     ) {
                         timing_skipped = true;
+                        if let Some(plane) = &mut out.cursor_plane {
+                            plane.scanned_out();
+                        }
                         continue;
                     }
                     // Account for changes since this particular swapchain buffer

@@ -710,6 +710,41 @@ pub struct CursorElements {
     pub ripples: usize,
 }
 
+impl CursorElements {
+    /// Leave the pointer out, for an output whose cursor plane shows it
+    /// (#1931). The ripples stay: they are drawn into the frame.
+    #[cfg(feature = "drm")]
+    pub(crate) fn remove_sprite(&mut self) {
+        self.images.truncate(self.ripples);
+        self.surface.clear();
+    }
+
+    /// Whether the pointer itself touches an output of `bounds` at `scale`.
+    #[cfg(feature = "drm")]
+    pub(crate) fn sprite_visible(&self, scale: f64, bounds: Rectangle<i32, Physical>) -> bool {
+        use smithay::backend::renderer::element::Element;
+        self.images
+            .iter()
+            .skip(self.ripples)
+            .any(|e| visible_geometry(e.geometry(1.0.into()), bounds))
+            || self
+                .surface
+                .iter()
+                .any(|e| visible_geometry(e.geometry(scale.into()), bounds))
+    }
+}
+
+/// The theme image an output at scale 1 shows, for its cursor plane.
+#[cfg(feature = "drm")]
+#[derive(Clone, Copy)]
+pub struct PlaneImage<'a> {
+    pub image: &'a CursorImage,
+    /// Frames in its animation, 1 for a still image.
+    pub frames: usize,
+    /// Drawn at its own pixel size, as a plane must show it.
+    pub unscaled: bool,
+}
+
 /// GNOME's cursor theme state and locate-pointer, owned by the runtime.
 pub struct Cursor {
     theme: String,
@@ -951,6 +986,23 @@ impl Cursor {
         now: Duration,
     ) -> CursorElements {
         self.sprite(renderer, what, hotspot, scale, now).0
+    }
+
+    /// The theme image `what` shows at scale 1, for the cursor plane
+    /// (#1931); `None` for a hidden pointer or a client's surface.
+    #[cfg(feature = "drm")]
+    pub(crate) fn plane_image(&mut self, what: &Pointer) -> Option<PlaneImage<'_>> {
+        let Pointer::Named(icon, _) = what else {
+            return None;
+        };
+        let size = self.size;
+        let loaded = self.loaded(*icon, 1.0);
+        let image = &loaded.frames.first()?.image;
+        Some(PlaneImage {
+            image,
+            frames: loaded.frames.len(),
+            unscaled: image.nominal == size,
+        })
     }
 
     /// The logical size of the pointer image last shown, for the
@@ -1322,7 +1374,6 @@ fn visible_geometry(geometry: Rectangle<i32, Physical>, bounds: Rectangle<i32, P
 }
 
 /// A cursor surface's logical size and its buffer's pixel size.
-#[allow(clippy::type_complexity)]
 fn surface_size(surface: &WlSurface) -> Option<((f64, f64), (u32, u32))> {
     smithay::wayland::compositor::with_states(surface, |states| {
         let data = states
@@ -2171,6 +2222,106 @@ mod tests {
         assert_eq!(image(32, 32).logical(48), ((48.0, 48.0), (12.0, 6.0)));
         // Size 48 at scale 1 draws twice size 24.
         assert_eq!(image(48, 48).logical(48).0, (48.0, 48.0));
+    }
+
+    /// The image the cursor plane gets (#1931) is the theme's, and one it
+    /// cannot show as it is (scaled, animated) is reported as such.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn the_cursor_plane_gets_theme_images_and_knows_when_they_are_scaled() {
+        let root = tempfile::tempdir().unwrap();
+        theme(root.path(), "Plane", None, &["default"]);
+        // Two images of one nominal size are an animation's frames.
+        std::fs::write(
+            root.path().join("Plane/cursors/wait"),
+            xcursor_file(&[(24, 24), (24, 24)]),
+        )
+        .unwrap();
+        let mut cursor = Cursor::new();
+        cursor.dirs = vec![root.path().into()];
+        cursor.chain = vec!["Plane".into()];
+        let arrow = Pointer::Named(CursorIcon::Default, "default");
+        for size in [24, 48] {
+            cursor.size = size;
+            cursor.clear_cache();
+            let plane = cursor.plane_image(&arrow).unwrap();
+            assert_eq!((plane.frames, plane.unscaled), (1, true), "{size}");
+            assert_eq!((plane.image.width, plane.image.height), (size, size));
+            assert_eq!(
+                plane.image.hotspot,
+                (f64::from(size / 4), f64::from(size / 8))
+            );
+            let pixels = [0x30, 0x20, 0x10, 0xff].repeat((size * size) as usize);
+            assert!(plane.image.pixels == pixels, "{size}: not the theme's");
+        }
+        // A size the theme lacks is drawn scaled, which no plane can do.
+        cursor.size = 31;
+        cursor.clear_cache();
+        assert!(!cursor.plane_image(&arrow).unwrap().unscaled);
+        cursor.size = 24;
+        cursor.clear_cache();
+        let wait = Pointer::Named(CursorIcon::Wait, "client");
+        assert_eq!(cursor.plane_image(&wait).unwrap().frames, 2);
+        assert!(cursor.plane_image(&Pointer::Hidden).is_none());
+    }
+
+    /// With the pointer on the cursor plane (#1931) its frame loses the
+    /// sprite and only the sprite; the ripples never count as the pointer.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn the_cursor_plane_takes_the_sprite_out_of_the_frame_but_not_the_ripples() {
+        use smithay::backend::egl::native::EGLSurfacelessDisplay;
+        use smithay::backend::egl::{EGLContext, EGLDisplay};
+        use smithay::backend::renderer::element::Element;
+
+        let renderer = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }
+            .and_then(|display| EGLContext::new(&display))
+            .ok()
+            .and_then(|context| unsafe { GlesRenderer::new(context) }.ok());
+        let Some(mut renderer) = renderer else {
+            eprintln!("cursor plane sprite test skipped: no surfaceless GLES");
+            return;
+        };
+        let buffer = MemoryRenderBuffer::from_slice(
+            &[255; 4 * 4 * 4],
+            Fourcc::Argb8888,
+            (4, 4),
+            1,
+            Transform::Normal,
+            None,
+        );
+        let mut at = |x: f64| {
+            MemoryRenderBufferRenderElement::from_buffer(
+                &mut renderer,
+                (x, 0.0),
+                &buffer,
+                None,
+                None,
+                None,
+                Kind::Cursor,
+            )
+            .expect("cursor element")
+        };
+        let bounds = Rectangle::from_size((20, 20).into());
+        let mut elements = CursorElements {
+            images: vec![at(1.0), at(10.0)],
+            surface: Vec::new(),
+            ripples: 1,
+        };
+        assert!(elements.sprite_visible(1.0, bounds));
+        elements.remove_sprite();
+        let left: Vec<_> = elements
+            .images
+            .iter()
+            .map(|e| e.geometry(1.0.into()).loc.x)
+            .collect();
+        assert_eq!(left, [1], "the ripple alone stays");
+        assert!(!elements.sprite_visible(1.0, bounds), "a ripple counted");
+        // Straddling the edge still shows; wholly past it does not.
+        for (x, visible) in [(-3.0, true), (19.0, true), (-4.0, false), (20.0, false)] {
+            elements.images = vec![at(1.0), at(x)];
+            assert_eq!(elements.sprite_visible(1.0, bounds), visible, "{x}");
+        }
     }
 
     #[test]

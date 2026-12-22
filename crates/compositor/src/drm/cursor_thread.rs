@@ -1,9 +1,10 @@
 //! Pointer position state intended for a future cursor thread (#1931).
 //!
-//! The KMS cursor plane and input worker are not wired yet, so pointer
-//! movement remains on the main loop. Once wired, the worker can apply
-//! relative motion here while the main loop stalls, and the main loop can
-//! resync the authoritative position every frame.
+//! The input worker is not wired yet, so pointer movement remains on the
+//! main loop, which also moves the KMS cursor plane ([`super::cursor_plane`],
+//! `TUNA_HW_CURSOR=1`). Once wired, the worker can apply relative motion here
+//! and move the plane while the main loop stalls, and the main loop can
+//! resync the authoritative position every frame (ADR 0015).
 //!
 //! Only the position is shared. Focus, enter/leave, buttons and the cursor
 //! image stay on the main loop. While a pointer lock/confine or the lock
