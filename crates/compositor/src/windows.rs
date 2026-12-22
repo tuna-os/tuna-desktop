@@ -17,6 +17,7 @@ mod alive;
 mod attention;
 mod modifiers;
 mod mosaic;
+pub(crate) mod mosaic_order;
 mod switcher;
 mod tablet_input;
 mod toplevel_drag;
@@ -5819,8 +5820,10 @@ impl WindowManager {
     }
 
     /// End the grab on button release. A move dropped at the top edge
-    /// maximizes; at a side edge it tiles that half (GNOME snapping).
-    fn end_grab(&mut self, state: &mut State) {
+    /// maximizes; at a side edge it tiles that half (GNOME snapping); on a
+    /// Mosaic slot it takes that slot, unless the grab was `cancelled`
+    /// rather than let go.
+    fn end_grab(&mut self, state: &mut State, cancelled: bool) {
         let point = self.grab_point();
         let Some(grab) = self.grab.take() else {
             return;
@@ -5853,28 +5856,38 @@ impl WindowManager {
             }
             return;
         }
-        if let PointerGrab::Move { id, .. } = grab {
+        if let PointerGrab::Move { id, keyboard, .. } = grab {
             self.move_edges = None;
             // A user move picks the output the window returns to.
             self.note_preferred_output(state, id);
-            // A snapping move never tiles, and its release is ignored.
+            // A snapping move never tiles, and its release is ignored: on
+            // a Mosaic slot too, as is a launcher's.
             let snapped = std::mem::take(&mut self.move_snapping);
-            if !self.workspace_policy.edge_tiling || snapped || self.is_launcher(id) {
+            if snapped || self.is_launcher(id) {
                 return;
             }
-            match snap_target_for_outputs_with_corners(
-                point,
-                &state.output_slices(),
-                state.primary_size().w,
-                self.workspace_policy.corner_tiling,
-            ) {
+            // `edge-tiling` governs the screen edges only, not Mosaic.
+            let snap = if self.workspace_policy.edge_tiling {
+                snap_target_for_outputs_with_corners(
+                    point,
+                    &state.output_slices(),
+                    state.primary_size().w,
+                    self.workspace_policy.corner_tiling,
+                )
+            } else {
+                None
+            };
+            match snap {
                 Some(Snap::Maximize) => {
                     self.set_maximized(state, id, true);
                 }
                 Some(Snap::Tile(side)) => {
                     self.set_tiled(state, id, side);
                 }
-                None => {}
+                // Not a drop: a click that ends a keyboard move, wherever
+                // the pointer is, or a touch the device cancelled.
+                None if keyboard || cancelled => {}
+                None => self.mosaic_drop(state, id, point),
             }
         }
     }
@@ -6613,7 +6626,7 @@ impl WindowManager {
                 Self::strip_grab_owner(grab).is_none_or(|owner| owner.button == button)
             })
         {
-            self.end_grab(state);
+            self.end_grab(state, false);
         }
         if pressed {
             self.resize_press = Some(ResizePress {
@@ -7071,7 +7084,7 @@ impl WindowManager {
         self.touch_points.remove(&slot);
         state.touch_presses.remove(&slot);
         if self.touch_grab == Some(slot) {
-            self.end_grab(state);
+            self.end_grab(state, false);
             return;
         }
         if self.touch_swallowed.remove(&slot) {
@@ -7120,7 +7133,7 @@ impl WindowManager {
     /// get `wl_touch.cancel` and a touch-driven move ends.
     pub fn cancel_touch(&mut self, state: &mut State) {
         if self.touch_grab.is_some() {
-            self.end_grab(state);
+            self.end_grab(state, true);
         }
         self.cancel_client_touches(state);
         self.touch_points.clear();
