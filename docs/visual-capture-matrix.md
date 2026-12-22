@@ -60,7 +60,7 @@ state records its state observation next to its stills and clips.
 | stage:panel | P-PN-01, P-TR-01 | walkthrough:panel, walkthrough:tray |
 | stage:calendar | P-PN-02, P-NT-02 | walkthrough:calendar, walkthrough:notification-list |
 | stage:quick-settings | P-PN-03, P-SY-07, P-ST-01 | walkthrough:quick-settings, walkthrough:wifi-menu, walkthrough:network-agent, walkthrough:wired-menu, walkthrough:bluetooth-menu, walkthrough:microphone, walkthrough:power-menu, walkthrough:osd-volume, walkthrough:osd-brightness |
-| stage:windows | P-WM-02, P-WM-04, P-WM-05, P-WM-06 | walkthrough:windows, walkthrough:popover, walkthrough:tile-preview, walkthrough:window-menu |
+| stage:windows | P-WM-02, P-WM-04, P-WM-05, P-WM-06, P-WM-11 | walkthrough:windows, walkthrough:popover, walkthrough:tile-preview, walkthrough:window-menu |
 | stage:x11 | P-SY-04 | walkthrough:x11 |
 | stage:scroll | P-WM-07 | walkthrough:scroll-strip, walkthrough:scroll-follow, walkthrough:scroll-presets |
 | stage:switcher | P-WM-01 | walkthrough:switcher, walkthrough:switcher-thumbnails |
@@ -169,7 +169,7 @@ state records its state observation next to its stills and clips.
 | P-AN-10 | Lock, flash, wallpaper, ripple transitions | stage:system `partial` | Transition clip required | lock stills only; curtain/flash/crossfade/ripple/startup transitions unproven |
 | P-SY-11 | Clipboard kept after the copying app closes | `nonvisual` | No adequate capture | pasted bytes are checked by socketpair clients (`crates/compositor/tests/data_device.rs`) and by real GTK apps in G-CLIPBOARD-PERSIST |
 | P-WM-10 | Server-side frames on X11 windows | `unproven` | No adequate capture | tuna-x11-frames frames implemented and proof-gated (G-X11-FRAME, G-X11-FRAME-ACTIONS, G-X11-FRAME-CSD, G-X11-FRAME-RECOVERY); no capture stage state shows a framed X11 window yet |
-| P-WM-11 | "Not responding" dialog | `unproven` | No adequate capture | dialog implemented and proof-gated (G-CLOSE-DIALOG, G-X11-PING, and V-CLOSE-DIALOG on the installed image); a capture state with a hung client, and its paired GNOME 51 frame, are still needed |
+| P-WM-11 | "Not responding" dialog | stage:windows `partial` | No adequate capture | the `close-dialog` state captures the dialog over a client held with SIGSTOP; the behaviour is proof-gated (G-CLOSE-DIALOG, G-X11-PING, and V-CLOSE-DIALOG on the installed image). The paired GNOME 51 frame is scripted (`gnome-reference-capture`, mode `close-dialog`) but not measured yet |
 | P-PN-04 | World Clocks and Weather in the calendar | `missing-product` | No adequate capture | calendar popover has neither section |
 | P-NT-04 | Media players in the notification list | `missing-product` | No adequate capture | no media section on main; lock-screen and calendar media are in open PRs |
 | P-PN-05 | Airplane Mode and keyboard backlight toggles | `unproven` | No adequate capture | tiles implemented; need gsd-rfkill and a keyboard backlight (fixture or hardware) to show |
@@ -214,9 +214,14 @@ state records its state observation next to its stills and clips.
 | P-WM-16 | Scroll-mode client drag-and-drop | `unproven` | No adequate capture | edge scrolling and hover activation are proof-gated (G-SCROLL-DND-EDGE, G-SCROLL-DND-HOVER); no visual-capture stage collects them yet |
 | P-WM-17 | Scroll-mode view position per workspace | `unproven` | No adequate capture | the restored offset is proof-gated (G-SCROLL-WORKSPACE-VIEW); no visual-capture stage collects it yet |
 | P-WM-18 | Quarter tiling at work-area corners (opt-in) | `unproven` | No adequate capture | the previews and quarter geometry are proof-gated (G-CORNER-TILING); no visual-capture stage collects them yet |
+| P-WM-19 | Windows return to the work area when Mosaic is turned off | `unproven` | No adequate capture | the restored sizes and places are proof-gated (G-MOSAIC-OFF); no visual-capture stage collects them yet |
 | P-WM-22 | Scroll-mode insert hint | `unproven` | No adequate capture | the hint areas and turning them off are proof-gated (G-SCROLL-INSERT-HINT); no visual-capture stage collects them yet |
+| P-WM-23 | Float a window above the Mosaic tiling and tile it again (opt-in experiment) | `unproven` | No adequate capture | the toggle is proof-gated (G-MOSAIC-FLOAT); no visual-capture stage collects it yet |
 | P-EX-13 | Extension OS sandbox | `unproven` | No adequate capture | Landlock enforcement is cargo-tested and has nothing to show; no visual-capture stage collects the settings rows that list an extension's declared needs yet |
 | P-EX-14 | Bump at the first and last workspace (opt-in) | `unproven` | No adequate capture | the bump and stretch are proof-gated in the nested session (G-WS-EDGE-OFF, G-WS-EDGE-BUMP, G-WS-EDGE-MOTION, G-WS-EDGE-STRETCH); no visual-capture stage collects them yet |
+| P-EX-BROKER | Extension broker process | `nonvisual` | No adequate capture | processes, contributions and notifications kept across a shell reconnect are proof-gated (G-EXTENSION-BROKER) |
+| P-ST-15 | Parental-controls session limits | `unproven` | No adequate capture | the warning, lock and refused unlock are proof-gated in the nested session (G-WELLBEING-PARENTAL); no visual-capture stage collects them yet |
+| P-SY-18 | GPU reset recovery | `unsupported-in-nested` | No adequate capture | needs the DRM backend; D-GPU-RESET injects the reset under vkms and checks the recovery |
 | P-EX-15 | Editable Quick Settings (opt-in) | `unproven` | No adequate capture | the editor and its restart persistence are proof-gated in the nested session (G-QS-EDIT, G-QS-EDIT-RESTART); no visual-capture stage collects it yet |
 
 ## Walkthrough states

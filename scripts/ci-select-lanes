@@ -296,13 +296,16 @@ OWNED = [
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     ("crates/extension/src/link.rs", ["gtk-shell"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
-    # GNOME 51 reference capture diagnostics, its workspace-motion script and
-    # that script's distiller are tested without the container in desktop-proofs.
+    # GNOME 51 reference capture diagnostics, its workspace-motion and
+    # close-dialog scripts and the workspace-motion distiller are tested
+    # without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-workspace-motion-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
+    ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
     # It also lists the gates journey checks in its own artifacts.
     ("scripts/lib/tuna-proof-shards.manifest", ["gtk-shell", "journey"]),
