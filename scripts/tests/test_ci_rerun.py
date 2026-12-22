@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sys
 import unittest
+import urllib.error
 from urllib.parse import parse_qs, urlsplit
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -206,6 +207,24 @@ class Quarantine(unittest.TestCase):
                      ENTRY + ENTRY, ENTRY + "  owner: x\n", "  job: x\n"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 rerun.parse(text)
+
+    def test_an_entry_whose_issue_is_closed_is_reported(self):
+        other = ENTRY.replace("colour-native", "journey").replace("2112", "7")
+        entries = rerun.parse(ENTRY + other)
+        states, read = {"2112": "open", "7": "closed"}, []
+
+        def get(repo, path):
+            read.append((repo, path))
+            return {"state": states[path.split("/")[1]]}
+        found = rerun.untracked(entries, get)
+        self.assertEqual(read, [(REPO, "issues/2112"), (REPO, "issues/7")])
+        self.assertEqual(len(found), 1)
+        self.assertRegex(found[0], r"^journey .*issues/7 is closed")
+
+    def test_an_unreadable_issue_is_reported_not_fatal(self):
+        def get(repo, path):
+            raise urllib.error.URLError("down")
+        self.assertRegex(rerun.untracked(rerun.parse(ENTRY), get)[0], "could not be read")
 
     def test_repository_list_names_real_jobs(self):
         entries = rerun.parse((ROOT / ".github/flaky-jobs.yml").read_text())

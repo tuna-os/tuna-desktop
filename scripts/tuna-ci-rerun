@@ -74,6 +74,26 @@ def active(entries, today):
     return {entry["job"] for entry in entries if entry["expires"] >= today}
 
 
+def untracked(entries, get):
+    """Warnings for entries whose tracking issue is not open.
+
+    Only a warning: the flake is still known, and a failed read must not hold
+    up the sweep.
+    """
+    warnings = []
+    for entry in entries:
+        owner, name, _, number = urllib.parse.urlsplit(entry["issue"]).path.strip("/").split("/")
+        try:
+            state = get(f"{owner}/{name}", f"issues/{number}")["state"]
+        except OSError as error:
+            warnings.append(f"{entry['job']}: {entry['issue']} could not be read: {error}")
+            continue
+        if state != "open":
+            warnings.append(f"{entry['job']} is quarantined but {entry['issue']} is {state}: reopen it, "
+                            f"point the entry at an open issue, or remove the entry")
+    return warnings
+
+
 def base(name):
     """A matrix leg's job: `gtk-shell-shard (3)` -> `gtk-shell-shard`."""
     return name.split(" (")[0]
@@ -200,6 +220,9 @@ def main():
         if entry["job"] not in flaky:
             print(f"::warning::{entry['job']} left quarantine on {entry['expires']}: fix it or renew "
                   f"its entry with evidence ({entry['issue']})")
+    for warning in untracked([entry for entry in entries if entry["job"] in flaky],
+                             lambda where, path: github_api.repo_json(where, path, tries=2)):
+        print(f"::warning::{warning}")
     refused = []
 
     def post(run_id):

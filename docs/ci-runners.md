@@ -496,10 +496,13 @@ fork pull requests (the API does not associate them), merge groups and
 dispatches. Do not dispatch `ci` as a retry.
 
 To quarantine a job, add an entry with its tracking issue and an expiry date a
-few weeks out. It still runs and still fails its gate. An expired entry stops
-counting and the sweep warns about it: fix the flake, or renew the entry with
-evidence. The sweep has the same safeguards as the cleanup above: default
-branch code only, job-level permissions, and a dry run unless `apply` is set.
+few weeks out. It still runs and still fails its gate. The issue stays open
+until the entry is removed; the sweep warns about an entry whose issue is
+closed. An expired entry stops counting and the sweep warns about it: fix the
+flake, or renew the entry with evidence. The sweep has the same safeguards as
+the cleanup above: default branch code only, job-level permissions (plus
+`issues: read` for the closed-issue warning), and a dry run unless `apply` is
+set.
 
 ```sh
 just rerun-policy

@@ -30,6 +30,7 @@ jobs:
       contents: read
       actions: write
       pull-requests: read
+      issues: read # warns when a quarantined job's tracking issue is closed
     steps:
       - uses: actions/checkout@v7.0.1
         with:

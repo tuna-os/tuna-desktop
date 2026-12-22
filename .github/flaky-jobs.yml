@@ -4,7 +4,9 @@
 # once"). A quarantined job still runs, still reports and still fails its gate.
 #
 # job:     the job's name as the run shows it, one matrix leg per entry
-# issue:   where the flake is tracked
+# issue:   where the flake is tracked. It stays open while an entry names it,
+#          so a pull request that leaves the entry here must not close it. The
+#          sweep warns about a closed one.
 # expires: last day the entry counts. Then fix the flake, or renew the entry
 #          with the evidence that it still flakes.
 #
