@@ -667,6 +667,17 @@ pub fn step_frame(
                 // the pivot sits on the buffer rect (windowManager.js:1514).
                 presentation = rect(buffer_geometry, f);
                 fade = f.alpha;
+            } else {
+                // Springing to its place in the mosaic, it is drawn scaled:
+                // so is the frame kept in case it closes on the way.
+                let placement = manager.surface_placement(*id, &surface, *geometry);
+                if placement.is_scaled() {
+                    live_scale = placement.scale;
+                    let corner = placement.to_global(size.to_f64().to_point());
+                    capture_geometry =
+                        Rectangle::from_extremities(placement.origin, corner).to_i32_round();
+                    presentation = capture_geometry.to_f64();
+                }
             }
             let resizing = manager.size_changes().frame(*id);
             let mut resize_snapshot = None;

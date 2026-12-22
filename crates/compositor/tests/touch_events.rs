@@ -62,6 +62,8 @@ struct Client {
     /// Which surface each live touch id went down on, as a toolkit keeps.
     sequences: std::collections::HashMap<i32, u32>,
     events: Vec<Seen>,
+    /// Where on its surface the last touch went down.
+    down_at: Option<(f64, f64)>,
     pointer_buttons: u32,
     drag_enters: Vec<u32>,
 }
@@ -174,8 +176,11 @@ impl Dispatch<WlTouch, ()> for Client {
                 surface,
                 id,
                 serial,
+                x,
+                y,
                 ..
             } => {
+                state.down_at = Some((x, y));
                 let surface = surface.id().protocol_id();
                 state.sequences.insert(id, surface);
                 Seen::Down {
@@ -704,4 +709,27 @@ fn the_keyboard_slides_a_covered_fields_window_up_and_back() {
     assert_eq!(f.manager.geometry(alpha).unwrap().loc.y, -160);
     f.manager.osk_slide(None, None, ms(2100), Duration::ZERO);
     assert_eq!(f.manager.geometry(alpha).unwrap().loc.y, 100);
+}
+
+/// A touch on a window springing to its place in the mosaic lands on the
+/// point of its surface that is drawn there (#2035).
+#[test]
+fn a_touch_on_a_springing_mosaic_window_lands_where_it_is_drawn() {
+    let mut f = fixture();
+    f.comp.state.set_output_size(1280, 800);
+    f.manager.set_motion_allowed(true);
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let alpha = f.ids[0];
+    assert!(f.manager.resize_window(f.ids[1], 700, 300));
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.step_mosaic(0.0);
+    assert!(f.manager.step_mosaic(0.05));
+    let drawn = f.manager.render_geometry(alpha).unwrap();
+    assert_ne!(drawn.loc, f.manager.geometry(alpha).unwrap().loc);
+    let pos = (drawn.loc + Point::from((25, 35))).to_f64();
+    f.manager.touch_down(&mut f.comp.state, 0, pos, 1);
+    f.manager.touch_frame(&mut f.comp.state);
+    sync(&mut f);
+    assert_eq!(f.client.down_at, Some((25.0, 35.0)));
 }

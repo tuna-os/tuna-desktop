@@ -2817,6 +2817,35 @@ fn toplevel_drag_escape_returns_the_window_to_its_start() {
     assert!(d.peer._conn.protocol_error().is_none());
 }
 
+/// A window attached to a drag on its way to its place in the mosaic
+/// follows the pointer at once, and nothing springs it back (#2035).
+#[test]
+fn toplevel_drag_takes_a_springing_mosaic_window_along() {
+    let (mut comp, mut manager) = compositor();
+    let mut d = dragger(&mut comp, &mut manager);
+    let (tabs, tabs_role, id) = shown_window(&mut comp, &mut manager, &mut d, "tabs");
+    manager.set_mosaic(true);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    let _other = shown_window(&mut comp, &mut manager, &mut d, "other");
+    let drawn = manager.render_geometry(id).unwrap();
+    assert_ne!(Some(drawn), manager.geometry(id), "tabs is on its way");
+    let (_source, drag) = start_drag(
+        &mut comp,
+        &mut manager,
+        &mut d,
+        &tabs,
+        f64::from(drawn.loc.x + 10),
+        f64::from(drawn.loc.y + 20),
+    );
+    drag.attach(&tabs_role, 10, 20);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    motion(&mut manager, &mut comp, 400.0, 300.0);
+    let at = manager.render_geometry(id).unwrap().loc;
+    assert_eq!((at.x, at.y), (390, 280), "under the pointer");
+    manager.step_mosaic(0.01);
+    assert_eq!(manager.render_geometry(id).unwrap().loc, at);
+}
+
 /// Destroying the attached toplevel detaches it (another may attach);
 /// destroying the toplevel drag or the source mid-drag ends the
 /// attachment where the window is, without an error.

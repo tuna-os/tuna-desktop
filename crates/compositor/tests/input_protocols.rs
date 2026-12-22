@@ -806,6 +806,56 @@ fn a_locked_pointer_stays_put_while_relative_motion_flows() {
     assert_eq!(game.client.relative, [(12.0, -5.0)]);
 }
 
+/// A constraint on a window springing to its place in the mosaic holds
+/// where the window is drawn: there the pointer is on it (#2035).
+#[test]
+fn a_lock_holds_on_a_springing_mosaic_window_where_it_is_drawn() {
+    let mut comp = TestCompositor::new();
+    comp.state.set_output_size(1280, 800);
+    let mut manager = comp.window_manager();
+    manager.set_mosaic(true);
+    let mut game = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut game]);
+    let surface = window(&mut game);
+    pump(&mut comp, &mut manager, &mut [&mut game]);
+    let id = manager.model().focused().unwrap();
+    assert!(manager.resize_window(id, 300, 200));
+    manager.reconcile(&mut comp.state);
+    while manager.step_mosaic(1.0 / 60.0) {}
+    // Another window opens below it, and pushes it up.
+    let mut other = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut game, &mut other]);
+    window(&mut other);
+    pump(&mut comp, &mut manager, &mut [&mut game, &mut other]);
+    let beside = manager.window_ids().find(|w| *w != id).unwrap();
+    assert!(manager.resize_window(beside, 700, 200));
+    manager.reconcile(&mut comp.state);
+    let drawn = manager.render_geometry(id).unwrap();
+    let target = manager.geometry(id).unwrap();
+    assert!(target.loc.y < drawn.loc.y, "{drawn:?} to {target:?}");
+    // On the window as drawn, off the place it is going to.
+    let at: Point<f64, Logical> =
+        (drawn.loc + Point::from((drawn.size.w - 5, drawn.size.h - 5))).to_f64();
+    assert!(!target.to_f64().contains(at));
+    assert!(manager.focus(&mut comp.state, Some(id)));
+    let motion = |pos, time| ManagerInput::Motion { pos, time };
+    manager.on_input(&mut comp.state, motion(at, 1));
+    pump(&mut comp, &mut manager, &mut [&mut game]);
+    assert_eq!(
+        game.client.pointer_local,
+        Some((f64::from(drawn.size.w - 5), f64::from(drawn.size.h - 5)))
+    );
+    let qh = game.queue.handle();
+    let pointer = game.client.pointer.clone().unwrap();
+    let constraints = game.client.constraints.as_ref().unwrap();
+    let _lock = constraints.lock_pointer(&surface, &pointer, None, Lifetime::Persistent, &qh, ());
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut game]);
+    assert!(manager.pointer_constraint_owns_motion(&comp.state));
+    manager.on_input(&mut comp.state, motion(at + Point::from((-50.0, 0.0)), 2));
+    assert_eq!(manager.pointer_pos(), at, "the locked pointer did not move");
+}
+
 /// Mutter folds a frame's motions and sums their relative deltas
 /// (clutter-stage.c, clutter_stage_compress_motion): a locked pointer's
 /// client gets one relative event carrying every delta exactly, with

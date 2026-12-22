@@ -25,7 +25,6 @@ use crate::tablet::{TabletEvent, ToolAxes};
 use crate::State;
 
 use smithay::reexports::wayland_server::Resource as _;
-use smithay::wayland::seat::WaylandFocus as _;
 /// One tool in proximity.
 #[derive(Debug)]
 struct ToolFocus {
@@ -90,10 +89,8 @@ impl WindowManager {
         if self.modal_target(id) != id {
             return None;
         }
-        let window = self.windows.get(&id)?;
-        let surface = window.surface.wl_surface()?.into_owned();
-        let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
-        Some((surface, origin.to_f64()))
+        let (surface, placement) = self.drawn_surface(id)?;
+        Some((surface, placement.focus(pos)))
     }
 
     /// A tip press: what a primary click at `pos` does to focus. Returns

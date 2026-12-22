@@ -11676,33 +11676,24 @@ fn scene_elements(
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
-            let origin = crate::popup::surface_origin(&surface, geometry.loc);
-            let committed = window.geometry().size;
-            let committed_width = committed.w;
-            let sx = if manager.session_mode() == crate::windows::SessionMode::Scroll
+            // A window springing to its place in the mosaic is scaled with
+            // its shadow, its frame's corner where the spring has it.
+            let placement = manager.surface_placement(id, &surface, geometry);
+            let committed_width = window.geometry().size.w;
+            let scale = if manager.session_mode() == crate::windows::SessionMode::Scroll
                 && committed_width > 0
             {
-                f64::from(geometry.size.w) / f64::from(committed_width)
+                (f64::from(geometry.size.w) / f64::from(committed_width), 1.0)
             } else {
                 // An unmapped tree has no committed bounds to scale yet.
-                1.0
+                placement.scale
             };
             // Below 1 only while a fade-only workspace switch crossfades.
             let alpha = manager.render_alpha(&window);
-            // A window springing to its place in the mosaic is scaled with
-            // its shadow, its frame's corner where the spring has it.
-            let (at, scale) = match manager.mosaic_scale(id, geometry.size, committed) {
-                Some((sx, sy)) => {
-                    let geo = crate::popup::window_geometry_loc(&surface);
-                    let shadow = (f64::from(geo.x) * sx, f64::from(geo.y) * sy);
-                    let shadow = Point::<f64, Logical>::from(shadow).to_i32_round();
-                    (geometry.loc - shadow, (sx, sy))
-                }
-                None => (origin, (sx, 1.0)),
-            };
+            let at = placement.origin.to_i32_round();
             tree(renderer, &mut elements, &surface, at, scale, alpha, clip);
-            // Popups (#88) right above their window.
-            for popup in crate::popup::placed_popups(&surface, origin, true) {
+            // Popups (#88) right above their window, at their anchors.
+            for popup in manager.window_popups(id, &surface, geometry) {
                 tree(
                     renderer,
                     &mut elements,

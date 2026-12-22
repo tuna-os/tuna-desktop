@@ -214,16 +214,22 @@ again when the set of windows, their order or one of their sizes changes.
 Moves and resizes are animated with scroll mode's springs
 (`crate::animation::ColumnSpring`). A window's geometry and its configure
 are at the target at once. Only where it is drawn, and where the pointer
-hits it, trails behind.
+hits it, trails behind. Pointer, touch and tablet input reach the client at
+the point of its surface that is drawn there, and popups stay at their
+anchors.
 
 - When a window opens, closes, changes size or overflows, the windows
   already in the mosaic spring to their new places. Their contents are
-  scaled until they land.
+  scaled until they land. A target that keeps changing, as when a client
+  animates its own size, is followed without a pause.
 - A window that joins (opened, or restored from minimized) appears in its
   place. So do all windows when Mosaic is turned on or the workspace
   changes.
 - A dialog moves with its parent.
-- A window grabbed on its way stops where it is drawn.
+- A window grabbed on its way stops where it is drawn, its dialogs over it.
+  A dialog grabbed while its parent moves stops too, and no longer follows.
+- A window maximized, tiled or made fullscreen on its way changes size from
+  where it is drawn.
 - A window hidden on its way (minimized, by Show Desktop, or moved to a
   workspace out of view) lands at once, and comes back in its place.
 - Under Reduced Motion, or with `enable-animations` off, windows snap.

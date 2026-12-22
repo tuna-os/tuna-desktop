@@ -111,6 +111,8 @@ struct Client {
     keyboard_modifiers: Vec<(u32, u32, u32, u32)>,
     pointer_enters: u32,
     pointer_motions: u32,
+    /// Where the pointer last was on the surface it is over.
+    pointer_local: Option<(f64, f64)>,
     pointer_axes: u32,
     /// (button, pressed) in arrival order.
     pointer_buttons: Vec<(u32, bool)>,
@@ -493,11 +495,23 @@ impl Dispatch<WlPointer, ()> for Client {
                 WEnum::Value(a) => a as u32,
                 WEnum::Unknown(a) => a,
             }),
-            PointerEvent::Enter { .. } => {
+            PointerEvent::Enter {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.pointer_local = Some((surface_x, surface_y));
                 state.pointer_enters += 1;
                 state.pointer_order.push('e');
             }
-            PointerEvent::Motion { .. } => state.pointer_motions += 1,
+            PointerEvent::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.pointer_local = Some((surface_x, surface_y));
+                state.pointer_motions += 1;
+            }
             PointerEvent::Axis { .. } => {
                 state.pointer_axes += 1;
                 state.pointer_order.push('a');
@@ -12425,4 +12439,362 @@ fn mosaic_lands_a_window_that_is_hidden() {
     assert!(f.manager.step_mosaic(0.01));
     assert_eq!(Some(drawn(&f, f.id_a)), f.manager.geometry(f.id_a));
     assert_ne!(Some(drawn(&f, f.id_b)), f.manager.geometry(f.id_b));
+}
+
+/// Draw and commit a buffer of `size` for alpha's (or beta's) window, in a
+/// client-side shadow of `shadow` px.
+fn draw_window(f: &mut Fixture, beta: bool, size: (i32, i32), shadow: i32) {
+    use std::os::fd::AsFd;
+    use wayland_client::protocol::wl_shm::Format;
+    let (conn, queue, client) = if beta {
+        (&f.conn_b, &mut f.queue_b, &mut f.client_b)
+    } else {
+        (&f.conn_a, &mut f.queue_a, &mut f.client_a)
+    };
+    let qh = queue.handle();
+    let (w, h) = (size.0 + 2 * shadow, size.1 + 2 * shadow);
+    let file = tempfile::tempfile().unwrap();
+    file.set_len((w * h * 4) as u64).unwrap();
+    let shm = client.shm.as_ref().unwrap();
+    let pool = shm.create_pool(file.as_fd(), w * h * 4, &qh, ());
+    let buffer = pool.create_buffer(0, w, h, w * 4, Format::Argb8888, &qh, ());
+    let xdg = client.xdg_surface.as_ref().unwrap();
+    xdg.set_window_geometry(shadow, shadow, size.0, size.1);
+    let surface = client.surface.as_ref().unwrap();
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    sync_client(&mut f.comp, conn, queue, client);
+}
+
+/// [`mosaic_row`], both clients having drawn their windows with a shadow.
+fn mosaic_row_drawn(shadow: i32) -> Fixture {
+    let mut f = mosaic_row();
+    draw_window(&mut f, false, (500, 400), shadow);
+    draw_window(&mut f, true, (300, 200), shadow);
+    f.manager.reconcile(&mut f.comp.state);
+    mosaic_land(&mut f);
+    f
+}
+
+/// [`mosaic_row`] with a dialog over beta, on its way after beta grew to
+/// 700x200.
+#[allow(clippy::type_complexity)]
+fn mosaic_springing_dialog() -> (Fixture, u64, (WlSurface, XdgSurface, XdgToplevel)) {
+    let mut f = mosaic_row();
+    let (dialog, keep) = open_beta_dialog(&mut f);
+    assert!(f.manager.resize_window(dialog, 200, 100));
+    f.manager.reconcile(&mut f.comp.state);
+    mosaic_land(&mut f);
+    assert!(f.manager.resize_window(f.id_b, 700, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.step_mosaic(0.0);
+    assert!(f.manager.step_mosaic(0.05));
+    assert_ne!(
+        f.manager.render_geometry(dialog),
+        f.manager.geometry(dialog)
+    );
+    (f, dialog, keep)
+}
+
+/// Where the compositor puts the point `(x, y)` of a window's frame, drawn
+/// at `frame` from a buffer of `committed`.
+fn on_frame(
+    frame: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+    committed: (i32, i32),
+    (x, y): (f64, f64),
+) -> Point<f64, Logical> {
+    (
+        f64::from(frame.loc.x) + x * f64::from(frame.size.w) / f64::from(committed.0),
+        f64::from(frame.loc.y) + y * f64::from(frame.size.h) / f64::from(committed.1),
+    )
+        .into()
+}
+
+fn assert_local(got: Option<(f64, f64)>, want: (f64, f64)) {
+    let (x, y) = got.expect("the pointer is on the surface");
+    // wl_fixed carries 1/256 px.
+    assert!(
+        (x - want.0).abs() < 0.01 && (y - want.1).abs() < 0.01,
+        "the client got {x},{y}, not {want:?}"
+    );
+}
+
+/// The pointer on a springing window is on what is drawn there: the client
+/// gets the coordinates of that point of its surface, moved and scaled as
+/// the window is, and hears of it when the window moves under a pointer at
+/// rest (#2035).
+#[test]
+fn mosaic_input_reaches_a_springing_window_where_it_is_drawn() {
+    const SHADOW: i32 = 20;
+    let mut f = mosaic_row_drawn(SHADOW);
+    // Too wide for the row: alpha is asked to shrink, and is drawn on its
+    // way there scaled from the 500x400 it has.
+    draw_window(&mut f, true, (1300, 200), SHADOW);
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.step_mosaic(0.0);
+    assert!(f.manager.step_mosaic(0.05));
+    let frame = drawn(&f, f.id_a);
+    let target = f.manager.geometry(f.id_a).unwrap();
+    assert_ne!(frame.loc, target.loc);
+    assert!(target.size.w < frame.size.w && frame.size.w < 500);
+
+    let shadow = f64::from(SHADOW);
+    let pos = on_frame(frame, (500, 400), (40.0, 30.0));
+    assert_eq!(f.manager.window_at(pos), Some(f.id_a));
+    f.manager.pointer_motion(&mut f.comp.state, pos, 1);
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    assert_local(f.client_a.pointer_local, (40.0 + shadow, 30.0 + shadow));
+    // The far end too, where an unscaled offset would be furthest out.
+    let pos = on_frame(frame, (500, 400), (490.0, 10.0));
+    assert_eq!(f.manager.window_at(pos), Some(f.id_a));
+    f.manager.pointer_motion(&mut f.comp.state, pos, 2);
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    assert_local(f.client_a.pointer_local, (490.0 + shadow, 10.0 + shadow));
+
+    // The diagnostic rectangle is where the surface is drawn as well.
+    let (surface, _) = f.manager.surface_input_state(f.id_a).unwrap();
+    let corner = on_frame(frame, (500, 400), (-shadow, -shadow));
+    let end = on_frame(frame, (500, 400), (500.0 + shadow, 400.0 + shadow));
+    for (got, want) in [
+        (surface[0], corner.x),
+        (surface[1], corner.y),
+        (surface[0] + surface[2], end.x),
+        (surface[1] + surface[3], end.y),
+    ] {
+        assert!((f64::from(got) - want).abs() <= 1.0, "{surface:?}");
+    }
+    // The shadow is scaled with the window, and takes input as far.
+    let edge = on_frame(frame, (500, 400), (500.0 + shadow - 1.0, 10.0));
+    assert_eq!(f.manager.window_at(edge), Some(f.id_a));
+
+    // The window moves on under the pointer at rest.
+    let pos = on_frame(frame, (500, 400), (250.0, 20.0));
+    f.manager.pointer_motion(&mut f.comp.state, pos, 3);
+    f.manager.repick_pointer_window(&mut f.comp.state);
+    assert!(f.manager.step_mosaic(0.03));
+    f.manager.repick_pointer_window(&mut f.comp.state);
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    let frame = drawn(&f, f.id_a);
+    let local = |at: f64, loc: i32, size: i32, of: f64| {
+        (at - f64::from(loc)) * of / f64::from(size) + shadow
+    };
+    assert_local(
+        f.client_a.pointer_local,
+        (
+            local(pos.x, frame.loc.x, frame.size.w, 500.0),
+            local(pos.y, frame.loc.y, frame.size.h, 400.0),
+        ),
+    );
+    // Nothing moved since: the client hears nothing more.
+    let motions = f.client_a.pointer_motions;
+    f.manager.repick_pointer_window(&mut f.comp.state);
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    assert_eq!(f.client_a.pointer_motions, motions);
+
+    // A client's window menu, and the keyboard's, open where it is drawn.
+    f.manager.take_menu_requests();
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        f.id_a,
+        tuna_shell_control::WindowAction::ShowMenu
+    ));
+    assert_eq!(
+        f.manager.take_menu_requests(),
+        [(f.id_a, frame.loc.x, frame.loc.y)]
+    );
+}
+
+/// A popup of a springing window stays at its anchor, which is scaled with
+/// the window; one opened from it stays beside it (#2035).
+#[test]
+fn mosaic_keeps_popups_at_their_anchor_while_a_window_springs() {
+    use wayland_protocols::xdg::shell::client::xdg_positioner::{Anchor as PopupAnchor, Gravity};
+    let mut f = mosaic_row_drawn(0);
+    let mut parent = f.client_a.xdg_surface.clone().unwrap();
+    let mut keep = Vec::new();
+    for _ in 0..2 {
+        let qh = f.queue_a.handle();
+        let base = f.client_a.xdg_base.as_ref().unwrap();
+        let positioner = base.create_positioner(&qh, ());
+        positioner.set_size(100, 50);
+        positioner.set_anchor_rect(200, 100, 1, 1);
+        positioner.set_anchor(PopupAnchor::TopLeft);
+        positioner.set_gravity(Gravity::BottomRight);
+        let compositor = f.client_a.compositor.as_ref().unwrap();
+        let surface = compositor.create_surface(&qh, ());
+        let xdg = base.get_xdg_surface(&surface, &qh, surface.clone());
+        let popup = xdg.get_popup(Some(&parent), &positioner, &qh, ());
+        surface.commit();
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        parent = xdg.clone();
+        keep.push((surface, xdg, popup));
+    }
+    let popups = |f: &Fixture| {
+        let mut locs: Vec<_> = f
+            .manager
+            .placed_popups(&f.comp.state)
+            .iter()
+            .map(|p| (p.rect.loc.x, p.rect.loc.y))
+            .collect();
+        locs.sort_unstable();
+        locs
+    };
+    let rest = drawn(&f, f.id_a).loc;
+    assert_eq!(
+        popups(&f),
+        [(rest.x + 200, rest.y + 100), (rest.x + 400, rest.y + 200)]
+    );
+
+    draw_window(&mut f, true, (1300, 200), 0);
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.step_mosaic(0.0);
+    assert!(f.manager.step_mosaic(0.05));
+    let frame = drawn(&f, f.id_a);
+    assert!(frame.size.w < 500);
+    let anchor = on_frame(frame, (500, 400), (200.0, 100.0));
+    let (x, y) = (anchor.x.round() as i32, anchor.y.round() as i32);
+    assert_eq!(popups(&f), [(x, y), (x + 200, y + 100)]);
+}
+
+/// A window grabbed on its way keeps its dialog over it, at the grab and
+/// once Mosaic has laid out again after it (#2035).
+#[test]
+fn mosaic_keeps_a_dialog_over_its_parent_grabbed_on_its_way() {
+    use tuna_shell_control::WindowAction;
+    for action in [WindowAction::Move, WindowAction::Resize] {
+        let (mut f, dialog, _keep) = mosaic_springing_dialog();
+        let beta = f.id_b;
+        let offset = |f: &Fixture| drawn(f, dialog).loc - drawn(f, beta).loc;
+        let (before, at) = (offset(&f), drawn(&f, dialog));
+        // Clear of the screen edges, where a drop would tile the window.
+        f.manager
+            .pointer_motion(&mut f.comp.state, (640.0, 400.0).into(), 4);
+        assert!(f.manager.window_action(&mut f.comp.state, beta, action));
+        assert!(f.manager.grab_active());
+        assert_eq!(offset(&f), before);
+        assert_eq!(drawn(&f, dialog), at);
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, 5);
+        assert!(!f.manager.grab_active());
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(offset(&f), before);
+        mosaic_land(&mut f);
+        assert_eq!(offset(&f), before);
+        assert_eq!(
+            f.manager.render_geometry(dialog),
+            f.manager.geometry(dialog)
+        );
+    }
+}
+
+/// A dialog grabbed while its parent springs stays under the pointer, and
+/// where it is dropped (#2035).
+#[test]
+fn mosaic_lets_a_dialog_go_when_grabbed_while_its_parent_springs() {
+    let (mut f, dialog, _keep) = mosaic_springing_dialog();
+    let at = drawn(&f, dialog);
+    let pos = on_frame(at, (200, 100), (100.0, 50.0));
+    f.manager.pointer_motion(&mut f.comp.state, pos, 1);
+    assert_eq!(f.manager.window_at(pos), Some(dialog));
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 2);
+    assert!(f.manager.grab_active());
+    assert_eq!(drawn(&f, dialog), at);
+    assert!(f.manager.step_mosaic(0.03));
+    assert_eq!(drawn(&f, dialog), at, "the parent moves on, not the dialog");
+
+    let moved = pos + Point::from((40.0, 30.0));
+    f.manager.pointer_motion(&mut f.comp.state, moved, 3);
+    let dropped = at.loc + Point::from((40, 30));
+    assert_eq!(drawn(&f, dialog).loc, dropped);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 4);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.mosaic_animating(), "the parent is on its way");
+    assert_eq!(drawn(&f, dialog).loc, dropped);
+
+    // The parent, grabbed as well, leaves the dialog where it was put.
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        f.id_b,
+        tuna_shell_control::WindowAction::Move
+    ));
+    assert_eq!(drawn(&f, dialog).loc, dropped);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 5);
+
+    // Then the parent gets another place: the dialog springs along, from
+    // where it is.
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn(&f, dialog).loc, dropped);
+    assert_ne!(f.manager.geometry(dialog).unwrap().loc, dropped);
+    mosaic_land(&mut f);
+    assert_eq!(
+        f.manager.render_geometry(dialog),
+        f.manager.geometry(dialog)
+    );
+}
+
+/// A target that changes on every frame does not hold the springs back:
+/// the windows follow it (#2035).
+#[test]
+fn mosaic_springs_on_while_the_target_changes_every_frame() {
+    let mut f = mosaic_row();
+    let (a, b) = (f.id_a, f.id_b);
+    let (start, mut last) = (drawn(&f, a), drawn(&f, a).loc.x);
+    for frame in 1..=30 {
+        assert!(f.manager.resize_window(b, 300 + 4 * frame, 200));
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager.step_mosaic(1.0 / 60.0);
+        let x = drawn(&f, a).loc.x;
+        assert!(x <= last, "frame {frame}: {x} after {last}");
+        last = x;
+    }
+    let target = f.manager.geometry(a).unwrap().loc.x;
+    assert!(target <= start.loc.x - 50);
+    assert!(
+        last - target < (start.loc.x - target) / 2,
+        "alpha is at {last}, from {} to {target}",
+        start.loc.x
+    );
+    let width = drawn(&f, b).size.w;
+    assert!(width > 360, "beta is drawn {width} px wide of 420");
+}
+
+/// Maximizing, tiling or stretching a window on its way starts the size
+/// change where it is drawn, and as large; its dialog springs on (#2035).
+#[test]
+fn mosaic_size_changes_start_where_a_springing_window_is_drawn() {
+    use tuna_shell_control::WindowAction;
+    for action in [
+        WindowAction::Maximize,
+        WindowAction::ToggleTiledLeft,
+        WindowAction::ToggleFullscreen,
+        WindowAction::MaximizeVertically,
+    ] {
+        let (mut f, dialog, _keep) = mosaic_springing_dialog();
+        f.manager.size_changes_mut().take_requests();
+        let (from, over) = (drawn(&f, f.id_b), drawn(&f, dialog));
+        assert_ne!(Some(from), f.manager.geometry(f.id_b));
+        assert!(f.manager.window_action(&mut f.comp.state, f.id_b, action));
+        assert_eq!(drawn(&f, dialog), over, "{action:?}");
+        let requests = f.manager.size_changes_mut().take_requests();
+        assert_eq!(requests.len(), 1, "{action:?}");
+        assert_eq!((requests[0].id, requests[0].old), (f.id_b, from));
+        assert_eq!(Some(requests[0].new), f.manager.geometry(f.id_b));
+        // The transition draws the window from here on, not its spring.
+        assert_eq!(
+            f.manager.render_geometry(f.id_b),
+            f.manager.geometry(f.id_b)
+        );
+        while f.manager.step_mosaic(1.0 / 60.0) {}
+        assert_eq!(
+            f.manager.render_geometry(dialog),
+            f.manager.geometry(dialog)
+        );
+    }
 }
