@@ -3692,22 +3692,23 @@ fn scroll_arrow_focus_moves_and_clamps_without_reordering() {
 
     press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     press(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     release(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
     press(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     release(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
     // Clamped at the end: a third step right stays put.
     press(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     release(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
     press(&mut f.manager, &mut f.comp, ARROW_LEFT_KEYCODE);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     release(&mut f.manager, &mut f.comp, ARROW_LEFT_KEYCODE);
     press(&mut f.manager, &mut f.comp, ARROW_LEFT_KEYCODE);
-    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_a));
     release(&mut f.manager, &mut f.comp, ARROW_LEFT_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
 
     // Focus motion never reorders columns.
     assert_eq!(column_xs(&f), (0, 632, 1264));
@@ -3723,6 +3724,140 @@ fn scroll_arrow_focus_moves_and_clamps_without_reordering() {
             "arrow release {keycode} must still reach a client",
         );
     }
+}
+
+/// Press and release `keycode`, other keys staying as they are.
+fn tap3(f: &mut ThreeFixture, keycode: u32) {
+    press(&mut f.manager, &mut f.comp, keycode);
+    release(&mut f.manager, &mut f.comp, keycode);
+}
+
+/// PaperWM's navigation: while Super is held the arrows only move the
+/// selection, and the keyboard stays with the window it started on.
+/// Releasing Super focuses the selected window; Escape goes back.
+#[test]
+fn strip_navigation_commits_on_super_release_and_escape_cancels() {
+    let keyboard_focus = |f: &ThreeFixture| {
+        let surface = f.comp.test_seat().get_keyboard().unwrap().current_focus();
+        [f.id_a, f.id_b, f.id_c]
+            .into_iter()
+            .find(|id| surface.is_some() && f.manager.surface_of(*id) == surface)
+    };
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    sync_three(&mut f);
+    clear_three(&mut f);
+
+    // Two steps right select gamma and scroll to it; alpha keeps focus.
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(keyboard_focus(&f), Some(f.id_a));
+    // A tick leaves it so.
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    // Escape: alpha again, in view, and no client hears the Escape.
+    tap3(&mut f, ESCAPE_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_a));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(keyboard_focus(&f), Some(f.id_a));
+    sync_three(&mut f);
+    for client in [&f.client_a, &f.client_b, &f.client_c] {
+        assert!(!client.keys.iter().any(|(key, _)| *key == ESCAPE_KEYCODE));
+    }
+
+    // Releasing Super commits.
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(keyboard_focus(&f), Some(f.id_c));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+
+    // With nothing to cancel, Escape is the client's.
+    clear_three(&mut f);
+    tap3(&mut f, ESCAPE_KEYCODE);
+    sync_three(&mut f);
+    assert!(f.client_c.keys.contains(&(ESCAPE_KEYCODE, true)));
+}
+
+/// Up and Down inside a shared, tabbed column: the selected tab shows,
+/// and Escape brings the first one back.
+#[test]
+fn strip_navigation_previews_tabs_and_columns_remember_the_selection() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    assert_eq!(f.manager.tab_hidden_ids(), vec![f.id_b]);
+
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_DOWN_KEYCODE);
+    assert_eq!(f.manager.tab_hidden_ids(), vec![f.id_a]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    // Away and back selects the tab that was selected last.
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
+    tap3(&mut f, ARROW_LEFT_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    tap3(&mut f, ESCAPE_KEYCODE);
+    assert_eq!(f.manager.tab_hidden_ids(), vec![f.id_b]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    tap3(&mut f, ARROW_DOWN_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.tab_hidden_ids(), vec![f.id_a]);
+}
+
+/// Another chord acts on the selected window, so it commits first; a
+/// window closing elsewhere leaves the navigation alone; and a Super
+/// release the manager never routed (the lock took it) still commits.
+#[test]
+fn strip_navigation_commits_before_other_chords_and_survives_a_close() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    let width = f.manager.geometry(f.id_b).unwrap().size.w;
+    tap3(&mut f, EQUAL_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert!(f.manager.geometry(f.id_b).unwrap().size.w > width);
+
+    // Beta is focused now; gamma is selected when alpha closes.
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    f.client_a.toplevel.as_ref().unwrap().destroy();
+    f.client_a.xdg_surface.as_ref().unwrap().destroy();
+    f.client_a.surface.as_ref().unwrap().destroy();
+    sync_three(&mut f);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.geometry(f.id_a).is_none());
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
+
+    f.manager.note_modifiers(&ManagerInput::Key {
+        keycode: SUPER_LEFT_KEYCODE,
+        pressed: false,
+        time: 5000,
+    });
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
 }
 
 #[test]
@@ -4003,35 +4138,36 @@ fn super_wheel_focuses_columns_like_niri() {
     let before = f.client_a.pointer_axes;
     press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     // A high-resolution wheel: half a detent does nothing yet.
     axis(&mut f.manager, &mut f.comp, 60.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     axis(&mut f.manager, &mut f.comp, 60.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     // Past the last column focus stays.
     axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     axis(&mut f.manager, &mut f.comp, -120.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
     axis(&mut f.manager, &mut f.comp, 0.0, -120.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_a));
     axis(&mut f.manager, &mut f.comp, 0.0, 240.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     // A Shift+wheel click that arrives on both axes (nested X11) is still
     // one column, not two: c -> b, then b -> a is one click each way.
     axis(&mut f.manager, &mut f.comp, -120.0, -120.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     axis(&mut f.manager, &mut f.comp, 120.0, 120.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     // A device that turns Shift+wheel into horizontal scrolling moves one.
     axis(&mut f.manager, &mut f.comp, -120.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
     // The view followed focus, as for Super+arrows.
     assert_eq!(f.manager.strip_offset(), 632.0);
     sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
