@@ -191,7 +191,7 @@ class ChangedFiles(unittest.TestCase):
 
 class Wiring(unittest.TestCase):
     def test_check_job_runs_the_self_test_and_the_resolver_on_the_change(self):
-        steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["check"]["steps"]
+        steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["check-scripts"]["steps"]
         runs = [step.get("run", "").strip() for step in steps]
         self.assertIn("python3 scripts/lib/tuna-doc-refs-tests.py", runs)
         resolver = [step for step in steps if step.get("run", "").startswith("scripts/tuna-doc-refs")]
