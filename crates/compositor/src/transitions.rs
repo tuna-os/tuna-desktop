@@ -729,6 +729,7 @@ impl Transitions {
         geometry: tuna_wallpaper::background::Geometry,
         output: Option<&str>,
         locked: bool,
+        lock_blur: Option<(f32, f32)>,
     ) -> Overlay {
         let mut overlay = Overlay::default();
         let whole = Rectangle::from_size(size);
@@ -811,9 +812,9 @@ impl Transitions {
         if let Some(curtain) = self.curtain().filter(|_| !locked) {
             overlay.textures.extend(wallpaper.lock_element(
                 renderer,
-                size.w,
-                size.h,
+                (size.w, size.h),
                 geometry,
+                lock_blur,
                 curtain.lift_px(size.h),
                 curtain.alpha,
             ));
@@ -1201,6 +1202,7 @@ mod tests {
             geometry,
             None,
             false,
+            None,
         )
         .textures
     }
