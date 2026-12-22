@@ -253,8 +253,8 @@ try:
     env["GSETTINGS_SCHEMA_DIR"] = str(schemas)
     subprocess.run(["gsettings", "set", "org.tuna.shell.mosaic", "enabled", "true"], env=env, check=True)
 
-    spawn([str(bin_dir / "tuna-compositor"), "--socket", SOCKET,
-           "--shell-bin", str(bin_dir / a.shell)], "compositor")
+    compositor = spawn([str(bin_dir / "tuna-compositor"), "--socket", SOCKET,
+                        "--shell-bin", str(bin_dir / a.shell)], "compositor")
     wait(lambda d: d["rendered_frames"] >= 5 and d["mosaic"]["enabled"] and d["mosaic"]["active"],
          "ready", timeout=60)
     results.append("G-MOSAIC-SETTING pass org.tuna.shell.mosaic enabled read; mosaic active")
@@ -280,6 +280,13 @@ try:
 
     # Keyboard (#2034): walk along the focused window's row, then swap in it.
     # Rows [2, 2]: every window has exactly one neighbour beside it.
+    # Xvfb has no window manager to focus the nested window: without X focus
+    # the chords reach nobody.
+    host = subprocess.check_output(["xdotool", "search", "--pid", str(compositor.pid), "--name", "Smithay"],
+                                   env=env, text=True).split()
+    assert len(host) == 1, f"not one nested compositor window: {host}"
+    subprocess.run(["xdotool", "windowfocus", "--sync", host[0]], env=env, check=True)
+
     def chord(keys):
         subprocess.run(["xdotool", "key", keys], env=env, check=True)
 
@@ -493,6 +500,7 @@ except Exception as error:
     if last_state is None:
         print("last state: unavailable", flush=True)
     else:
+        print(f"last focus: {last_state.get('focused')}", flush=True)
         print(f"last mosaic: {last_state.get('mosaic')}", flush=True)
         windows = last_state.get("windows", [])
         print(f"last window rects: {[(window.get('id'), window.get('rect')) for window in windows]}",
