@@ -161,6 +161,7 @@ gtk-shell	assertions.txt	G-LOCK-KEY
 gtk-shell	assertions.txt	G-LOCK-MANUAL-FADE
 gtk-shell	assertions.txt	G-LOCK-POINTER
 gtk-shell	assertions.txt	G-LOCK-POWER-MENU
+gtk-shell	assertions.txt	G-LOCK-POWER-UNLOCK
 gtk-shell	assertions.txt	G-LOCK-SLIDE
 gtk-shell	assertions.txt	G-LOCK-SWIPE-SECURITY
 gtk-shell	assertions.txt	G-LOCK-WITH-MENU-OPEN
@@ -556,6 +557,7 @@ gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-REMOVED
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WRONG-CODE
 gtk-shell	lock-curtain/assertions.txt	LOCK-CURTAIN
 gtk-shell	lock-idle-frames/assertions.txt	LOCK-IDLE-FRAMES
+gtk-shell	lock-power-card/assertions.txt	LOCK-POWER-CARD
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-OFF
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-SETTINGS
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-WRITEBACK
@@ -965,6 +967,8 @@ tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-FOCUS
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-KEY
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-MANUAL-FADE
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-POINTER
+tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-POWER-MENU
+tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-POWER-UNLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-SLIDE
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-SWIPE-SECURITY
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-WITH-MENU-OPEN

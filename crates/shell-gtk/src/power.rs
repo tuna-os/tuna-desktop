@@ -450,15 +450,22 @@ pub struct LockCard {
     pub confirm: String,
 }
 
-/// True when the dialog was drawn on the lock surface but the lock host
-/// no longer takes it, so the overlay window must show it instead.
-fn lock_card_needs_overlay(was_on_lock: bool, host_took_it: bool) -> bool {
-    was_on_lock && !host_took_it
+/// Where the open end-session dialog can be seen now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogPlace {
+    /// Unlocked: its own overlay window.
+    Overlay,
+    /// Locked: the card on the lock surfaces.
+    LockScreen,
+    /// Locked with no lock surface (the only monitor is unplugged, or a
+    /// refused lock is being asked for again): nowhere, so its countdown
+    /// waits rather than ending the session unseen.
+    Nowhere,
 }
 
 /// The lock screen's end of the confirmation: `Some(card)` shows or
-/// updates it, `None` hides it. Returns whether a lock surface shows it.
-pub type LockCardHost = Rc<dyn Fn(Option<LockCard>) -> bool>;
+/// updates it, `None` takes it away. Returns where the dialog is seen.
+pub type LockCardHost = Rc<dyn Fn(Option<LockCard>) -> DialogPlace>;
 
 /// Whether this shell runs inside another desktop.
 pub fn is_nested() -> bool {
@@ -971,8 +978,8 @@ pub struct PowerUi {
     session_list: gtk::Box,
     /// The lock screen's confirmation card, once it registers.
     lock_card: RefCell<Option<LockCardHost>>,
-    /// The open dialog is on a lock surface, not the overlay window.
-    on_lock: Cell<bool>,
+    /// Where the open dialog was last drawn; `None` while closed.
+    drawn_on: Cell<Option<DialogPlace>>,
     /// The open dialog's content.
     content: Cell<Content>,
     /// The user's AccountsService real name, once loaded.
@@ -1093,7 +1100,7 @@ impl PowerUi {
             sessions,
             session_list,
             lock_card: RefCell::new(None),
-            on_lock: Cell::new(false),
+            drawn_on: Cell::new(None),
             content: Cell::new(Content {
                 action: Action::LogOut,
                 update_restart: false,
@@ -1306,15 +1313,12 @@ impl PowerUi {
         self.list_sessions(content, serial);
         self.load_real_name(content);
         self.sync();
-        if !self.present_on_lock() {
-            self.fade.present();
-            // Cancel holds the focus when the dialog opens, as in GNOME.
-            if let Some(cancel) = self.confirm.prev_sibling().and_downcast::<gtk::Button>() {
-                cancel.grab_focus();
-            }
-        }
+        self.place(true);
         let me = self.clone();
         let id = glib::timeout_add_local(Duration::from_secs(1), move || {
+            if me.place(false) == DialogPlace::Nowhere {
+                return glib::ControlFlow::Continue;
+            }
             let left = me.left.get().saturating_sub(1);
             me.left.set(left);
             me.sync();
@@ -1345,14 +1349,8 @@ impl PowerUi {
         self.confirm.set_label(confirm);
         self.battery_warning
             .set_visible(content.battery_warning(self.battery_is_low(), checked));
-        if self.on_lock.get() && lock_card_needs_overlay(true, self.present_on_lock()) {
-            // The lock surfaces are gone (unlocked while the card was up):
-            // the dialog moves to its overlay window so the countdown is
-            // never running with nothing on screen.
-            self.fade.present();
-            if let Some(cancel) = self.confirm.prev_sibling().and_downcast::<gtk::Button>() {
-                cancel.grab_focus();
-            }
+        if self.drawn_on.get().is_some() {
+            self.place(false);
         }
     }
 
@@ -1362,33 +1360,63 @@ impl PowerUi {
         *self.lock_card.borrow_mut() = Some(host);
     }
 
-    /// Show (or refresh) the open dialog on the lock surface. False when
-    /// no lock surface took it, so the overlay window must.
-    fn present_on_lock(&self) -> bool {
-        let Some(host) = self.lock_card.borrow().clone() else {
-            return false;
-        };
-        let card = LockCard {
-            title: self.title.text().to_string(),
-            body: self.body.text().to_string(),
-            confirm: self
-                .confirm
-                .label()
-                .map(|l| l.to_string())
-                .unwrap_or_default(),
-        };
-        let shown = host(Some(card));
-        self.on_lock.set(shown);
-        shown
-    }
-
-    /// Take the confirmation off the lock surface.
-    fn hide_lock_card(&self) {
-        if self.on_lock.replace(false) {
-            if let Some(host) = self.lock_card.borrow().clone() {
+    /// Draw the open dialog where it can be seen: offered to the lock
+    /// screen every time, so it follows the session being locked, lock
+    /// surfaces that go and come back, and the unlock. `opening` a dialog
+    /// gives Cancel the focus, also over a dialog it replaces.
+    fn place(&self, opening: bool) -> DialogPlace {
+        let was = self.drawn_on.get();
+        let host = self.lock_card.borrow().clone();
+        let place = host.map_or(DialogPlace::Overlay, |host| {
+            if opening && was == Some(DialogPlace::LockScreen) {
                 host(None);
             }
+            host(Some(LockCard {
+                title: self.title.text().into(),
+                body: self.body.text().into(),
+                confirm: self.confirm.label().unwrap_or_default().into(),
+            }))
+        });
+        self.drawn_on.set(Some(place));
+        if place != DialogPlace::Overlay {
+            self.fade.hide_now();
+        } else if opening || was != Some(DialogPlace::Overlay) {
+            self.fade.present();
+            // Cancel holds the focus when the dialog opens, as in GNOME.
+            if let Some(cancel) = self.confirm.prev_sibling().and_downcast::<gtk::Button>() {
+                cancel.grab_focus();
+            }
         }
+        place
+    }
+
+    /// Take the closed dialog off the screen, wherever it is.
+    fn dismiss(&self) {
+        self.fade.hide();
+        self.drawn_on.set(None);
+        if let Some(host) = self.lock_card.borrow().clone() {
+            host(None);
+        }
+    }
+
+    /// Open Restart's dialog as the session manager's `Open` does.
+    #[cfg(test)]
+    pub fn open_restart(self: &Rc<Self>, seconds: u32) {
+        let content = Content {
+            action: Action::Restart,
+            update_restart: false,
+            updates: None,
+        };
+        assert!(self.ask_for(content, seconds, Vec::new(), false));
+    }
+
+    /// The open dialog's seconds left, and whether its overlay shows.
+    #[cfg(test)]
+    pub fn open_state(&self) -> (Option<u32>, bool) {
+        (
+            self.pending.get().map(|_| self.left.get()),
+            self.dialog.is_visible(),
+        )
     }
 
     /// The lock card's Cancel (or Escape).
@@ -1631,8 +1659,7 @@ impl PowerUi {
         self.stop_updates();
         let confirming = self.confirming.replace(false);
         let open = self.pending.take().is_some() || confirming;
-        self.fade.hide();
-        self.hide_lock_card();
+        self.dismiss();
         if open {
             self.emit("Canceled");
             self.emit("Closed");
@@ -1645,8 +1672,7 @@ impl PowerUi {
         self.stop_updates();
         let confirming = self.confirming.replace(false);
         let open = self.pending.take().is_some() || confirming;
-        self.fade.hide();
-        self.hide_lock_card();
+        self.dismiss();
         if open {
             self.emit("Closed");
         }
@@ -1667,8 +1693,7 @@ impl PowerUi {
     /// follows a pending update, and then the confirmation goes out.
     fn run_pending(self: &Rc<Self>, boot_menu: bool) {
         self.stop_updates();
-        self.fade.hide();
-        self.hide_lock_card();
+        self.dismiss();
         self.alt_capture.set(false);
         let Some(action) = self.pending.take() else {
             return;
@@ -1915,15 +1940,6 @@ fn open_args(params: &glib::Variant) -> Option<(u32, u32, Vec<String>)> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn unlock_with_card_up_falls_back_to_overlay() {
-        use super::lock_card_needs_overlay;
-        // Card on the lock surface, lock host gone after unlock: overlay.
-        assert!(lock_card_needs_overlay(true, false));
-        assert!(!lock_card_needs_overlay(true, true));
-        assert!(!lock_card_needs_overlay(false, false));
-    }
-
     use super::*;
     use std::io::BufRead;
     use std::os::unix::process::CommandExt;

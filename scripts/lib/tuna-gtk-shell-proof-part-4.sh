@@ -1185,7 +1185,7 @@ lockpow_dump() {
     shift
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lock-power-$lockpow_name.json" 20 "$@"
 }
-lockpow_log_lines=$(wc -l < "$POWER_LOG" 2>/dev/null || echo 0)
+lockpow_log_lines=$(wc -l <"$POWER_LOG")
 lockpow_dump default || fail G-LOCK-POWER-MENU "accessibility dump failed"
 hidden "$ARTIFACTS/a11y-lock-power-default.json" "Power" ||
     fail G-LOCK-POWER-MENU "the Power toggle showed with restart-enabled at its default"
@@ -1208,26 +1208,70 @@ end_dump_until lock-power-reopen 'any(.[]; .showing and .name == "Restart…")' 
 lockpow_dump restart --press "Restart…" || fail G-LOCK-POWER-MENU "could not press Restart…"
 # PowerUi::activate calls SessionManager.Reboot over D-Bus; the lock card opens
 # only when EndSessionDialog.Open returns.
-end_dump_until lock-power-restart 'any(.[]; .showing and (.name | test("automatically in")))' 10 ||
+end_dump_until lock-power-restart 'any(.[]; .showing and (.name | test("will restart automatically in")))' 10 ||
     fail G-LOCK-POWER-MENU "Restart… showed no confirmation on the lock screen"
 scrot "$ARTIFACTS/23d-lock-power-confirm.png" >/dev/null
+# $1 tag, $2 row, $3 the countdown's verb phrase: open the confirmation.
+lockpow_open() {
+    lockpow_dump "$1-power" --press "Power" || fail G-LOCK-POWER-MENU "$1: could not reopen the power rows"
+    end_dump_until "lock-power-$1-rows" "any(.[]; .showing and .name == \"$2\")" 5 ||
+        fail G-LOCK-POWER-MENU "$1: the power rows did not reopen"
+    lockpow_dump "$1-row" --press "$2" || fail G-LOCK-POWER-MENU "$1: could not press $2"
+    end_dump_until "lock-power-$1-card" "any(.[]; .showing and (.name | test(\"$3 automatically in\")))" 10 ||
+        fail G-LOCK-POWER-MENU "$1: $2 showed no '$3' confirmation on the lock screen"
+}
+# $1 tag, $2 what closed it: the confirmation is gone, still locked.
+lockpow_closed() {
+    end_dump_until "lock-power-$1-closed" '(any(.[]; .showing and (.name | test("automatically in"))) | not)' 5 ||
+        fail G-LOCK-POWER-MENU "$2 left the confirmation up"
+    cstate '.locked' "locked after $2" 5 || fail G-LOCK-POWER-MENU "$2 unlocked the session"
+}
+# $1 tag, $2 what closed it: and logind was asked for nothing.
+lockpow_cancelled() {
+    lockpow_closed "$1" "$2"
+    sleep 1
+    [ "$(wc -l <"$POWER_LOG")" -eq "$lockpow_log_lines" ] ||
+        fail G-LOCK-POWER-MENU "$2 still reached logind: $(tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG")"
+}
+# $1 tag, $2 what confirmed, $3 the logind method the manager must call.
+lockpow_confirmed() {
+    end=$(($(date +%s) + 10))
+    until tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG" | grep -q "^$3 True pid=$MANAGER_PID$"; do
+        [ "$(date +%s)" -le "$end" ] ||
+            fail G-LOCK-POWER-MENU "$2 did not have the session manager ask logind for $3: $(tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG")"
+        sleep 0.3
+    done
+    lockpow_closed "$1" "$2"
+    lockpow_log_lines=$(wc -l <"$POWER_LOG")
+}
+lockpow_lifts() { grep -c 'unlock-dialog ease to=prompt' "$LOG" || true; }
+# The card is modal: a click beside it, the wheel and a letter do not lift the
+# curtain, and Return is Cancel's, which holds the focus.
+lockpow_lifted=$(lockpow_lifts)
+xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1 click 5
+xdotool key a
+sleep 1
+end_dump_until lock-power-modal 'any(.[]; .showing and (.name | test("automatically in")))' 5 ||
+    fail G-LOCK-POWER-MENU "input beside the confirmation closed it"
+xdotool key Return
+lockpow_cancelled return "Return on the focused Cancel"
+[ "$(lockpow_lifts)" = "$lockpow_lifted" ] ||
+    fail G-LOCK-POWER-MENU "input while the confirmation was open lifted the curtain"
+lockpow_open cancel "Restart…" "will restart"
 lockpow_dump cancel --press "Cancel" || fail G-LOCK-POWER-MENU "could not press Cancel"
-end_dump_until lock-power-cancel '(any(.[]; .showing and (.name | test("automatically in"))) | not)' 5 ||
-    fail G-LOCK-POWER-MENU "the confirmation stayed after Cancel"
-cstate '.locked' "locked after Cancel" 5 || fail G-LOCK-POWER-MENU "Cancel unlocked the session"
-[ "$(wc -l < "$POWER_LOG" 2>/dev/null || echo 0)" -eq "$lockpow_log_lines" ] ||
-    fail G-LOCK-POWER-MENU "Cancel still reached logind: $(tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG")"
-# Escape also cancels the confirmation.
-lockpow_dump reopen2 --press "Power" || fail G-LOCK-POWER-MENU "could not reopen the power rows"
-end_dump_until lock-power-reopen2 'any(.[]; .showing and .name == "Restart…")' 5 ||
-    fail G-LOCK-POWER-MENU "the power rows did not reopen"
-lockpow_dump restart2 --press "Restart…" || fail G-LOCK-POWER-MENU "could not press Restart… again"
-end_dump_until lock-power-restart2 'any(.[]; .showing and (.name | test("automatically in")))' 10 ||
-    fail G-LOCK-POWER-MENU "Restart… showed no confirmation on the lock screen the second time"
+lockpow_cancelled cancel "Cancel"
+lockpow_open escape "Restart…" "will restart"
 xdotool key Escape
-end_dump_until lock-power-esc2 '(any(.[]; .showing and (.name | test("automatically in"))) | not)' 5 ||
-    fail G-LOCK-POWER-MENU "Escape left the confirmation up"
-cstate '.locked' "locked after confirmation Escape" 5 || fail G-LOCK-POWER-MENU "Escape unlocked the session"
+lockpow_cancelled escape "Escape"
+# Tab reaches the confirm button; each action confirms as itself.
+lockpow_open keyboard "Restart…" "will restart"
+xdotool key Tab
+sleep 0.3
+xdotool key Return
+lockpow_confirmed keyboard "Tab and Return" Reboot
+lockpow_open poweroff "Power Off…" "will power off"
+lockpow_dump poweroff --press "Power Off" || fail G-LOCK-POWER-MENU "could not confirm Power Off"
+lockpow_confirmed poweroff "Power Off" PowerOff
 # disable-log-out hides Power live.
 tuna_gsettings_set org.gnome.desktop.lockdown disable-log-out true
 end_dump_until lock-power-lockdown '(any(.[]; .showing and .name == "Power") | not)' 10 ||
@@ -1236,7 +1280,7 @@ tuna_gsettings_reset org.gnome.desktop.lockdown disable-log-out
 tuna_gsettings_reset org.gnome.desktop.screensaver restart-enabled
 end_dump_until lock-power-restored '(any(.[]; .showing and .name == "Power") | not)' 10 ||
     fail G-LOCK-POWER-MENU "Power stayed after restart-enabled was reset"
-pass G-LOCK-POWER-MENU "restart-enabled shows Power on the lock screen live; its Restart… and Power Off… rows open, Escape closes them, Restart… shows a lock-surface confirmation that Cancel and Escape dismiss without reaching logind, disable-log-out hides Power, and resetting restores"
+pass G-LOCK-POWER-MENU "restart-enabled shows Power on the lock screen live; its Restart… and Power Off… rows open and Escape closes them; each shows its own lock-surface countdown; the card is modal and Return, Cancel and Escape dismiss it without reaching logind; Tab and Return confirm Restart and Power Off confirms itself, through the session manager to logind; disable-log-out hides Power, and resetting restores"
 
 # GNOME's lock screen (ext-session-lock): a click lifts the curtain, a
 # wrong password is refused and the session stays locked, the right one
@@ -1520,6 +1564,58 @@ EOF
     tuna_gsettings_set org.gnome.desktop.interface locate-pointer false
     pass G-POINTER-TRACE-PRIVATE "D-Bus lock during an actual rendered frozen-clock ripple redacts cursor diagnostics; unlock retains no activity/history"
     lock_with_menu_gate
+    # An open end-session dialog follows the lock (#365): from its overlay
+    # window to the lock screen's card and, unlocked through PAM with the card
+    # up, back to the overlay, so its countdown is never out of sight.
+    lockpow_overlay='any((.layers // [])[]; .namespace == "tuna-shell-end-session")'
+    lockpow_countdown='any(.[]; .showing and (.name | test("will restart automatically in")))'
+    lockpow_log_lines=$(wc -l <"$POWER_LOG")
+    # Answered once the dialog is: in the background until then.
+    lockpow_reboot() {
+        gdbus call --session --timeout 120 --dest org.gnome.SessionManager --object-path /org/gnome/SessionManager \
+            --method org.gnome.SessionManager.Reboot >"$ARTIFACTS/lock-power-$1-reboot.log" 2>&1 &
+        lockpow_reboot_pid=$!
+    }
+    lockpow_reboot overlay
+    cstate "$lockpow_overlay" "end-session overlay" 10 ||
+        fail G-LOCK-POWER-UNLOCK "Reboot opened no dialog: $(cat "$ARTIFACTS/lock-power-overlay-reboot.log")"
+    gdbus call --session --timeout 60 --dest org.gnome.Shell --object-path /org/gnome/ScreenSaver \
+        --method org.gnome.ScreenSaver.Lock >"$ARTIFACTS/lock-power-lock.log" 2>&1 &
+    lockpow_lock_pid=$!
+    cstate ".locked and ($lockpow_overlay | not)" "locked over the dialog" 10 ||
+        fail G-LOCK-POWER-UNLOCK "the overlay dialog stayed behind the lock screen"
+    end_dump_until lock-power-moved "$lockpow_countdown" 5 ||
+        fail G-LOCK-POWER-UNLOCK "the open dialog did not move to the lock screen"
+    wait "$lockpow_lock_pid" || fail G-LOCK-POWER-UNLOCK "Lock failed: $(cat "$ARTIFACTS/lock-power-lock.log")"
+    manual_fade_off || fail G-LOCK-POWER-UNLOCK "the lock's lightbox did not light off"
+    xdotool key Escape
+    end_dump_until lock-power-moved-closed "$lockpow_countdown | not" 5 ||
+        fail G-LOCK-POWER-UNLOCK "Escape left the moved dialog up"
+    wait "$lockpow_reboot_pid" || true
+    # The card is modal, so the password is typed first and submitted by
+    # assistive technology once the card is up.
+    first_password_char=${UNLOCK_PASSWORD%"${UNLOCK_PASSWORD#?}"}
+    xdotool type --delay 30 "$first_password_char"
+    sleep 0.5
+    xdotool type --delay 30 "${UNLOCK_PASSWORD#?}"
+    lockpow_reboot card
+    end_dump_until lock-power-before-unlock "$lockpow_countdown" 10 ||
+        fail G-LOCK-POWER-UNLOCK "Reboot showed no confirmation on the lock screen"
+    cstate ".locked and ($lockpow_overlay | not)" "card, no overlay" 5 ||
+        fail G-LOCK-POWER-UNLOCK "the locked session opened the overlay dialog"
+    lockpow_dump submit --press "Submit" || fail G-LOCK-POWER-UNLOCK "could not submit the password"
+    cstate "(.locked | not) and ($lockpow_overlay)" "unlocked with the dialog on its overlay" 15 ||
+        fail G-LOCK-POWER-UNLOCK "unlocking through PAM with the confirmation up left no dialog on screen"
+    end_dump_until lock-power-after-unlock "$lockpow_countdown" 5 ||
+        fail G-LOCK-POWER-UNLOCK "the dialog shows no countdown after the unlock"
+    scrot "$ARTIFACTS/23e-lock-power-unlocked.png" >/dev/null
+    lockpow_dump unlocked-cancel --press "Cancel" || fail G-LOCK-POWER-UNLOCK "could not press Cancel after the unlock"
+    cstate "$lockpow_overlay | not" "dialog gone" 5 || fail G-LOCK-POWER-UNLOCK "Cancel left the dialog up after the unlock"
+    wait "$lockpow_reboot_pid" || true
+    sleep 1
+    [ "$(wc -l <"$POWER_LOG")" -eq "$lockpow_log_lines" ] ||
+        fail G-LOCK-POWER-UNLOCK "a cancelled Restart reached logind: $(tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG")"
+    pass G-LOCK-POWER-UNLOCK "an open Restart dialog moves from its overlay to the lock screen when the session locks and back when PAM unlocks it; Escape and Cancel end it without reaching logind"
     # Reduced Motion keeps GNOME's opacity change and drops the slide.
     tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
     cstate '.motion_policy == "fade-only"' "reduced curtain" ||

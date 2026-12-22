@@ -31,6 +31,7 @@ use crate::lock_curtain::{self, Curtain, Page, Source};
 use crate::lock_notifications::{LockEntry, MediaActions, MediaEntry, NotificationsBox};
 use crate::lock_wiggle::Wiggle;
 use crate::logic;
+use crate::power::DialogPlace;
 
 /// GNOME's touchpad settings, whose `natural-scroll` turns a swipe's
 /// deltas round (swipeTracker.js `TouchpadSwipeGesture`); `None` without
@@ -130,7 +131,8 @@ struct Screen {
     /// Toggle that opens the in-surface Restart…/Power Off… rows.
     power_toggle: gtk::ToggleButton,
     power_rows: gtk::Box,
-    /// The end-session confirmation drawn inside the lock surface.
+    /// The end-session confirmation drawn inside the lock surface, over
+    /// a shade that covers the rest of it.
     card: gtk::Box,
     card_title: gtk::Label,
     card_body: gtk::Label,
@@ -139,23 +141,35 @@ struct Screen {
     auth_menu: AuthMenu,
 }
 
-/// What Escape does on the lock screen, most local first: an open
-/// confirmation card is cancelled, then open power rows are closed, then
-/// the prompt is cancelled; otherwise the key goes on as any key.
+/// What a key does while the confirmation card is open. The card is
+/// modal, as GNOME's dialog is: no key reaches the curtain or the prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LockEscape {
-    CancelCard,
-    ClosePowerRows,
-    Other,
+enum CardKey {
+    Cancel,
+    /// To the other of the card's two buttons, whichever way.
+    OtherButton,
+    /// The focused button takes it.
+    Press,
+    Ignore,
 }
 
-fn lock_escape(card_open: bool, rows_open: bool) -> LockEscape {
-    if card_open {
-        LockEscape::CancelCard
-    } else if rows_open {
-        LockEscape::ClosePowerRows
-    } else {
-        LockEscape::Other
+fn card_key(key: gtk::gdk::Key) -> CardKey {
+    use gtk::gdk::Key;
+    match key {
+        Key::Escape => CardKey::Cancel,
+        Key::Tab
+        | Key::KP_Tab
+        | Key::ISO_Left_Tab
+        | Key::Left
+        | Key::Right
+        | Key::Up
+        | Key::Down
+        | Key::KP_Left
+        | Key::KP_Right
+        | Key::KP_Up
+        | Key::KP_Down => CardKey::OtherButton,
+        Key::Return | Key::KP_Enter | Key::ISO_Enter | Key::space | Key::KP_Space => CardKey::Press,
+        _ => CardKey::Ignore,
     }
 }
 
@@ -245,6 +259,30 @@ impl AuthMenu {
 }
 
 impl Screen {
+    /// Show or refresh the end-session confirmation, Cancel holding the
+    /// focus as it opens; `None` hides it and lets the prompt have the
+    /// focus back.
+    fn show_card(&self, card: Option<&crate::power::LockCard>) {
+        let was_open = self.card.is_visible();
+        let Some(card) = card else {
+            self.card.set_visible(false);
+            if was_open
+                && self.curtain.active() == Page::Prompt
+                && self.entry.current().is_sensitive()
+            {
+                self.entry.focus();
+            }
+            return;
+        };
+        self.card_title.set_text(&card.title);
+        self.card_body.set_text(&card.body);
+        self.card_confirm.set_label(&card.confirm);
+        if !was_open {
+            self.card.set_visible(true);
+            self.card_cancel.grab_focus();
+        }
+    }
+
     /// Show the shared prompt state on this monitor.
     fn apply(&self, view: &View) {
         self.entry.set_secret(view.secret);
@@ -348,6 +386,9 @@ pub struct LockUi {
     user_switch: Option<Rc<crate::user_switch::Availability>>,
     /// The session's power plumbing for the lock-screen power rows.
     power_ui: RefCell<Option<Rc<crate::power::PowerUi>>>,
+    /// The open end-session confirmation, for a lock screen that comes up
+    /// while it is open (a monitor plugged in, a lock granted again).
+    open_card: RefCell<Option<crate::power::LockCard>>,
 }
 
 impl LockUi {
@@ -384,6 +425,7 @@ impl LockUi {
             media: RefCell::new(None),
             user_switch: (!crate::power::is_nested()).then(crate::user_switch::Availability::new),
             power_ui: RefCell::new(None),
+            open_card: RefCell::new(None),
         });
         if let Some(settings) = crate::power::restart_settings() {
             use gio::prelude::SettingsExt;
@@ -797,7 +839,7 @@ impl LockUi {
         self.drive(|auth, port| auth.select(port, service));
         for screen in self.screens.borrow().iter() {
             if screen.curtain.active() == Page::Prompt && screen.entry.current().is_sensitive() {
-                screen.entry.focus();
+                self.focus_entry(&screen.entry);
             }
         }
     }
@@ -848,7 +890,7 @@ impl LockUi {
                     Effect::Focus => {
                         for screen in screens.iter() {
                             if view.sensitive && screen.curtain.active() == Page::Prompt {
-                                screen.entry.focus();
+                                self.focus_entry(&screen.entry);
                             }
                         }
                     }
@@ -907,34 +949,48 @@ impl LockUi {
     pub fn set_power_ui(self: &Rc<Self>, power_ui: Rc<crate::power::PowerUi>) {
         let weak = Rc::downgrade(self);
         power_ui.set_lock_card_host(Rc::new(move |card| {
-            weak.upgrade().is_some_and(|ui| ui.set_card(card))
+            weak.upgrade()
+                .map_or(DialogPlace::Overlay, |ui| ui.set_card(card))
         }));
         *self.power_ui.borrow_mut() = Some(power_ui);
         self.sync_power_menu();
     }
 
     /// Show, refresh or hide the end-session confirmation on every lock
-    /// surface. False when there is no lock surface to carry it.
-    fn set_card(&self, card: Option<crate::power::LockCard>) -> bool {
+    /// surface, and say where it is seen.
+    fn set_card(&self, card: Option<crate::power::LockCard>) -> DialogPlace {
         let screens = self.screens.borrow();
-        if screens.is_empty() {
-            return false;
+        let place = if !screens.is_empty() {
+            DialogPlace::LockScreen
+        } else if self.wants_lock.get() {
+            DialogPlace::Nowhere
+        } else {
+            DialogPlace::Overlay
+        };
+        *self.open_card.borrow_mut() = card.filter(|_| place != DialogPlace::Overlay);
+        let card = self.open_card.borrow();
+        if card.is_some() && !self.card_open() {
+            self.close_power_rows();
         }
         for screen in screens.iter() {
-            match &card {
-                Some(card) => {
-                    screen.card_title.set_text(&card.title);
-                    screen.card_body.set_text(&card.body);
-                    screen.card_confirm.set_label(&card.confirm);
-                    if !screen.card.is_visible() {
-                        screen.card.set_visible(true);
-                        screen.card_cancel.grab_focus();
-                    }
-                }
-                None => screen.card.set_visible(false),
-            }
+            screen.show_card(card.as_ref());
         }
-        card.is_some()
+        place
+    }
+
+    /// The prompt's entry takes the focus, unless the confirmation card
+    /// is open and holds it.
+    fn focus_entry(&self, entry: &PromptEntry) {
+        if !self.card_open() {
+            entry.focus();
+        }
+    }
+
+    fn cancel_card(&self) {
+        let power = self.power_ui.borrow().clone();
+        if let Some(power) = power {
+            power.cancel_from_lock();
+        }
     }
 
     fn card_open(&self) -> bool {
@@ -1029,7 +1085,7 @@ impl LockUi {
         self.close_power_rows();
         curtain.show_page(Page::Prompt);
         self.drive(|auth, port| auth.show_prompt(port, preemptive.is_some()));
-        entry.focus();
+        self.focus_entry(entry);
         if let Some(c) = preemptive {
             // `startPreemptiveInput(unichar)`: inserted after the reset, at
             // the end of whatever the reset kept.
@@ -1260,49 +1316,6 @@ impl LockUi {
         bar.set_valign(gtk::Align::Start);
         overlay.add_overlay(&bar);
         overlay.add_overlay(&power_rows);
-        // End-session confirmation drawn inside the lock surface: the
-        // overlay-layer dialog is not drawn while the session is locked.
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        card.add_css_class("unlock-power-card");
-        card.set_halign(gtk::Align::Center);
-        card.set_valign(gtk::Align::Center);
-        card.set_visible(false);
-        let card_title = gtk::Label::new(None);
-        card_title.add_css_class("message-dialog-title");
-        card_title.set_wrap(true);
-        let card_body = gtk::Label::new(None);
-        card_body.add_css_class("message-dialog-description");
-        card_body.set_wrap(true);
-        let card_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        card_buttons.set_halign(gtk::Align::End);
-        let card_cancel = gtk::Button::with_label("Cancel");
-        let card_confirm = gtk::Button::with_label("Confirm");
-        card_confirm.add_css_class("destructive-action");
-        card_buttons.append(&card_cancel);
-        card_buttons.append(&card_confirm);
-        card.append(&card_title);
-        card.append(&card_body);
-        card.append(&card_buttons);
-        {
-            let weak = Rc::downgrade(self);
-            card_cancel.connect_clicked(move |_| {
-                if let Some(ui) = weak.upgrade() {
-                    if let Some(power) = ui.power_ui.borrow().clone() {
-                        power.cancel_from_lock();
-                    }
-                }
-            });
-            let weak = Rc::downgrade(self);
-            card_confirm.connect_clicked(move |_| {
-                if let Some(ui) = weak.upgrade() {
-                    let power = ui.power_ui.borrow().clone();
-                    if let Some(power) = power {
-                        power.confirm_from_lock();
-                    }
-                }
-            });
-        }
-        overlay.add_overlay(&card);
         // unlockDialog.js `_otherUserButton`: bottom right (bottom left in
         // RTL), one button's size in from both edges (UnlockDialogLayout),
         // faded with the prompt and reachable only while the prompt is the
@@ -1406,6 +1419,53 @@ impl LockUi {
                 widget.add_controller(focus);
             }
         }
+        // End-session confirmation drawn inside the lock surface: the
+        // overlay-layer dialog is not drawn while the session is locked.
+        // Last, over everything else on the surface: its shade keeps
+        // clicks from what is under it (GNOME's modal lightbox).
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        card.add_css_class("unlock-power-shade");
+        card.set_visible(false);
+        let card_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        card_box.add_css_class("unlock-power-card");
+        card_box.set_halign(gtk::Align::Center);
+        card_box.set_valign(gtk::Align::Center);
+        card_box.set_vexpand(true);
+        card.append(&card_box);
+        let card_title = gtk::Label::new(None);
+        card_title.add_css_class("message-dialog-title");
+        card_title.set_wrap(true);
+        let card_body = gtk::Label::new(None);
+        card_body.add_css_class("message-dialog-description");
+        card_body.set_wrap(true);
+        let card_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        card_buttons.set_halign(gtk::Align::End);
+        let card_cancel = gtk::Button::with_label("Cancel");
+        let card_confirm = gtk::Button::with_label("Confirm");
+        card_confirm.add_css_class("destructive-action");
+        card_buttons.append(&card_cancel);
+        card_buttons.append(&card_confirm);
+        card_box.append(&card_title);
+        card_box.append(&card_body);
+        card_box.append(&card_buttons);
+        {
+            let weak = Rc::downgrade(self);
+            card_cancel.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.cancel_card();
+                }
+            });
+            let weak = Rc::downgrade(self);
+            card_confirm.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    let power = ui.power_ui.borrow().clone();
+                    if let Some(power) = power {
+                        power.confirm_from_lock();
+                    }
+                }
+            });
+        }
+        overlay.add_overlay(&card);
         window.set_child(Some(&overlay));
 
         // Vertical placement: GNOME puts the stack a third of the way
@@ -1493,23 +1553,30 @@ impl LockUi {
                 show_prompt.clone(),
             );
             let menu = auth_menu.clone();
+            let (card_cancel, card_confirm) = (card_cancel.clone(), card_confirm.clone());
             keys.connect_key_pressed(move |controller, key, _, _| {
-                if key == gtk::gdk::Key::Escape {
-                    if let Some(ui) = weak.upgrade() {
-                        match lock_escape(ui.card_open(), ui.rows_open()) {
-                            LockEscape::CancelCard => {
-                                let power = ui.power_ui.borrow().clone();
-                                if let Some(power) = power {
-                                    power.cancel_from_lock();
-                                }
-                                return glib::Propagation::Stop;
+                if let Some(ui) = weak.upgrade() {
+                    if ui.card_open() {
+                        let focused = [&card_cancel, &card_confirm]
+                            .into_iter()
+                            .find(|button| button.is_focus());
+                        match (card_key(key), focused) {
+                            (CardKey::Cancel, _) => ui.cancel_card(),
+                            (CardKey::Press, Some(_)) => return glib::Propagation::Proceed,
+                            (CardKey::OtherButton, Some(button)) if *button == card_cancel => {
+                                card_confirm.grab_focus();
                             }
-                            LockEscape::ClosePowerRows => {
-                                ui.close_power_rows();
-                                return glib::Propagation::Stop;
+                            (CardKey::OtherButton | CardKey::Press, _) => {
+                                card_cancel.grab_focus();
                             }
-                            LockEscape::Other => {}
+                            (CardKey::Ignore, _) => {}
                         }
+                        return glib::Propagation::Stop;
+                    }
+                    // Open power rows take Escape, as a popup menu does.
+                    if key == gtk::gdk::Key::Escape && ui.rows_open() {
+                        ui.close_power_rows();
+                        return glib::Propagation::Stop;
                     }
                 }
                 // An open Login Options takes Escape first, as GNOME's
@@ -1595,8 +1662,12 @@ impl LockUi {
             let (weak, curtain, show_prompt) =
                 (Rc::downgrade(self), curtain.clone(), show_prompt.clone());
             click.connect_released(move |_, _, _, _| {
-                // A click elsewhere dismisses the open power rows first.
                 if let Some(ui) = weak.upgrade() {
+                    // The confirmation card is modal.
+                    if ui.card_open() {
+                        return;
+                    }
+                    // A click elsewhere dismisses the open power rows first.
                     if ui.rows_open() {
                         ui.close_power_rows();
                         return;
@@ -1656,6 +1727,10 @@ impl LockUi {
                         return;
                     };
                     if !dragging.get() {
+                        // The confirmation card is modal: no new swipe.
+                        if weak.upgrade().is_some_and(|ui| ui.card_open()) {
+                            return;
+                        }
                         let Some(page) = curtain.swipe_begin(Source::Drag) else {
                             // A touchpad swipe has the curtain.
                             return;
@@ -1680,6 +1755,7 @@ impl LockUi {
                     curtain.clone(),
                     entry.clone(),
                 );
+                let weak = Rc::downgrade(self);
                 drag.connect_drag_end(move |gesture, _, _| {
                     let time = gesture.current_event_time();
                     let Some(pan) = pan.borrow_mut().take() else {
@@ -1690,7 +1766,9 @@ impl LockUi {
                     }
                     let velocity = -pan.velocity(time);
                     if curtain.swipe_end(velocity, distance.get(), false) == Some(Page::Prompt) {
-                        entry.focus();
+                        if let Some(ui) = weak.upgrade() {
+                            ui.focus_entry(&entry);
+                        }
                     }
                 });
             }
@@ -1711,13 +1789,17 @@ impl LockUi {
         let touchpad_step = {
             let (weak, curtain, entry) = (Rc::downgrade(self), curtain.clone(), entry.clone());
             move |source: Source, step: lock_curtain::Step| {
+                let Some(ui) = weak.upgrade() else { return };
+                // The confirmation card is modal: no new swipe, while one
+                // under way still settles.
+                if matches!(step, lock_curtain::Step::Begin { .. }) && ui.card_open() {
+                    return;
+                }
                 let begin = || {
-                    if let Some(ui) = weak.upgrade() {
-                        ui.drive(|auth, port| auth.show_prompt(port, false));
-                    }
+                    ui.drive(|auth, port| auth.show_prompt(port, false));
                 };
                 if curtain.touchpad(source, step, begin) == Some(Page::Prompt) {
-                    entry.focus();
+                    ui.focus_entry(&entry);
                 }
             }
         };
@@ -1777,6 +1859,7 @@ impl LockUi {
                     gesture.clone(),
                     touchpad_step.clone(),
                 );
+                let weak = Rc::downgrade(self);
                 scroll.connect_scroll(move |controller, dx, dy| {
                     if controller.unit() != gtk::gdk::ScrollUnit::Wheel {
                         // `canHandleEvent`: finger scrolls only.
@@ -1789,6 +1872,11 @@ impl LockUi {
                         let time = controller.current_event_time();
                         let step = gesture.borrow_mut().scroll(dx, dy, time);
                         touchpad_step(Source::Scroll, step);
+                        return glib::Propagation::Stop;
+                    }
+                    // The confirmation card is modal.
+                    if weak.upgrade().is_some_and(|ui| ui.card_open()) {
+                        wheel.set(0.0);
                         return glib::Propagation::Stop;
                     }
                     let steps = wheel.get() + dy;
@@ -1829,9 +1917,9 @@ impl LockUi {
                     // can type immediately. Already-focused entries
                     // are unaffected.
                     if page == Page::Prompt {
-                        if let Some(entry) = entry.upgrade() {
+                        if let (Some(ui), Some(entry)) = (weak.upgrade(), entry.upgrade()) {
                             if entry.current().is_sensitive() {
-                                entry.focus();
+                                ui.focus_entry(&entry);
                             }
                         }
                     }
@@ -1940,6 +2028,7 @@ impl LockUi {
                 .auth_menu
                 .apply(&auth.mechanisms(&self.port), auth.selected());
         }
+        screen.show_card(self.open_card.borrow().as_ref());
         self.screens.borrow_mut().push(screen);
         self.sync_power_menu();
         window
@@ -2437,6 +2526,148 @@ mod auth_transport_ui_tests {
         None
     }
 
+    /// The window's own controller of a type (the last one added).
+    fn controller<T: IsA<gtk::glib::Object>>(window: &gtk::Window) -> T {
+        let all = window.observe_controllers();
+        (0..all.n_items())
+            .find_map(|i| all.item(i)?.downcast::<T>().ok())
+            .expect("the lock window has the controller")
+    }
+
+    fn press(window: &gtk::Window, key: gtk::gdk::Key) -> bool {
+        use gtk::glib::translate::IntoGlib;
+        controller::<gtk::EventControllerKey>(window).emit_by_name::<bool>(
+            "key-pressed",
+            &[&key.into_glib(), &0u32, &gtk::gdk::ModifierType::empty()],
+        )
+    }
+
+    fn click(window: &gtk::Window) {
+        controller::<gtk::GestureClick>(window)
+            .emit_by_name::<()>("released", &[&1i32, &5.0f64, &5.0f64]);
+    }
+
+    fn wheel_down(window: &gtk::Window) {
+        controller::<gtk::EventControllerScroll>(window)
+            .emit_by_name::<bool>("scroll", &[&0.0f64, &1.0f64]);
+    }
+
+    /// The end-session confirmation on the lock screen (#365), with the
+    /// production dialog behind it: modal for keys, clicks and the wheel;
+    /// its countdown never runs unseen while the lock surfaces are gone;
+    /// and it moves to and from the overlay window as the session is
+    /// unlocked and locked.
+    #[test]
+    #[ignore = "requires owned Xvfb/private D-Bus and explicit lock power-card admission"]
+    fn actual_gtk_power_card_is_modal_and_follows_the_lock() {
+        use gtk::gdk::Key;
+        assert_eq!(
+            std::env::var("TUNA_REQUIRE_LOCK_POWER_CARD").as_deref(),
+            Ok("1")
+        );
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+            false, false, 1.0,
+        ));
+        let calls = Rc::new(Calls::default());
+        let (ui, window) = lock_ui(&calls);
+        ui.wants_lock.set(true);
+        let app = gtk::Application::new(
+            Some("org.tuna.LockPowerCardProof"),
+            gtk::gio::ApplicationFlags::NON_UNIQUE,
+        );
+        app.register(gio::Cancellable::NONE).unwrap();
+        let power = crate::power::PowerUi::new(&app, Rc::new(|| {}));
+        ui.set_power_ui(power.clone());
+        let pump = |ms| pump_until(Duration::from_millis(ms), || false);
+        let parts = || {
+            let screens = ui.screens.borrow();
+            let s = screens.last().expect("a lock screen");
+            (
+                s.card.clone(),
+                s.card_cancel.clone(),
+                s.card_confirm.clone(),
+                s.curtain.clone(),
+            )
+        };
+
+        // Modal: only the card's own keys do anything.
+        power.open_restart(60);
+        let (card, cancel, confirm, curtain) = parts();
+        assert!(card.is_visible() && cancel.is_focus());
+        assert!(!power.open_state().1, "no overlay behind the lock");
+        assert!(press(&window, Key::a));
+        click(&window);
+        wheel_down(&window);
+        assert_eq!(curtain.active(), Page::Clock, "input lifted the curtain");
+        assert!(press(&window, Key::Tab) && confirm.is_focus());
+        assert!(press(&window, Key::Tab) && cancel.is_focus());
+        assert!(!press(&window, Key::Return), "Return is Cancel's to take");
+        assert_eq!(curtain.active(), Page::Clock);
+        // A prompt that comes up by itself leaves Cancel the focus, and
+        // has it once the card is gone.
+        curtain.show_page(Page::Prompt);
+        assert!(cancel.is_focus(), "the prompt took the card's focus");
+        cancel.emit_clicked();
+        assert!(!card.is_visible());
+        assert_eq!(power.open_state().0, None);
+        let entry = ui.screens.borrow()[0].entry.clone();
+        assert!(entry.has_focus(), "the prompt has its focus back");
+        curtain.show_page(Page::Clock);
+
+        // Lock surfaces gone, the session still locked: the countdown
+        // waits, and the card is on the next lock screen at once.
+        power.open_restart(2);
+        ui.release_screens();
+        pump(3500);
+        assert_eq!(
+            power.open_state(),
+            (Some(2), false),
+            "the countdown ran with nothing on screen"
+        );
+        let window = ui.screen(None, None);
+        window.present();
+        assert!(parts().0.is_visible(), "the card came back");
+        assert!(press(&window, Key::Escape));
+        assert_eq!(power.open_state().0, None);
+
+        // Unlocked with the card up: the overlay window has the dialog.
+        power.open_restart(60);
+        assert!(!power.open_state().1);
+        ui.release_screens();
+        ui.wants_lock.set(false);
+        assert!(
+            pump_until(Duration::from_secs(3), || power.open_state().1),
+            "no dialog after the unlock"
+        );
+        // Locked with the overlay up: back on the lock screen.
+        ui.wants_lock.set(true);
+        let window = ui.screen(None, None);
+        window.present();
+        let (card, _, confirm, curtain) = parts();
+        assert!(pump_until(Duration::from_secs(3), || card.is_visible()));
+        assert!(!power.open_state().1, "the overlay stayed behind the lock");
+        assert!(power.open_state().0.is_some());
+        confirm.emit_clicked();
+        assert!(!card.is_visible());
+        assert_eq!(power.open_state().0, None, "confirmed");
+
+        // Control: without the card the same input lifts the curtain.
+        assert_eq!(curtain.active(), Page::Clock);
+        click(&window);
+        assert_eq!(curtain.active(), Page::Prompt);
+        curtain.show_page(Page::Clock);
+        wheel_down(&window);
+        assert_eq!(curtain.active(), Page::Prompt);
+        curtain.show_page(Page::Clock);
+        assert!(press(&window, Key::a));
+        assert_eq!(curtain.active(), Page::Prompt);
+        println!(
+            "LOCK-POWER-CARD pass the lock screen's confirmation keeps keys, clicks and the wheel from the prompt; its countdown waits while no lock surface shows it; it moves to the overlay on unlock and back on lock"
+        );
+    }
+
     /// #1122: a settled lock screen asks its frame clock for nothing, so
     /// the session owes it no frame callbacks while it sits (blanked or
     /// not), and the clock and prompt still sit a third of the way down.
@@ -2553,14 +2784,21 @@ mod lock_retry_tests {
 
 #[cfg(test)]
 mod lock_power_tests {
-    use super::{lock_escape, LockEscape};
+    use super::{card_key, CardKey};
 
     #[test]
-    fn escape_closes_the_most_local_power_surface_first() {
-        assert_eq!(lock_escape(true, true), LockEscape::CancelCard);
-        assert_eq!(lock_escape(true, false), LockEscape::CancelCard);
-        assert_eq!(lock_escape(false, true), LockEscape::ClosePowerRows);
-        assert_eq!(lock_escape(false, false), LockEscape::Other);
+    fn an_open_card_keeps_every_key_from_the_prompt() {
+        use super::gtk::gdk::Key;
+        assert_eq!(card_key(Key::Escape), CardKey::Cancel);
+        for key in [Key::Return, Key::KP_Enter, Key::space] {
+            assert_eq!(card_key(key), CardKey::Press);
+        }
+        for key in [Key::Tab, Key::ISO_Left_Tab, Key::Left, Key::Right] {
+            assert_eq!(card_key(key), CardKey::OtherButton);
+        }
+        for key in [Key::a, Key::BackSpace, Key::Shift_L, Key::F4] {
+            assert_eq!(card_key(key), CardKey::Ignore);
+        }
     }
 
     #[test]
@@ -2568,6 +2806,7 @@ mod lock_power_tests {
         let css = include_str!("style.css");
         for selector in [
             "window.tuna-lock .unlock-power-rows",
+            "window.tuna-lock .unlock-power-shade",
             "window.tuna-lock .unlock-power-card",
         ] {
             assert!(
