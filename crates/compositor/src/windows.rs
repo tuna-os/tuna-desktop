@@ -1612,6 +1612,7 @@ impl WindowManager {
             "column_animations",
             self.column_animations.contains_key(&id),
         );
+        check("mosaic_springs", self.mosaic_springs(id));
         check("strip_hints", self.strip_hints.contains_key(&id));
         check(
             "strip_resize_heights",
@@ -2448,6 +2449,9 @@ impl WindowManager {
                     .saturating_add(drawn.loc.y.saturating_sub(target.loc.y));
             }
             return geometry;
+        }
+        if let Some(drawn) = self.mosaic_drawn(id, geometry) {
+            return drawn;
         }
         let mut geometry = self.strip_shifted(id, geometry);
         if let Some(PointerGrab::StripMove {
@@ -4279,6 +4283,7 @@ impl WindowManager {
         }
         self.stacking.retain(|other| *other != id);
         self.scroll_dialogs.remove(&id);
+        self.mosaic_land(id);
         if let Some(column) = column {
             self.settle_strip_column(column);
         }
@@ -5186,6 +5191,7 @@ impl WindowManager {
     ) {
         self.settle(id);
         self.let_go_osk_slide(id);
+        self.mosaic_let_go(id);
         if self.mode == SessionMode::Scroll {
             if let Some(owner) = self.strip_pointer_owner(state, id, button) {
                 let geometry_start = self.shifted(id, self.windows[&id].geometry);
@@ -5410,6 +5416,7 @@ impl WindowManager {
     ) {
         self.settle(id);
         self.let_go_osk_slide(id);
+        self.mosaic_let_go(id);
         if self.mode == SessionMode::Scroll {
             let Some(edges) = self.strip_resize_edges(id, edges) else {
                 return;
@@ -9229,6 +9236,7 @@ impl WindowManager {
     pub fn set_motion_allowed(&mut self, enabled: bool) {
         self.animations_enabled = enabled;
         if !enabled {
+            self.mosaic_land_all();
             self.snap_strip_view();
             for animation in self.column_animations.values_mut() {
                 animation.step(0.0, false);

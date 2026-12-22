@@ -38,6 +38,10 @@
 //! - While the user moves or resizes a window Mosaic waits; when the
 //!   grab ends it arranges again, so a dragged window drops back into
 //!   its place (drag to rearrange is a later slice).
+//! - Moves and resizes spring (#2035): the geometry is at its target at
+//!   once, and only where the window is drawn trails it, on scroll mode's
+//!   springs. A window joining the arrangement appears in its place.
+//!   Without motion (Reduced Motion, `enable-animations` off) all snap.
 //! - Scroll mode wins: while the strip is on Mosaic does nothing.
 //! - One work area, the primary output's, as scroll mode's one strip.
 //!   Windows on the other outputs are left alone.
@@ -60,6 +64,7 @@ pub const STASH_WIDTH: i32 = 256;
 
 /// The gap between stashed slots, and between them and the work area.
 const STASH_GAP: i32 = 8;
+use crate::animation::ColumnSpring;
 use crate::mosaic_layout::{self, Rect, Tile};
 use crate::state::WindowUpdate;
 use crate::State;
@@ -123,6 +128,11 @@ pub(super) struct Mosaic {
     moved: BTreeMap<u64, Moved>,
     /// The workspace moves waiting out [`MOVE_DEBOUNCE`], the next first.
     pending: Vec<Pending>,
+    /// The windows drawn on their way to where Mosaic put them.
+    springs: HashMap<u64, ColumnSpring>,
+    /// Frames drawn with a window short of its place, for the state
+    /// snapshot.
+    spring_frames: u64,
 }
 
 /// How long a window must not fit (or fit again) before it moves to
@@ -256,6 +266,154 @@ impl WindowManager {
         self.mosaic.enabled && self.mode != SessionMode::Scroll
     }
 
+    /// Whether a window is still drawn on its way to its place.
+    pub fn mosaic_animating(&self) -> bool {
+        !self.mosaic.springs.is_empty()
+    }
+
+    /// Whether window `id` is springing to its place.
+    pub(super) fn mosaic_springs(&self, id: u64) -> bool {
+        self.mosaic.springs.contains_key(&id)
+    }
+
+    /// Land `id`: it is drawn at its geometry from now on.
+    pub(super) fn mosaic_land(&mut self, id: u64) {
+        self.mosaic.springs.remove(&id);
+    }
+
+    /// Land every window, as when motion is turned off.
+    pub(super) fn mosaic_land_all(&mut self) {
+        self.mosaic.springs.clear();
+    }
+
+    /// The user grabs `id`: it stops where it is drawn, so it stays under
+    /// the pointer.
+    pub(super) fn mosaic_let_go(&mut self, id: u64) {
+        let drawn = self.mosaic_drawn(id, Rectangle::default());
+        if self.mosaic.springs.remove(&id).is_none() {
+            return;
+        }
+        if let (Some(drawn), Some(window)) = (drawn, self.windows.get_mut(&id)) {
+            window.geometry.loc = drawn.loc;
+        }
+    }
+
+    /// Advance the springs `dt` seconds, once per frame; true while any
+    /// window is still short of its place. A spring whose target changed
+    /// restarts from where the window is drawn, at its current speed.
+    pub fn step_mosaic(&mut self, dt: f64) -> bool {
+        if self.mosaic.springs.is_empty() {
+            return false;
+        }
+        let animate = self.animations_enabled && self.mode != SessionMode::Scroll;
+        let windows = &self.windows;
+        self.mosaic.springs.retain(|id, spring| {
+            let Some(window) = windows
+                .get(id)
+                .filter(|w| animate && w.layout == WindowLayout::Floating)
+            else {
+                return false;
+            };
+            if spring.to != window.geometry {
+                spring.retarget(window.geometry);
+                return true;
+            }
+            spring.step(dt, true)
+        });
+        if !self.mosaic.springs.is_empty() {
+            self.mosaic.spring_frames += 1;
+        }
+        // The window under a resting pointer may have changed.
+        self.pointer_scene_dirty.set(true);
+        !self.mosaic.springs.is_empty()
+    }
+
+    /// Where `id`, at `geometry`, is drawn while it springs to its place;
+    /// a dialog keeps its offset from the window it is over. `None` when
+    /// nothing moves it.
+    pub(super) fn mosaic_drawn(
+        &self,
+        id: u64,
+        geometry: Rectangle<i32, Logical>,
+    ) -> Option<Rectangle<i32, Logical>> {
+        if self.mosaic.springs.is_empty() || self.mode == SessionMode::Scroll {
+            return None;
+        }
+        let floating = |id: u64| {
+            self.windows
+                .get(&id)
+                .filter(|w| w.layout == WindowLayout::Floating)
+        };
+        floating(id)?;
+        if let Some(spring) = self.mosaic.springs.get(&id) {
+            return Some(spring.value());
+        }
+        let mut current = id;
+        // Bounded: a parent cycle a client builds cannot spin here.
+        for _ in 0..8 {
+            current = self.transient_parent(current)?;
+            if let Some(spring) = self.mosaic.springs.get(&current) {
+                let lag = spring.value().loc - floating(current)?.geometry.loc;
+                return Some(Rectangle::new(geometry.loc + lag, geometry.size));
+            }
+        }
+        None
+    }
+
+    /// How much to scale `id`, whose client committed `committed`, to draw
+    /// it at `drawn` while it springs to its place; `None` when it does not.
+    pub fn mosaic_scale(
+        &self,
+        id: u64,
+        drawn: Size<i32, Logical>,
+        committed: Size<i32, Logical>,
+    ) -> Option<(f64, f64)> {
+        let springs = self.mosaic_springs(id)
+            && self.mode != SessionMode::Scroll
+            && self.window_layout(id) == Some(WindowLayout::Floating);
+        (springs && committed.w > 0 && committed.h > 0).then(|| {
+            (
+                f64::from(drawn.w) / f64::from(committed.w),
+                f64::from(drawn.h) / f64::from(committed.h),
+            )
+        })
+    }
+
+    /// Where every window of the last arrangement is drawn: each springs
+    /// from there to its place in the next one. Windows that join (just
+    /// opened or restored) are not in it, nor is one whose size-change
+    /// transition already draws its way.
+    fn mosaic_departing(&self) -> Vec<(u64, Rectangle<i32, Logical>)> {
+        let Some(last) = self
+            .mosaic
+            .last
+            .as_ref()
+            .filter(|_| self.animations_enabled)
+        else {
+            return Vec::new();
+        };
+        last.tiled
+            .iter()
+            .chain(&last.overflow)
+            .filter(|id| !self.size_changes.holds(**id))
+            .filter_map(|id| Some((*id, self.render_geometry(*id)?)))
+            .collect()
+    }
+
+    /// Start a spring for every window no longer drawn at its place. The
+    /// first frame ([`Self::step_mosaic`]) points it there, so the time
+    /// since the last frame does not count.
+    fn mosaic_depart(&mut self, departing: Vec<(u64, Rectangle<i32, Logical>)>) {
+        for (id, from) in departing {
+            if self.geometry(id).is_some_and(|to| to != from) {
+                self.mosaic
+                    .springs
+                    .entry(id)
+                    .or_insert_with(|| ColumnSpring::new(from, from));
+            }
+        }
+    }
+
     /// The last arrangement, for `TUNA_COMPOSITOR_STATE`.
     pub fn mosaic_summary(&self) -> serde_json::Value {
         let last = self.mosaic.last.as_ref();
@@ -288,6 +446,17 @@ impl WindowManager {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default(),
+            "drawn": self
+                .mosaic
+                .springs
+                .keys()
+                .filter_map(|id| {
+                    let r = self.render_geometry(*id)?;
+                    let rect = [r.loc.x, r.loc.y, r.size.w, r.size.h];
+                    Some((id.to_string(), serde_json::json!(rect)))
+                })
+                .collect::<serde_json::Map<_, _>>(),
+            "spring_frames": self.mosaic.spring_frames,
             "own_sizes": self
                 .mosaic
                 .own
@@ -648,6 +817,7 @@ impl WindowManager {
             slot_x += w + STASH_GAP;
             stash.push((*id, Rect::new(x, y, w, h), scale as u32));
         }
+        let departing = self.mosaic_departing();
         let mut moved: HashMap<u64, (i32, i32)> = HashMap::new();
         for (id, (x, y)) in targets {
             if let Some(window) = self.windows.get_mut(&id) {
@@ -671,6 +841,7 @@ impl WindowManager {
                 }
             }
         }
+        self.mosaic_depart(departing);
         self.pointer_scene_dirty.set(true);
         eprintln!(
             "tuna-compositor: mosaic layout workspace={} tiled={} overflow={} shelves={:?} shrink={}",

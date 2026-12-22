@@ -187,6 +187,21 @@ A window floats centred over the work area when it starts to overflow.
 After that it stays where it is, or where the user drags it, until it
 fits again.
 
+Moves and resizes are animated with scroll mode's springs
+(`crate::animation::ColumnSpring`). A window's geometry and its configure
+are at the target at once. Only where it is drawn, and where the pointer
+hits it, trails behind.
+
+- When a window opens, closes, changes size or overflows, the windows
+  already in the mosaic spring to their new places. Their contents are
+  scaled until they land.
+- A window that joins (opened, or restored from minimized) appears in its
+  place. So do all windows when Mosaic is turned on or the workspace
+  changes.
+- A dialog moves with its parent.
+- A window grabbed on its way stops where it is drawn.
+- Under Reduced Motion, or with `enable-animations` off, windows snap.
+
 While the user moves or resizes a window with the pointer, Mosaic waits.
 When the grab ends it arranges again: a tiled window dragged by hand drops
 back into its place, and a resized one is laid out at its new size. The
@@ -195,7 +210,8 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `TUNA_COMPOSITOR_STATE`, the state file has a `mosaic` object with
 `enabled`, `active`, `work_area`, `tiled` and `overflow`, with
 `overflow_policy` and `moved` (each window `new-workspace` moved, and the
-workspace it returns to).
+workspace it returns to). `drawn` has the rectangle of each window still on
+its way, and `spring_frames` counts the frames drawn with one.
 
 ### Proofs
 
@@ -207,7 +223,8 @@ workspace it returns to).
     overflow window, and does nothing in scroll mode. Dialogs move with
     their parent, and a window on a second output stays there. Both
     overflow policies are covered, with the 200 ms debounce, the way back
-    and renumbered workspaces.
+    and renumbered workspaces. So are the springs: open, close, resize and
+    overflow, a change of target on the way, and the snap without motion.
 - **Nested proof.**
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
   opens four libadwaita windows of different sizes, then a fifth,
@@ -215,20 +232,21 @@ workspace it returns to).
   overflowing one, then closes two. Then it opens the evaluation's eight
   windows (one fixed-size), which all tile shrunk, and closes five so the
   rest grow back, then opens the four windows of #1721 forward and in
-  reverse. Last, it sets `overflow` to `new-workspace`: a window that does
+  reverse. Next, it sets `overflow` to `new-workspace`: a window that does
   not fit, then a maximized and a fullscreen one, each go to their own
-  workspace and come back. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
-  `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
-  `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
-  `G-MOSAIC-NEW-WORKSPACE` and `G-MOSAIC-COVER-WORKSPACE` in
-  `assertions.txt`. CI runs it in the `gtk-shell` job beside the
-  window-lifecycle proof.
+  workspace and come back. Then it closes one of two windows with
+  animations on, under Reduced Motion, and with `enable-animations` off.
+  It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`, `G-MOSAIC-OVERFLOW`,
+  `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`, `G-MOSAIC-SHRINK`,
+  `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`, `G-MOSAIC-NEW-WORKSPACE`,
+  `G-MOSAIC-COVER-WORKSPACE`, `G-MOSAIC-ANIMATE` and
+  `G-MOSAIC-MOTION-OFF` in `assertions.txt`. CI runs it in the
+  `gtk-shell` job beside the window-lifecycle proof.
 
 ### Limits of the first slice
 
 - There is no drag to rearrange.
 - The keyboard cannot move windows within the mosaic.
-- Windows snap to their new positions with no animation.
 - A tiled window the user drags by hand drops back into its place.
 - Only the primary output is arranged.
 - No transient stash at the screen edge, and no rule that only one
@@ -247,18 +265,16 @@ workspace it returns to).
    it on a transient window swaps them, as in the 2026-12 mockup.
 2. **Transient stash.** Overflowing windows scale down to a screen edge
    and come forward on click. Only one is in the foreground.
-3. **Spring animations.** Reuse scroll mode's springs (`crate::animation`)
-   for the moves.
-4. **Lone oversized windows.** Maximize a window that is too large for a
+3. **Lone oversized windows.** Maximize a window that is too large for a
    workspace of its own.
-5. **Smarter shrinking.** Shrink the least recently used windows first,
+4. **Smarter shrinking.** Shrink the least recently used windows first,
    and use the app's preferred width range (mutter!5520) once it
    settles.
-6. **Per-output layouts.** Lay out each output separately. This pairs with
+5. **Per-output layouts.** Lay out each output separately. This pairs with
    workspaces per monitor.
-7. **Quick Settings toggle.** Add one beside Scrolling. Turn the three
+6. **Quick Settings toggle.** Add one beside Scrolling. Turn the three
    modes into one enum key once scroll mode's own work settles.
-8. **WindowManager split.** Move Mosaic onto the layout seam that #649
+7. **WindowManager split.** Move Mosaic onto the layout seam that #649
    creates.
 
 Tracking issue: #1685. Findings go back to GNOME Design, as the Design

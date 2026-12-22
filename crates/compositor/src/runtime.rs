@@ -4333,13 +4333,15 @@ impl Runtime {
 
     /// Advance the scroll-mode strip view on its spring by the time
     /// since the last frame (niri's view-movement animation), slowed by
-    /// GNOME's slow-down factor.
+    /// GNOME's slow-down factor, and Mosaic's window springs with it.
     fn step_strip_view(&mut self) {
         let now = self.animation_clock.now();
         let dt = now.saturating_sub(self.strip_view_at).as_secs_f64();
         self.strip_view_at = now;
+        let animation_dt = dt / self.input_settings.motion.slowdown();
         self.manager
-            .step_strip_view_with_pointer_dt(dt / self.input_settings.motion.slowdown(), dt);
+            .step_strip_view_with_pointer_dt(animation_dt, dt);
+        self.manager.step_mosaic(animation_dt);
     }
 
     /// Start and advance GNOME's size-change transitions (#496) before
@@ -7077,6 +7079,7 @@ impl Runtime {
             || self.overview_motion.animating()
             || self.manager.workspace_slide().running()
             || self.manager.strip_animating()
+            || self.manager.mosaic_animating()
             || self.manager.size_changes().in_flight()
             || self.manager.osk_slide_running()
             || self.manager.window_lifecycle().running()
@@ -8143,17 +8146,19 @@ impl Runtime {
             || self.overlay.visible != overlay_shown
             || self.in_motion(Instant::now(), self.animation_clock.now())
         {
-            let strip_was_animating = self.manager.strip_animating();
+            let springs =
+                |manager: &WindowManager| manager.strip_animating() || manager.mosaic_animating();
+            let springs_were_running = springs(&self.manager);
             self.render()?;
-            // Rendering advances the strip's springs. Publish the terminal
-            // frame before the motion scheduler goes idle; the pre-render
+            // Rendering advances the strip's and Mosaic's springs. Publish
+            // the terminal frame before the motion scheduler goes idle; the pre-render
             // snapshot can otherwise retain the previous frame's residual
             // indefinitely. With motion disabled, publish the instant
             // frame's actual render count too.
             let strip_lands_immediately = self.manager.session_mode()
                 == crate::windows::SessionMode::Scroll
                 && !self.input_settings.motion.allows_motion();
-            if (strip_was_animating || strip_lands_immediately) && !self.manager.strip_animating() {
+            if (springs_were_running || strip_lands_immediately) && !springs(&self.manager) {
                 self.publish_state();
             }
             self.screencast_tick();
@@ -11217,11 +11222,11 @@ fn scene_elements(
                 elements: &mut Vec<PreviewElement>,
                 surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
                 at: Point<i32, Logical>,
-                sx: f64,
+                scale: (f64, f64),
                 alpha: f32,
                 clip: Option<Rectangle<i32, smithay::utils::Physical>>| {
         let origin = view.physical(f64::from(at.x), f64::from(at.y));
-        let placement = crate::scaled_surface::Placement::about(origin, (sx, 1.0), view.scale);
+        let placement = crate::scaled_surface::Placement::about(origin, scale, view.scale);
         elements.extend(
             surface_tree_bottom_to_top(renderer, surface, origin, view.scale, alpha)
                 .into_iter()
@@ -11375,7 +11380,8 @@ fn scene_elements(
                 continue;
             }
             let origin = crate::popup::surface_origin(&surface, geometry.loc);
-            let committed_width = window.geometry().size.w;
+            let committed = window.geometry().size;
+            let committed_width = committed.w;
             let sx = if manager.session_mode() == crate::windows::SessionMode::Scroll
                 && committed_width > 0
             {
@@ -11386,7 +11392,18 @@ fn scene_elements(
             };
             // Below 1 only while a fade-only workspace switch crossfades.
             let alpha = manager.render_alpha(&window);
-            tree(renderer, &mut elements, &surface, origin, sx, alpha, clip);
+            // A window springing to its place in the mosaic is scaled with
+            // its shadow, its frame's corner where the spring has it.
+            let (at, scale) = match manager.mosaic_scale(id, geometry.size, committed) {
+                Some((sx, sy)) => {
+                    let geo = crate::popup::window_geometry_loc(&surface);
+                    let shadow = (f64::from(geo.x) * sx, f64::from(geo.y) * sy);
+                    let shadow = Point::<f64, Logical>::from(shadow).to_i32_round();
+                    (geometry.loc - shadow, (sx, sy))
+                }
+                None => (origin, (sx, 1.0)),
+            };
+            tree(renderer, &mut elements, &surface, at, scale, alpha, clip);
             // Popups (#88) right above their window.
             for popup in crate::popup::placed_popups(&surface, origin, true) {
                 tree(
@@ -11394,7 +11411,7 @@ fn scene_elements(
                     &mut elements,
                     &popup.surface,
                     popup.origin,
-                    1.0,
+                    (1.0, 1.0),
                     alpha,
                     clip,
                 );
@@ -11426,7 +11443,15 @@ fn scene_elements(
         #[cfg(feature = "xwayland")]
         if layer == smithay::wayland::shell::wlr_layer::Layer::Overlay {
             for (surface, rect) in unmanaged.drain(..) {
-                tree(renderer, &mut elements, &surface, rect.loc, 1.0, 1.0, None);
+                tree(
+                    renderer,
+                    &mut elements,
+                    &surface,
+                    rect.loc,
+                    (1.0, 1.0),
+                    1.0,
+                    None,
+                );
             }
         }
         #[cfg(not(feature = "xwayland"))]
@@ -11441,7 +11466,7 @@ fn scene_elements(
             &mut elements,
             &surface,
             (x, y).into(),
-            1.0,
+            (1.0, 1.0),
             1.0,
             None,
         );
@@ -11451,7 +11476,7 @@ fn scene_elements(
                 &mut elements,
                 &popup.surface,
                 popup.origin,
-                1.0,
+                (1.0, 1.0),
                 1.0,
                 None,
             );
@@ -11467,7 +11492,15 @@ fn scene_elements(
     }
     #[cfg(feature = "xwayland")]
     for (surface, rect) in unmanaged {
-        tree(renderer, &mut elements, &surface, rect.loc, 1.0, 1.0, None);
+        tree(
+            renderer,
+            &mut elements,
+            &surface,
+            rect.loc,
+            (1.0, 1.0),
+            1.0,
+            None,
+        );
     }
     // `elements` accumulates bottom-to-top (windows, then
     // background-to-overlay layers); Smithay 0.7 draws the first
