@@ -1394,6 +1394,18 @@ regression covers this mirrored/clamped arithmetic without timing sleeps.
 Fresh native evidence is still required for that RTL route correction and
 the remainder of the DRM lane.
 
+`D-CURSOR-PLANE` (P-IN-03, #1931, [ADR 0015](adr/0015-off-main-loop-hardware-cursor.md))
+runs its own session with `TUNA_HW_CURSOR=1` at scale 1 and moves the
+uinput mouse. `scripts/lib/drm_cursor_plane.py` finds the card's cursor
+plane by its KMS `type` and reads it from debugfs
+(`/sys/kernel/debug/dri/N/state`, as root; the script mounts debugfs when it
+is missing). The gate requires a framebuffer on that plane, the same
+position there as in the compositor state's `cursor_planes`, and 140,100 px
+of motion to move it by exactly that much. Twenty moves may draw at most ten
+frames, where the composited cursor repaints for each. A card without a
+cursor plane fails the gate. The plane is still moved from the main loop, so
+this does not prove that the cursor survives a stall.
+
 `D-OVERVIEW-EXIT` starts a session in the overview, as a GDM login does,
 and presses Escape once on an emulated USB keyboard
 (`scripts/lib/tuna-uinput-keyboard.py`, `tap KEY...` on stdin). After

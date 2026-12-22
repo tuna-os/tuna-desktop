@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests of scripts/tuna-drm-dual's checks (scripts/lib/drm_dual.py)
-and of the KMS readback's kernel ABI (scripts/lib/drm_kms_readback.py).
+and of the KMS readbacks (scripts/lib/drm_kms_readback.py's kernel ABI,
+scripts/lib/drm_cursor_plane.py for tuna-drm-smoke's D-CURSOR-PLANE).
 
 Each gate check runs on the passing shape and on what the old behaviour
 (or a regression of it) produces, which must fail. They do not
@@ -14,6 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
+import drm_cursor_plane as cursor  # noqa: E402
 import drm_dual as dual  # noqa: E402
 import drm_kms_readback as kms  # noqa: E402
 
@@ -26,6 +28,56 @@ def row(name, crtc, mode="1024x768", refresh=60, connection="connected", enabled
     return {"connector": name, "connection": connection, "crtc": crtc, "enabled": enabled,
             "active": active, "fb": fb if active else 0, "mode": mode if enabled else None,
             "refresh": refresh if enabled else None, "position": [0, 0]}
+
+
+# /sys/kernel/debug/dri/N/state on vkms with the cursor plane in use,
+# partly off the screen's top left.
+DEBUGFS_STATE = """\
+plane[33]: plane-0
+\tcrtc=crtc-0
+\tfb=44
+\t\tallocated by = tuna-compositor
+\t\tformat=XR24 little-endian (0x34325258)
+\t\tsize=1024x768
+\t\tlayers:
+\t\t\tsize[0]=1024x768
+\tcrtc-pos=1024x768+0+0
+\tsrc-pos=1024.000000x768.000000+0.000000+0.000000
+\trotation=1
+plane[35]: plane-1
+\tcrtc=crtc-0
+\tfb=46
+\t\tallocated by = tuna-compositor
+\t\tsize=512x512
+\tcrtc-pos=512x512-4+97
+\tsrc-pos=512.000000x512.000000+0.000000+0.000000
+crtc[37]: crtc-0
+\tenable=1
+\tactive=1
+\tplane_mask=3
+connector[39]: Virtual-1
+\tcrtc=crtc-0
+"""
+
+
+class CursorPlane(unittest.TestCase):
+    def test_reads_the_cursor_plane_not_the_primary(self):
+        self.assertEqual(cursor.cursor_planes([35], DEBUGFS_STATE),
+                         [{"plane": 35, "crtc": "crtc-0", "fb": 46, "position": [-4, 97]}])
+
+    def test_a_hidden_plane_has_no_framebuffer(self):
+        hidden = DEBUGFS_STATE.replace("\tcrtc=crtc-0\n\tfb=46", "\tcrtc=(null)\n\tfb=0")
+        self.assertEqual(cursor.cursor_planes([35], hidden)[0]["fb"], 0)
+        self.assertIsNone(cursor.cursor_planes([35], hidden)[0]["crtc"])
+
+    def test_a_missing_cursor_plane_is_an_error(self):
+        for ids in ([], [99]):
+            with self.assertRaises(ValueError):
+                cursor.cursor_planes(ids, DEBUGFS_STATE)
+
+    def test_plane_resources_ioctl_matches_the_kernel(self):
+        self.assertEqual(ctypes.sizeof(cursor.PlaneRes), 16)
+        self.assertEqual(cursor.GETPLANERESOURCES, 0xC01064B5)
 
 
 class KernelAbi(unittest.TestCase):
