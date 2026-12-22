@@ -170,6 +170,7 @@ gtk-shell	assertions.txt	G-MEDIA-LOCK
 gtk-shell	assertions.txt	G-MEDIA-VOLUME
 gtk-shell	assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 gtk-shell	assertions.txt	G-MONITOR-TRANSITION
+gtk-shell	assertions.txt	G-NIGHT-LIGHT-PIXELS
 gtk-shell	assertions.txt	G-NM-AGENT
 gtk-shell	assertions.txt	G-NM-ENTERPRISE
 gtk-shell	assertions.txt	G-NM-VPN
@@ -953,6 +954,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-VOLUME
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-TRANSITION
+tuna-deb-installed-proof	controls/assertions.txt	G-NIGHT-LIGHT-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-AGENT
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-ENTERPRISE
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-VPN

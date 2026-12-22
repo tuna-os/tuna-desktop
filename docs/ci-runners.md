@@ -326,8 +326,13 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   the actions `check` uses onto the cluster. The PVC `tuna-desktop-cache`
   (a hostPath on each node) keeps apt archives, rustup, cargo and `ci-tool`
   installs, and up to five flock'd cargo target slots (at least one per run
-  Kueue admits on that node), each wiped past 30 GB; rustc output is
-  shared through the cluster's `sccache` WebDAV cache
+  Kueue admits on that node), each wiped past 60 GB
+  (`CI_PAC_TARGET_MAX_GB`). The last `check.yaml` built with
+  `CARGO_PROFILE_{DEV,TEST}_DEBUG=line-tables-only`, which makes a slot
+  about 18 GB; full debuginfo makes it 39–43 GB. Leftovers can grow each
+  slot to the cap, so before restoring it, allow at least 300 GB per node
+  (5 × 60 GB; the size is checked only when a run starts) or lower the cap.
+  Rustc output is shared through the cluster's `sccache` WebDAV cache
   (`sccache.build-cache`, key prefix `tuna-desktop`), and the log ends with
   `sccache --show-stats`. Uploaded artifacts are kept only in
   the run's workspace. A job needing `github.token`, a secret or another
