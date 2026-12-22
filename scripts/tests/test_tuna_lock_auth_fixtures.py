@@ -6,9 +6,9 @@ real D-Bus clients, scripts/lib/tuna-pam-otp.c compiled and stacked
 behind pam_matrix under pam_wrapper, and scripts/lib/tuna-pam-fprint.c
 (the pam_fprintd stand-in, #1162 F5) against the mock, through libpam's
 own pam_authenticate and pam_acct_mgmt; and scripts/lib/tuna-seat-mock.py
-(logind's seat and AccountsService, #1454) as the shell reads it. These prove the fixtures the
-nested proof (scripts/tuna-lock-auth-proof) relies on; they make no
-product claim.
+(logind's seat and AccountsService, #1454) as the shell reads it. These
+prove the fixtures the nested proof (scripts/tuna-lock-auth-proof) relies
+on; they make no product claim.
 
 Run with the distro Python (python3-gi, ctypes over the system libpam):
     /usr/bin/python3 scripts/tests/test_tuna_lock_auth_fixtures.py
@@ -389,9 +389,9 @@ class OtpPamModule(unittest.TestCase):
         self.assertEqual((outcome["auth"], outcome["messages"]), (3, []))  # PAM_SERVICE_ERR
 
 
-@unittest.skipUnless(PAM_PRESENT or os.environ.get("TUNA_REQUIRE_PAM_WRAPPER"),
-                     "pam_wrapper/pam_matrix not installed")
 class SeatMock(MockBus):
+    """tuna-seat-mock.py as the shell reads it; needs no PAM."""
+
     def setUp(self):
         super().setUp()
         self.seat_log = self.tmp / "seat.jsonl"
@@ -448,6 +448,8 @@ class SeatMock(MockBus):
                           ("ActivateSessionOnSeat", ["c9", "seat0"], "refused")])
 
 
+@unittest.skipUnless(PAM_PRESENT or os.environ.get("TUNA_REQUIRE_PAM_WRAPPER"),
+                     "pam_wrapper/pam_matrix not installed")
 class FprintPamModule(MockBus):
     """tuna-pam-fprint.c against the mock: pam_fprintd's do_auth loop."""
     PLACE = [4, "Place your finger on the fingerprint reader"]
