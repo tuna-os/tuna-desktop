@@ -2689,8 +2689,11 @@ Phases, in order (`--phases` runs a subset):
 - `dbus`: 1,000 notifications, 2,000 `ShowOSD` calls, accelerator grab and
   ungrab floods (then a live grab fires and a departed caller's grab is
   released), 300 tray items registered from their own connections and
-  pruned after leaving, and a search-provider query flood with every other
-  reply 2.5 s late.
+  pruned after leaving, a search-provider query flood with every other
+  reply 2.5 s late, and `org.gnome.SessionManager` clients: 512 rounds of
+  `RegisterClient`, a 1 MiB `EndSessionResponse` reason and
+  `UnregisterClient`, refused 1 MiB ids, and 20 connections that each
+  register clients up to the manager's bound and leave.
 - `scale`: 40 `ApplyMonitorsConfig` scale changes while clients map.
 - `services`: NetworkManager, BlueZ and power-profiles stubs vanish (half
   killed) and return ten times; the shell must read each returned daemon
