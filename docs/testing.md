@@ -37,7 +37,12 @@ every proof lane but the merge queue's `gtk-shell-smoke` (see
 crates and the dependency audit). The required gate needs all three; elsewhere
 in this file `check` means the three together.
 The lightweight `select-lanes` job runs `scripts/ci-select-lanes`, diffs
-the PR against its base, and picks the proof lanes the change can affect:
+the PR against its base, and picks the proof lanes the change can affect.
+The `portal-security`, `remote-security`, `niri-parity`, `blur-parity` and
+`session-restore-gtk` lanes run one after another in a single job,
+`package-proofs`: each selected lane is a step with its own time limit and
+artifact, and runs even when an earlier one failed. An edit to that job
+selects all five. The selection:
 
 - `ci.yml`, `.github/actions/ci-tool/`, `scripts/ci-*`, `Cargo.toml`,
   `Cargo.lock`, `third-party/` (excluding `*.md`) or `scripts/tuna-nested`:
