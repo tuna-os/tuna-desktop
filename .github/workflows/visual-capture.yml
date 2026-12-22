@@ -46,10 +46,11 @@ jobs:
         run: |
           . /etc/os-release
           echo "distro=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+      # ci.yml's drm-smoke cache, restored only.
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: ${{ steps.cache-platform.outputs.distro }}
-          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+          shared-key: rust-stable-${{ steps.cache-platform.outputs.distro }}
+          save-if: "false"
       - name: Use the Ubuntu archive for GTK dependencies
         run: |
           for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do

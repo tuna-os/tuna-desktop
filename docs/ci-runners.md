@@ -885,6 +885,24 @@ the cache keys (`ubuntu-24.04`, `ubuntu-26.04` from `/etc/os-release`) match
 the hosted runners', so both share entries. As before, only trusted `main`
 runs save Rust caches; pull requests restore.
 
+Jobs that build the same target set (the workspace's debug profile into
+`target/`) share one Rust cache per toolchain and distro through
+`shared-key: rust-stable-<distro>`. A job with another profile, toolchain,
+target directory or crate set names its own `shared-key` beside a comment
+giving the reason.
+
+Exactly one job (or matrix leg) saves each entry; the others set
+`save-if: "false"`. The key changes only with `Cargo.lock` and the toolchain,
+so with several savers the first to finish would fix its own subset of crates
+as everyone's entry. The saver is the job whose builds cover the others'
+dependencies: `check` on 24.04 and `drm-smoke` on 26.04, whose builds cover
+all of `hotplug`'s, `churn`'s and `visual-capture`'s and all but a few of
+`orca-speech`'s (its greeter build unifies features differently). Compare
+`cargo build -p ... --unit-graph -Z unstable-options` between jobs before
+moving it. `RustCaches` in `scripts/lib/ci-select-lanes-tests.py` checks the
+keys, the single saver, and that jobs sharing a key can restore each other's
+entry.
+
 A shared sccache volume or bucket was considered and not deployed. Jobs run
 as root in their pod, so any job that could write a shared compiler cache
 could plant objects that later `main` builds (and published images) link,
