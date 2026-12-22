@@ -20,6 +20,8 @@ mod tablet_input;
 mod toplevel_drag;
 #[cfg(feature = "xwayland")]
 mod unmanaged;
+#[cfg(all(test, feature = "xwayland"))]
+mod x11_modal_tests;
 
 pub use mosaic::MosaicOverflow;
 use std::collections::{HashMap, HashSet};
@@ -2155,6 +2157,28 @@ impl WindowManager {
             .collect();
     }
 
+    /// Whether Mutter attaches the X11 window `dialog` to its transient
+    /// parent `parent`: `meta_window_x11_recalc_window_type` makes a dialog
+    /// (an untyped transient is one) with `_NET_WM_STATE_MODAL` a modal
+    /// dialog, and `meta_window_should_attach_to_parent` attaches that to a
+    /// normal or dialog window.
+    #[cfg(feature = "xwayland")]
+    fn x11_attaches(&self, dialog: &X11Surface, parent: u64) -> bool {
+        // Smithay's name for the _NET_WM_STATE_MODAL state.
+        dialog.is_popup()
+            && matches!(dialog.window_type(), None | Some(WmWindowType::Dialog))
+            && self
+                .windows
+                .get(&parent)
+                .and_then(|window| window.surface.x11_surface())
+                .is_none_or(|parent| {
+                    matches!(
+                        parent.window_type(),
+                        None | Some(WmWindowType::Normal | WmWindowType::Dialog)
+                    )
+                })
+    }
+
     pub fn modal_dim(&self) -> &crate::modal_dim::ModalDim {
         &self.modal_dim
     }
@@ -2179,10 +2203,10 @@ impl WindowManager {
                 {
                     self.transient_parent(*id)
                 }
-                // X11 modal role: a dialog the compositor attached to its
-                // managed X11 parent (the same relation modal_target uses).
                 #[cfg(feature = "xwayland")]
-                WindowSurface::X11(_) if w.x11_parent.is_some() => self.transient_parent(*id),
+                WindowSurface::X11(dialog) => self
+                    .transient_parent(*id)
+                    .filter(|parent| self.x11_attaches(dialog, *parent)),
                 _ => None,
             })
             .collect();

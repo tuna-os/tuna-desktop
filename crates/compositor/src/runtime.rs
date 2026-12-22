@@ -9178,7 +9178,7 @@ impl Runtime {
                         accent,
                         decor: decor.clone(),
                         under_tile: elements.under_tile(),
-                        dimmed: elements.dimmed(),
+                        dimmed: elements.dimmed(&previews),
                         effects: self
                             .night_light
                             .effect_bits()
@@ -9645,7 +9645,7 @@ impl Runtime {
                         accent,
                         decor: decor.clone(),
                         under_tile: elements.under_tile(),
-                        dimmed: elements.dimmed(),
+                        dimmed: elements.dimmed(&previews),
                         // Night Light gains: a temperature step
                         // repaints, an unchanged filter sleeps.
                         effects: self
@@ -10213,6 +10213,8 @@ fn previews_to_elements(
             );
             smithay::utils::Rectangle::from_extremities(from, to)
         });
+        // A clone paints the window actor's own effects.
+        let brightness = manager.modal_dim().multiplier(preview.id);
         for element in
             surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, preview.alpha)
         {
@@ -10220,7 +10222,8 @@ fn previews_to_elements(
                 crate::scaled_surface::ScaledSurface::minified(
                     element, placement, renderer, mipmaps,
                 )
-                .clipped(clip),
+                .clipped(clip)
+                .dimmed(brightness),
             );
         }
     }
@@ -10603,9 +10606,13 @@ impl Scene {
         self.elements.len().saturating_sub(self.above)
     }
 
-    /// The dimmed surfaces and snapshots, by element id, with their
+    /// The dimmed surfaces, snapshots and window clones (the overview's
+    /// `previews`, the switcher's thumbnails), by element id, with their
     /// brightness ([`crate::native_repaint::FrameSignature::dimmed`]).
-    fn dimmed(&self) -> Vec<(smithay::backend::renderer::element::Id, u32)> {
+    fn dimmed(
+        &self,
+        previews: &[PreviewElement],
+    ) -> Vec<(smithay::backend::renderer::element::Id, u32)> {
         use smithay::backend::renderer::element::Element;
         self.elements
             .iter()
@@ -10617,6 +10624,13 @@ impl Scene {
                     .iter()
                     .filter(|(_, _, brightness)| *brightness != 1.0)
                     .map(|(_, element, brightness)| (element.id().clone(), brightness.to_bits())),
+            )
+            .chain(
+                previews
+                    .iter()
+                    .chain(&self.top)
+                    .filter(|clone| clone.brightness() != 1.0)
+                    .map(|clone| (clone.id().clone(), clone.brightness().to_bits())),
             )
             .collect()
     }
@@ -11190,7 +11204,10 @@ fn scene_elements(
                 ));
             }
         }
-        return Scene::flat(crate::layer::front_to_back(elements)).with_blur(state, view.scale);
+        let mut scene = Scene::flat(crate::layer::front_to_back(elements));
+        // For the previews, drawn beneath this scene.
+        scene.dim_program = dim_program(renderer, manager);
+        return scene.with_blur(state, view.scale);
     }
     let mut elements: Vec<PreviewElement> = Vec::new();
     let mut owners: Vec<Option<u64>> = Vec::new();
@@ -11466,12 +11483,7 @@ fn scene_elements(
         .iter()
         .map(|id| id.map_or(1.0, |id| manager.modal_dim().multiplier(id)))
         .collect();
-    let dim_program = if brightness.iter().any(|v| *v < 1.0) || snapshots.iter().any(|s| s.2 < 1.0)
-    {
-        crate::modal_dim::program(renderer)
-    } else {
-        None
-    };
+    let dim_program = dim_program(renderer, manager);
     Scene {
         elements: crate::layer::front_to_back(elements),
         brightness: crate::layer::front_to_back(brightness),
@@ -11488,6 +11500,19 @@ fn scene_elements(
         blur_markers: Vec::new(),
     }
     .with_blur(state, view.scale)
+}
+
+/// The modal-dim program while a parent is dimmed, for its surfaces, its
+/// snapshots and its clones (previews, thumbnails).
+fn dim_program(
+    renderer: &mut GlesRenderer,
+    manager: &WindowManager,
+) -> Option<smithay::backend::renderer::gles::GlesTexProgram> {
+    manager
+        .modal_dim()
+        .dims()
+        .then(|| crate::modal_dim::program(renderer))
+        .flatten()
 }
 
 /// A window's surface tree drawn scaled by `scale` with its buffer
@@ -11633,6 +11658,41 @@ struct Target<'a> {
     opaque: bool,
 }
 
+/// Draw window clones (front to back) over their occlusion `plan`, each
+/// at its own window's brightness: runs of equal brightness share a pass.
+fn draw_clones(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    scale: f64,
+    clones: &[PreviewElement],
+    plan: &[Vec<Rectangle<i32, smithay::utils::Physical>>],
+    colors: &crate::color_render::ColorFrame,
+    effects: crate::color_render::Effects<'_>,
+    opaque: bool,
+) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+    let mut end = clones.len();
+    while end > 0 {
+        let brightness = clones[end - 1].brightness();
+        let start = clones[..end]
+            .iter()
+            .rposition(|clone| clone.brightness() != brightness)
+            .map_or(0, |other| other + 1);
+        crate::color_render::draw_planned(
+            frame,
+            scale,
+            &clones[start..end],
+            &plan[start..end],
+            colors,
+            crate::color_render::Effects {
+                brightness,
+                ..effects
+            },
+            opaque,
+        )?;
+        end = start;
+    }
+    Ok(())
+}
+
 fn draw_scene(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     background: Color32F,
@@ -11744,18 +11804,18 @@ fn draw_scene(
     }
     // Surfaces carry logical sizes: draw them at the output scale. The
     // wallpaper above is already sized in physical pixels.
-    let tinted = crate::color_render::Effects {
+    let effects = crate::color_render::Effects {
         tint,
         brightness: 1.0,
-        dim: None,
+        dim: scene.dim_program.as_ref(),
     };
-    crate::color_render::draw_planned(
+    draw_clones(
         frame,
         scale,
         previews,
         &previews_plan,
         colors,
-        tinted,
+        effects,
         opaque,
     )
     .map_err(error)?;
@@ -11776,8 +11836,7 @@ fn draw_scene(
         frame, output, scale, scene, &over, &over_plan, tint, colors, opaque,
     )
     .map_err(error)?;
-    crate::color_render::draw_planned(frame, scale, &scene.top, &top_plan, colors, tinted, opaque)
-        .map_err(error)?;
+    draw_clones(frame, scale, &scene.top, &top_plan, colors, effects, opaque).map_err(error)?;
     draw_planned::<GlesRenderer, _>(frame, 1.0, &fullscreen_bell, &bell_plan, opaque)
         .map_err(error)?;
     draw_planned::<GlesRenderer, _>(
