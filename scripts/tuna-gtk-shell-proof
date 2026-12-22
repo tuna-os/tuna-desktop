@@ -843,6 +843,8 @@
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still
 #                    open the overview (#1648)
+#   G-SCROLL-SWIPE-FINGERS strip-swipe-fingers gives the strip four-finger
+#                    sideways swipes, or none, live (#2028)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
