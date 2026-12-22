@@ -74,7 +74,7 @@ class Selection(unittest.TestCase):
                 self.assertEqual(m.select("merge_group", run, 2, changed)[0], ["gtk-shell-smoke"])
 
     def test_desktop_proofs_replace_their_three_lanes(self):
-        # One job runs the grid-cancel comparison, app content and the
+        # One lane runs the grid-cancel comparison, app content and the
         # scroll-mode strip; each proof's inputs select it.
         for old in ("app-content", "scroll-proof", "grid-cancel-comparison"):
             self.assertNotIn(old, m.LANES)
@@ -966,6 +966,8 @@ jobs:
         self.assertEqual(lanes("journey"), {"journey", "parity-ledger", "docs-shots"})
         # The consolidated proofs' shots feed docs-shots; the smoke feeds nothing.
         self.assertEqual(lanes("desktop-proofs"), {"desktop-proofs", "parity-ledger", "docs-shots"})
+        # The comparison is that lane's second job; nothing downloads its artifact.
+        self.assertEqual(lanes("grid-cancel-comparison"), {"desktop-proofs"})
         self.assertEqual(lanes("gtk-shell-smoke"), {"gtk-shell-smoke"})
         # The shard jobs belong to their lanes and feed their aggregators'
         # consumers.
@@ -1343,7 +1345,7 @@ class WorkflowSync(unittest.TestCase):
         self.assertEqual(cache["with"]["save-if"], "false")
 
     def test_desktop_proofs_keep_each_proof_and_artifact(self):
-        for old in ("app-content", "scroll-proof", "grid-cancel-comparison"):
+        for old in ("app-content", "scroll-proof"):
             self.assertNotIn(old, self.jobs)
         job = self.jobs["desktop-proofs"]
         steps = job["steps"]
@@ -1351,21 +1353,48 @@ class WorkflowSync(unittest.TestCase):
 
         def index(command):
             return next(i for i, run in enumerate(runs) if command in run)
-        grid = index("scripts/tuna-grid-cancel-comparison")
-        # The comparison admits a clean checkout, so it runs before the
-        # other proofs; they reuse its fixed build and run when it failed.
+        # Beside check. Both proofs reuse one build, which has a step of its
+        # own so that a cold cache does not eat into a proof's timeout.
+        self.assertEqual(self.needs(job), ["select-lanes"])
+        build = index("cargo build --locked -p tuna-compositor -p tuna-shell-gtk")
         for command in ("scripts/tuna-app-content --artifacts", "scripts/tuna-scroll-proof --artifacts"):
             step = steps[index(command)]
             with self.subTest(command=command):
-                self.assertGreater(index(command), grid)
+                self.assertGreater(index(command), build)
                 self.assertEqual(step.get("if"),
                                  "${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}")
-                self.assertEqual(step["env"]["CARGO_TARGET_DIR"], job["env"]["CARGO_TARGET_DIR"] + "/fixed")
-        self.assertLessEqual({"grid-cancel-comparison", "app-content-shots", "scroll-proof-shots"},
-                             set(m._upload_names(job)))
-        # The comparison admits only the job it runs in.
+                self.assertEqual(step["env"]["CARGO_TARGET_DIR"], steps[build]["env"]["CARGO_TARGET_DIR"])
+        self.assertLessEqual({"app-content-shots", "scroll-proof-shots"}, set(m._upload_names(job)))
+
+    def test_the_grid_cancel_comparison_starts_after_check(self):
+        # Its admission requires this run attempt's check to have succeeded
+        # (#2102): `needs: check`, in the job the contract admits.
+        job = self.jobs["grid-cancel-comparison"]
+        self.assertEqual(self.needs(job), ["select-lanes", "check"])
+        self.assertEqual(job["if"], self.jobs["desktop-proofs"]["if"])
+        self.assertEqual(job["permissions"], {"actions": "read", "contents": "read"})
+        runs = [str(step.get("run", "")) for step in job["steps"]]
+        for command in ("scripts/gtk-atspi-root-proof --artifacts",
+                        "scripts/tuna-grid-cancel-comparison --artifacts"):
+            self.assertEqual(sum(command in run for run in runs), 1, command)
+        self.assertIn("grid-cancel-comparison", m._upload_names(job))
         contract = (ROOT / "scripts/lib/grid_cancel_comparison.py").read_text()
-        self.assertIn('\nJOB = "desktop-proofs"\n', contract)
+        self.assertIn('\nJOB = "grid-cancel-comparison"\n', contract)
+        # It still holds the ledger and the aggregate gate.
+        self.assertIn("grid-cancel-comparison", self.needs(self.jobs["parity-ledger"]))
+        self.assertIn("needs.grid-cancel-comparison.result == 'success'", self.jobs["parity-ledger"]["if"])
+        self.assertIn("grid-cancel-comparison", self.needs(self.jobs["ci-gate"]))
+
+    def test_no_job_polls_the_api_for_another_job(self):
+        # A polling step holds a runner slot while it waits (#2102); a job
+        # that needs another's result lists it in `needs:`.
+        for name, job in self.jobs.items():
+            for step in job.get("steps", []):
+                run = str(step.get("run", ""))
+                with self.subTest(job=name, step=step.get("name")):
+                    self.assertFalse("gh api" in run and re.search(r"\bsleep\b", run))
+        # The authentication admission in gtk-shell requires check's success.
+        self.assertEqual(self.needs(self.jobs["gtk-shell"]), ["select-lanes", "check", "gtk-shell-shard"])
 
     def test_package_proofs_run_each_lane_alone(self):
         # #2144: five lanes on the Arch package share one job. Each keeps its

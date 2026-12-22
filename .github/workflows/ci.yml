@@ -1312,29 +1312,24 @@ jobs:
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   desktop-proofs:
-    # Three short nested-session proofs on one runner, checkout, toolchain
-    # and cache: as jobs of their own each spent most of its 2-20 min on
-    # that setup. The real headed old/fixed grid drag-cancel comparison runs
-    # first, on the clean checkout it admits; app content in a nested
-    # Chromium (tuna-app-content) and the scroll-mode strip
-    # (tuna-scroll-proof) then reuse its fixed build (target/ci-grid/fixed)
-    # and run even when an earlier proof failed. Each keeps its own step,
-    # assertions and artifact; any failing proof fails the job.
+    # Short nested-session proofs on one runner, checkout, toolchain and
+    # cache: as jobs of their own each spent most of its 2-20 min on that
+    # setup. App content in a nested Chromium (tuna-app-content) and the
+    # scroll-mode strip (tuna-scroll-proof) share one build
+    # (target/ci-grid/fixed) and run even when an earlier proof failed. Each
+    # keeps its own step, assertions and artifact; any failing proof fails
+    # the job. The lane's other job, grid-cancel-comparison below, needs
+    # check's result; nothing here does.
+    # These proofs run on Ubuntu's stock GTK; only the comparison needs the
+    # patched one (gtk4-atspi-root).
     env:
       PYTHONDONTWRITEBYTECODE: "1"
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
-      TUNA_CI_CHECKED_SHA: ${{ github.sha }}
-      TUNA_CI_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     runs-on: *runner-24
     needs: [select-lanes]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'desktop-proofs')
-    permissions:
-      actions: read
-      contents: read
-    # The comparison's own bound was 60 min; the other two had 25 each.
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1353,24 +1348,23 @@ jobs:
         run: |
           . /etc/os-release
           echo "distro=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
-      # Its own key: two source revisions built without debuginfo into their
-      # own target directories.
+      # Its own key: built without debuginfo into its own target directory.
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          shared-key: ${{ steps.cache-platform.outputs.distro }}-old-da1b7c40c7cc69f5800970e61cffa3d4e95c3f65
-          workspaces: |
-            . -> target/ci-grid/old
-            . -> target/ci-grid/fixed
+          shared-key: ${{ steps.cache-platform.outputs.distro }}-desktop-proofs
+          workspaces: . -> target/ci-grid/fixed
           cache-bin: "false"
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      - name: Use the Ubuntu archive for GTK dependencies
+      - &desktop-ubuntu-archive
+        name: Use the Ubuntu archive for GTK dependencies
         run: |
           for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
             if [[ -f "$source" ]]; then
               sudo sed -i 's|https\?://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' "$source"
             fi
           done
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libsecret-tools gnome-keyring fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk
+      - &desktop-apt
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libsecret-tools gnome-keyring fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk
       # The Playwright venv tuna-app-content and tuna-scroll-proof drive
       # headed Chromium from; Playwright installs the browser and its
       # system libraries itself. Both proofs run once this setup passed.
@@ -1384,54 +1378,11 @@ jobs:
         with:
           tool: gtk4-layer-shell
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
-      - name: Install controlled GTK build and private proof dependencies
-        run: sudo apt-get install -y --no-install-recommends quilt gettext sassc libvulkan-dev glslc libtiff-dev libjpeg-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev python3-gi gir1.2-gtk-4.0 dbus-x11 xauth
-      - uses: $/.github/actions/ci-tool
-        with:
-          tool: gtk4-atspi-root
-          version: 4.14.5+ds-0ubuntu0.10+21d3eb76
-      - name: Prove real stock failure and repaired AT-SPI root references
-        run: /usr/bin/python3 .ci-workflow-tools/scripts/gtk-atspi-root-proof --artifacts "$RUNNER_TEMP/gtk-atspi-root-proof"
-      - name: Check exact source/build/negative-verdict admission
-        run: |
-          /usr/bin/python3 scripts/tests/test_grid_cancel_proof.py
-          /usr/bin/python3 scripts/tests/test_grid_cancel_comparison.py
-          shellcheck -S warning scripts/tuna-gtk-shell-proof
-      # This job starts beside check rather than after it. Admission below
-      # still requires this run attempt's check to have succeeded, so wait
-      # here for check to finish (bounded by check's own 45 min timeout).
-      - name: Wait for this run's check job to finish
+      # A step of its own, so a cold cache does not eat into a proof's timeout.
+      - name: Build the compositor and shell both proofs run
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for _ in $(seq 1 100); do
-            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-              --jq '[.jobs[] | select(.name == "check")] | if length == 1 then .[0].status else "missing" end') || status=unknown
-            case "$status" in
-              completed|missing) echo "check: $status"; exit 0 ;;
-            esac
-            sleep 30
-          done
-          echo "check did not finish within 50 minutes" >&2
-          exit 1
-      - name: Compare exact old observation and fixed native drag cancellation
-        run: /usr/bin/python3 scripts/tuna-grid-cancel-comparison --artifacts "$RUNNER_TEMP/grid-cancel-comparison"
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - if: always()
-        run: scripts/ci-prepare-artifacts "$RUNNER_TEMP/grid-cancel-comparison/old" "$RUNNER_TEMP/grid-cancel-comparison/fixed"
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
-        with:
-          name: grid-cancel-comparison
-          path: |
-            ${{ runner.temp }}/grid-cancel-comparison/*.json
-            ${{ runner.temp }}/grid-cancel-comparison/*.txt
-            ${{ runner.temp }}/grid-cancel-comparison/old/
-            ${{ runner.temp }}/grid-cancel-comparison/fixed/
-            ${{ runner.temp }}/gtk-atspi-root-proof/
-            ${{ runner.temp }}/ci-tool-gtk4-atspi-root/usr/local/share/doc/tuna-ci-gtk4-atspi-root/
-          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: cargo build --locked -p tuna-compositor -p tuna-shell-gtk
       # Headed Chromium as a Wayland client of the nested session, via
       # Playwright. The script asserts our compositor shows app content
       # (baseline-vs-app diff plus app-color pixel count), humans review
@@ -1562,6 +1513,93 @@ jobs:
         with:
           name: scroll-proof-shots
           path: ${{ runner.temp }}/scroll-proof-artifacts/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+
+  grid-cancel-comparison:
+    # The desktop-proofs lane's real headed old/fixed grid drag-cancel
+    # comparison, on the clean checkout it admits. Its admission
+    # (scripts/lib/grid_cancel_comparison.py) requires this run attempt's
+    # check to have succeeded, so it is a job of its own that needs check:
+    # inside desktop-proofs it held a runner while it polled for check
+    # (#2102). When check fails this job is skipped, and check itself fails
+    # the gates.
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      TUNA_CI_CHECKED_SHA: ${{ github.sha }}
+      TUNA_CI_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    runs-on: *runner-24
+    needs: [select-lanes, check]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'desktop-proofs')
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - name: Identify native cache platform
+        id: cache-platform
+        run: |
+          . /etc/os-release
+          echo "distro=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+      # Its own key: two source revisions built without debuginfo into their
+      # own target directories.
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: ${{ steps.cache-platform.outputs.distro }}-old-da1b7c40c7cc69f5800970e61cffa3d4e95c3f65
+          workspaces: |
+            . -> target/ci-grid/old
+            . -> target/ci-grid/fixed
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      - *desktop-ubuntu-archive
+      - *desktop-apt
+      - name: Check out workflow-owned CI tooling
+        uses: actions/checkout@v7.0.1
+        with: *ci-tool-checkout
+      - uses: $/.github/actions/ci-tool
+        with:
+          tool: gtk4-layer-shell
+          version: 948622589fbfc8cb6bf1f436ba06592d5802e255
+      - name: Install controlled GTK build and private proof dependencies
+        run: sudo apt-get install -y --no-install-recommends quilt gettext sassc libvulkan-dev glslc libtiff-dev libjpeg-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev python3-gi gir1.2-gtk-4.0 dbus-x11 xauth
+      - uses: $/.github/actions/ci-tool
+        with:
+          tool: gtk4-atspi-root
+          version: 4.14.5+ds-0ubuntu0.10+21d3eb76
+      - name: Prove real stock failure and repaired AT-SPI root references
+        run: /usr/bin/python3 .ci-workflow-tools/scripts/gtk-atspi-root-proof --artifacts "$RUNNER_TEMP/gtk-atspi-root-proof"
+      - name: Check exact source/build/negative-verdict admission
+        run: |
+          /usr/bin/python3 scripts/tests/test_grid_cancel_proof.py
+          /usr/bin/python3 scripts/tests/test_grid_cancel_comparison.py
+          shellcheck -S warning scripts/tuna-gtk-shell-proof
+      - name: Compare exact old observation and fixed native drag cancellation
+        run: /usr/bin/python3 scripts/tuna-grid-cancel-comparison --artifacts "$RUNNER_TEMP/grid-cancel-comparison"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: always()
+        run: scripts/ci-prepare-artifacts "$RUNNER_TEMP/grid-cancel-comparison/old" "$RUNNER_TEMP/grid-cancel-comparison/fixed"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: grid-cancel-comparison
+          path: |
+            ${{ runner.temp }}/grid-cancel-comparison/*.json
+            ${{ runner.temp }}/grid-cancel-comparison/*.txt
+            ${{ runner.temp }}/grid-cancel-comparison/old/
+            ${{ runner.temp }}/grid-cancel-comparison/fixed/
+            ${{ runner.temp }}/gtk-atspi-root-proof/
+            ${{ runner.temp }}/ci-tool-gtk4-atspi-root/usr/local/share/doc/tuna-ci-gtk4-atspi-root/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   gtk-shell-shard:
@@ -2379,9 +2417,9 @@ jobs:
     # (scripts/lib/auth_proof_identity.py), and the proofs reading that
     # admission. Routed with &runner-24.
     runs-on: *runner-24
-    # Authentication callback admission requires this run's successful check;
-    # the job waits for it just before that step.
-    needs: [select-lanes, gtk-shell-shard]
+    # Authentication callback admission requires this run's successful check,
+    # which normally ends before the shards that run beside it.
+    needs: [select-lanes, check, gtk-shell-shard]
     if: ${{ !cancelled() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell') }}
     timeout-minutes: 45
     env:
@@ -2454,23 +2492,6 @@ jobs:
           }, indent=2) + '\n')
           PY
           scripts/tuna-gtk-accessibility-proof gtk-shell-artifacts/a11y/bin/gtk-tests "$(git rev-parse HEAD)" gtk-shell-artifacts/a11y
-      # This job starts beside check rather than after it. Admission below
-      # still requires this run attempt's check to have succeeded, so wait
-      # here for check to finish (bounded by check's own 45 min timeout).
-      - name: Wait for this run's check job to finish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for _ in $(seq 1 100); do
-            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-              --jq '[.jobs[] | select(.name == "check")] | if length == 1 then .[0].status else "missing" end') || status=unknown
-            case "$status" in
-              completed|missing) echo "check: $status"; exit 0 ;;
-            esac
-            sleep 30
-          done
-          echo "check did not finish within 50 minutes" >&2
-          exit 1
       - name: Prove GTK authentication transport reset callbacks
         run: python3 scripts/tuna-auth-no-replay-gtk-proof
         env:
@@ -4211,7 +4232,7 @@ jobs:
     # V-ORCA-* gates the ledger cites.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, journey, desktop-proofs, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
+    needs: [select-lanes, check, journey, desktop-proofs, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
     # Every producer must have passed, as before. The native Core join is
     # skipped only when its consumer was not selected (select-lanes'
     # core_apps); selected, it must have passed like the others. The explicit
@@ -4221,7 +4242,7 @@ jobs:
       && needs.select-lanes.result == 'success'
       && needs.check.result == 'success'
       && needs.journey.result == 'success' && needs.desktop-proofs.result == 'success'
-      && needs.gtk-shell.result == 'success'
+      && needs.grid-cancel-comparison.result == 'success' && needs.gtk-shell.result == 'success'
       && needs.orca-speech.result == 'success' && needs.drm-smoke.result == 'success'
       && needs.colour-native.result == 'success' && needs.hotplug.result == 'success'
       && needs.marlin-vm.result == 'success'
@@ -4547,7 +4568,7 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:

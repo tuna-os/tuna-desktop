@@ -80,10 +80,12 @@ selects all five. The selection:
 
 The step summary of `select-lanes` names the chosen lanes and why.
 Independent lanes start after selection, without waiting for workspace
-tests. GTK and grid-cancel comparison (`desktop-proofs`) admission still
-require the successful current-run `check`; the ledger also consumes its
-test list, and image publication waits for it. Package and screenshot
-consumers still wait for their producing proof jobs.
+tests. GTK (`gtk-shell`) and grid-cancel comparison
+(`grid-cancel-comparison`, in the `desktop-proofs` lane) admission still
+require the successful current-run `check`, so those two jobs need it;
+the ledger also consumes its test list, and image publication waits for
+it. Package and screenshot consumers still wait for their producing proof
+jobs.
 
 The `ci-gate` job requires both infrastructure jobs to succeed and fails
 when any selected job fails or is cancelled. Only unselected proof lanes may
@@ -1136,7 +1138,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 
 The `desktop-proofs` app content and scroll-mode strip proofs download
 Playwright and Chromium into a temporary venv on every run, so they need
-network access. In CI they reuse the grid-cancel comparison's fixed build
+network access. In CI they share one build, made by a step before them
 (`CARGO_TARGET_DIR`, which both scripts honor).
 The scroll-mode proof completes those downloads before launching its
 compositor: the normal five-minute idle lock remains enabled, so dependency
