@@ -310,6 +310,44 @@ class CliGuard(unittest.TestCase):
                 self.assertTrue("require" in result.stderr)
 
 
+class BrokerGateSelection(unittest.TestCase):
+    # The comparison runs pre-admitted binaries under an empty HOME, where
+    # rustup finds no toolchain: its slice must not build or test the broker.
+    def run_part_1(self, *, installed=0, grid_cancel=0, shard=""):
+        script = (ROOT / "scripts/tuna-gtk-shell-proof").read_text()
+        gate = script[script.index("extension_broker_gate() {"):]
+        gate = gate[:gate.index("\n}\n") + 3]
+        runs = next(line for line in script.splitlines() if line.startswith("shard_runs() {"))
+        dispatch = script[script.index("\nif shard_runs 1; then\n"):script.index("\nif shard_runs 2; then\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts/lib").mkdir(parents=True)
+            (root / "scripts/lib/tuna-gtk-shell-proof-part-1.sh").write_text("echo part-1\n")
+            stubs = 'cargo() { echo cargo; }\npass() { echo "$1"; }\nfail() { echo "$1 FAIL"; exit 1; }\n'
+            result = subprocess.run(["sh", "-euc", stubs + gate + runs + dispatch],
+                env=dict(os.environ, ROOT=str(root), INSTALLED_PACKAGE=str(installed),
+                         GRID_CANCEL_ONLY=str(grid_cancel), PROOF_SHARD=shard),
+                text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.split()
+
+    def test_grid_cancel_slice_skips_the_broker_gate(self):
+        self.assertEqual(self.run_part_1(grid_cancel=1), ["part-1"])
+
+    def test_installed_package_skips_the_broker_gate(self):
+        for shard in ("", "1"):
+            with self.subTest(shard=shard):
+                self.assertEqual(self.run_part_1(installed=1, shard=shard), ["part-1"])
+
+    def test_full_run_and_first_shard_keep_the_broker_gate(self):
+        for shard in ("", "1"):
+            with self.subTest(shard=shard):
+                self.assertEqual(self.run_part_1(shard=shard), ["cargo", "G-EXTENSION-BROKER", "part-1"])
+
+    def test_other_shards_leave_the_broker_gate_to_the_first(self):
+        self.assertEqual(self.run_part_1(shard="2"), [])
+
+
 class OwnedCleanup(unittest.TestCase):
     def test_real_owned_python_child_cleanup(self):
         # Python process fixture only; no Cargo, GUI or product runtime.
