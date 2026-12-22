@@ -434,54 +434,70 @@ mod tests {
             .all(|pixel| pixel[..3].iter().all(|channel| *channel >= 253)));
     }
 
+    /// Extended-sRGB (gamma 2.2) scene value to BT.2020/PQ with `gains`
+    /// applied in linear light. Written out from the published constants,
+    /// sharing no code with [`color_state::Transform`].
+    fn reference_pq(scene: [f32; 3], gains: [f64; 3]) -> [f32; 3] {
+        // ITU-R BT.2087 linear BT.709 -> BT.2020.
+        const M: [[f64; 3]; 3] = [
+            [0.6274, 0.3293, 0.0433],
+            [0.0691, 0.9195, 0.0114],
+            [0.0164, 0.0880, 0.8956],
+        ];
+        // SDR reference white is 203 cd/m2 of PQ's 10000 (ITU-R BT.2408).
+        let linear: [f64; 3] = std::array::from_fn(|c| f64::from(scene[c]).powf(2.2) * gains[c]);
+        M.map(|row| {
+            let y = row.iter().zip(linear).map(|(m, v)| m * v).sum::<f64>() * 203.0 / 10000.0;
+            // SMPTE ST 2084 inverse EOTF.
+            let p = y.clamp(0.0, 1.0).powf(2610.0 / 16384.0);
+            let pq = (3424.0 / 4096.0 + 2413.0 / 128.0 * p) / (1.0 + 2392.0 / 128.0 * p);
+            pq.powf(2523.0 / 32.0) as f32
+        })
+    }
+
     #[test]
     fn fp16_blend_then_ten_bit_pq_applies_night_light_in_linear_light() {
         let Some(mut ctx) = setup_hdr_test() else {
             return;
         };
+        // colord 1.4.7 blackbody_data_d65plankian at 2700 K.
+        const WARM: [f64; 3] = [1.0, 0.6765, 0.3479];
         let gains = crate::night_light::temperature_to_gains(2700);
-        let gains_f32 = crate::night_light::gains_f32(gains);
-        let tinted_pixels =
+        let tinted =
             present_readback_10bit(&mut ctx.renderer, &ctx.hdr, &mut ctx.encoded, Some(gains));
+        // A capture pass (no gains) on the same FP16 scene stays neutral.
+        let untinted = present_readback_10bit(&mut ctx.renderer, &ctx.hdr, &mut ctx.encoded, None);
         let bright = ctx
             .to_blending
             .apply([192.0 / 255.0, 192.0 / 255.0, 192.0 / 255.0, 1.0]);
         let half = ctx
             .to_blending
             .apply([96.0 / 255.0, 96.0 / 255.0, 96.0 / 255.0, 128.0 / 255.0]);
-        let blended = [
-            half[0] + 1.0 - half[3],
-            half[1] + 1.0 - half[3],
-            half[2] + 1.0 - half[3],
-            1.0,
-        ];
-        let output = ColorState::params(color_state::hdr_output_params());
-        let encode = color_state::transform(&ctx.hdr.blending, &output).unwrap();
-        let linear_tinted = encode.with_linear_gains(gains_f32);
-        for (pixel, expected) in tinted_pixels.iter().zip([bright, blended, [1.0; 4]]) {
-            let want = linear_tinted.apply(expected);
+        let blended = [0, 1, 2].map(|c| half[c] + 1.0 - half[3]);
+        let scenes = [[bright[0], bright[1], bright[2]], blended, [1.0; 3]];
+        for ((tinted, untinted), scene) in tinted.iter().zip(&untinted).zip(scenes) {
+            let want_tinted = reference_pq(scene, WARM);
+            let want_untinted = reference_pq(scene, [1.0; 3]);
             for channel in 0..3 {
                 assert!(
-                    (pixel[channel] - want[channel]).abs() <= 3.0 / 1023.0,
-                    "{pixel:?} != {want:?}"
+                    (tinted[channel] - want_tinted[channel]).abs() <= 4.0 / 1023.0,
+                    "tinted {tinted:?} != {want_tinted:?}"
+                );
+                assert!(
+                    (untinted[channel] - want_untinted[channel]).abs() <= 4.0 / 1023.0,
+                    "untinted {untinted:?} != {want_untinted:?}"
                 );
             }
-        }
-        // Verify linear-light Night Light differs clearly from gamma-2.2 tint.
-        let gamma_white = encode.apply([gains_f32[0], gains_f32[1], gains_f32[2], 1.0]);
-        assert!(
-            (tinted_pixels[2][2] - gamma_white[2]).abs() > 0.05,
-            "HDR Night Light must not apply in gamma 2.2: got {:?}, gamma {:?}",
-            tinted_pixels[2],
-            gamma_white
-        );
-        // And an untinted capture pass (`gains = None`) on the same FP16 scene
-        // remains neutral.
-        let untinted_pixels =
-            present_readback_10bit(&mut ctx.renderer, &ctx.hdr, &mut ctx.encoded, None);
-        let want_white = encode.apply([1.0; 4]);
-        for channel in 0..3 {
-            assert!((untinted_pixels[2][channel] - want_white[channel]).abs() <= 3.0 / 1023.0);
+            // The tint must be visible, and weaker than a gamma-2.2 one.
+            assert!(
+                tinted[2] < untinted[2] - 0.05,
+                "Night Light must lower blue: {tinted:?} vs {untinted:?}"
+            );
+            let gamma = reference_pq(scene, WARM.map(|gain| gain.powf(2.2)));
+            assert!(
+                tinted[2] > gamma[2] + 0.05,
+                "HDR Night Light must not apply in gamma 2.2: {tinted:?} vs {gamma:?}"
+            );
         }
     }
 }

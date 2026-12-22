@@ -649,6 +649,13 @@ mod tests {
             .iter()
             .zip(white)
             .all(|(highlight, white)| *highlight > white + 100));
+        // Computed by scripts/tuna-color-capture-proof's own arithmetic
+        // (`independent_hdr_night_light10`), which allows the same slack.
+        for (got, want) in [(highlight, [754, 730, 665]), (white, [579, 556, 495])] {
+            for (got, want) in got.into_iter().zip(want) {
+                assert!(got.abs_diff(want) <= 1, "{got} != {want}");
+            }
+        }
         // 2700 K lowers blue sharply (> 90 ten-bit levels below neutral) while
         // keeping red/green well above gamma-space over-dimming.
         assert!(

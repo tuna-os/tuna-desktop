@@ -57,6 +57,7 @@ import struct
 import signal
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -387,7 +388,7 @@ def _hdr_srgb_to_bt2020_matrix():
 _SRGB_TO_BT2020 = _hdr_srgb_to_bt2020_matrix()
 # colord 1.4.7 cd-color.c `blackbody_data_d65plankian` entry for 2700 K (and 6500 K neutral).
 _BLACKBODY_RGB = {
-    2700: (1.0000, 0.6605, 0.3187),
+    2700: (1.0000, 0.6765, 0.3479),
     6500: (1.0000, 1.0000, 1.0000),
 }
 
@@ -422,6 +423,29 @@ def independent_hdr_night_light10(mode, kelvin):
     return to_pq10(linear_tinted), to_pq10(gamma_tinted)
 
 
+def neutral_ramp(lut):
+    """No GAMMA_LUT, or Mutter's exact identity ramp (an assigned profile
+    without a vcgt, or a cleared white point)."""
+    if lut is None:
+        return True
+    size = len(lut['red'])
+    identity = [i * 0xFFFF // (size - 1) for i in range(size)]
+    return all(lut[channel] == identity for channel in ('red', 'green', 'blue'))
+
+
+def hdr_crtc(connector):
+    for output in read_json(art / 'compositor-state.json')['color']['crtcs']:
+        if output['connector'] == connector and output['color_mode'] == 1 and output['fp16_composition']:
+            return output
+    return None
+
+
+def renderer_night_light(connector):
+    """The BT.2100 output's state once Night Light is the renderer's alone."""
+    output = hdr_crtc(connector)
+    return output if output and output['tint_fallback'] and neutral_ramp(output['gamma_lut']) else None
+
+
 def set_night_light_temperature(connector, kelvin):
     subprocess.run(
         ['gdbus', 'call', '--session', '--dest', 'org.gnome.SettingsDaemon.Color',
@@ -431,29 +455,55 @@ def set_night_light_temperature(connector, kelvin):
         env=env, capture_output=True, text=True, timeout=10, check=True)
 
     def settled():
-        color = read_json(art / 'compositor-state.json')['color']
-        if color.get('temperature') != kelvin:
+        if read_json(art / 'compositor-state.json')['color'].get('temperature') != kelvin:
             return None
-        for output in color['crtcs']:
-            if (
-                output['connector'] == connector
-                and output['color_mode'] == 1
-                and output['fp16_composition']
-                and output['tint_fallback']
-                and output['gamma_lut'] is None
-            ):
-                return output
-        return None
+        return renderer_night_light(connector)
 
     return wait(settled, f'BT.2100 Night Light {kelvin} K')
 
 
-def run_cases(prefix, hdr_active, night_light_kelvin=None):
+def calibrate_hdr_output(connector):
+    """A calibration session on the BT.2100 output while Night Light is on:
+    its raw ramp reaches the CRTC and the scanout is not tinted; Stop
+    clears the ramp and Night Light returns."""
+    size = hdr_crtc(connector)['gamma_lut_size']
+    assert size > 1, 'the emulated CRTC has no GAMMA_LUT to calibrate'
+    ramp = {channel: [int(i * 0xFFFF // (size - 1) * scale) for i in range(size)]
+            for channel, scale in (('red', 0.9), ('green', 0.8), ('blue', 0.7))}
+    ramp_path = art / 'hdr-calibration-ramp.json'
+    ramp_path.write_text(json.dumps(ramp))
+    status_path = art / 'hdr-calibration-status.json'
+    client = spawn([sys.executable, str(root / 'scripts/lib/color-calibration-client.py'),
+                    connector, str(ramp_path), str(status_path)],
+                   'hdr-calibration-client', stdin=subprocess.PIPE)
+    try:
+        status = wait(lambda: read_json(status_path), 'BT.2100 calibration session')
+        assert status['gamma_lut_size'] == size, status
+
+        def calibrating():
+            output = hdr_crtc(connector)
+            return output if output and output['gamma_lut'] == ramp and not output['tint_fallback'] else None
+
+        programmed = wait(calibrating, 'BT.2100 calibration ramp on the CRTC')
+        cases = run_cases('calibrating', True, modes=('sdr',))
+        client.stdin.write(b'stop\n')
+        client.stdin.close()
+        assert client.wait(timeout=10) == 0, 'Calibration.Stop failed'
+    finally:
+        terminate(client)
+
+    return {'crtc_state': programmed, 'cases': cases,
+            'restored_crtc_state': wait(lambda: renderer_night_light(connector),
+                                        'Night Light after BT.2100 calibration')}
+
+
+def run_cases(prefix, hdr_active, night_light_kelvin=None, modes=None):
     names = []
-    if night_light_kelvin is not None:
-        modes = ('pq', 'sdr')
-    else:
-        modes = ('pq', 'sdr', 'unmanaged') if args.mode == 'all' else (args.mode,)
+    if modes is None:
+        if night_light_kelvin is not None:
+            modes = ('pq', 'sdr')
+        else:
+            modes = ('pq', 'sdr', 'unmanaged') if args.mode == 'all' else (args.mode,)
     for mode in modes:
         name = prefix + '-' + mode if prefix else mode
         names.append(name)
@@ -532,7 +582,7 @@ def run_cases(prefix, hdr_active, night_light_kelvin=None):
                 report['cases'][name]['native_scanout'] = scanout
         finally:
             terminate(client)
-    if hdr_active:
+    if hdr_active and {'pq', 'sdr'} <= set(modes):
         pq = prefix + '-pq' if prefix else 'pq'
         sdr = prefix + '-sdr' if prefix else 'sdr'
         highlight = report['cases'][pq]['casts']['hdr-monitor']['centre_rgb10']
@@ -717,6 +767,7 @@ try:
             'temperature_k': 2700,
             'crtc_state': night_light_state,
             'cases': run_cases('night-light', True, night_light_kelvin=2700),
+            'calibration': calibrate_hdr_output(connector),
             'restored_crtc_state': set_night_light_temperature(connector, 6500),
         }
         report['hotplug'] = live_hotplug(connector)
@@ -813,8 +864,8 @@ elif report['passed']:
     if args.hdr:
         with (art / 'assertions.txt').open('a') as assertions:
             assertions.write('D-COLOR-HDR-CAPTURE pass admitted native HDR connector, active primary GEM pixels, real negotiated ten-bit BT2020/PQ monitor frames and SDR screenshot/window/area controls\n')
-            assert report['hdr_night_light']['cases']
-            assertions.write('D-COLOR-HDR-NIGHT-LIGHT pass 2700 K Night Light applies in linear light on native BT.2100/PQ GEM scanout for HDR highlights and SDR white with CRTC GAMMA_LUT bypassed, leaves screenshots and PipeWire HDR/SDR captures untinted, and restores neutral 6500 K\n')
+            assert report['hdr_night_light']['cases'] and report['hdr_night_light']['calibration']['cases']
+            assertions.write('D-COLOR-HDR-NIGHT-LIGHT pass 2700 K Night Light applies in linear light on native BT.2100/PQ GEM scanout for HDR highlights and SDR white with a neutral CRTC ramp, yields to a calibration session whose raw ramp reaches GAMMA_LUT with untinted scanout, leaves screenshots and PipeWire HDR/SDR captures untinted, and restores neutral 6500 K\n')
             assert report['restart_capture_checked']
             assertions.write('D-COLOR-HDR-RESTART pass actual shell-confirmed persistent HDR restart, same-process HDR-to-SDR persistent transition, SDR restart, kernel metadata and real capture consumers at every phase\n')
             assert report['hotplug']['fresh_client_cases']
