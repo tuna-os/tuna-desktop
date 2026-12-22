@@ -1518,6 +1518,7 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_zero_lets_the_window_choose -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows scroll_view_offset_is_restored_per_workspace -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_insert_hint >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_struts >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_never_focuses_in_click_mode -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_at_zero_focuses_only_whole_columns -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_limit_applies_live_on_the_next_entry -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
@@ -1533,6 +1534,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-INSERT-HINT pass A strip move shows niri'\''s 300px insert hint, unless it is off' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             exit 1
