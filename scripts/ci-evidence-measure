@@ -58,6 +58,14 @@ def seconds(item):
     return (end - start).total_seconds()
 
 
+def queue_wait(job):
+    """Seconds from a job's creation to its start, or None when that is not known."""
+    created, start = parse_time(job.get("created_at")), parse_time(job.get("started_at"))
+    if created is None or start is None or start < created:
+        return None
+    return (start - created).total_seconds()
+
+
 def windows(split, days, now):
     """The two half-open windows; the after window stops at `now` if still open."""
     if split >= now:
@@ -281,9 +289,10 @@ def measure(runs, jobs_by_run, hours, patterns):
         if group and all(seconds(job) is not None for job in group):
             first = min(parse_time(job["started_at"]) for job in group)
             walls.append((max(parse_time(job["completed_at"]) for job in group) - first).total_seconds())
-    minutes = None
+    minutes = per_run = None
     if read and (known or not jobs):
         minutes = sum(known) / 60 / (hours / 24) * len(completed) / len(read)
+        per_run = sum(known) / 60 / len(read)
     conclusions = [run.get("conclusion") for run in completed]
     failed = sum(conclusion in FAILED for conclusion in conclusions)
     decided = failed + conclusions.count("success")
@@ -293,7 +302,9 @@ def measure(runs, jobs_by_run, hours, patterns):
         "runs": {"listed": len(runs), "unfinished": len(runs) - len(completed), "total": len(completed),
                  "sampled": len(read), "rerun": sum((run.get("run_attempt") or 1) > 1 for run in read)},
         "job_minutes_per_day": minutes, "job_minutes_estimated": len(read) < len(completed),
+        "job_minutes_per_run": per_run,
         "jobs_per_run": len(jobs) / len(read) if read else None,
+        "queue_wait_seconds": spread([wait for wait in map(queue_wait, jobs) if wait is not None]),
         "peak_concurrent_jobs": peak_concurrency(jobs),
         "peak_is_lower_bound": len(read) < len(runs) or untimed > 0,
         "wall_seconds": spread(walls), "untimed_jobs": untimed,
@@ -397,11 +408,15 @@ def metric_rows(before, after):
 
     yield ("Job-minutes per day", *cells(minutes),
            change(before["job_minutes_per_day"], after["job_minutes_per_day"]))
+    yield "Job-minutes per run (mean)", *cells(lambda m: number(m["job_minutes_per_run"])), change(
+        before["job_minutes_per_run"], after["job_minutes_per_run"])
     yield "Jobs per run (mean)", *cells(lambda m: number(m["jobs_per_run"])), change(
         before["jobs_per_run"], after["jobs_per_run"])
     bounded = any(m["peak_is_lower_bound"] for m in both)
     yield "Peak concurrent job slots", *cells(peak), "n/a" if bounded else change(
         before["peak_concurrent_jobs"], after["peak_concurrent_jobs"])
+    yield "Job queue wait, p50 / p90 min", *cells(lambda m: pair(m["queue_wait_seconds"], 60)), change(
+        before["queue_wait_seconds"]["median"], after["queue_wait_seconds"]["median"])
     yield "Wall critical path, median / p90 min", *cells(lambda m: pair(m["wall_seconds"], 60)), change(
         before["wall_seconds"]["median"], after["wall_seconds"]["median"])
     rates = [m["failure"]["rate"] for m in both]
@@ -422,8 +437,10 @@ def metric_rows(before, after):
 DEFINITIONS = """\
 - **(a/b runs)**: a runs supplied the figure's data, of b completed runs created in the window. Unfinished runs are not measured.
 - **Job-minutes per day**: job durations summed over every attempt, divided by the days the window covers. `est.` means scaled up from the sample.
+- **Job-minutes per run**: the known job durations summed over every attempt, divided by the runs read.
 - **Jobs per run**: skipped jobs, and jobs cancelled before they got a runner, are not counted here or in any other figure.
 - **Peak concurrent job slots**: the most jobs of this workflow running at once. `≥` marks a lower bound: some runs or job times were not available.
+- **Job queue wait**: from a job's creation to its start, over the jobs of all runs read; p50 is the median. It is not the whole delay of a run: jobs wait in parallel, and time before a job is created is not in it. A job with a missing time or a negative wait is left out, not counted as zero.
 - **Wall critical path**: first job start to last job end of a run, over every attempt. It is elapsed run time, not a dependency-graph calculation, and includes the wait before a rerun.
 - **Failure rate**: failed, timed-out and startup-failed runs over those plus successful runs, by latest attempt. Cancelled runs are counted separately and never as failures.
 - **Upload wall time per run**: the durations of a run's executed `actions/upload-artifact` steps, summed; median and p90 are over the runs that uploaded something. Uploads of parallel jobs overlap, so this is not a delay to the run.

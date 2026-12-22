@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -46,9 +47,10 @@ def step(name=UPLOAD, start=0, end=30, conclusion="success", number=5):
 
 
 def job(name="check", start=0, end=10, conclusion="success", steps=(), labels=("ubuntu-24.04",), **fields):
-    """Times are minutes."""
+    """Times are minutes. Without a created_at field the job started as soon as it was created."""
     return {"id": hash((name, start, end)), "name": name, "conclusion": conclusion, "labels": list(labels),
             "runner_name": "runner", "steps": list(steps),
+            "created_at": None if start is None else clock(start),
             "started_at": None if start is None else clock(start),
             "completed_at": None if end is None else clock(end), **fields}
 
@@ -193,6 +195,36 @@ class Measures(unittest.TestCase):
         self.assertAlmostEqual(measured["job_minutes_per_day"], 30 / 7)
         self.assertEqual(measured["wall_seconds"], {"n": 1, "median": 1200, "p90": 1200})
 
+    def test_queue_wait_is_spread_over_the_jobs(self):
+        jobs = [job(f"j{wait}", wait, 60, created_at=clock(0)) for wait in range(1, 11)]
+        report = build([run(1), run(2)], {1: jobs[:4], 2: jobs[4:]})
+        self.assertEqual(report["windows"]["before"]["scopes"]["push"]["queue_wait_seconds"],
+                         {"n": 10, "median": 330, "p90": 540})
+        self.assertIn("| Job queue wait, p50 / p90 min | 5.5 / 9.0 (2/2 runs) | n/a (0/0 runs) | n/a |",
+                      tool.markdown(report))
+
+    def test_unknown_queue_waits_are_left_out_not_zero(self):
+        unknown = [job("uncreated", 5, 10, created_at=None), job("unstarted", None, None, created_at=clock(0)),
+                   job("negative", 5, 10, created_at=clock(6))]
+        self.assertEqual(scope([run(1)], {1: [job("a", 4, 10, created_at=clock(0)), *unknown]})["queue_wait_seconds"],
+                         {"n": 1, "median": 240, "p90": 240})
+        self.assertEqual(scope([run(1)], {1: unknown})["queue_wait_seconds"], {"n": 0, "median": None, "p90": None})
+
+    def test_jobs_that_got_no_runner_have_no_queue_wait_or_minutes(self):
+        measured = scope([run(1)], {1: [
+            job("a", 2, 10, created_at=clock(0)), job("skipped", 30, 60, "skipped", created_at=clock(0)),
+            job("queued", 50, 90, "cancelled", runner_name=None, created_at=clock(0))]})
+        self.assertEqual(measured["queue_wait_seconds"], {"n": 1, "median": 120, "p90": 120})
+        self.assertAlmostEqual(measured["job_minutes_per_run"], 8)
+
+    def test_job_minutes_per_run_is_a_mean_over_the_sampled_runs(self):
+        jobs = {1: [job("a", 0, 10), job("b", 0, 20)], 2: [job("a", 0, 15), job("untimed", 0, None)]}
+        report = build([run(1), run(2)], jobs)
+        self.assertAlmostEqual(report["windows"]["before"]["scopes"]["overall"]["job_minutes_per_run"], 22.5)
+        self.assertIn("| Job-minutes per run (mean) | 22.5 (2/2 runs) |", tool.markdown(report))
+        # Six runs of 10 minutes, three of them read: a mean is not scaled up.
+        self.assertAlmostEqual(scope([run(n, clock(n)) for n in range(6)], cap=3)["job_minutes_per_run"], 10)
+
     def test_cancelled_runs_are_not_failures(self):
         conclusions = ["success", "success", "failure", "timed_out", "cancelled", "cancelled", "action_required"]
         runs = [run(n, conclusion=value) for n, value in enumerate(conclusions, 1)]
@@ -279,6 +311,7 @@ class MissingData(unittest.TestCase):
     def test_untimed_jobs_are_missing_not_zero(self):
         measured = scope([run(1)], {1: [job("a", 0, None), job("b", None, None)]})
         self.assertIsNone(measured["job_minutes_per_day"])
+        self.assertIsNone(measured["job_minutes_per_run"])
         self.assertIsNone(measured["peak_concurrent_jobs"])
         self.assertIsNone(measured["wall_seconds"]["median"])
         self.assertEqual((measured["jobs_per_run"], measured["untimed_jobs"]), (2, 2))
@@ -306,7 +339,8 @@ class MissingData(unittest.TestCase):
 
     def test_an_empty_window_prints_n_a(self):
         text = tool.markdown(build([]))
-        for label in ("Job-minutes per day", "Jobs per run (mean)", "Peak concurrent job slots",
+        for label in ("Job-minutes per day", "Job-minutes per run (mean)", "Jobs per run (mean)",
+                      "Peak concurrent job slots", "Job queue wait, p50 / p90 min",
                       "Wall critical path, median / p90 min"):
             self.assertIn(f"| {label} | n/a (0/0 runs) | n/a (0/0 runs) | n/a |", text)
         self.assertIn("| Failure rate | n/a, 0 of 0 decided", text)
@@ -332,6 +366,28 @@ class Output(unittest.TestCase):
                       ["--repo", "o/r/../x"], ["--workflow", "../ci.yml"]):
             with self.subTest(extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 tool.arguments(["--repo", "o/r", "--out", "x", *extra])
+
+
+class Workflow(unittest.TestCase):
+    """Reads the text: only the standard library is available."""
+    TEXT = (tool.WORKFLOWS / "ci-evidence-measure.yml").read_text(encoding="utf-8")
+
+    def test_the_issue_input_offers_only_the_two_issues(self):
+        block = re.search(r"^      issue:\n((?: {8}.*\n)+)", self.TEXT, re.M)
+        self.assertIsNotNone(block, "no issue input")
+        lines = [line.strip() for line in block[1].splitlines()]
+        self.assertIn("type: choice", lines)
+        self.assertIn("default: '2103'", lines)
+        self.assertEqual(lines[lines.index("options:") + 1:], ["- '2103'", "- '2144'"])
+
+    def test_the_post_job_takes_the_issue_through_env(self):
+        post = self.TEXT.split("\n  post:\n")[1]
+        self.assertIn("          ISSUE: ${{ inputs.issue }}\n", post)
+        self.assertEqual(self.TEXT.count("inputs.issue"), 1)
+        script = post.split("        run: ")[1]
+        self.assertIn('gh issue comment "$ISSUE" ', script)
+        self.assertNotIn("${{", script)
+        self.assertNotRegex(post, r"2103|2144")
 
 
 if __name__ == "__main__":
