@@ -1,7 +1,7 @@
 """Harness logic of the installed shell gates (scripts/lib/vm_shell_gates.py):
 V-OVERVIEW-PICKER, V-APP-GRID, V-OVERVIEW-FOCUS, V-NOTIFY, V-NOTIFY-DND,
-V-CAPTIVE-PORTAL, V-TILING-KEYS, V-WORKSPACE-KEYS, V-WINDOW-MOVE-RESIZE and
-V-A11Y-TREE.
+V-CAPTIVE-PORTAL, V-SOUND-FEEDBACK, V-TILING-KEYS, V-WORKSPACE-KEYS,
+V-WINDOW-MOVE-RESIZE and V-A11Y-TREE.
 
 The observations are checked on data shaped like the first real marlin-vm
 run's (run 43788586136: GNOME_SHELL_SLOWDOWN_FACTOR 0.8, GTK's nested double
@@ -288,6 +288,65 @@ class CaptivePortal(unittest.TestCase):
             self.STARTED, self.SHOWN, self.WINDOW, self.REQUESTS, {"connectivity": 2}, self.OUTPUT))
 
 
+MODULE = "/usr/lib/gtk-3.0/modules/libcanberra-gtk3-module.so"
+SINK = "alsa_output.pci-0000_00_04.0.analog-stereo"
+
+
+def sound_identity(**changes):
+    return {"packages": {"libcanberra": "1:0.30+r2+gc0620e4-6", "gtk3": "1:3.24.52-1", "tuna-desktop": "1.0.0-1"},
+            "libcanberra_shipped": True,
+            "module": {"path": "/usr/lib/gtk-3.0/modules/libcanberra-gtk-module.so", "realpath": MODULE,
+                       "sha256": "ab" * 32},
+            "sink": {"defaults": [SINK], "sinks": [
+                {"id": 44, "node.name": SINK, "factory.name": "api.alsa.pcm.sink",
+                 "kernel_driver": "snd_hda_intel"}]}, **changes}
+
+
+def sound_case(present=True, peak=None, **changes):
+    peak = (9000 if present else 0) if peak is None else peak
+    return {"module": "present" if present else "absent", "backend": "wayland", "sink": SINK,
+            "module_maps": [MODULE] if present else [], "shown": True, "streams": [],
+            "pcm": {"bytes": 384000, "expected_bytes": 384000, "sha256": "cd" * 32, "peak": peak, "rms": peak / 20},
+            **changes}
+
+
+class SoundFeedback(unittest.TestCase):
+    def problems(self, identity=None, positive=None, control=None):
+        return shell.sound_feedback_problems(identity or sound_identity(), positive or sound_case(),
+                                             control or sound_case(False))
+
+    def test_both_cases_good_pass(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_each_broken_observation_is_named(self):
+        sink = sound_identity()["sink"]["sinks"][0]
+        null = {**sink, "node.name": "auto_null", "factory.name": "support.null-audio-sink", "kernel_driver": None}
+        short = {**sound_case(False)["pcm"], "bytes": 1000}
+        cases = {
+            "positive silent": ({"positive": sound_case(peak=0)}, "with the module, the sink's monitor"),
+            "positive barely above silence": ({"positive": sound_case(peak=100)}, "with the module, the sink's monitor"),
+            "module not mapped": ({"positive": sound_case(module_maps=[])}, "did not map"),
+            "another file mapped": ({"positive": sound_case(module_maps=["/opt/libcanberra-gtk3-module.so"])},
+                                    "did not map"),
+            "module mapped in the control": ({"control": sound_case(False, module_maps=[MODULE])}, "still mapped"),
+            "sound in the control": ({"control": sound_case(False, peak=9000)}, "without the module"),
+            "control dialog not shown": ({"control": sound_case(False, shown=False)}, "dialog was not shown"),
+            "control capture too short": ({"control": sound_case(False, pcm=short)}, "too short"),
+            "cases on different backends": ({"control": sound_case(False, backend="x11")}, "differ"),
+            "null sink": ({"identity": sound_identity(sink={"defaults": ["auto_null"], "sinks": [null]})}, "HDA"),
+            "no default sink": ({"identity": sound_identity(sink={"defaults": [], "sinks": []})}, "default"),
+            "ambiguous sink": ({"identity": sound_identity(sink={"defaults": [SINK], "sinks": [sink, sink]})},
+                               "default"),
+            "capture of another sink": ({"positive": sound_case(sink="other")}, "not the default"),
+            "libcanberra not shipped": ({"identity": sound_identity(libcanberra_shipped=False)}, "shipped"),
+            "package missing": ({"identity": sound_identity(packages={"libcanberra": "1", "gtk3": None,
+                                                                      "tuna-desktop": "1"})}, "gtk3"),
+        }
+        for name, (changes, message) in cases.items():
+            with self.subTest(name):
+                self.assertIn(message, "; ".join(self.problems(**changes)))
+
+
 # ---- a fake session the gates drive ----------------------------------------
 
 class Clock:
@@ -338,6 +397,21 @@ class World:
         self.connectivity, self.portal_requests, self.portal_win = 4, [], None
         self.portal_conn, self.portal_stopped = "Wired connection 1", False
         self.scale = 1.0
+        self.sound_plays, self.sound_stopped = [], False
+
+    def sound(self, sub, *args):
+        if sub == "identity":
+            return sound_identity(libcanberra_shipped="sound-not-shipped" not in self.quirks)
+        if sub == "stop":
+            self.sound_stopped = True
+            return {"errors": []}
+        assert sub == "play", sub
+        module, backend = args
+        self.sound_plays.append((module, backend))
+        silent = "sound-silent" in self.quirks or ("sound-silent-on-wayland" in self.quirks and backend == "wayland")
+        if module == "present":
+            return sound_case(peak=0 if silent else None, backend=backend)
+        return sound_case(False, peak=9000 if "sound-in-control" in self.quirks else 0, backend=backend)
 
     def logical_width(self):
         return round(1280 / self.scale)
@@ -963,6 +1037,9 @@ class FakeAgent:
                 return w.online_portal()
             if sub == "stop":
                 return w.stop_portal()
+        if action == "gates-sound":
+            assert args[1] and timeout >= 60
+            return w.sound(args[0], *args[2:])
         if action == "gates-stop":
             return {"confirmed": True}
         raise AssertionError(f"unexpected guest action {action}")
@@ -979,14 +1056,14 @@ def accent(image_world):
     return width, height, bytes(pixels)
 
 
-def run_world(quirks=(), results=None):
+def run_world(quirks=(), results=None, gate="captive-portal"):
     world, clock, records = World(quirks), Clock(), {}
     with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
             mock.patch("time.monotonic", clock.monotonic):
         shell.run(FakeQmp(world), FakeAgent(world), out,
                   lambda name, ok, detail: records.__setitem__(name, (ok, detail)), lambda _path: accent(world))
         steps = json.loads(Path(out, "shell-gates", "steps.json").read_text())
-        result = Path(out, "shell-gates", "captive-portal-result.json")
+        result = Path(out, "shell-gates", f"{gate}-result.json")
         if results is not None and result.exists():
             results.update(json.loads(result.read_text()))
     return records, world, steps
@@ -1042,7 +1119,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_captive_portal_is_report_only(self):
         self.assertNotIn("V-CAPTIVE-PORTAL", shell.GATES)
-        self.assertEqual(shell.REPORT_ONLY_GATES, ("V-CAPTIVE-PORTAL",))
+        self.assertEqual(shell.REPORT_ONLY_GATES, ("V-CAPTIVE-PORTAL", "V-SOUND-FEEDBACK"))
         good_result = {}
         records, world, _ = run_world(results=good_result)
         self.assertNotIn("V-CAPTIVE-PORTAL", records)
@@ -1058,6 +1135,30 @@ class EndToEnd(unittest.TestCase):
                 self.assertIs(bad["passed"], False)
                 self.assertTrue(bad["detail"])
                 self.assertTrue(bad_world.portal_stopped)
+
+    def test_sound_feedback_is_report_only(self):
+        self.assertNotIn("V-SOUND-FEEDBACK", shell.GATES)
+        good = {}
+        records, world, _ = run_world(results=good, gate="sound-feedback")
+        self.assertNotIn("V-SOUND-FEEDBACK", records)
+        self.assertEqual((good["gate"], good["report_only"], good["passed"]), ("V-SOUND-FEEDBACK", True, True))
+        self.assertEqual(world.sound_plays, [("present", "wayland"), ("absent", "wayland")])
+        self.assertTrue(world.sound_stopped)
+        for quirk, plays in {"sound-silent": 3, "sound-in-control": 2, "sound-not-shipped": 0}.items():
+            with self.subTest(quirk):
+                bad = {}
+                bad_records, bad_world, _ = run_world({quirk}, results=bad, gate="sound-feedback")
+                self.assertEqual(bad_records, records)
+                self.assertIs(bad["passed"], False)
+                self.assertEqual(len(bad_world.sound_plays), plays)
+                self.assertTrue(bad_world.sound_stopped)
+
+    def test_a_module_silent_on_wayland_runs_both_cases_through_xwayland(self):
+        result = {}
+        _, world, _ = run_world({"sound-silent-on-wayland"}, results=result, gate="sound-feedback")
+        self.assertEqual(world.sound_plays, [("present", "wayland"), ("present", "x11"), ("absent", "x11")])
+        self.assertIs(result["passed"], True)
+        self.assertIn("x11", result["detail"])
 
     def test_a_failed_fixture_start_fails_every_gate_and_still_cleans_up(self):
         world, clock, records = World(), Clock(), {}
@@ -1162,6 +1263,88 @@ class Guest(unittest.TestCase):
         for bad in (("set", "2.0"), ("set", "1.5"), ("get", "1.0"), ("bogus",)):
             with self.subTest(bad), self.assertRaises(ValueError):
                 scope["scale"](*bad)
+
+
+class SoundGuest(unittest.TestCase):
+    """The pure parts of the guest's gates-sound action."""
+    @staticmethod
+    def node(ident, name, media, state="running", **props):
+        return {"id": ident, "type": "PipeWire:Interface:Node", "info": {
+            "state": state, "props": {"node.name": name, "media.class": media, **props},
+            "params": {"Props": [{"channelVolumes": [0.064, 0.064], "mute": False}]}}}
+
+    @staticmethod
+    def default(name):
+        return {"id": 30, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
+                "metadata": [{"subject": 0, "key": "default.audio.sink", "value": {"name": name}}]}
+
+    def test_the_default_sink_is_resolved_and_ambiguity_is_refused(self):
+        scope = guest_scope("default_sinks", "one_sink")
+        real, other = self.node(44, SINK, "Audio/Sink"), self.node(45, "other", "Audio/Sink")
+        objects = [self.default(SINK), real, other, self.node(46, SINK, "Audio/Source")]
+        self.assertEqual(scope["default_sinks"](objects), ([SINK], [real]))
+        self.assertEqual(scope["one_sink"](objects), real)
+        for bad in ([real], [self.default(SINK)], [self.default(SINK), real, real],
+                    [self.default(SINK), self.default("other"), real, other]):
+            with self.subTest(len(bad)), self.assertRaises(RuntimeError):
+                scope["one_sink"](bad)
+
+    def test_only_running_output_streams_count_as_playing(self):
+        scope = guest_scope("playing_streams")
+        objects = [self.node(50, "idle", "Stream/Output/Audio", "idle"), self.node(51, "rec", "Stream/Input/Audio"),
+                   self.node(52, "play", "Stream/Output/Audio", **{"application.process.id": 7})]
+        self.assertEqual(scope["playing_streams"](objects),
+                         [{"id": 52, "node.name": "play", "application.process.id": 7}])
+
+    def test_the_recorder_counts_as_linked_only_to_the_sink(self):
+        scope = guest_scope("recorder_linked")
+        link = {"type": "PipeWire:Interface:Link", "id": 9, "info": {"input-node-id": 60, "output-node-id": 44}}
+        recorder = self.node(60, "rec", "Stream/Input/Audio")
+        self.assertTrue(scope["recorder_linked"]([recorder, link], "rec", 44))
+        self.assertFalse(scope["recorder_linked"]([recorder, link], "rec", 45))
+        self.assertFalse(scope["recorder_linked"]([recorder], "rec", 44))
+        self.assertFalse(scope["recorder_linked"]([link], "rec", 44))
+
+    def test_pcm_levels(self):
+        import hashlib
+        scope = guest_scope("pcm_levels", array=__import__("array"), hashlib=hashlib, sys=sys)
+        data = b"".join(v.to_bytes(2, "little", signed=True) for v in (0, 300, -400, 0))
+        self.assertEqual(scope["pcm_levels"](data), {"bytes": 8, "sha256": hashlib.sha256(data).hexdigest(),
+                                                     "peak": 400, "rms": 250.0})
+        self.assertEqual(scope["pcm_levels"](b"")["peak"], 0)
+        self.assertEqual(scope["pcm_levels"](bytes(4))["rms"], 0)
+
+    def test_module_maps_lists_only_the_modules_own_files(self):
+        scope = guest_scope("module_maps", pathlib=__import__("pathlib"))
+        module = {"path": "/usr/lib/gtk-3.0/modules/libcanberra-gtk-module.so", "realpath": MODULE}
+        maps = (f"7f00-7f01 r--p 00000000 00:1f 12   {MODULE}\n7f01-7f02 r-xp 00001000 00:1f 12   {MODULE}\n"
+                "7f02-7f03 r--p 00000000 00:1f 13   /usr/lib/libcanberra-gtk3.so.0.1.9\n7f03-7f04 rw-p 0 00:00 0 \n")
+        self.assertEqual(scope["module_maps"](maps, module), [MODULE])
+        self.assertEqual(scope["module_maps"](maps.replace(MODULE, "/usr/lib/other.so"), module), [])
+
+    def test_the_two_cases_differ_only_by_the_private_mount(self):
+        scope = guest_scope("sound_command", pathlib=__import__("pathlib"), sys=sys, SELF="/probe",
+                            OWNER=mock.Mock(pw_name="tuna-test"), session_env=lambda: ["GDK_BACKEND=wayland"],
+                            sound_dir=lambda key: Path("/run") / key,
+                            scene=lambda: {"x11_ready": True, "x11_display": ":3"})
+        module = {"path": "/usr/lib/gtk-3.0/modules/libcanberra-gtk-module.so", "realpath": MODULE}
+        present = scope["sound_command"]("k", "present", "wayland", module)
+        absent = scope["sound_command"]("k", "absent", "wayland", module)
+        self.assertEqual(present[0], "runuser")
+        self.assertIn("GTK_MODULES=canberra-gtk-module", present)
+        self.assertEqual(absent[-len(present):], present)
+        self.assertEqual(absent[:4], ["unshare", "--mount", "--propagation", "private"])
+        self.assertIn("/usr/lib/gtk-3.0/modules", absent)
+        x11 = scope["sound_command"]("k", "present", "x11", module)
+        self.assertLess(x11.index("GDK_BACKEND=wayland"), x11.index("GDK_BACKEND=x11"))
+        self.assertIn("DISPLAY=:3", x11)
+
+    def test_the_client_never_plays_a_sound_itself(self):
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        client = ast.get_source_segment(source, next(n for n in ast.parse(source).body
+                                                     if getattr(n, "name", None) == "sound_client"))
+        for player in ("subprocess", "canberra-gtk-play", "os.system", "GSound", "Gst", "beep"):
+            self.assertNotIn(player, client)
 
 
 def panel_frame(world):
