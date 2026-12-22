@@ -44,6 +44,17 @@ implicit `success()` would also require `gate`. A new job there must do the
 same (`scripts/lib/ci-select-lanes-tests.py` checks it). Such a skipped
 nightly also misses drift in the base images and the native Core consumer,
 which pushes do not run; dispatch `ci` to check those.
+
+To measure only the native Core consumer, dispatch `ci` with its one input:
+`gh workflow run ci.yml --ref main -f core_apps_only=true`. That runs the
+Core image, its legs and their join, plus `check` and the packages they need
+(`scripts/ci-select-lanes --core-apps-only`), and skips the VM lifecycle
+matrix. It is a measurement, not a full run: its gate reports as
+`core-apps-gate`, never `ci-gate`, and its `parity-ledger` is skipped, so
+neither the beta plan nor the nightly counts it as a passed battery. While it
+runs, or if it fails, `scripts/tuna-beta-plan` does hold back a beta of that
+commit, as for any `ci` run. A dispatch without the input runs every lane.
+
 `check` is three jobs side by side: `check` (the Rust tests), `check-scripts`
 (the scripts' own tests) and `check-lint` (formatting, clippy, the vendored
 crates and the dependency audit). The required gate needs all three; elsewhere

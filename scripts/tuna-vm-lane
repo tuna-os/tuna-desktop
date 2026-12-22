@@ -989,10 +989,32 @@ def excerpt(serial, n=60):
             "\n--- last raw serial lines ---\n" + "\n".join(lines[-40:]))
 
 
+def failed_reasons(results):
+    """(assertion id, bounded one-line reason) of each failed assertion."""
+    return [(test_id, core_apps_legs.one_line(detail, 2000))
+            for test_id, (ok, detail) in sorted(results.items()) if not ok]
+
+
 def failure_report(results):
     """One bounded line per failed assertion; assertions.txt keeps the full text."""
-    return [f"tuna-vm-lane: {test_id} FAIL: {core_apps_legs.one_line(detail, 2000)}"
-            for test_id, (ok, detail) in sorted(results.items()) if not ok]
+    return [f"tuna-vm-lane: {test_id} FAIL: {reason}" for test_id, reason in failed_reasons(results)]
+
+
+def failure_annotations(results):
+    """The same lines as GitHub error annotations, readable without the job log."""
+    def escape(text):
+        return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+    return [f"::error title={escape(test_id).replace(':', '%3A').replace(',', '%2C')}::{escape(reason)}"
+            for test_id, reason in failed_reasons(results)]
+
+
+def report_failures(results):
+    """Print the failed assertions, and annotate them in a GitHub Actions job."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for line in failure_annotations(results):
+            print(line, flush=True)
+    print("\n".join(failure_report(results)), file=sys.stderr)
 
 
 def read_ppm(path):
@@ -6024,7 +6046,7 @@ def main():
         print(excerpt(text), file=sys.stderr)
         # The reasons go last, where the job log is read; `elapsed` is when
         # the session came up, not when an assertion failed (#2140).
-        print("\n".join(failure_report(results)), file=sys.stderr)
+        report_failures(results)
         reached = f"session up after {elapsed:.0f}s" if drm and shell else "session not up"
         sys.exit(f"tuna-vm-lane: FAILED {', '.join(sorted(failed))} ({reached}; boot limit {a.timeout}s)")
     log(f"OK: Tuna Desktop hardware session up on Marlin in {elapsed:.0f}s; artifacts in {out}")

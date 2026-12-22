@@ -136,7 +136,9 @@ the boot and the CI run. It never states the matrix. A failed leg's
 `V-CORE-APPS-LEG` row names the cause, how many of its applications completed
 and any it opened without completing, plus any fixture restoration that
 failed; the lane repeats every failed row, bounded to one line, at the end of
-the job log. The seconds in the final `FAILED` line are when the
+the job log. In GitHub Actions the lane also prints each of those rows as an
+error annotation titled with the assertion id, so the cause shows on the run
+page without the log. The seconds in the final `FAILED` line are when the
 session came up, not when the leg stopped.
 
 `native-core-apps` runs whenever the consumer was selected, whatever happened
