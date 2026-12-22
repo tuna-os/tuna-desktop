@@ -126,6 +126,11 @@ application or Xwayland itself goes away, like a Wayland client's, and reaches
 the clipboard history and RemoteDesktop sessions. X11 clients may read a
 selection without the keyboard focus, as under Mutter. A paste cut off by the
 loss of Xwayland ends without data; the session and its native clients go on.
+A copy that was refused or cut off is not retained. A password manager's mark
+(`x-kde-passwordManagerHint` and the types like it) crosses with the copy, so
+the clipboard history masks it, and stays on the retained copy. The newest copy
+wins: an X11 application that says what it offers only after it lost the
+selection is ignored.
 
 `scripts/tuna-gtk-shell-proof` gates all of this but the selections in the nested session
 (`G-X11-FRAME`, `G-X11-FRAME-ACTIONS`, `G-X11-FRAME-CSD`,

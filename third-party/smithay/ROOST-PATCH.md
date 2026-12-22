@@ -966,11 +966,22 @@ X11Wm::abort_selection_transfers ends the transfers in flight and removes
 their event sources: the sources outlive a dropped X11Wm and call
 XwmHandler::xwm_state once their pipe is ready, so losing Xwayland in the
 middle of a paste panicked a compositor without a window manager to return.
+So did the X events still queued when the X11Wm was dropped; its event source
+now ignores them, and its end no longer reports a dropped X11Wm disconnected.
 X11Wm::new_selection now flushes its request, as every other request there
 does. X11Wm::send_selection interns the asked mime type as its target;
 upstream looked it up in a TARGETS property nothing ever sets, so every type
-but plain text (images, for one) failed. Tests against a real Xwayland in
-crates/compositor/src/x11_selection.rs cover all three. The isolated diff is
+but plain text (images, for one) failed. XwmHandler::is_selection_mime_type
+chooses which target names reach new_selection, by default those with a slash
+as before: password managers mark a secret with x-kde-passwordManagerHint. A
+TARGETS answer only counts while the owner it was asked of still owns the
+selection, so neither a late answer nor a notification older than the window
+manager's own claim replaces a newer Wayland selection. A selection withdrawn
+before its claim was confirmed is now given up on the X server. In INCR
+transfers from an X11 client, the size no longer precedes the data, and each
+chunk is deleted once, after it was written, so large selections arrive
+whole. Tests against a real Xwayland in crates/compositor/src/x11_selection.rs
+cover these. The isolated diff is
 retained in X11-SELECTION-API-PATCH.diff; the pinned version stays 0.7.1.
 
 ## Patch count

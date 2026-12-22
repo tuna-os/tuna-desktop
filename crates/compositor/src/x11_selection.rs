@@ -133,6 +133,12 @@ impl State {
     /// compositor's own withdrawal too, which changes nothing here.
     pub(crate) fn x11_selection_cleared(&mut self, ty: SelectionTarget) {
         if !self.x11_owns_selection(ty) {
+            // An X11 client took the selection from the Wayland side and
+            // left without saying what it offers.
+            let offered = self.x11_selections.of(ty).offered.clone();
+            if offered.as_ref().is_some_and(|types| !types.is_empty()) {
+                self.offer_selection_to_x11(ty, offered);
+            }
             return;
         }
         match ty {
@@ -210,6 +216,8 @@ impl State {
         let Some(mut xwm) = self.xwm.take() else {
             return false;
         };
+        // Before the pipes close: a copy cut short ends like a whole one.
+        self.clipboard_manager.abandon_x11_copy();
         xwm.abort_selection_transfers(handle);
         drop(xwm);
         self.x11_selections.reads.clear();
@@ -226,6 +234,7 @@ mod tests {
     use std::os::fd::{AsFd, OwnedFd};
     use std::os::unix::net::UnixStream;
     use std::sync::Arc;
+    use std::time::Instant;
 
     use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface as ServerSurface;
     use smithay::utils::SERIAL_COUNTER;
@@ -249,16 +258,20 @@ mod tests {
     };
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{
-        Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
-        SelectionNotifyEvent, WindowClass, SELECTION_NOTIFY_EVENT,
+        Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
+        PropMode, Property, SelectionNotifyEvent, SelectionRequestEvent, WindowClass,
+        SELECTION_NOTIFY_EVENT,
     };
     use x11rb::protocol::Event;
     use x11rb::rust_connection::RustConnection;
     use x11rb::wrapper::ConnectionExt as _;
     use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE};
 
+    use super::{SelectionTarget, BOTH};
+    use crate::clipboard_history::{Settings, SENSITIVE_HINT};
     use crate::xwayland_grab::xwayland_tests::Session;
     use crate::ClientState;
+    use tuna_shell_control::ClipKind;
 
     const TEXT: &str = "text/plain;charset=utf-8";
     const PNG: &[u8] = b"\x89PNG not really";
@@ -274,6 +287,17 @@ mod tests {
         clipboard: Atom,
         /// What it serves while it owns a selection.
         text: Vec<u8>,
+        /// Also offer KDE's password manager hint.
+        secret: bool,
+        /// Refuse everything but `TARGETS`.
+        refuse: bool,
+        /// Send data in pieces of this size (ICCCM's INCR).
+        incr: Option<usize>,
+        /// The INCR transfers under way: requestor, property and the rest.
+        sending: Vec<(u32, Atom, Vec<u8>)>,
+        /// Leave `TARGETS` requests unanswered here.
+        slow: bool,
+        unanswered: Vec<SelectionRequestEvent>,
         /// Selections it was told it lost.
         lost: usize,
         /// Property contents read after a finished conversion; `None`
@@ -318,6 +342,12 @@ mod tests {
                 property,
                 clipboard,
                 text: Vec::new(),
+                secret: false,
+                refuse: false,
+                incr: None,
+                sending: Vec::new(),
+                slow: false,
+                unanswered: Vec::new(),
                 lost: 0,
                 converted: None,
             }
@@ -339,35 +369,90 @@ mod tests {
             self.x.flush().unwrap();
         }
 
+        fn answer(&mut self, request: &SelectionRequestEvent) {
+            let (x, w, p) = (&self.x, request.requestor, request.property);
+            let mut property = p;
+            if request.target == self.targets {
+                let mut targets = vec![self.targets, self.utf8, self.png];
+                if self.secret {
+                    let hint = SENSITIVE_HINT.0.as_bytes();
+                    targets.push(x.intern_atom(false, hint).unwrap().reply().unwrap().atom);
+                }
+                x.change_property32(PropMode::REPLACE, w, p, AtomEnum::ATOM, &targets)
+                    .unwrap();
+            } else if self.refuse {
+                property = NONE;
+            } else if request.target == self.utf8 && self.incr.is_some() {
+                let events =
+                    ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+                x.change_window_attributes(w, &events).unwrap();
+                let incr = x.intern_atom(false, b"INCR").unwrap().reply().unwrap();
+                let size = u32::try_from(self.text.len()).unwrap();
+                x.change_property32(PropMode::REPLACE, w, p, incr.atom, &[size])
+                    .unwrap();
+                self.sending.push((w, p, self.text.clone()));
+            } else if request.target == self.utf8 {
+                x.change_property8(PropMode::REPLACE, w, p, self.utf8, &self.text)
+                    .unwrap();
+            } else if request.target == self.png {
+                x.change_property8(PropMode::REPLACE, w, p, self.png, PNG)
+                    .unwrap();
+            } else {
+                property = NONE;
+            }
+            let notify = SelectionNotifyEvent {
+                response_type: SELECTION_NOTIFY_EVENT,
+                sequence: 0,
+                time: request.time,
+                requestor: w,
+                selection: request.selection,
+                target: request.target,
+                property,
+            };
+            x.send_event(false, w, EventMask::NO_EVENT, notify).unwrap();
+        }
+
+        /// The reader took the last piece: write the next, an empty one at
+        /// the end.
+        fn send_piece(&mut self, window: u32, property: Atom) {
+            let Some(at) = self
+                .sending
+                .iter()
+                .position(|(w, p, _)| (*w, *p) == (window, property))
+            else {
+                return;
+            };
+            let rest = &mut self.sending[at].2;
+            let piece = rest.split_off(self.incr.unwrap().min(rest.len()));
+            let piece = std::mem::replace(rest, piece);
+            self.x
+                .change_property8(PropMode::REPLACE, window, property, self.utf8, &piece)
+                .unwrap();
+            if piece.is_empty() {
+                self.sending.remove(at);
+            }
+        }
+
+        /// Answer the `TARGETS` requests left waiting.
+        fn answer_late(&mut self) {
+            for request in std::mem::take(&mut self.unanswered) {
+                self.answer(&request);
+            }
+            self.x.flush().unwrap();
+        }
+
         fn serve(&mut self) {
             while let Some(event) = self.x.poll_for_event().unwrap() {
                 match event {
                     Event::SelectionRequest(request) => {
-                        let (x, w, p) = (&self.x, request.requestor, request.property);
-                        let mut property = p;
-                        if request.target == self.targets {
-                            let targets = [self.targets, self.utf8, self.png];
-                            x.change_property32(PropMode::REPLACE, w, p, AtomEnum::ATOM, &targets)
-                                .unwrap();
-                        } else if request.target == self.utf8 {
-                            x.change_property8(PropMode::REPLACE, w, p, self.utf8, &self.text)
-                                .unwrap();
-                        } else if request.target == self.png {
-                            x.change_property8(PropMode::REPLACE, w, p, self.png, PNG)
-                                .unwrap();
+                        if self.slow && request.target == self.targets {
+                            self.unanswered.push(request);
                         } else {
-                            property = NONE;
+                            self.answer(&request);
                         }
-                        let notify = SelectionNotifyEvent {
-                            response_type: SELECTION_NOTIFY_EVENT,
-                            sequence: 0,
-                            time: request.time,
-                            requestor: w,
-                            selection: request.selection,
-                            target: request.target,
-                            property,
-                        };
-                        x.send_event(false, w, EventMask::NO_EVENT, notify).unwrap();
+                    }
+                    Event::PropertyNotify(n) if n.state == Property::DELETE => {
+                        self.send_piece(n.window, n.atom);
                     }
                     Event::SelectionNotify(notify) => {
                         self.converted = Some((notify.property != NONE).then(|| {
@@ -605,6 +690,34 @@ mod tests {
             }
         }
 
+        /// Let everything already sent arrive and be handled.
+        fn settle(&mut self) {
+            for _ in 0..20 {
+                self.step();
+            }
+        }
+
+        fn x_owner(&self, selection: Atom) -> u32 {
+            let owner = self.x.x.get_selection_owner(selection).unwrap();
+            owner.reply().unwrap().owner
+        }
+
+        fn atom(&self, ty: SelectionTarget) -> Atom {
+            match ty {
+                SelectionTarget::Clipboard => self.x.clipboard,
+                SelectionTarget::Primary => AtomEnum::PRIMARY.into(),
+            }
+        }
+
+        /// The focused Wayland client takes the primary selection.
+        fn select(&mut self, text: &[u8]) -> ZwpPrimarySelectionSourceV1 {
+            self.w.text = text.to_vec();
+            let source = self.primary_manager.create_source(&self.queue.handle(), ());
+            source.offer(TEXT.to_owned());
+            self.primary_device.set_selection(Some(&source), 0);
+            source
+        }
+
         /// The focused Wayland client copies `text`.
         fn copy(&mut self, text: &[u8]) -> WlDataSource {
             self.w.text = text.to_vec();
@@ -697,10 +810,7 @@ mod tests {
         drop(write);
         assert_eq!(desk.collect(&mut read), b"x11 primary");
 
-        desk.w.text = b"wayland primary".to_vec();
-        let source = desk.primary_manager.create_source(&desk.queue.handle(), ());
-        source.offer(TEXT.to_owned());
-        desk.primary_device.set_selection(Some(&source), 0);
+        let _source = desk.select(b"wayland primary");
         desk.until("the X11 owner's loss", |desk| desk.x.lost == 1);
         let utf8 = desk.x.utf8;
         assert_eq!(
@@ -732,6 +842,8 @@ mod tests {
     #[test]
     fn a_copy_made_before_the_server_started_pastes_into_x11() {
         let mut desk = Desk::start();
+        // Nothing the server already sent may ask for the window manager.
+        desk.settle();
         let xwm = desk.session.state.xwm.take();
         let _source = desk.copy(b"copied first");
         desk.until("the copy", |desk| {
@@ -742,8 +854,7 @@ mod tests {
         let (clipboard, utf8) = (desk.x.clipboard, desk.x.utf8);
         // The server takes the offer on another connection than the paste.
         desk.until("the X server's new owner", |desk| {
-            let owner = desk.x.x.get_selection_owner(clipboard).unwrap();
-            owner.reply().unwrap().owner != NONE
+            desk.x_owner(clipboard) != NONE
         });
         assert_eq!(
             desk.x_paste(clipboard, utf8).as_deref(),
@@ -772,10 +883,22 @@ mod tests {
         // Its answer now has no reader; nothing may call into the X11
         // window manager, which would panic.
         desk.w.stalled.clear();
-        for _ in 0..20 {
-            desk.step();
-        }
+        desk.settle();
         assert!(desk.w.clipboard.is_some(), "the Wayland copy was lost");
+    }
+
+    /// Events the lost server sent before it went are still queued.
+    #[test]
+    fn events_of_a_lost_server_are_ignored() {
+        let mut desk = Desk::start();
+        for _ in 0..20 {
+            desk.x.x.map_window(desk.x.window).unwrap();
+        }
+        desk.x.x.get_input_focus().unwrap().reply().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let handle = desk.session.event_loop.handle();
+        assert!(desk.session.state.drop_xwm(&handle));
+        desk.settle();
     }
 
     #[test]
@@ -792,5 +915,217 @@ mod tests {
             desk.w.clipboard.is_some() && desk.w.mimes == [TEXT]
         });
         assert_eq!(desk.paste(TEXT), b"kept");
+    }
+
+    /// A password manager's mark reaches the clipboard history and the
+    /// Wayland clients, and stays on the copy that outlives the manager.
+    #[test]
+    fn a_password_copied_in_an_x11_app_stays_sensitive() {
+        let mut desk = Desk::start();
+        desk.session
+            .state
+            .clipboard_history
+            .set_settings(Settings::from_wire(true, 25, 3600, 300), Instant::now());
+        let clipboard = desk.x.clipboard;
+        desk.x.secret = true;
+        desk.x.own(clipboard, b"hunter2");
+        desk.until("the X11 copy's offer", |desk| {
+            desk.w.clipboard.is_some() && desk.w.mimes.iter().any(|mime| mime == TEXT)
+        });
+        assert!(
+            desk.w.mimes.iter().any(|mime| mime == SENSITIVE_HINT.0),
+            "the hint was not offered: {:?}",
+            desk.w.mimes
+        );
+        assert!(!desk.w.mimes.iter().any(|mime| mime == "TARGETS"));
+        desk.until("the retained copy", |desk| {
+            desk.session.state.clipboard_manager.finished().is_some()
+        });
+        desk.settle();
+        let current = desk.session.state.clipboard_history.current_item().unwrap();
+        assert_eq!(current.kind, ClipKind::Sensitive);
+        assert_eq!(current.preview, "");
+
+        desk.x = XClient::connect(&desk.session);
+        desk.until("the compositor's take-over", |desk| {
+            desk.w.clipboard.is_some() && desk.w.mimes == [TEXT, SENSITIVE_HINT.0]
+        });
+        assert_eq!(desk.paste(TEXT), b"hunter2");
+        assert_eq!(desk.paste(SENSITIVE_HINT.0), SENSITIVE_HINT.1);
+        // An X11 clipboard manager is warned too.
+        let hint = desk.x.x.intern_atom(false, SENSITIVE_HINT.0.as_bytes());
+        let hint = hint.unwrap().reply().unwrap().atom;
+        assert_eq!(
+            desk.x_paste(clipboard, hint).as_deref(),
+            Some(SENSITIVE_HINT.1)
+        );
+    }
+
+    /// An X11 client that answers `TARGETS` only after a Wayland client
+    /// took the selection has lost it, however far the news has got.
+    #[test]
+    fn a_late_x11_answer_does_not_replace_a_newer_wayland_copy() {
+        for ty in BOTH {
+            for settled in [true, false] {
+                let mut desk = Desk::start();
+                let atom = desk.atom(ty);
+                desk.x.slow = true;
+                desk.x.own(atom, b"older");
+                desk.until("the TARGETS request", |desk| !desk.x.unanswered.is_empty());
+                if settled {
+                    let _source = match ty {
+                        SelectionTarget::Clipboard => desk.copy(b"newer").id(),
+                        SelectionTarget::Primary => desk.select(b"newer").id(),
+                    };
+                    desk.until("the X11 owner's loss", |desk| desk.x.lost == 1);
+                    desk.settle();
+                    desk.x.answer_late();
+                } else {
+                    // The answer is in the window manager's queue before
+                    // the news of the compositor's own claim.
+                    desk.x.answer_late();
+                    desk.x.x.get_input_focus().unwrap().reply().unwrap();
+                    let types = Some(vec![TEXT.to_owned()]);
+                    desk.session.state.offer_selection_to_x11(ty, types);
+                }
+                desk.settle();
+                assert!(
+                    !desk.session.state.x11_owns_selection(ty),
+                    "{ty:?}: the late answer won (settled: {settled})"
+                );
+                if settled {
+                    let utf8 = desk.x.utf8;
+                    assert_eq!(
+                        desk.x_paste(atom, utf8).as_deref(),
+                        Some(&b"newer"[..]),
+                        "{ty:?}"
+                    );
+                }
+                // A copy made after that is the newest again.
+                desk.x.slow = false;
+                desk.x.own(atom, b"newest");
+                desk.until("the X11 client's next copy", |desk| {
+                    desk.session.state.x11_owns_selection(ty)
+                });
+            }
+        }
+    }
+
+    /// Nor does the late answer of an X11 client that gave the selection
+    /// up, or lost it to another X11 client.
+    #[test]
+    fn a_late_answer_counts_only_for_the_current_x11_owner() {
+        let mut desk = Desk::start();
+        let clipboard = desk.x.clipboard;
+        desk.x.slow = true;
+        desk.x.own(clipboard, b"older");
+        desk.until("the TARGETS request", |desk| !desk.x.unanswered.is_empty());
+        // Both timestamps name the X server's milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let mut second = XClient::connect(&desk.session);
+        second.secret = true;
+        std::mem::swap(&mut desk.x, &mut second);
+        desk.x.own(clipboard, b"newer");
+        let hinted = |desk: &mut Desk| desk.w.mimes.iter().any(|mime| mime == SENSITIVE_HINT.0);
+        desk.until("the second copy's offer", hinted);
+        second.answer_late();
+        desk.settle();
+        assert!(hinted(&mut desk), "the first client's answer won");
+
+        // The second one gives the clipboard up before it answers.
+        desk.x.slow = true;
+        desk.x.own(clipboard, b"unanswered");
+        desk.until("the TARGETS request", |desk| !desk.x.unanswered.is_empty());
+        desk.x
+            .x
+            .set_selection_owner(NONE, clipboard, CURRENT_TIME)
+            .unwrap();
+        desk.x.x.flush().unwrap();
+        desk.settle();
+        desk.x.answer_late();
+        desk.settle();
+        let ty = SelectionTarget::Clipboard;
+        assert!(!desk.session.state.x11_owns_selection(ty));
+    }
+
+    /// An X11 client that takes the clipboard and goes before it says what
+    /// it offers leaves X11 clients the Wayland copy they had.
+    #[test]
+    fn a_wayland_copy_survives_an_x11_owner_that_never_answered() {
+        let mut desk = Desk::start();
+        let (clipboard, utf8) = (desk.x.clipboard, desk.x.utf8);
+        let _source = desk.copy(b"still here");
+        desk.until("the X server's new owner", |desk| {
+            desk.x_owner(clipboard) != NONE
+        });
+        desk.x.slow = true;
+        desk.x.own(clipboard, b"never offered");
+        desk.until("the TARGETS request", |desk| !desk.x.unanswered.is_empty());
+        let gone = desk.x.window;
+        desk.x = XClient::connect(&desk.session);
+        desk.until("the compositor's new claim", |desk| {
+            ![NONE, gone].contains(&desk.x_owner(clipboard))
+        });
+        assert_eq!(
+            desk.x_paste(clipboard, utf8).as_deref(),
+            Some(&b"still here"[..])
+        );
+    }
+
+    /// Toolkits send large copies in pieces.
+    #[test]
+    fn a_large_x11_copy_arrives_whole() {
+        let mut desk = Desk::start();
+        let clipboard = desk.x.clipboard;
+        let text: Vec<u8> = (0..300_000u32).map(|i| b'a' + (i % 23) as u8).collect();
+        desk.x.incr = Some(50_000);
+        desk.x.own(clipboard, &text);
+        desk.until("the X11 copy's offer", |desk| {
+            desk.w.clipboard.is_some() && desk.w.mimes.iter().any(|mime| mime == TEXT)
+        });
+        let pasted = desk.paste(TEXT);
+        assert_eq!(pasted.len(), text.len());
+        assert!(pasted == text, "the pasted bytes differ");
+        desk.until("the retained copy", |desk| {
+            desk.session.state.clipboard_manager.finished().is_some()
+        });
+        let saved = desk.session.state.clipboard_manager.finished().unwrap();
+        assert!(*saved.data == *text, "the retained bytes differ");
+    }
+
+    /// Xwayland dying while its client's copy is being read must not leave
+    /// the part that arrived as the clipboard.
+    #[test]
+    fn an_unfinished_x11_copy_is_not_retained() {
+        let mut desk = Desk::start();
+        let clipboard = desk.x.clipboard;
+        desk.x.incr = Some(4);
+        desk.x.own(clipboard, b"cut short");
+        desk.until("the first piece", |desk| {
+            desk.x.sending.iter().any(|(_, _, rest)| rest.len() < 9)
+        });
+        // Its next pieces never come.
+        desk.x.sending.clear();
+        desk.settle();
+        let handle = desk.session.event_loop.handle();
+        assert!(desk.session.state.drop_xwm(&handle));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        desk.settle();
+        assert!(desk.session.state.clipboard_manager.finished().is_none());
+        assert!(desk.w.clipboard.is_none(), "a truncated copy was offered");
+    }
+
+    /// Nor is a refused read an empty copy.
+    #[test]
+    fn a_refused_x11_copy_is_not_retained() {
+        let mut desk = Desk::start();
+        let clipboard = desk.x.clipboard;
+        desk.x.refuse = true;
+        desk.x.own(clipboard, b"no");
+        desk.until("the X11 copy's offer", |desk| desk.w.clipboard.is_some());
+        assert_eq!(desk.paste(TEXT), b"");
+        desk.settle();
+        desk.x = XClient::connect(&desk.session);
+        desk.until("the empty clipboard", |desk| desk.w.clipboard.is_none());
     }
 }

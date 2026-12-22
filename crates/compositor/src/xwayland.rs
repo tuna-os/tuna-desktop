@@ -903,6 +903,13 @@ mod handlers {
                     $state(self).send_selection_to_x11(ty, mime_type, fd);
                 }
 
+                // Password managers mark a secret with a target that is
+                // not shaped like a mime type.
+                fn is_selection_mime_type(&mut self, _xwm: XwmId, target: &str) -> bool {
+                    target.contains('/')
+                        || crate::clipboard_history::SENSITIVE_TYPES.contains(&target)
+                }
+
                 fn new_selection(
                     &mut self,
                     _xwm: XwmId,
