@@ -27,6 +27,7 @@ use tuna_auth_prompt::entry::PromptEntry;
 use tuna_auth_prompt::{AuthMachine, Effect, Host, MessageKind, View};
 use tuna_shell_control::{AuthEvent, AuthService};
 
+use crate::grid_animation::Zoom;
 use crate::lock_curtain::{self, Curtain, Page, Source};
 use crate::lock_notifications::{LockEntry, MediaActions, MediaEntry, NotificationsBox};
 use crate::lock_wiggle::Wiggle;
@@ -122,6 +123,10 @@ struct Screen {
     /// The methods running beside the prompt (unlockDialog.js
     /// `_authIndicatorButton`).
     auth_indicator: gtk::Revealer,
+    /// The bottom corners (`_bottomButtonGroup` holding `other_user`, and
+    /// `auth_indicator`), scaled and faded with the prompt.
+    #[cfg(test)]
+    corners: [Zoom; 2],
 }
 
 impl Screen {
@@ -191,12 +196,18 @@ fn auth_indicator() -> gtk::Revealer {
     gtk::Revealer::builder()
         .transition_type(gtk::RevealerTransitionType::Crossfade)
         .transition_duration(200)
-        .halign(gtk::Align::Start)
-        .valign(gtk::Align::End)
-        .can_target(false)
-        .opacity(0.0)
         .child(&methods)
         .build()
+}
+
+/// `child` in a bottom corner of the lock window, drawn scaled about its
+/// centre and faded (unlockDialog.js `_setTransitionProgress`).
+fn corner(child: &impl IsA<gtk::Widget>, side: gtk::Align) -> Zoom {
+    let corner = Zoom::new(child);
+    corner.set_halign(side);
+    corner.set_valign(gtk::Align::End);
+    corner.set_can_target(false);
+    corner
 }
 
 fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
@@ -757,21 +768,24 @@ impl LockUi {
         self.applying.set(was_applying);
     }
 
-    /// unlockDialog.js `_updateUserSwitchVisibility`, on every screen.
-    fn other_user_visible(&self) -> bool {
+    /// unlockDialog.js `_updateUserSwitchVisibility`, for a screen whose
+    /// prompt is (`prompt_shown`) or is not on screen.
+    fn other_user_visible(&self, prompt_shown: bool) -> bool {
         self.user_switch.as_ref().is_some_and(|availability| {
             crate::user_switch::other_user_visible(
                 crate::lockdown::read().entry_visibility().user_switch,
                 &availability.facts(),
                 crate::user_switch::screensaver_user_switch_enabled(),
+                prompt_shown,
             )
         })
     }
 
     fn sync_other_user(&self) {
-        let visible = self.other_user_visible();
         for screen in self.screens.borrow().iter() {
-            screen.other_user.set_visible(visible);
+            screen
+                .other_user
+                .set_visible(self.other_user_visible(screen.curtain.prompt_shown()));
         }
     }
 
@@ -780,7 +794,7 @@ impl LockUi {
     /// is re-read first, so a stale button cannot bypass it. The session
     /// stays locked.
     fn other_user_clicked(self: &Rc<Self>) {
-        if !self.other_user_visible() {
+        if !self.other_user_visible(self.prompt_up()) {
             eprintln!("tuna-shell-gtk: switch user is not available");
             self.sync_other_user();
             return;
@@ -991,9 +1005,9 @@ impl LockUi {
         bar.set_valign(gtk::Align::Start);
         overlay.add_overlay(&bar);
         // unlockDialog.js `_otherUserButton`: bottom right (bottom left in
-        // RTL), clear of both edges by the button group's padding, faded
-        // with the prompt and reachable only while the prompt is the page
-        // shown.
+        // RTL), clear of both edges by the button group's padding, scaled
+        // and faded with the prompt, there only while the prompt is, and
+        // reachable only while the prompt is the page heading in.
         // A label child, not `with_label`: that names the button by its
         // text, over the accessible label below.
         let other_user = gtk::Button::builder()
@@ -1004,28 +1018,40 @@ impl LockUi {
         other_user.update_property(&[gtk::accessible::Property::Label(
             crate::user_switch::OTHER_USER_LABEL,
         )]);
-        other_user.set_halign(gtk::Align::End);
-        other_user.set_valign(gtk::Align::End);
-        other_user.set_visible(self.other_user_visible());
-        other_user.set_opacity(0.0);
-        other_user.set_can_target(false);
-        other_user.set_can_focus(false);
+        other_user.set_visible(false);
+        let buttons = corner(&other_user, gtk::Align::End);
+        buttons.add_css_class("login-dialog-bottom-button-group");
         let auth_indicator = auth_indicator();
+        let methods = corner(&auth_indicator, gtk::Align::Start);
         {
-            let (button, indicator, curtain) = (
+            // Weak: the curtain owns this closure.
+            let (ui, curtain_ref, button, buttons, methods) = (
+                Rc::downgrade(self),
+                curtain.downgrade(),
                 other_user.downgrade(),
-                auth_indicator.downgrade(),
-                curtain.clone(),
+                buttons.downgrade(),
+                methods.downgrade(),
             );
-            prompt.connect_opacity_notify(move |prompt| {
-                if let Some(button) = button.upgrade() {
-                    let shown = curtain.active() == Page::Prompt && prompt.opacity() > 0.0;
-                    button.set_opacity(prompt.opacity());
-                    button.set_can_target(shown);
-                    button.set_can_focus(shown);
+            let was_shown = Cell::new(false);
+            curtain.connect_applied(move |prompt| {
+                let (Some(ui), Some(curtain), Some(button), Some(buttons), Some(methods)) = (
+                    ui.upgrade(),
+                    curtain_ref.upgrade(),
+                    button.upgrade(),
+                    buttons.upgrade(),
+                    methods.upgrade(),
+                ) else {
+                    return;
+                };
+                let shown = curtain.prompt_shown();
+                if was_shown.replace(shown) != shown {
+                    button.set_visible(ui.other_user_visible(shown));
                 }
-                if let Some(indicator) = indicator.upgrade() {
-                    indicator.set_opacity(prompt.opacity());
+                let reachable = curtain.active() == Page::Prompt && prompt.opacity > 0.0;
+                buttons.set_can_target(reachable);
+                button.set_can_focus(reachable);
+                for corner in [buttons, methods] {
+                    corner.set_look(prompt.scale, prompt.opacity);
                 }
             });
         }
@@ -1037,8 +1063,8 @@ impl LockUi {
                 }
             });
         }
-        overlay.add_overlay(&other_user);
-        overlay.add_overlay(&auth_indicator);
+        overlay.add_overlay(&buttons);
+        overlay.add_overlay(&methods);
         // GNOME's NotificationsBox: the bottom of the column under the
         // clock and the prompt, raising them when it is taller.
         let notifications = NotificationsBox::new();
@@ -1554,6 +1580,8 @@ impl LockUi {
             notifications,
             other_user,
             auth_indicator,
+            #[cfg(test)]
+            corners: [buttons, methods],
         };
         screen.apply(&self.auth.borrow().view());
         self.screens.borrow_mut().push(screen);
@@ -1758,6 +1786,32 @@ mod auth_transport_ui_tests {
         ));
         let calls = Rc::new(Calls::default());
         let (ui, window) = lock_ui(&calls);
+        // The bottom corners follow the curtain (`_setTransitionProgress`):
+        // half way they are at 65% and half faded; Reduced Motion fades.
+        let (curtain, corners) = {
+            let s = &ui.screens.borrow()[0];
+            (s.curtain.clone(), s.corners.clone())
+        };
+        let look = || corners.each_ref().map(|c| (c.scale().0, c.alpha()));
+        assert!(look().iter().all(|&(_, alpha)| alpha == 0.0), "clock");
+        for (reduced, scale) in [(false, 0.65), (true, 1.0)] {
+            crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+                true, reduced, 1.0,
+            ));
+            let distance = curtain.swipe_begin(Source::Drag).unwrap();
+            curtain.swipe_update(0.5 * distance, distance);
+            for (drawn, alpha) in look() {
+                assert!((drawn - scale).abs() < 1e-9, "reduced={reduced}: {drawn}");
+                assert!((alpha - 0.5).abs() < 1e-9, "reduced={reduced}: {alpha}");
+            }
+            assert!(!corners[0].can_target(), "not yet the page shown");
+            // Animations off: the cancelled swipe lands on the clock.
+            crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+                false, false, 1.0,
+            ));
+            assert_eq!(curtain.swipe_end(0.0, distance, true), Some(Page::Clock));
+            assert!(look().iter().all(|&(_, alpha)| alpha == 0.0));
+        }
         // A printable key lifts the curtain and starts the answer
         // (`_onKeyPress` → `startPreemptiveInput`).
         let (password, fingerprint) = lift(&ui, &calls, Some('f'));
@@ -1770,6 +1824,8 @@ mod auth_transport_ui_tests {
                 s.next.clone(),
             )
         };
+        assert_eq!(look(), [(1.0, 1.0); 2]);
+        assert!(corners[0].can_target() && !corners[1].can_target());
         let shown = |entry: &PromptEntry| entry.area.child().expect("an entry");
         let placeholder = |w: &gtk::Widget| w.property::<Option<String>>("placeholder-text");
         let back_targetable = || cancel.is_visible() && cancel.can_target();

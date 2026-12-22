@@ -420,8 +420,6 @@ class SeatMock(MockBus):
 
     def test_a_seat_that_can_switch_to_gdms_login_session(self):
         conn = self.client()
-        self.assertTrue(self.get(conn, "/org/freedesktop/Accounts", "org.freedesktop.Accounts",
-                                 "HasMultipleUsers", bus="org.freedesktop.Accounts"))
         user, = self.manager(conn, "GetUser", GLib.Variant("(u)", (os.getuid(),)))
         (ident, path), = self.get(conn, user, "org.freedesktop.login1.User", "Sessions")
         self.assertEqual(ident, "c1")
@@ -436,6 +434,22 @@ class SeatMock(MockBus):
         sessions = dict(self.get(conn, seat, "org.freedesktop.login1.Seat", "Sessions"))
         self.assertEqual([self.get(conn, sessions["c5"], iface, name) for name in ("Class", "Service")],
                          ["greeter", "gdm-launch-environment"])
+
+    def test_a_second_user_appears_with_the_property_change_the_shell_follows(self):
+        conn = self.client()
+        accounts, path = "org.freedesktop.Accounts", "/org/freedesktop/Accounts"
+        changes = []
+        conn.signal_subscribe(accounts, "org.freedesktop.DBus.Properties", "PropertiesChanged", path,
+                              None, Gio.DBusSignalFlags.NONE,
+                              lambda *signal: changes.append(signal[5].unpack()))
+        self.assertIs(self.get(conn, path, accounts, "HasMultipleUsers", bus=accounts), False)
+        self.ask(conn, accounts, path, f"{accounts}.Test", "SetHasMultipleUsers",
+                 GLib.Variant("(b)", (True,)))
+        self.assertIs(self.get(conn, path, accounts, "HasMultipleUsers", bus=accounts), True)
+        # The signal preceded both replies, so it is queued by now.
+        while GLib.MainContext.default().iteration(False):
+            pass
+        self.assertEqual(changes, [(accounts, {"HasMultipleUsers": True}, [])])
 
     def test_activation_is_recorded_and_only_of_the_login_session(self):
         conn = self.client()

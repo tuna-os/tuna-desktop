@@ -12,6 +12,13 @@ Sessions, and two sessions on seat0: c1, this user's active Wayland one, and
 c5, GDM's login screen (class greeter, service gdm-launch-environment).
 c1's Service is not GDM's, so the compositor keeps its own PAM helpers.
 
+The machine starts with one user. SetHasMultipleUsers on the test interface
+org.freedesktop.Accounts.Test (same object) changes that, with the
+PropertiesChanged AccountsService sends:
+    gdbus call --address BUS --dest org.freedesktop.Accounts \\
+        --object-path /org/freedesktop/Accounts \\
+        --method org.freedesktop.Accounts.Test.SetHasMultipleUsers true
+
 ActivateSessionOnSeat only records the call: no seat changes hands. Every
 method call is appended to FILE.jsonl as one JSON object (interface, member,
 args, outcome). On readiness one line is printed to stdout:
@@ -30,6 +37,8 @@ from gi.repository import Gio, GLib  # noqa: E402
 
 LOGIND = "org.freedesktop.login1"
 ACCOUNTS = "org.freedesktop.Accounts"
+ACCOUNTS_PATH = "/org/freedesktop/Accounts"
+ACCOUNTS_TEST = f"{ACCOUNTS}.Test"
 ROOT = "/org/freedesktop/login1"
 USER = f"{ROOT}/user/self"
 SEAT = f"{ROOT}/seat/seat0"
@@ -67,6 +76,9 @@ INTROSPECTION = f"""
   <interface name="{ACCOUNTS}">
     <property name="HasMultipleUsers" type="b" access="read"/>
   </interface>
+  <interface name="{ACCOUNTS_TEST}">
+    <method name="SetHasMultipleUsers"><arg type="b" direction="in"/></method>
+  </interface>
 </node>
 """
 
@@ -96,7 +108,8 @@ OBJECTS = {
     (SESSION.format("c1"), f"{LOGIND}.Session"): session("c1", "user", "active", "tuna-proof"),
     (SESSION.format("c5"), f"{LOGIND}.Session"): session(
         "c5", "greeter", "online", "gdm-launch-environment"),
-    ("/org/freedesktop/Accounts", ACCOUNTS): {"HasMultipleUsers": GLib.Variant("b", True)},
+    (ACCOUNTS_PATH, ACCOUNTS): {"HasMultipleUsers": GLib.Variant("b", False)},
+    (ACCOUNTS_PATH, ACCOUNTS_TEST): {},
 }
 
 
@@ -110,7 +123,8 @@ def answer(member, args):
         return GLib.Variant("(o)", (SESSION.format("c5" if args[0] == "c5" else "c1"),))
     if member == "GetSeat" and args == ("seat0",):
         return GLib.Variant("(o)", (SEAT,))
-    if member == "SetLockedHint" or (member == "ActivateSessionOnSeat" and args == ("c5", "seat0")):
+    if member in ("SetLockedHint", "SetHasMultipleUsers") or (
+            member == "ActivateSessionOnSeat" and args == ("c5", "seat0")):
         return GLib.Variant("()", ())
     return None
 
@@ -123,9 +137,14 @@ def main():
     options = parser.parse_args()
     log = open(options.log, "a", buffering=1, encoding="utf-8")
 
-    def method_call(_conn, _sender, _path, iface, member, params, invocation):
+    def method_call(conn, _sender, _path, iface, member, params, invocation):
         args = params.unpack()
         reply = answer(member, args)
+        if member == "SetHasMultipleUsers":
+            changed = {"HasMultipleUsers": GLib.Variant("b", args[0])}
+            OBJECTS[ACCOUNTS_PATH, ACCOUNTS].update(changed)
+            conn.emit_signal(None, ACCOUNTS_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                             GLib.Variant("(sa{sv}as)", (ACCOUNTS, changed, [])))
         log.write(json.dumps({"interface": iface, "member": member, "args": list(args),
                               "outcome": "refused" if reply is None else "ok"}, sort_keys=True) + "\n")
         if reply is None:

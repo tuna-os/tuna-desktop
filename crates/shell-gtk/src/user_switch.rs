@@ -107,11 +107,16 @@ pub fn switch_user_visible(allowed: bool, facts: &SeatFacts, locked: bool) -> bo
 pub const OTHER_USER_LABEL: &str = "Log in as another user";
 
 /// unlockDialog.js `_updateUserSwitchVisibility`: the user manager can
-/// switch, `org.gnome.desktop.screensaver user-switch-enabled` is on and
-/// `disable-user-switching` allows it (`allowed`). Unlike the power
-/// menu's row it needs neither several users nor an unlocked session.
-pub fn other_user_visible(allowed: bool, facts: &SeatFacts, user_switch_enabled: bool) -> bool {
-    allowed && can_switch(facts) && user_switch_enabled
+/// switch and has several users, `org.gnome.desktop.screensaver
+/// user-switch-enabled` is on, `disable-user-switching` allows it
+/// (`allowed`) and the prompt is on screen (`_promptBox.visible`).
+pub fn other_user_visible(
+    allowed: bool,
+    facts: &SeatFacts,
+    user_switch_enabled: bool,
+    prompt_shown: bool,
+) -> bool {
+    allowed && can_switch(facts) && facts.has_multiple_users && user_switch_enabled && prompt_shown
 }
 
 /// `org.gnome.desktop.screensaver` and its `user-switch-enabled` key.
@@ -712,27 +717,34 @@ mod tests {
 
     #[test]
     fn the_unlock_dialog_offers_another_user_when_the_seat_can_switch() {
-        // One user is enough, and the session is locked by definition.
+        assert!(other_user_visible(true, &switchable(), true, true));
         let single_user = SeatFacts {
             has_multiple_users: false,
             ..switchable()
         };
-        assert!(other_user_visible(true, &single_user, true));
         assert!(
-            !other_user_visible(false, &single_user, true),
+            !other_user_visible(true, &single_user, true, true),
+            "nobody else to log in as"
+        );
+        assert!(
+            !other_user_visible(false, &switchable(), true, true),
             "disable-user-switching"
         );
         assert!(
-            !other_user_visible(true, &single_user, false),
+            !other_user_visible(true, &switchable(), false, true),
             "user-switch-enabled off"
+        );
+        assert!(
+            !other_user_visible(true, &switchable(), true, false),
+            "the clock is up"
         );
         let single_session_seat = SeatFacts {
             can_multi_session: false,
             ..switchable()
         };
-        assert!(!other_user_visible(true, &single_session_seat, true));
+        assert!(!other_user_visible(true, &single_session_seat, true, true));
         assert!(
-            !other_user_visible(true, &SeatFacts::default(), true),
+            !other_user_visible(true, &SeatFacts::default(), true, true),
             "not loaded"
         );
     }

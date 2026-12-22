@@ -59,10 +59,12 @@
 #                   reader waits beside the prompt; it is absent on the
 #                   clock, after max tries and without enrolled prints
 #   G-LOCK-OTHER-USER
-#     S-OTHER-USER  no button without a seat that can switch; with one,
+#     S-OTHER-USER  no button without a seat that can switch, nor with one
+#                   while the machine has a single user; once it has two,
 #                   "Log in as another user" shows bottom right with the
 #                   prompt; a click activates GDM's login session on the
-#                   seat, brings the clock back and stays locked
+#                   seat, brings the clock back, which has no button, and
+#                   stays locked
 #   G-LOCK-AUTH-HYGIENE
 #     Z-HYGIENE     no secret in any log; no panic; the compositor's
 #                   `lock conversation` trace is one JSON object per line
@@ -952,7 +954,7 @@ pass M-AUTH-METHOD "'$AUTH_METHOD' ('$AUTH_METHODS') shows bottom left once the 
 # --- S: the other-user button -------------------------------------------
 # unlockDialog.js _updateUserSwitchVisibility and _otherUserClicked. The
 # session is still locked, on the clock, and had no logind so far (M above
-# saw no button); the seat appears live.
+# saw no button); the seat appears live, then the second user.
 CURRENT_CASE=S-OTHER-USER
 "$PY" "$ROOT/scripts/lib/tuna-seat-mock.py" --address "$SYS_ADDR" --log "$SEAT_LOG" \
     >"$ARTIFACTS/seat-mock.out" 2>"$ARTIFACTS/seat-mock.err" &
@@ -968,9 +970,23 @@ m="$(mark)"
 lift
 await_step1 20 || fail S-OTHER-USER "the prompt is not asking for the Password"
 sleep 0.8
+dump S-0-one-user
+shot S-0-one-user
+showing S-0-one-user "Password" || fail S-OTHER-USER "the prompt is not up for the single user"
+hidden S-0-one-user "$OTHER_USER" || fail S-OTHER-USER "'$OTHER_USER' shows on a machine with one user"
+gdbus call --address "$SYS_ADDR" --dest org.freedesktop.Accounts --object-path /org/freedesktop/Accounts \
+    --method org.freedesktop.Accounts.Test.SetHasMultipleUsers true >/dev/null ||
+    fail S-OTHER-USER "the seat mock did not add a user"
+# The shell re-reads its seat on the PropertiesChanged.
+for _ in $(seq 1 50); do
+    jq -es '[.[].member] | index("SetHasMultipleUsers") as $set | $set != null and (.[$set:] | index("GetSeat")) != null' \
+        "$SEAT_LOG" >/dev/null 2>&1 && break
+    sleep 0.2
+done
+sleep 0.8
 dump S-1-prompt
 shot S-1-prompt
-showing S-1-prompt "$OTHER_USER" || fail S-OTHER-USER "'$OTHER_USER' is not showing with a seat that can switch"
+showing S-1-prompt "$OTHER_USER" || fail S-OTHER-USER "'$OTHER_USER' is not showing with two users and a seat that can switch"
 corner S-1-prompt "$OTHER_USER" right || fail S-OTHER-USER "the button is not at the bottom right"
 jq -es 'any(.[]; .member == "ActivateSessionOnSeat") | not' "$SEAT_LOG" >/dev/null ||
     fail S-OTHER-USER "the seat switched before the click"
@@ -983,13 +999,14 @@ still_locked 1 || fail S-OTHER-USER "switching users unlocked the session"
 dump S-2-switched
 shot S-2-switched
 hidden S-2-switched "Password" || fail S-OTHER-USER "the prompt was not cancelled by the switch"
+hidden S-2-switched "$OTHER_USER" || fail S-OTHER-USER "'$OTHER_USER' is still there on the clock"
 [ "$(jq -s '[.[] | select(.member == "ActivateSessionOnSeat")] | length' "$SEAT_LOG")" = 1 ] ||
     fail S-OTHER-USER "one click switched more than once"
 # Back from the login screen: the password still unlocks this session.
 lift
 to_code_step
 unlock_with_code
-pass S-OTHER-USER "no button without a seat; '$OTHER_USER' shows bottom right once seat0 can switch; a click calls logind ActivateSessionOnSeat(c5, seat0) for GDM's login session, cancels the prompt and stays locked; password and code then unlock"
+pass S-OTHER-USER "no button without a seat, with a single user or on the clock; '$OTHER_USER' shows bottom right beside the prompt once seat0 can switch and a second user exists; a click calls logind ActivateSessionOnSeat(c5, seat0) for GDM's login session, cancels the prompt and stays locked; password and code then unlock"
 
 # --- Z: hygiene ---------------------------------------------------------
 CURRENT_CASE=Z-HYGIENE

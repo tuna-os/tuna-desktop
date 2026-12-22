@@ -1574,10 +1574,13 @@ window.tuna-lock .caps-lock-warning-label {
   margin-top: 9px;
   padding-bottom: 8px;
 }
-/* .switch-user-button: a round %system_button, clear of the corner by
-   .login-dialog-bottom-button-group's 32px padding. */
-window.tuna-lock button.switch-user-button {
+/* GNOME pads the group; a margin leaves the band around the button to
+   the curtain's own clicks and drags. */
+window.tuna-lock .login-dialog-bottom-button-group {
   margin: 32px;
+}
+/* .switch-user-button: a round %system_button. */
+window.tuna-lock button.switch-user-button {
   padding: 16px;
   border-radius: 999px;
   background-color: rgba(250, 250, 251, 0.1);
