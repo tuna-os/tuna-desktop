@@ -7627,6 +7627,13 @@ impl Runtime {
             eprintln!("tuna-compositor: blur effects: {params:?}");
             self.state.protocols.background_effects.set_effects(params);
         }
+        for style in outcome.blur_part_styles {
+            eprintln!("tuna-compositor: blur part style: {style:?}");
+            self.state
+                .protocols
+                .background_effects
+                .set_part_style(style);
+        }
         if let Some(blur) = outcome.overview_blur {
             self.overview_blur =
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
@@ -8794,9 +8801,9 @@ impl Runtime {
         self.cursor
             .shake
             .tick(self.animation_clock.now(), self.input_settings.motion);
-        // Hardware outputs take Night Light and the assigned profile's
-        // calibration as the CRTC white point (P-DS-03); the renderer
-        // tints only outputs without one.
+        // Hardware outputs take the assigned profile's calibration and, in
+        // SDR, Night Light as the CRTC white point (P-DS-03); the renderer
+        // tints BT.2100 outputs and those without a white point.
         let tint_needed = self.update_white_points(self.night_light.applied_kelvin());
         let renderer = match &mut self.backend {
             Backend::Winit(backend) => backend.renderer(),
@@ -9449,6 +9456,10 @@ impl Runtime {
                             Some(&out.name),
                         )
                     };
+                    // BT.2100 outputs blend in gamma-2.2 extended sRGB and
+                    // apply Night Light, cursor included, in linear light
+                    // during HdrBuffer::present_with_night_light, never in
+                    // draw_scene.
                     let (output_tint, cursor_tint) = if hdr {
                         (plain_tint.as_ref(), None)
                     } else if out.tint_fallback {
@@ -9620,6 +9631,9 @@ impl Runtime {
                             .night_light
                             .effect_bits()
                             .into_iter()
+                            // A calibration session suspends the
+                            // renderer's Night Light on its output alone.
+                            .chain([u32::from(out.tint_fallback)])
                             .chain(wellbeing.bits())
                             .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
                             .collect(),
@@ -9822,7 +9836,10 @@ impl Runtime {
                         out.hdr_buffer
                             .as_ref()
                             .expect("HDR target")
-                            .present_with_night_light(&mut frame, night_gains)
+                            .present_with_night_light(
+                                &mut frame,
+                                night_gains.filter(|_| out.tint_fallback),
+                            )
                             .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                         frame
                             .finish()
@@ -10494,7 +10511,6 @@ impl Scene {
         if blurred.is_empty() {
             return self;
         }
-        let style = state.protocols.background_effects.style();
         for (index, element) in self.elements.iter().enumerate() {
             let Some(surface) = blurred.iter().find(|b| b.id == *element.id()) else {
                 continue;
@@ -10513,14 +10529,13 @@ impl Scene {
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
             let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
             let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
-            let (radius, brightness, effects) = if surface.styled {
-                (style.radius, style.brightness, style.effects)
-            } else {
-                (
+            let (radius, brightness, effects) = match (surface.styled, surface.style) {
+                (true, Some(style)) => (style.radius, style.brightness, style.effects),
+                _ => (
                     crate::background_blur::BLUR_RADIUS,
                     1.0,
                     crate::background_blur::EffectParams::default(),
-                )
+                ),
             };
             let behind = crate::background_blur::Behind {
                 index: under,

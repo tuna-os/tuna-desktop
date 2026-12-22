@@ -83,12 +83,12 @@ from vm_desktop_gates import (GateError, Gates, HEIGHT, WIDTH, contains, fixture
 from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
-         "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-A11Y-TREE")
+         "V-CAPTIVE-PORTAL", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-A11Y-TREE")
 
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-CAPTIVE-PORTAL", "V-SOUND-FEEDBACK")
+REPORT_ONLY_GATES = ("V-SOUND-FEEDBACK",)
 # Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
 # (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
 # sound at full sink volume peaks in the thousands. A capture between the two
@@ -1459,7 +1459,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-A11Y-TREE", gates.a11y_tree)
         gates.gate("V-NOTIFY", gates.notify)
         gates.gate("V-NOTIFY-DND", gates.dnd)
-        gates.report_only("V-CAPTIVE-PORTAL", "captive-portal-result.json", gates.captive_portal)
+        gates.gate("V-CAPTIVE-PORTAL", gates.captive_portal)
         gates.report_only("V-SOUND-FEEDBACK", "sound-feedback-result.json", gates.sound_feedback)
         gates.gate("V-TILING-KEYS", gates.tiling)
         gates.gate("V-WORKSPACE-KEYS", gates.workspaces)
