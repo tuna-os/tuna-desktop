@@ -22,9 +22,9 @@ on:
   merge_group:
 
 concurrency:
-  # A dispatched run gets its own group: GitHub keeps one pending run per
-  # group, so the next merge to main replaced a pending dispatched run.
-  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-dispatch-{0}', github.run_id) || '' }}
+  # A dispatched run is a requested measurement: it gets its own group, so a
+  # later push to main cannot replace it while it is pending.
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
   # Supersede stale PR runs, but let every main run finish: main merges land
   # minutes apart, and cancelling meant no main run ever completed, which
   # also starved performance-baseline.yml (it needs a successful main run).
@@ -418,6 +418,8 @@ jobs:
       - run: python3 scripts/lib/ci-runner-guard-tests.py
       - run: python3 scripts/lib/ci-artifact-compression-tests.py
       - run: python3 scripts/tests/test_ci_closed_pr_cleanup.py
+      # The one automatic rerun of ci and its quarantine list (#2112).
+      - run: python3 scripts/tests/test_ci_rerun.py
       - run: python3 scripts/tests/test_ci_prepare_artifacts.py
       # The runner of ci.yml jobs on Pipelines-as-Code (.tekton/).
       - run: python3 scripts/tests/test_ci_pac_job.py

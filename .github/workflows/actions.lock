@@ -69,6 +69,8 @@ workflows:
     '.github/workflows/ratchet.yml':
         - 'actions/checkout@v7.0.1'
         - 'tuna-os/.github@main'
+    '.github/workflows/rerun-failed-ci.yml':
+        - 'actions/checkout@v7.0.1'
     '.github/workflows/stress.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'

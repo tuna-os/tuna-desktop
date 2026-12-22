@@ -413,10 +413,9 @@ the caller's name there. The `ci` and measured-coverage workflows deliberately d
 not cancel an in-progress `main` run: successful main CI supplies the
 performance baseline. Native concurrency keeps at most one running and one
 pending run per group; it replaces older pending runs, not every main run
-finishing in order. A manually dispatched `ci` run has its own group, so
-merges to `main` do not replace it while it is pending. Existing schedule and
-performance concurrency policies, and those of other manually dispatched
-workflows, remain unchanged.
+finishing in order. A dispatched `ci` run has its own group, so pushes do not
+supersede it. Other schedule, manual and performance concurrency policies
+remain unchanged.
 
 `ci-gate` runs `if: ${{ !cancelled() }}`, so a cancelled run (superseded, or
 cancelled by hand) skips it instead of queueing it. With `if: always()` the
@@ -471,6 +470,52 @@ run status. A dry run should only print `Would cancel`; an apply pass should
 cancel only the closed PR's queued run. The offline suite covers open heads,
 running/scheduled/manual work, reopened/shared PRs, missing associations and
 API/list failures without contacting GitHub.
+
+## Reruns: classify first, then once
+
+A failed `ci` run is classified before anything reruns
+([policy](https://github.com/tuna-os/ci/blob/main/docs/rerun-policy.md)).
+[`rerun-failed-ci.yml`](../.github/workflows/rerun-failed-ci.yml) sweeps every
+20 minutes (subject to GitHub schedule delays) over the runs that failed in
+the last 3 hours, using [`scripts/tuna-ci-rerun`](../scripts/tuna-ci-rerun).
+It reruns a run's failed jobs only when **every** failed job is one of:
+
+- **Infrastructure**: the runner died (the job failed with no failed step), or
+  the first step that failed is runner setup or a checkout. A job that timed
+  out or was cancelled with no failed step is not treated as a lost runner:
+  unless it is a quarantined job that timed out, it is left alone.
+- **Quarantined**: named, and not past its expiry date, in
+  [`.github/flaky-jobs.yml`](../.github/flaky-jobs.yml).
+
+Gates, the joins of sharded lanes (`gtk-shell`, `journey`) and matrix legs
+stopped by fail-fast are consequences: the job that caused them is judged
+instead. A quarantined `ci-gate` therefore never excuses a red `check`. Any
+other failure is treated as deterministic and needs a new commit; that
+includes a job that ran out of time in its own steps and a failed package
+download, which the job metadata cannot tell from a real one.
+
+A commit gets one automatic rerun: a run already on a second attempt, or a
+commit with another failed or rerun run, is left alone. So are runs that are
+not the newest of their ref (a rerun rejoins the ref's concurrency group and
+could cancel the newer run), pull requests that are closed or have moved on,
+runs whose head repository is a fork, merge groups and dispatches. These
+checks read the run, its ref and its pull request right before the rerun, the
+pull request's head last. Do not dispatch `ci` as a retry.
+
+To quarantine a job, add an entry with its tracking issue and an expiry date a
+few weeks out. It still runs and still fails its gate. The issue stays open
+until the entry is removed; the sweep warns about an entry whose issue is
+closed. An expired entry stops counting and the sweep warns about it: fix the
+flake, or renew the entry with evidence. The sweep has the same safeguards as
+the cleanup above: default branch code only, job-level permissions (plus
+`issues: read` for the closed-issue warning), and a dry run unless `apply` is
+set.
+
+```sh
+just rerun-policy
+GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
+  python3 scripts/tuna-ci-rerun
+```
 
 ## Security model
 
