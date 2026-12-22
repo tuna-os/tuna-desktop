@@ -594,6 +594,25 @@ struct StripColumnLayout {
     tiles: Vec<(u64, i32, i32)>,
 }
 
+/// One tab of a tabbed column's indicator, where it is drawn this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabIndicator {
+    /// The member window this tab shows.
+    pub id: u64,
+    /// The segment on screen, in logical coordinates.
+    pub rect: Rectangle<i32, Logical>,
+    /// Whether this is the tab the column shows.
+    pub active: bool,
+    /// The column's opacity this frame ([`WindowManager::render_alpha`]).
+    pub alpha: f32,
+}
+
+/// niri's default `tab-indicator` width and its gap from the column.
+const TAB_INDICATOR_WIDTH: i32 = 4;
+const TAB_INDICATOR_MARGIN: i32 = 5;
+/// Space between two tabs of an indicator.
+const TAB_INDICATOR_SPACING: i32 = 4;
+
 /// xdg_toplevel ResizeEdge bits.
 const EDGE_TOP: u32 = 1;
 const EDGE_BOTTOM: u32 = 2;
@@ -6043,6 +6062,9 @@ impl WindowManager {
         // sloppy and mouse modes (pointer_crossing).
         let under = self.window_at(pos);
         let target = under
+            // A tab segment is the compositor's, not the resize border of
+            // the window around it.
+            .filter(|_| self.tab_at(state, pos).is_none())
             // An attached modal dialog blocks pointer input to its parent,
             // even where the parent's content is exposed beside the dialog.
             .filter(|id| self.modal_target(*id) == *id)
@@ -6431,6 +6453,15 @@ impl WindowManager {
         if pressed && !strip_owned && self.x11_grab_press(state, button, time) {
             return;
         }
+        // The strip's tab indicators are the compositor's own.
+        if pressed
+            && button == crate::focus_policy::BUTTON_LEFT
+            && !strip_owned
+            && self.press_tab(state, self.pointer_pos)
+        {
+            self.swallowed_button = Some(button);
+            return;
+        }
         if pressed && !self.overview_open && !strip_owned {
             let pos = self.pointer_pos;
             if self.chrome_at(state, pos).is_none() && self.popup_at(state, pos).is_none() {
@@ -6666,6 +6697,9 @@ impl WindowManager {
         slot: u32,
         pos: Point<f64, Logical>,
     ) -> bool {
+        if self.grab.is_none() && self.press_tab(state, pos) {
+            return true;
+        }
         let on_popup = self.popup_at(state, pos).is_some();
         // The xdg-shell grab rule, as for a press: a touch on another
         // client's surface (or nothing) dismisses the grabbed popups and
@@ -13060,6 +13094,99 @@ impl WindowManager {
         ids
     }
 
+    /// The tab indicators drawn this frame (niri
+    /// `src/layout/tab_indicator.rs`): for each tabbed column with several
+    /// members, one segment per member in the gap left of the column,
+    /// together spanning the shown window's height. A strip without gaps
+    /// has no room for one, and a fullscreen tab covers it.
+    pub fn tab_indicators(&self) -> Vec<TabIndicator> {
+        let width = TAB_INDICATOR_WIDTH.min(self.strip_gap);
+        if self.mode != SessionMode::Scroll || self.strip_tabbed.is_empty() || width <= 0 {
+            return Vec::new();
+        }
+        let margin = TAB_INDICATOR_MARGIN.min(self.strip_gap - width);
+        let drawn: HashMap<u64, (Window, Rectangle<i32, Logical>)> = self
+            .render_entries()
+            .into_iter()
+            .map(|(id, window, rect)| (id, (window, rect)))
+            .collect();
+        let mut tabs = Vec::new();
+        for workspace in self.model.workspaces() {
+            for (column, members) in self.strip_columns_on(*workspace) {
+                if members.len() < 2 || !self.strip_tabbed.contains(&column) {
+                    continue;
+                }
+                let active = self.tab_active(&members);
+                let Some((window, shown)) = drawn
+                    .get(&active)
+                    .filter(|_| self.window_layout(active) == Some(WindowLayout::Strip))
+                else {
+                    continue;
+                };
+                let alpha = self.render_alpha(window);
+                let count = members.len() as i64;
+                let span = i64::from(shown.size.h) + i64::from(TAB_INDICATOR_SPACING);
+                // The rounding spreads over the tabs, so the last one ends
+                // where the window does.
+                let start = |index: i64| (index * span / count) as i32;
+                for (index, id) in (0..).zip(members) {
+                    let height = start(index + 1) - start(index) - TAB_INDICATOR_SPACING;
+                    tabs.push(TabIndicator {
+                        id,
+                        rect: Rectangle::new(
+                            (
+                                shown.loc.x.saturating_sub(margin + width),
+                                shown.loc.y.saturating_add(start(index)),
+                            )
+                                .into(),
+                            (width, height.max(1)).into(),
+                        ),
+                        active: id == active,
+                        alpha,
+                    });
+                }
+            }
+        }
+        tabs
+    }
+
+    /// The member whose tab segment is under `pos`. The gap a segment is
+    /// drawn in is also inside the invisible resize border of the windows
+    /// beside it, which the segment wins over; popups, shell chrome, and
+    /// windows drawn over the strip win over the segment.
+    fn tab_at(&self, state: &State, pos: Point<f64, Logical>) -> Option<u64> {
+        if self.overview_open {
+            return None;
+        }
+        let tab = self
+            .tab_indicators()
+            .into_iter()
+            .find(|tab| contains(tab.rect, pos))?;
+        let covered = self.window_at(pos).is_some_and(|id| {
+            self.window_layout(id) != Some(WindowLayout::Strip)
+                || self
+                    .render_geometry(id)
+                    .is_some_and(|frame| contains(frame, pos))
+        });
+        (!covered && self.chrome_at(state, pos).is_none() && self.popup_at(state, pos).is_none())
+            .then_some(tab.id)
+    }
+
+    /// A primary press or touch at `pos` on a tab segment shows that tab by
+    /// focusing its window; under an open popup grab it only closes the
+    /// popups, as any press outside them does. Returns whether it hit one.
+    fn press_tab(&mut self, state: &mut State, pos: Point<f64, Logical>) -> bool {
+        let Some(id) = self.tab_at(state, pos) else {
+            return false;
+        };
+        if state.popup_grab_active() {
+            state.dismiss_popup_grab();
+        } else {
+            self.apply_focus_raise(state, Some(id), false);
+        }
+        true
+    }
+
     /// The members of tabbed strip columns other than their active tab,
     /// which stay off screen in scroll mode.
     fn hidden_by_tabs(&self) -> HashSet<u64> {
@@ -13079,11 +13206,12 @@ impl WindowManager {
     }
 
     /// The tab a tabbed column shows: its member focused most recently,
-    /// else its first. `members` must not be empty.
+    /// itself or through a dialog attached to it, else its first. `members`
+    /// must not be empty.
     fn tab_active(&self, members: &[u64]) -> u64 {
         self.focus_history
             .iter()
-            .copied()
+            .map(|id| self.strip_anchor(*id))
             .find(|id| members.contains(id))
             .unwrap_or(members[0])
     }

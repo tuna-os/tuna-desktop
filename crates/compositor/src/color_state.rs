@@ -827,6 +827,25 @@ impl Transform {
         };
         [c[0] * a, c[1] * a, c[2] * a, a]
     }
+
+    /// Scale the linear source channels ahead of the colour-space matrix.
+    ///
+    /// Used to apply Night Light in linear light during the final HDR
+    /// output transform rather than in gamma-2.2 blending or via CRTC
+    /// `GAMMA_LUT`/`CTM`.
+    pub fn with_linear_gains(&self, gains: [f32; 3]) -> Self {
+        let mut matrix = self.matrix;
+        for row in &mut matrix {
+            for (col, gain) in row.iter_mut().zip(gains) {
+                *col *= gain;
+            }
+        }
+        Self {
+            decode: self.decode.clone(),
+            matrix,
+            encode: self.encode,
+        }
+    }
 }
 
 /// The colour state of every output: `update_color_state` for
@@ -1107,5 +1126,50 @@ mod tests {
             transform(&default, &blending).is_none(),
             "storage range is not a pixel conversion"
         );
+    }
+
+    #[test]
+    fn linear_gains_scale_in_linear_light_before_pq_encode() {
+        let params = hdr_output_params();
+        let hdr = ColorState::params(params);
+        let blending = ColorState::params(blending_params(&params));
+        let to_blending = transform(&hdr, &blending).unwrap();
+        let to_output = transform(&blending, &hdr).unwrap();
+        let gains = crate::night_light::gains_f32(crate::night_light::temperature_to_gains(2700));
+        let tinted = to_output.with_linear_gains(gains);
+
+        // SDR white [1, 1, 1] and an HDR highlight (> 1.0 in extended sRGB).
+        let highlight = to_blending.apply([0.75, 0.75, 0.75, 1.0]);
+        for sample in [[1.0, 1.0, 1.0, 1.0], highlight] {
+            let got = tinted.apply(sample);
+            // Reference: decode gamma 2.2 -> linear sRGB, scale by gains,
+            // convert linear sRGB -> BT.2020, then encode PQ.
+            let lin_scaled = [
+                power(sample[0], 2.2) * gains[0],
+                power(sample[1], 2.2) * gains[1],
+                power(sample[2], 2.2) * gains[2],
+            ];
+            let m = &to_output.matrix;
+            let bt = [
+                m[0][0] * lin_scaled[0] + m[0][1] * lin_scaled[1] + m[0][2] * lin_scaled[2],
+                m[1][0] * lin_scaled[0] + m[1][1] * lin_scaled[1] + m[1][2] * lin_scaled[2],
+                m[2][0] * lin_scaled[0] + m[2][1] * lin_scaled[1] + m[2][2] * lin_scaled[2],
+            ];
+            let want = [pq_inv_eotf(bt[0]), pq_inv_eotf(bt[1]), pq_inv_eotf(bt[2])];
+            for ch in 0..3 {
+                assert!(near(got[ch], want[ch], 1e-5), "{got:?} != {want:?}");
+            }
+            // Gamma-space tinting over-dims green and blue substantially.
+            let gamma_tinted = to_output.apply([
+                sample[0] * gains[0],
+                sample[1] * gains[1],
+                sample[2] * gains[2],
+                1.0,
+            ]);
+            assert!(
+                (got[2] - gamma_tinted[2]).abs() > 0.05,
+                "linear-light {got:?} should differ clearly from gamma-space {gamma_tinted:?}"
+            );
+        }
     }
 }

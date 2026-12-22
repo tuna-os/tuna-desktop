@@ -555,7 +555,10 @@ gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-SETTINGS
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-WRITEBACK
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-ZOOM
 gtk-shell	magnifier/assertions.txt	M-ATSPI-FOCUS
+gtk-shell	magnifier/assertions.txt	M-BRIGHTNESS
+gtk-shell	magnifier/assertions.txt	M-CARET
 gtk-shell	magnifier/assertions.txt	M-CLICK
+gtk-shell	magnifier/assertions.txt	M-CONTRAST
 gtk-shell	magnifier/assertions.txt	M-CROSSHAIRS
 gtk-shell	magnifier/assertions.txt	M-CURSOR
 gtk-shell	magnifier/assertions.txt	M-DISABLE
@@ -567,6 +570,7 @@ gtk-shell	magnifier/assertions.txt	M-LIVE
 gtk-shell	magnifier/assertions.txt	M-LOCK
 gtk-shell	magnifier/assertions.txt	M-NOPANIC
 gtk-shell	magnifier/assertions.txt	M-OFF
+gtk-shell	magnifier/assertions.txt	M-SATURATION
 gtk-shell	magnifier/assertions.txt	M-SETTINGS
 gtk-shell	magnifier/assertions.txt	M-TRACK
 gtk-shell	magnifier/assertions.txt	M-ZOOM
@@ -607,6 +611,7 @@ gtk-shell	osk/assertions.txt	G-OSK-SHOW
 gtk-shell	osk/assertions.txt	G-OSK-SLIDE
 gtk-shell	osk/assertions.txt	G-OSK-TYPE
 gtk-shell	osk/assertions.txt	G-OSK-WORD-DELETE
+gtk-shell	osk/assertions.txt	G-OSK-X11
 gtk-shell	panel-dash/assertions.txt	G-DASH-FAVORITES-RUNNING
 gtk-shell	panel-dash/assertions.txt	G-DASH-FAVORITES-RUNNING-FRACTIONAL
 gtk-shell	panel-dash/assertions.txt	G-DASH-FAVORITES-RUNNING-RTL
