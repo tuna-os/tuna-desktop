@@ -154,8 +154,9 @@ CODE_OWNED = [
     ("crates/compositor/tests/data_device.rs", ["desktop-proofs"]),
     # G-MOSAIC-OUTPUTS, G-MOSAIC-HOTPLUG (#2036): Mosaic on several outputs.
     # G-MOSAIC-LRU (#2037): the least recently used window shrinks first.
+    # scripts/tuna-mosaic-proof's gates (G-MOSAIC-FLOAT, #2038) in gtk-shell.
     ("crates/compositor/src/mosaic_layout.rs", ["desktop-proofs"]),
-    ("crates/compositor/src/windows/mosaic.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/windows/mosaic.rs", ["desktop-proofs", "gtk-shell"]),
     ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
     ("crates/compositor/src/gpu_reset.rs", ["drm-smoke"]),
     ("crates/compositor/src/buffer_upload.rs", ["drm-smoke"]),

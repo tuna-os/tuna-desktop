@@ -1832,6 +1832,12 @@ mod tests {
             let schema = schemas.lookup(replaced, false).unwrap();
             assert!(!schema.has_key("enabled"), "{replaced} enabled is replaced");
         }
+        // No description sends the user to a replaced key.
+        let text = xml.split_whitespace().collect::<Vec<_>>().join(" ");
+        for replaced in ["org.tuna.shell.strip", "org.tuna.shell.mosaic"] {
+            let key = format!("{replaced} enabled");
+            assert!(!text.contains(&key), "a description names {key}");
+        }
         let schema = schemas.lookup("org.tuna.shell.wm", false).unwrap();
         assert!(schema_matches(&schema, &[("layout-mode", "s")]));
         let backend = gio::memory_settings_backend_new();

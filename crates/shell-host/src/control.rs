@@ -1547,6 +1547,8 @@ impl ControlClient {
                 sticky,
                 workspace_left,
                 workspace_right,
+                mosaic_floated,
+                mosaic_can_toggle,
             } => Ok(Handled::WindowMenu(WindowMenuRequest {
                 window,
                 x,
@@ -1556,6 +1558,8 @@ impl ControlClient {
                 sticky,
                 workspace_left,
                 workspace_right,
+                mosaic_floated,
+                mosaic_can_toggle,
             })),
             Message::PointerOutput { name } => {
                 self.pointer_output = name;
@@ -1923,6 +1927,10 @@ pub struct WindowMenuRequest {
     pub sticky: bool,
     pub workspace_left: bool,
     pub workspace_right: bool,
+    /// Floated above the Mosaic tiling; `None` outside one.
+    pub mosaic_floated: Option<bool>,
+    /// Whether it can be floated or tiled again as it is now.
+    pub mosaic_can_toggle: bool,
 }
 
 /// Where to show gnome-shell's close dialog: over the frame of a window

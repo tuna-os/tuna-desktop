@@ -605,6 +605,7 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-FREEZE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-MIGRATE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-NEW-WORKSPACE
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-FLOAT
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-OFF
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ORDER
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-OVERFLOW
