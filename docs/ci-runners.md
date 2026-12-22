@@ -86,7 +86,7 @@ run by itself, so labelling never cancels a run in progress.
 | Runner (when opted in) | Lanes |
 | --- | --- |
 | `tuna-ci-24.04` | check, desktop-proofs, grid-cancel-comparison, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
-| `tuna-ci-24.04`, whatever `CI_RUNNERS` | select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
+| `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
 | GitHub-hosted, always | arch-package, nix-package, fedora-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
@@ -411,7 +411,8 @@ token in PR jobs. Keep those groups separate between workflows; a called
 workflow names its group with a literal prefix, since `github.workflow` is
 the caller's name there. The `ci` and measured-coverage workflows deliberately do
 not cancel an in-progress `main` run: successful main CI supplies the
-performance baseline. Native concurrency keeps at most one running and one
+performance baseline. Scheduled runs are on `main`, so they are never
+cancelled either (#2105). Native concurrency keeps at most one running and one
 pending run per group; it replaces older pending runs, not every main run
 finishing in order. Each scheduled or dispatched `ci` run has its own group:
 a push neither replaces it nor is cancelled by it. Pushes to `main` still
