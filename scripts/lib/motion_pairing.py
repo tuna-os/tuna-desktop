@@ -17,6 +17,8 @@ animation clock (scripts/tuna-motion-pairing-proof) compare directly:
 - pixel probes on the screenshots: window-body opacity and parent
   brightness estimated from actual pixels against the frames without them.
 """
+import copy
+
 from PIL import Image
 
 TOLERANCE = {
@@ -146,6 +148,27 @@ def parent_probe(parent_frame):
 
 
 # ---- comparison -----------------------------------------------------------
+
+def slowed(reference, factor):
+    """The reference GNOME 51 follows at slow-down factor `factor`.
+
+    GNOME multiplies the duration and delay of every ease by the factor
+    (adjustAnimationTime, js/misc/animationUtils.js:23-33 at 51.0, called by
+    js/ui/environment.js for each ease) and changes nothing else, so what
+    the capture shows at t it shows at factor * t. This is derived from the
+    normal-speed capture, not a capture of a slowed GNOME session. Effects
+    GNOME skips stay instant.
+    """
+    if factor < 1 or factor != int(factor):
+        raise ValueError(f"slow-down factor {factor}: the clock file takes whole milliseconds, so use a whole factor")
+    out = copy.deepcopy(reference)
+    for family in out["families"].values():
+        for transition in family["transitions"]:
+            transition["duration_ms"] *= factor
+        for sample in family.get("samples", []):
+            sample["t_ms"] *= factor
+    return out
+
 
 def compare(reference, measured):
     """Per-family, per-sample deltas; returns (report, failures)."""
