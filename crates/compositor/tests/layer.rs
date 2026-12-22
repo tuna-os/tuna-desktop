@@ -27,6 +27,12 @@ use wayland_client::{
     },
     Connection, Dispatch, EventQueue, QueueHandle,
 };
+use wayland_protocols::xdg::shell::client::{
+    xdg_popup::{Event as PopupEvent, XdgPopup},
+    xdg_positioner::{Anchor as PopupAnchor, ConstraintAdjustment, Gravity, XdgPositioner},
+    xdg_surface::{Event as XdgSurfaceEvent, XdgSurface},
+    xdg_wm_base::XdgWmBase,
+};
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer as ClientLayer, ZwlrLayerShellV1},
     zwlr_layer_surface_v1::{
@@ -42,6 +48,9 @@ const PUMP_ROUNDS: usize = 200;
 struct Client {
     compositor: Option<WlCompositor>,
     layer_shell: Option<ZwlrLayerShellV1>,
+    xdg_base: Option<XdgWmBase>,
+    /// The last popup configure: x, y, width, height.
+    popup_configure: Option<(i32, i32, i32, i32)>,
     surface: Option<WlSurface>,
     layer_surface: Option<ZwlrLayerSurfaceV1>,
     /// Bound `wl_output` globals, in registry order.
@@ -78,6 +87,44 @@ macro_rules! empty_dispatch {
 empty_dispatch!(WlCompositor);
 empty_dispatch!(WlSurface);
 empty_dispatch!(ZwlrLayerShellV1);
+empty_dispatch!(XdgWmBase);
+empty_dispatch!(XdgPositioner);
+
+impl Dispatch<XdgSurface, ()> for Client {
+    fn event(
+        _: &mut Self,
+        proxy: &XdgSurface,
+        event: <XdgSurface as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let XdgSurfaceEvent::Configure { serial } = event {
+            proxy.ack_configure(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgPopup, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &XdgPopup,
+        event: <XdgPopup as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let PopupEvent::Configure {
+            x,
+            y,
+            width,
+            height,
+        } = event
+        {
+            state.popup_configure = Some((x, y, width, height));
+        }
+    }
+}
 
 impl Dispatch<WlOutput, ()> for Client {
     fn event(
@@ -114,6 +161,10 @@ impl Dispatch<WlRegistry, ()> for Client {
                 "zwlr_layer_shell_v1" => {
                     state.layer_shell =
                         Some(registry.bind::<ZwlrLayerShellV1, _, _>(name, version.min(5), qh, ()));
+                }
+                "xdg_wm_base" => {
+                    state.xdg_base =
+                        Some(registry.bind::<XdgWmBase, _, _>(name, version.min(3), qh, ()));
                 }
                 "wl_output" => {
                     state.outputs.push(registry.bind::<WlOutput, _, _>(
@@ -413,18 +464,104 @@ fn a_hidden_top_bar_leaves_the_layout_until_shown_or_in_use() {
     for _ in 0..8 {
         pump(&mut comp, &mut queue, &mut client, |_, _| true);
     }
+    // At once: the keyboard is handed over before the runtime next says
+    // whether the bar is hidden, and may not be looked at again.
+    assert!(shown(&comp));
+    assert!(tuna_compositor::layer::exclusive_keyboard_layer(&comp.state).is_some());
+    assert_eq!(press(&comp), TriggerAction::Toggle);
+    assert!(resting(&comp));
     comp.state.set_top_bar_hidden(true);
     assert!(shown(&comp));
     interactivity(&client, ClientKeyboard::OnDemand);
     for _ in 0..8 {
         pump(&mut comp, &mut queue, &mut client, |_, _| true);
     }
-    comp.state.set_top_bar_hidden(true);
     assert!(!shown(&comp));
+    assert_eq!(press(&comp), TriggerAction::None);
 
     comp.state.set_top_bar_hidden(false);
     assert!(shown(&comp));
     assert_eq!(press(&comp), TriggerAction::Toggle);
+}
+
+/// Open a 400x300 menu under a button at the bar's right end, as quick
+/// settings: only sliding keeps it on a 1280px wide output. Returns once
+/// it is configured, with what destroys it.
+fn open_menu(
+    comp: &mut TestCompositor,
+    queue: &mut EventQueue<Client>,
+    client: &mut Client,
+) -> (XdgPopup, XdgSurface, WlSurface) {
+    let qh = queue.handle();
+    let base = client.xdg_base.clone().unwrap();
+    let positioner = base.create_positioner(&qh, ());
+    positioner.set_size(400, 300);
+    positioner.set_anchor_rect(1200, 0, 60, PANEL_HEIGHT as i32);
+    positioner.set_anchor(PopupAnchor::Bottom);
+    positioner.set_gravity(Gravity::Bottom);
+    positioner.set_constraint_adjustment(ConstraintAdjustment::SlideX);
+    let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = base.get_xdg_surface(&surface, &qh, ());
+    let popup = xdg.get_popup(None, &positioner, &qh, ());
+    client.layer_surface.as_ref().unwrap().get_popup(&popup);
+    client.popup_configure = None;
+    surface.commit();
+    pump(comp, queue, client, |_, c| c.popup_configure.is_some());
+    (popup, xdg, surface)
+}
+
+/// A menu opened from the keyboard (Super+S) is configured before the bar
+/// it hangs off is back up: it is fitted to the output all the same,
+/// whether Super+Ctrl+B or a fullscreen window hid the bar. A bar
+/// Super+Ctrl+B hid shows while the menu is open.
+#[test]
+fn a_menu_of_a_hidden_top_bar_fits_the_output_and_shows_the_bar() {
+    let mut comp = TestCompositor::new();
+    comp.state.set_output_size(1280, 800);
+    let (_conn, mut queue, mut client) = connect(&mut comp);
+    attach_panel(&queue, &mut client);
+    pump(&mut comp, &mut queue, &mut client, |_, c| {
+        c.configured_size.is_some_and(|(w, h)| w > 0 && h > 0) && c.xdg_base.is_some()
+    });
+    for _ in 0..8 {
+        pump(&mut comp, &mut queue, &mut client, |_, _| true);
+    }
+    let shown =
+        |comp: &TestCompositor| !tuna_compositor::layer::layer_layout(&comp.state).is_empty();
+    let close = |comp: &mut TestCompositor,
+                 queue: &mut EventQueue<Client>,
+                 client: &mut Client,
+                 (popup, xdg, surface): (XdgPopup, XdgSurface, WlSurface)| {
+        popup.destroy();
+        xdg.destroy();
+        surface.destroy();
+        for _ in 0..8 {
+            pump(comp, queue, client, |_, _| true);
+        }
+    };
+    let fitted = Some((1280 - 400, PANEL_HEIGHT as i32, 400, 300));
+
+    comp.state.set_top_bar_hidden(true);
+    assert!(!shown(&comp));
+    let menu = open_menu(&mut comp, &mut queue, &mut client);
+    assert_eq!(client.popup_configure, fitted, "Super+Ctrl+B's hidden bar");
+    comp.state.set_top_bar_hidden(true);
+    assert!(shown(&comp), "the bar is up while its menu is open");
+    close(&mut comp, &mut queue, &mut client, menu);
+    comp.state.set_top_bar_hidden(true);
+    assert!(!shown(&comp), "the bar goes again with its menu");
+
+    comp.state.set_top_bar_hidden(false);
+    comp.state.set_fullscreen_outputs(vec!["tuna-0".to_owned()]);
+    assert!(!shown(&comp));
+    let menu = open_menu(&mut comp, &mut queue, &mut client);
+    assert_eq!(client.popup_configure, fitted, "a fullscreen output's bar");
+    close(&mut comp, &mut queue, &mut client, menu);
+
+    comp.state.set_fullscreen_outputs(Vec::new());
+    assert!(shown(&comp));
+    open_menu(&mut comp, &mut queue, &mut client);
+    assert_eq!(client.popup_configure, fitted, "a bar in view");
 }
 
 #[test]
