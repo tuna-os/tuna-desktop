@@ -31,6 +31,8 @@ from gi.repository import Gio, GLib  # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MOCK = ROOT / "scripts/lib/tuna-fprintd-mock.py"
 OTP_SOURCE = ROOT / "scripts/lib/tuna-pam-otp.c"
+SMARTCARD_SOURCE = ROOT / "scripts/lib/tuna-pam-smartcard.c"
+SMARTCARD_MOCK = ROOT / "scripts/lib/tuna-smartcard-mock.py"
 FPRINT_SOURCE = ROOT / "scripts/lib/tuna-pam-fprint.c"
 PAM_WRAPPER = pathlib.Path("/usr/lib/x86_64-linux-gnu/libpam_wrapper.so")
 PAM_MATRIX = pathlib.Path("/usr/lib/x86_64-linux-gnu/pam_wrapper/pam_matrix.so")
@@ -462,6 +464,73 @@ class FprintPamModule(MockBus):
         outcome = self.authenticate()
         self.assertEqual((outcome["auth"], outcome["messages"]), (9, []))  # PAM_AUTHINFO_UNAVAIL
         self.assertNotIn("Claim", self.calls())
+
+
+@unittest.skipUnless(PAM_PRESENT or os.environ.get("TUNA_REQUIRE_PAM_WRAPPER"),
+                     "pam_wrapper/pam_matrix not installed")
+class SmartcardFixtures(unittest.TestCase):
+    """The emulated pam_sss and gsd-smartcard, which share one card file."""
+    QUESTION = [1, "Enter PIN for Emulated Card:"]
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="tuna-smartcard-"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.card = self.tmp / "card"
+
+    def authenticate(self, *answers):
+        module = self.tmp / "tuna-pam-smartcard.so"
+        subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o", str(module),
+                        str(SMARTCARD_SOURCE), "-lpam"], check=True, timeout=120)
+        services = self.tmp / "services"
+        services.mkdir(exist_ok=True)
+        (services / "tuna-lock-smartcard").write_text(
+            f"auth required {module} card={self.card}\naccount required pam_permit.so\n")
+        env = dict(os.environ, LD_PRELOAD=str(PAM_WRAPPER), PAM_WRAPPER="1",
+                   PAM_WRAPPER_SERVICE_DIR=str(services))
+        run = subprocess.run([OtpPamModule.PYTHON, "-c", PAM_HARNESS, "tuna-lock-smartcard",
+                              "tuna-proof-user", *answers],
+                             capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def test_only_the_cards_pin_verifies_and_no_card_is_unavailable(self):
+        outcome = self.authenticate("4711")
+        self.assertEqual((outcome["auth"], outcome["messages"]), (9, []))  # PAM_AUTHINFO_UNAVAIL
+        self.card.write_text("4711")
+        outcome = self.authenticate("4711")
+        self.assertEqual((outcome["auth"], outcome["messages"]), (0, [self.QUESTION]))
+        for wrong in ("", "0000", "47110"):
+            self.assertEqual(self.authenticate(wrong)["auth"], 7, wrong)  # PAM_AUTH_ERR
+
+    def test_the_token_follows_the_card(self):
+        bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"],
+                               stdout=subprocess.PIPE, text=True)
+        self.addCleanup(bus.wait)
+        self.addCleanup(bus.terminate)
+        address = bus.stdout.readline().strip()
+        mock = subprocess.Popen([sys.executable, str(SMARTCARD_MOCK), "--card", str(self.card)],
+                                stdout=subprocess.PIPE, text=True,
+                                env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address))
+        self.addCleanup(mock.wait)
+        self.addCleanup(mock.terminate)
+        self.assertEqual(mock.stdout.readline().strip(), "tuna-smartcard-mock: ready")
+        conn = Gio.DBusConnection.new_for_address_sync(
+            address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+            | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+        self.addCleanup(conn.close_sync, None)
+
+        def inserted():
+            objects = conn.call_sync(
+                "org.gnome.SettingsDaemon.Smartcard", "/org/gnome/SettingsDaemon/Smartcard",
+                "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", None, None,
+                Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+            token, = objects.values()
+            return token["org.gnome.SettingsDaemon.Smartcard.Token"]["IsInserted"]
+        self.assertFalse(inserted())
+        self.card.write_text("4711")
+        self.assertTrue(wait_until(inserted))
+        self.card.unlink()
+        self.assertTrue(wait_until(lambda: not inserted()))
 
 
 if __name__ == "__main__":

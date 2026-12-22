@@ -209,6 +209,13 @@ state records its state observation next to its stills and clips.
 | P-ST-14 | Lowest screen brightness floor (opt-in) | `unproven` | No adequate capture | the floors are proof-gated against the synthetic raw backlight fixture (G-BRIGHTNESS-FLOOR); no physical panel capture exists yet |
 | P-EX-SHORTCUTS | Super+? keyboard shortcuts overlay | `unproven` | No adequate capture | the overlay is proof-gated in the nested session; no visual-capture stage collects it yet |
 | P-WM-14 | Mosaic tiling mode (opt-in experiment) | `unproven` | No adequate capture | the centred-shelf arrangement and overflow float are proof-gated in the nested session (`scripts/tuna-mosaic-proof`: G-MOSAIC-SETTING, G-MOSAIC-ARRANGE, G-MOSAIC-OVERFLOW, G-MOSAIC-DRAG, G-MOSAIC-RELAYOUT); no visual-capture stage collects them yet |
+| P-WM-15 | Niri scroll-layout preferences | `unproven` | No adequate capture | a live layout change is proof-gated in the nested session (G-SCROLL-LAYOUT-SETTINGS); no visual-capture stage collects it yet |
+| P-WM-16 | Scroll-mode client drag-and-drop | `unproven` | No adequate capture | edge scrolling and hover activation are proof-gated (G-SCROLL-DND-EDGE, G-SCROLL-DND-HOVER); no visual-capture stage collects them yet |
+| P-WM-17 | Scroll-mode view position per workspace | `unproven` | No adequate capture | the restored offset is proof-gated (G-SCROLL-WORKSPACE-VIEW); no visual-capture stage collects it yet |
+| P-WM-18 | Quarter tiling at work-area corners (opt-in) | `unproven` | No adequate capture | the previews and quarter geometry are proof-gated (G-CORNER-TILING); no visual-capture stage collects them yet |
+| P-EX-13 | Extension OS sandbox | `unproven` | No adequate capture | Landlock enforcement is cargo-tested and has nothing to show; no visual-capture stage collects the settings rows that list an extension's declared needs yet |
+| P-EX-14 | Bump at the first and last workspace (opt-in) | `unproven` | No adequate capture | the bump and stretch are proof-gated in the nested session (G-WS-EDGE-OFF, G-WS-EDGE-BUMP, G-WS-EDGE-MOTION, G-WS-EDGE-STRETCH); no visual-capture stage collects them yet |
+| P-EX-15 | Editable Quick Settings (opt-in) | `unproven` | No adequate capture | the editor and its restart persistence are proof-gated in the nested session (G-QS-EDIT, G-QS-EDIT-RESTART); no visual-capture stage collects it yet |
 
 ## Walkthrough states
 

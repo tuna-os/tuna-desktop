@@ -195,6 +195,9 @@ before decoding.
   appfolder, applications) its sigma, brightness and `BlurEffects`; layer
   surfaces are classed by namespace (`BlurPart::of_namespace`); a part never
   sent keeps the `SetBlurStyle` look (#1945).
+- Quarter tiling keys (0.87): appends `WindowAction::ToggleTiledTopLeft`,
+  `ToggleTiledTopRight`, `ToggleTiledBottomLeft` and `ToggleTiledBottomRight`
+  (peers >=87, #1644).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

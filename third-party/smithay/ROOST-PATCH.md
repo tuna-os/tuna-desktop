@@ -960,16 +960,25 @@ clipboard", G-CLIPBOARD-CLEAR). A socketpair test in
 crates/compositor/tests/data_device.rs covers it. The isolated diff is
 retained in DENIED-SELECTION-CANCEL-PATCH.diff; the pinned version stays 0.7.0.
 
+Issue #498 additionally changes src/xwayland/xwm/mod.rs and surface.rs.
+Upstream advertises `_NET_WM_STATE_MODAL` and has `X11Surface::is_popup`
+report it, but nothing ever sets it. The state is now read from the client's
+`_NET_WM_STATE` when the window asks to map, and `_NET_WM_STATE` client
+messages add, remove or toggle it as Mutter 51's window-x11.c does, announced
+as a `WindowType` property change (Mutter recalculates the window type). The
+isolated diff is retained in X11-MODAL-STATE-PATCH.diff.
+
 ## Patch count
 
-There are 47 `*-PATCH.diff` files in this directory, not 48. None was merged
-into another or dropped at the 0.7.1 re-vendor. The "48" in earlier notes
-does not match the files on disk.
+There are 48 `*-PATCH.diff` files in this directory: the 47 re-applied at the
+0.7.1 re-vendor (none was merged into another or dropped; the "48" in notes
+from before it does not match the files then on disk) and
+X11-MODAL-STATE-PATCH.diff, made against 0.7.1 (#498).
 
-In addition to those 47 diffs, several in-tree changes in
+In addition to those 48 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
-re-vendor must re-apply the 47 diffs **and** preserve or re-apply every
+re-vendor must re-apply the 48 diffs **and** preserve or re-apply every
 un-diffed change below (or extract isolated diffs against upstream first):
 
 - `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):
@@ -1066,6 +1075,7 @@ Roost's shell; "tuna-specific" means keep it local.
 | X11-FRAMES-API-PATCH | tuna-specific | Server-side frames built for Roost's X11 frame renderer. |
 | X11-ICONIC-STATE-API-PATCH | upstream candidate | Correct `WM_STATE` for iconic windows. |
 | X11-INPUT-FOCUS-API-PATCH | upstream candidate | Input-focus model handling in the XWM. |
+| X11-MODAL-STATE-PATCH | upstream candidate | `_NET_WM_STATE_MODAL` tracking behind the existing `is_popup`. |
 | X11-PING-API-PATCH | upstream candidate | `_NET_WM_PING` support in the XWM. |
 | X11-UNMANAGED-API-PATCH | tuna-specific | Unmanaged-window policy specific to Roost. |
 | XDG-DIALOG-CYCLE-PATCH | upstream candidate | Dialog parent cycle fix in xdg-toplevel. |

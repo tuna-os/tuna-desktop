@@ -363,11 +363,20 @@ pub enum Event {
 
 /// Write one frame.
 pub fn write_frame<T: Serialize>(out: &mut impl Write, message: &T) -> io::Result<()> {
+    write_frame_within(out, message, MAX_FRAME)
+}
+
+/// [`write_frame`] with another limit than the extension protocol's.
+pub(crate) fn write_frame_within<T: Serialize>(
+    out: &mut impl Write,
+    message: &T,
+    limit: usize,
+) -> io::Result<()> {
     let body = serde_json::to_vec(message).map_err(io::Error::other)?;
-    if body.len() > MAX_FRAME {
+    if body.len() > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("frame of {} bytes exceeds {MAX_FRAME}", body.len()),
+            format!("frame of {} bytes exceeds {limit}", body.len()),
         ));
     }
     let len = u32::try_from(body.len()).map_err(io::Error::other)?;
@@ -383,7 +392,7 @@ pub fn write_frame<T: Serialize>(out: &mut impl Write, message: &T) -> io::Resul
 pub enum FrameError {
     /// The peer closed the connection between frames.
     Closed,
-    /// A length prefix over [`MAX_FRAME`].
+    /// A length prefix over the reader's limit.
     TooLarge(usize),
     Io(io::Error),
 }
@@ -392,7 +401,7 @@ impl std::fmt::Display for FrameError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             FrameError::Closed => f.write_str("connection closed"),
-            FrameError::TooLarge(n) => write!(f, "frame of {n} bytes exceeds {MAX_FRAME}"),
+            FrameError::TooLarge(n) => write!(f, "frame of {n} bytes exceeds the limit"),
             FrameError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -400,14 +409,29 @@ impl std::fmt::Display for FrameError {
 
 /// Incremental frame reader: keeps a partial frame across read
 /// timeouts, so a reader with a timeout never loses its place.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FrameReader {
     buf: Vec<u8>,
+    limit: usize,
+}
+
+impl Default for FrameReader {
+    fn default() -> Self {
+        Self::with_limit(MAX_FRAME)
+    }
 }
 
 impl FrameReader {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A reader with another limit than the extension protocol's.
+    pub(crate) fn with_limit(limit: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            limit,
+        }
     }
 
     /// A complete frame already buffered, if any.
@@ -416,7 +440,7 @@ impl FrameReader {
             return Ok(None);
         }
         let len = u32::from_be_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]]) as usize;
-        if len > MAX_FRAME {
+        if len > self.limit {
             return Err(FrameError::TooLarge(len));
         }
         if self.buf.len() < 4 + len {

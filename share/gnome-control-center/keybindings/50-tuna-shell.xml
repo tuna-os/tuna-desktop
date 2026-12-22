@@ -5,4 +5,8 @@
 <KeyListEntries group="system" schema="org.tuna.shell.keybindings" name="System" package="tuna-desktop">
   <KeyListEntry name="show-keyboard-shortcuts" description="Show keyboard shortcuts"/>
   <KeyListEntry name="open-agent" description="Open the default coding agent"/>
+  <KeyListEntry name="toggle-tiled-top-left" description="Tile window to top left"/>
+  <KeyListEntry name="toggle-tiled-top-right" description="Tile window to top right"/>
+  <KeyListEntry name="toggle-tiled-bottom-left" description="Tile window to bottom left"/>
+  <KeyListEntry name="toggle-tiled-bottom-right" description="Tile window to bottom right"/>
 </KeyListEntries>

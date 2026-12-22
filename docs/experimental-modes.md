@@ -21,6 +21,37 @@ gsettings set org.tuna.shell.mosaic enabled true
 The compositor reads the key live. Turning it off leaves every window
 where it is, floating.
 
+### Overflow policy
+
+`org.tuna.shell.mosaic overflow` says what happens to a window that does
+not fit. It is read live too.
+
+```sh
+gsettings set org.tuna.shell.mosaic overflow new-workspace
+```
+
+| Value | Rule |
+| --- | --- |
+| `transient` (default) | The 2026-12-03 mockup. The window floats centred above the tiled ones. A maximized or fullscreen window covers them, on the same workspace. |
+| `new-workspace` | The 2023 rule. The window moves alone to a new workspace right after its own. So does a window that is maximized or fullscreen. |
+
+Under `new-workspace`:
+
+- A window moves once it has not fitted, or has been maximized or
+  fullscreen, for 200 ms, as in MosaicWM. A shorter change moves nothing.
+- It returns, after the same 200 ms, when it is restored and every window
+  fits on its old workspace with it, shrunk if need be.
+- Its dialogs move with it. The view follows a window that has the focus,
+  and stays put for one that does not.
+- A window that is alone on its workspace stays there, whatever its size.
+- It stays for good if its old workspace is gone, or if the user moves it
+  to another workspace. Changing the policy, or turning Mosaic off, also
+  leaves every window where it is.
+- With a fixed number of workspaces there is no new one to make, so the
+  `transient` rule applies.
+- Nothing moves during a pointer grab, in the overview or behind the lock
+  screen.
+
 ### What GNOME designed
 
 - **Rethinking Window Management** (Tobias Bernard and Allan Day,
@@ -53,8 +84,8 @@ where it is, floating.
   stability. Tuna reimplements the shelf idea in Rust. It copies no
   extension code.
 
-Tuna follows the 2026-12 transient rule. The 2023 rule, moving the window
-to a new workspace, is listed under next slices.
+Tuna follows the 2026-12 transient rule by default. The 2023 rule, moving
+the window to a new workspace, is a [setting](#overflow-policy).
 
 ### The layout algorithm
 
@@ -162,7 +193,9 @@ back into its place, and a resized one is laid out at its new size. The
 compositor
 logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `TUNA_COMPOSITOR_STATE`, the state file has a `mosaic` object with
-`enabled`, `active`, `work_area`, `tiled` and `overflow`.
+`enabled`, `active`, `work_area`, `tiled` and `overflow`, with
+`overflow_policy` and `moved` (each window `new-workspace` moved, and the
+workspace it returns to).
 
 ### Proofs
 
@@ -172,7 +205,9 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
     overflow window, and does nothing in scroll mode. Dialogs move with
-    their parent, and a window on a second output stays there.
+    their parent, and a window on a second output stays there. Both
+    overflow policies are covered, with the 200 ms debounce, the way back
+    and renumbered workspaces.
 - **Nested proof.**
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
   opens four libadwaita windows of different sizes, then a fifth,
@@ -180,9 +215,12 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
   overflowing one, then closes two. Then it opens the evaluation's eight
   windows (one fixed-size), which all tile shrunk, and closes five so the
   rest grow back, then opens the four windows of #1721 forward and in
-  reverse. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
+  reverse. Last, it sets `overflow` to `new-workspace`: a window that does
+  not fit, then a maximized and a fullscreen one, each go to their own
+  workspace and come back. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
   `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
-  `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW` and `G-MOSAIC-ORDER` in
+  `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
+  `G-MOSAIC-NEW-WORKSPACE` and `G-MOSAIC-COVER-WORKSPACE` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
   window-lifecycle proof.
 
@@ -211,8 +249,8 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
    and come forward on click. Only one is in the foreground.
 3. **Spring animations.** Reuse scroll mode's springs (`crate::animation`)
    for the moves.
-4. **Overflow policy.** Add the 2023 rule as an option: a window that does
-   not fit opens a new workspace. Maximize a lone oversized window.
+4. **Lone oversized windows.** Maximize a window that is too large for a
+   workspace of its own.
 5. **Smarter shrinking.** Shrink the least recently used windows first,
    and use the app's preferred width range (mutter!5520) once it
    settles.
