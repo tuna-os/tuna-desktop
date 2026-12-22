@@ -5,6 +5,7 @@ This candidate connects the installed GNOME preferences to the live Tuna session
 - `org.gnome.mutter`: `dynamic-workspaces`, `workspaces-only-on-primary`, `edge-tiling`, `center-new-windows` (protocol 0.41), `attach-modal-dialogs`.
 - `org.gnome.desktop.interface`: `enable-hot-corners` (proofs G-SETTINGS-INPUT, G-HOT-CORNER).
 - `org.gnome.desktop.wm.preferences`: `num-workspaces` (1 through 36).
+- `org.tuna.shell.wm`: Tuna-only `corner-tiling` (default false) enables work-area quarter tiling.
 - `org.gnome.shell.app-switcher` and `org.gnome.shell.window-switcher`: independent `current-workspace-only`.
 
 Fixed workspaces retain empty slots. Shrinking the count moves windows into the last valid slot without replacing their identities, titles, or focus. Out-of-range moves and workspace switches fail without partial updates. A topology change forces a full control snapshot so peers receive removed as well as added slots. Fixed mode suppresses trailing empty overview slots and new-workspace drag placeholders.
@@ -23,6 +24,7 @@ CI evidence (exact-head, see the PR):
 
 - Nested GTK/compositor proof gates in `scripts/tuna-gtk-shell-proof`: G-EDGE-TILING-OFF (no preview, floating drop), G-SWITCHER-WORKSPACE (window and app switcher keys, live), G-WS-FIXED (fixed count of 4, shrink to 2 moving the window on a removed workspace to the new last one, dynamic again compacting), G-CENTER-NEW-WINDOWS (centred vs. mutter's first fit, exact pixels). Hosts without mutter's or gnome-shell's schemas get `tests/settings/gnome51-mutter.gschema.xml` and `gnome51-shell-switchers.gschema.xml` (GNOME session defaults), recorded in `multitasking-schema-fixtures.txt`.
 - Cargo: `secondary_output_windows_are_sticky_and_unstick_onto_the_active_workspace` (two outputs), `edge_tiling_off_shows_no_preview_and_drops_floating`, `uncentred_placement_takes_mutters_first_fit_then_corner_cascade`, `center_new_windows_survives_positional_control_wire`, plus the state, tracker and shell model tests listed in the ledger.
+- Nested compositor proof G-CORNER-TILING: `corner_tiling_previews_and_configures_each_quarter` covers all four previews, final rectangles and client tiled-edge states; `corner_tiling_off_keeps_gnomes_top_edge_maximize` keeps GNOME 51 behavior when disabled.
 
 Not qualified: physical multiple monitors (the nested proof has one output, so `workspaces-only-on-primary` is proven by the two-output cargo test only), an installed GNOME Settings panel, and a side-by-side GNOME 51 comparison.
 
