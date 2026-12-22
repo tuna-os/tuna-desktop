@@ -453,7 +453,8 @@ moved to `userVerifier.js` and the auth services):
   `conversation.rs` (`ShellUserVerifier` and the auth services as the
   machine's `Host`: mechanisms, SSSD's JSON, ChoiceList), `auth_ui.rs`
   (choice list, button, web login dialog with QR code), `timed_login.rs`,
-  `conflict.rs`, `logind.rs`, `smartcard.rs` (gsd-smartcard tokens),
+  `conflict.rs`, `logind.rs`, `smartcard.rs` (gsd-smartcard tokens; in
+  `crates/auth-prompt`, shared with the lock screen),
   `accounts.rs` (AccountsService list), `sessions.rs` (libgdm's session
   enumeration), `main.rs` (layer-shell window, pages, Login Options). The
   chrome around the prompt (`chrome.rs`): `input.rs` (input settings and

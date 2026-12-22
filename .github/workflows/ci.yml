@@ -1840,12 +1840,13 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --test shell_fonts --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test shell_fonts -- --test-threads=1 --nocapture
-      # Multi-step and fingerprint lock authentication (#366, P-LK-02): the
-      # nested session with a pam_wrapper password + OTP stack and a mock
-      # fprintd on a private system bus, driven through real X11 input.
+      # Multi-step, fingerprint and smart-card lock authentication (#366,
+      # P-LK-02): the nested session with a pam_wrapper password + OTP stack,
+      # a mock fprintd on a private system bus and an emulated pam_sss and
+      # card (ADR 0008), driven through real X11 input.
       # Uploaded with gtk-shell-artifacts; the parity ledger reads its
       # assertions.txt.
-      - name: Prove multi-step and fingerprint lock authentication
+      - name: Prove multi-step, fingerprint and smart-card lock authentication
         if: matrix.shard == 2
         run: |
           shellcheck -x scripts/tuna-lock-auth-proof
