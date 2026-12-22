@@ -3097,6 +3097,80 @@ jobs:
           path: nix-package-artifacts/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
+  fedora-package:
+    # The Fedora COPR spec (#1365): build the RPM from a git-archive tarball
+    # on Fedora 45 (GNOME 51), install it with dnf and drive the installed
+    # package with the nested smoke proof. `dnf builddep` surfaces missing
+    # BuildRequires; nothing is skipped or forced.
+    runs-on: ubuntu-latest
+    needs: [select-lanes]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'fedora-package')
+    timeout-minutes: 90
+    container:
+      image: quay.io/fedora/fedora:45 # zizmor: ignore[unpinned-images] lane tests the current Fedora 45 updates on purpose
+      options: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+    steps:
+      - run: dnf -y install git rpm-build rpmdevtools dnf5-plugins tar gzip
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the RPM from the spec
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          spec=packaging/copr/tuna-desktop.spec
+          semver=$(sed -n 's/^%global semver .*:\(.*\)}$/\1/p' "$spec")
+          test -n "$semver"
+          echo "SEMVER=$semver" >> "$GITHUB_ENV"
+          rpmdev-setuptree
+          git archive --prefix="tuna-desktop-$semver/" -o "$HOME/rpmbuild/SOURCES/tuna-desktop-$semver.tar.gz" HEAD
+          dnf -y builddep "$spec"
+          rpmbuild -ba "$spec"
+          mkdir -p fedora-rpms
+          cp "$HOME"/rpmbuild/RPMS/*/tuna-desktop-[0-9]*.rpm fedora-rpms/
+      - name: Install the RPM and check its version
+        shell: bash
+        run: |
+          dnf -y install fedora-rpms/tuna-desktop-[0-9]*.rpm
+          for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+            test "$("/usr/bin/$bin" --version | awk '{print $NF}')" = "$SEMVER"
+          done
+          test -f /usr/share/wayland-sessions/tuna.desktop
+          test -f /etc/pam.d/tuna-lock-smartcard
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: tuna-fedora-rpm
+          path: fedora-rpms/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # The proof's tools, after the build; names from packaging/dev/Containerfile.
+      - name: Install the proof's tools
+        run: |
+          dnf -y install --setopt=install_weak_deps=False \
+            sudo procps-ng which jq gettext ShellCheck rsync xorg-x11-server-Xvfb xorg-x11-server-Xwayland xorg-x11-xauth xdotool scrot \
+            xwininfo xprop xeyes xev wayland-utils ffmpeg-free pam_wrapper dbus-daemon dbus-x11 at-spi2-core python3-gobject python3-pyatspi \
+            python3-pillow python3-pyyaml pipewire wireplumber pipewire-pulseaudio gstreamer1-plugins-good pipewire-gstreamer \
+            gsettings-desktop-schemas gnome-settings-daemon gnome-keyring libsecret libnotify ibus ibus-gtk3 ibus-gtk4 \
+            xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak mesa-dri-drivers mesa-libEGL \
+            abattis-cantarell-fonts google-noto-sans-cjk-fonts glibc-all-langpacks
+          # The proofs load pam_wrapper from Debian's multiarch path.
+          mkdir -p /usr/lib/x86_64-linux-gnu
+          ln -sf /usr/lib64/libpam_wrapper.so /usr/lib/x86_64-linux-gnu/libpam_wrapper.so
+          ln -sfn /usr/lib64/pam_wrapper /usr/lib/x86_64-linux-gnu/pam_wrapper
+      - name: Session, bar, app windows, overview, lock and unlock on the installed RPM
+        timeout-minutes: 20
+        env:
+          TUNA_REQUIRE_PAM_WRAPPER: "1"
+          TUNA_PROOF_BIN_DIR: /usr/bin
+        run: scripts/tuna-gtk-shell-proof --smoke-only --artifacts fedora-package-artifacts
+      - if: always()
+        run: scripts/ci-prepare-artifacts fedora-package-artifacts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: fedora-package
+          path: fedora-package-artifacts/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+
   marlin-image:
     # Tuna Desktop layered on ghcr.io/tuna-os/marlin:gnome (GNOME 51 baseline
     # image) as a nested preview. Built when selected (every main run),
@@ -4441,7 +4515,7 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:

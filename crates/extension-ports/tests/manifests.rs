@@ -111,7 +111,11 @@ fn recipes_shipping_ports_install_the_tailscale_nautilus_plugin() {
             continue;
         }
         shipping += 1;
-        let joined = text.replace("\\\n", " ");
+        // The RPM spec writes the same install with `-p` and rpm's macro.
+        let joined = text
+            .replace("\\\n", " ")
+            .replace("install -Dpm", "install -Dm")
+            .replace("%{_datadir}", "/usr/share");
         assert!(
             joined.lines().any(|line| {
                 let line = line.trim_start();
@@ -122,7 +126,10 @@ fn recipes_shipping_ports_install_the_tailscale_nautilus_plugin() {
             "{recipe} ships the extension ports but not {plugin}"
         );
     }
-    assert!(shipping >= 2, "the .deb and Arch recipes ship the ports");
+    assert_eq!(
+        shipping, 3,
+        "the .deb, Arch and Fedora recipes ship the ports"
+    );
 }
 
 /// Every port has a listing picture, and every one it names is shipped as

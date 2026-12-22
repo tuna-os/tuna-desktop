@@ -74,7 +74,7 @@ LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
     "portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk",
-    "arch-package", "nix-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
+    "arch-package", "nix-package", "fedora-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
 ]
 
 # The merge queue's whole battery beside check: one nested GTK session
@@ -93,8 +93,8 @@ MERGE_QUEUE = ["gtk-shell-smoke"]
 CORE = ["desktop-proofs", "gtk-shell"]
 
 # Interchangeable end-to-end coverage of the same build, rotated per run.
-# nix-package is not here: it is a release build from scratch, run where the
-# flake or a shared input changes and on main.
+# nix-package and fedora-package are not here: each is a release build from scratch,
+# run where its recipe or a shared input changes and on main.
 # marlin-image is not here: ci.yml runs it on push, schedule and dispatch
 # only (it rebuilds what marlin-vm builds), so a pull request rotating it
 # would pay for arch-package and run nothing.
@@ -589,6 +589,8 @@ OWNED = [
     ("packaging/arch/*", PACKAGE_CONSUMERS),
     # The Nix flake (#1365): only its own lane evaluates and builds it.
     ("flake.*", ["nix-package"]),
+    # The Fedora COPR spec (#1365): only its own lane builds the RPM.
+    ("packaging/copr/*", ["fedora-package"]),
     ("docs/nested-session.md", ["arch-package"]),
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),
     ("scripts/tuna-vm-lane", ["marlin-vm"]),
