@@ -1924,20 +1924,23 @@ impl Runtime {
         let mut state = state;
         {
             use smithay::backend::renderer::ImportDma;
-            let (formats, main_device): (Vec<_>, _) = match &mut backend {
+            let (formats, main_device, import_check): (Vec<_>, _, _) = match &mut backend {
                 Backend::Winit(winit) => {
                     let renderer = winit.renderer();
                     (
                         renderer.dmabuf_formats().into_iter().collect(),
                         crate::protocols::renderer_main_device(renderer),
+                        crate::protocols::renderer_import_check(renderer),
                     )
                 }
                 #[cfg(feature = "drm")]
                 Backend::Drm(drm) => (
                     drm.renderer().dmabuf_formats().into_iter().collect(),
                     crate::protocols::renderer_main_device(drm.renderer()),
+                    crate::protocols::renderer_import_check(drm.renderer()),
                 ),
             };
+            state.set_dmabuf_import_check(import_check);
             state.enable_dmabuf(formats, main_device);
             #[cfg(feature = "drm")]
             state.enable_explicit_sync(match &mut backend {
@@ -3895,7 +3898,7 @@ impl Runtime {
                     // popover's own surface, not the window's.
                     "popups": self.manager.surface_of(w.id).map(|s| {
                         let origin = crate::popup::surface_origin(&s, w.geometry.loc);
-                        crate::popup::placed_popups(&s, origin, true).iter().map(|p| {
+                        crate::popup::reported_popups(&s, origin, true).iter().map(|p| {
                             let size = crate::windows::buffer_size(&p.surface);
                             serde_json::json!({
                                 "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],
@@ -3982,7 +3985,7 @@ impl Runtime {
                         // Its mapped xdg popups (the date menu, menus,
                         // popovers), bottom to top, in the global space,
                         // each with its own committed blur region.
-                        "popups": crate::popup::placed_popups(surface, (*x, *y).into(), false)
+                        "popups": crate::popup::reported_popups(surface, (*x, *y).into(), false)
                             .iter()
                             .map(|p| serde_json::json!({
                                 "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],

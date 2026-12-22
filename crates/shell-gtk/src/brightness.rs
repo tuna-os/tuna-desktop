@@ -20,7 +20,7 @@ pub fn controlled_outputs(path: &Path) -> Result<Vec<NativeOutputInfo>, String> 
         .open(path)
         .map_err(|e| e.to_string())?;
     let before = file.metadata().map_err(|e| e.to_string())?;
-    if !before.is_file() || before.uid() != unsafe { libc::geteuid() } {
+    if !before.is_file() || before.uid() != rustix::process::geteuid().as_raw() {
         return Err("controlled manifest owner/type mismatch".into());
     }
     let mut raw = Vec::new();

@@ -163,6 +163,9 @@ use crate::{State, WindowRequest};
 /// seconds between the launching click and the new window's request).
 pub const ACTIVATION_TOKEN_TTL: Duration = Duration::from_secs(10);
 
+/// Answers whether the renderer can import a dmabuf.
+pub type DmabufImportCheck = Box<dyn Fn(&Dmabuf) -> bool>;
+
 /// Protocol states held for the lifetime of the display.
 pub(crate) struct Protocols {
     #[cfg(feature = "xwayland")]
@@ -171,6 +174,9 @@ pub(crate) struct Protocols {
     pub(crate) xwayland_grabs: crate::xwayland_grab::XwaylandGrabs,
     pub(crate) dmabuf_state: DmabufState,
     pub(crate) dmabuf_global: Option<DmabufGlobal>,
+    /// Whether the renderer can import a client's buffer
+    /// ([`State::set_dmabuf_import_check`]).
+    pub(crate) dmabuf_import_check: Option<DmabufImportCheck>,
     /// wp_linux_drm_syncobj_manager_v1, once the renderer passes Mutter's
     /// checks ([`crate::explicit_sync`]).
     #[cfg(feature = "drm")]
@@ -268,6 +274,7 @@ impl Protocols {
             dmabuf_state: DmabufState::new(),
             osk_ime: crate::osk_ime::OskIme::new(dh),
             dmabuf_global: None,
+            dmabuf_import_check: None,
             #[cfg(feature = "drm")]
             syncobj: None,
             #[cfg(feature = "drm")]
@@ -411,7 +418,34 @@ pub fn renderer_main_device(
     std::fs::metadata(path).ok().map(|meta| meta.rdev())
 }
 
+/// A check that imports the buffer as an EGL image on `renderer`'s display
+/// and drops the image again. It needs no current context, so it can answer
+/// while the request is dispatched, before any later reply.
+pub fn renderer_import_check(
+    renderer: &smithay::backend::renderer::gles::GlesRenderer,
+) -> DmabufImportCheck {
+    use smithay::backend::egl::ffi;
+    let display = renderer.egl_context().display().clone();
+    Box::new(
+        move |dmabuf| match display.create_image_from_dmabuf(dmabuf) {
+            Ok(image) => {
+                // SAFETY: the image was just created on this display, which the
+                // closure keeps alive, and nothing else holds it.
+                unsafe { ffi::egl::DestroyImageKHR(**display.get_display_handle(), image) };
+                true
+            }
+            Err(_) => false,
+        },
+    )
+}
+
 impl State {
+    /// Refuse client dmabufs `check` turns down. Without a check every
+    /// buffer is accepted.
+    pub fn set_dmabuf_import_check(&mut self, check: DmabufImportCheck) {
+        self.protocols.dmabuf_import_check = Some(check);
+    }
+
     /// Advertise linux-dmabuf with the renderer's importable formats.
     /// No formats (software rendering) means no global: clients then
     /// use shm, exactly as before.
@@ -725,13 +759,22 @@ impl DmabufHandler for State {
     fn dmabuf_imported(
         &mut self,
         _global: &DmabufGlobal,
-        _dmabuf: Dmabuf,
+        dmabuf: Dmabuf,
         notifier: ImportNotifier,
     ) {
-        // The renderer lives with the backend: buffers import when a
-        // frame first draws them, and a failed import only skips that
-        // surface. The global only lists formats the renderer imports.
-        let _ = notifier.successful::<State>();
+        // The renderer lives with the backend and imports a buffer when a
+        // frame first draws it, but the client hears now whether it can:
+        // `create` answers `failed`, `create_immed` is a protocol error.
+        let importable = self
+            .protocols
+            .dmabuf_import_check
+            .as_ref()
+            .is_none_or(|check| check(&dmabuf));
+        if importable {
+            let _ = notifier.successful::<State>();
+        } else {
+            notifier.failed();
+        }
     }
 }
 delegate_dmabuf!(State);
