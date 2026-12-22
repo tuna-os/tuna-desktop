@@ -588,6 +588,16 @@ class Selection(unittest.TestCase):
         # Control: the session target beside it still rotates journey.
         self.assertNotIn('journey', pr("share/systemd/user/tuna-session.target", run=1))
 
+    def test_accounts_portal_runs_the_lane_that_activates_it(self):
+        # #1548: arch-package installs the package and starts the portal
+        # from its activation file; no other lane runs it.
+        for path in ("crates/portal-accounts/src/service.rs",
+                     "share/dbus-1/services/org.tunaos.portal.Accounts.service",
+                     "share/systemd/user/tuna-portal-accounts.service"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn('arch-package', pr(path, run=run))
+
     def test_package_suites_the_journey_job_runs_select_journey(self):
         for path in ("scripts/lib/installed-deb-proof-tests.py",
                      "scripts/lib/deb-clean-install-tests.py",

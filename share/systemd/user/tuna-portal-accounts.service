@@ -1,0 +1,20 @@
+# The Accounts portal (#1548): gives a Flatpak app the person's Matrix
+# identity after consent, never a token or a private key. Started by D-Bus
+# activation (share/dbus-1/services/org.tunaos.portal.Accounts.service), so
+# it has no [Install] section. It identifies a caller by reading
+# /proc/<pid>/root/.flatpak-info, so it must stay in the user's own user and
+# PID namespaces: do not add PrivateUsers=, PrivatePIDs= or ProtectProc=.
+[Unit]
+Description=Tuna Accounts portal
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.tunaos.portal.Accounts
+ExecStart=/usr/bin/tuna-portal-accounts
+Restart=on-failure
+Slice=session.slice
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
