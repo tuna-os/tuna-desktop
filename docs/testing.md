@@ -657,6 +657,18 @@ still open, and a second Escape closes it. The steps and pixel samples are
 in `search-keynav-{steps,pixels}.txt`. The navigation itself is St's
 `navigate_focus`, unit-tested in `crates/shell-gtk/src/search_nav.rs`.
 
+`scripts/tuna-gtk-shell-proof --close-dialog-only --artifacts DIR` runs
+G-CLOSE-DIALOG (#1035, P-WM-11), GNOME 51's "not responding" dialog for a
+Wayland app. A libadwaita window must answer its pings for 8 s of pointer
+motion with no dialog. Held with SIGSTOP, it must get the dialog with Force
+Quit and Wait. A pointer click on Wait must hide the dialog and leave the app
+running, the dialog must come back while the app is still hung, and a click
+on Force Quit must end the app with SIGKILL and close its window.
+`close-dialog-{wait,force-quit}.png` in DIR show the dialog both times. The
+slice takes about half a minute; CI runs the gate in the full proof (part 1),
+from the source build and from the installed `.deb`. G-X11-PING, also in
+part 1, covers an X11 app's `_NET_WM_PING`.
+
 `scripts/tuna-gtk-shell-proof --subsurface-only --artifacts DIR` runs
 G-SUBSURFACE-STACKING: `tuna-subsurface-client` (a compositor example)
 maps an opaque red 400x300 window with an opaque green subsurface placed
@@ -2048,6 +2060,10 @@ Proof `G-ANIMATION-CLOCK` samples the overview this way at 125 and 250 ms
 in both directions. `G-ANIMATIONS-OFF` and `G-INTROSPECT-MOTION` check the
 live motion policy: animations off snaps everything, Reduced Motion
 (fade-only) snaps overview and strip motion but keeps the idle-shield fade.
+`scripts/tuna-motion-pairing-proof` compares every window effect with the
+GNOME 51 capture at its fixed delays (`MP-*`). With `--slowdown 2` it runs the
+session at that factor and expects the same values at twice each delay
+(`MP-SLOWDOWN`).
 A held touchpad swipe is not an animation. As in GNOME 51 (overview.js:359-380,
 animationUtils.js:23-33), the overview follows the fingers under every
 policy, across the desktop, the window picker and the app grid, and so do
@@ -2685,8 +2701,11 @@ Phases, in order (`--phases` runs a subset):
 - `dbus`: 1,000 notifications, 2,000 `ShowOSD` calls, accelerator grab and
   ungrab floods (then a live grab fires and a departed caller's grab is
   released), 300 tray items registered from their own connections and
-  pruned after leaving, and a search-provider query flood with every other
-  reply 2.5 s late.
+  pruned after leaving, a search-provider query flood with every other
+  reply 2.5 s late, and `org.gnome.SessionManager` clients: 512 rounds of
+  `RegisterClient`, a 1 MiB `EndSessionResponse` reason and
+  `UnregisterClient`, refused 1 MiB ids, and 20 connections that each
+  register clients up to the manager's bound and leave.
 - `scale`: 40 `ApplyMonitorsConfig` scale changes while clients map.
 - `services`: NetworkManager, BlueZ and power-profiles stubs vanish (half
   killed) and return ten times; the shell must read each returned daemon

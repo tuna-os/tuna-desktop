@@ -53,6 +53,7 @@ gtk-shell	assertions.txt	G-CAPTURE-REVOKE
 gtk-shell	assertions.txt	G-CENTER-NEW-WINDOWS
 gtk-shell	assertions.txt	G-CLIPBOARD-PERSIST
 gtk-shell	assertions.txt	G-CLOCK-DAMAGE
+gtk-shell	assertions.txt	G-CLOSE-DIALOG
 gtk-shell	assertions.txt	G-CTRL-ALT-TAB
 gtk-shell	assertions.txt	G-CURSOR-FRAME
 gtk-shell	assertions.txt	G-CURSOR-SCALE
@@ -235,6 +236,8 @@ gtk-shell	assertions.txt	G-QS-CAFFEINE
 gtk-shell	assertions.txt	G-QS-DARK
 gtk-shell	assertions.txt	G-QS-DIM-ALL
 gtk-shell	assertions.txt	G-QS-DIM-OPAQUE
+gtk-shell	assertions.txt	G-QS-EDIT
+gtk-shell	assertions.txt	G-QS-EDIT-RESTART
 gtk-shell	assertions.txt	G-QS-EXTERNAL-SYNC
 gtk-shell	assertions.txt	G-QS-INPUT-MENU
 gtk-shell	assertions.txt	G-QS-LOCATION
@@ -586,6 +589,7 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-RELAYOUT
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SETTING
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SHRINK
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-STASH
+gtk-shell	motion-pairing-slow/assertions.txt	MP-SLOWDOWN
 gtk-shell	motion-pairing/assertions.txt	MP-CLEANUP
 gtk-shell	motion-pairing/assertions.txt	MP-DIALOG-DIM
 gtk-shell	motion-pairing/assertions.txt	MP-INSTANT
@@ -842,6 +846,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-CAPTURE-REVOKE
 tuna-deb-installed-proof	controls/assertions.txt	G-CENTER-NEW-WINDOWS
 tuna-deb-installed-proof	controls/assertions.txt	G-CLIPBOARD-PERSIST
 tuna-deb-installed-proof	controls/assertions.txt	G-CLOCK-DAMAGE
+tuna-deb-installed-proof	controls/assertions.txt	G-CLOSE-DIALOG
 tuna-deb-installed-proof	controls/assertions.txt	G-CTRL-ALT-TAB
 tuna-deb-installed-proof	controls/assertions.txt	G-CURSOR-FRAME
 tuna-deb-installed-proof	controls/assertions.txt	G-CURSOR-SCALE
@@ -1024,6 +1029,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-QS-CAFFEINE
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DARK
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DIM-ALL
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DIM-OPAQUE
+tuna-deb-installed-proof	controls/assertions.txt	G-QS-EDIT
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-EXTERNAL-SYNC
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-INPUT-MENU
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-LOCATION
