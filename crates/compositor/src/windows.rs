@@ -5058,6 +5058,7 @@ impl WindowManager {
             });
         } else {
             order.sort_by_key(|id| self.is_launcher_family(*id, &parents));
+            self.mosaic_stack_covered(&mut order);
         }
         order
     }
@@ -5598,6 +5599,16 @@ impl WindowManager {
         self.grab.is_some()
     }
 
+    /// The window an interactive move or resize holds.
+    fn grab_window(&self) -> Option<u64> {
+        match self.grab? {
+            PointerGrab::Move { id, .. } | PointerGrab::Resize { id, .. } => Some(id),
+            PointerGrab::StripMove { owner, .. } | PointerGrab::StripResize { owner, .. } => {
+                Some(owner.id)
+            }
+        }
+    }
+
     /// The window owning a native move, not a pending client request or resize.
     pub(crate) fn interactive_move_window(&self) -> Option<u64> {
         match self.grab? {
@@ -5975,6 +5986,7 @@ impl WindowManager {
             .rev()
             .find(|id| {
                 eligible(id)
+                    && !self.mosaic_stash_covered(**id)
                     && self
                         .mosaic_stash(**id)
                         .is_some_and(|(rect, _)| contains(self.shifted(**id, rect), pos))
@@ -5983,9 +5995,11 @@ impl WindowManager {
             .or_else(|| {
                 order.into_iter().rev().find(|id| {
                     eligible(id)
-                        // A stashed window is not drawn at its geometry.
-                        && self.mosaic_stash(*id).is_none()
                         && self.windows.get(id).is_some_and(|w| {
+                            // A stashed window is not drawn at its geometry.
+                            if let Some((slot, _)) = self.mosaic_stash(*id) {
+                                return contains(self.shifted(*id, slot), pos);
+                            }
                             let frame = self.shifted(*id, w.geometry);
                             contains(frame, pos) || Self::border_takes_input(w, frame, pos)
                         })
@@ -6374,6 +6388,12 @@ impl WindowManager {
         target: Option<u64>,
         now: std::time::Instant,
     ) {
+        // Focus brings a miniature forward and puts another in the slot
+        // under the pointer, which would be focused next, without end. It
+        // takes a press.
+        if target.is_some_and(|id| self.mosaic_stash(id).is_some()) {
+            return;
+        }
         let focused = self.model.focused();
         match self.focus_policy.focus_mouse_mode(target, focused) {
             crate::focus_policy::Enter::Focus { id, auto_raise } => {

@@ -556,6 +556,71 @@ fn headless_renderer() -> Option<GlesRenderer> {
     unsafe { GlesRenderer::new(context) }.ok()
 }
 
+/// Mosaic (#1722): a miniature is drawn in its slot above every window, and
+/// right below a window that covers the work area, never at full size.
+#[cfg(feature = "drm")]
+#[test]
+fn a_mosaic_miniature_is_drawn_below_a_covering_window() {
+    let Some(mut renderer) = headless_renderer() else {
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let mut s = Session::new();
+    s.comp.state.add_output("tuna-0", None, 1280, 800);
+    let base = s.app.globals.xdg_base.clone().unwrap();
+    let mut keep = Vec::new();
+    for count in 1..=2 {
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let toplevel = xdg.get_toplevel(&s.app.qh, ());
+        toplevel.set_min_size(1300, 200);
+        toplevel.set_max_size(1300, 200);
+        surface.commit();
+        s.pump(|s| s.app.globals.configures >= count);
+        s.app.fill(&surface, 1300, 200, [200, 160, 120, 255]);
+        s.roundtrip();
+        keep.push((surface, xdg, toplevel));
+    }
+    s.manager.set_mosaic(true);
+    s.manager.reconcile(&mut s.comp.state);
+    let summary = s.manager.mosaic_summary();
+    let front = summary["front"].as_u64().unwrap();
+    let stashed = summary["stash"][0]["id"].as_u64().unwrap();
+    // The windows drawn, topmost first, and how wide.
+    let mut drawn = |s: &Session| -> Vec<(u64, i32)> {
+        let mut mipmaps = crate::scaled_surface::Mipmaps::default();
+        let scene = scene_elements(
+            &mut renderer,
+            &s.manager,
+            &mut mipmaps,
+            &Default::default(),
+            &s.comp.state,
+            View {
+                offset: (0, 0),
+                scale: 1.0,
+            },
+            true,
+            None,
+            None,
+            None,
+            Ghosts::Omitted,
+        );
+        scene
+            .elements
+            .iter()
+            .zip(&scene.owners)
+            .filter_map(|(element, owner)| Some(((*owner)?, element.geometry(1.0.into()).size.w)))
+            .collect()
+    };
+    let widths = |drawn: &[(u64, i32)]| -> Vec<(u64, bool)> {
+        drawn.iter().map(|(id, w)| (*id, *w > 256)).collect()
+    };
+    assert_eq!(widths(&drawn(&s)), [(stashed, false), (front, true)]);
+    assert!(s.manager.set_maximized(&mut s.comp.state, front, true));
+    s.manager.reconcile(&mut s.comp.state);
+    assert_eq!(widths(&drawn(&s)), [(front, true), (stashed, false)]);
+}
+
 /// #498: GNOME's window clones (overview previews, workspace thumbnails,
 /// the switcher's thumbnails) paint the window actor with its
 /// `WindowDimmer` effect, so the parent of an attached modal dialog is

@@ -206,7 +206,9 @@ A window is centred over the work area when it starts to overflow. The
 focused overflowing window (else the last one in front, else the newest)
 is the transient in front. The others are drawn scaled into about-256 px
 slots along the bottom edge in open order; clicking or focusing one brings
-it to the front and stashes the previous transient.
+it to the front and stashes the previous transient. Where focus follows the
+pointer (`focus-mode` `sloppy` or `mouse`), pointing at a miniature is not
+enough: the swap would put the other one under the pointer, and so on.
 
 A slot is presentation only. It decides where the window is drawn and
 takes pointer, touch and tablet input, which is mapped back to the
@@ -230,7 +232,10 @@ miniatures of both workspaces in their slots, and an overflowing window the
 user moved is still there on the way back.
 
 Maximized and fullscreen windows hold the current layout until restored,
-so windows behind them do not churn. The stash is not drawn meanwhile.
+so windows behind them do not churn. The miniatures stay in their slots,
+right below the covering window: they are there while it grows, shrinks or
+is dragged off maximize. One focused over the covering window shows there
+at full size until that window is on top again.
 
 While the user moves or resizes a window with the pointer, Mosaic waits.
 When the grab ends it arranges again: a tiled window dragged by hand drops

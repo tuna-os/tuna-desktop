@@ -188,6 +188,8 @@ struct Cached {
     restoring: bool,
     /// Drawn as a miniature in Mosaic's stash.
     stashed: bool,
+    /// And above every window: nothing maximized or fullscreen covers it.
+    stashed_on_top: bool,
     resize_snapshot: Option<
         smithay::backend::renderer::element::texture::TextureRenderElement<
             smithay::backend::renderer::gles::GlesTexture,
@@ -731,6 +733,7 @@ pub fn step_frame(
                     resizing: resizing.is_some(),
                     restoring: restoring.is_some(),
                     stashed: stash.is_some(),
+                    stashed_on_top: stash.is_some() && !manager.mosaic_stash_covered(*id),
                     resize_snapshot,
                     brightness: manager.modal_dim().multiplier(*id),
                     order: index,
@@ -837,12 +840,12 @@ pub fn step_frame(
             );
             life.ghosts.push(Ghost {
                 id,
-                // Miniatures are drawn above every window.
+                // Uncovered miniatures are drawn above every window.
                 before: next
                     .get(old.order)
                     .copied()
                     .flatten()
-                    .filter(|_| !old.stashed),
+                    .filter(|_| !old.stashed_on_top),
                 order: old.order,
                 parent: old.parent,
                 geometry: retained_geometry(

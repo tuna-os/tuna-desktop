@@ -11356,10 +11356,9 @@ fn scene_elements(
     // Ordinary windows' popups, held back only while there is a stash.
     let mut popup_elements = Vec::new();
     let mut popup_owners = Vec::new();
-    let has_stash = manager
-        .render_entries()
-        .iter()
-        .any(|(id, _, _)| manager.mosaic_drawn_stash(*id).is_some());
+    let has_stash = manager.render_entries().iter().any(|(id, _, _)| {
+        manager.mosaic_drawn_stash(*id).is_some() && !manager.mosaic_stash_covered(*id)
+    });
     // Bottom-to-top index where the dragged window starts.
     let mut split_from = None;
     let tree = |renderer: &mut GlesRenderer,
@@ -11422,17 +11421,24 @@ fn scene_elements(
                     output_scale: view.scale.into(),
                 };
                 let alpha = manager.render_alpha(&window);
+                // Under a window that covers it, it keeps its place in the
+                // stack instead of going above every window.
+                let (layer, layer_owners) = if manager.mosaic_stash_covered(id) {
+                    (&mut elements, &mut owners)
+                } else {
+                    (&mut stashed_elements, &mut stashed_owners)
+                };
                 for element in
                     surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, alpha)
                 {
-                    stashed_elements.push(
+                    layer.push(
                         crate::scaled_surface::ScaledSurface::minified(
                             element, placement, renderer, mipmaps,
                         )
                         .clipped(Some(clip)),
                     );
                 }
-                stashed_owners.resize(stashed_elements.len(), Some(id));
+                layer_owners.resize(layer.len(), Some(id));
                 continue;
             }
             let buffer_size =

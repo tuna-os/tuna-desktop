@@ -31,7 +31,9 @@
 //!   slides the miniatures of both workspaces in their slots.
 //! - While a maximized or fullscreen window covers the work area Mosaic
 //!   holds the layout, and applies it once when that window is restored:
-//!   an unchanged arrangement moves nothing.
+//!   an unchanged arrangement moves nothing. The miniatures stay in their
+//!   slots, right below the covering window, but one focused over it
+//!   shows at full size there.
 //! - Under `org.tuna.shell.mosaic overflow` = `new-workspace` (#2177) the
 //!   2023 rule applies instead: a window that does not fit, or that is
 //!   maximized or fullscreen, moves alone to a new workspace after its
@@ -161,9 +163,13 @@ struct OutputLayout {
     last: HashMap<u32, Applied>,
     /// The transient window in front on each workspace where any overflows.
     front: HashMap<u32, u64>,
-    /// The workspaces whose arrangement here a maximized or fullscreen
-    /// window covers: theirs is frozen.
-    covered: HashSet<u32>,
+    /// The maximized and fullscreen windows covering each workspace here:
+    /// its arrangement is frozen while there are any.
+    covered: HashMap<u32, Vec<u64>>,
+    /// The windows no stash slot holds although the frozen arrangement
+    /// has one for them: focused over the covering window, covering
+    /// themselves, or under the user's grab.
+    lifted: HashSet<u64>,
 }
 
 impl OutputLayout {
@@ -303,6 +309,7 @@ impl WindowManager {
             layout.last.clear();
             layout.front.clear();
             layout.covered.clear();
+            layout.lifted.clear();
         }
         // The stash slots are gone (or about to come): pick again.
         self.pointer_scene_dirty.set(true);
@@ -321,25 +328,23 @@ impl WindowManager {
     }
 
     /// The slot an overflowing window behind the front transient of its
-    /// workspace takes input in, and its scale, while Mosaic is on and
-    /// nothing covers that workspace on its output. The window's geometry is not the
-    /// slot. A workspace switch draws the slot elsewhere: see
-    /// [`mosaic_drawn_stash`](Self::mosaic_drawn_stash).
+    /// workspace shows and takes input in, and its scale, while Mosaic is
+    /// on. The window's geometry is not the slot. A workspace switch draws
+    /// the slot elsewhere: see
+    /// [`mosaic_drawn_stash`](Self::mosaic_drawn_stash). Under a maximized
+    /// or fullscreen window it keeps the slot, unless it was focused over
+    /// that window.
     pub fn mosaic_stash(&self, id: u64) -> Option<(Rectangle<i32, Logical>, f64)> {
         if !self.mosaic_active() || self.window_layout(id) != Some(WindowLayout::Floating) {
             return None;
         }
-        let workspace = if self.on_all_workspaces(id) {
-            self.model.active_workspace()
-        } else {
-            self.model.window(id)?.workspace
-        };
+        let workspace = self.mosaic_workspace(id)?;
         // An output it left may still hold its slot on another workspace.
         let (slot, scale) = self
             .mosaic
             .outputs
             .values()
-            .filter(|layout| layout.order.contains(&id) && !layout.covered.contains(&workspace))
+            .filter(|layout| layout.order.contains(&id) && !layout.lifted.contains(&id))
             .filter_map(|layout| layout.last.get(&workspace))
             .flat_map(|last| &last.stash)
             .find_map(|(stashed, slot, scale)| (*stashed == id).then_some((*slot, *scale)))?;
@@ -347,6 +352,56 @@ impl WindowManager {
             Rectangle::new((slot.x, slot.y).into(), (slot.w, slot.h).into()),
             f64::from(scale) / 1000.0,
         ))
+    }
+
+    /// The workspace `id` shows on: the active one if it is on all.
+    fn mosaic_workspace(&self, id: u64) -> Option<u32> {
+        if self.on_all_workspaces(id) {
+            return Some(self.model.active_workspace());
+        }
+        Some(self.model.window(id)?.workspace)
+    }
+
+    /// The windows covering the workspace of `id` on its output.
+    fn mosaic_covering(&self, id: u64) -> &[u64] {
+        self.mosaic_workspace(id)
+            .and_then(|workspace| {
+                self.mosaic
+                    .outputs
+                    .values()
+                    .filter(|layout| layout.order.contains(&id))
+                    .find_map(|layout| layout.covered.get(&workspace))
+            })
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether `id` is a miniature under a maximized or fullscreen window.
+    /// It is stacked right below that window; the other miniatures are
+    /// above every window.
+    pub fn mosaic_stash_covered(&self, id: u64) -> bool {
+        self.mosaic_stash(id).is_some() && !self.mosaic_covering(id).is_empty()
+    }
+
+    /// Put every covered miniature of `order` (bottom to top) right below
+    /// the lowest window covering it, wherever it was stacked.
+    pub(super) fn mosaic_stack_covered(&self, order: &mut Vec<u64>) {
+        if !self.mosaic_active() {
+            return;
+        }
+        let covered: Vec<u64> = order
+            .iter()
+            .copied()
+            .filter(|id| self.mosaic_stash_covered(*id))
+            .collect();
+        for id in covered {
+            let covering = self.mosaic_covering(id);
+            let Some(from) = order.iter().position(|other| *other == id) else {
+                continue;
+            };
+            order.remove(from);
+            let to = order.iter().position(|other| covering.contains(other));
+            order.insert(to.unwrap_or(from), id);
+        }
     }
 
     /// [`mosaic_stash`](Self::mosaic_stash) where it is drawn this frame:
@@ -440,7 +495,7 @@ impl WindowManager {
                 .collect();
             layout.covered = std::mem::take(&mut layout.covered)
                 .into_iter()
-                .filter_map(|workspace| remap.get(&workspace).copied())
+                .filter_map(|(workspace, by)| Some((*remap.get(&workspace)?, by)))
                 .collect();
         }
     }
@@ -692,9 +747,15 @@ impl WindowManager {
     /// The window focus counts for: a dialog's focus is its topmost
     /// parent's, so a stashed window's dialog brings the window forward.
     fn mosaic_focused(&self) -> Option<u64> {
-        crate::transient_family::ancestors(self.model.focused()?, &self.transient_parents())
+        self.model.focused().map(|id| self.mosaic_root(id))
+    }
+
+    /// The topmost parent of dialog `id`, or `id` itself.
+    fn mosaic_root(&self, id: u64) -> u64 {
+        crate::transient_family::ancestors(id, &self.transient_parents())
             .last()
             .copied()
+            .unwrap_or(id)
     }
 
     /// Whether maximized or fullscreen window `id` covers the work area of
@@ -717,6 +778,15 @@ impl WindowManager {
                 .model
                 .window(id)
                 .is_some_and(|e| e.workspace == workspace || e.on_all_workspaces)
+    }
+
+    /// The windows that cover the work area of `workspace` on `output`.
+    fn mosaic_covered_by(&self, workspace: u32, output: &str, outputs: &Outputs) -> Vec<u64> {
+        self.windows
+            .keys()
+            .copied()
+            .filter(|id| self.mosaic_covers(*id, workspace, output, outputs))
+            .collect()
     }
 
     /// Whether any window covers the work area of `workspace` on `output`.
@@ -742,6 +812,7 @@ impl WindowManager {
     /// Mosaic is not arranging: nothing is applied, covered or stashed.
     fn mosaic_forget_arrangement(&mut self) {
         for layout in self.mosaic.outputs.values_mut() {
+            layout.lifted.clear();
             let covered = std::mem::take(&mut layout.covered);
             if layout.applied.take().is_some() || !covered.is_empty() {
                 self.pointer_scene_dirty.set(true);
@@ -789,8 +860,11 @@ impl WindowManager {
     fn arrange_mosaic(&mut self, state: &mut State) {
         // Never move windows under the user's pointer grab: a resize
         // re-commits sizes and would re-arrange on every step.
+        // What covers them can still change: the grab may have dragged a
+        // window off maximize.
         if self.grab_active() {
             self.mosaic.held = true;
+            self.mosaic_track_covered(&state.output_slices());
             return;
         }
         if std::mem::take(&mut self.mosaic.held) {
@@ -811,22 +885,52 @@ impl WindowManager {
         }
     }
 
-    /// Note which workspaces are covered on each output. The stash slots
-    /// come and go with it, so the pointer picks again on a change.
+    /// Note what covers each workspace on each output, and which stashed
+    /// windows are lifted out of their slot meanwhile. The slots take input
+    /// or not with it, so the pointer picks again on a change.
     fn mosaic_track_covered(&mut self, outputs: &Outputs) {
         let mut workspaces = self.model.workspaces().to_vec();
         workspaces.push(self.model.active_workspace());
+        let focused = self.mosaic_focused();
+        let grabbed = self.grab_window().map(|id| self.mosaic_root(id));
+        let height = |id: &u64| self.stacking.iter().position(|other| other == id);
+        let mut tracked = Vec::new();
         for (output, _) in outputs {
-            let covered: HashSet<u32> = workspaces
-                .iter()
-                .copied()
-                .filter(|workspace| self.mosaic_covered(*workspace, output, outputs))
-                .collect();
-            let Some(layout) = self.mosaic.outputs.get_mut(output) else {
+            let Some(layout) = self.mosaic.outputs.get(output) else {
                 continue;
             };
-            if layout.covered != covered {
+            let mut covered: HashMap<u32, Vec<u64>> = HashMap::new();
+            for workspace in &workspaces {
+                let mut by = self.mosaic_covered_by(*workspace, output, outputs);
+                if !by.is_empty() {
+                    by.sort_unstable();
+                    covered.insert(*workspace, by);
+                }
+            }
+            let lifted: HashSet<u64> = layout
+                .order
+                .iter()
+                .copied()
+                .filter(|id| {
+                    let covering = self
+                        .mosaic_workspace(*id)
+                        .and_then(|workspace| covered.get(&workspace));
+                    grabbed == Some(*id)
+                        || covering.is_some_and(|covering| {
+                            covering.contains(id)
+                                || ((focused == Some(*id) || layout.lifted.contains(id))
+                                    && covering.iter().all(|other| height(id) > height(other)))
+                        })
+                })
+                .collect();
+            if layout.covered != covered || layout.lifted != lifted {
+                tracked.push((output.clone(), covered, lifted));
+            }
+        }
+        for (output, covered, lifted) in tracked {
+            if let Some(layout) = self.mosaic.outputs.get_mut(&output) {
                 layout.covered = covered;
+                layout.lifted = lifted;
                 self.pointer_scene_dirty.set(true);
             }
         }
@@ -858,6 +962,7 @@ impl WindowManager {
                 layout.applied = None;
                 layout.last.clear();
                 layout.covered.clear();
+                layout.lifted.clear();
             }
             layout.last.retain(|kept, _| workspaces.contains(kept));
             layout.front.retain(|kept, _| workspaces.contains(kept));
