@@ -34,6 +34,8 @@ pub struct Snapshot {
     pub sink: Option<(f64, bool)>,
     /// None until the default node reports a recognized playback state.
     pub sink_running: Option<bool>,
+    /// The same for the default source: an app records from it.
+    pub source_running: Option<bool>,
     pub outputs: Vec<Output>,
     /// Input ports of every `Audio/Source`, as `outputs` is for sinks.
     pub inputs: Vec<Output>,
@@ -293,6 +295,7 @@ impl AudioState {
                 && props["node.name"].as_str() == default_source.as_deref()
             {
                 snapshot.source = node_level(object);
+                snapshot.source_running = node_running(object);
             }
             if class == "Audio/Source" {
                 snapshot
@@ -304,11 +307,7 @@ impl AudioState {
             }
             if is_default_sink {
                 snapshot.sink = node_level(object);
-                snapshot.sink_running = match object["info"]["state"].as_str() {
-                    Some("running") => Some(true),
-                    Some("idle" | "suspended") => Some(false),
-                    _ => None,
-                };
+                snapshot.sink_running = node_running(object);
             }
             snapshot
                 .outputs
@@ -403,6 +402,14 @@ fn node_muted(node: &Value) -> bool {
         .and_then(|params| params.first())
         .and_then(|props| props["mute"].as_bool())
         .unwrap_or(false)
+}
+/// Whether a node is processing audio; None for any other state.
+fn node_running(node: &Value) -> Option<bool> {
+    match node["info"]["state"].as_str() {
+        Some("running") => Some(true),
+        Some("idle" | "suspended") => Some(false),
+        _ => None,
+    }
 }
 fn number(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str()?.parse().ok())
@@ -499,6 +506,38 @@ mod tests {
         assert_eq!(state.snapshot().sink_running, None);
         feed(&mut state, json!([{"id":2,"info":null}]));
         assert_eq!(state.snapshot().sink_running, None);
+    }
+
+    #[test]
+    fn recording_state_follows_the_default_source() {
+        let metadata = |name: &str| json!({"id":20,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[{"subject":0,"key":"default.audio.source","value":{"name":name}}]});
+        let source = |id: u64, name: &str, state: &str| json!({"id":id,"info":{"state":state,"props":{"media.class":"Audio/Source","node.name":name}}});
+        let mut state = AudioState::default();
+        assert_eq!(state.snapshot().source_running, None);
+        feed(
+            &mut state,
+            json!([
+                metadata("main"),
+                source(1, "other", "idle"),
+                source(2, "main", "running"),
+                {"id":3,"info":{"state":"idle","props":{"media.class":"Audio/Sink","node.name":"main"}}}
+            ]),
+        );
+        assert_eq!(state.snapshot().source_running, Some(true));
+        for (reported, expected) in [
+            ("idle", Some(false)),
+            ("suspended", Some(false)),
+            ("error", None),
+            ("running", Some(true)),
+        ] {
+            feed(&mut state, json!([source(2, "main", reported)]));
+            assert_eq!(state.snapshot().source_running, expected, "{reported}");
+        }
+        // Another source becomes the default: its state counts, not the old one's.
+        feed(&mut state, json!([metadata("other")]));
+        assert_eq!(state.snapshot().source_running, Some(false));
+        feed(&mut state, json!([{"id":1,"info":null}]));
+        assert_eq!(state.snapshot().source_running, None);
     }
 
     #[test]

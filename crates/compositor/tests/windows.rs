@@ -4094,6 +4094,43 @@ fn strip_off_policy_lands_without_waiting_for_a_motion_timer() {
     assert!(!f.manager.strip_animating());
 }
 
+/// `org.tuna.shell.strip strip-swipe-fingers` (#2028): the sideways swipe
+/// it names moves the strip's view and no other one does.
+#[test]
+fn strip_swipe_fingers_choose_which_swipe_scrolls_the_strip() {
+    use tuna_compositor::touchpad_swipe::{
+        ScrollModeSwipe, Step, StripSwipeFingers, TouchpadSwipe,
+    };
+    for (nick, fingers, scrolls) in [
+        ("three", 3, true),
+        ("three", 4, false),
+        ("four", 3, false),
+        ("four", 4, true),
+        ("disabled", 3, false),
+        ("disabled", 4, false),
+    ] {
+        let mut f = three_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        while f.manager.step_strip_view(1.0 / 60.0) {}
+        let mut swipe = TouchpadSwipe::default();
+        assert!(swipe.begin(fingers));
+        let Some(Step::Update {
+            orientation, delta, ..
+        }) = swipe.update(-150.0, 0.0, true, false)
+        else {
+            panic!("the swipe did not commit to an axis");
+        };
+        let strip = StripSwipeFingers::from_nick(nick);
+        if ScrollModeSwipe::of(orientation, swipe.fingers(), strip) == ScrollModeSwipe::Strip {
+            assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+            f.manager.strip_swipe_update(&mut f.comp.state, delta, 1010);
+        }
+        let view = if scrolls { 160.0 } else { 0.0 };
+        assert_eq!(f.manager.strip_view(), view, "{nick}, {fingers} fingers");
+    }
+}
+
 /// niri's three-finger horizontal swipe in scroll mode (#1648): the view
 /// follows the fingers (1200 units per work-area width) without moving
 /// focus, then settles on the nearest column edge with the fingers'
@@ -9612,6 +9649,44 @@ fn primary_only_leaves_secondary_unshifted_and_every_output_slides_each_by_its_o
     assert_eq!(f.manager.slide_dx(f.id_b), 0);
 }
 
+/// Under a right-to-left text direction GNOME lays the workspaces out
+/// right to left (workspaceAnimation.js:287-317 at 51.0), so the strip
+/// slides the other way and still follows the fingers.
+#[test]
+fn right_to_left_mirrors_the_workspace_strip_under_a_held_swipe() {
+    let t0 = std::time::Duration::from_secs(10);
+    let on = tuna_shell_control::MotionPolicy::default();
+    let mut f = two_windows();
+    f.comp.state.add_output("primary", None, 1280, 800);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    let active = f.manager.model().active_workspace();
+    // A quarter of a workspace towards the next one.
+    let quarter = (0.25 * f64::from(1280 + 100)) as i32;
+    for (rtl, expected) in [(false, -quarter), (true, quarter), (false, -quarter)] {
+        f.manager.set_window_placement(false, rtl);
+        let slide = f.manager.workspace_slide_mut();
+        slide.begin_swipe(active, &[active, active + 1], 1280, on, 0, t0);
+        slide.update_swipe(-100.0, 10);
+        assert!(slide.step(t0));
+        assert_eq!(f.manager.slide_dx(f.id_a), expected, "rtl {rtl}");
+        let home = f.manager.geometry(f.id_a).unwrap();
+        let drawn = f
+            .manager
+            .render_entries()
+            .into_iter()
+            .find(|(id, ..)| *id == f.id_a)
+            .unwrap()
+            .2;
+        assert_eq!(drawn.loc.x - home.loc.x, expected, "drawn, rtl {rtl}");
+        // Settle the strip before the next swipe.
+        f.manager
+            .workspace_slide_mut()
+            .observe(active, &[active, active + 1], 1280, on, true, t0);
+    }
+}
+
 /// The lock takes the keyboard as it engages, not at the first key: an
 /// application behind the lock gets wl_keyboard.leave at once, and with
 /// no lock surface up nobody holds focus. Unlock hands the keyboard back
@@ -10858,9 +10933,9 @@ fn mosaic_holds_layout_while_a_window_covers_the_work_area() {
 }
 
 /// Mosaic (experiment): a dialog stays over its parent when Mosaic moves
-/// the parent, and a window on another output is left where it is.
+/// the parent, and a window moved to another output is arranged there.
 #[test]
-fn mosaic_carries_dialogs_and_leaves_other_outputs_alone() {
+fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
     use tuna_shell_control::{Direction, WindowAction};
     let mut f = layout_windows();
     let qh = f.queue_b.handle();
@@ -10928,17 +11003,9 @@ fn mosaic_carries_dialogs_and_leaves_other_outputs_alone() {
     }
     f.manager.set_mosaic_overflow(MosaicOverflow::Transient);
 
-    // Alpha moves to a second output: Mosaic arranges the primary's
-    // windows only and leaves alpha where the move put it.
+    // Alpha moves to a second output: Mosaic centres it there, alone, and
+    // the primary keeps beta.
     f.comp.state.add_output("secondary", None, 1024, 768);
-    let secondary = f
-        .comp
-        .state
-        .output_slices()
-        .into_iter()
-        .find(|(n, _)| n == "secondary")
-        .unwrap()
-        .1;
     assert!(f.manager.window_action(
         &mut f.comp.state,
         f.id_a,
@@ -10946,14 +11013,248 @@ fn mosaic_carries_dialogs_and_leaves_other_outputs_alone() {
             direction: Direction::Right
         }
     ));
-    let moved = f.manager.geometry(f.id_a).unwrap();
     f.manager.reconcile(&mut f.comp.state);
-    assert_eq!(f.manager.geometry(f.id_a).unwrap(), moved);
-    assert!(secondary.contains_rect(moved), "{moved:?} in {secondary:?}");
+    assert_centred(&f, f.id_a, (1280, 32, 1024, 736));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], serde_json::json!([f.id_b]));
+    assert_eq!(
+        summary["outputs"]["secondary"]["tiled"],
+        serde_json::json!([f.id_a])
+    );
+}
+
+/// Window `id` is centred in `work` (x, y, width, height), to the pixel.
+fn assert_centred(f: &Fixture, id: u64, work: (i32, i32, i32, i32)) {
+    let g = f.manager.geometry(id).unwrap();
+    let off = (
+        2 * g.loc.x + g.size.w - (2 * work.0 + work.2),
+        2 * g.loc.y + g.size.h - (2 * work.1 + work.3),
+    );
+    assert!(off.0.abs() <= 1 && off.1.abs() <= 1, "{g:?} in {work:?}");
+}
+
+/// Change the outputs as the runtime's hotplug sync does, then tick.
+fn mosaic_hotplug(f: &mut Fixture, change: impl FnOnce(&mut tuna_compositor::State)) {
+    let before = f.comp.state.output_slices();
+    change(&mut f.comp.state);
+    f.manager
+        .relocate_for_monitors_changed(&f.comp.state, &before);
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+fn mosaic_move_to(f: &mut Fixture, id: u64, direction: tuna_shell_control::Direction) {
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        id,
+        tuna_shell_control::WindowAction::MoveToMonitor { direction }
+    ));
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+/// Mosaic (experiment, #2036): each output is laid out in its own work
+/// area with its own overflow, and a covered output holds only its own
+/// layout.
+#[test]
+fn mosaic_lays_out_each_output_separately() {
+    use tuna_shell_control::Direction;
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let primary = f.comp.state.primary_output_name().unwrap();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    // Fits the primary's 1280x768 alone, not the secondary's 1024x736.
+    fix_beta_size(&mut f, (1000, 730));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["overflow"], serde_json::json!([f.id_b]));
+
+    let beta = f.id_b;
+    mosaic_move_to(&mut f, beta, Direction::Right);
+    let summary = f.manager.mosaic_summary();
+    let (first, second) = (
+        &summary["outputs"][primary.as_str()],
+        &summary["outputs"]["secondary"],
+    );
+    assert_eq!(first["work_area"], serde_json::json!([0, 32, 1280, 768]));
+    assert_eq!(first["tiled"], serde_json::json!([f.id_a]), "{summary}");
+    assert_eq!(first["overflow"], serde_json::json!([]), "{summary}");
+    assert_eq!(
+        second["work_area"],
+        serde_json::json!([1280, 32, 1024, 736])
+    );
+    assert_eq!(second["tiled"], serde_json::json!([]), "{summary}");
+    assert_eq!(second["overflow"], serde_json::json!([beta]), "{summary}");
+    assert_eq!(second["front"], serde_json::json!(beta), "{summary}");
+    assert_eq!(first["front"], serde_json::Value::Null, "{summary}");
+    // The top level still reports the primary's layout.
+    assert_eq!(summary["tiled"], first["tiled"]);
+    assert_centred(&f, f.id_a, (0, 32, 1280, 768));
+    assert_centred(&f, beta, (1280, 32, 1024, 736));
+
+    // Beta covers the secondary output: the primary still re-arranges.
+    assert!(f.manager.set_maximized(&mut f.comp.state, beta, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.resize_window(f.id_a, 700, 300));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_centred(&f, f.id_a, (0, 32, 1280, 768));
+}
+
+/// Mosaic (experiment, #2036): a window moved to an output is the newest
+/// there; unplugging that output lays its windows out on the primary, and
+/// plugging it back restores its layout in its own order. Changing the
+/// primary output moves nothing between outputs.
+#[test]
+fn mosaic_output_layouts_survive_hotplug() {
+    use tuna_shell_control::Direction;
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let primary = f.comp.state.primary_output_name().unwrap();
+    assert!(f.manager.resize_window(f.id_a, 400, 300));
+    assert!(f.manager.resize_window(f.id_b, 300, 250));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let (a, b) = (f.id_a, f.id_b);
     assert_eq!(
         f.manager.mosaic_summary()["tiled"],
-        serde_json::json!([f.id_b])
+        serde_json::json!([a, b])
     );
+    // Beta first, so the secondary's order is not the windows' age.
+    mosaic_move_to(&mut f, b, Direction::Right);
+    mosaic_move_to(&mut f, a, Direction::Right);
+    let geometries = |f: &Fixture| (f.manager.geometry(a), f.manager.geometry(b));
+    let before = f.manager.mosaic_summary();
+    let placed = geometries(&f);
+    let order = serde_json::json!([b, a]);
+    assert_eq!(before["outputs"]["secondary"]["tiled"], order, "{before}");
+
+    mosaic_hotplug(&mut f, |state| assert!(state.remove_output("secondary")));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], order, "{summary}");
+    assert!(summary["outputs"].get("secondary").is_none(), "{summary}");
+    let work = smithay::utils::Rectangle::<i32, smithay::utils::Logical>::new(
+        (0, 32).into(),
+        (1280, 768).into(),
+    );
+    let (ga, gb) = geometries(&f);
+    let (ga, gb) = (ga.unwrap(), gb.unwrap());
+    assert!(work.contains_rect(ga) && work.contains_rect(gb) && !ga.overlaps(gb));
+
+    mosaic_hotplug(&mut f, |state| {
+        state.add_output("secondary", None, 1024, 768)
+    });
+    assert_eq!(f.manager.mosaic_summary()["outputs"], before["outputs"]);
+    assert_eq!(geometries(&f), placed);
+
+    // The other output becomes the primary.
+    mosaic_hotplug(&mut f, |state| assert!(state.set_primary("secondary")));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], order, "{summary}");
+    assert_eq!(
+        summary["outputs"][primary.as_str()]["tiled"],
+        serde_json::json!([])
+    );
+    assert_eq!(geometries(&f), placed);
+
+    // Every output gone and back, as a dock or a lid does.
+    mosaic_hotplug(&mut f, |state| {
+        assert!(state.remove_output("secondary"));
+        assert!(state.remove_output(&primary));
+    });
+    assert_eq!(geometries(&f), placed);
+    mosaic_hotplug(&mut f, |state| {
+        state.add_output(&primary, None, 1280, 800);
+        state.add_output("secondary", None, 1024, 768);
+    });
+    assert_eq!(f.manager.mosaic_summary()["outputs"], before["outputs"]);
+    assert_eq!(geometries(&f), placed);
+}
+
+/// Mosaic (experiment, #2036): an output's overflowing windows are its own
+/// again after hotplug, centred, with the same one in front.
+#[test]
+fn mosaic_overflow_survives_hotplug() {
+    use tuna_shell_control::Direction;
+    let mut f = layout_windows();
+    for (client, conn, queue) in [
+        (&mut f.client_a, &f.conn_a, &mut f.queue_a),
+        (&mut f.client_b, &f.conn_b, &mut f.queue_b),
+    ] {
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel.set_min_size(1000, 760);
+        toplevel.set_max_size(1000, 760);
+        client.surface.as_ref().unwrap().commit();
+        sync_client(&mut f.comp, conn, queue, client);
+    }
+    let (a, b) = (f.id_a, f.id_b);
+    assert!(f.manager.resize_window(a, 1000, 760));
+    assert!(f.manager.resize_window(b, 1000, 760));
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.manager.set_mosaic(true);
+    mosaic_move_to(&mut f, a, Direction::Right);
+    mosaic_move_to(&mut f, b, Direction::Right);
+    // Alpha, the older one, stays in front once nothing has focus.
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.focus(&mut f.comp.state, None);
+    f.manager.reconcile(&mut f.comp.state);
+    let before = f.manager.mosaic_summary()["outputs"]["secondary"].clone();
+    assert_eq!(before["overflow"].as_array().unwrap().len(), 2, "{before}");
+    assert_eq!(before["front"], serde_json::json!(a), "{before}");
+
+    mosaic_hotplug(&mut f, |state| assert!(state.remove_output("secondary")));
+    f.manager.focus(&mut f.comp.state, None);
+    mosaic_hotplug(&mut f, |state| {
+        state.add_output("secondary", None, 1024, 768)
+    });
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["outputs"]["secondary"], before, "{summary}");
+    assert_eq!(summary["overflow"], serde_json::json!([]), "{summary}");
+    for id in [a, b] {
+        let loc = f.manager.geometry(id).unwrap().loc;
+        assert_eq!((loc.x, loc.y), (1280 + 12, 32));
+    }
+}
+
+/// Mosaic (experiment, #2036): with workspaces spanning every output,
+/// `new-workspace` moves a window its own output has no room for, and
+/// brings it back once that output has.
+#[test]
+fn mosaic_new_workspace_policy_applies_per_output() {
+    use tuna_shell_control::Direction;
+    let mut f = mosaic_overflowing(MosaicOverflow::Transient);
+    let policy = tuna_shell_control::WorkspacePolicy {
+        only_on_primary: false,
+        ..Default::default()
+    };
+    f.manager.apply_workspace_policy(&mut f.comp.state, policy);
+    f.comp.state.add_output("secondary", None, 1280, 800);
+    let (a, b) = (f.id_a, f.id_b);
+    mosaic_move_to(&mut f, a, Direction::Right);
+    f.manager.set_mosaic_overflow(MosaicOverflow::NewWorkspace);
+    mosaic_tick(&mut f);
+    // Each window has an output to itself: nothing has to leave.
+    assert_eq!(f.manager.mosaic_deadline(), None);
+
+    mosaic_move_to(&mut f, b, Direction::Right);
+    mosaic_tick(&mut f);
+    mosaic_move_when_due(&mut f);
+    assert_eq!((workspace_of(&f, a), workspace_of(&f, b)), (0, 1));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(
+        summary["outputs"]["secondary"]["tiled"],
+        serde_json::json!([b]),
+        "{summary}"
+    );
+
+    // Small enough to share the secondary output, it returns.
+    fix_beta_size(&mut f, (400, 300));
+    mosaic_tick(&mut f);
+    mosaic_move_when_due(&mut f);
+    assert_eq!((workspace_of(&f, a), workspace_of(&f, b)), (0, 0));
+    let summary = f.manager.mosaic_summary();
+    let tiled = summary["outputs"]["secondary"]["tiled"].as_array().unwrap();
+    assert_eq!(tiled.len(), 2, "{summary}");
 }
 
 /// Alpha 500x400 and beta a fixed 1000x700, which does not fit beside it

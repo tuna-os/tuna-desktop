@@ -20,6 +20,12 @@ The installed-image proof of rows the nested session already passes:
                                 the window's own minimize request completes at
                                 once with no frame (GNOME's _shouldAnimate);
                                 activation runs each restore
+  V-MOTION-POLICY      P-AN-01  GNOME's motion preferences applied live in the
+                                running session: full motion minimizes with
+                                fade and movement, reduced motion fades in
+                                place and restores at once, animations off
+                                minimizes at once with no frame, and full
+                                animates again
   V-TRAY               P-TR-01  a StatusNotifierItem shows in the top bar with
                                 its tooltip, a click opens its menu, and it
                                 leaves when the item exits
@@ -55,11 +61,16 @@ _PIXELS_SPEC = importlib.util.spec_from_loader(_PIXELS_LOADER.name, _PIXELS_LOAD
 _PIXELS = importlib.util.module_from_spec(_PIXELS_SPEC)
 _PIXELS_LOADER.exec_module(_PIXELS)
 
-GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-TRAY",
-         "V-A11Y-CLIENT", "V-NIGHT-LIGHT")
+GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-MOTION-POLICY",
+         "V-TRAY", "V-A11Y-CLIENT", "V-NIGHT-LIGHT")
 WIDTH, HEIGHT = 1280, 800
 # GNOME Shell 51 windowManager.js MINIMIZE_WINDOW_ANIMATION_TIME.
 MINIMIZE_MS = 400
+# The compositor's `motion_policy` for (enable-animations, reduced-motion).
+MOTION_SETTINGS = {"full": ("true", "no-preference"), "fade-only": ("true", "reduce"),
+                   "off": ("false", "no-preference")}
+# A watch in which nothing animates only ends at its timeout.
+INSTANT_WATCH_SECONDS = 3
 TRAY_TITLE, TRAY_ROW = "Tuna Desktop Tray Probe", "Open Probe"
 
 
@@ -209,13 +220,16 @@ def transition_problems(watch, window, effect):
     return problems
 
 
-def instant_problems(watch, window):
+def instant_problems(watch, window, overview_open=True):
     """GNOME 51's minimize with the overview open: windowManager.js 51.1
     `_shouldAnimate()` is false while `Main.overview.visible &&
     !Main.overview.closing`, so `_minimizeWindow` calls
     `shellwm.completed_minimize` at once. The window ends minimized with no
-    minimize started and no frame drawn, toward its dash icon or anywhere."""
+    minimize started and no frame drawn, toward its dash icon or anywhere.
+    Animations off does the same with the overview closed
+    (`overview_open=False`)."""
     problems = []
+    overview = "open" if overview_open else "closed"
     scene = watch.get("scene") or {}
     life = scene.get("window_lifecycle") or {}
     since = watch.get("baseline_at_ms")
@@ -223,16 +237,60 @@ def instant_problems(watch, window):
                and h.get("effect") == "minimize" and (h.get("at_ms") or 0) > since
                and str(h.get("outcome", "")).startswith("started")]
     if started:
-        problems.append(f"a minimize animation started with the overview open: {started}")
+        problems.append(f"a minimize animation started with the overview {overview}: {started}")
     samples = watch.get("samples") or []
     if samples:
-        problems.append(f"{len(samples)} minimize frame(s) drawn with the overview open, not none")
+        problems.append(f"{len(samples)} minimize frame(s) drawn with the overview {overview}, not none")
     if any(run.get("window") == window for run in life.get("minimizing") or []):
-        problems.append("a minimize is still running with the overview open")
-    if not scene.get("overview_open"):
-        problems.append("the overview was not open")
+        problems.append(f"a minimize is still running with the overview {overview}")
+    if bool(scene.get("overview_open")) is not overview_open:
+        problems.append(f"the overview was not {overview}")
     if window not in (scene.get("minimized") or []):
         problems.append("the window is not minimized afterwards")
+    return problems
+
+
+def motion_minimize_problems(watch, window, level, undisturbed):
+    """One minimize under motion policy `level`, overview closed.
+    `undisturbed` is the window's `buffer_rect` before it: the lifecycle's
+    `rect` is the whole drawn buffer, client shadows included, not the frame."""
+    scene = watch.get("scene") or {}
+    problems = []
+    if scene.get("motion_policy") != level:
+        problems.append(f"the motion policy is {scene.get('motion_policy')!r}, not {level!r}")
+    if level == "off":
+        return problems + instant_problems(watch, window, overview_open=False)
+    problems += transition_problems(watch, window, "minimize")
+    moved = [s.get("rect") for s in watch.get("samples") or [] if s.get("rect") != undisturbed]
+    if level == "full" and not moved:
+        problems.append(f"full motion never moved or scaled the window from {undisturbed}")
+    if level == "fade-only" and moved:
+        problems.append(f"reduced motion moved or scaled the window from {undisturbed}: {moved[:3]}")
+    return problems
+
+
+def instant_restore_problems(watch, window, original):
+    """GNOME 51's restore under reduced motion: the window is back at its
+    rectangle with no restore started and no frame drawn."""
+    problems = []
+    scene = watch.get("scene") or {}
+    life = scene.get("window_lifecycle") or {}
+    since = watch.get("baseline_at_ms")
+    started = [h for h in life.get("history") or [] if h.get("window") == window
+               and h.get("effect") == "unminimize" and (h.get("at_ms") or 0) > since
+               and str(h.get("outcome", "")).startswith("started")]
+    if started:
+        problems.append(f"a restore animation started: {started}")
+    samples = watch.get("samples") or []
+    if samples:
+        problems.append(f"{len(samples)} restoring frame(s) drawn, not none")
+    if any(run.get("window") == window for run in life.get("restoring") or []):
+        problems.append("a restore is still running")
+    if window in (scene.get("minimized") or []):
+        problems.append("the window is still minimized afterwards")
+    rects = [w.get("rect") for w in scene.get("windows") or [] if w.get("id") == window]
+    if rects != [original]:
+        problems.append(f"the restored window is at {rects}, not {original}")
     return problems
 
 
@@ -765,6 +823,66 @@ class Gates:
                 "once with no frame drawn (_shouldAnimate), and its overview preview restores it to its rectangle "
                 f"({len(picked['samples'])} restore frames) (desktop-gates/minimize*.json, unminimize*.json)")
 
+    # ---- V-MOTION-POLICY --------------------------------------------------
+    def set_motion(self, *values):
+        applied = self.guest("gates-motion", "set", *values)
+        if (applied["enable-animations"], applied["reduced-motion"]) != values:
+            raise GateError(f"the motion settings read back {applied}, not {values}")
+
+    def motion_minimize(self, level, name):
+        """Apply `level` live, then minimize the main window with Super+H.
+        Returns its ID, its rectangle and the number of frames observed."""
+        self.set_motion(*MOTION_SETTINGS[level])
+        self.wait(lambda v: v["scene"].get("motion_policy") == level, 10,
+                  f"the compositor's motion policy never reached {level!r}")
+        _, window = self.main(self.focus_main())
+        ident, buffer = window["id"], window.get("buffer_rect")
+        if not buffer:
+            raise GateError("the main window has no buffer rectangle")
+        gone = self.watched("minimize", ident, lambda: self.qmp.keys("meta_l", "h"),
+                            seconds=INSTANT_WATCH_SECONDS if level == "off" else 6)
+        self.save(f"{name}.json", {"undisturbed": buffer, "watch": gone})
+        problems = motion_minimize_problems(gone, ident, level, buffer)
+        if problems:
+            raise GateError(f"{name}: " + "; ".join(problems))
+        return ident, window["rect"], len(gone["samples"])
+
+    def motion_restore(self, ident, original):
+        """Alt+Tab, until the window is back and no restore runs."""
+        self.qmp.keys("alt", "tab")
+        self.wait(lambda v: ident not in (v["scene"].get("minimized") or []) and v["scene"]["focused"] == ident
+                  and self.main(v)[1]["rect"] == original
+                  and not any(run.get("window") == ident for run in
+                              (v["scene"].get("window_lifecycle") or {}).get("restoring") or []), 10,
+                  f"Alt+Tab did not restore the window to {original}")
+
+    def motion(self):
+        """GNOME's motion preferences, each applied to the running session."""
+        original = self.guest("gates-motion", "get")
+        try:
+            ident, rect, full = self.motion_minimize("full", "motion-full")
+            self.motion_restore(ident, rect)
+
+            ident, rect, reduced = self.motion_minimize("fade-only", "motion-reduced")
+            back = self.watched("unminimize", ident, lambda: self.qmp.keys("alt", "tab"),
+                                seconds=INSTANT_WATCH_SECONDS)
+            self.save("motion-reduced-restore.json", back)
+            problems = instant_restore_problems(back, ident, rect)
+            if problems:
+                raise GateError("motion-reduced-restore: " + "; ".join(problems))
+
+            ident, rect, _ = self.motion_minimize("off", "motion-off")
+            self.motion_restore(ident, rect)
+
+            ident, rect, again = self.motion_minimize("full", "motion-full-again")
+            self.motion_restore(ident, rect)
+        finally:
+            self.set_motion(original["enable-animations"], original["reduced-motion"])
+        return (f"the motion preferences apply live to Super+H: full fades and moves the window over {full} frames, "
+                f"reduced motion fades it in place over {reduced} frames and restores it at once, animations off "
+                f"minimizes it at once with no frame, and full animates again over {again} frames "
+                "(compositor state, desktop-gates/motion-*.json)")
+
     # ---- V-TRAY ---------------------------------------------------------
     def tray(self):
         self.guest("gates-tray-start", self.key)
@@ -903,6 +1021,7 @@ def run(qmp, agent, out, record, read_ppm):
         finally:
             gates.settle()
         gates.gate("V-MINIMIZE-ANIMATION", gates.minimize)
+        gates.gate("V-MOTION-POLICY", gates.motion)
         try:
             gates.close()
         except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
