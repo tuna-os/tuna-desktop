@@ -20,6 +20,12 @@
 #   G-QS-VOLUME-FEEDBACK dragging the output slider plays no feedback
 #                   until the drag ends, then exactly one; a scroll plays
 #                   one; a playing sink or event-sounds off plays none
+#   G-SOUND-ALERT-THEME the alert chosen in GNOME Settings, a __custom sound
+#                   theme named by theme-name, is what the next bell and
+#                   the shell's own player ask for, live; audible-bell off
+#                   plays nothing; a restarted shell still uses it (only
+#                   --sound-alerts-only restarts the shell); a reset
+#                   returns to freedesktop
 sound_alerts_feedback() {
     awk -v id="$1" '$2 == "--id" && $3 == id' "$ARTIFACTS/canberra-calls" | wc -l
 }
@@ -74,6 +80,108 @@ sound_alerts_case() {
 
 sound_alerts_window_rect() {
     jq -er --arg app "$1" '[.windows[] | select(.app_id == $app)][0].rect | "\(.[0]),\(.[1]),\(.[2]),\(.[3])"' "$CSTATE"
+}
+
+# The newest play of event sound $2 names sound theme $1.
+sound_alerts_theme_played() {
+    awk -v id="$2" '$2 == "--id" && $3 == id' "$ARTIFACTS/canberra-calls" | tail -n 1 |
+        grep -q -- " --property canberra.xdg-theme.name=$1\$" ||
+        fail G-SOUND-ALERT-THEME "$3: $2 did not play from theme $1: $(tail -n 1 "$ARTIFACTS/canberra-calls")"
+}
+
+# One bell from the mapped client: CASE THEME SOUNDS. No flash, SOUNDS new
+# plays, and the last one from THEME.
+sound_alerts_theme_bell() {
+    cstate ".bell_policy.theme == \"$2\"" "bell theme $2" 10 ||
+        fail G-SOUND-ALERT-THEME "$1: the compositor never received theme-name $2"
+    xdotool mousemove --window "$WID" 6 $((HEIGHT - 6))
+    bell_rect="$(sound_alerts_window_rect org.tuna.BellThemeProbe)" ||
+        fail G-SOUND-ALERT-THEME "$1: no rectangle for the bell client"
+    sound_alerts_case "$1" G-SOUND-ALERT-THEME "$bell_theme_fifo" window "$bell_rect" none "$3" 1
+    [ "$3" = 0 ] || sound_alerts_theme_played "$2" bell-window-system "$1"
+}
+
+# The shell's own player: a volume change over an idle sink. CASE THEME.
+sound_alerts_theme_shell() {
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    sleep 2
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-$1-from.json" 20 \
+        --set Volume 100 || fail G-SOUND-ALERT-THEME "$1: could not set Volume"
+    sleep 1
+    theme_before="$(sound_alerts_feedback audio-volume-change)"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-$1-to.json" 20 \
+        --set Volume 40 || fail G-SOUND-ALERT-THEME "$1: could not change Volume"
+    sound_alerts_wait_feedback $((theme_before + 1)) 8
+    [ "$(sound_alerts_feedback audio-volume-change)" -gt "$theme_before" ] ||
+        fail G-SOUND-ALERT-THEME "$1: the volume change played no feedback"
+    sound_alerts_theme_played "$2" audio-volume-change "$1"
+    xdotool key Escape
+    sleep 1
+}
+
+# The alert sound chosen in GNOME Settings 51 (panels/sound): Settings
+# writes the theme and theme-name; the shell and compositor only consume it.
+sound_alerts_theme_proof() {
+    theme_dir="$XDG_DATA_HOME/sounds/__custom"
+    mkdir -p "$theme_dir"
+    printf '[Sound Theme]\nName=Custom\nInherits=freedesktop\nDirectories=.\n' >"$theme_dir/index.theme"
+    # The player stand-in logs the theme it is given; it opens no file.
+    for theme_sound in bell-terminal bell-window-system; do
+        ln -sf /usr/share/sounds/gnome/default/alerts/click.ogg "$theme_dir/$theme_sound.ogg"
+    done
+    bell_theme_fifo="$ARTIFACTS/bell/theme.ctl"
+    rm -f "$bell_theme_fifo"
+    mkfifo "$bell_theme_fifo"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$COMPANIONS/tuna-bell-client" wayland org.tuna.BellThemeProbe \
+        <"$bell_theme_fifo" >"$ARTIFACTS/bell/theme.log" 2>&1 &
+    SOUND_ALERTS_WL_PID=$!
+    exec 7>"$bell_theme_fifo"
+    cstate '.focused_app_id == "org.tuna.BellThemeProbe"' "bell theme probe mapped" ||
+        fail G-SOUND-ALERT-THEME "the bell client never mapped and focused"
+    sleep 1
+    feedback_set_sink idle
+    sound_alerts_set_policy true false true true G-SOUND-ALERT-THEME
+    sound_alerts_theme_bell theme-default freedesktop 1
+    tuna_gsettings_set org.gnome.desktop.sound theme-name __custom
+    sound_alerts_theme_bell theme-custom __custom 1
+    sound_alerts_theme_shell theme-custom-shell __custom
+    sound_alerts_set_policy false false true true G-SOUND-ALERT-THEME
+    sound_alerts_theme_bell theme-inaudible __custom 0
+    theme_restarted=""
+    # G-SHELL-STABLE and G-INSTALLED-STABLE do not admit this restart.
+    if [ "$SOUND_ALERTS_ONLY" = 1 ] && [ "$INSTALLED_PACKAGE" = 0 ]; then
+        old_shell="$(a11y_shell_pid)" || fail G-SOUND-ALERT-THEME "expected exactly one owned shell"
+        kill -TERM "$old_shell"
+        end=$(($(date +%s) + 20))
+        while :; do
+            new_shell="$(a11y_shell_pid || true)"
+            [ -n "$new_shell" ] && [ "$new_shell" != "$old_shell" ] && break
+            [ "$(date +%s)" -le "$end" ] || fail G-SOUND-ALERT-THEME "the supervisor did not restart the shell"
+            sleep 0.2
+        done
+        cstate '(.overview_open | not) and any(.layers[]; .namespace == "tuna-panel" or .namespace == "tuna-shell-panel")' \
+            "restarted shell's panel" || fail G-SOUND-ALERT-THEME "the restarted shell never showed its panel"
+        sleep 3
+        theme_restarted=" and after a shell restart"
+    fi
+    # The compositor outlives the shell and keeps its last policy. Turning
+    # audible-bell on makes the running shell publish the whole policy,
+    # theme included, so a restarted one must have read theme-name itself.
+    sound_alerts_set_policy true false true true G-SOUND-ALERT-THEME
+    sound_alerts_theme_bell theme-persisted __custom 1
+    [ -z "$theme_restarted" ] || sound_alerts_theme_shell theme-persisted-shell __custom
+    tuna_gsettings_reset org.gnome.desktop.sound theme-name
+    sound_alerts_theme_bell theme-reset freedesktop 1
+    exec 7>&-
+    wait "$SOUND_ALERTS_WL_PID" 2>/dev/null || true
+    rm -r "$theme_dir"
+    tuna_gsettings_reset org.gnome.desktop.wm.preferences audible-bell
+    tuna_gsettings_reset org.gnome.desktop.wm.preferences visual-bell
+    tuna_gsettings_reset org.gnome.desktop.wm.preferences visual-bell-type
+    tuna_gsettings_reset org.gnome.desktop.sound event-sounds
+    rm -f "$ARTIFACTS/sink-state"
+    "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
+    pass G-SOUND-ALERT-THEME "GNOME Settings' __custom alert theme reaches the next bell and the shell's own player live$theme_restarted, plays nothing with audible-bell off, and a reset returns to freedesktop"
 }
 
 sound_alerts_proof() {
@@ -316,4 +424,7 @@ TROUGH_XY
     "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
     xdotool key Escape
     pass G-QS-VOLUME-FEEDBACK "the real output slider sounds audio-volume-change once when a drag ends and once per scroll, never mid-drag, over a playing sink or with event-sounds off"
+
+    # --- G-SOUND-ALERT-THEME, last: its focused run restarts the shell.
+    sound_alerts_theme_proof
 }

@@ -542,10 +542,16 @@ struct StripPointer {
 }
 
 /// One strip column's width choice (niri `ColumnWidth`): a Super+R preset
-/// slot (`None` is the default) or a pointer-resized fixed width, which
-/// preset cycling clears.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+/// slot (`None` is the width it opened with) or a fixed width (resized, or
+/// chosen by its window), which preset cycling clears.
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct ColumnWidth {
+    /// Work-area fraction the column opened with (`default-column-width`
+    /// at that time).
+    proportion: f64,
+    /// Its window was asked to choose the width and has not committed one
+    /// yet; until then the column is laid out at `proportion`.
+    awaits_client: bool,
     preset: Option<usize>,
     fixed: Option<i32>,
     /// Super+F's full work-area width (niri `maximize-column`), over
@@ -884,8 +890,9 @@ pub struct WindowManager {
     /// (niri's `dnd-edge-view-scroll`); set each tick by the runtime.
     client_dnd_edge: Option<(Point<f64, Logical>, Rectangle<i32, Logical>)>,
     /// Width choice per strip column ([`ManagedWindow::strip_column`]):
-    /// Super+R preset slot or a pointer-resized fixed width. Columns
-    /// with no member left drop their entry.
+    /// recorded when the column enters the strip, so a later
+    /// `default-column-width` leaves it alone. Columns with no member left
+    /// drop their entry.
     strip_widths: HashMap<u64, ColumnWidth>,
     /// Strip columns shown as tabs (niri `toggle-column-tabbed-display`,
     /// Super+W). Every member takes the column's full height; only the
@@ -894,6 +901,8 @@ pub struct WindowManager {
     /// niri's live scrolling-layout options.
     strip_gap: i32,
     strip_presets: Vec<f64>,
+    /// Width of columns opened from now on; 0 lets the window choose.
+    strip_default_width: f64,
     center_focused_column: CenterFocusedColumn,
     /// How the focused strip column is marked (`org.tuna.shell.strip
     /// focus-indicator`, #1497).
@@ -1312,6 +1321,7 @@ impl WindowManager {
             strip_tabbed: HashSet::new(),
             strip_gap: Self::STRIP_GAP,
             strip_presets: Self::STRIP_PRESETS.to_vec(),
+            strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
             center_focused_column: CenterFocusedColumn::default(),
             focus_indicator: FocusIndicator::default(),
             open_position: OpenWindowPosition::default(),
@@ -2799,6 +2809,7 @@ impl WindowManager {
         }
         self.place_committed(state);
         self.adopt_client_sizes();
+        self.adopt_strip_widths(state);
         self.refresh_mosaic(state);
         self.sync_scroll_dialogs(state);
         self.refresh_strip_hints(state);
@@ -4791,9 +4802,16 @@ impl WindowManager {
         match window.surface.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 // An unplaced floating window gets no size: the client
-                // picks its own.
-                let size = (!(window.unplaced && layout == WindowLayout::Floating))
+                // picks its own. One opening a column whose width it
+                // chooses is told the height alone.
+                let mut size = (!(window.unplaced && layout == WindowLayout::Floating))
                     .then_some(window.geometry.size);
+                if layout == WindowLayout::Strip {
+                    let width = self.strip_column_width(id);
+                    if width.awaits_client && !width.full {
+                        size = Some((0, window.geometry.size.h).into());
+                    }
+                }
                 Self::configure_wayland(
                     toplevel,
                     &layout,
@@ -5112,11 +5130,7 @@ impl WindowManager {
         self.reset_strip_edge();
         if let PointerGrab::StripResize { width_before, .. } = grab {
             if let Some(column) = self.windows.get(&owner.id).map(|w| w.strip_column) {
-                if width_before == ColumnWidth::default() {
-                    self.strip_widths.remove(&column);
-                } else {
-                    self.strip_widths.insert(column, width_before);
-                }
+                self.strip_widths.insert(column, width_before);
             }
             for (id, height) in std::mem::take(&mut self.strip_resize_heights) {
                 self.set_strip_height(id, height);
@@ -5575,13 +5589,14 @@ impl WindowManager {
                         owner.work.size.w.saturating_mul(4).max(MIN_WINDOW_SIZE.0),
                     );
                     let column = self.windows[&owner.id].strip_column;
-                    let current = self.strip_widths.get(&column).copied().unwrap_or_default();
+                    let current = self.strip_column_width(owner.id);
                     if current.fixed != Some(width) {
                         self.strip_widths.insert(
                             column,
                             ColumnWidth {
                                 fixed: Some(width),
                                 full: false,
+                                awaits_client: false,
                                 ..current
                             },
                         );
@@ -8397,18 +8412,112 @@ impl WindowManager {
     /// Strip column width presets as work-area fractions, cycled with
     /// Super+R (niri preset-column-widths).
     const STRIP_PRESETS: [f64; 3] = [0.3333333333, 0.5, 0.6666666667];
-    /// Width used by niri's default-column-width (not configurable in this
-    /// settings slice).
+    /// niri's default `default-column-width`, also the width a column is
+    /// laid out at until its window has chosen one.
     const STRIP_DEFAULT_PROPORTION: f64 = 0.5;
     /// niri's `cooldown-ms=150` on its Super+wheel workspace binds.
     const STRIP_WHEEL_COOLDOWN_MS: u32 = 150;
 
-    /// Work-area fraction for a column's preset slot, or the default.
+    /// The width a column opening now starts with.
+    fn new_column_width(&self) -> ColumnWidth {
+        let chosen_by_client = self.strip_default_width <= 0.0;
+        ColumnWidth {
+            proportion: if chosen_by_client {
+                Self::STRIP_DEFAULT_PROPORTION
+            } else {
+                self.strip_default_width
+            },
+            awaits_client: chosen_by_client,
+            preset: None,
+            fixed: None,
+            full: false,
+        }
+    }
+
+    /// Record the width of `id`'s column as the window enters the strip.
+    /// Where the window chooses (`default-column-width` 0), a placed
+    /// window's floating width is its choice; one that has not drawn yet
+    /// is asked for it ([`Self::adopt_strip_widths`]).
+    fn open_strip_column(&mut self, state: &State, id: u64) {
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        if matches!(
+            window.layout,
+            WindowLayout::Strip | WindowLayout::StripFullscreen
+        ) {
+            return;
+        }
+        let column = window.strip_column;
+        let own = (!window.unplaced).then(|| floating_rect(window).size.w);
+        let mut width = self
+            .strip_widths
+            .get(&column)
+            .copied()
+            .unwrap_or_else(|| self.new_column_width());
+        if let Some(own) = own.filter(|_| width.awaits_client) {
+            width.fixed = Some(self.fit_client_width(state, own));
+            width.awaits_client = false;
+        }
+        self.strip_widths.insert(column, width);
+    }
+
+    /// A width a window chose for its column, at most the work area's
+    /// width inside the gaps.
+    fn fit_client_width(&self, state: &State, width: i32) -> i32 {
+        let work_w = Self::work_area(state).size.w;
+        if work_w <= 0 {
+            return width;
+        }
+        width.min(Self::strip_width(work_w, self.strip_gap, 1.0))
+    }
+
+    /// Columns whose window was asked to choose its width take the one it
+    /// committed in answer (niri's `default-column-width {}`).
+    fn adopt_strip_widths(&mut self, state: &mut State) {
+        let answered: Vec<(u64, u64, i32)> = self
+            .stacking
+            .iter()
+            .filter_map(|id| {
+                let window = self.windows.get(id)?;
+                if window.layout != WindowLayout::Strip
+                    || !self.strip_widths.get(&window.strip_column)?.awaits_client
+                {
+                    return None;
+                }
+                let WindowSurface::Wayland(toplevel) = window.surface.underlying_surface() else {
+                    return None;
+                };
+                toplevel.current_state().size.filter(|size| size.w == 0)?;
+                let size = committed_size(toplevel.wl_surface())?;
+                (size.w > 0).then_some((*id, window.strip_column, size.w))
+            })
+            .collect();
+        if answered.is_empty() {
+            return;
+        }
+        for (id, column, chosen) in answered {
+            let fixed = self.fit_client_width(state, chosen);
+            if let Some(width) = self.strip_widths.get_mut(&column) {
+                // The first window of the column to answer decides.
+                if std::mem::take(&mut width.awaits_client) {
+                    width.fixed = Some(fixed);
+                }
+            }
+            // First shown at the width it chose, not springing to it.
+            self.column_animations.remove(&id);
+        }
+        self.follow_focus(state);
+        self.relayout_strip(state);
+    }
+
+    /// Work-area fraction for a column's preset slot, or the one it
+    /// opened with.
     fn strip_proportion(&self, width: ColumnWidth) -> f64 {
         width
             .preset
             .and_then(|slot| self.strip_presets.get(slot).copied())
-            .unwrap_or(Self::STRIP_DEFAULT_PROPORTION)
+            .unwrap_or(width.proportion)
     }
 
     /// One column width for a work area at a proportion (niri
@@ -8429,7 +8538,7 @@ impl WindowManager {
             .get(&id)
             .and_then(|window| self.strip_widths.get(&window.strip_column))
             .copied()
-            .unwrap_or_default()
+            .unwrap_or_else(|| self.new_column_width())
     }
 
     /// A client's xdg (or ICCCM) minimum and maximum window size; zero
@@ -8477,7 +8586,7 @@ impl WindowManager {
         let width = members
             .first()
             .map(|id| self.strip_column_width(*id))
-            .unwrap_or_default();
+            .unwrap_or_else(|| self.new_column_width());
         let base = if width.full {
             Self::strip_width(work_w, self.strip_gap, 1.0)
         } else {
@@ -8798,7 +8907,7 @@ impl WindowManager {
                 Self::strip_width(
                     work.size.w,
                     self.strip_gap,
-                    self.strip_proportion(ColumnWidth::default()),
+                    self.strip_proportion(self.new_column_width()),
                 ),
                 (work.size.h - 2 * self.strip_gap).max(1),
             )
@@ -8983,6 +9092,17 @@ impl WindowManager {
             self.relayout_strip(state);
         }
         true
+    }
+
+    /// Apply `org.tuna.shell.strip default-column-width`: the work-area
+    /// fraction columns opened from now on take, or 0 for the width their
+    /// window chooses. Columns already in the strip keep theirs.
+    pub fn set_strip_default_width(&mut self, width: f64) {
+        self.strip_default_width = if (0.0..=1.0).contains(&width) {
+            width
+        } else {
+            Self::STRIP_DEFAULT_PROPORTION
+        };
     }
 
     /// Whether high contrast is on (the selection draws opaque).
@@ -9633,9 +9753,9 @@ impl WindowManager {
                         .iter()
                         .enumerate()
                         .min_by(|(_, a), (_, b)| {
-                            (*a - Self::STRIP_DEFAULT_PROPORTION)
+                            (*a - current.proportion)
                                 .abs()
-                                .total_cmp(&(*b - Self::STRIP_DEFAULT_PROPORTION).abs())
+                                .total_cmp(&(*b - current.proportion).abs())
                         })
                         .map(|(index, _)| index)
                 })
@@ -9648,6 +9768,8 @@ impl WindowManager {
                 preset: Some(next),
                 fixed: None,
                 full: false,
+                awaits_client: false,
+                ..current
             },
         );
         self.follow_focus(state);
@@ -10085,6 +10207,11 @@ impl WindowManager {
             // was left; windows opened since keep their stacking order
             // after them.
             self.restore_strip_stacking();
+            for id in self.stacking.clone() {
+                if !self.is_launcher(id) && !self.scroll_attached(id) {
+                    self.open_strip_column(state, id);
+                }
+            }
             self.strip_offsets.clear();
             for workspace in self.model.workspaces().to_vec() {
                 let offset = self.strip_resting_offset(state, workspace);
@@ -10360,6 +10487,9 @@ impl WindowManager {
             .get(&id)
             .is_some_and(|w| w.unplaced && w.layout == WindowLayout::Floating)
             && layout == WindowLayout::Strip;
+        if layout == WindowLayout::Strip {
+            self.open_strip_column(state, id);
+        }
         self.settle(id);
         // No output, no work area to fit: the window keeps its geometry
         // and takes the layout, fitted once an output returns
@@ -12827,12 +12957,15 @@ impl WindowManager {
         let width = self.strip_column_pixels(&columns[index].1, work_w);
         let max = Self::strip_width(work_w, self.strip_gap, 1.0).max(MIN_WINDOW_SIZE.0);
         let next = (width + step * work_w / 10).clamp(MIN_WINDOW_SIZE.0, max);
+        let current = self.strip_column_width(focused);
         self.strip_widths.insert(
             column,
             ColumnWidth {
                 preset: None,
                 fixed: Some(next),
                 full: false,
+                awaits_client: false,
+                ..current
             },
         );
         self.follow_focus(state);
@@ -12929,7 +13062,8 @@ impl WindowManager {
         let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
             return false;
         };
-        if self.strip_column_width(focused).full {
+        let current = self.strip_column_width(focused);
+        if current.full {
             return false;
         }
         if self.center_focused_column == CenterFocusedColumn::Always {
@@ -12954,6 +13088,8 @@ impl WindowManager {
                 preset: None,
                 fixed: Some(next),
                 full: false,
+                awaits_client: false,
+                ..current
             },
         );
         self.set_strip_offset(f64::from(whole.start));
