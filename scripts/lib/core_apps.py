@@ -1590,10 +1590,18 @@ class Desktop(NativeDesktop):
         self.retain('app-result-' + app_id, result)
         return result
 
-    def _incomplete(self, failure):
+    @staticmethod
+    def _unrestored(cleanup_errors):
+        """One bounded line naming each fixture operation that failed and why."""
+        return 'owned fixture restoration failed: ' + core_apps_legs.one_line('; '.join(
+            row['domain'] + ' ' + row['operation'] + ': '
+            + (row['failure_type'] + ': ' + core_apps_legs.one_line(row['failure_message'], 200)
+               if row['status'] == 'failed' else row['status'])
+            for row in cleanup_errors), 500)
+
+    def _incomplete(self, failure, cleanup_errors):
         """One bounded line for assertions.txt: the cause and how far the leg got."""
-        cause = ' '.join(str(failure).split())
-        cause = cause if len(cause) <= 500 else cause[:500] + '...'
+        cause = core_apps_legs.one_line(failure, 500)
         if self.assigned is None:
             progress = 'before any application was assigned'
         else:
@@ -1604,7 +1612,9 @@ class Desktop(NativeDesktop):
             if opened:
                 progress += ', opened but not completed: ' + ', '.join(opened)
         return ('actual Core matrix incomplete: ' + type(failure).__name__ + ': ' + cause
-                + ' (' + progress + '); original failure evidence retained')
+                + ' (' + progress + ')'
+                + ('; ' + self._unrestored(cleanup_errors) if cleanup_errors else '')
+                + '; original failure evidence retained')
 
     def run(self):
         failure = None
@@ -1652,7 +1662,10 @@ class Desktop(NativeDesktop):
                 self.timezone = importlib.import_module('core_apps_autotz').run(self, manage_fixture=False)
             observed = {row['app']['app_id'] for row in self._results}
             if observed != set(self.assigned) or len(self._results) != len(observed):
-                raise RuntimeError('required actual installed Core applications remain unqualified')
+                raise RuntimeError(
+                    'required actual installed Core applications remain unqualified: owed '
+                    + ', '.join(self.assigned) + '; completed '
+                    + (', '.join(row['app']['app_id'] for row in self._results) or 'none'))
         except Exception as error:
             failure = error
             completed = {row['app']['app_id'] for row in self._results}
@@ -1675,7 +1688,8 @@ class Desktop(NativeDesktop):
                         raise RuntimeError('owned fixture restoration not verified')
                 except Exception as error:
                     cleanup_errors.append({'domain': domain, 'operation': operation,
-                                           'status': 'failed', 'failure_type': type(error).__name__})
+                                           'status': 'failed', 'failure_type': type(error).__name__,
+                                           'failure_message': str(error)[:2000]})
             if saved_timezone:
                 cleanup('autotz', 'configure', master=False, automatic=False)
             if fixture_attempted:
@@ -1693,9 +1707,9 @@ class Desktop(NativeDesktop):
                 'original_VM_retirement_required': self._uncertain is not None,
                 'installed_signed_release_qualified': False})
         if failure is not None:
-            raise RuntimeError(self._incomplete(failure)) from failure
+            raise RuntimeError(self._incomplete(failure, cleanup_errors)) from failure
         if cleanup_errors:
-            raise RuntimeError('actual Core matrix owned fixture restoration failed')
+            raise RuntimeError('actual Core matrix ' + self._unrestored(cleanup_errors))
         result = {'leg': self.leg, 'assigned_apps': self.assigned, 'apps': self._results,
                   'automatic_timezone': self.timezone,
                   'source': self.metadata, 'inventory': self.inventory,

@@ -54,6 +54,12 @@ APP_FIELDS = ('package', 'version', 'desktop_sha256')
 MAX_RECEIPT = 1048576
 
 
+def one_line(value, limit):
+    """A failure's text as one bounded line, for assertion rows and the job log."""
+    text = ' '.join(str(value).split())
+    return text if len(text) <= limit else text[:limit] + '...'
+
+
 def owners(legs=None):
     """Application -> leg, refusing a table that is not a partition."""
     legs = LEGS if legs is None else legs

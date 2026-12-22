@@ -276,6 +276,44 @@ class LegRun(unittest.TestCase):
                               'before any application was assigned'):
             desktop.run()
 
+    def test_failed_restoration_names_the_operation_and_its_cause(self):
+        for stopped in (False, True):
+            with self.subTest(consumer_failed_first=stopped):
+                desktop = self.desktop('data', (lambda domain: ()) if stopped else self.own)
+                answer = desktop.guest
+                evidence = {}
+
+                def guest_call(domain, operation, **arguments):
+                    if (domain, operation) == ('basic', 'cleanup'):
+                        raise RuntimeError('fixture still mounted:\n /run/x' + ' y' * 2000)
+                    return answer(domain, operation, **arguments)
+                desktop.guest = guest_call
+                desktop.retain = evidence.__setitem__
+                with self.modules, self.assertRaises(RuntimeError) as raised:
+                    desktop.run()
+                message = str(raised.exception)
+                self.assertIn('owned fixture restoration failed: '
+                              'basic cleanup: RuntimeError: fixture still mounted: /run/x', message)
+                self.assertEqual('Core matrix incomplete' in message, stopped)
+                self.assertNotIn('\n', message)
+                self.assertLess(len(message), 1500)
+                errors = evidence['core-apps-owned-fixture-retirement']['cleanup_errors']
+                self.assertEqual([row['operation'] for row in errors], ['cleanup'])
+                self.assertIn('fixture still mounted', errors[0]['failure_message'])
+
+    def test_leg_that_leaves_an_application_out_names_what_it_owed_and_completed(self):
+        desktop = self.desktop('system', lambda domain: self.own(domain)[:-1])
+        with self.modules, self.assertRaises(RuntimeError) as raised:
+            desktop.run()
+        owed, completed = str(raised.exception).split('; completed ')
+        self.assertIn('org.gnome.baobab', owed)
+        self.assertNotIn('org.gnome.baobab', completed)
+        self.assertIn('org.gnome.Logs', completed)
+
+    def test_one_line_is_one_bounded_line(self):
+        self.assertEqual(legs.one_line('a\n\tb  c', 5), 'a b c')
+        self.assertEqual(legs.one_line('abcdef', 5), 'abcde...')
+
     def test_desktop_requires_a_declared_leg(self):
         for leg in (None, 'everything'):
             with self.assertRaisesRegex(ValueError, 'declared native Core leg required'):

@@ -163,6 +163,20 @@ class CoreNativeRouting(unittest.TestCase):
 
 
 
+class FailureReport(unittest.TestCase):
+    def test_every_failed_reason_is_one_bounded_line(self):
+        results = {"V-NOPANIC": (False, "panicked at\n  src/main.rs" + " x" * 5000),
+                   "V-PANEL": (True, "drawn"),
+                   "V-COLOUR": (False, "no frame")}
+        report = lane.failure_report(results)
+        self.assertEqual(report[0], "tuna-vm-lane: V-COLOUR FAIL: no frame")
+        self.assertTrue(report[1].startswith("tuna-vm-lane: V-NOPANIC FAIL: panicked at src/main.rs x"))
+        self.assertEqual(len(report), 2)
+        for line in report:
+            self.assertNotIn("\n", line)
+            self.assertLess(len(line), 2100)
+
+
 class StrictPublishedQualification(unittest.TestCase):
     """Behavioral policy/receipt classification, not native guest qualification."""
 
