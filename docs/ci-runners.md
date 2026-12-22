@@ -283,9 +283,9 @@ it can affect:
   `parity-ledger`), and any other code picks `gtk-shell` and
   `desktop-proofs` plus a rotating slice. Shared CI inputs still pick every
   lane, `gtk-shell-smoke` included.
-- A newer push supersedes the older run (`concurrency` with
-  `cancel-in-progress`, except for `main`). The superseded run queues no
-  `ci-gate` ([below](#queue-supersession-and-closed-pull-requests)).
+- A newer push waits for the older `ci` run of the same ref and cancels
+  nothing; cancel a stale run by hand to free its runners. A cancelled run
+  queues no `ci-gate` ([below](#queue-supersession-and-closed-pull-requests)).
 - `marlin-tuna-nightly` qualifies the published image on schedule and
   dispatch only; dispatch it on a branch to test a change to it.
 
@@ -405,35 +405,35 @@ lane (a shared CI input) or edits its job.
 
 `ci` is the only workflow a pull request triggers; it calls the other
 PR-time workflows as jobs (see [testing.md](testing.md#workflows-ci-calls-on-a-pull-request)).
-Each workflow has native workflow/ref (or PR-number) `concurrency`: a new
-push supersedes the older run for that PR without requiring an Actions write
-token in PR jobs. Keep those groups separate between workflows; a called
-workflow names its group with a literal prefix, since `github.workflow` is
-the caller's name there. The `ci` and measured-coverage workflows deliberately do
-not cancel an in-progress `main` run: successful main CI supplies the
-performance baseline. Scheduled runs are on `main`, so they are never
-cancelled either (#2105). Native concurrency keeps at most one running and one
-pending run per group; it replaces older pending runs, not every main run
-finishing in order. Each scheduled or dispatched `ci` run has its own group:
-a push neither replaces it nor is cancelled by it. Pushes to `main` still
-share one running and one pending slot. The other workflows' schedule, manual
-and performance concurrency policies are their own.
+Each workflow has native workflow/ref (or PR-number) `concurrency`. Keep those
+groups separate between workflows; a called workflow names its group with a
+literal prefix, since `github.workflow` is the caller's name there.
 
-`ci-gate` runs `if: ${{ !cancelled() }}`, so a cancelled run (superseded, or
-cancelled by hand) skips it instead of queueing it. With `if: always()` the
-superseded run's gate still waited for a `tuna-ci-24.04` slot, and its
+`ci` runs one run per ref at a time and never cancels or replaces one
+(#2105): `cancel-in-progress` is `false`, and `queue: max` keeps up to 100
+waiting runs, where GitHub's default keeps one and cancels the older. So a
+push to `main` cannot replace a waiting nightly or dispatched run, and
+successful main CI supplies the performance baseline. The cost is that runs
+wait their turn: a new push to a pull request starts after the older run ends,
+and a nightly or dispatch on `main` after the pushes ahead of it. Cancel a
+stale pull request run by hand to skip the wait. Measured-coverage does not
+cancel an in-progress `main` run either, but keeps one pending run. The other
+workflows' schedule, manual and performance concurrency policies are their
+own.
+
+`ci-gate` runs `if: ${{ !cancelled() }}`, so a cancelled run skips it instead of
+queueing it. With `if: always()` the cancelled run's gate still waited for a `tuna-ci-24.04` slot, and its
 replacement in the same concurrency group stayed `pending` until that slot
 came, for hours while the queue was full (#1258). In a run that is not
 cancelled the gate still runs and still fails when a selected job failed,
 timed out or was cancelled on its own.
 
-Closing a PR does not create a newer run in its concurrency group, so native
-supersession cannot retire its queued work. The repository-owned
+Closing a PR does not cancel its queued runs. The repository-owned
 [`cleanup-closed-pr-runs.yml`](../.github/workflows/cleanup-closed-pr-runs.yml)
 runs every 15 minutes (subject to GitHub schedule delays), using
 [`scripts/ci-cleanup-closed-pr-runs`](../scripts/ci-cleanup-closed-pr-runs).
-It only cancels runs still `queued`, triggered by `pull_request`, with
-nonempty, explicit API PR associations **all confirmed closed**. Open PR
+It only cancels runs not yet started (`pending` in their concurrency group or
+`queued` for a runner), triggered by `pull_request`, with nonempty, explicit API PR associations **all confirmed closed**. Open PR
 heads, running jobs, push, scheduled, manual and performance-baseline
 schedule/dispatch runs are not cleanup targets. There is no age threshold,
 branch-name inference, force-cancel, local process reaper or semaphore here.
@@ -465,8 +465,8 @@ gh workflow run cleanup-closed-pr-runs.yml --ref main -f apply=true
 ```
 
 For an end-to-end queue check, push twice to a disposable open PR and inspect
-each workflow's runs: the newer head should supersede the older PR run while
-main/scheduled work keeps its existing policy. Close the disposable PR while
+the `ci` runs: the newer head's run should stay pending until the older one
+ends, with neither cancelled. Close the disposable PR while
 one of its runs is queued, then dispatch cleanup and inspect its log and the
 run status. A dry run should only print `Would cancel`; an apply pass should
 cancel only the closed PR's queued run. The offline suite covers open heads,
@@ -499,7 +499,7 @@ download, which the job metadata cannot tell from a real one.
 A commit gets one automatic rerun: a run already on a second attempt, or a
 commit with another failed or rerun run, is left alone. So are runs that are
 not the newest of their ref (a rerun rejoins the ref's concurrency group and
-could cancel the newer run), pull requests that are closed or have moved on,
+could hold up a newer one), pull requests that are closed or have moved on,
 runs whose head repository is a fork, merge groups and dispatches. These
 checks read the run, its ref and its pull request right before the rerun, the
 pull request's head last. Do not dispatch `ci` as a retry.

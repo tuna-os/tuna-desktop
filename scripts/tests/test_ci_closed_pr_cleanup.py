@@ -37,7 +37,8 @@ class API:
         if path == self.fail:
             raise RuntimeError("API unavailable")
         if path.startswith("actions/runs?"):
-            return {"total_count": len(self.runs), "workflow_runs": self.runs}
+            runs = [item for item in self.runs if f"&status={item['status']}&" in path]
+            return {"total_count": len(runs), "workflow_runs": runs}
         if path.startswith("pulls/"):
             number = int(path.split("/")[-1])
             index = self.pr_reads.get(number, 0)
@@ -55,6 +56,19 @@ class API:
 class ClosedPRCleanupTests(unittest.TestCase):
     def test_closed_queued_run_is_cancelled(self):
         api = API([run()])
+        api.sweep()
+        self.assertEqual(api.cancelled, [1])
+
+    def test_closed_run_waiting_for_its_concurrency_group_is_cancelled(self):
+        # ci.yml's queue: max keeps every waiting run of a ref, as pending (#2105).
+        api = API([run(1, status="pending"), run(2), run(3, numbers=(43,), status="pending")],
+                  {42: "closed", 43: "open"})
+        api.sweep()
+        self.assertEqual(api.cancelled, [1, 2])
+
+    def test_a_run_listed_under_both_statuses_is_cancelled_once(self):
+        # It left its concurrency group between the two listings.
+        api = API([run(1, status="pending"), run(1)])
         api.sweep()
         self.assertEqual(api.cancelled, [1])
 
@@ -147,6 +161,8 @@ class ClosedPRCleanupTests(unittest.TestCase):
 
     def test_multiple_pages_are_fully_collected(self):
         def get(path):
+            if "status=pending" in path:
+                return {"total_count": 0, "workflow_runs": []}
             if path.endswith("page=1"):
                 return {"total_count": 101, "workflow_runs": [run(i) for i in range(1, 101)]}
             return {"total_count": 101, "workflow_runs": [run(101)]}

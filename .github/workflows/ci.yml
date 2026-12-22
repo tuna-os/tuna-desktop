@@ -24,18 +24,14 @@ on:
   merge_group:
 
 concurrency:
-  # Scheduled and dispatched runs are full measurements: each gets its own
-  # group. GitHub keeps one pending run per group, so in main's group a
-  # pending full run was replaced by the next push to main (#2140).
-  group: ${{ github.workflow }}-${{ github.ref }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format('-{0}', github.run_id) || '' }}
-  # Supersede stale PR runs, but let every main run, the nightly included,
-  # finish (#2105): main merges land minutes apart, and cancelling meant no
-  # main run ever completed, which also starved performance-baseline.yml (it
-  # needs a successful main run).
-  # Deliberately not a literal `false`, by the ruling on #2105: scheduled runs
-  # are always on main, where this is already false. The run ID above is
-  # deliberate too: without it a push replaces a pending nightly.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # One run per ref at a time, and no run is cancelled or replaced (#2105):
+  # every main run, the nightly included, finishes, which
+  # performance-baseline.yml needs. queue: max keeps up to 100 waiting runs;
+  # the default keeps one, so a push to main replaced a waiting nightly or
+  # dispatched run (#2140, #2174). It excludes cancel-in-progress: true.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  queue: max
+  cancel-in-progress: false
 
 # Least privilege by default: jobs that need more declare their own
 # permissions block (which they already do where required).
@@ -4632,7 +4628,7 @@ jobs:
     # skipped, any failed or cancelled job fails the gate. The native Core
     # join may be skipped only when its consumer was not selected, and check's
     # jobs only on a nightly select-lanes skipped. A
-    # superseded run (cancel-in-progress) needs no gate. Routed with
+    # cancelled run needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
     needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
