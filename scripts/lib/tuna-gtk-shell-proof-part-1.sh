@@ -199,6 +199,8 @@ qs_editor_proof() {
         fail G-QS-EDIT "the editor has no accessible reorder control"
     qs_dump a11y-qs-reordered.json --press "Move Dark Style up" ||
         fail G-QS-EDIT "could not reorder Dark Style"
+    # The press goes through the check box's accessible action, which the
+    # shell adds itself: GTK gives a GtkCheckButton none.
     qs_dump a11y-qs-hidden.json --press "Wi-Fi" ||
         fail G-QS-EDIT "could not remove Wi-Fi from the visible layout"
     qs_dump a11y-qs-grid.json --press "Finish editing Quick Settings" ||

@@ -1,5 +1,6 @@
 //! The standalone broker keeps extensions alive across shell reconnects.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
@@ -15,6 +16,8 @@ use tuna_extension::broker::Contribution;
 use tuna_extension::limits::{HELLO_TIMEOUT_SECONDS, MAX_CONTRIBUTIONS};
 use tuna_extension::link::{link_reader, FromShell, LinkState, ShellView, ToShell};
 use tuna_extension::protocol::{write_frame, FrameReader};
+use tuna_extension::supervisor::MAX_RESTARTS;
+use tuna_extension::Capability;
 
 const BROKER: &str = env!("CARGO_BIN_EXE_tuna-extension-broker");
 const HELLO: &str = env!("CARGO_BIN_EXE_tuna-extension-hello");
@@ -59,6 +62,19 @@ fn manifest_with_exec(dir: &std::path::Path, id: &str, executable: &str) -> Path
 
 fn write<T: Serialize>(stream: &mut UnixStream, message: &T) {
     write_frame(stream, message).unwrap();
+}
+
+/// Tell the broker what the user revoked: `capabilities` from `id` and
+/// nothing from any other extension.
+fn revoke(stream: &mut UnixStream, id: &str, capabilities: &[Capability]) {
+    let revoked = BTreeMap::from([(id.to_owned(), capabilities.iter().copied().collect())]);
+    write(stream, &FromShell::SetRevoked { revoked });
+}
+
+/// Tell the broker nothing is revoked, which lets it launch extensions.
+fn revoke_nothing(stream: &mut UnixStream) {
+    let revoked = BTreeMap::<String, BTreeSet<Capability>>::new();
+    write(stream, &FromShell::SetRevoked { revoked });
 }
 
 fn read<T: DeserializeOwned>(stream: &mut UnixStream, reader: &mut FrameReader) -> T {
@@ -139,6 +155,7 @@ fn broker_keeps_extension_pid_across_shell_reconnect() {
         .stderr(Stdio::piped());
     let child = command.spawn().unwrap();
     let mut broker = Broker(child);
+    revoke_nothing(&mut shell_end_1);
     let broker_pid = broker.0.id();
     let extension_pid = wait_for_pid(&pid_file);
     let shell_link = std::fs::read_link(format!("/proc/{broker_pid}/fd/0")).unwrap();
@@ -211,7 +228,7 @@ fn broker_restarts_an_extension_that_never_sends_hello() {
     .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let manifest = manifest_with_exec(dir.path(), ID, wrapper.to_str().unwrap());
-    let (broker_end, _shell_end) = UnixStream::pair().unwrap();
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
     let child = Command::new(BROKER)
         .arg(manifest)
         .env(
@@ -224,6 +241,7 @@ fn broker_restarts_an_extension_that_never_sends_hello() {
         .spawn()
         .unwrap();
     let _broker = Broker(child);
+    revoke_nothing(&mut shell_end);
 
     let mut extension_processes = ExtensionProcesses(vec![wait_for_pid(&pid_file)]);
     let pids = wait_for_pid_count(&pid_file, 2, Duration::from_secs(HELLO_TIMEOUT_SECONDS + 4));
@@ -252,6 +270,7 @@ fn broker_delivers_notifications_and_routes_their_actions() {
         .spawn()
         .unwrap();
     let _broker = Broker(child);
+    revoke_nothing(&mut shell_end);
     let mut reader = link_reader();
 
     connect_shell(&mut shell_end, &mut reader);
@@ -332,6 +351,7 @@ fn a_burst_from_one_extension_keeps_the_shell_link_open() {
         .spawn()
         .unwrap();
     let _broker = Broker(child);
+    revoke_nothing(&mut shell_end);
     let extension_pid = wait_for_pid(&pid_file);
     let mut reader = link_reader();
     let press = FromShell::Press {
@@ -403,6 +423,7 @@ fn full_extensions_leave_room_for_the_others() {
         .spawn()
         .unwrap();
     let _broker = Broker(child);
+    revoke_nothing(&mut shell_end);
     let mut reader = link_reader();
     let mut view = connect_shell(&mut shell_end, &mut reader);
     let complete = |view: &ShellView| {
@@ -443,7 +464,7 @@ fn a_disabled_extension_leaves_nothing_in_the_snapshot() {
     let dir = tempdir().unwrap();
     let id = "org.tuna.extensions.BrokerFullExit";
     let socket_path = dir.path().join("broker.sock");
-    let (broker_end, shell_end) = UnixStream::pair().unwrap();
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
     let mut child = Command::new(BROKER)
         .arg(manifest_with_exec(dir.path(), id, HELLO))
         .arg(manifest_with_exec(dir.path(), ID, HELLO))
@@ -455,6 +476,7 @@ fn a_disabled_extension_leaves_nothing_in_the_snapshot() {
         .unwrap();
     let log = BufReader::new(child.stderr.take().unwrap());
     let _broker = Broker(child);
+    revoke_nothing(&mut shell_end);
     let mut log = log.lines().map(Result::unwrap);
     assert!(
         log.any(|line| line.contains(id) && line.contains("unavailable for this session")),
@@ -490,6 +512,7 @@ fn a_bad_manifest_does_not_stop_the_other_extensions() {
         .spawn()
         .unwrap();
     let _broker = Broker(child);
+    revoke_nothing(&mut shell_end);
     let view = connect_shell(&mut shell_end, &mut link_reader());
     assert_eq!(keys(&view, ID), ["cell", "toggle"]);
 }
@@ -536,6 +559,7 @@ fn an_idle_broker_sleeps_with_and_without_a_shell() {
         .spawn()
         .unwrap();
     let broker = Broker(child);
+    revoke_nothing(&mut shell_end);
     connect_shell(&mut shell_end, &mut link_reader());
 
     assert_idle(broker.0.id(), "with a shell connected");
@@ -562,7 +586,7 @@ fn broker_notices_an_exit_that_leaves_the_socket_open() {
     .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let manifest = manifest_with_exec(dir.path(), ID, wrapper.to_str().unwrap());
-    let (broker_end, _shell_end) = UnixStream::pair().unwrap();
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
     let child = Command::new(BROKER)
         .arg(manifest)
         .env(
@@ -575,8 +599,165 @@ fn broker_notices_an_exit_that_leaves_the_socket_open() {
         .spawn()
         .unwrap();
     let _broker = Broker(child);
+    revoke_nothing(&mut shell_end);
 
     // The restart is due after 1 s. Without the exit itself waking it, the
     // broker would sleep until the initial snapshot's deadline at 5 s.
     wait_for_pid_count(&pid_file, 2, Duration::from_millis(4500));
+}
+
+/// Press `id`'s cell and wait until it shows `presses`. The extension
+/// draws in order, so `view` then holds everything it drew before.
+fn press_cell(
+    stream: &mut UnixStream,
+    reader: &mut FrameReader,
+    view: &mut ShellView,
+    id: &str,
+    presses: u32,
+) {
+    write(
+        stream,
+        &FromShell::Press {
+            extension: id.into(),
+            key: "cell".into(),
+            active: false,
+        },
+    );
+    let expected = format!("Hello ×{presses}");
+    read_until(stream, reader, view, |message, _| {
+        matches!(
+            message,
+            ToShell::Upsert {
+                extension,
+                contribution: Contribution::Indicator { label, .. },
+                ..
+            } if extension == id && *label == expected
+        )
+    });
+}
+
+#[test]
+fn broker_launches_nothing_until_told_what_is_revoked() {
+    let dir = tempdir().unwrap();
+    let manifest = manifest(dir.path());
+    let pid_file = dir.path().join("extension.pid");
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
+    let child = Command::new(BROKER)
+        .arg(manifest)
+        .env(
+            "TUNA_EXTENSION_BROKER_SOCKET",
+            dir.path().join("broker.sock"),
+        )
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let broker = Broker(child);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!pid_file.exists(), "launched before the first SetRevoked");
+    assert_idle(broker.0.id(), "before the first SetRevoked");
+    assert!(!pid_file.exists(), "launched before the first SetRevoked");
+
+    // The shell is not left waiting: the extension is unavailable.
+    let mut reader = link_reader();
+    let mut view = connect_shell(&mut shell_end, &mut reader);
+    assert!(!view.available(ID));
+
+    revoke_nothing(&mut shell_end);
+    wait_for_pid(&pid_file);
+    read_until(&mut shell_end, &mut reader, &mut view, |_, view| {
+        keys(view, ID) == ["cell", "toggle"]
+    });
+}
+
+#[test]
+fn broker_withholds_revoked_capabilities_across_reconnects() {
+    let dir = tempdir().unwrap();
+    let manifest = manifest(dir.path());
+    let pid_file = dir.path().join("extension.pid");
+    let socket_path = dir.path().join("broker.sock");
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
+    let child = Command::new(BROKER)
+        .arg(manifest)
+        .env("TUNA_EXTENSION_BROKER_SOCKET", &socket_path)
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _broker = Broker(child);
+    let revoked = [Capability::AddQuickSettingsToggle];
+    revoke(&mut shell_end, ID, &revoked);
+    let mut reader = link_reader();
+    let mut view = connect_shell(&mut shell_end, &mut reader);
+    press_cell(&mut shell_end, &mut reader, &mut view, ID, 1);
+    assert_eq!(keys(&view, ID), ["cell"]);
+    let extension_pid = wait_for_pid(&pid_file);
+
+    // The broker remembers the set without being told again.
+    drop(shell_end);
+    let mut shell_end = UnixStream::connect(&socket_path).unwrap();
+    let mut reader = link_reader();
+    let mut view = connect_shell(&mut shell_end, &mut reader);
+    assert_eq!(keys(&view, ID), ["cell"]);
+    assert_eq!(wait_for_pid(&pid_file), extension_pid);
+
+    // The same set again changes nothing; the count shows the process
+    // that answers is still the first one.
+    revoke(&mut shell_end, ID, &revoked);
+    press_cell(&mut shell_end, &mut reader, &mut view, ID, 2);
+    assert_eq!(keys(&view, ID), ["cell"]);
+    assert_eq!(wait_for_pid(&pid_file), extension_pid);
+}
+
+#[test]
+fn a_changed_revocation_relaunches_without_spending_the_restart_budget() {
+    let dir = tempdir().unwrap();
+    let other = "org.tuna.extensions.Other";
+    // A directory each, so each has its own pid file.
+    let (changed_dir, other_dir) = (dir.path().join("changed"), dir.path().join("other"));
+    std::fs::create_dir(&changed_dir).unwrap();
+    std::fs::create_dir(&other_dir).unwrap();
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
+    let child = Command::new(BROKER)
+        .arg(manifest(&changed_dir))
+        .arg(manifest_for(&other_dir, other, HELLO))
+        .env(
+            "TUNA_EXTENSION_BROKER_SOCKET",
+            dir.path().join("broker.sock"),
+        )
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _broker = Broker(child);
+    revoke_nothing(&mut shell_end);
+    let mut reader = link_reader();
+    let mut view = connect_shell(&mut shell_end, &mut reader);
+    assert_eq!(keys(&view, ID), ["cell", "toggle"]);
+    let mut pid = wait_for_pid(&changed_dir.join("extension.pid"));
+    let other_pid = wait_for_pid(&other_dir.join("extension.pid"));
+
+    let toggle = [Capability::AddQuickSettingsToggle];
+    for round in 0..2 * MAX_RESTARTS {
+        let (revoked, expected): (&[_], &[_]) = if round % 2 == 0 {
+            (&toggle, &["cell"])
+        } else {
+            (&[], &["cell", "toggle"])
+        };
+        revoke(&mut shell_end, ID, revoked);
+        read_until(&mut shell_end, &mut reader, &mut view, |_, view| {
+            keys(view, ID) == expected
+        });
+        press_cell(&mut shell_end, &mut reader, &mut view, ID, 1);
+        assert_eq!(keys(&view, ID), expected, "round {round}");
+        let relaunched = wait_for_pid(&changed_dir.join("extension.pid"));
+        assert_ne!(relaunched, pid, "round {round}: not relaunched");
+        pid = relaunched;
+        assert_eq!(wait_for_pid(&other_dir.join("extension.pid")), other_pid);
+    }
+    press_cell(&mut shell_end, &mut reader, &mut view, other, 1);
+    assert_eq!(keys(&view, other), ["cell", "toggle"]);
 }
