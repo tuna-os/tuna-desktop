@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -42,6 +42,9 @@ const XML: &str = r#"<node>
     </method>
   </interface>
   <interface name="org.gnome.DisplayManager.UserVerifier">
+    <method name="EnableExtensions">
+      <arg name="extensions" direction="in" type="as"/>
+    </method>
     <method name="BeginVerificationForUser">
       <arg name="service_name" direction="in" type="s"/>
       <arg name="username" direction="in" type="s"/>
@@ -52,10 +55,42 @@ const XML: &str = r#"<node>
     </method>
     <method name="Cancel"/>
   </interface>
+  <interface name="org.gnome.DisplayManager.UserVerifier.ChoiceList">
+    <method name="SelectChoice">
+      <arg name="service_name" direction="in" type="s"/>
+      <arg name="choice" direction="in" type="s"/>
+    </method>
+  </interface>
 </node>"#;
 
 /// Decides an answer for (service, user, answer), as GDM's worker runs PAM.
 type Check = Arc<dyn Fn(&str, &str, &str) -> bool + Send + Sync>;
+
+/// The fixture's smart card: the certificates `gdm-smartcard` offers as a
+/// choice list once the client enabled it, before it asks for the PIN.
+#[derive(Default)]
+struct Card {
+    /// This GDM has no `EnableExtensions` (before the extensions).
+    older_gdm: bool,
+    choices: Option<Vec<(String, String)>>,
+    enabled: AtomicBool,
+    /// The list is out and no choice came back.
+    listing: AtomicBool,
+}
+
+impl Card {
+    fn offering(choices: &[(&str, &str)]) -> Self {
+        Self {
+            choices: Some(
+                choices
+                    .iter()
+                    .map(|(key, label)| ((*key).to_owned(), (*label).to_owned()))
+                    .collect(),
+            ),
+            ..Self::default()
+        }
+    }
+}
 
 /// A GDM 51 fixture on its own GLib thread. Every call it receives is
 /// logged (answers never are).
@@ -63,11 +98,20 @@ struct FakeGdm {
     manager: String,
     log: Arc<Mutex<Vec<String>>>,
     channels: Arc<AtomicUsize>,
+    /// The session server's peers: the open reauthentication channels.
+    peers: Arc<Mutex<Vec<gio::DBusConnection>>>,
     _dir: tempfile::TempDir,
 }
 
 impl FakeGdm {
     fn start(refuse_channel: bool, check: Check) -> Self {
+        Self::with_card(refuse_channel, check, Card::default())
+    }
+
+    fn with_card(refuse_channel: bool, check: Check, card: Card) -> Self {
+        let card = Arc::new(card);
+        let session_peers: Arc<Mutex<Vec<gio::DBusConnection>>> = Arc::default();
+        let fixture_peers = session_peers.clone();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_owned();
         let log: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -82,6 +126,7 @@ impl FakeGdm {
                     let verifier = node
                         .lookup_interface("org.gnome.DisplayManager.UserVerifier")
                         .unwrap();
+                    let choice_list = node.lookup_interface(tuna_gdm::CHOICE_LIST).unwrap();
                     let manager = node
                         .lookup_interface("org.gnome.DisplayManager.Manager")
                         .unwrap();
@@ -101,15 +146,40 @@ impl FakeGdm {
                     let peers: Rc<RefCell<Vec<gio::DBusConnection>>> = Rc::default();
                     // The services whose conversations run, until GDM's reset.
                     let running: Arc<Mutex<HashSet<String>>> = Arc::default();
-                    let (session_log, session_peers) = (thread_log.clone(), peers.clone());
+                    let session_log = thread_log.clone();
                     session.connect_new_connection(move |_, connection| {
-                        session_peers.borrow_mut().push(connection.clone());
-                        let (log, check, running) =
-                            (session_log.clone(), check.clone(), running.clone());
+                        session_peers.lock().unwrap().push(connection.clone());
+                        // Extensions are enabled per channel.
+                        card.enabled.store(false, Ordering::SeqCst);
+                        {
+                            let (log, running, card) =
+                                (session_log.clone(), running.clone(), card.clone());
+                            connection
+                                .register_object(tuna_gdm::SESSION_PATH, &choice_list)
+                                .method_call(move |connection, _, _, _, _, params, invocation| {
+                                    select_choice(&connection, &log, &running, &card, &params);
+                                    invocation.return_value(None);
+                                })
+                                .build()
+                                .unwrap();
+                        }
+                        let (log, check, running, card) = (
+                            session_log.clone(),
+                            check.clone(),
+                            running.clone(),
+                            card.clone(),
+                        );
                         connection
                             .register_object(tuna_gdm::SESSION_PATH, &verifier)
                             .method_call(move |connection, _, _, _, method, params, invocation| {
-                                verify(&connection, &log, &check, &running, method, &params);
+                                if method == "EnableExtensions" && card.older_gdm {
+                                    invocation.return_dbus_error(
+                                        "org.freedesktop.DBus.Error.UnknownMethod",
+                                        "No such method",
+                                    );
+                                    return;
+                                }
+                                verify(&connection, &log, &check, &running, &card, method, &params);
                                 invocation.return_value(None);
                                 if method == "Cancel" {
                                     // GDM resets the session after the
@@ -183,8 +253,27 @@ impl FakeGdm {
             manager: address.recv_timeout(Duration::from_secs(10)).unwrap(),
             log,
             channels,
+            peers: fixture_peers,
             _dir: dir,
         }
+    }
+
+    /// GDM resets the session on its own.
+    fn reset(&self) {
+        for peer in self.peers.lock().unwrap().iter() {
+            let _ = peer.emit_signal(
+                None,
+                tuna_gdm::SESSION_PATH,
+                tuna_gdm::USER_VERIFIER,
+                "Reset",
+                None,
+            );
+        }
+    }
+
+    fn count(&self, prefix: &str) -> usize {
+        let log = self.log.lock().unwrap();
+        log.iter().filter(|e| e.starts_with(prefix)).count()
     }
 
     fn logged(&self, entry: &str) -> bool {
@@ -211,6 +300,7 @@ fn verify(
     log: &Mutex<Vec<String>>,
     check: &Check,
     running: &Mutex<HashSet<String>>,
+    card: &Card,
     method: &str,
     params: &glib::Variant,
 ) {
@@ -242,6 +332,27 @@ fn verify(
                     )
                         .to_variant(),
                 );
+            } else if let (true, Some(choices), true) = (
+                service == "gdm-smartcard",
+                &card.choices,
+                card.enabled.load(Ordering::SeqCst),
+            ) {
+                card.listing.store(true, Ordering::SeqCst);
+                let entries: Vec<_> = choices
+                    .iter()
+                    .map(|(key, label)| {
+                        glib::variant::DictEntry::new(key.to_owned(), label.to_owned())
+                    })
+                    .collect();
+                connection
+                    .emit_signal(
+                        None,
+                        tuna_gdm::SESSION_PATH,
+                        tuna_gdm::CHOICE_LIST,
+                        "ChoiceQuery",
+                        Some(&(service.as_str(), "Select a certificate", entries).to_variant()),
+                    )
+                    .unwrap();
             } else if service == "gdm-smartcard" {
                 emit(
                     "SecretInfoQuery",
@@ -258,6 +369,10 @@ fn verify(
         "AnswerQuery" => {
             let (service, answer) = params.get::<(String, String)>().unwrap();
             log.lock().unwrap().push(format!("{method}({service})"));
+            // GDM drops an answer to a question it did not ask.
+            if service == "gdm-smartcard" && card.listing.load(Ordering::SeqCst) {
+                return;
+            }
             if !running.lock().unwrap().remove(&service) {
                 return;
             }
@@ -270,8 +385,47 @@ fn verify(
                 emit("ConversationStopped", (service.as_str(),).to_variant());
             }
         }
-        "Cancel" => log.lock().unwrap().push(method.to_owned()),
+        "Cancel" => {
+            card.listing.store(false, Ordering::SeqCst);
+            log.lock().unwrap().push(method.to_owned());
+        }
+        "EnableExtensions" => {
+            let (extensions,) = params.get::<(Vec<String>,)>().unwrap();
+            card.enabled.store(
+                extensions.iter().any(|e| e == tuna_gdm::CHOICE_LIST),
+                Ordering::SeqCst,
+            );
+            log.lock()
+                .unwrap()
+                .push(format!("{method}({})", extensions.join(", ")));
+        }
         _ => {}
+    }
+}
+
+/// GDM's `ChoiceList.SelectChoice`: the PIN is asked next. One that no list
+/// waits for is dropped.
+fn select_choice(
+    connection: &gio::DBusConnection,
+    log: &Mutex<Vec<String>>,
+    running: &Mutex<HashSet<String>>,
+    card: &Card,
+    params: &glib::Variant,
+) {
+    let (service, choice) = params.get::<(String, String)>().unwrap();
+    log.lock()
+        .unwrap()
+        .push(format!("SelectChoice({service}, {choice})"));
+    if running.lock().unwrap().contains(&service) && card.listing.swap(false, Ordering::SeqCst) {
+        connection
+            .emit_signal(
+                None,
+                tuna_gdm::SESSION_PATH,
+                tuna_gdm::USER_VERIFIER,
+                "SecretInfoQuery",
+                Some(&(service.as_str(), "Smartcard PIN: ").to_variant()),
+            )
+            .unwrap();
     }
 }
 
@@ -495,6 +649,209 @@ fn a_smart_card_verifies_on_gdms_smartcard_service() {
             .any(|entry| entry.contains("gdm-password")),
         "the password service ran for a card"
     );
+    assert_eq!(helpers.load(Ordering::SeqCst), 0, "the private helper ran");
+    backend.shutdown();
+}
+
+/// The lock's channel enables the choice list alone, once and before the
+/// first begin: it has no handler for SSSD's JSON mechanisms, so GDM must
+/// not offer them.
+#[test]
+fn the_locks_channel_enables_only_the_choice_list() {
+    let gdm = FakeGdm::start(false, right_password());
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let source = Source::with_manager(&gdm.manager, true);
+    let backend = backend(Reauth::password(source), &helpers);
+    let mut ticket = conversation(&backend, 1);
+    answer_password(&ticket, 1, "right");
+    assert!(outcome(&mut ticket).authenticated());
+    let log = gdm.log.lock().unwrap().clone();
+    let begin = log
+        .iter()
+        .position(|e| e.starts_with("BeginVerificationForUser"))
+        .unwrap();
+    assert_eq!(
+        log[..begin]
+            .iter()
+            .filter(|e| e.starts_with("EnableExtensions"))
+            .collect::<Vec<_>>(),
+        ["EnableExtensions(org.gnome.DisplayManager.UserVerifier.ChoiceList)"]
+    );
+    assert_eq!(gdm.count("EnableExtensions"), 1);
+    backend.shutdown();
+}
+
+const CERTIFICATES: [(&str, &str); 2] = [
+    // Not sorted: GDM's order is kept.
+    ("cert-2", "Ada (Signing)"),
+    ("cert-1", "Ada (Authentication)"),
+];
+
+fn right_pin() -> Check {
+    Arc::new(|service, _, answer| service == "gdm-smartcard" && answer == "4711")
+}
+
+/// `text` as the answer to the one question of `query`.
+fn reply(query: Challenge, request: u64, text: &str) {
+    let sequence = query.sequence;
+    query
+        .response
+        .submit(
+            binding(request),
+            sequence,
+            vec![Answer {
+                index: 0,
+                text: Some(AnswerText::new(text.into())),
+            }],
+        )
+        .unwrap();
+}
+
+/// The conversation's choice list.
+fn offered(ticket: &ConversationTicket) -> Challenge {
+    let list = challenge(ticket);
+    assert_eq!(list.messages.len(), 1);
+    assert_eq!(list.messages[0].text, "Select a certificate");
+    let expected = CERTIFICATES.map(|(key, label)| (key.to_owned(), label.to_owned()));
+    assert_eq!(list.choices.as_deref(), Some(&expected[..]));
+    list
+}
+
+/// GDM's choice list: the chosen certificate goes back with `SelectChoice`,
+/// then the PIN is a question of its own and only it unlocks.
+#[test]
+fn a_certificate_is_chosen_from_gdms_list_before_the_pin() {
+    let gdm = FakeGdm::with_card(false, right_pin(), Card::offering(&CERTIFICATES));
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let backend = backend(
+        Reauth::smartcard(Source::with_manager(&gdm.manager, true)),
+        &helpers,
+    );
+    for (request, pin, authenticated) in [(1, "cert-1", false), (2, "4711", true)] {
+        let mut ticket = conversation(&backend, request);
+        reply(offered(&ticket), request, "cert-1");
+        let query = challenge(&ticket);
+        assert_eq!(query.messages[0].style, Style::Secret);
+        assert_eq!(query.messages[0].text, "Smartcard PIN: ");
+        assert_eq!(query.choices, None);
+        reply(query, request, pin);
+        assert_eq!(
+            outcome(&mut ticket),
+            Verification::Retired { authenticated }
+        );
+        // One selection and one answer: neither went as the other.
+        assert_eq!(
+            gdm.count("SelectChoice(gdm-smartcard, cert-1)"),
+            request as usize
+        );
+        assert_eq!(gdm.count("AnswerQuery(gdm-smartcard)"), request as usize);
+    }
+    assert_eq!(gdm.count("SelectChoice"), 2);
+    assert_eq!(helpers.load(Ordering::SeqCst), 0, "the private helper ran");
+    backend.shutdown();
+}
+
+/// While the list is out nothing but one of its keys, for this question,
+/// goes to GDM; everything else ends locked, and the next attempt works.
+#[test]
+fn an_open_choice_list_stays_locked_without_an_offered_key() {
+    let gdm = FakeGdm::with_card(false, right_pin(), Card::offering(&CERTIFICATES));
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let backend = backend(
+        Reauth::smartcard(Source::with_manager(&gdm.manager, true)),
+        &helpers,
+    );
+    for (request, case) in (1..).zip(["unoffered", "stale", "cancel", "reset"]) {
+        let mut ticket = conversation(&backend, request);
+        let list = offered(&ticket);
+        match case {
+            // The right PIN is no certificate either.
+            "unoffered" => reply(list, request, "4711"),
+            "stale" => {
+                let sequence = list.sequence + 1;
+                let answer = Answer {
+                    index: 0,
+                    text: Some(AnswerText::new("cert-1".into())),
+                };
+                assert!(list
+                    .response
+                    .submit(binding(request), sequence, vec![answer])
+                    .is_err());
+            }
+            "cancel" => {
+                ticket.cancel();
+                drop(list);
+            }
+            // GDM ends the session's conversations by itself. The shell's
+            // choice, too late, reaches a conversation that is over.
+            _ => {
+                gdm.reset();
+                reply(list, request, "cert-1");
+            }
+        }
+        assert_eq!(
+            outcome(&mut ticket),
+            Verification::Retired {
+                authenticated: false
+            },
+            "{case}"
+        );
+        assert_eq!(gdm.count("AnswerQuery"), 0, "{case}");
+        if case != "reset" {
+            assert_eq!(gdm.count("SelectChoice"), 0, "{case}");
+            assert_eq!(gdm.count("Cancel"), request as usize, "{case}");
+        }
+    }
+    let mut ticket = conversation(&backend, 9);
+    reply(offered(&ticket), 9, "cert-2");
+    reply(challenge(&ticket), 9, "4711");
+    assert!(outcome(&mut ticket).authenticated());
+    assert_eq!(helpers.load(Ordering::SeqCst), 0, "the private helper ran");
+    backend.shutdown();
+}
+
+/// A list without choices cannot be answered: GDM's conversation is
+/// cancelled and the attempt fails, never waits.
+#[test]
+fn an_empty_choice_list_fails_the_conversation() {
+    let gdm = FakeGdm::with_card(false, right_pin(), Card::offering(&[]));
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let backend = backend(
+        Reauth::smartcard(Source::with_manager(&gdm.manager, true)),
+        &helpers,
+    );
+    let mut ticket = conversation(&backend, 1);
+    assert_eq!(
+        outcome(&mut ticket),
+        Verification::Retired {
+            authenticated: false
+        }
+    );
+    assert!(gdm.logged("Cancel"));
+    assert_eq!(gdm.count("SelectChoice") + gdm.count("AnswerQuery"), 0);
+    backend.shutdown();
+}
+
+/// A GDM without the extensions offers no list; the card's PIN is asked and
+/// unlocks as before.
+#[test]
+fn a_gdm_without_extensions_still_verifies() {
+    let card = Card {
+        older_gdm: true,
+        ..Card::offering(&CERTIFICATES)
+    };
+    let gdm = FakeGdm::with_card(false, right_pin(), card);
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let backend = backend(
+        Reauth::smartcard(Source::with_manager(&gdm.manager, true)),
+        &helpers,
+    );
+    let mut ticket = conversation(&backend, 1);
+    let query = challenge(&ticket);
+    assert_eq!(query.messages[0].text, "Smartcard PIN: ");
+    assert_eq!(query.choices, None);
+    reply(query, 1, "4711");
+    assert!(outcome(&mut ticket).authenticated());
     assert_eq!(helpers.load(Ordering::SeqCst), 0, "the private helper ran");
     backend.shutdown();
 }
