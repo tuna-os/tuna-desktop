@@ -1157,6 +1157,10 @@ on every push. The repository variable `CI_PROOF_LANES_AT` moves them:
 |---|---|---|---|
 | unset or `pull_request` | `check` + selected proof lanes | `check` + `gtk-shell-smoke` | every lane |
 | `merge_group` | `check` + `gtk-shell-smoke` | `check` + the lanes the group's diff against `main` selects | every lane |
+| `main` | `check` + `gtk-shell-smoke` | `check` + `gtk-shell-smoke` | every lane |
+
+A push to `main` runs every lane at most once in 3 hours; the nightly covers the
+rest.
 
 Drafts and lower pull requests in a stack run `check` alone in both modes.
 
@@ -1176,5 +1180,12 @@ hours for `journey` with `marlin-vm`), so keep the queue's check timeout
 (5 h) and build concurrency (4). Set the variable back to `pull_request` to
 return to per-push proof lanes; no workflow change is needed.
 
-Turn it on with `gh variable set CI_PROOF_LANES_AT --body merge_group`.
+`main` is in use since 2026-12-22. No ruleset requires `proof-lanes`, so in the
+merge group a red lane did not stop a merge, but each group held about 30 jobs
+on the shared runners. What it costs: a broken lane shows on `main` up to 3
+hours later, and the run covers several merges. If `proof-lanes` becomes a
+required check, set the variable back to `merge_group` first.
+
+Turn it on with `gh variable set CI_PROOF_LANES_AT --body main` (or
+`merge_group`).
 Off: `gh variable delete CI_PROOF_LANES_AT`.

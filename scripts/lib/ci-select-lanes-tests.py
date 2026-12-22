@@ -1194,6 +1194,9 @@ class WorkflowSync(unittest.TestCase):
         self.assertEqual(step["env"]["PROOF_LANES_AT"], "${{ vars.CI_PROOF_LANES_AT }}")
         self.assertEqual(step["env"]["MERGE_GROUP_BASE_SHA"], "${{ github.event.merge_group.base_sha }}")
         self.assertIn('if [ "$PROOF_LANES_AT" = merge_group ]; then', step["run"])
+        # `main`: the pull request runs the queue's battery too, and the
+        # group falls through to the selector's own fast battery.
+        self.assertIn('if [ "$PROOF_LANES_AT" = main ] && [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DRAFT" != true ]; then', step["run"])
         self.assertIn("scripts/ci-select-lanes --event merge_group >>", step["run"])
         self.assertIn('scripts/ci-select-lanes --event pull_request --changed - --base "$MERGE_GROUP_BASE_SHA"', step["run"])
         # The stack and draft decisions come first: a draft or a lower

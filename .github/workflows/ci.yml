@@ -139,7 +139,8 @@ jobs:
           STACK_BASE_SHA: ${{ github.event.pull_request.stack.base.sha }}
           # Where the proof lanes run (repository variable, docs/ci-runners.md):
           # unset or `pull_request` keeps them on every pull request push;
-          # `merge_group` runs them once per queued pull request instead.
+          # `merge_group` runs them once per queued pull request instead;
+          # `main` leaves them to the push battery on main and the nightly.
           PROOF_LANES_AT: ${{ vars.CI_PROOF_LANES_AT }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -176,6 +177,15 @@ jobs:
           # cancelled by the next push after ~95 runner-minutes); the queue
           # builds each pull request once. The push to main still runs every
           # lane.
+          # CI_PROOF_LANES_AT=main: the pull request and the merge group both
+          # run the fast battery. On 2026-12-22 a group ran about 30 jobs and
+          # over 200 runner-minutes, most of them for lanes no ruleset
+          # requires, and they held the runners that ci-gate waited for.
+          if [ "$PROOF_LANES_AT" = main ] && [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DRAFT" != true ]; then
+            echo "CI_PROOF_LANES_AT=main: the merge queue's battery here; proof lanes run on main" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            scripts/ci-select-lanes --event merge_group >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$PROOF_LANES_AT" = merge_group ]; then
             if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DRAFT" != true ]; then
               echo "CI_PROOF_LANES_AT=merge_group: the merge queue's battery here; proof lanes run in the merge group" | tee -a "$GITHUB_STEP_SUMMARY" >&2
