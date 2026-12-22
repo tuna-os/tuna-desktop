@@ -3,23 +3,32 @@
 Tuna Desktop has three window layouts. GNOME Shell 51 has only the
 first.
 
-| Mode | Setting | Default | Status |
-| --- | --- | --- | --- |
-| Floating (GNOME 51) | none | on | parity target |
-| Scrolling (niri, PaperWM) | `org.tuna.shell.strip enabled` | off | shipped, see [niri-parity.md](niri-parity.md) |
-| Mosaic (GNOME Design) | `org.tuna.shell.mosaic enabled` | off | experiment, first slice |
+| Mode | `org.tuna.shell.wm layout-mode` | Status |
+| --- | --- | --- |
+| Floating (GNOME 51) | `windowed` (default) | parity target |
+| Scrolling (niri, PaperWM) | `scrolling` | shipped, see [niri-parity.md](niri-parity.md) |
+| Mosaic (GNOME Design) | `mosaic` | experiment, first slice |
 
-Scrolling takes precedence. While `org.tuna.shell.strip enabled` is on,
-Mosaic does nothing. It takes over again when scrolling is turned off.
+Super+Shift+T and the Quick Settings "Scrolling" toggle switch to
+scrolling, and from it back to the layout before it. The compositor keeps
+that layout in `previous-layout-mode`, so this works after a new login too.
+
+`layout-mode` replaced two keys, `org.tuna.shell.strip enabled` and
+`org.tuna.shell.mosaic enabled` (#2039). When the compositor starts it
+moves a value the user set in either to `layout-mode`, then resets the old
+keys. If both were on the layout is `scrolling`, which took precedence,
+and Mosaic is the layout to go back to. A `layout-mode` already set wins.
+The schemas `org.tuna.shell.strip.deprecated` and
+`org.tuna.shell.mosaic.deprecated` exist only for this.
 
 ## Mosaic
 
 ```sh
-gsettings set org.tuna.shell.mosaic enabled true
+gsettings set org.tuna.shell.wm layout-mode mosaic
 ```
 
-The compositor reads the key live. Turning it off leaves every window
-where it is, floating.
+The compositor reads the key live. Going back to `windowed` leaves every
+window where it is, floating.
 
 ### Overflow policy
 
@@ -172,16 +181,26 @@ Mosaic arranges the active workspace's windows that are:
 Maximized, tiled and fullscreen windows are left alone, and so are
 dialogs. A dialog keeps floating over its parent: when Mosaic moves the
 parent, its dialogs move with it. Each window's size is the size it last
-committed. The work area is the primary output's, and only windows lying
-mostly on the primary output take part. Windows on other outputs are left
-where they are.
+committed.
+
+Each output is laid out separately: its own work area, window order and
+overflow, for the windows lying mostly on it. A window moved to another
+output becomes the newest there. A maximized or fullscreen window holds
+only its own output's layout. When an output is unplugged its windows join
+the layout of the output they move to, in the order they had. Plugged back
+in, it gets its windows, their order and the overflowing window that was
+in front back. Workspaces are not per output: under GNOME's default
+`workspaces-only-on-primary`, windows on the other outputs are on every
+workspace, so `new-workspace` moves none of them and their overflow floats
+as under `transient`. With workspaces spanning all outputs it applies on
+each one.
 
 The layout reruns when any of these changes:
 
 - the set of windows;
 - a window's size;
 - the active workspace;
-- the work area.
+- the output's work area.
 
 A window floats centred over the work area when it starts to overflow.
 After that it stays where it is, or where the user drags it, until it
@@ -193,9 +212,11 @@ back into its place, and a resized one is laid out at its new size. The
 compositor
 logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `TUNA_COMPOSITOR_STATE`, the state file has a `mosaic` object with
-`enabled`, `active`, `work_area`, `tiled` and `overflow`, with
+`enabled` (also true while scrolling, if Mosaic is the layout before it),
+`active`, `work_area`, `tiled` and `overflow`, with
 `overflow_policy` and `moved` (each window `new-workspace` moved, and the
-workspace it returns to).
+workspace it returns to). The layout fields there are the primary
+output's; `outputs` has the same ones for every output, by name.
 
 ### Proofs
 
@@ -205,7 +226,9 @@ workspace it returns to).
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
     overflow window, and does nothing in scroll mode. Dialogs move with
-    their parent, and a window on a second output stays there. Both
+    their parent. Two outputs are laid out separately, through hotplug and
+    a change of primary; CI's `desktop-proofs` job records those tests as
+    `G-MOSAIC-OUTPUTS` and `G-MOSAIC-HOTPLUG`. Both
     overflow policies are covered, with the 200 ms debounce, the way back
     and renumbered workspaces.
 - **Nested proof.**
@@ -217,7 +240,8 @@ workspace it returns to).
   rest grow back, then opens the four windows of #1721 forward and in
   reverse. Last, it sets `overflow` to `new-workspace`: a window that does
   not fit, then a maximized and a fullscreen one, each go to their own
-  workspace and come back. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
+  workspace and come back. It starts from a profile with both old
+  `enabled` keys on. It records `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
   `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
   `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
   `G-MOSAIC-NEW-WORKSPACE` and `G-MOSAIC-COVER-WORKSPACE` in
@@ -230,7 +254,8 @@ workspace it returns to).
 - The keyboard cannot move windows within the mosaic.
 - Windows snap to their new positions with no animation.
 - A tiled window the user drags by hand drops back into its place.
-- Only the primary output is arranged.
+- Several outputs are proven on synthetic outputs only, not yet in a live
+  session.
 - No transient stash at the screen edge, and no rule that only one
   transient window can be in the foreground. Several overflowing windows
   open centred on top of one another.
@@ -254,10 +279,9 @@ workspace it returns to).
 5. **Smarter shrinking.** Shrink the least recently used windows first,
    and use the app's preferred width range (mutter!5520) once it
    settles.
-6. **Per-output layouts.** Lay out each output separately. This pairs with
-   workspaces per monitor.
-7. **Quick Settings toggle.** Add one beside Scrolling. Turn the three
-   modes into one enum key once scroll mode's own work settles.
+6. **Workspaces per monitor.** Pair the per-output layouts with a
+   workspace set for each output.
+7. **Quick Settings toggle.** Add one beside Scrolling.
 8. **WindowManager split.** Move Mosaic onto the layout seam that #649
    creates.
 

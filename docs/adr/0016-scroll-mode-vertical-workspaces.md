@@ -1,4 +1,4 @@
-# ADR 0015: Scroll mode stacks workspaces vertically
+# ADR 0016: Scroll mode stacks workspaces vertically
 
 - Status: Proposed (#1669); owner decision pending
 - Date: 2026-12-21

@@ -837,14 +837,21 @@
 #                    column 10px out, behind it; 'ring' and 'none' live
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
-#   G-SCROLL-SETTING org.tuna.shell.strip enabled moves the session live;
+#   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
 #                    Super+Shift+T and the Scrolling toggle write it
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still
 #                    open the overview (#1648)
+#   G-SCROLL-SWIPE-FINGERS strip-swipe-fingers gives the strip four-finger
+#                    sideways swipes, or none, live (#2028)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
+#                    and Super+Shift+-/= by a tenth, Super+Ctrl+F expands a
+#                    column, Super+Ctrl+C centers the whole columns,
+#                    Super+Ctrl+Shift+R and Super+Ctrl+R step and reset
+#                    the height
 #   G-SCROLL-TABS    Super+W tabs the focused column (niri Mod+W), its
 #                    focused window stays the shown tab, it survives
 #                    Super+Shift+T, and clicking a segment of the tab
@@ -863,7 +870,7 @@
 #               switch-applications; the three test windows are three apps), and
 #               releasing Alt focuses the highlighted one
 #   G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK,
-#   G-SOUND-ALERT-THEME
+#   G-QS-MIC-FEEDBACK, G-SOUND-ALERT-THEME
 #               bells, input-feedback-sounds, slider feedback and the alert
 #               sound chosen in GNOME Settings (#353, #1733);
 #               see scripts/lib/tuna-sound-alerts-proof.sh, which
@@ -1221,6 +1228,7 @@ PERMISSIONS_PID=""
 DATEMENU_STUB_PID=""
 INHIBITOR_PID=""
 SCROLL_PROBE_PID=""
+SIZES_PIDS=""
 SET_FONTS_PID=""
 HOT_CORNER_PID=""
 OCCLUSION_PIDS=""
@@ -1248,6 +1256,7 @@ cleanup() {
         for am_pid in $AM_PIDS; do kill "$am_pid" 2>/dev/null || true; done
     fi
     if [ -n "$SCROLL_PROBE_PID" ]; then kill "$SCROLL_PROBE_PID" 2>/dev/null || true; fi
+    for sizes_pid in $SIZES_PIDS; do kill "$sizes_pid" 2>/dev/null || true; done
     if [ -n "$SET_FONTS_PID" ]; then kill "$SET_FONTS_PID" 2>/dev/null || true; fi
     if [ -n "$HOT_CORNER_PID" ]; then kill "$HOT_CORNER_PID" 2>/dev/null || true; fi
     if [ -n "$A11Y_INPUT_PID" ]; then kill "$A11Y_INPUT_PID" 2>/dev/null || true; fi
@@ -1403,7 +1412,7 @@ fail() {
 extension_broker_gate() {
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --test broker -- --test-threads=1 ||
         fail G-EXTENSION-BROKER "the standalone broker lifecycle or notification-link integration test failed"
-    pass G-EXTENSION-BROKER "the standalone broker restarts pre-Hello extensions and routes notifications and their actions"
+    pass G-EXTENSION-BROKER "the standalone broker withholds revoked capabilities, restarts pre-Hello extensions and routes notifications and their actions"
 }
 
 showing() {
@@ -1989,7 +1998,7 @@ fi
 tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'no-preference'
 # Tuna Desktop's own keys (scroll mode, #1497) for the compositor and shell
 # under test, whether or not the host has the package's schema installed.
-if ! gsettings range org.tuna.shell.strip focus-indicator >/dev/null 2>&1; then
+if ! gsettings range org.tuna.shell.wm layout-mode >/dev/null 2>&1; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
     glib-compile-schemas --strict "$ARTIFACTS/schemas"

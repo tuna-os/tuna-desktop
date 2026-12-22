@@ -1599,8 +1599,8 @@ pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel up focu
 strip_swipe_sequence=40
 strip_swipe() {
     strip_swipe_sequence=$((strip_swipe_sequence + 1))
-    printf '{"phase":"%s","dx":%s,"dy":%s,"time":%s,"sequence":%s}\n' \
-        "$1" "$2" "$3" "$4" "$strip_swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+    printf '{"phase":"%s","dx":%s,"dy":%s,"time":%s,"fingers":%s,"sequence":%s}\n' \
+        "$1" "$2" "$3" "$4" "${5:-3}" "$strip_swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
     mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
     cstate ".proof_swipe_sequence == $strip_swipe_sequence" "strip swipe phase $strip_swipe_sequence" 5 ||
         fail G-SCROLL-SWIPE "the compositor never read synthetic swipe phase $strip_swipe_sequence"
@@ -1646,6 +1646,52 @@ cstate '.overview_open and .session_mode == "scroll"' "four fingers up" ||
 xdotool key Escape
 cstate '.overview_open == false' "overview closed after four fingers" || fail G-SCROLL-SWIPE "overview did not close"
 pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically; four fingers open the overview"
+# strip-swipe-fingers (#2028): the sideways swipe that scrolls the strip.
+# With any other count, or 'disabled', GNOME's workspace tracker takes the
+# swipe and the strip stays where it is; held still and lifted under half
+# way, that returns to the same workspace.
+strip_fingers_start() {
+    tuna_gsettings_set org.tuna.shell.strip strip-swipe-fingers "$1"
+    cstate ".strip_swipe_fingers == $2" "strip-swipe-fingers $1" 10 ||
+        fail G-SCROLL-SWIPE-FINGERS "the compositor did not follow strip-swipe-fingers $1"
+    for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+    cstate ".focused == $swipe_first and .strip_offset == 0 and .strip_view == 0" "strip at its start for $1" ||
+        fail G-SCROLL-SWIPE-FINGERS "the strip is not at its start before the $1 swipes"
+}
+# strip_fingers_still SETTING FINGERS TIME: the swipe leaves the strip alone.
+strip_fingers_still() {
+    strip_swipe begin 0 0 "$3" "$2"
+    strip_swipe update -150 0 "$(($3 + 10))"
+    cstate ".touchpad_swipe.active and .touchpad_swipe.fingers == $2 and .touchpad_swipe.orientation == \"horizontal\" and (.strip_swipe | not) and .strip_offset == 0 and .strip_view == 0" "$2 fingers leave the strip with $1" ||
+        fail G-SCROLL-SWIPE-FINGERS "a $2-finger sideways swipe scrolled the strip with strip-swipe-fingers $1"
+    strip_swipe end 0 0 "$(($3 + 600))"
+    cstate "(.touchpad_swipe.active | not) and .strip_offset == 0 and .focused == $swipe_first and .active_workspace == $swipe_ws" "$2 fingers lifted with $1" ||
+        fail G-SCROLL-SWIPE-FINGERS "a $2-finger sideways swipe moved the strip or focus with strip-swipe-fingers $1"
+}
+cstate ".focused == $full_column" "focus back before the finger settings" ||
+    fail G-SCROLL-SWIPE-FINGERS "focus did not return to column $full_column after the overview closed"
+strip_fingers_start four 4
+strip_fingers_still four 3 44000
+strip_swipe begin 0 0 45000 4
+strip_swipe update -150 0 45010
+cstate ".strip_swipe and .touchpad_swipe.fingers == 4 and .strip_offset > 100 and .strip_view == .strip_offset and .active_workspace == $swipe_ws" "view follows four fingers" ||
+    fail G-SCROLL-SWIPE-FINGERS "a four-finger left swipe did not scroll the strip with strip-swipe-fingers four"
+strip_swipe end 0 0 45600
+strip_fingers_start disabled null
+strip_fingers_still disabled 3 46000
+strip_fingers_still disabled 4 47000
+# Back to the default, whose flick lands on the same column as before.
+tuna_gsettings_reset org.tuna.shell.strip strip-swipe-fingers
+cstate '.strip_swipe_fingers == 3' "strip-swipe-fingers default" 10 ||
+    fail G-SCROLL-SWIPE-FINGERS "the compositor did not follow the strip-swipe-fingers reset"
+strip_swipe begin 0 0 48000
+strip_swipe update -150 0 48010
+strip_swipe update -150 0 48020
+strip_swipe end 0 0 48020
+cstate "(.strip_swipe | not) and .focused == $full_column and .strip_offset > 0" "default flick" ||
+    fail G-SCROLL-SWIPE-FINGERS "three fingers did not scroll the strip after strip-swipe-fingers was reset"
+strip_whole "column whole after the finger settings" || fail G-SCROLL-SWIPE-FINGERS "the swipe-focused column is not whole"
+pass G-SCROLL-SWIPE-FINGERS "strip-swipe-fingers four scrolls the strip with four fingers and not three, disabled with neither, live; the default is three"
 # niri's Mod+F maximize-column and Mod+C center-column (#1648). Closing
 # the overview gives focus back asynchronously ("overview focus
 # restored"), so wait for the column the swipe snapped to before reading
@@ -1664,6 +1710,90 @@ strip_whole "Super+C column whole" || fail G-SCROLL-FULL-CENTER "Super+C left th
 cstate "((.focused_rect[0] + .focused_rect[2] / 2 - $((WIDTH / 2))) | fabs) <= 1 or .strip_offset == 0 or .focused_rect[0] + .focused_rect[2] == $((WIDTH - 16))" "Super+C centered" ||
     fail G-SCROLL-FULL-CENTER "Super+C did not center the column within the strip's ends"
 pass G-SCROLL-FULL-CENTER "Super+F toggles the focused column's full width and Super+C centers it, as niri's Mod+F and Mod+C"
+# niri's remaining width and height binds (#1666), on three columns of the
+# gate's own right of the focused one: P1 and P2 at the 1/3 preset, P3 at
+# the default half, too wide to be whole beside them. The height preset
+# leaves P2 235px, so their lists may shrink below the usual 150px: header,
+# title and list would need about 230px, too close for another font.
+sizes_third=$(((WIDTH - 16) / 3 - 16))
+sizes_even=$(((HEIGHT - 32 - 3 * 16) / 2))
+sizes_count="$(jq '.windows | length' "$CSTATE")"
+sizes_ids=""
+SIZES_PIDS=""
+for sizes_n in 1 2 3; do
+    WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_LIST_HEIGHT=50 "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Sizes $sizes_n" '#613583' >"$ARTIFACTS/scroll-sizes-$sizes_n.log" 2>&1 &
+    SIZES_PIDS="$SIZES_PIDS $!"
+    cstate "(.windows | length) == $((sizes_count + sizes_n)) and .focused != $full_column and (.focused | IN(${sizes_ids:-null}) | not)" "sizes column $sizes_n" ||
+        fail G-SCROLL-SIZES "column $sizes_n of the gate did not map with focus"
+    sizes_ids="${sizes_ids:+$sizes_ids, }$(jq .focused "$CSTATE")"
+done
+sizes_p1="${sizes_ids%%,*}"
+sizes_p2="${sizes_ids#*, }"
+sizes_p2="${sizes_p2%%,*}"
+# $1, a jq condition over P1's and P2's rectangles as $a and $b, holds
+# once the view has settled.
+sizes_are() {
+    cstate "((.strip_view - .strip_offset) | fabs) < 0.1 and
+        ([.windows[] | select(.id == $sizes_p1) | .rect][0] as \$a |
+         [.windows[] | select(.id == $sizes_p2) | .rect][0] as \$b | $1)" "$2" 10 && return 0
+    fail G-SCROLL-SIZES "$3: $(jq -c '[.focused, .strip_offset, [.windows[] | [.id, .rect]]]' "$CSTATE")"
+}
+sizes_focus() {
+    xdotool key "super+$1"
+    cstate ".focused == $2" "sizes column focused" || fail G-SCROLL-SIZES "Super+$1 did not focus column $2"
+}
+sizes_focus Left "$sizes_p2"
+sizes_focus Left "$sizes_p1"
+xdotool key super+alt+r
+sizes_are "\$a[2] == $sizes_third" "P1 a third" "Super+Alt+R did not make P1 a third wide"
+sizes_focus Right "$sizes_p2"
+xdotool key super+alt+r
+sizes_are "\$b[2] == $sizes_third" "P2 a third" "Super+Alt+R did not make P2 a third wide"
+sizes_focus Left "$sizes_p1"
+sizes_are "\$a[0] == 16 and \$b[0] == $((sizes_third + 32))" "P1 at the left edge" "P1 and P2 are not at the left edge"
+# set-column-width by a tenth of the work area.
+xdotool key super+equal
+sizes_are "\$a[2] == $((sizes_third + WIDTH / 10))" "wider" "Super+= did not widen the column by a tenth"
+xdotool key super+minus
+sizes_are "\$a[2] == $sizes_third" "narrower" "Super+- did not narrow the column by a tenth"
+# expand-column-to-available-width, from a view drifted left by an eighth:
+# P1 takes what P2 leaves and goes back to the left edge, so P2 stays whole.
+xdotool key super+bracketleft
+sizes_are "\$a[0] == $((16 + WIDTH / 8)) and \$a[2] == $sizes_third" "drifted" "Super+[ did not drift the view"
+xdotool key super+ctrl+f
+sizes_are "\$a[0] == 16 and \$a[2] == $((WIDTH - 48 - sizes_third)) and \$b[0] + \$b[2] == $((WIDTH - 16)) and \$b[2] == $sizes_third" "expanded" \
+    "Super+Ctrl+F did not expand the column to the width its whole neighbor leaves"
+# center-visible-columns: P1 and P2, both a third again, move from the left
+# edge to equal margins. Super+R wraps to the first preset.
+xdotool key super+r
+sizes_are "\$a[0] == 16 and \$a[2] == $sizes_third" "P1 a third again" "Super+R did not wrap to the first preset"
+xdotool key super+ctrl+c
+sizes_are "((\$a[0] - $(((WIDTH - 2 * sizes_third - 16) / 2))) | fabs) <= 1 and \$b[0] == \$a[0] + $((sizes_third + 16))" "group centered" \
+    "Super+Ctrl+C did not center the two whole columns together"
+scrot "$ARTIFACTS/24k-scroll-centered-group.png" >/dev/null
+# Heights need a shared column: P1 takes P2 in, then sends it out again.
+xdotool key super+i
+sizes_are "\$a[0] == \$b[0] and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "shared column" "Super+I did not make an evenly shared column"
+xdotool key super+shift+equal
+sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10)) and \$a[3] + \$b[3] == $((2 * sizes_even))" "taller" "Super+Shift+= did not grow the window by a tenth"
+xdotool key super+shift+minus
+sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "shorter" "Super+Shift+- did not shrink the window by a tenth"
+# switch-preset-window-height: past the even half is 2/3 of the work area.
+xdotool key super+ctrl+shift+r
+sizes_are "\$a[3] == $(((HEIGHT - 32 - 16) * 2 / 3 - 16)) and \$a[3] + \$b[3] == $((2 * sizes_even))" "height preset" "Super+Ctrl+Shift+R did not step to the next height preset"
+xdotool key super+ctrl+r
+sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset" "Super+Ctrl+R did not reset the window's height"
+xdotool key super+o
+sizes_are "\$b[0] == \$a[0] + \$a[2] + 16 and \$a[3] == $((HEIGHT - 64)) and \$b[3] == $((HEIGHT - 64))" "column split" "Super+O did not send P2 out again"
+# Close them and leave the strip as the gate found it.
+for sizes_pid in $SIZES_PIDS; do kill "$sizes_pid" 2>/dev/null || true; done
+SIZES_PIDS=""
+cstate "(.windows | length) == $sizes_count and .focused == $full_column" "sizes columns closed" ||
+    fail G-SCROLL-SIZES "closing the gate's columns did not return focus to column $full_column"
+xdotool key super+c
+strip_whole "focused column whole after the sizes gate" || fail G-SCROLL-SIZES "the focused column is not whole after the gate"
+cstate ".focused_rect[2] == $full_before" "width kept" || fail G-SCROLL-SIZES "the gate changed another column's width"
+pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets and Super+Ctrl+R resets the height"
 # niri's Mod+W tabbed display (#1667): the focused window stays the shown
 # tab, and the display survives a Super+Shift+T round trip.
 xdotool key super+w
@@ -1803,29 +1933,29 @@ pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus,
 sleep 1
 
 # The scroll-mode setting (#1492, #1497): Super+Shift+T saved its last
-# flip in org.tuna.shell.strip enabled; the key moves the session live,
+# switch in org.tuna.shell.wm layout-mode; the key moves the session live,
 # and Quick Settings' "Scrolling" toggle shows it and sets it.
-strip_key() {
+layout_key() {
     end=$(($(date +%s) + 5))
-    until [ "$(gsettings get org.tuna.shell.strip enabled)" = "$1" ]; do
+    until [ "$(gsettings get org.tuna.shell.wm layout-mode)" = "'$1'" ]; do
         [ "$(date +%s)" -lt "$end" ] || return 1
         sleep 0.2
     done
 }
-strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.strip enabled)"
-tuna_gsettings_set org.tuna.shell.strip enabled true
+layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.wm layout-mode)"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
 cstate '.session_mode == "scroll"' "scroll from the key" ||
-    fail G-SCROLL-SETTING "setting org.tuna.shell.strip enabled did not enter scroll mode"
-tuna_gsettings_set org.tuna.shell.strip enabled false
+    fail G-SCROLL-SETTING "layout-mode scrolling did not enter scroll mode"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
 cstate '.session_mode == "gnome"' "floating from the key" ||
-    fail G-SCROLL-SETTING "clearing org.tuna.shell.strip enabled did not leave scroll mode"
+    fail G-SCROLL-SETTING "layout-mode windowed did not leave scroll mode"
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scrolling.json" 20 --press "Scrolling" ||
     fail G-SCROLL-SETTING "could not press the Scrolling quick-settings toggle"
 cstate '.session_mode == "scroll"' "scroll from quick settings" ||
     fail G-SCROLL-SETTING "the Scrolling toggle did not enter scroll mode"
-strip_key true || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
+layout_key scrolling || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
 sleep 1
 scrot "$ARTIFACTS/24o-scroll-quick-settings.png" >/dev/null
 xdotool key Escape
@@ -1833,8 +1963,8 @@ sleep 0.5
 xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating after the toggle" ||
     fail G-SCROLL-SETTING "Super+Shift+T did not leave scroll mode after the toggle"
-strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
-pass G-SCROLL-SETTING "org.tuna.shell.strip enabled moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
+layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
+pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
 sleep 1
 
 # GNOME's workspace switcher popup: a dark pill above the bottom edge
