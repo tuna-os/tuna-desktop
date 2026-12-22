@@ -262,6 +262,8 @@ for every output, by name.
   not fit, then a maximized and a fullscreen one, each go to their own
   workspace and come back. Then it closes one of two windows with
   animations on, under Reduced Motion, and with `enable-animations` off.
+  It freezes animation time for each close (`TUNA_ANIMATION_CLOCK`), so
+  a slow machine cannot miss the spring.
   It starts from a profile with both old `enabled` keys on. It records
   `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
   `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,

@@ -55,6 +55,10 @@ use smithay::utils::{IsAlive, Logical, Rectangle, Size};
 use smithay::wayland::seat::WaylandFocus;
 
 use super::{committed_size, SessionMode, WindowLayout, WindowManager};
+use crate::animation::ColumnSpring;
+use crate::mosaic_layout::{self, Rect, Tile};
+use crate::state::WindowUpdate;
+use crate::State;
 
 /// The smallest size Mosaic shrinks a window to, whatever smaller
 /// minimum its client allows: GNOME's HIG treats 360 px as the narrowest
@@ -66,10 +70,6 @@ pub const STASH_WIDTH: i32 = 256;
 
 /// The gap between stashed slots, and between them and the work area.
 const STASH_GAP: i32 = 8;
-use crate::animation::ColumnSpring;
-use crate::mosaic_layout::{self, Rect, Tile};
-use crate::state::WindowUpdate;
-use crate::State;
 
 /// Where a window goes when Mosaic has no room for it
 /// (`org.tuna.shell.mosaic overflow`, #2177).
