@@ -259,7 +259,11 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
   window's height from its top or bottom inside a shared column; the topmost
   window's top edge does nothing (`interactive_resize_update`). The strip
   keeps GNOME's modifier and buttons rather than niri's fixed Mod+RMB, so
-  the two modes agree.
+  the two modes agree. Two such pointer presses on one window within 400ms
+  are a double click, as in niri, counting the edges both share: a left or
+  right edge toggles the column's full width, a top or bottom edge (the
+  topmost window's top included) resets the window's height as Super+Ctrl+R
+  does, and a corner does both.
 
 As in niri, Super+Ctrl+F and Super+Ctrl+C count a column as whole only a gap
 or more from each edge of the view, and do nothing when the focused column is
@@ -267,9 +271,8 @@ not. With `center-focused-column "always"`, Super+Ctrl+F gives full width and
 Super+Ctrl+C does nothing.
 
 Remaining differences: a lone window stays full height (niri lets a vertical
-resize or a height preset shorten it); a double click on a resize edge does
-not reset the height or toggle full width
-([#1666](https://github.com/tuna-os/tuna-desktop/issues/1666)); centering
+resize or a height preset shorten it,
+[#1666](https://github.com/tuna-os/tuna-desktop/issues/1666)); centering
 stops at the strip's ends; the dragged window keeps its
 slot until the drop instead of leaving the layout, so both sides of that slot
 name it; drop bars are 8px rather than niri's 300px hint areas; dialogs cannot
@@ -288,8 +291,8 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | --- | --- | --- | --- |
 | Touchpad | three fingers: view (sideways), workspaces (up/down); four: overview | same, with the differences above | [#1648](https://github.com/tuna-os/tuna-desktop/issues/1648) |
 | Wheel | plain scrolling to the client; Mod+wheel binds | same | [#1652](https://github.com/tuna-os/tuna-desktop/issues/1652) |
-| Column widths | Mod+R / Mod+Shift+R presets, Mod+F full width, Mod+Minus/Equal ±10%, Mod+Ctrl+F expand, double click on a side edge toggles full width | presets, Super+F, Super+Minus/Equal, Super+Ctrl+F; no double-click edge action | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666) |
-| Window heights | Mod+Ctrl+Shift+R presets, Mod+Ctrl+R reset, Mod+Shift+Minus/Equal, double-click edge resets | Super+Ctrl+Shift+R presets, Super+Ctrl+R reset, Super+Shift+Minus/Equal, pointer resize, all in shared columns only (a lone window stays full height); no double-click edge resets | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666) |
+| Column widths | Mod+R / Mod+Shift+R presets, Mod+F full width, Mod+Minus/Equal ±10%, Mod+Ctrl+F expand, double click on a side edge toggles full width | presets, Super+F, Super+Minus/Equal, Super+Ctrl+F, double click on a side edge toggles full width | done |
+| Window heights | Mod+Ctrl+Shift+R presets, Mod+Ctrl+R reset, Mod+Shift+Minus/Equal, double-click edge resets | Super+Ctrl+Shift+R presets, Super+Ctrl+R reset, Super+Shift+Minus/Equal, pointer resize, double-click edge resets, all in shared columns only (a lone window stays full height) | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666) |
 | Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C, Super+Ctrl+C, clamped to the strip's ends; `center-focused-column` as a setting; no `always-center-single-column` | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666), [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
 | Layout options | presets, default width, gaps, struts, focus-follows-mouse `max-scroll-amount` | presets, default width and gaps in `org.tuna.shell.strip`; no struts; the strip keeps click focus, so no scroll limit | [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
 | Consume / expel | Mod+[ / Mod+], Mod+, / Mod+. | same | done |

@@ -126,6 +126,7 @@ mod focus_selection;
 pub mod fprintd;
 pub mod frame_timing;
 pub mod gdm_reauth;
+pub mod gpu_reset;
 mod grid_trace;
 pub mod icc;
 pub mod idle_monitor;
