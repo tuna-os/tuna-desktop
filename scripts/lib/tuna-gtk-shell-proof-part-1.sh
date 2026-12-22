@@ -3753,6 +3753,11 @@ pass G-GL-WINDOW "a GL-rendered GTK window maps and paints"
 
 wayland_info_gate
 
+# A hung Wayland app's "not responding" dialog (P-WM-11, #1035).
+close_dialog_gate
+# Its clicks left the pointer over the desktop: park it again.
+xdotool mousemove --window "$WID" $((WIDTH - 2)) $((HEIGHT - 2))
+
 # X11 by default (#59/#219): the shell advertises reserved sockets; the
 # first real X11 connection starts the server and maps that queued client.
 if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then

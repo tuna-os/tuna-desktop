@@ -53,6 +53,7 @@ gtk-shell	assertions.txt	G-CAPTURE-REVOKE
 gtk-shell	assertions.txt	G-CENTER-NEW-WINDOWS
 gtk-shell	assertions.txt	G-CLIPBOARD-PERSIST
 gtk-shell	assertions.txt	G-CLOCK-DAMAGE
+gtk-shell	assertions.txt	G-CLOSE-DIALOG
 gtk-shell	assertions.txt	G-CTRL-ALT-TAB
 gtk-shell	assertions.txt	G-CURSOR-FRAME
 gtk-shell	assertions.txt	G-CURSOR-SCALE
@@ -835,6 +836,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-CAPTURE-REVOKE
 tuna-deb-installed-proof	controls/assertions.txt	G-CENTER-NEW-WINDOWS
 tuna-deb-installed-proof	controls/assertions.txt	G-CLIPBOARD-PERSIST
 tuna-deb-installed-proof	controls/assertions.txt	G-CLOCK-DAMAGE
+tuna-deb-installed-proof	controls/assertions.txt	G-CLOSE-DIALOG
 tuna-deb-installed-proof	controls/assertions.txt	G-CTRL-ALT-TAB
 tuna-deb-installed-proof	controls/assertions.txt	G-CURSOR-FRAME
 tuna-deb-installed-proof	controls/assertions.txt	G-CURSOR-SCALE

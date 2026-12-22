@@ -647,6 +647,18 @@ still open, and a second Escape closes it. The steps and pixel samples are
 in `search-keynav-{steps,pixels}.txt`. The navigation itself is St's
 `navigate_focus`, unit-tested in `crates/shell-gtk/src/search_nav.rs`.
 
+`scripts/tuna-gtk-shell-proof --close-dialog-only --artifacts DIR` runs
+G-CLOSE-DIALOG (#1035, P-WM-11), GNOME 51's "not responding" dialog for a
+Wayland app. A libadwaita window must answer its pings for 8 s of pointer
+motion with no dialog. Held with SIGSTOP, it must get the dialog with Force
+Quit and Wait. A pointer click on Wait must hide the dialog and leave the app
+running, the dialog must come back while the app is still hung, and a click
+on Force Quit must end the app with SIGKILL and close its window.
+`close-dialog-{wait,force-quit}.png` in DIR show the dialog both times. The
+slice takes about half a minute; CI runs the gate in the full proof (part 1),
+from the source build and from the installed `.deb`. G-X11-PING, also in
+part 1, covers an X11 app's `_NET_WM_PING`.
+
 `scripts/tuna-gtk-shell-proof --subsurface-only --artifacts DIR` runs
 G-SUBSURFACE-STACKING: `tuna-subsurface-client` (a compositor example)
 maps an opaque red 400x300 window with an opaque green subsurface placed
