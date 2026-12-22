@@ -80,6 +80,8 @@ pub struct ScaledSurface {
     /// Only the pixels inside this rectangle are drawn (a workspace
     /// miniature's own bounds).
     clip: Option<Rectangle<i32, Physical>>,
+    /// Its window's modal-dim multiplier, applied by the scene's draw.
+    brightness: f32,
 }
 
 impl ScaledSurface {
@@ -90,7 +92,19 @@ impl ScaledSurface {
             placement,
             mipmap: None,
             clip: None,
+            brightness: 1.0,
         }
+    }
+
+    /// Draw this surface dimmed: GNOME clones the window actor, its
+    /// `WindowDimmer` effect included.
+    pub fn dimmed(mut self, brightness: f32) -> Self {
+        self.brightness = brightness;
+        self
+    }
+
+    pub fn brightness(&self) -> f32 {
+        self.brightness
     }
 
     /// Draw only the part of this surface inside `clip` (absolute

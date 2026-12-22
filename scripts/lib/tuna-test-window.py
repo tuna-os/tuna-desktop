@@ -11,7 +11,9 @@ TUNA_TEST_POPOVER=1 the popover opens by itself once the window shows
 replaces the 640x420 default size, and TUNA_TEST_APP_ID the app id
 (tuna-test-<lowercased TITLE>); TUNA_TEST_FIXED=1 makes that size
 fixed (not resizable). TUNA_TEST_SOLID_BACKGROUND=1 leaves the list out,
-so COLOR fills everything below the header bar. TUNA_TEST_SCROLL_LOG=FILE appends
+so COLOR fills everything below the header bar. TUNA_TEST_LIST_HEIGHT=N
+replaces the list's 150px minimum height, for a window that must shrink
+further than that allows. TUNA_TEST_SCROLL_LOG=FILE appends
 "scroll DX DY" for every scroll the window receives. With TUNA_TEST_DRAG=LOG
 the big label starts a real GTK drag of its text and takes a drop of it,
 each step (drag-begin, drag-end, drag-cancel, drop) appended to LOG.
@@ -196,7 +198,8 @@ def build(loop):
         rows = Gtk.ListBox()
         for i in range(60):
             rows.append(Gtk.Label(label=f"Row {i}"))
-        scroller = Gtk.ScrolledWindow(min_content_height=150)
+        scroller = Gtk.ScrolledWindow(
+            min_content_height=int(os.environ.get("TUNA_TEST_LIST_HEIGHT", "150")))
         scroller.set_child(rows)
         box.append(scroller)
     if os.environ.get("TUNA_TEST_BOUNDS_MARKER") == "1":

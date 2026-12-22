@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests of scripts/tuna-drm-dual's checks (scripts/lib/drm_dual.py)
-and of the KMS readback's kernel ABI (scripts/lib/drm_kms_readback.py).
+and of the KMS readbacks (scripts/lib/drm_kms_readback.py's kernel ABI,
+scripts/lib/drm_cursor_plane.py for tuna-drm-smoke's D-CURSOR-PLANE).
 
 Each gate check runs on the passing shape and on what the old behaviour
 (or a regression of it) produces, which must fail. They do not
@@ -14,6 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
+import drm_cursor_plane as cursor  # noqa: E402
 import drm_dual as dual  # noqa: E402
 import drm_kms_readback as kms  # noqa: E402
 
@@ -26,6 +28,56 @@ def row(name, crtc, mode="1024x768", refresh=60, connection="connected", enabled
     return {"connector": name, "connection": connection, "crtc": crtc, "enabled": enabled,
             "active": active, "fb": fb if active else 0, "mode": mode if enabled else None,
             "refresh": refresh if enabled else None, "position": [0, 0]}
+
+
+# /sys/kernel/debug/dri/N/state on vkms with the cursor plane in use,
+# partly off the screen's top left.
+DEBUGFS_STATE = """\
+plane[33]: plane-0
+\tcrtc=crtc-0
+\tfb=44
+\t\tallocated by = tuna-compositor
+\t\tformat=XR24 little-endian (0x34325258)
+\t\tsize=1024x768
+\t\tlayers:
+\t\t\tsize[0]=1024x768
+\tcrtc-pos=1024x768+0+0
+\tsrc-pos=1024.000000x768.000000+0.000000+0.000000
+\trotation=1
+plane[35]: plane-1
+\tcrtc=crtc-0
+\tfb=46
+\t\tallocated by = tuna-compositor
+\t\tsize=512x512
+\tcrtc-pos=512x512-4+97
+\tsrc-pos=512.000000x512.000000+0.000000+0.000000
+crtc[37]: crtc-0
+\tenable=1
+\tactive=1
+\tplane_mask=3
+connector[39]: Virtual-1
+\tcrtc=crtc-0
+"""
+
+
+class CursorPlane(unittest.TestCase):
+    def test_reads_the_cursor_plane_not_the_primary(self):
+        self.assertEqual(cursor.cursor_planes([35], DEBUGFS_STATE),
+                         [{"plane": 35, "crtc": "crtc-0", "fb": 46, "position": [-4, 97]}])
+
+    def test_a_hidden_plane_has_no_framebuffer(self):
+        hidden = DEBUGFS_STATE.replace("\tcrtc=crtc-0\n\tfb=46", "\tcrtc=(null)\n\tfb=0")
+        self.assertEqual(cursor.cursor_planes([35], hidden)[0]["fb"], 0)
+        self.assertIsNone(cursor.cursor_planes([35], hidden)[0]["crtc"])
+
+    def test_a_missing_cursor_plane_is_an_error(self):
+        for ids in ([], [99]):
+            with self.assertRaises(ValueError):
+                cursor.cursor_planes(ids, DEBUGFS_STATE)
+
+    def test_plane_resources_ioctl_matches_the_kernel(self):
+        self.assertEqual(ctypes.sizeof(cursor.PlaneRes), 16)
+        self.assertEqual(cursor.GETPLANERESOURCES, 0xC01064B5)
 
 
 class KernelAbi(unittest.TestCase):
@@ -390,6 +442,115 @@ class Screenshot(unittest.TestCase):
         self.assertTrue(dual.check_capture("left-before-escape", a, 0.1, a, False))
 
 
+class Magnifier(unittest.TestCase):
+    """D-MAGNIFIER-MULTI: A at scale 1, B at scale 2 to its right."""
+    A, B = "Virtual-1", "Virtual-2"
+    FRAMES = {A: {"offset": (0, 0), "scale": 1, "size": (1024, 768)},
+              B: {"offset": (1024, 0), "scale": 2, "size": (1600, 1200)}}
+    WINDOW = [1244, 180, 360, 240]  # centred on B
+    POINTER = [1388, 276]  # over it: (728, 552) in B's physical pixels
+
+    def regions(self, pointer=None, active=True, **changes):
+        """The state document while both outputs zoom around `pointer`."""
+        pointer = pointer or self.POINTER
+        regions = {name: {"viewport": [0, 0, *frame["size"]], "mag": 2.0,
+                          "center": list(dual.expected_center(pointer, frame, 2))}
+                   for name, frame in self.FRAMES.items()}
+        for name, change in changes.items():
+            regions[{"a": self.A, "b": self.B}[name]].update(change)
+        return {"pointer_position": pointer, "magnifier": {"active": active, "regions": regions}}
+
+    def test_center_is_the_pointer_in_physical_pixels_kept_inside(self):
+        self.assertEqual(dual.expected_center(self.POINTER, self.FRAMES[self.B], 2), (728, 552))
+        # A holds its right edge, the nearest to a pointer on B.
+        self.assertEqual(dual.expected_center(self.POINTER, self.FRAMES[self.A], 2), (768, 276))
+        # The pointer on A: B holds its left edge.
+        self.assertEqual(dual.expected_center([400, 300], self.FRAMES[self.A], 2), (400, 300))
+        self.assertEqual(dual.expected_center([400, 20], self.FRAMES[self.B], 2), (400, 300))
+
+    def test_every_output_zooms_its_own_region(self):
+        def problems(state):
+            return dual.check_magnifier_regions(state, self.FRAMES, 2)
+        self.assertEqual(problems(self.regions()), [])
+        self.assertEqual(problems(self.regions([400, 300])), [])
+        # One region spanning both outputs, as GNOME's over its stage.
+        spanning = self.regions()
+        spanning["magnifier"]["regions"] = {
+            self.A: {"viewport": [0, 0, 1824, 768], "mag": 2.0, "center": [1368, 276]}}
+        self.assertTrue(problems(spanning))
+        both = self.regions(a={"viewport": [0, 0, 2624, 1200]}, b={"viewport": [0, 0, 2624, 1200]})
+        self.assertEqual(len(problems(both)), 2)
+        # B in logical pixels, or its centre at A's scale or global.
+        self.assertTrue(problems(self.regions(b={"viewport": [0, 0, 800, 600]})))
+        self.assertTrue(problems(self.regions(b={"center": [400, 300]})))
+        self.assertTrue(problems(self.regions(b={"center": [1200, 552]})))
+        # A follows the pointer past its edge, or keeps its middle.
+        self.assertTrue(problems(self.regions(a={"center": [1388, 276]})))
+        self.assertTrue(problems(self.regions(a={"center": [512, 384]})))
+        # Still easing, a stale pointer, off, or nothing reported.
+        self.assertTrue(problems(self.regions(b={"mag": 1.6})))
+        self.assertTrue(problems(self.regions() | {"pointer_position": [1500, 400]}))
+        self.assertTrue(problems(self.regions(active=False)))
+        self.assertTrue(problems({}))
+
+    def test_magnifier_off_leaves_no_region(self):
+        self.assertEqual(dual.check_magnifier_off({"magnifier": {"active": False, "regions": {}}}), [])
+        self.assertTrue(dual.check_magnifier_off(self.regions()))
+        self.assertTrue(dual.check_magnifier_off(self.regions(active=False)))
+        self.assertTrue(dual.check_magnifier_off({}))
+
+    def test_marker_rectangle(self):
+        a, b = self.FRAMES[self.A], self.FRAMES[self.B]
+        self.assertEqual(dual.marker_rect(self.WINDOW, b), [440, 360, 720, 480])
+        # Around (728, 552) at 2: the right side runs past the output.
+        self.assertEqual(dual.marker_rect(self.WINDOW, b, (728, 552), 2), [224, 216, 1376, 960])
+        # Nothing of it on A, zoomed or not.
+        self.assertIsNone(dual.marker_rect(self.WINDOW, a))
+        self.assertIsNone(dual.marker_rect(self.WINDOW, a, (768, 276), 2))
+        # On A at scale 1.
+        self.assertEqual(dual.marker_rect([300, 230, 360, 240], a, (444, 326), 2), [224, 192, 720, 480])
+
+    def test_color_box(self):
+        for channels in (3, 4):
+            plain, stride = picture(63, 40, channels)
+            self.assertIsNone(dual.color_box(plain, 63, 40, stride, channels, dual.MARKER_RGB))
+            marked, stride = picture(63, 40, channels, marker=(5, 7, 31, 20))
+            # GdkPixbuf's last row may end without its padding.
+            marked = marked[:39 * stride + 63 * channels]
+            self.assertEqual(dual.color_box(marked, 63, 40, stride, channels, dual.MARKER_RGB),
+                             ([5, 7, 31, 20], 1.0))
+        dot, stride = picture(63, 40, marker=(62, 39, 1, 1))
+        self.assertEqual(dual.color_box(dot, 63, 40, stride, 4, dual.MARKER_RGB), ([62, 39, 1, 1], 1.0))
+        close, stride = picture(16, 16, fill=(250, 5, 252))
+        self.assertEqual(dual.color_box(close, 16, 16, stride, 4, dual.MARKER_RGB), ([0, 0, 16, 16], 1.0))
+        pink, stride = picture(16, 16, fill=(255, 40, 255))
+        self.assertIsNone(dual.color_box(pink, 16, 16, stride, 4, dual.MARKER_RGB))
+
+    def test_captures_show_the_marker_where_the_zoom_puts_it(self):
+        a, b = self.FRAMES[self.A], self.FRAMES[self.B]
+        want = dual.marker_rect(self.WINDOW, b, (728, 552), 2)
+
+        def problems(found, size=b["size"], frame=b, rect=want):
+            return dual.check_marker_box("zoomed", size, found, frame, rect)
+        self.assertEqual(problems((want, 1.0)), [])
+        # Texture filtering softens an edge by a pixel or two.
+        self.assertEqual(problems(([226, 218, 1374, 956], 1.0)), [])
+        # An unmagnified capture.
+        self.assertTrue(problems((dual.marker_rect(self.WINDOW, b), 1.0)))
+        # The other output's scale: half the size.
+        self.assertTrue(problems((dual.marker_rect(self.WINDOW, b | {"scale": 1}, (364, 276), 2), 1.0)))
+        # The right size around the wrong centre.
+        self.assertTrue(problems((dual.marker_rect(self.WINDOW, b, (800, 600), 2), 1.0)))
+        # Stray pixels spanning the right box, no marker, a logical-size file.
+        self.assertTrue(problems((want, 0.4)))
+        self.assertTrue(problems(None))
+        self.assertTrue(problems((want, 1.0), size=(800, 600)))
+        # The other output: its own size and not one marker pixel.
+        self.assertEqual(problems(None, a["size"], a, None), [])
+        self.assertTrue(problems(([1020, 300, 1, 1], 1.0), a["size"], a, None))
+        self.assertTrue(problems(None, b["size"], a, None))
+
+
 def timeline(seconds, rates, start=100.0, step=0.004):
     """drm_kms_readback.py --sample output: each connector flipping at
     rates[name](t) per second (0 for a still output), sampled every 4 ms."""
@@ -535,6 +696,62 @@ class Slide(unittest.TestCase):
         self.assertTrue(dual.check_gesture_crosshair(reading(pos=(500, 384)), "Virtual-3"))
         # The state is null while locked.
         self.assertTrue(dual.check_gesture_crosshair(state() | {"input_aids": None, "cursor": None}, "Virtual-3"))
+
+
+class Swipe(unittest.TestCase):
+    HELD = {"active": True, "fingers": 3, "orientation": "horizontal"}
+
+    def held(self, position=0.25, dx=None, scroll=None, **swipe):
+        flight = None if dx is None else {"following": True, "position": position, "strip": [0, 1],
+                                          "window_dx": dx}
+        return {"touchpad_swipe": self.HELD | swipe, "active_workspace": 0,
+                "workspace_slide": {"in_flight": flight}, "overview_motion": {"scroll": scroll}}
+
+    def test_a_swipe_over_the_secondary_moves_nothing(self):
+        self.assertEqual(dual.check_swipe_ignored(self.held(), 0), [])
+        # Regression: the primary's strip, or the overview's, follows it.
+        self.assertTrue(dual.check_swipe_ignored(self.held(dx={"1": -281, "2": 0}), 0))
+        self.assertTrue(dual.check_swipe_ignored(self.held(scroll={"held": True}), 0))
+        self.assertTrue(dual.check_swipe_ignored(self.held(), 1))
+        # A swipe libinput never delivered is no proof that it was ignored.
+        self.assertTrue(dual.check_swipe_ignored(self.held(active=False), 0))
+        self.assertTrue(dual.check_swipe_ignored(self.held(orientation=None), 0))
+        self.assertTrue(dual.check_swipe_ignored({}, 0))
+
+    def test_a_held_swipe_draws_the_strip_part_way(self):
+        good = self.held(dx={"1": -281, "2": 0})
+        self.assertEqual(dual.check_swipe_held(good, 0, {1: 1024}, [2]), [])
+        every = self.held(dx={"1": -281, "2": -225})
+        self.assertEqual(dual.check_swipe_held(every, 0, {1: 1024, 2: 800}), [])
+        # Regression: the secondary's window moves along, or by the
+        # primary's width, or the strip never moved.
+        self.assertTrue(dual.check_swipe_held(every, 0, {1: 1024}, [2]))
+        self.assertTrue(dual.check_swipe_held(self.held(dx={"1": -281, "2": -281}), 0, {1: 1024, 2: 800}))
+        self.assertTrue(dual.check_swipe_held(self.held(), 0, {1: 1024}))
+        self.assertTrue(dual.check_swipe_held(self.held(position=0.0, dx={"1": 0}), 0, {1: 1024}))
+
+    def test_a_right_to_left_strip_moves_right(self):
+        mirrored, old = self.held(dx={"1": 281}), self.held(dx={"1": -281})
+        self.assertEqual(dual.check_swipe_held(mirrored, 0, {1: 1024}, rtl=True), [])
+        # Old behaviour: the strip ran left to right whatever the direction.
+        self.assertTrue(dual.check_swipe_held(old, 0, {1: 1024}, rtl=True))
+        self.assertTrue(dual.check_swipe_held(mirrored, 0, {1: 1024}))
+
+    def test_a_right_to_left_overview_moves_right(self):
+        def overview(cards, thumbnails, **scroll):
+            row = lambda xs: [{"workspace": w, "rect": [x, 100, 50, 40]} for w, x in enumerate(xs)]
+            held = {"held": True, "position": 0.4, "workspaces": [0, 1, 2, 3]} | scroll
+            return self.held(scroll=held) | {"workspace_cards": row(cards), "thumbnails": row(thumbnails)}
+        thumbs = [600, 550, 500, 450]
+        check = dual.check_overview_swipe_right_to_left
+        self.assertEqual(check(overview([500, -100, -700], thumbs), 0, 200), [])
+        # Regressions: cards or thumbnails left to right, the row moving
+        # left, or nothing held.
+        self.assertTrue(check(overview([500, 1100, 1700], thumbs), 0, 200))
+        self.assertTrue(check(overview([500, -100, -700], thumbs[::-1]), 0, 200))
+        self.assertTrue(check(overview([100, -500, -1100], thumbs), 0, 200))
+        self.assertTrue(check(overview([500, -100], thumbs, held=False), 0, 200))
+        self.assertTrue(check(self.held(), 0, 200))
 
 
 class Sampler(unittest.TestCase):

@@ -1211,12 +1211,12 @@ pub struct Runtime {
     wm_preferences: crate::wm_preferences::Reader,
     /// Last reported reader status, so a change logs once.
     wm_preferences_status: Option<crate::night_light_settings::CacheStatus>,
-    /// `org.tuna.shell.strip enabled` as last read or written: the mode
+    /// `org.tuna.shell.wm layout-mode` as last read or written: the layout
     /// follows the key only when the key itself changes (#1492).
-    strip_setting: Option<bool>,
-    /// A keyboard flip being written, and when: reads that still carry the
-    /// old value are stale until the write lands (bounded).
-    strip_written: Option<(bool, Instant)>,
+    layout_setting: Option<crate::windows::LayoutMode>,
+    /// A keyboard switch being written, and when: reads that still carry
+    /// the old value are stale until the write lands (bounded).
+    layout_written: Option<(crate::windows::LayoutMode, Instant)>,
     /// `open-window-position` as last read, and the last Super+Shift+W
     /// write with when it was made (the write's grace window).
     position_setting: Option<crate::windows::OpenWindowPosition>,
@@ -1262,6 +1262,9 @@ pub struct Runtime {
     /// `org.tuna.shell.strip touchpad-swipe` is `niri` (the default):
     /// scroll mode's three-finger swipes follow niri.
     strip_swipe_niri: bool,
+    /// `org.tuna.shell.strip strip-swipe-fingers`: the sideways swipe
+    /// that scrolls the strip while `strip_swipe_niri`.
+    strip_swipe_fingers: crate::touchpad_swipe::StripSwipeFingers,
     swipe_target: SwipeTarget,
     /// The overview's animations (#499): the open/close transition,
     /// the swipe driving it, and the settled scene's own motion.
@@ -1478,7 +1481,7 @@ impl Drop for Runtime {
                 self.loop_handle.remove(token);
             }
             self.x11_sockets = None;
-            self.state.xwm = None;
+            self.state.drop_xwm(&self.loop_handle);
             self.pending_x11_client = None;
             self.active_x11_client = None;
         }
@@ -2118,8 +2121,8 @@ impl Runtime {
             // Mutter reads them in-process (prefs.c); changes wake the loop.
             wm_preferences: crate::wm_preferences::Reader::new(&wake),
             wm_preferences_status: None,
-            strip_setting: None,
-            strip_written: None,
+            layout_setting: None,
+            layout_written: None,
             position_setting: None,
             position_written: None,
             // Tablet and stylus settings, read on their own GIO thread as
@@ -2191,6 +2194,7 @@ impl Runtime {
             proof_polling: false,
             shell_swipe: Default::default(),
             strip_swipe_niri: true,
+            strip_swipe_fingers: Default::default(),
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
@@ -3708,6 +3712,7 @@ impl Runtime {
                 })
                 .collect::<Vec<_>>(),
             "strip_swipe": self.manager.strip_swiping(),
+            "strip_swipe_fingers": self.strip_swipe_fingers.count(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
             // the selection reaches 10px past it).
@@ -4046,6 +4051,15 @@ impl Runtime {
                 self.input_settings.workspace_policy.only_on_primary,
             );
             flight.insert("per_output".into(), per_output.into());
+            // How far each window drawn this frame is shifted by the
+            // strip (0 for a window on every workspace).
+            let window_dx: serde_json::Map<_, _> = self
+                .manager
+                .render_entries()
+                .into_iter()
+                .map(|(id, ..)| (id.to_string(), self.manager.slide_dx(id).into()))
+                .collect();
+            flight.insert("window_dx".into(), window_dx.into());
         }
         doc["transitions"] = self.transitions_diagnostics();
         native_keyboard_observer::publish(&self.manager, &self.state, &mut doc);
@@ -4203,6 +4217,9 @@ impl Runtime {
         if let Backend::Drm(drm) = &self.backend {
             doc["tablets"] = drm.tablets_introspect();
             doc["touchscreens"] = drm.touchscreens_introspect();
+            if let Some(planes) = drm.cursor_planes(self.is_locked()) {
+                doc["cursor_planes"] = serde_json::json!(planes);
+            }
         }
         let doc = crate::grid_trace::operation(&self.state, "state_serialize", || doc.to_string());
         publisher.publish(doc);
@@ -4788,27 +4805,33 @@ impl Runtime {
     ///
     /// In scroll mode outside the overview a three-finger swipe follows
     /// niri 26.04 instead (`on_gesture_swipe_update`, #1648): horizontal
-    /// moves the strip's view, vertical switches workspaces. Four or more
-    /// fingers keep GNOME's trackers, so a four-finger vertical swipe
-    /// opens the overview as niri's does. `org.tuna.shell.strip
-    /// touchpad-swipe 'gnome'` keeps GNOME's mapping in scroll mode too.
+    /// moves the strip's view, vertical switches workspaces. Other swipes
+    /// keep GNOME's trackers, so a four-finger vertical swipe opens the
+    /// overview as niri's does. `org.tuna.shell.strip strip-swipe-fingers`
+    /// gives the strip four-finger horizontal swipes instead, or none
+    /// (#2028); `touchpad-swipe 'gnome'` keeps GNOME's mapping in scroll
+    /// mode too.
     fn begin_swipe_target(&mut self, orientation: crate::touchpad_swipe::Orientation, time: u32) {
-        use crate::touchpad_swipe::Orientation;
-        if self.niri_swipe() {
-            self.swipe_target = match orientation {
-                Orientation::Horizontal
-                    if self.manager.strip_swipe_begin(&mut self.state, time) =>
-                {
+        use crate::touchpad_swipe::{Orientation, ScrollModeSwipe};
+        match self.scroll_mode_swipe(orientation) {
+            ScrollModeSwipe::Strip => {
+                self.swipe_target = if self.manager.strip_swipe_begin(&mut self.state, time) {
                     SwipeTarget::Strip
-                }
-                Orientation::Horizontal => SwipeTarget::None,
-                Orientation::Vertical if self.swipe_over_secondary() => SwipeTarget::None,
-                Orientation::Vertical => {
+                } else {
+                    SwipeTarget::None
+                };
+                return;
+            }
+            ScrollModeSwipe::Workspaces => {
+                self.swipe_target = if self.swipe_over_secondary() {
+                    SwipeTarget::None
+                } else {
                     self.workspace_swipe_begin(time);
                     SwipeTarget::Workspaces
-                }
-            };
-            return;
+                };
+                return;
+            }
+            ScrollModeSwipe::Gnome => {}
         }
         self.swipe_target = match orientation {
             Orientation::Vertical => {
@@ -4871,13 +4894,25 @@ impl Runtime {
         }
     }
 
-    /// Whether a three-finger swipe now follows niri's scroll-mode
-    /// mapping rather than GNOME's.
-    fn niri_swipe(&self) -> bool {
-        self.strip_swipe_niri
-            && self.shell_swipe.fingers() == crate::touchpad_swipe::GESTURE_FINGER_COUNT
+    /// Whether the held swipe follows niri's scroll-mode mapping now, and
+    /// how, or GNOME's.
+    fn scroll_mode_swipe(
+        &self,
+        orientation: crate::touchpad_swipe::Orientation,
+    ) -> crate::touchpad_swipe::ScrollModeSwipe {
+        use crate::touchpad_swipe::ScrollModeSwipe;
+        if self.strip_swipe_niri
             && self.manager.session_mode() == crate::windows::SessionMode::Scroll
             && !self.control.overview_open()
+        {
+            ScrollModeSwipe::of(
+                orientation,
+                self.shell_swipe.fingers(),
+                self.strip_swipe_fingers,
+            )
+        } else {
+            ScrollModeSwipe::Gnome
+        }
     }
 
     /// The fingers lifted (`interrupted`: the swipe was lost): finish
@@ -7186,6 +7221,8 @@ impl Runtime {
             self.state.protocols.idle_notifier.next_deadline(),
             self.orca.next_deadline(),
             self.manager.workspace_lease_deadline(),
+            // Mosaic's debounced moves between workspaces (#2177).
+            self.manager.mosaic_deadline(),
             // Mutter's 3 s from hidden to suspended (#503).
             self.manager.suspend_deadline(),
             // The wallpaper is looked at again only as it is drawn: while
@@ -7402,6 +7439,8 @@ impl Runtime {
         }
         // or take over from an owner that went away (MetaClipboardManager).
         self.state.retain_clipboard();
+        #[cfg(feature = "xwayland")]
+        self.state.start_x11_transfers(&self.loop_handle);
         // Entries past their age go; the shell hears of any change.
         self.state.clipboard_history.expire(Instant::now());
         if let Some((current, items)) = self.state.clipboard_history.take_update() {
@@ -7434,6 +7473,14 @@ impl Runtime {
             );
         }
         self.manager.reconcile(&mut self.state);
+        // Not under an overview drag, whose drop targets are workspaces.
+        if self.overview_drag.is_none()
+            && self
+                .manager
+                .run_mosaic_timers(&mut self.state, Instant::now())
+        {
+            self.active_at = Instant::now();
+        }
         crate::grid_trace::stage(&self.state, "reconciled");
         // mutter's startup_sequence_timeout: the busy cursor ends with
         // the last pending launch, and that frame is drawn.
@@ -8044,7 +8091,7 @@ impl Runtime {
                 self.active_x11_client = None;
                 self.x11_failed = false;
                 self.pending_x11_client = None;
-                if self.state.xwm.take().is_some() {
+                if self.state.drop_xwm(&loop_handle) {
                     crate::session_services::x11_display_closed();
                 }
                 if let Some(ime) = &mut self.ime {
@@ -8587,43 +8634,38 @@ impl Runtime {
                     self.active_at = now;
                 }
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
+                let fingers = strip
+                    .strip_swipe_fingers
+                    .as_deref()
+                    .map(crate::touchpad_swipe::StripSwipeFingers::from_nick)
+                    .unwrap_or_default();
+                if fingers != self.strip_swipe_fingers {
+                    self.strip_swipe_fingers = fingers;
+                    self.publish_state();
+                }
                 if let Some(nick) = &strip.open_window_position {
                     let key = crate::windows::OpenWindowPosition::from_nick(nick);
-                    let (apply, written) = follow_open_position(
-                        key,
-                        self.position_setting,
-                        self.position_written,
-                        now,
-                    );
+                    let (apply, written) =
+                        follow_written_key(key, self.position_setting, self.position_written, now);
                     self.position_written = written;
                     if apply {
                         self.position_setting = Some(key);
                         self.manager.set_open_window_position(key);
                     }
                 }
-                // Scroll mode follows the key (Quick Settings, gsettings,
-                // the saved choice at login) when the key changes.
-                let stale = self.strip_written.is_some_and(|(value, at)| {
-                    value != strip.enabled && now.saturating_duration_since(at) < STRIP_WRITE_GRACE
-                });
-                if !stale {
-                    self.strip_written = None;
-                }
-                if !stale && self.strip_setting != Some(strip.enabled) {
-                    self.strip_setting = Some(strip.enabled);
-                    let scrolling =
-                        self.manager.session_mode() == crate::windows::SessionMode::Scroll;
-                    if scrolling != strip.enabled {
-                        self.manager.set_scroll(&mut self.state, strip.enabled);
-                        self.active_at = now;
-                        self.publish_state();
-                    }
-                }
             }
-            // Mosaic (experiment) follows its key; scroll mode wins while on.
-            let mosaic = raw.mosaic.unwrap_or(false);
-            if mosaic != self.manager.mosaic_enabled() {
-                self.manager.set_mosaic(mosaic);
+            // The layout follows its key (Quick Settings, gsettings, the
+            // saved choice at login) when the key changes.
+            if let Some(layout) = &raw.layout {
+                self.follow_layout_mode(layout, now);
+            }
+            let overflow = raw
+                .mosaic_overflow
+                .as_deref()
+                .map(crate::windows::MosaicOverflow::from_nick)
+                .unwrap_or_default();
+            if overflow != self.manager.mosaic_overflow() {
+                self.manager.set_mosaic_overflow(overflow);
                 self.active_at = now;
                 self.publish_state();
             }
@@ -8641,11 +8683,15 @@ impl Runtime {
                 self.active_at = now;
             }
         }
-        // Super+Shift+T flips are written back so the choice persists.
-        for enabled in self.manager.take_mode_writes() {
-            self.strip_setting = Some(enabled);
-            self.strip_written = Some((enabled, now));
-            self.wm_preferences.write_strip_enabled(enabled);
+        // Super+Shift+T switches are written back so the choice persists.
+        for mode in self.manager.take_mode_writes() {
+            self.layout_setting = Some(mode);
+            self.layout_written = Some((mode, now));
+            if mode == crate::windows::LayoutMode::Scrolling {
+                self.wm_preferences
+                    .write_previous_layout_mode(self.manager.previous_layout_mode());
+            }
+            self.wm_preferences.write_layout_mode(mode);
         }
         // Super+Shift+W cycles are written back the same way.
         for position in self.manager.take_position_writes() {
@@ -8662,6 +8708,32 @@ impl Runtime {
         if !self.is_locked() {
             self.manager.repick_pointer_window(&mut self.state);
             self.manager.run_focus_timers(&mut self.state, now);
+        }
+    }
+
+    /// Apply a read `layout-mode` that changed. The compositor alone keeps
+    /// `previous-layout-mode`: read once, for a login straight into scroll
+    /// mode, and written whenever scroll mode starts.
+    fn follow_layout_mode(&mut self, raw: &crate::wm_preferences::RawLayout, now: Instant) {
+        use crate::windows::LayoutMode;
+        let (apply, written) =
+            follow_written_key(raw.mode, self.layout_setting, self.layout_written, now);
+        self.layout_written = written;
+        if !apply {
+            return;
+        }
+        let login = self.layout_setting.replace(raw.mode).is_none();
+        if raw.mode != self.manager.layout_mode() {
+            if login && raw.mode == LayoutMode::Scrolling {
+                self.manager.set_mosaic(raw.previous == LayoutMode::Mosaic);
+            }
+            self.manager.set_layout_mode(&mut self.state, raw.mode);
+            self.active_at = now;
+            self.publish_state();
+        }
+        let previous = self.manager.previous_layout_mode();
+        if raw.mode == LayoutMode::Scrolling && raw.previous != previous {
+            self.wm_preferences.write_previous_layout_mode(previous);
         }
     }
 
@@ -9163,7 +9235,7 @@ impl Runtime {
                         accent,
                         decor: decor.clone(),
                         under_tile: elements.under_tile(),
-                        dimmed: elements.dimmed(),
+                        dimmed: elements.dimmed(&previews),
                         effects: self
                             .night_light
                             .effect_bits()
@@ -9406,6 +9478,18 @@ impl Runtime {
                         }
                     })
                     .collect();
+                // Mirrored outputs composite the pointer: one plane cannot
+                // show it on every clone (#1931).
+                let mirrored: Vec<bool> = outputs
+                    .iter()
+                    .map(|out| {
+                        out.mirror_of.is_some()
+                            || outputs.iter().any(|other| {
+                                other.enabled
+                                    && other.mirror_of.as_deref() == Some(out.name.as_str())
+                            })
+                    })
+                    .collect();
                 let owner = |at: &smithay::utils::Point<i32, Logical>| {
                     rects.iter().position(|r| r.contains(*at)).unwrap_or(0)
                 };
@@ -9561,7 +9645,7 @@ impl Runtime {
                         Some(out.name.as_str()),
                         locked,
                     );
-                    let cursor = self.cursor.elements(
+                    let mut cursor = self.cursor.elements(
                         renderer,
                         &cursor_what,
                         cursor_pos_override.unwrap_or(pointer),
@@ -9582,6 +9666,36 @@ impl Runtime {
                         zoom_inputs,
                         accent,
                     );
+                    // The cursor plane shows the pointer (#1931): the frame
+                    // leaves the sprite out, so a pure move changes nothing
+                    // in it and queues no flip.
+                    let output = Rectangle::new(out.loc.into(), out.logical_size().into()).to_f64();
+                    if let Some(plane) = &mut out.cursor_plane {
+                        let magnification = self.cursor.shake.magnification(cursor_now);
+                        let candidate = crate::drm::cursor_plane::Candidate {
+                            crtc_lit: out.last_frame.is_some(),
+                            over_output: output.contains(pointer),
+                            locked,
+                            tablet_tool: cursor_pos_override.is_some(),
+                            // Not loaded where scale already rules it out.
+                            image: (out.scale == 1.0)
+                                .then(|| self.cursor.plane_image(&cursor_what))
+                                .flatten(),
+                            magnification,
+                            magnifier: zoom_plan.is_some(),
+                            hdr,
+                            tinted: cursor_tint.is_some(),
+                            scale: out.scale,
+                            transform: out.transform,
+                            mirrored: mirrored[index],
+                        };
+                        let drawn =
+                            cursor.sprite_visible(view.scale, Rectangle::from_size(logical));
+                        if plane.present(&candidate, (pointer - output.loc).to_physical(1.0), drawn)
+                        {
+                            cursor.remove_sprite();
+                        }
+                    }
                     use crate::native_repaint::{Cover, FrameSignature, Tracked};
                     let [cursor_images, cursor_surface] =
                         crate::cursor::tracked(&cursor, view.scale, Rectangle::from_size(logical));
@@ -9631,7 +9745,7 @@ impl Runtime {
                         accent,
                         decor: decor.clone(),
                         under_tile: elements.under_tile(),
-                        dimmed: elements.dimmed(),
+                        dimmed: elements.dimmed(&previews),
                         // Night Light gains: a temperature step
                         // repaints, an unchanged filter sleeps.
                         effects: self
@@ -9665,6 +9779,10 @@ impl Runtime {
                         &signature,
                         timing_work,
                     ) {
+                        // This very image is on screen already.
+                        if let Some(plane) = &mut out.cursor_plane {
+                            plane.scanned_out();
+                        }
                         continue;
                     }
                     // Timing-only frame (#1180): same image, callbacks or
@@ -9678,6 +9796,9 @@ impl Runtime {
                         crate::frame_timing::pending_presentation(&mine),
                     ) {
                         timing_skipped = true;
+                        if let Some(plane) = &mut out.cursor_plane {
+                            plane.scanned_out();
+                        }
                         continue;
                     }
                     // Account for changes since this particular swapchain buffer
@@ -10199,6 +10320,8 @@ fn previews_to_elements(
             );
             smithay::utils::Rectangle::from_extremities(from, to)
         });
+        // A clone paints the window actor's own effects.
+        let brightness = manager.modal_dim().multiplier(preview.id);
         for element in
             surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, preview.alpha)
         {
@@ -10206,7 +10329,8 @@ fn previews_to_elements(
                 crate::scaled_surface::ScaledSurface::minified(
                     element, placement, renderer, mipmaps,
                 )
-                .clipped(clip),
+                .clipped(clip)
+                .dimmed(brightness),
             );
         }
     }
@@ -10444,7 +10568,7 @@ fn admit_background_blur(
     supported
 }
 
-/// How long a read that predates a keyboard flip's write is ignored.
+/// How long a read that predates a keyboard switch's write is ignored.
 const STRIP_WRITE_GRACE: Duration = Duration::from_secs(3);
 
 /// One output's surfaces, front to back, with GNOME's tile preview
@@ -10589,9 +10713,13 @@ impl Scene {
         self.elements.len().saturating_sub(self.above)
     }
 
-    /// The dimmed surfaces and snapshots, by element id, with their
+    /// The dimmed surfaces, snapshots and window clones (the overview's
+    /// `previews`, the switcher's thumbnails), by element id, with their
     /// brightness ([`crate::native_repaint::FrameSignature::dimmed`]).
-    fn dimmed(&self) -> Vec<(smithay::backend::renderer::element::Id, u32)> {
+    fn dimmed(
+        &self,
+        previews: &[PreviewElement],
+    ) -> Vec<(smithay::backend::renderer::element::Id, u32)> {
         use smithay::backend::renderer::element::Element;
         self.elements
             .iter()
@@ -10603,6 +10731,13 @@ impl Scene {
                     .iter()
                     .filter(|(_, _, brightness)| *brightness != 1.0)
                     .map(|(_, element, brightness)| (element.id().clone(), brightness.to_bits())),
+            )
+            .chain(
+                previews
+                    .iter()
+                    .chain(&self.top)
+                    .filter(|clone| clone.brightness() != 1.0)
+                    .map(|clone| (clone.id().clone(), clone.brightness().to_bits())),
             )
             .collect()
     }
@@ -10749,16 +10884,17 @@ fn tile_elements(
     })
 }
 
-/// Whether a read `open-window-position` key changes the manager's
-/// position, and the pending-write record to keep. A key still showing
-/// the pre-write value inside [`STRIP_WRITE_GRACE`] of a Super+Shift+W
-/// write is stale and must not undo the cycle.
-fn follow_open_position(
-    key: crate::windows::OpenWindowPosition,
-    setting: Option<crate::windows::OpenWindowPosition>,
-    written: Option<(crate::windows::OpenWindowPosition, Instant)>,
+/// Whether a read key the keyboard also writes (`open-window-position`,
+/// `layout-mode`) changes the manager's value, and the pending-write
+/// record to keep. A key still showing the pre-write value inside
+/// [`STRIP_WRITE_GRACE`] of a Super+Shift+W or Super+Shift+T write is
+/// stale and must not undo it.
+fn follow_written_key<T: Copy + PartialEq>(
+    key: T,
+    setting: Option<T>,
+    written: Option<(T, Instant)>,
     now: Instant,
-) -> (bool, Option<(crate::windows::OpenWindowPosition, Instant)>) {
+) -> (bool, Option<(T, Instant)>) {
     let stale = written.is_some_and(|(value, at)| {
         value != key && now.saturating_duration_since(at) < STRIP_WRITE_GRACE
     });
@@ -10776,13 +10912,13 @@ mod open_position_follow_tests {
     #[test]
     fn a_changed_key_sets_the_position() {
         let now = Instant::now();
-        assert_eq!(follow_open_position(P::Left, None, None, now), (true, None));
+        assert_eq!(follow_written_key(P::Left, None, None, now), (true, None));
         assert_eq!(
-            follow_open_position(P::Left, Some(P::Right), None, now),
+            follow_written_key(P::Left, Some(P::Right), None, now),
             (true, None)
         );
         assert_eq!(
-            follow_open_position(P::Left, Some(P::Left), None, now),
+            follow_written_key(P::Left, Some(P::Left), None, now),
             (false, None)
         );
     }
@@ -10793,18 +10929,18 @@ mod open_position_follow_tests {
         let written = Some((P::Left, now));
         // The key still reads the old value right after the write.
         assert_eq!(
-            follow_open_position(P::Right, Some(P::Left), written, now),
+            follow_written_key(P::Right, Some(P::Left), written, now),
             (false, written)
         );
         // The key catching up clears the record.
         assert_eq!(
-            follow_open_position(P::Left, Some(P::Left), written, now),
+            follow_written_key(P::Left, Some(P::Left), written, now),
             (false, None)
         );
         // Past the grace window the key wins again.
         let later = now + STRIP_WRITE_GRACE * 2;
         assert_eq!(
-            follow_open_position(P::Right, Some(P::Left), written, later),
+            follow_written_key(P::Right, Some(P::Left), written, later),
             (true, None)
         );
     }
@@ -11208,7 +11344,10 @@ fn scene_elements(
                 ));
             }
         }
-        return Scene::flat(crate::layer::front_to_back(elements)).with_blur(state, view.scale);
+        let mut scene = Scene::flat(crate::layer::front_to_back(elements));
+        // For the previews, drawn beneath this scene.
+        scene.dim_program = dim_program(renderer, manager);
+        return scene.with_blur(state, view.scale);
     }
     let mut elements: Vec<PreviewElement> = Vec::new();
     let mut owners: Vec<Option<u64>> = Vec::new();
@@ -11538,12 +11677,7 @@ fn scene_elements(
         .iter()
         .map(|id| id.map_or(1.0, |id| manager.modal_dim().multiplier(id)))
         .collect();
-    let dim_program = if brightness.iter().any(|v| *v < 1.0) || snapshots.iter().any(|s| s.2 < 1.0)
-    {
-        crate::modal_dim::program(renderer)
-    } else {
-        None
-    };
+    let dim_program = dim_program(renderer, manager);
     Scene {
         elements: crate::layer::front_to_back(elements),
         brightness: crate::layer::front_to_back(brightness),
@@ -11560,6 +11694,19 @@ fn scene_elements(
         blur_markers: Vec::new(),
     }
     .with_blur(state, view.scale)
+}
+
+/// The modal-dim program while a parent is dimmed, for its surfaces, its
+/// snapshots and its clones (previews, thumbnails).
+fn dim_program(
+    renderer: &mut GlesRenderer,
+    manager: &WindowManager,
+) -> Option<smithay::backend::renderer::gles::GlesTexProgram> {
+    manager
+        .modal_dim()
+        .dims()
+        .then(|| crate::modal_dim::program(renderer))
+        .flatten()
 }
 
 /// A window's surface tree drawn scaled by `scale` with its buffer
@@ -11705,6 +11852,41 @@ struct Target<'a> {
     opaque: bool,
 }
 
+/// Draw window clones (front to back) over their occlusion `plan`, each
+/// at its own window's brightness: runs of equal brightness share a pass.
+fn draw_clones(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    scale: f64,
+    clones: &[PreviewElement],
+    plan: &[Vec<Rectangle<i32, smithay::utils::Physical>>],
+    colors: &crate::color_render::ColorFrame,
+    effects: crate::color_render::Effects<'_>,
+    opaque: bool,
+) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+    let mut end = clones.len();
+    while end > 0 {
+        let brightness = clones[end - 1].brightness();
+        let start = clones[..end]
+            .iter()
+            .rposition(|clone| clone.brightness() != brightness)
+            .map_or(0, |other| other + 1);
+        crate::color_render::draw_planned(
+            frame,
+            scale,
+            &clones[start..end],
+            &plan[start..end],
+            colors,
+            crate::color_render::Effects {
+                brightness,
+                ..effects
+            },
+            opaque,
+        )?;
+        end = start;
+    }
+    Ok(())
+}
+
 fn draw_scene(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     background: Color32F,
@@ -11816,18 +11998,18 @@ fn draw_scene(
     }
     // Surfaces carry logical sizes: draw them at the output scale. The
     // wallpaper above is already sized in physical pixels.
-    let tinted = crate::color_render::Effects {
+    let effects = crate::color_render::Effects {
         tint,
         brightness: 1.0,
-        dim: None,
+        dim: scene.dim_program.as_ref(),
     };
-    crate::color_render::draw_planned(
+    draw_clones(
         frame,
         scale,
         previews,
         &previews_plan,
         colors,
-        tinted,
+        effects,
         opaque,
     )
     .map_err(error)?;
@@ -11848,8 +12030,7 @@ fn draw_scene(
         frame, output, scale, scene, &over, &over_plan, tint, colors, opaque,
     )
     .map_err(error)?;
-    crate::color_render::draw_planned(frame, scale, &scene.top, &top_plan, colors, tinted, opaque)
-        .map_err(error)?;
+    draw_clones(frame, scale, &scene.top, &top_plan, colors, effects, opaque).map_err(error)?;
     draw_planned::<GlesRenderer, _>(frame, 1.0, &fullscreen_bell, &bell_plan, opaque)
         .map_err(error)?;
     draw_planned::<GlesRenderer, _>(

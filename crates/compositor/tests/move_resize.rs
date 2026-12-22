@@ -846,6 +846,73 @@ fn corner_tiling_off_keeps_gnomes_top_edge_maximize() {
     }
 }
 
+/// The optional quarter keys (#1644) toggle each quarter, whether or not
+/// `corner-tiling` lets drags do it.
+#[test]
+fn corner_tiling_shortcuts_toggle_each_quarter() {
+    use tuna_compositor::windows::TileSide;
+    use tuna_shell_control::WindowAction;
+
+    let top = tuna_compositor::windows::WORK_AREA_TOP;
+    let cases = [
+        (
+            WindowAction::ToggleTiledTopLeft,
+            TileSide::TopLeft,
+            (0, top, 640, 384),
+        ),
+        (
+            WindowAction::ToggleTiledTopRight,
+            TileSide::TopRight,
+            (640, top, 640, 384),
+        ),
+        (
+            WindowAction::ToggleTiledBottomLeft,
+            TileSide::BottomLeft,
+            (0, 416, 640, 384),
+        ),
+        (
+            WindowAction::ToggleTiledBottomRight,
+            TileSide::BottomRight,
+            (640, 416, 640, 384),
+        ),
+    ];
+    for corner_tiling in [false, true] {
+        for (action, side, expected_rect) in cases {
+            let mut f = fixture();
+            f.manager.apply_workspace_policy(
+                &mut f.comp.state,
+                tuna_shell_control::WorkspacePolicy {
+                    corner_tiling,
+                    ..Default::default()
+                },
+            );
+            let window = id(&f);
+            let floating = geometry(&f);
+
+            assert!(f.manager.window_action(&mut f.comp.state, window, action));
+            sync(&mut f);
+            assert_eq!(
+                f.manager.window_layout(window),
+                Some(WindowLayout::Tiled(side))
+            );
+            let tiled = geometry(&f);
+            assert_eq!(
+                (tiled.loc.x, tiled.loc.y, tiled.size.w, tiled.size.h),
+                expected_rect,
+                "{action:?}"
+            );
+
+            assert!(f.manager.window_action(&mut f.comp.state, window, action));
+            sync(&mut f);
+            assert_eq!(
+                f.manager.window_layout(window),
+                Some(WindowLayout::Floating)
+            );
+            assert_eq!(geometry(&f), floating, "{action:?} again restores");
+        }
+    }
+}
+
 #[test]
 fn delayed_move_keeps_the_initiating_press_coordinates() {
     let mut f = fixture();

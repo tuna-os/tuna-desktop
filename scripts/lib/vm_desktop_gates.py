@@ -20,6 +20,12 @@ The installed-image proof of rows the nested session already passes:
                                 the window's own minimize request completes at
                                 once with no frame (GNOME's _shouldAnimate);
                                 activation runs each restore
+  V-MOTION-POLICY      P-AN-01  GNOME's motion preferences applied live in the
+                                running session: full motion minimizes with
+                                fade and movement, reduced motion fades in
+                                place and restores at once, animations off
+                                minimizes at once with no frame, and full
+                                animates again
   V-TRAY               P-TR-01  a StatusNotifierItem shows in the top bar with
                                 its tooltip, a click opens its menu, and it
                                 leaves when the item exits
@@ -29,6 +35,10 @@ The installed-image proof of rows the nested session already passes:
                                 true, in step with the compositor's own state
   V-NIGHT-LIGHT        P-DS-01 an installed framebuffer's 2700 K Night Light
                                 pixels against GNOME 51's colord reference
+  V-CLOSE-DIALOG       P-WM-11 a Wayland window that answers its pings gets no
+                                "not responding" dialog; held with SIGSTOP it
+                                does, Wait hides it and leaves the app, it
+                                comes back, and Force Quit ends the app
 
 The guest probe packaging/marlin/vm-lane/tuna-vm-desktop-gates (gates-*
 actions through tuna-vm-lifecycle) launches real GTK clients and the nested
@@ -55,11 +65,20 @@ _PIXELS_SPEC = importlib.util.spec_from_loader(_PIXELS_LOADER.name, _PIXELS_LOAD
 _PIXELS = importlib.util.module_from_spec(_PIXELS_SPEC)
 _PIXELS_LOADER.exec_module(_PIXELS)
 
-GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-TRAY",
-         "V-A11Y-CLIENT", "V-NIGHT-LIGHT")
+GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-MOTION-POLICY",
+         "V-TRAY", "V-A11Y-CLIENT", "V-NIGHT-LIGHT", "V-CLOSE-DIALOG")
 WIDTH, HEIGHT = 1280, 800
 # GNOME Shell 51 windowManager.js MINIMIZE_WINDOW_ANIMATION_TIME.
 MINIMIZE_MS = 400
+# The compositor's `motion_policy` for (enable-animations, reduced-motion).
+MOTION_SETTINGS = {"full": ("true", "no-preference"), "fade-only": ("true", "reduce"),
+                   "off": ("false", "no-preference")}
+# A watch in which nothing animates only ends at its timeout.
+INSTANT_WATCH_SECONDS = 3
+# org.gnome.mutter check-alive-timeout's default.
+CHECK_ALIVE_SECONDS = 5
+CLOSE_DIALOG_LAYER = "tuna-close-dialog"
+FORCE_QUIT, WAIT = "Force Quit", "Wait"
 TRAY_TITLE, TRAY_ROW = "Tuna Desktop Tray Probe", "Open Probe"
 
 
@@ -209,13 +228,16 @@ def transition_problems(watch, window, effect):
     return problems
 
 
-def instant_problems(watch, window):
+def instant_problems(watch, window, overview_open=True):
     """GNOME 51's minimize with the overview open: windowManager.js 51.1
     `_shouldAnimate()` is false while `Main.overview.visible &&
     !Main.overview.closing`, so `_minimizeWindow` calls
     `shellwm.completed_minimize` at once. The window ends minimized with no
-    minimize started and no frame drawn, toward its dash icon or anywhere."""
+    minimize started and no frame drawn, toward its dash icon or anywhere.
+    Animations off does the same with the overview closed
+    (`overview_open=False`)."""
     problems = []
+    overview = "open" if overview_open else "closed"
     scene = watch.get("scene") or {}
     life = scene.get("window_lifecycle") or {}
     since = watch.get("baseline_at_ms")
@@ -223,16 +245,60 @@ def instant_problems(watch, window):
                and h.get("effect") == "minimize" and (h.get("at_ms") or 0) > since
                and str(h.get("outcome", "")).startswith("started")]
     if started:
-        problems.append(f"a minimize animation started with the overview open: {started}")
+        problems.append(f"a minimize animation started with the overview {overview}: {started}")
     samples = watch.get("samples") or []
     if samples:
-        problems.append(f"{len(samples)} minimize frame(s) drawn with the overview open, not none")
+        problems.append(f"{len(samples)} minimize frame(s) drawn with the overview {overview}, not none")
     if any(run.get("window") == window for run in life.get("minimizing") or []):
-        problems.append("a minimize is still running with the overview open")
-    if not scene.get("overview_open"):
-        problems.append("the overview was not open")
+        problems.append(f"a minimize is still running with the overview {overview}")
+    if bool(scene.get("overview_open")) is not overview_open:
+        problems.append(f"the overview was not {overview}")
     if window not in (scene.get("minimized") or []):
         problems.append("the window is not minimized afterwards")
+    return problems
+
+
+def motion_minimize_problems(watch, window, level, undisturbed):
+    """One minimize under motion policy `level`, overview closed.
+    `undisturbed` is the window's `buffer_rect` before it: the lifecycle's
+    `rect` is the whole drawn buffer, client shadows included, not the frame."""
+    scene = watch.get("scene") or {}
+    problems = []
+    if scene.get("motion_policy") != level:
+        problems.append(f"the motion policy is {scene.get('motion_policy')!r}, not {level!r}")
+    if level == "off":
+        return problems + instant_problems(watch, window, overview_open=False)
+    problems += transition_problems(watch, window, "minimize")
+    moved = [s.get("rect") for s in watch.get("samples") or [] if s.get("rect") != undisturbed]
+    if level == "full" and not moved:
+        problems.append(f"full motion never moved or scaled the window from {undisturbed}")
+    if level == "fade-only" and moved:
+        problems.append(f"reduced motion moved or scaled the window from {undisturbed}: {moved[:3]}")
+    return problems
+
+
+def instant_restore_problems(watch, window, original):
+    """GNOME 51's restore under reduced motion: the window is back at its
+    rectangle with no restore started and no frame drawn."""
+    problems = []
+    scene = watch.get("scene") or {}
+    life = scene.get("window_lifecycle") or {}
+    since = watch.get("baseline_at_ms")
+    started = [h for h in life.get("history") or [] if h.get("window") == window
+               and h.get("effect") == "unminimize" and (h.get("at_ms") or 0) > since
+               and str(h.get("outcome", "")).startswith("started")]
+    if started:
+        problems.append(f"a restore animation started: {started}")
+    samples = watch.get("samples") or []
+    if samples:
+        problems.append(f"{len(samples)} restoring frame(s) drawn, not none")
+    if any(run.get("window") == window for run in life.get("restoring") or []):
+        problems.append("a restore is still running")
+    if window in (scene.get("minimized") or []):
+        problems.append("the window is still minimized afterwards")
+    rects = [w.get("rect") for w in scene.get("windows") or [] if w.get("id") == window]
+    if rects != [original]:
+        problems.append(f"the restored window is at {rects}, not {original}")
     return problems
 
 
@@ -403,6 +469,95 @@ def tray_point(observed, scene):
     x, y, w, h = inner["extents"]
     point = (bar[0] + x + w // 2, bar[1] + y + h // 2)
     return point if w > 0 and h > 0 and inside(point, bar) else None
+
+
+def window_mapped(scene, ident):
+    return any(w.get("id") == ident for w in scene.get("windows") or [])
+
+
+def close_dialogs(scene):
+    """The rectangles of the shell's shown close dialogs."""
+    return [layer["rect"] for layer in scene.get("layers") or [] if layer.get("namespace") == CLOSE_DIALOG_LAYER]
+
+
+def responsive_problems(samples, ident):
+    """No dialog over a window that answers its pings, sampled for longer than
+    check-alive-timeout."""
+    problems = []
+    if not samples or samples[-1]["t"] - samples[0]["t"] <= CHECK_ALIVE_SECONDS:
+        problems.append(f"the responsive window was not watched for more than {CHECK_ALIVE_SECONDS} s")
+    if any(close_dialogs(s["scene"]) for s in samples):
+        problems.append("a close dialog showed for a window that answers its pings")
+    if not all(window_mapped(s["scene"], ident) for s in samples):
+        problems.append("the responsive window did not stay mapped")
+    return problems
+
+
+def close_dialog_nodes(nodes, app_id):
+    """The dialog's card and buttons by name, without their inner labels."""
+    title = f"\u201c{app_id}\u201d Is Not Responding"
+    found = {}
+    for name in (title, FORCE_QUIT, WAIT):
+        rows = [n for n in nodes if n.get("name") == name and n.get("role") != "label"
+                and len(n.get("extents") or ()) == 4 and n["extents"][2] > 0 and n["extents"][3] > 0]
+        if len(rows) == 1:
+            found[name] = rows[0]["extents"]
+    return title, found
+
+
+def close_dialog_problems(nodes, scene, app_id):
+    """One dialog is up, for this app, with GNOME's two buttons."""
+    title, found = close_dialog_nodes(nodes, app_id)
+    problems = [f"the close dialog does not show one {name!r}" for name in (title, FORCE_QUIT, WAIT)
+                if name not in found]
+    layers = close_dialogs(scene)
+    if len(layers) != 1:
+        problems.append(f"{len(layers)} close dialog layers, not one")
+    return problems
+
+
+def close_dialog_point(nodes, scene, app_id, button):
+    """A button's centre on screen. GTK's extents leave out the card's padding,
+    so, as G-CLOSE-DIALOG does, place the button by its size against the card's
+    edges and not by its reported origin."""
+    problems = close_dialog_problems(nodes, scene, app_id)
+    if problems:
+        raise GateError("; ".join(problems))
+    title, found = close_dialog_nodes(nodes, app_id)
+    layer, card, target = close_dialogs(scene)[0], found[title], found[button]
+    row = (found[FORCE_QUIT], found[WAIT])
+    left, right = min(b[0] for b in row), max(b[0] + b[2] for b in row)
+    padding = (card[2] - (right - left)) / 2
+    point = (int(layer[0] + card[0] + padding + target[0] - left + target[2] / 2),
+             int(layer[1] + card[1] + card[3] - padding - target[3] / 2))
+    if not inside(point, layer) or not inside(point, (0, 0, WIDTH, HEIGHT)):
+        raise GateError(f"{button} at {point} is outside the dialog {layer} or the output")
+    return point
+
+
+def waited_problems(scene, ident, process):
+    """Wait hid the dialog and left the hung app as it was."""
+    problems = []
+    if close_dialogs(scene):
+        problems.append("Wait left the close dialog up")
+    if process != "T":
+        problems.append(f"after Wait the hung app's process is {process!r}, not still stopped (T)")
+    if not window_mapped(scene, ident):
+        problems.append("Wait closed the hung window")
+    return problems
+
+
+def force_quit_problems(scene, ident, process):
+    """Force Quit ended the app: its process, its window and the dialog. A
+    zombie has ended; the fixture's launcher has yet to reap it."""
+    problems = []
+    if process not in ("Z", "gone"):
+        problems.append(f"Force Quit left the hung app's process running ({process})")
+    if window_mapped(scene, ident):
+        problems.append("the hung window stayed after Force Quit")
+    if close_dialogs(scene):
+        problems.append("the close dialog stayed after Force Quit")
+    return problems
 
 
 # ---- the gates on a live guest ---------------------------------------------
@@ -765,6 +920,66 @@ class Gates:
                 "once with no frame drawn (_shouldAnimate), and its overview preview restores it to its rectangle "
                 f"({len(picked['samples'])} restore frames) (desktop-gates/minimize*.json, unminimize*.json)")
 
+    # ---- V-MOTION-POLICY --------------------------------------------------
+    def set_motion(self, *values):
+        applied = self.guest("gates-motion", "set", *values)
+        if (applied["enable-animations"], applied["reduced-motion"]) != values:
+            raise GateError(f"the motion settings read back {applied}, not {values}")
+
+    def motion_minimize(self, level, name):
+        """Apply `level` live, then minimize the main window with Super+H.
+        Returns its ID, its rectangle and the number of frames observed."""
+        self.set_motion(*MOTION_SETTINGS[level])
+        self.wait(lambda v: v["scene"].get("motion_policy") == level, 10,
+                  f"the compositor's motion policy never reached {level!r}")
+        _, window = self.main(self.focus_main())
+        ident, buffer = window["id"], window.get("buffer_rect")
+        if not buffer:
+            raise GateError("the main window has no buffer rectangle")
+        gone = self.watched("minimize", ident, lambda: self.qmp.keys("meta_l", "h"),
+                            seconds=INSTANT_WATCH_SECONDS if level == "off" else 6)
+        self.save(f"{name}.json", {"undisturbed": buffer, "watch": gone})
+        problems = motion_minimize_problems(gone, ident, level, buffer)
+        if problems:
+            raise GateError(f"{name}: " + "; ".join(problems))
+        return ident, window["rect"], len(gone["samples"])
+
+    def motion_restore(self, ident, original):
+        """Alt+Tab, until the window is back and no restore runs."""
+        self.qmp.keys("alt", "tab")
+        self.wait(lambda v: ident not in (v["scene"].get("minimized") or []) and v["scene"]["focused"] == ident
+                  and self.main(v)[1]["rect"] == original
+                  and not any(run.get("window") == ident for run in
+                              (v["scene"].get("window_lifecycle") or {}).get("restoring") or []), 10,
+                  f"Alt+Tab did not restore the window to {original}")
+
+    def motion(self):
+        """GNOME's motion preferences, each applied to the running session."""
+        original = self.guest("gates-motion", "get")
+        try:
+            ident, rect, full = self.motion_minimize("full", "motion-full")
+            self.motion_restore(ident, rect)
+
+            ident, rect, reduced = self.motion_minimize("fade-only", "motion-reduced")
+            back = self.watched("unminimize", ident, lambda: self.qmp.keys("alt", "tab"),
+                                seconds=INSTANT_WATCH_SECONDS)
+            self.save("motion-reduced-restore.json", back)
+            problems = instant_restore_problems(back, ident, rect)
+            if problems:
+                raise GateError("motion-reduced-restore: " + "; ".join(problems))
+
+            ident, rect, _ = self.motion_minimize("off", "motion-off")
+            self.motion_restore(ident, rect)
+
+            ident, rect, again = self.motion_minimize("full", "motion-full-again")
+            self.motion_restore(ident, rect)
+        finally:
+            self.set_motion(original["enable-animations"], original["reduced-motion"])
+        return (f"the motion preferences apply live to Super+H: full fades and moves the window over {full} frames, "
+                f"reduced motion fades it in place over {reduced} frames and restores it at once, animations off "
+                f"minimizes it at once with no frame, and full animates again over {again} frames "
+                "(compositor state, desktop-gates/motion-*.json)")
+
     # ---- V-TRAY ---------------------------------------------------------
     def tray(self):
         self.guest("gates-tray-start", self.key)
@@ -858,6 +1073,101 @@ class Gates:
                 if cursor_moved:
                     self.move(1200, 780)
 
+    # ---- V-CLOSE-DIALOG -------------------------------------------------
+    def close_dialog(self):
+        """G-CLOSE-DIALOG on the installed session. GTK answers pings from its
+        main loop, so SIGSTOP hangs the window; pointer motion over it pings."""
+        evidence = {}
+        failed = True
+        try:
+            started = self.guest("gates-start", "hung", self.key)
+            app_id, ident = started["fixture"]["app_id"], started["window"]["id"]
+
+            def window(value):
+                return fixture_window(value["scene"], started["fixture"])
+
+            # A buffer: before its first one a window has only a provisional rectangle.
+            value = self.wait(lambda v: v["scene"]["focused"] == ident and (window(v) or {}).get("buffer_rect"), 10,
+                              "the hung fixture never took focus with its window drawn")
+            if window(value).get("x11_window_id") is not None:
+                raise GateError("the hung fixture is an X11 window, not a Wayland one")
+            x, y, w, h = evidence["window"] = window(value)["rect"]
+
+            def hover(offset):
+                self.move(x + w // 2 + offset, y + h // 2)
+            samples = evidence["responsive"] = []
+            for step in range(9):
+                hover(step * 3)
+                samples.append({"t": time.monotonic(), "scene": self.state()["scene"]})
+                time.sleep(1)
+            problems = responsive_problems(samples, ident)
+            if problems:
+                raise GateError("; ".join(problems))
+
+            evidence["stopped"] = self.guest("gates-hang", self.key, "stop")
+            hover(5)
+            time.sleep(1)
+            hover(9)
+            self.wait(lambda v: close_dialogs(v["scene"]), 20,
+                      "no close dialog for a window that stopped answering its pings")
+            self.answer_close_dialog(app_id, WAIT, "close-dialog-wait", evidence)
+            # It comes back check-alive-timeout later, so look for less than that.
+            waited = self.wait(lambda v: not close_dialogs(v["scene"]), CHECK_ALIVE_SECONDS - 1,
+                               "Wait left the close dialog up")["scene"]
+            process = self.guest("gates-hang", self.key, "status")["state"]
+            evidence["waited"] = {"scene": waited, "process": process}
+            problems = waited_problems(waited, ident, process)
+            if problems:
+                raise GateError("; ".join(problems))
+
+            self.wait(lambda v: close_dialogs(v["scene"]), 20,
+                      "the dialog did not come back for an app still hung after Wait")
+            self.answer_close_dialog(app_id, FORCE_QUIT, "close-dialog-force-quit", evidence)
+            deadline = time.monotonic() + 20
+            while True:
+                scene = self.state()["scene"]
+                process = self.guest("gates-hang", self.key, "status")["state"]
+                evidence["force_quit"] = {"scene": scene, "process": process}
+                problems = force_quit_problems(scene, ident, process)
+                if not problems:
+                    break
+                if time.monotonic() >= deadline:
+                    raise GateError("; ".join(problems))
+                time.sleep(0.3)
+            failed = False
+        finally:
+            try:
+                self.guest("gates-hang", self.key, "retire")
+                self.move(1200, 780)
+            except (GateError, RuntimeError, OSError) as error:
+                # Keep the gate's own failure; gates-stop retires the fixture again.
+                if not failed:
+                    raise
+                self.log.append({"action": "close-dialog-retire", "error": str(error), "t": time.time()})
+            finally:
+                self.save("close-dialog.json", evidence)
+        return ("a Wayland window answered its pings under pointer motion for 8 s with no dialog; held with "
+                "SIGSTOP it got the Force Quit/Wait dialog, a click on Wait hid it and left the app stopped and "
+                "mapped, it came back, and a click on Force Quit ended the app (desktop-gates/close-dialog*)")
+
+    def answer_close_dialog(self, app_id, button, label, evidence):
+        """Click `button` of the shown dialog, once it is laid out and read."""
+        time.sleep(1)  # the new layer surface takes its allocation
+        deadline = time.monotonic() + 20
+        while True:
+            shown = self.guest("gates-a11y", "Not Responding", timeout=60)
+            problems = close_dialog_problems(shown["nodes"], shown["scene"], app_id)
+            evidence[label] = {"nodes": shown["nodes"], "layers": shown["scene"].get("layers"), "problems": problems}
+            if not problems:
+                break
+            if time.monotonic() >= deadline:
+                raise GateError("; ".join(problems))
+            time.sleep(0.4)
+        self.frame(label)
+        point = close_dialog_point(shown["nodes"], shown["scene"], app_id, button)
+        evidence[label]["click"] = {"button": button, "point": point}
+        self.qmp.click(*point)
+
     def wait_night_light(self, active, current_temperature):
         deadline = time.monotonic() + 30
         last = None
@@ -903,6 +1213,7 @@ def run(qmp, agent, out, record, read_ppm):
         finally:
             gates.settle()
         gates.gate("V-MINIMIZE-ANIMATION", gates.minimize)
+        gates.gate("V-MOTION-POLICY", gates.motion)
         try:
             gates.close()
         except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
@@ -920,6 +1231,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-TRAY", gates.tray)
         gates.gate("V-A11Y-CLIENT", gates.a11y_client)
         gates.gate("V-NIGHT-LIGHT", gates.night_light)
+        gates.gate("V-CLOSE-DIALOG", gates.close_dialog)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:

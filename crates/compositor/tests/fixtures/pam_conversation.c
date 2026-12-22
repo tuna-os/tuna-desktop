@@ -89,6 +89,28 @@ static int fingerprint(pam_handle_t *pamh, const char *mode) {
     }
     return PAM_MAXTRIES;
 }
+/* "smartcard-plan": an emulated pam_sss with require_cert_auth (sssd
+ * src/sss_client/pam_sss.c): with a card in, one hidden PIN prompt naming
+ * it; without one, PAM_AUTHINFO_UNAVAIL and no question. A blocked card is
+ * PAM_MAXTRIES. The card is the file "card" under TUNA_AUTH_OWNER_ROOT,
+ * holding its PIN; no sssd, reader, card or certificate is involved. */
+static int smartcard(pam_handle_t *pamh) {
+    char path[PATH_MAX], pin[32] = "";
+    if (plan_path(path, sizeof(path), "card") != 0) return PAM_SYSTEM_ERR;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return PAM_AUTHINFO_UNAVAIL;
+    ssize_t got = read(fd, pin, sizeof(pin) - 1);
+    close(fd);
+    if (got <= 0) return PAM_SYSTEM_ERR;
+    if (strcmp(pin, "blocked") == 0) return PAM_MAXTRIES;
+    if (strcmp(pin, "denied") == 0) return PAM_AUTH_ERR; /* pam_deny */
+    struct pam_message messages[] = {
+        { PAM_TEXT_INFO, "Emulated card found" },
+        { PAM_PROMPT_ECHO_OFF, "Enter PIN for Emulated Card:" }
+    };
+    const char *expected[] = { NULL, pin };
+    return ask(pamh, 2, messages, expected) == PAM_SUCCESS ? PAM_SUCCESS : PAM_AUTH_ERR;
+}
 static int fingerprint_account(const char *mode) {
     if (strcmp(mode, "fprint-plan") == 0) {
         char path[PATH_MAX];
@@ -103,6 +125,7 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, cons
     const char *mode = argc ? argv[0] : "multi";
     if (strcmp(mode, "hang") == 0) for (;;) pause();
     if (strncmp(mode, "fprint-", 7) == 0) return fingerprint(pamh, mode);
+    if (strcmp(mode, "smartcard-plan") == 0) return smartcard(pamh);
     if (strcmp(mode, "crash") == 0) abort();
     if (strcmp(mode, "runtime-delay") == 0) {
         const char *root = getenv("TUNA_AUTH_OWNER_ROOT");
@@ -182,5 +205,10 @@ PAM_EXTERN int pam_sm_setcred(pam_handle_t *pamh, int flags, int argc, const cha
 PAM_EXTERN int pam_sm_acct_mgmt(pam_handle_t *pamh, int flags, int argc, const char **argv) {
     (void)pamh; (void)flags;
     if (argc && strncmp(argv[0], "fprint-", 7) == 0) return fingerprint_account(argv[0]);
+    if (argc && strcmp(argv[0], "smartcard-plan") == 0) {
+        char path[PATH_MAX];
+        if (plan_path(path, sizeof(path), "card-expired") != 0) return PAM_SYSTEM_ERR;
+        return access(path, F_OK) == 0 ? PAM_ACCT_EXPIRED : PAM_SUCCESS;
+    }
     return argc && (strcmp(argv[0], "accountdeny") == 0 || strcmp(argv[0], "single-accountdeny") == 0) ? PAM_PERM_DENIED : PAM_SUCCESS;
 }

@@ -5,13 +5,16 @@ Usage: scripts/tuna-mosaic-proof --bin-dir TARGET/debug --artifacts DIR [--displ
                                  [--shell tuna-shell-gtk]
 
 Runs under scripts/lib/tuna-proof-session --bus (it re-executes itself
-there). Starts a private Xvfb, settings (keyfile backend with
-org.tuna.shell.mosaic enabled=true) and runtime directory, the nested
+there). Starts a private Xvfb, settings (keyfile backend with both
+`enabled` keys that layout-mode replaced still on) and runtime directory, the nested
 compositor with its shell (tuna-shell-gtk by default), then opens libadwaita test windows of
 different sizes (scripts/lib/tuna-test-window.py) and reads the
 compositor's TUNA_COMPOSITOR_STATE.
 
 Gates (assertions.txt):
+  G-MOSAIC-MIGRATE   the two old `enabled` keys become layout-mode
+                     scrolling and are reset; Super+Shift+T goes back to
+                     Mosaic, the layout under it, and saves it (#2039)
   G-MOSAIC-SETTING   the compositor reads the key: mosaic enabled and active
   G-MOSAIC-ARRANGE   four windows of different sizes: all tiled, each at its
                      own size, none overlapping, all inside the work area
@@ -36,6 +39,12 @@ Gates (assertions.txt):
                      to their own sizes
   G-MOSAIC-ORDER     the issue's four windows (one fixed-size) tile all four
                      when opened forward and in reverse (#1721)
+  G-MOSAIC-NEW-WORKSPACE  overflow set to new-workspace, live: the window that
+                     does not fit moves alone to a new workspace with the
+                     view, and returns once closing another makes room (#2177)
+  G-MOSAIC-COVER-WORKSPACE  under new-workspace a maximized, then a fullscreen
+                     window moves alone to a new workspace, and returns to
+                     its tile at its own size when restored (#2177)
 Exits nonzero on any failure. Screenshots land in the artifacts dir.
 """
 import argparse
@@ -149,12 +158,21 @@ def screenshot(name):
     subprocess.run(["scrot", "-o", str(art / f"{name}.png")], env=env, check=False)
 
 
+def request(title, kind, generation):
+    """Have the test window `title` make a window request of its own."""
+    path = art / f"requests-{title.lower()}.json"
+    staged = path.with_suffix(".tmp")
+    staged.write_text(json.dumps({"generation": generation, "request": kind}))
+    os.replace(staged, path)
+
+
 def open_window(title, size, color, fixed=False, solid=False):
     return spawn(["/usr/bin/python3", str(root / "scripts/lib/tuna-test-window.py"), title, color],
                  f"window-{title.lower()}",
                  {"WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland",
                   "TUNA_TEST_SIZE": f"{size[0]}x{size[1]}", "TUNA_TEST_FIXED": "1" if fixed else "0",
-                  "TUNA_TEST_SOLID_BACKGROUND": "1" if solid else "0"})
+                  "TUNA_TEST_SOLID_BACKGROUND": "1" if solid else "0",
+                  "TUNA_TEST_REQUESTS": str(art / f"requests-{title.lower()}.json")})
 
 
 def rects(data):
@@ -241,13 +259,40 @@ try:
     shutil.copy(root / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
     subprocess.run(["glib-compile-schemas", str(schemas)], check=True)
     env["GSETTINGS_SCHEMA_DIR"] = str(schemas)
-    subprocess.run(["gsettings", "set", "org.tuna.shell.mosaic", "enabled", "true"], env=env, check=True)
+
+    def setting(schema, key):
+        return subprocess.check_output(["gsettings", "get", schema, key], env=env, text=True).strip().strip("'")
+
+    def wait_setting(schema, key, value):
+        end = time.monotonic() + 10
+        while setting(schema, key) != value:
+            assert time.monotonic() < end, f"{schema} {key} is {setting(schema, key)}, not {value}"
+            time.sleep(.1)
+
+    # A profile from before layout-mode (#2039), with both layouts on.
+    old_keys = ("org.tuna.shell.strip.deprecated", "org.tuna.shell.mosaic.deprecated")
+    for schema in old_keys:
+        subprocess.run(["gsettings", "set", schema, "enabled", "true"], env=env, check=True)
 
     spawn([str(bin_dir / "tuna-compositor"), "--socket", SOCKET,
            "--shell-bin", str(bin_dir / a.shell)], "compositor")
-    wait(lambda d: d["rendered_frames"] >= 5 and d["mosaic"]["enabled"] and d["mosaic"]["active"],
-         "ready", timeout=60)
-    results.append("G-MOSAIC-SETTING pass org.tuna.shell.mosaic enabled read; mosaic active")
+    wait(lambda d: d["rendered_frames"] >= 5 and d["session_mode"] == "scroll" and not d["mosaic"]["active"],
+         "migrated", timeout=60)
+    wait_setting("org.tuna.shell.wm", "layout-mode", "scrolling")
+    for schema in old_keys:
+        wait_setting(schema, "enabled", "false")
+    nested = subprocess.run(["xdotool", "search", "--name", "Smithay"], env=env,
+                            capture_output=True, text=True).stdout.split()[0]
+    subprocess.run(["xdotool", "windowfocus", "--sync", nested], env=env, check=False)
+    subprocess.run(["xdotool", "key", "super+shift+t"], env=env, check=True)
+    wait(lambda d: d["session_mode"] == "gnome" and d["mosaic"]["active"], "previous-layout")
+    wait_setting("org.tuna.shell.wm", "layout-mode", "mosaic")
+    results.append("G-MOSAIC-MIGRATE pass both old enabled keys became layout-mode scrolling; "
+                   "Super+Shift+T went back to mosaic and saved it")
+    for mode, active in (("windowed", False), ("mosaic", True)):
+        subprocess.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", mode], env=env, check=True)
+        wait(lambda d: d["mosaic"]["active"] == active, f"ready-{mode}")
+    results.append("G-MOSAIC-SETTING pass org.tuna.shell.wm layout-mode read live; mosaic active")
 
     # Sizes chosen to fit 1280x768 only as two rows of two (rows [2, 2]).
     sizes = {"Alpha": (560, 380), "Bravo": (360, 440), "Charlie": (480, 280), "Delta": (320, 260)}
@@ -459,6 +504,66 @@ try:
             stop(clients.pop(title))
         wait(lambda d: not d["windows"], f"order-{label}-empty")
     results.append("G-MOSAIC-ORDER pass the same four windows tile in forward and reverse open order")
+
+    # The 2023 overflow rule (#2177). Whiskey tiles beside Xray or Yankee,
+    # but there is no room for both fixed windows.
+    subprocess.run(["gsettings", "set", "org.tuna.shell.mosaic", "overflow", "new-workspace"], env=env, check=True)
+    wait(lambda d: d["mosaic"]["overflow_policy"] == "new-workspace", "policy-new-workspace")
+
+    def places(d):
+        """Each test window's (id, workspace), by the title it was opened with."""
+        return {w["app_id"].removeprefix("tuna-test-"): (w["id"], w["workspace"]) for w in d["windows"]}
+
+    def together(d, *titles):
+        """Exactly `titles` are open, all tiled on the workspace shown."""
+        at = places(d)
+        return (set(at) == set(titles) and {ws for _, ws in at.values()} == {d["active_workspace"]}
+                and set(d["mosaic"]["tiled"]) == {i for i, _ in at.values()}
+                and not d["mosaic"]["moved"])
+
+    def apart(d, title):
+        """`title` is focused and shown alone; the others share one other workspace."""
+        at = places(d)
+        wid, own = at.pop(title)
+        homes = {ws for _, ws in at.values()}
+        return (d["active_workspace"] == own and d["focused"] == wid and len(homes) == 1
+                and own not in homes and [m["id"] for m in d["mosaic"]["moved"]] == [wid])
+
+    clients["Whiskey"] = open_window("Whiskey", (400, 320), colors[0])
+    wait(lambda d: together(d, "whiskey"), "ws-whiskey")
+    clients["Xray"] = open_window("Xray", (700, 500), colors[1], fixed=True)
+    wait(lambda d: together(d, "whiskey", "xray"), "ws-xray")
+    clients["Yankee"] = open_window("Yankee", (700, 500), colors[2], fixed=True)
+    away = wait(lambda d: len(places(d)) == 3 and apart(d, "yankee"), "ws-yankee-away")
+    time.sleep(1)
+    away = wait(lambda d: len(places(d)) == 3 and apart(d, "yankee"), "ws-yankee-stays", timeout=5)
+    screenshot("06-new-workspace")
+    stop(clients.pop("Xray"))
+    wait(lambda d: together(d, "whiskey", "yankee"), "ws-yankee-back")
+    time.sleep(1)
+    back = wait(lambda d: together(d, "whiskey", "yankee"), "ws-yankee-settled", timeout=5)
+    valid_arrangement(back, "ws-yankee-back")
+    results.append(f"G-MOSAIC-NEW-WORKSPACE pass overflowing window {places(away)['yankee'][0]} moved alone to "
+                   f"workspace {places(away)['yankee'][1]} and returned when it fit")
+
+    whiskey = places(back)["whiskey"][0]
+    tile = rects(back)[whiskey]
+    subprocess.run(["xdotool", "mousemove", str(tile[0] + tile[2] // 2), str(tile[1] + 20), "click", "1"],
+                   env=env, check=True)
+    wait(lambda d: d["focused"] == whiskey, "ws-whiskey-focused", timeout=10)
+    for n, (cover, restore) in enumerate((("maximize", "unmaximize"), ("fullscreen", "unfullscreen"))):
+        request("Whiskey", cover, 2 * n)
+        wait(lambda d: apart(d, "whiskey") and rects(d)[whiskey][2] == 1280, f"ws-{cover}")
+        time.sleep(1)
+        wait(lambda d: apart(d, "whiskey") and rects(d)[whiskey][2] == 1280, f"ws-{cover}-stays", timeout=5)
+        screenshot(f"07-{cover}")
+        request("Whiskey", restore, 2 * n + 1)
+        home = lambda d: together(d, "whiskey", "yankee") and rects(d)[whiskey] == tile
+        wait(home, f"ws-{restore}")
+        time.sleep(1)
+        wait(home, f"ws-{restore}-settled", timeout=5)
+    results.append(f"G-MOSAIC-COVER-WORKSPACE pass window {whiskey} maximized, then fullscreen, on a workspace "
+                   f"of its own; restored, it is back at {tile}")
 
     log = (art / "compositor.log").read_text(errors="replace")
     assert "panicked" not in log, "compositor panicked"

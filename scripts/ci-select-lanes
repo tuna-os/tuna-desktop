@@ -69,12 +69,12 @@ import re
 import subprocess
 import sys
 
-# Selectable ci.yml proof jobs, in workflow order.
+# Selectable ci.yml proof lanes, in workflow order.
 LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
     "portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk",
-    "arch-package", "nix-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
+    "arch-package", "nix-package", "fedora-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
 ]
 
 # The merge queue's whole battery beside check: one nested GTK session
@@ -89,12 +89,12 @@ MERGE_QUEUE = ["gtk-shell-smoke"]
 # scripts/tuna-lock-auth-proof covers lock authentication, fingerprint
 # included. desktop-proofs is short: the grid-cancel comparison, which
 # covers drag paths no rotated lane does, and the app content and
-# scroll-mode strip proofs on its build.
+# scroll-mode strip proofs.
 CORE = ["desktop-proofs", "gtk-shell"]
 
 # Interchangeable end-to-end coverage of the same build, rotated per run.
-# nix-package is not here: it is a release build from scratch, run where the
-# flake or a shared input changes and on main.
+# nix-package and fedora-package are not here: each is a release build from scratch,
+# run where its recipe or a shared input changes and on main.
 # marlin-image is not here: ci.yml runs it on push, schedule and dispatch
 # only (it rebuilds what marlin-vm builds), so a pull request rotating it
 # would pay for arch-package and run nothing.
@@ -151,24 +151,37 @@ CODE_OWNED = [
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/runtime.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/data_device.rs", ["desktop-proofs"]),
+    # G-MOSAIC-OUTPUTS, G-MOSAIC-HOTPLUG (#2036): Mosaic on several outputs.
+    ("crates/compositor/src/windows/mosaic.rs", ["desktop-proofs"]),
     ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
     # The dock on several outputs and its pressure barrier on DRM
     # (scripts/tuna-dock-monitors-proof).
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
     ("crates/shell-gtk/src/dock.rs", ["hotplug", "gtk-shell"]),
     ("crates/compositor/src/drm/*", ["hotplug"]),
+    # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
+    # back from a kernel.
+    ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
     ("crates/compositor/src/windows.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
     ("crates/compositor/src/session_lock.rs", ["hotplug"]),
     ("crates/compositor/src/screencast.rs", ["hotplug"]),
-    ("crates/compositor/src/mutter.rs", ["hotplug"]),
+    # V-PORTAL52-SCREENCAST: a cast through xdg-desktop-portal-gnome 52,
+    # which only portal-security runs (#1636).
+    ("crates/compositor/src/mutter.rs", ["hotplug", "portal-security"]),
+    ("scripts/lib/tuna-portal-capture-client.py", ["portal-security"]),
+    ("scripts/lib/tuna-pipewire-dump.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
     # Touchpad gestures (P-IN-02) through real libinput: only
     # D-TOUCHPAD-SWIPE's emulated clickpad on vkms drives them.
     ("crates/compositor/src/touchpad_swipe.rs", ["drm-smoke"]),
+    # The strip a swipe drags: its right-to-left layout and the
+    # secondary monitor's rule are proven only by the two-output leg
+    # (D-SWIPE-MULTI, D-SWIPE-RTL).
+    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke"]),
     # Keyboard lock LEDs on libinput keyboards (#1619): only
     # D-KEYBOARD-LEDS's uinput keyboards on vkms read them back.
     ("crates/compositor/src/keyboard_leds.rs", ["drm-smoke"]),
@@ -183,6 +196,9 @@ CODE_OWNED = [
     ("crates/compositor/src/pointer_aids.rs", ["drm-smoke", "gtk-shell"]),
     ("crates/compositor/src/runtime/aids.rs", ["drm-smoke", "gtk-shell"]),
     ("crates/shell-gtk/src/pointer_a11y.rs", ["drm-smoke", "gtk-shell"]),
+    # The screen magnifier's zoom region per output and scale:
+    # D-MAGNIFIER-MULTI in the same leg; gtk-shell proves the nested M-*.
+    ("crates/compositor/src/magnifier.rs", ["drm-smoke", "desktop-proofs", "gtk-shell"]),
     # The background blur's GTK 4.24 rounded regions and fractional scales
     # run only in blur-parity's Fedora container (the gtk-shell lane's
     # GTK 4.14 sends no ext-background-effect region).
@@ -261,6 +277,12 @@ CORE_APPS_OWN = [
 ]
 
 OWNED = [
+    # The standalone extension broker's process and link: gtk-shell runs
+    # its gate, G-EXTENSION-BROKER.
+    ("crates/extension/src/bin/broker.rs", ["gtk-shell"]),
+    ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
+    ("crates/extension/src/link.rs", ["gtk-shell"]),
+    ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion script and
     # that script's distiller are tested without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
@@ -269,6 +291,8 @@ OWNED = [
     ("scripts/lib/tuna-workspace-motion-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
+    # It also lists the gates journey checks in its own artifacts.
+    ("scripts/lib/tuna-proof-shards.manifest", ["gtk-shell", "journey"]),
     # Sourced by it, in place: the proof's later sections, split into
     # parts so no single file outgrows what CI's shellcheck can analyse.
     ("scripts/lib/tuna-gtk-shell-proof-part-*.sh", ["gtk-shell", "journey"]),
@@ -385,6 +409,7 @@ OWNED = [
     ("scripts/lib/motion_pairing.py", ["gtk-shell"]),
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-icon-geometry-client.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-x11-modal-client.py", ["gtk-shell"]),
     ("tests/gnome-reference/motion-reference.json", ["gtk-shell"]),
     # GNOME 51's cursor sprites and their capture script: tuna-scale-proof's
     # S-CURSOR-GNOME51 (#1523).
@@ -493,7 +518,8 @@ OWNED = [
     ("crates/compositor/src/color_manager/*", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
     ("crates/compositor/src/color_*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/src/drm/color.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
-    ("crates/compositor/src/screencast.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
+    ("crates/compositor/src/screencast.rs",
+     ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug", "portal-security"]),
     ("crates/compositor/src/screenshot.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/examples/tuna-color-*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/tests/color_management.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
@@ -503,6 +529,7 @@ OWNED = [
     ("scripts/tuna-idle-wakeups-proof", ["drm-smoke"]),
     ("scripts/lib/drm_dual.py", ["drm-smoke"]),
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
+    ("scripts/lib/drm_cursor_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
     # The screenshot UI's per-monitor screen selectors: the two-output leg's
     # D-SCREENSHOT-KEYS-MULTI proves them, the GTK shell proof its keys.
@@ -571,6 +598,8 @@ OWNED = [
     ("packaging/arch/*", PACKAGE_CONSUMERS),
     # The Nix flake (#1365): only its own lane evaluates and builds it.
     ("flake.*", ["nix-package"]),
+    # The Fedora COPR spec (#1365): only its own lane builds the RPM.
+    ("packaging/copr/*", ["fedora-package"]),
     ("docs/nested-session.md", ["arch-package"]),
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),
     ("scripts/tuna-vm-lane", ["marlin-vm"]),
@@ -627,6 +656,9 @@ NO_LANE = [
     # is code and still selects lanes; check enforces its layering.
     ".crate-boundaries.toml",
     "scripts/tuna-crate-boundaries",
+    # The sweep that reruns a failed ci run once (rerun-failed-ci.yml): the
+    # check job runs its tests (#2112).
+    "scripts/tuna-ci-rerun",
     # The gtk-office-suite qualification lane reporter: only the check job
     # runs its unit tests, and no ci.yml lane runs it yet (#1757).
     "scripts/tuna-office-suite-lane",
@@ -666,12 +698,18 @@ NO_LANE = [
 
 
 WORKFLOW = ".github/workflows/ci.yml"
-# ci.yml job name -> the lane that owns it. Every other lane is its own job.
+# Lanes that share the package-proofs job, in its step order: each proves the
+# Arch package in its own podman container (#2144).
+PACKAGE_PROOFS = ["portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk"]
+# ci.yml job name -> the lane that owns it (job_lanes adds package-proofs,
+# which runs several). Every other lane is its own job.
 WORKFLOW_JOB_LANE = {
-    **{lane: lane for lane in LANES},
+    **{lane: lane for lane in LANES if lane not in PACKAGE_PROOFS},
     # The gtk-shell and journey lanes run as shard jobs that their lane's
     # job (the aggregator ci-gate and the parity ledger read) merges.
     "gtk-shell-shard": "gtk-shell",
+    # The comparison needs check's result; the lane's other proofs do not.
+    "grid-cancel-comparison": "desktop-proofs",
     "journey-package": "journey",
     "journey-shard": "journey",
     "gdm51-native-package": "marlin-vm",
@@ -679,13 +717,19 @@ WORKFLOW_JOB_LANE = {
     "core-apps-image": "marlin-vm",
     "core-apps-leg": "marlin-vm",
     "native-core-apps": "marlin-vm",
-    "captive-portal-report": "marlin-vm",
     # Runs when drm-smoke is selected (its `if`).
     "colour-native": "drm-smoke",
 }
 # Jobs that run on every pull request regardless of selection (check's
 # three parts; pr-gate is a pull request's required ci-gate).
 WORKFLOW_ALWAYS_ON_JOBS = {"check", "check-scripts", "check-lint", "ci-gate", "pr-gate"}
+
+
+def job_lanes(job):
+    """The lanes a ci.yml job runs; empty for a job that is no proof lane's."""
+    if job == "package-proofs":
+        return set(PACKAGE_PROOFS)
+    return {WORKFLOW_JOB_LANE[job]} if job in WORKFLOW_JOB_LANE else set()
 
 
 def matches(path, patterns):
@@ -775,7 +819,7 @@ def workflow_lanes(base_text, head_text):
         if name in called:
             continue
         if base_jobs.get(name) != head_jobs.get(name):
-            if name == "select-lanes" or (name not in WORKFLOW_JOB_LANE
+            if name == "select-lanes" or (not job_lanes(name)
                                           and name not in WORKFLOW_ALWAYS_ON_JOBS):
                 return None
             pending.append(name)
@@ -785,9 +829,9 @@ def workflow_lanes(base_text, head_text):
             continue
         affected.add(name)
         pending.extend(consumers.get(name, ()))
-    if any(name not in WORKFLOW_JOB_LANE and name not in WORKFLOW_ALWAYS_ON_JOBS for name in affected):
+    if any(not job_lanes(name) and name not in WORKFLOW_ALWAYS_ON_JOBS for name in affected):
         return None
-    return {WORKFLOW_JOB_LANE[name] for name in affected if name in WORKFLOW_JOB_LANE}
+    return {lane for name in affected for lane in job_lanes(name)}
 
 
 def workflow_texts(base):

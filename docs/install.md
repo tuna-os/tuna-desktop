@@ -6,7 +6,9 @@
 > session needs a seat from logind or seatd. Hardware support is new: it is
 > proven on the kernel's virtual KMS device in CI (`scripts/tuna-drm-smoke`)
 > and not yet qualified on real GPUs. The compositor draws the cursor,
-> including client cursor images, into each frame; no KMS cursor plane is used.
+> including client cursor images, into each frame. `TUNA_HW_CURSOR=1` tries a
+> KMS cursor plane instead where one can show the pointer; it is off by
+> default ([ADR 0015](adr/0015-off-main-loop-hardware-cursor.md)).
 
 ## Test-drive in a VM (one command)
 
@@ -128,8 +130,11 @@ it; it needs sssd's smart-card support (`pam_cert_auth = True` and
 `pam_p11_allowed_services = +tuna-lock-smartcard` in `sssd.conf`; without
 the second line sssd does not offer the card to this service, and because
 the service sets `require_cert_auth` it is refused rather than asking for a
-password). The compositor serves the service from protocol 0.66, but the lock
-prompt does not begin it yet (no auth-method menu). Install it by hand like the others:
+password). In a session GDM started, the lock screen verifies on GDM's own
+`gdm-smartcard` instead. Where GDM's `org.gnome.login-screen
+enable-smartcard-authentication` is on, the lock screen's **Login Options**
+button (bottom right) offers **Smartcard**; when the service is not there,
+the prompt says so and goes back to the password. Install it by hand like the others:
 
 ```sh
 install -Dm0644 share/pam.d/tuna-lock-smartcard /etc/pam.d/tuna-lock-smartcard

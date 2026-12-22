@@ -148,6 +148,7 @@ mod kbd_a11y;
 mod kbd_backlight;
 mod keybindings;
 mod launcher_entry;
+mod layout_mode;
 mod live_apps;
 mod location;
 mod lock;
@@ -1861,6 +1862,7 @@ impl QsGrid {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let shown = gtk::CheckButton::with_label(title);
         shown.set_hexpand(true);
+        crate::ibus_property_menu::expose_toggle_action(&shown);
         row.append(&shown);
         {
             let (grid, id) = (Rc::downgrade(self), id.to_owned());
@@ -2521,7 +2523,7 @@ fn quick_settings_popover(
     let dnd_tile = qs_tile("notifications-disabled-symbolic", "Do Not Disturb", None);
     let auto_rotate = qs_tile("rotation-allowed-symbolic", "Auto Rotate", None);
     // Tuna Desktop's scrolling layout (#1497): niri's strip of columns,
-    // `org.tuna.shell.strip enabled`, which the compositor follows live.
+    // `org.tuna.shell.wm layout-mode`, which the compositor follows live.
     let scrolling = qs_tile("view-dual-symbolic", "Scrolling", None);
     // GNOME 51's Keyboard toggle (status/backlight.js): its menu sets no
     // header and holds only the brightness slider or the level buttons.
@@ -2742,24 +2744,27 @@ fn quick_settings_popover(
     }
     // The Scrolling tile follows its key whoever changes it (Super+Shift+T
     // in the compositor, gsettings), like Dark Style.
-    match settings(STRIP_SCHEMA) {
-        Some(strip) => {
-            scrolling.button.set_active(strip.boolean("enabled"));
+    let layout = layout_mode::settings();
+    strip_position::wire(
+        &icons.strip_position,
+        settings(STRIP_SCHEMA).as_ref(),
+        layout.as_ref(),
+    );
+    match layout {
+        Some(layout) => {
+            scrolling.button.set_active(layout_mode::scrolling(&layout));
             {
                 let button = scrolling.button.clone();
-                strip.connect_changed(Some("enabled"), move |s, key| {
-                    button.set_active(s.boolean(key));
+                layout.connect_changed(Some(layout_mode::KEY), move |s, _| {
+                    button.set_active(layout_mode::scrolling(s));
                 });
             }
             scrolling.button.connect_toggled(move |t| {
-                if strip.boolean("enabled") != t.is_active() {
-                    let _ = strip.set_boolean("enabled", t.is_active());
-                }
+                layout_mode::set_scrolling(&layout, t.is_active());
             });
         }
         None => scrolling.present(false),
     }
-    strip_position::wire(&icons.strip_position, settings(STRIP_SCHEMA).as_ref());
     match settings(COLOR_SCHEMA) {
         Some(color) => {
             night
@@ -3445,6 +3450,12 @@ fn build(app: &adw::Application) {
             s.settings_schema()
                 .is_some_and(|schema| schema.has_key("enable-fingerprint-authentication"))
         });
+        // The smart card is offered only where GDM's settings exist to
+        // offer it (its default is on there, as GNOME's).
+        let smartcard = settings("org.gnome.login-screen").filter(|s| {
+            s.settings_schema()
+                .is_some_and(|schema| schema.has_key("enable-smartcard-authentication"))
+        });
         let port = lock::AuthPort {
             unlock: {
                 let shell = shell.clone();
@@ -3491,6 +3502,11 @@ fn build(app: &adw::Application) {
                     .as_ref()
                     .is_none_or(|s| s.boolean("enable-fingerprint-authentication"))
             }),
+            smartcard_enabled: Rc::new(move || {
+                smartcard
+                    .as_ref()
+                    .is_some_and(|s| s.boolean("enable-smartcard-authentication"))
+            }),
         };
         lock::LockUi::new(
             app.upcast_ref(),
@@ -3503,6 +3519,23 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    // gsd-smartcard's tokens: a card that comes or goes restarts a
+    // smart-card prompt (authServicesLegacy.js `_onSmartcardChanged`).
+    {
+        let lock_ui = Rc::downgrade(&lock_ui);
+        glib::spawn_future_local(async move {
+            let Ok(session) = gio::bus_get_future(gio::BusType::Session).await else {
+                return;
+            };
+            let watch = tuna_auth_prompt::smartcard::watch(&session, move |_, any| {
+                if let Some(lock_ui) = lock_ui.upgrade() {
+                    lock_ui.smartcard_changed(any);
+                }
+            });
+            // As long as the shell runs.
+            std::mem::forget(watch);
+        });
+    }
     // GNOME's lock screen lists unseen notifications by their policy
     // (unlockDialog.js NotificationsBox, #348), live while locked.
     {
@@ -6669,6 +6702,26 @@ mod qs_grid_tests {
         window.destroy();
     }
 
+    /// Assistive technology operates a row's check box through its
+    /// exposed action, which hides the toggle and shows it again.
+    fn editor_check_boxes_toggle_through_their_accessible_action() {
+        let fixture = EditorFixture::new(&[("a", "A"), ("b", "B")]);
+        fixture.grid.open_editor();
+        let window = gtk::Window::builder().child(&fixture.grid.editor).build();
+        window.present();
+        let row = fixture.button("B", "Move up").parent().unwrap();
+        let check = row.first_child().and_downcast::<gtk::CheckButton>();
+        let check = check.unwrap();
+        for (shown, hidden) in [(false, "b"), (true, "")] {
+            check
+                .activate_action("property.toggle", None)
+                .expect("the check box exposes no toggle action");
+            assert_eq!(check.is_active(), shown);
+            assert_eq!(fixture.settings.strv("hidden").join(Some(",")), hidden);
+        }
+        window.destroy();
+    }
+
     /// Closing the panel leaves the editor: it opens on the toggles.
     fn closing_the_panel_leaves_the_editor() {
         let fixture = EditorFixture::new(&[("a", "A")]);
@@ -6704,6 +6757,7 @@ mod qs_grid_tests {
         editor_opens_with_every_menu_closed();
         a_toggle_leaving_the_grid_closes_its_menu();
         open_editor_follows_toggles_and_settings();
+        editor_check_boxes_toggle_through_their_accessible_action();
         closing_the_panel_leaves_the_editor();
         let panel = gtk::Popover::new();
         let grid = QsGrid::new(&panel, None);

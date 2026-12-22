@@ -28,6 +28,9 @@ use wayland_client::{
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
 };
+use wayland_protocols::xdg::dialog::v1::client::{
+    xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1,
+};
 use wayland_protocols::xdg::shell::client::{
     xdg_popup::{self, XdgPopup},
     xdg_positioner::{Anchor, Gravity, XdgPositioner},
@@ -49,6 +52,7 @@ struct Globals {
     shm: Option<WlShm>,
     xdg_base: Option<XdgWmBase>,
     layer_shell: Option<ZwlrLayerShellV1>,
+    dialogs: Option<XdgWmDialogV1>,
     synced: bool,
     /// `xdg_surface` configures acked so far.
     configures: u32,
@@ -78,6 +82,7 @@ impl Dispatch<WlRegistry, ()> for Globals {
             "wl_subcompositor" => state.subcompositor = Some(registry.bind(name, 1, qh, ())),
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.xdg_base = Some(registry.bind(name, version.min(6), qh, ())),
+            "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => {
                 state.layer_shell = Some(registry.bind(name, version.min(4), qh, ()))
             }
@@ -187,6 +192,8 @@ empty!(
     XdgToplevel,
     XdgPositioner,
     ZwlrLayerShellV1,
+    XdgWmDialogV1,
+    XdgDialogV1,
 );
 
 /// One client connection.
@@ -234,9 +241,14 @@ impl Peer {
 
     /// Attach and commit a `width`x`height` shm buffer of a pool of its own.
     fn draw(&mut self, surface: &WlSurface, width: i32, height: i32) {
+        self.fill(surface, width, height, [0; 4]);
+    }
+
+    /// The same, every pixel `bgra`.
+    fn fill(&mut self, surface: &WlSurface, width: i32, height: i32, bgra: [u8; 4]) {
         let stride = width * 4;
-        let file = tempfile::tempfile().unwrap();
-        file.set_len((stride * height) as u64).unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &bgra.repeat((width * height) as usize)).unwrap();
         let pool = self.globals.shm.as_ref().unwrap().create_pool(
             file.as_fd(),
             stride * height,
@@ -532,4 +544,180 @@ fn a_drag_icon_draws_its_subsurfaces_on_either_side_of_it() {
         (100.0, 100.0).into(),
     );
     assert_eq!(ids(&elements), [above, icon_id, below]);
+}
+
+/// A surfaceless GL renderer, or `None` on a machine without EGL (the
+/// test skips, as the other GL tests do).
+#[cfg(feature = "drm")]
+fn headless_renderer() -> Option<GlesRenderer> {
+    use smithay::backend::egl::{native::EGLSurfacelessDisplay, EGLContext, EGLDisplay};
+    let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.ok()?;
+    let context = EGLContext::new(&display).ok()?;
+    unsafe { GlesRenderer::new(context) }.ok()
+}
+
+/// #498: GNOME's window clones (overview previews, workspace thumbnails,
+/// the switcher's thumbnails) paint the window actor with its
+/// `WindowDimmer` effect, so the parent of an attached modal dialog is
+/// dimmed in them too, and nothing else is.
+#[cfg(feature = "drm")]
+#[test]
+fn window_clones_keep_the_modal_dim_of_their_window() {
+    use smithay::backend::{
+        allocator::Fourcc,
+        renderer::{gles::GlesTexture, Bind, ExportMem, Offscreen, Renderer},
+    };
+    const BODY: [u8; 4] = [200, 160, 120, 255];
+    let Some(mut renderer) = headless_renderer() else {
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let mut s = Session::new();
+    let globals = &s.app.globals;
+    let (base, dialogs) = (
+        globals.xdg_base.clone().unwrap(),
+        globals.dialogs.clone().unwrap(),
+    );
+    let mut windows = Vec::new();
+    for count in 1..=2 {
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let toplevel = xdg.get_toplevel(&s.app.qh, ());
+        if let Some((_, _, parent, _)) = windows.first() {
+            toplevel.set_parent(Some(parent));
+        }
+        surface.commit();
+        s.pump(|s| s.app.globals.configures >= count);
+        // Drawn at the size the manager laid it out.
+        let server = s.app.server_surface(&s.comp, &surface);
+        let mut ids = s.manager.window_ids();
+        let id = ids
+            .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
+            .unwrap();
+        drop(ids);
+        let size = s.manager.geometry(id).unwrap().size;
+        s.app.fill(&surface, size.w, size.h, BODY);
+        s.roundtrip();
+        windows.push((surface, xdg, toplevel, id));
+    }
+    let [parent, dialog] = [windows[0].3, windows[1].3];
+
+    let view = View {
+        offset: (0, 0),
+        scale: 1.0,
+    };
+    // Each window's clone in a 32x24 slot: the overview's at the top, the
+    // switcher's below.
+    let slot = |id: u64| if id == parent { 0 } else { 40 };
+    let layout = crate::overview::OverviewLayout {
+        previews: [parent, dialog]
+            .map(|id| {
+                let rect = Rectangle::new((slot(id), 0).into(), (32, 24).into());
+                crate::overview::Preview {
+                    id,
+                    rect,
+                    exact: rect.to_f64(),
+                    scale: 0.5,
+                    active: true,
+                    alpha: 1.0,
+                    clip: None,
+                }
+            })
+            .to_vec(),
+        ..Default::default()
+    };
+    let thumbnails = [parent, dialog].map(|window| tuna_shell_control::SwitcherThumbnail {
+        window,
+        x: slot(window),
+        y: 40,
+        width: 32,
+        height: 24,
+        opacity: 255,
+    });
+    // The red channel in the middle of the parent's and the dialog's
+    // clones, overview then switcher, and how many elements are dimmed.
+    let mut shown = |s: &Session| -> ([u8; 4], usize) {
+        let mut mipmaps = crate::scaled_surface::Mipmaps::default();
+        let mut scene = scene_elements(
+            &mut renderer,
+            &s.manager,
+            &mut mipmaps,
+            &Default::default(),
+            &s.comp.state,
+            view,
+            true,
+            Some(&layout),
+            None,
+            None,
+            Ghosts::Omitted,
+        );
+        scene.top = switcher_elements(
+            &mut renderer,
+            &mut mipmaps,
+            &s.comp.state,
+            &s.manager,
+            view,
+            &thumbnails,
+        );
+        let previews =
+            preview_elements(&mut renderer, &mut mipmaps, &s.manager, view, Some(&layout));
+        let output = Rectangle::from_size((80, 80).into());
+        let mut texture: GlesTexture = renderer
+            .create_buffer(Fourcc::Abgr8888, (80, 80).into())
+            .unwrap();
+        let mut target = renderer.bind(&mut texture).unwrap();
+        let mut frame = renderer
+            .render(&mut target, output.size, Transform::Normal)
+            .unwrap();
+        draw_scene(
+            &mut frame,
+            Color32F::BLACK,
+            &[],
+            &scene,
+            Target {
+                output,
+                damage: &[output],
+                scale: 1.0,
+                blank_alpha: 0.0,
+                tint: None,
+                colors: &Default::default(),
+                opaque: false,
+            },
+            &[],
+            &previews,
+        )
+        .unwrap();
+        let _ = frame.finish().unwrap();
+        let mapping = renderer
+            .copy_framebuffer(
+                &target,
+                Rectangle::from_size((80, 80).into()),
+                Fourcc::Abgr8888,
+            )
+            .unwrap();
+        let pixels = renderer.map_texture(&mapping).unwrap();
+        let red = |x: usize, y: usize| pixels[(y * 80 + x) * 4];
+        (
+            [red(16, 12), red(56, 12), red(16, 52), red(56, 52)],
+            scene.dimmed(&previews).len(),
+        )
+    };
+    let step = |s: &mut Session, enabled: bool| {
+        let policy = tuna_shell_control::motion::MotionPolicy::default();
+        s.manager
+            .step_modal_dim(Duration::ZERO, policy, false, enabled);
+    };
+
+    // A dialog that is only transient dims nothing.
+    step(&mut s, true);
+    assert_eq!(shown(&s), ([120; 4], 0));
+    let modal = dialogs.get_xdg_dialog(&windows[1].2, &s.app.qh, ());
+    modal.set_modal();
+    s.roundtrip();
+    step(&mut s, true);
+    let dimmed = (120.0 * crate::modal_dim::DIM_MULTIPLIER).round() as u8;
+    assert_eq!(shown(&s), ([dimmed, 120, dimmed, 120], 2));
+    // attach-modal-dialogs off.
+    step(&mut s, false);
+    assert_eq!(shown(&s), ([120; 4], 0));
 }

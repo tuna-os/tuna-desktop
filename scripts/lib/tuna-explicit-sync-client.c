@@ -588,6 +588,15 @@ int main(int argc, char **argv) {
             else if (!strcmp(scenario, "unmap")) { wl_surface_attach(surface, NULL, 0, 0); wl_surface_commit(surface); }
             else { wl_display_disconnect(display); display = NULL; }
             if (display) REQUIRE(wl_display_roundtrip(display) >= 0, "discard request dispatch");
+            if (!strcmp(scenario, "unmap")) {
+                /* Unlike destroy and disconnect, which discard the held commit, a null
+                 * commit queues behind it: Mutter 51 applies a surface's transactions in
+                 * order (has_dependencies, meta-wayland-transaction.c). The buffer is
+                 * released only once its own acquire point lets both commits apply. */
+                REQUIRE(!released(&a, 2), "null commit overtook the commit held by its acquire point");
+                uint64_t acquired = 1;
+                REQUIRE(drmSyncobjTimelineSignal(drm_fd, &a.acquire, &acquired, 1) == 0, "signal held acquire point");
+            }
             wait_release(&a, 2);
             printf("{\"event\":\"case-pass\",\"case\":\"%s\"}\n", scenario); return 0;
         } else if (!strcmp(scenario, "invalid-dmabuf") || !strcmp(scenario, "invalid-dmabuf-destroy-params")) {

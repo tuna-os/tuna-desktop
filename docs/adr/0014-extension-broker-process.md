@@ -33,19 +33,43 @@ in 60 s with 1, 2, 4 s backoff, then off for the session
 (`RestartBudget`). The broker is not a trusted identity of its own: it
 runs as the user, as the shell does ([ADR 0010](0010-same-uid-trusted-identity.md)).
 
-**Link.** The shell connects over a socket the supervisor creates and
-inherits into both processes (the extensions' own pattern: no path, no
-listener to claim). Frames are the existing length-prefixed JSON
-(`protocol::write_frame`). Types live in `tuna_extension::link`:
+**Link.** The session gives the broker an initial shell socket inherited
+on stdin, and configures `TUNA_EXTENSION_BROKER_SOCKET` to a
+session-owned Unix socket path. The broker listens there for a fresh
+shell endpoint after a shell restart; each accepted connection receives
+a full snapshot before deltas. Frames are the existing length-prefixed
+JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
 
-- Broker to shell: `Snapshot` (every extension, its availability and
-  contributions) as the first frame on every connection, then `Upsert`,
-  `Removed` and `Unavailable` deltas. The snapshot replaces the shell's
-  state, as the control socket's does ([ADR 0002](0002-shell-control-ipc-envelope.md)),
-  so a missed delta cannot leave the bar wrong.
-- Shell to broker: `Press` and `MenuItem`. The broker routes them through
-  the same `Session::press`/`menu_item` checks, so the shell can only
-  report rows the extension drew.
+- Broker to shell: a snapshot first on every connection, then
+  `Available`, `Upsert`, `Removed` and `Unavailable` deltas, and
+  notifications with their action buttons. The snapshot is a run of
+  frames: `SnapshotBegin`, each extension's availability and one `Upsert`
+  per contribution, `SnapshotEnd`. At its end it replaces the shell's
+  state, as the control socket's does
+  ([ADR 0002](0002-shell-control-ipc-envelope.md)), so a missed delta
+  cannot leave the bar wrong. When the shell falls behind,
+  the broker drops further state deltas and sends a fresh snapshot once
+  the queue drains, so an extension's burst of updates does not cost the
+  shell its link.
+- No limit on contributions is shared between extensions. Each travels in a
+  frame of its own, up to 128 KiB on this link (`MAX_LINK_FRAME`), which
+  covers any contribution that fits a 64 KiB request. A snapshot does not
+  count against the 1 MiB queue; at most one is queued at a time, and its
+  size is bounded by what each extension may draw. An unreadable or
+  duplicate manifest is logged and skipped.
+- When an extension goes down, the broker drops its session and
+  contributions, and `Unavailable` removes them from the shell at once, as
+  [extensions](../extensions.md#limits-and-crash-containment) requires.
+  Only a lost shell link leaves contributions drawn insensitive.
+- Shell to broker: `Press`, `MenuItem` and notification-action responses.
+  The broker routes them through the same session checks, so the shell can
+  only report rows or notification actions the extension sent.
+  `SetRevoked` carries the capabilities the user revoked, by extension id.
+  It is always the whole setting; the shell sends it first on every
+  connection and again when the setting changes. The broker fails closed:
+  it launches no extension until the first one arrives. It remembers the
+  setting across shell links, and relaunches a running extension whose set
+  changed without charging its restart budget.
 - Extension processes and their sockets stay owned by the broker; they
   see no change.
 
@@ -80,17 +104,38 @@ restart the shell is in grace, then shows a fresh snapshot.
 - The shell loses direct access to the extension's `Session`; anything it
   reads from one today (granted capabilities, tray supersession, notices)
   must be added to the link before the in-shell broker is removed.
-- A same-UID process that can reach the inherited socket can press rows;
-  the socket is never on a filesystem path.
+- A same-UID process that can reach the reconnect socket can press rows;
+  its path is owned by the session runtime.
 
 ## Status of the work
 
-A prototype of the link types and both halves of the state exists in
-`crates/extension/src/link.rs`, not wired into `tuna-shell-gtk`. The
-shell keeps its in-process broker, which is the default; moving the
-launch into a `tuna-extension-broker` binary and the shell to
-`ShellView` is the follow-up, behind an off-by-default setting until the
-integration proofs pass. Evidence:
-`crates/extension/tests/link.rs` (a dropped shell leaves the extension's
-PID unchanged and the contributions reappear on reconnect) and the unit
-tests in `link.rs` (grace, finite budget).
+The toolkit-free `tuna-extension-broker` binary now lives in
+`crates/extension/src/bin/broker.rs`. It launches and supervises
+extensions, owns their sessions, sends a snapshot and deltas over its
+initial shell link inherited on stdin, and accepts a fresh shell endpoint
+at `TUNA_EXTENSION_BROKER_SOCKET` with a fresh snapshot. It is not wired
+into `tuna-shell-gtk`: the shell still uses its in-process broker, so
+default behavior is unchanged. Shell wiring and session supervision
+remain follow-up work. Evidence:
+`crates/extension/tests/broker.rs` (the real binary keeps the broker and
+hello extension PIDs stable across a fresh shell connection, restores
+the toggle contribution, and routes a press back to that process),
+`crates/extension/tests/link.rs`, and the unit tests in `link.rs`
+(grace, finite budget).
+
+The binary withholds revoked capabilities, as the in-shell broker does
+(the `SetRevoked` tests in `crates/extension/tests/broker.rs`). The
+in-shell broker has one protection this binary still lacks, which must be
+added before it is wired in:
+
+- **Resource scope.** The shell calls `app_scope::place_extension` after
+  each launch to put the extension in its resource-limited scope. The
+  binary does not.
+
+The reconnect socket on a filesystem path is a provisional choice of this
+unwired prototype. It replaces the earlier inherited-only proposal because
+a new shell process needs a way to reach a broker that outlived the old
+one. Before the shell or the session is wired to it, the socket must live
+in a per-user directory with mode 0700 under `XDG_RUNTIME_DIR`, and the
+owner must decide this ADR. Until then no session starts the broker and
+default behaviour is unchanged.

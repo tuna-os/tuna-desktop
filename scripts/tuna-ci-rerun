@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Rerun a failed `ci` run once, and only after classifying every failure.
+
+Each job that failed must be an infrastructure failure or listed, unexpired,
+in .github/flaky-jobs.yml. One unexplained red job leaves the whole run
+alone: a deterministic failure needs a new commit, not a rerun. A commit gets
+at most one automatic rerun. Read-only unless --apply is supplied.
+
+Policy: tuna-os/ci docs/rerun-policy.md; docs/ci-runners.md describes this sweep.
+"""
+import argparse
+import datetime
+import os
+from pathlib import Path
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from lib import github_api
+
+FLAKY_JOBS = Path(__file__).resolve().parents[1] / ".github/flaky-jobs.yml"
+RUNS = "actions/workflows/ci.yml/runs"
+# A dispatch is a person's to repeat, and a failed merge group has already
+# left the queue.
+EVENTS = ("pull_request", "push", "schedule")
+# Longer than the schedule's usual delay, short enough to list few runs.
+WINDOW = datetime.timedelta(hours=3)
+BAD = ("failure", "timed_out", "cancelled")
+# Steps that run before any code of this repository does.
+INFRA_STEP = re.compile(r"Set up job$|Set up runner$|Initialize containers$|Run actions/checkout@"
+                        r"|Check out workflow-owned CI tooling$")
+# Jobs that only report other jobs' results (ci-gate and pr-gate in ci.yml,
+# under every name they take).
+GATES = ("ci-gate", "proof-lanes", "pr-gate")
+# Jobs that join their shards' evidence -> the jobs they join. JOIN_STEP names
+# the steps that fail because a shard did, as opposed to the join's own proofs.
+JOINS = {"journey": ("journey-package", "journey-shard"), "gtk-shell": ("gtk-shell-shard",)}
+JOIN_STEP = re.compile(r"Run actions/download-artifact@|Merge the |Require ")
+
+
+def parse(text):
+    """The quarantine list: a flat YAML list of job/issue/expires strings.
+
+    Parsed by hand so the sweep needs no package on its runner. Anything else
+    is an error, never a guess.
+    """
+    entries = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        found = re.fullmatch(r"(- |  )(job|issue|expires): (\S.*?)\s*", line)
+        if not found or (found[1] == "  " and not entries):
+            raise ValueError(f"flaky-jobs line {number}: expected job, issue or expires")
+        if found[1] == "- ":
+            entries.append({})
+        if found[2] in entries[-1]:
+            raise ValueError(f"flaky-jobs line {number}: duplicate {found[2]}")
+        entries[-1][found[2]] = found[3]
+    for entry in entries:
+        if set(entry) != {"job", "issue", "expires"}:
+            raise ValueError(f"flaky-jobs: {entry} needs job, issue and expires")
+        if not re.fullmatch(r"https://github\.com/tuna-os/[\w.-]+/issues/\d+", entry["issue"]):
+            raise ValueError(f"flaky-jobs: {entry['job']} has no tracking issue URL")
+        entry["expires"] = datetime.date.fromisoformat(entry["expires"])
+    if len({entry["job"] for entry in entries}) != len(entries):
+        raise ValueError("flaky-jobs: a job is listed twice")
+    return entries
+
+
+def active(entries, today):
+    """Quarantined job names; an entry counts through its expiry date."""
+    return {entry["job"] for entry in entries if entry["expires"] >= today}
+
+
+def untracked(entries, get):
+    """Warnings for entries whose tracking issue is not open.
+
+    Only a warning: the flake is still known, and a failed read must not hold
+    up the sweep.
+    """
+    warnings = []
+    for entry in entries:
+        owner, name, _, number = urllib.parse.urlsplit(entry["issue"]).path.strip("/").split("/")
+        try:
+            state = get(f"{owner}/{name}", f"issues/{number}")["state"]
+        except OSError as error:
+            warnings.append(f"{entry['job']}: {entry['issue']} could not be read: {error}")
+            continue
+        if state != "open":
+            warnings.append(f"{entry['job']} is quarantined but {entry['issue']} is {state}: reopen it, "
+                            f"point the entry at an open issue, or remove the entry")
+    return warnings
+
+
+def base(name):
+    """A matrix leg's job: `gtk-shell-shard (3)` -> `gtk-shell-shard`."""
+    return name.split(" (")[0]
+
+
+def bad_step(job):
+    """Name of the first step that did not pass, None if every one did."""
+    steps = sorted(job.get("steps") or [], key=lambda step: step["number"])
+    return next((step["name"] for step in steps if step.get("conclusion") in BAD), None)
+
+
+def classify(jobs, flaky):
+    """(rerun?, reason) for the jobs of a completed failed run."""
+    bad = [job for job in jobs if job.get("conclusion") in BAD]
+    failed = {base(job["name"]) for job in bad if job["conclusion"] != "cancelled"}
+    broken = {base(job["name"]) for job in bad}
+    causes = []
+    for job in bad:
+        name, step = job["name"], bad_step(job)
+        # Consequences of another job's failure; that job is judged itself.
+        if name in GATES and broken - set(GATES):
+            continue
+        if step and JOIN_STEP.match(step) and broken.intersection(JOINS.get(name, ())):
+            continue
+        if job["conclusion"] == "cancelled" and "(" in name and base(name) in failed:
+            continue  # fail-fast stopped this leg
+        # A failure with no failed step: the runner died, or never started the
+        # job. A timeout or cancellation without one does not prove that.
+        infra = INFRA_STEP.match(step) if step else job["conclusion"] == "failure"
+        if infra:
+            causes.append(f"{name!r} infra ({step or 'runner lost'!r})")
+        elif name in flaky and job["conclusion"] != "cancelled":
+            causes.append(f"{name!r} quarantined flake")
+        else:
+            what = f"failed in {step!r}" if step else f"ended {job['conclusion']} with no failed step"
+            return False, f"{name!r} {what}: unclassified, needs a new commit"
+    return bool(causes), "; ".join(causes) or "no failed job found"
+
+
+def listing(get, path, key):
+    """Every item of a paginated listing."""
+    items, page = [], 1
+    while True:
+        result = get(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+        items += result[key]
+        if len(items) >= result["total_count"]:
+            return items
+        if not result[key]:
+            raise ValueError(f"Incomplete {key} listing; refusing to classify")
+        page += 1
+
+
+def candidate(run):
+    return (run["status"] == "completed" and run["conclusion"] == "failure"
+            and run["run_attempt"] == 1 and run["event"] in EVENTS)
+
+
+def full_name(repository):
+    """`owner/name`; a deleted repository is null."""
+    return (repository or {}).get("full_name")
+
+
+def stale(run, get, repo):
+    """Why a rerun would be wasted or harmful, None if it would not.
+
+    A rerun joins its ref's concurrency group again: rerunning anything but
+    the ref's newest run could cancel that newer run.
+    """
+    # Left to a person. A pull request of this repository can share the head
+    # commit, so an association does not prove the run is not a fork's.
+    if full_name(run.get("head_repository")) != repo:
+        return "from a fork"
+
+    def ref(item):
+        return (item["event"] == "pull_request", full_name(item.get("head_repository")))
+    # Newest first, so one page is enough.
+    branch = urllib.parse.quote(run["head_branch"], safe="")
+    recent = get(f"{RUNS}?branch={branch}&per_page=100&page=1")["workflow_runs"]
+    if any(item["id"] > run["id"] and ref(item) == ref(run) for item in recent):
+        return "superseded by a newer run"
+    for item in listing(get, f"{RUNS}?head_sha={run['head_sha']}", "workflow_runs"):
+        if item["id"] != run["id"] and (item["run_attempt"] > 1 or item["conclusion"] == "failure"):
+            return f"run {item['id']} of the same commit already failed or was rerun"
+    if run["event"] == "pull_request":
+        # Read last: a push moves the head before its new run is listed.
+        def current(pull):
+            head = pull["head"]
+            return (pull["state"] == "open" and full_name(head["repo"]) == repo
+                    and (head["ref"], head["sha"]) == (run["head_branch"], run["head_sha"]))
+        if not any(current(get(f"pulls/{pull['number']}")) for pull in run.get("pull_requests") or []):
+            return "not the head of a known open pull request"
+    return None
+
+
+def sweep(get, post, flaky, now, repo, apply=False):
+    since = now - WINDOW
+    # `created` bounds the listing; a run can queue for hours before it fails.
+    created = (now - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for run in listing(get, f"{RUNS}?status=failure&created=%3E%3D{created}", "workflow_runs"):
+        if not candidate(run) or datetime.datetime.fromisoformat(run["updated_at"]) < since:
+            continue
+        run_id = run["id"]
+        eligible, reason = classify(
+            listing(get, f"actions/runs/{run_id}/attempts/1/jobs", "jobs"), flaky)
+        if eligible:
+            # Everything that can change is read here, right before the rerun,
+            # not when the run was listed.
+            run = get(f"actions/runs/{run_id}")
+            blocked = stale(run, get, repo) if candidate(run) else "changed since it was listed"
+            if blocked:
+                eligible, reason = False, f"{blocked} ({reason})"
+        verb = ("Rerun" if apply else "Would rerun") if eligible else "Leave"
+        print(f"{verb} {run_id}: {reason}", flush=True)
+        if eligible and apply:
+            post(run_id)
+
+
+def rerun_failed_jobs(repo, run_id):
+    headers = github_api.headers()
+    request = urllib.request.Request(
+        f"{github_api.API_ROOT}/repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs",
+        data=b"", headers={key: value for key, value in headers.items() if key != "Authorization"},
+        method="POST")
+    request.add_unredirected_header("Authorization", headers["Authorization"])
+    # Never retried: a lost response could hide a rerun that did start.
+    with urllib.request.urlopen(request, timeout=20) as response:
+        if response.status != 201:
+            raise ValueError("Unexpected rerun response")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--apply", action="store_true", help="rerun eligible runs (default: dry run)")
+    args = parser.parse_args()
+    repo = os.environ["GITHUB_REPOSITORY"]
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ValueError("Invalid GITHUB_REPOSITORY")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    entries = parse(FLAKY_JOBS.read_text(encoding="utf-8"))
+    flaky = active(entries, now.date())
+    for entry in entries:
+        if entry["job"] not in flaky:
+            print(f"::warning::{entry['job']} left quarantine on {entry['expires']}: fix it or renew "
+                  f"its entry with evidence ({entry['issue']})")
+    for warning in untracked([entry for entry in entries if entry["job"] in flaky],
+                             lambda where, path: github_api.repo_json(where, path, tries=2)):
+        print(f"::warning::{warning}")
+    refused = []
+
+    def post(run_id):
+        # One refused rerun must not hold up the other runs.
+        try:
+            rerun_failed_jobs(repo, run_id)
+        except urllib.error.HTTPError as error:
+            refused.append(run_id)
+            print(f"GitHub refused to rerun {run_id}: {error}", file=sys.stderr)
+
+    sweep(lambda path: github_api.repo_json(repo, path), post, flaky, now, repo, apply=args.apply)
+    return 1 if refused else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -900,6 +900,11 @@ impl crate::State {
             mime_types.clone(),
             crate::clipboard_manager::CompositorSelection::History(id),
         );
+        #[cfg(feature = "xwayland")]
+        self.offer_selection_to_x11(
+            smithay::wayland::selection::SelectionTarget::Clipboard,
+            Some(mime_types.clone()),
+        );
         self.remote_clipboard.client_selection(Some(mime_types));
     }
 
@@ -924,6 +929,11 @@ impl crate::State {
             A::ClearCurrent => {
                 self.clipboard_manager.forget();
                 clear_data_device_selection(&self.dh, &self.seat);
+                #[cfg(feature = "xwayland")]
+                self.offer_selection_to_x11(
+                    smithay::wayland::selection::SelectionTarget::Clipboard,
+                    None,
+                );
                 self.remote_clipboard.client_selection(None);
                 self.clipboard_history.cleared();
             }

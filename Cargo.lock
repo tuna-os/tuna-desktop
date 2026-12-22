@@ -6134,6 +6134,7 @@ dependencies = [
  "gio",
  "postcard",
  "serde",
+ "tempfile",
  "tuna-output",
 ]
 

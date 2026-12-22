@@ -48,9 +48,15 @@ react live; no restart or logout is needed.
   - `org.tuna.shell.blur enabled` (+ `panel`, `dash`, `quick-settings`),
     `org.tuna.shell.blur-my-shell sigma, brightness`,
     `org.tuna.shell.blur-my-shell.applications` — Blur my Shell.
-  - `org.tuna.shell.strip enabled` — niri-style scrolling tiling
-    (Super+Shift+T toggles it); `focus-indicator`, `touchpad-swipe`.
-  - `org.tuna.shell.mosaic enabled` — experimental non-overlapping layout.
+  - `org.tuna.shell.wm layout-mode` — the window layout: `windowed`
+    (GNOME's, the default), `scrolling` (niri-style scrolling tiling;
+    Super+Shift+T switches to it and back) or `mosaic` (experimental
+    non-overlapping layout).
+  - `org.tuna.shell.strip focus-indicator, touchpad-swipe,
+    strip-swipe-fingers` (`three`, `four` or `disabled`) — scrolling's
+    options.
+  - `org.tuna.shell.mosaic overflow` (`transient` or `new-workspace`) —
+    where Mosaic puts what does not fit.
   - `org.tuna.shell.color-filter enabled, filter`;
     `org.tuna.shell.pointer shake-to-find`;
     `org.tuna.shell.clipboard enabled` (clipboard history, Super+Shift+V);
