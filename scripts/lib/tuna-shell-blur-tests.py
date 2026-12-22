@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for tuna-shell-blur.py: G-SHELL-BLUR-PART-STYLES' colours, and
-G-SHELL-BLUR-OSK's judge on synthetic captures, one-pixel stripes behind a
-keyboard of opaque keys."""
+the judges of G-SHELL-BLUR-OSK and G-SHELL-BLUR-DIALOG on synthetic captures,
+one-pixel stripes behind a keyboard of opaque keys and behind a modal
+dialog's vignette and card."""
 import importlib.util
 import re
 import unittest
@@ -132,6 +133,71 @@ class OnScreenKeyboard(unittest.TestCase):
 
     def test_a_backdrop_too_light_for_white_text_fails(self):
         self.assertFalse(self.verdict(on=frame(lambda x: 150)))
+
+
+SCREEN = [0, 0, W, H]
+CARD = [240, 80, 160, 80]
+CARD_TINT, CARD_ALPHA = 0x36, 0.8
+
+
+def dialog_frame(blurred, card=None):
+    """The striped wallpaper under a vignette leaving 30% of it, blurred or
+    not, with the dialog's card in the middle."""
+    x0, y0, w, h = CARD
+    image = Image.new("L", (W, H))
+    for x in range(W):
+        for y in range(H):
+            dimmed = 0.3 * (127 if blurred else 255 * (x % 2))
+            if x0 <= x < x0 + w and y0 <= y < y0 + h:
+                value = CARD_TINT * CARD_ALPHA + dimmed * (1 - CARD_ALPHA) if card is None else card
+            else:
+                value = dimmed
+            image.putpixel((x, y), round(value))
+    return image
+
+
+def dialog_meta(region, shown=True):
+    layer = {"namespace": "tuna-run-dialog", "rect": SCREEN, "blur_region": region}
+    return {"layers": [layer] if shown else []}
+
+
+DIALOG_ON, DIALOG_OFF = dialog_frame(True), dialog_frame(False)
+
+
+class DialogBackdrop(unittest.TestCase):
+    def verdict(self, on=DIALOG_ON, off=DIALOG_OFF, on_meta=None, off_meta=None):
+        return shell_blur.judge_dialog(on_meta or dialog_meta([SCREEN]),
+                                       off_meta or dialog_meta([CARD]), on, off)[0]
+
+    def test_a_blurred_backdrop_that_turns_sharp_passes(self):
+        self.assertTrue(self.verdict())
+
+    def test_a_full_region_in_several_rectangles_passes(self):
+        halves = [[0, 0, W, 100], [0, 100, W, H - 100]]
+        self.assertTrue(self.verdict(on_meta=dialog_meta(halves)))
+
+    def test_a_missing_full_layer_region_fails(self):
+        self.assertFalse(self.verdict(on_meta=dialog_meta([CARD])))
+        self.assertFalse(self.verdict(on_meta=dialog_meta(None)))
+
+    def test_a_region_that_stays_with_the_switch_off_fails(self):
+        self.assertFalse(self.verdict(off_meta=dialog_meta([SCREEN])))
+
+    def test_a_card_that_loses_its_own_region_fails(self):
+        self.assertFalse(self.verdict(off_meta=dialog_meta(None)))
+
+    def test_unsmoothed_stripes_fail(self):
+        self.assertFalse(self.verdict(on=DIALOG_OFF))
+
+    def test_stripes_smooth_with_the_switch_off_fail(self):
+        self.assertFalse(self.verdict(off=DIALOG_ON))
+
+    def test_a_dialog_gone_in_either_capture_fails(self):
+        self.assertFalse(self.verdict(on_meta=dialog_meta(None, shown=False)))
+        self.assertFalse(self.verdict(off_meta=dialog_meta(None, shown=False)))
+
+    def test_a_card_too_light_for_white_text_fails(self):
+        self.assertFalse(self.verdict(on=dialog_frame(True, card=150)))
 
 
 if __name__ == "__main__":

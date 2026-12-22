@@ -2,7 +2,7 @@
 //! (ADR 0014). It owns extension sockets and sessions and uses only an
 //! inherited descriptor for its shell link.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -21,6 +21,7 @@ use tuna_extension::link::{write_link_frame, FromShell, Hub, ToShell};
 use tuna_extension::manifest::{Manifest, MAX_MANIFEST_BYTES};
 use tuna_extension::protocol::{write_frame, Event, FrameError, FrameReader};
 use tuna_extension::supervisor::{launch, Decision, Launched, RestartBudget};
+use tuna_extension::Capability;
 
 const HEARTBEAT: Duration = Duration::from_secs(5);
 /// Pause after a failed accept, which would otherwise be retried at once.
@@ -233,6 +234,9 @@ struct Broker {
     link_closed: bool,
     accept_after: Instant,
     extensions: Vec<Extension>,
+    /// What the user revoked, by extension id, as the shell last said.
+    /// Nothing is launched while this is `None`. It outlives the link.
+    revoked: Option<BTreeMap<String, BTreeSet<Capability>>>,
     hub: Hub,
     snapshot_sent: bool,
     /// State updates were dropped; the shell is owed a snapshot.
@@ -337,6 +341,8 @@ impl Drop for ReconnectListener {
 }
 
 impl Broker {
+    /// Registers the extensions, all unavailable. They are launched when
+    /// the shell says what is revoked ([`Self::set_revoked`]).
     fn new(
         link: UnixStream,
         reconnect_listener: ReconnectListener,
@@ -352,6 +358,7 @@ impl Broker {
             link_closed: false,
             accept_after: now,
             extensions: Vec::new(),
+            revoked: None,
             hub: Hub::new(),
             snapshot_sent: false,
             resync: false,
@@ -359,16 +366,8 @@ impl Broker {
             last_extension_frame: now,
         };
         for manifest in manifests {
-            let id = manifest.id.clone();
-            broker
-                .hub
-                .insert(Session::new(&manifest, &BTreeSet::new(), Instant::now()));
+            broker.hub.mark_down(&manifest.id);
             broker.extensions.push(Extension::new(manifest));
-            let index = broker.extensions.len() - 1;
-            if let Err(error) = broker.launch_extension(index) {
-                eprintln!("tuna-extension-broker: {id}: {error}");
-                broker.fail_extension(index, error, Instant::now());
-            }
         }
         broker
     }
@@ -382,26 +381,67 @@ impl Broker {
         self.resync = false;
     }
 
+    /// Take the shell's whole revoked setting. The first one launches the
+    /// extensions; a later one relaunches each running extension whose
+    /// set changed, which is no failure and costs no restart budget.
+    fn set_revoked(&mut self, revoked: BTreeMap<String, BTreeSet<Capability>>) {
+        let old = self.revoked.replace(revoked);
+        let mut launched = false;
+        for index in 0..self.extensions.len() {
+            let extension = &self.extensions[index];
+            let due = match &old {
+                None => !extension.disabled,
+                Some(old) => {
+                    let id = &extension.manifest.id;
+                    extension.running.is_some()
+                        && revoked_for(old, id)
+                            != self.revoked.as_ref().and_then(|new| revoked_for(new, id))
+                }
+            };
+            if !due {
+                continue;
+            }
+            self.stop_extension(index);
+            match self.launch_extension(index) {
+                Ok(()) => launched = true,
+                Err(error) => self.fail_extension(index, error, Instant::now()),
+            }
+        }
+        if launched && !self.snapshot_sent {
+            self.startup_deadline = Instant::now() + INITIAL_SNAPSHOT_TIMEOUT;
+        }
+    }
+
     fn launch_extension(&mut self, index: usize) -> io::Result<()> {
-        let launched = launch(&self.extensions[index].manifest)?;
-        self.hub.insert(Session::new(
-            &self.extensions[index].manifest,
-            &BTreeSet::new(),
-            Instant::now(),
-        ));
+        let manifest = &self.extensions[index].manifest;
+        let revoked = self
+            .revoked
+            .as_ref()
+            .ok_or_else(|| io::Error::other("the revoked capabilities are not known yet"))?
+            .get(&manifest.id)
+            .cloned()
+            .unwrap_or_default();
+        let launched = launch(manifest)?;
+        self.hub
+            .insert(Session::new(manifest, &revoked, Instant::now()));
         self.extensions[index].running = Some(running(launched)?);
         self.extensions[index].restart_at = None;
         Ok(())
     }
 
-    fn fail_extension(&mut self, index: usize, reason: impl std::fmt::Display, now: Instant) {
-        let id = self.extensions[index].manifest.id.clone();
+    /// End the extension's process, if any, and tell the shell it is gone.
+    fn stop_extension(&mut self, index: usize) {
         if let Some(mut running) = self.extensions[index].running.take() {
             let _ = running.child.kill();
             let _ = running.child.wait();
         }
-        let unavailable = self.hub.mark_down(&id);
+        let unavailable = self.hub.mark_down(&self.extensions[index].manifest.id);
         self.publish(&unavailable);
+    }
+
+    fn fail_extension(&mut self, index: usize, reason: impl std::fmt::Display, now: Instant) {
+        let id = self.extensions[index].manifest.id.clone();
+        self.stop_extension(index);
         match self.extensions[index].budget.failed(now) {
             Decision::RestartAfter(delay) => {
                 self.extensions[index].restart_at = Some(now + delay);
@@ -762,6 +802,8 @@ impl Broker {
                         // requests never stack snapshots. The first
                         // snapshot is on its way without asking.
                         self.resync = self.snapshot_sent;
+                    } else if let FromShell::SetRevoked { revoked } = request {
+                        self.set_revoked(revoked);
                     } else if let Some((id, event)) = self.hub.route(&request) {
                         if let Some(index) = self
                             .extensions
@@ -798,6 +840,14 @@ impl Broker {
             }
         }
     }
+}
+
+/// `id`'s revoked set; an empty one is the same as no entry.
+fn revoked_for<'a>(
+    revoked: &'a BTreeMap<String, BTreeSet<Capability>>,
+    id: &str,
+) -> Option<&'a BTreeSet<Capability>> {
+    revoked.get(id).filter(|set| !set.is_empty())
 }
 
 enum ExtensionOutput {

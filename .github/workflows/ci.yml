@@ -22,9 +22,10 @@ on:
   merge_group:
 
 concurrency:
-  # A dispatched run is a requested measurement: it gets its own group, so a
-  # later push to main cannot replace it while it is pending.
-  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
+  # Scheduled and dispatched runs are full measurements: each gets its own
+  # group. GitHub keeps one pending run per group, so in main's group a
+  # pending full run was replaced by the next push to main (#2140).
+  group: ${{ github.workflow }}-${{ github.ref }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format('-{0}', github.run_id) || '' }}
   # Supersede stale PR runs, but let every main run finish: main merges land
   # minutes apart, and cancelling meant no main run ever completed, which
   # also starved performance-baseline.yml (it needs a successful main run).
@@ -417,6 +418,8 @@ jobs:
       - run: python3 scripts/lib/try-tuna-desktop-tests.py
       - run: python3 scripts/lib/ci-runner-guard-tests.py
       - run: python3 scripts/lib/ci-artifact-compression-tests.py
+      # The read-only before/after measurement of those uploads (#2103).
+      - run: python3 scripts/tests/test_ci_evidence_measure.py
       - run: python3 scripts/tests/test_ci_closed_pr_cleanup.py
       # The one automatic rerun of ci and its quarantine list (#2112).
       - run: python3 scripts/tests/test_ci_rerun.py
@@ -3905,12 +3908,13 @@ jobs:
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
           --meta "commit=$PRODUCT_COMMIT"
           --meta "capture_commit=$(git rev-parse HEAD)"
-      # V-XWAYLAND / V-PICKER / V-INTROSPECT / V-MULTI-OUTPUT on their own
-      # two-head boot of the same disk: Xwayland's on-demand start for a real
-      # X11 GTK client, Nautilus file chooser parenting from real X11 and
-      # Wayland GTK callers, Introspect ScreenSize and the top bar across
-      # virtio-gpu hotplug/rotation/unplug with a window on the unplugged
-      # output, Flatpak sandbox identity through xdg-desktop-portal-gnome, and
+      # V-XWAYLAND / V-X11-* / V-PICKER / V-INTROSPECT / V-MULTI-OUTPUT on
+      # their own two-head boot of the same disk: Xwayland's on-demand start
+      # for a real X11 GTK client, an X11 app's resize, dialog, clipboard and
+      # capture, Nautilus file chooser parenting from real X11 and Wayland GTK
+      # callers, Introspect ScreenSize and the top bar across virtio-gpu
+      # hotplug/rotation/unplug with a window on the unplugged output, Flatpak
+      # sandbox identity through xdg-desktop-portal-gnome, and
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: matrix.profile == 'lifecycle'

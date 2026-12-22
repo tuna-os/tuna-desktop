@@ -749,8 +749,21 @@ pending_commit_error reading it from a surface's pending state, so Roost's
 acquire-point pre-commit hook skips commits the check refuses. Unit tests in
 crates/compositor/src/explicit_sync.rs cover every case; real socketpair
 tests in crates/compositor/tests/protocol_gaps.rs cover surface_exists,
-invalid_timeline, unsupported_buffer and no_acquire_point. The isolated
-diff is retained in DRM-SYNCOBJ-PATCH.diff; the pinned version stays 0.7.0.
+invalid_timeline, unsupported_buffer and no_acquire_point.
+
+Issue #1015 additionally changes that file and src/wayland/compositor/cache.rs
+so no committed release point is lost with its surface. Upstream's destruction
+hook signalled the pending and current release points only; a commit still held
+by its acquire point sits in CachedState's queue, and its point was never
+signalled. The crate-private CachedState::all_states reaches the queue, and the
+public pure function take_release_points takes every point once, in commit
+order; points a renderer Buffer took stay with it. The hook is installed once
+per surface and outlives the wp_linux_drm_syncobj_surface_v1, so destroying
+that object before the wl_surface loses nothing. A syncobj surface recreated on
+the same wl_surface is now recorded, where upstream kept the emptied value and
+skipped the commit checks and surface_exists for it. Tests are in the same two
+files; the V-SYNCOBJ destroy and disconnect cases run it on a real timeline. The isolated diff for all three issues is retained in
+DRM-SYNCOBJ-PATCH.diff; the pinned version stays 0.7.0.
 
 Issues #364 and #89 change src/xwayland/xwm/mod.rs and surface.rs: the XWM
 interns `_XWAYLAND_MAY_GRAB_KEYBOARD` and records a client message of that
@@ -979,6 +992,30 @@ clipboard", G-CLIPBOARD-CLEAR). A socketpair test in
 crates/compositor/tests/data_device.rs covers it. The isolated diff is
 retained in DENIED-SELECTION-CANCEL-PATCH.diff; the pinned version stays 0.7.0.
 
+Issue #587 changes src/xwayland/xwm/mod.rs for the clipboard and primary
+selection between X11 and Wayland clients. The additive
+X11Wm::abort_selection_transfers ends the transfers in flight and removes
+their event sources: the sources outlive a dropped X11Wm and call
+XwmHandler::xwm_state once their pipe is ready, so losing Xwayland in the
+middle of a paste panicked a compositor without a window manager to return.
+So did the X events still queued when the X11Wm was dropped; its event source
+now ignores them, and its end no longer reports a dropped X11Wm disconnected.
+X11Wm::new_selection now flushes its request, as every other request there
+does. X11Wm::send_selection interns the asked mime type as its target;
+upstream looked it up in a TARGETS property nothing ever sets, so every type
+but plain text (images, for one) failed. XwmHandler::is_selection_mime_type
+chooses which target names reach new_selection, by default those with a slash
+as before: password managers mark a secret with x-kde-passwordManagerHint. A
+TARGETS answer only counts while the owner it was asked of still owns the
+selection, so neither a late answer nor a notification older than the window
+manager's own claim replaces a newer Wayland selection. A selection withdrawn
+before its claim was confirmed is now given up on the X server. In INCR
+transfers from an X11 client, the size no longer precedes the data, and each
+chunk is deleted once, after it was written, so large selections arrive
+whole. Tests against a real Xwayland in crates/compositor/src/x11_selection.rs
+cover these. The isolated diff is
+retained in X11-SELECTION-API-PATCH.diff; the pinned version stays 0.7.1.
+
 Issue #498 additionally changes src/xwayland/xwm/mod.rs and surface.rs.
 Upstream advertises `_NET_WM_STATE_MODAL` and has `X11Surface::is_popup`
 report it, but nothing ever sets it. The state is now read from the client's
@@ -989,16 +1026,17 @@ isolated diff is retained in X11-MODAL-STATE-PATCH.diff.
 
 ## Patch count
 
-There are 49 `*-PATCH.diff` files in this directory: the 47 re-applied at the
+There are 50 `*-PATCH.diff` files in this directory: the 47 re-applied at the
 0.7.1 re-vendor (none was merged into another or dropped; the "48" in notes
-from before it does not match the files then on disk),
-X11-MODAL-STATE-PATCH.diff, made against 0.7.1 (#498), and
-EGL-ROBUSTNESS-API-PATCH.diff, for GPU reset recovery (#1639).
+from before it does not match the files then on disk), plus three made
+against 0.7.1: X11-SELECTION-API-PATCH.diff (#587),
+X11-MODAL-STATE-PATCH.diff (#498) and EGL-ROBUSTNESS-API-PATCH.diff, for GPU
+reset recovery (#1639).
 
-In addition to those 49 diffs, several in-tree changes in
+In addition to those 50 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
-re-vendor must re-apply the 49 diffs **and** preserve or re-apply every
+re-vendor must re-apply the 50 diffs **and** preserve or re-apply every
 un-diffed change below (or extract isolated diffs against upstream first):
 
 - `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):
@@ -1097,6 +1135,7 @@ Roost's shell; "tuna-specific" means keep it local.
 | X11-INPUT-FOCUS-API-PATCH | upstream candidate | Input-focus model handling in the XWM. |
 | X11-MODAL-STATE-PATCH | upstream candidate | `_NET_WM_STATE_MODAL` tracking behind the existing `is_popup`. |
 | X11-PING-API-PATCH | upstream candidate | `_NET_WM_PING` support in the XWM. |
+| X11-SELECTION-API-PATCH | upstream candidate | Selection transfer fixes and teardown in the XWM. |
 | X11-UNMANAGED-API-PATCH | tuna-specific | Unmanaged-window policy specific to Roost. |
 | XDG-DIALOG-CYCLE-PATCH | upstream candidate | Dialog parent cycle fix in xdg-toplevel. |
 | XDG-FOREIGN-V1-PATCH | upstream candidate | xdg-foreign v1 handler fixes. |
