@@ -31,6 +31,29 @@ so_until() {
     done
 }
 
+# In dump $1 the card (the dialog), Close and the four modifier chips are
+# showing within an output of size $2, [WIDTH,HEIGHT].
+so_card_fits() {
+    jq -e --argjson o "$2" '
+        def inside: .bounds != null and .bounds[2] > 0 and .bounds[3] > 0
+            and .bounds[0] >= 0 and .bounds[1] >= 0
+            and .bounds[0] + .bounds[2] <= $o[0] and .bounds[1] + .bounds[3] <= $o[1];
+        [.[] | select(.showing)] as $n
+        | ([$n[] | select(.role == "dialog" and .name == "Keyboard Shortcuts")]
+            | length == 1 and all(.[]; inside))
+        and ([$n[] | select(.role != "label" and .name == "Close")] | any(.[]; inside))
+        and ([$n[] | select(.role != "label" and (.name | startswith("Show shortcuts using ")))]
+            | length == 4 and all(.[]; inside))' \
+        "$ARTIFACTS/a11y-shortcuts-$1.json" >/dev/null
+}
+
+# The height of the card's heading in dump $1, which follows the text scale.
+so_text_height() {
+    jq -e '[.[] | select(.showing and .role == "label" and .name == "Keyboard Shortcuts")
+            | .bounds[3]] | max // empty | select(. > 0)' \
+        "$ARTIFACTS/a11y-shortcuts-$1.json"
+}
+
 so_open='any(.[]; .name == "Keyboard Shortcuts" and .showing)'
 so_closed='any(.[]; .name == "Keyboard Shortcuts" and .showing) | not'
 
@@ -90,6 +113,31 @@ shortcuts_overlay_proof() {
     xdotool key Escape
     so_until closed-escape "$so_closed" || fail G-SHORTCUTS-OVERLAY "Escape did not close the overlay"
 
+    # With Large Text the card shrinks and its keys wrap to stay on the
+    # 1280x800 output (#2245). The layer covers the output, so the card's
+    # window-relative bounds are output-relative.
+    tuna_gsettings_set org.gnome.desktop.interface text-scaling-factor 1.5
+    sleep 1
+    xdotool key super+question
+    so_until large-text "$so_open" || fail G-SHORTCUTS-OVERLAY "Super+? did not open the overlay with Large Text"
+    # Past the opening fade and the relayout.
+    sleep 1
+    so_dump large-text || fail G-SHORTCUTS-OVERLAY "accessibility dump failed"
+    scrot "$ARTIFACTS/shortcuts-overlay-large-text.png" >/dev/null
+    # "live" is the open overlay at the default text scale.
+    so_default_text="$(so_text_height live)" ||
+        fail G-SHORTCUTS-OVERLAY "the card's heading has no height at the default text scale"
+    so_large_text="$(so_text_height large-text)" ||
+        fail G-SHORTCUTS-OVERLAY "the card's heading has no height with Large Text"
+    [ "$so_large_text" -gt "$so_default_text" ] ||
+        fail G-SHORTCUTS-OVERLAY "Large Text did not apply: the heading is $so_default_text then $so_large_text px high"
+    so_output="$(jq -c '.outputs[0].rect[2:4]' "$CSTATE")"
+    so_card_fits large-text "$so_output" ||
+        fail G-SHORTCUTS-OVERLAY "with Large Text the card, Close or a modifier chip is outside the output $so_output"
+    xdotool key Escape
+    so_until large-text-closed "$so_closed" || fail G-SHORTCUTS-OVERLAY "Escape did not close the overlay"
+    tuna_gsettings_reset org.gnome.desktop.interface text-scaling-factor
+
     # The key itself rebinds live through org.tuna.shell.keybindings.
     tuna_gsettings_set org.tuna.shell.keybindings show-keyboard-shortcuts "['<Super>k']"
     tuna_gsettings_reset org.gnome.desktop.wm.keybindings maximize
@@ -105,5 +153,5 @@ shortcuts_overlay_proof() {
     so_until rebound-closed "$so_closed" || fail G-SHORTCUTS-OVERLAY "Escape did not close the overlay"
     tuna_gsettings_reset org.tuna.shell.keybindings show-keyboard-shortcuts
     tuna_gsettings_reset org.gnome.settings-daemon.plugins.media-keys custom-keybindings
-    pass G-SHORTCUTS-OVERLAY "Super+? (real Super+Shift+/) opens the shortcuts overlay on a tuna-shortcuts layer listing a rebound maximize, its own key, the overview gesture and a custom shortcut; typing searches; a rebind while open updates it; Super+? and Escape close it; its key rebinds live"
+    pass G-SHORTCUTS-OVERLAY "Super+? (real Super+Shift+/) opens the shortcuts overlay on a tuna-shortcuts layer listing a rebound maximize, its own key, the overview gesture and a custom shortcut; typing searches; a rebind while open updates it; Super+? and Escape close it; with Large Text (1.5) the card, Close and the modifier chips stay within the output; its key rebinds live"
 }
