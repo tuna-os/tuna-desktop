@@ -151,20 +151,24 @@ def candidate(run):
             and run["run_attempt"] == 1 and run["event"] in EVENTS)
 
 
-def stale(run, get):
+def full_name(repository):
+    """`owner/name`; a deleted repository is null."""
+    return (repository or {}).get("full_name")
+
+
+def stale(run, get, repo):
     """Why a rerun would be wasted or harmful, None if it would not.
 
     A rerun joins its ref's concurrency group again: rerunning anything but
     the ref's newest run could cancel that newer run.
     """
-    if run["event"] == "pull_request":
-        # Fork runs carry no association, so they are left to a person.
-        pulls = [get(f"pulls/{pull['number']}") for pull in run.get("pull_requests") or []]
-        if not any(pull["state"] == "open" and pull["head"]["sha"] == run["head_sha"] for pull in pulls):
-            return "not the head of a known open pull request"
+    # Left to a person. A pull request of this repository can share the head
+    # commit, so an association does not prove the run is not a fork's.
+    if full_name(run.get("head_repository")) != repo:
+        return "from a fork"
 
     def ref(item):
-        return (item["event"] == "pull_request", (item.get("head_repository") or {}).get("full_name"))
+        return (item["event"] == "pull_request", full_name(item.get("head_repository")))
     # Newest first, so one page is enough.
     branch = urllib.parse.quote(run["head_branch"], safe="")
     recent = get(f"{RUNS}?branch={branch}&per_page=100&page=1")["workflow_runs"]
@@ -173,10 +177,18 @@ def stale(run, get):
     for item in listing(get, f"{RUNS}?head_sha={run['head_sha']}", "workflow_runs"):
         if item["id"] != run["id"] and (item["run_attempt"] > 1 or item["conclusion"] == "failure"):
             return f"run {item['id']} of the same commit already failed or was rerun"
+    if run["event"] == "pull_request":
+        # Read last: a push moves the head before its new run is listed.
+        def current(pull):
+            head = pull["head"]
+            return (pull["state"] == "open" and full_name(head["repo"]) == repo
+                    and (head["ref"], head["sha"]) == (run["head_branch"], run["head_sha"]))
+        if not any(current(get(f"pulls/{pull['number']}")) for pull in run.get("pull_requests") or []):
+            return "not the head of a known open pull request"
     return None
 
 
-def sweep(get, post, flaky, now, apply=False):
+def sweep(get, post, flaky, now, repo, apply=False):
     since = now - WINDOW
     # `created` bounds the listing; a run can queue for hours before it fails.
     created = (now - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -186,10 +198,13 @@ def sweep(get, post, flaky, now, apply=False):
         run_id = run["id"]
         eligible, reason = classify(
             listing(get, f"actions/runs/{run_id}/attempts/1/jobs", "jobs"), flaky)
-        if eligible and (blocked := stale(run, get)):
-            eligible, reason = False, f"{blocked} ({reason})"
-        if eligible and not candidate(get(f"actions/runs/{run_id}")):
-            eligible, reason = False, "changed since it was listed"
+        if eligible:
+            # Everything that can change is read here, right before the rerun,
+            # not when the run was listed.
+            run = get(f"actions/runs/{run_id}")
+            blocked = stale(run, get, repo) if candidate(run) else "changed since it was listed"
+            if blocked:
+                eligible, reason = False, f"{blocked} ({reason})"
         verb = ("Rerun" if apply else "Would rerun") if eligible else "Leave"
         print(f"{verb} {run_id}: {reason}", flush=True)
         if eligible and apply:
@@ -236,7 +251,7 @@ def main():
             refused.append(run_id)
             print(f"GitHub refused to rerun {run_id}: {error}", file=sys.stderr)
 
-    sweep(lambda path: github_api.repo_json(repo, path), post, flaky, now, apply=args.apply)
+    sweep(lambda path: github_api.repo_json(repo, path), post, flaky, now, repo, apply=args.apply)
     return 1 if refused else 0
 
 

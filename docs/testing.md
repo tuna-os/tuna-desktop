@@ -2682,8 +2682,27 @@ its runner is lost. For nearly all of that week (until #2110 on 2026-12-19)
 the check named `ci-gate` on a pull request needed every proof lane, so each
 lane's flake was also counted against it. The audit's other candidates,
 `colour-native` (3), `journey` (2) and `gtk-shell-shard (3)` (2), account for
-at most 7 of the 10. This follows from the workflow's definition and history;
-which job failed in each of the 10 runs has not been checked in their logs.
+at most 7 of the 10. This follows from the workflow's definition and history.
+
+Still open in #2112: which job failed in each of the 10 runs. At least 3 of
+them are unexplained. This lists every failed job of the first attempt of each
+run that a rerun turned green, with its first failed step (`runner lost?` when
+there is none):
+
+```sh
+api=repos/tuna-os/tuna-desktop/actions
+gh api --paginate "$api/workflows/ci.yml/runs?status=success&created=2026-12-13..2026-12-20" \
+  --jq '.workflow_runs[] | select(.run_attempt > 1) | .id' |
+while read -r run; do
+  gh api --paginate "$api/runs/$run/attempts/1/jobs" --jq '
+    def bad: IN("failure", "timed_out", "cancelled");
+    .jobs[] | select(.conclusion | bad) | [.run_id, .name, .conclusion,
+      (first(.steps[] | select(.conclusion | bad) | .name) // "runner lost?")] | @tsv'
+done
+```
+
+A run that is red overall can still hold a recovered `ci-gate`; for those, use
+the run IDs in the audit's report.
 
 Since then a pull request's `ci-gate` needs only `select-lanes` and the three
 `check` jobs, and the lanes report as `proof-lanes`, so a lane's flake no

@@ -494,8 +494,9 @@ A commit gets one automatic rerun: a run already on a second attempt, or a
 commit with another failed or rerun run, is left alone. So are runs that are
 not the newest of their ref (a rerun rejoins the ref's concurrency group and
 could cancel the newer run), pull requests that are closed or have moved on,
-fork pull requests (the API does not associate them), merge groups and
-dispatches. Do not dispatch `ci` as a retry.
+runs whose head repository is a fork, merge groups and dispatches. These
+checks read the run, its ref and its pull request right before the rerun, the
+pull request's head last. Do not dispatch `ci` as a retry.
 
 To quarantine a job, add an entry with its tracking issue and an expiry date a
 few weeks out. It still runs and still fails its gate. The issue stays open

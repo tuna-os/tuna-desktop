@@ -55,11 +55,16 @@ class API:
     def __init__(self, runs, jobs, head=SHA, state="open"):
         self.runs = {item["id"]: copy.deepcopy(item) for item in runs}
         self.jobs = jobs
-        self.pull = {"number": 42, "state": state, "head": {"sha": head}}
+        self.pull = {"number": 42, "state": state,
+                     "head": {"sha": head, "ref": "topic&page=9#x", "repo": {"full_name": REPO}}}
         self.posted = []
         self.before_reread = lambda: None
+        self.reads = 0
+        self.before_read = lambda number: None
 
     def get(self, path):
+        self.reads += 1
+        self.before_read(self.reads)
         url = urlsplit(path)
         query = {key: value[0] for key, value in parse_qs(url.query).items()}
         if url.path == "actions/workflows/ci.yml/runs":
@@ -74,7 +79,7 @@ class API:
             self.before_reread()
             return copy.deepcopy(self.runs[int(found[1])])
         if url.path == "pulls/42":
-            return self.pull
+            return copy.deepcopy(self.pull)
         raise AssertionError(f"unexpected read {path}")
 
     @staticmethod
@@ -87,7 +92,7 @@ class API:
         self.runs[run_id].update(run_attempt=self.runs[run_id]["run_attempt"] + 1)
 
     def sweep(self, apply=True):
-        rerun.sweep(self.get, self.post, FLAKY, NOW, apply)
+        rerun.sweep(self.get, self.post, FLAKY, NOW, REPO, apply)
         return self.posted
 
 
@@ -191,6 +196,44 @@ class Admission(unittest.TestCase):
         self.assertEqual(API([run()], jobs, head="b" * 40).sweep(), [])
         self.assertEqual(API([run()], jobs, state="closed").sweep(), [])
         self.assertEqual(self.flake(pull_requests=[]).sweep(), [])
+
+    def test_fork_runs_are_left_alone(self):
+        # Even when an open pull request with the same head is associated.
+        for head in ({"full_name": "someone/tuna-desktop"}, None):
+            self.assertEqual(self.flake(head_repository=head).sweep(), [])
+
+    def test_the_pull_request_must_be_the_runs_own(self):
+        # Another open pull request can have the same head commit.
+        for head in ({"repo": {"full_name": "someone/tuna-desktop"}}, {"repo": None}, {"ref": "other"}):
+            with self.subTest(head=head):
+                api = self.flake()
+                api.pull["head"].update(head)
+                self.assertEqual(api.sweep(), [])
+
+    def test_a_change_during_the_sweep_stops_the_rerun(self):
+        """Whichever read it comes before, up to the last one."""
+        newer = run(2, status="in_progress", conclusion=None, head_sha="b" * 40)
+
+        def push(api):
+            # GitHub moves the head first; the new run appears later.
+            api.pull["head"]["sha"] = "b" * 40
+
+        def close(api):
+            api.pull["state"] = "closed"
+
+        quiet = self.flake()
+        self.assertEqual(quiet.sweep(), [1])
+        for change in (push, close):
+            for when in range(1, quiet.reads + 1):
+                with self.subTest(change=change.__name__, read=when):
+                    api = self.flake()
+                    api.before_read = lambda number: change(api) if number == when else None
+                    self.assertEqual(api.sweep(), [])
+        # A push to main has no pull request: its newer run is what shows.
+        api = self.flake(event="push", head_branch="main", pull_requests=[])
+        api.before_reread = lambda: api.runs.update(
+            {2: dict(newer, event="push", head_branch="main", pull_requests=[])})
+        self.assertEqual(api.sweep(), [])
 
     def test_only_the_newest_run_of_a_ref(self):
         newer = run(2, status="in_progress", conclusion=None, head_sha="b" * 40)
