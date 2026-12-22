@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-"""Actual native xdg-dialog parent dim rendering proof; requires built binaries + Xvfb.
+"""Actual xdg-dialog and X11 modal parent dim rendering proof; requires built
+binaries, Xvfb and Xwayland.
 
 Run under scripts/lib/tuna-proof-session --bus. --bin-dir points to a Cargo target/debug directory.
 Uses a private display, settings, runtime directory, and manual animation clock.
@@ -45,7 +46,7 @@ command.unlink(missing_ok=True)
 env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime),
            XDG_CONFIG_HOME=str(art / "config"), GSETTINGS_BACKEND="keyfile",
            TUNA_COMPOSITOR_STATE=str(state), TUNA_ANIMATION_CLOCK=str(clock),
-           TUNA_XWAYLAND="0", LIBGL_ALWAYS_SOFTWARE="1", ADW_DISABLE_PORTAL="1", GSK_RENDERER="cairo", TUNA_LIFECYCLE_COMMAND=str(command))
+           TUNA_XWAYLAND="1", LIBGL_ALWAYS_SOFTWARE="1", ADW_DISABLE_PORTAL="1", GSK_RENDERER="cairo", TUNA_LIFECYCLE_COMMAND=str(command))
 env.pop("DISPLAY", None)
 if a.display: env["DISPLAY"] = a.display
 # Freeze the tested binaries so another worktree's build cannot change this run.
@@ -67,6 +68,7 @@ manifest = {
     "binary_source_revision":(a.bin_dir / "SOURCE_COMMIT").read_text().strip(),
     "proof_sha256":digest(Path(__file__).resolve()),
     "client_sha256":digest(root / "crates/compositor/examples/tuna-modal-dim-client.rs"),
+    "x11_client_sha256":digest(root / "scripts/lib/tuna-x11-modal-client.py"),
     "backend":"winit/Xvfb/llvmpipe", "gnome_comparison":False,
 }
 (art / "manifest.json").write_text(json.dumps(manifest,indent=2))
@@ -193,8 +195,11 @@ try:
     point = (x+w-60,y+h-40)
     transparent = (x+20,y+h-40)
     normal = screenshot("01-parent-normal")
-    def factor(d):
-        return next((e["multiplier"] for e in d["modal_dim"]["parents"] if e["parent"] == parent_id),1.0)
+    def factor(d, window=None):
+        return next((e["multiplier"] for e in d["modal_dim"]["parents"] if e["parent"] == (window or parent_id)),1.0)
+    def require_rgb(image, at, before, factor):
+        after = image.getpixel(at)
+        assert all(abs(after[i]-before[i]*factor)<=2 for i in range(3)), (at,before,after,factor)
     def pixel_factor(image, factor):
         before = normal.getpixel(point)
         after = image.getpixel(point)
@@ -261,12 +266,56 @@ try:
     move(2450)
     wait(lambda d:not d["modal_dim"]["running"] and factor(d)<.7,"live-preference-dim-complete")
     pixel_factor(screenshot("10-preference-on"),88/127)
+    # The overview draws the parent as GNOME clones its window actor: with
+    # the dim (clutter-clone.c paints the source's effects).
+    host = subprocess.check_output(["xdotool","search","--pid",str(compositor.pid),"--name","Smithay"],env=env,text=True).split()
+    assert len(host) == 1, host
+    subprocess.run(["xdotool","windowfocus","--sync",host[0]],env=env,check=True)
+    subprocess.run(["xdotool","key","Super_L"],env=env,check=True)
+    wait(lambda d:d["overview_open"],"overview-open")
+    move(3450)
+    def preview_pixel(name, factor):
+        """The preview's lower body, clear of its close button and caption."""
+        px,py,pw,ph = next(p["rect"] for p in json.loads(state.read_text())["previews"] if p["id"] == parent_id)
+        require_rgb(screenshot(name),(round(px+pw*.7),round(py+ph*.65)),normal.getpixel(point),factor)
+    wait(lambda d:any(p["id"] == parent_id for p in d["previews"]) and factor(d)<.7,"overview-previews")
+    preview_pixel("12-overview-dim",88/127)
+    subprocess.run(["gsettings","set","org.gnome.mutter","attach-modal-dialogs","false"],env=env,check=True)
+    wait(lambda d:not d["modal_dim"]["enabled"],"overview-preference-off")
+    preview_pixel("13-overview-preference-off",1.0)
+    subprocess.run(["gsettings","set","org.gnome.mutter","attach-modal-dialogs","true"],env=env,check=True)
+    wait(lambda d:d["modal_dim"]["enabled"],"overview-preference-on")
+    subprocess.run(["xdotool","key","Escape"],env=env,check=True)
+    wait(lambda d:not d["overview_open"],"overview-closed")
+    move(4450)
     action("close",9)
     client.wait(timeout=10)
     wait(lambda d:not d["windows"] and not d["modal_dim"]["parents"] and len(d["window_lifecycle"]["destroying"]) == 1,"parent-death-clears-state")
     pixel_factor(screenshot("11-closed-parent-retains-dim"),88/127)
-    move(2600)
+    move(4600)
     wait(lambda d:not d["window_lifecycle"]["destroying"],"parent-death-clean")
+    # X11 modal roles: a GTK3 dialog on the session's XWayland.
+    x11 = wait(lambda d:d["x11_display"],"x11-display")["x11_display"]
+    x11_client = spawn(["/usr/bin/python3",str(root / "scripts/lib/tuna-x11-modal-client.py")],"x11-client",{"DISPLAY":x11})
+    wait(lambda d:len(d["windows"]) == 1 and d["windows"][0]["x11_window_id"] and bool(d["window_lifecycle"]["opening"]),"x11-parent-map")
+    move(5600)
+    x11_parent = wait(lambda d:not d["window_lifecycle"]["opening"],"x11-parent-landed")["windows"][0]
+    x,y,w,h = x11_parent["rect"]
+    x11_point = (round(x+w*.9),round(y+h*.9))
+    x11_normal = screenshot("14-x11-normal").getpixel(x11_point)
+    assert x11_normal == (200,160,120), x11_normal
+    def x11_modal(modal, clock_ms, name):
+        os.kill(x11_client.pid,signal.SIGUSR1 if modal else signal.SIGUSR2)
+        wait(lambda d:len(d["windows"]) == 2 and any(e["parent"] == x11_parent["id"] and e["dimmed"] == modal for e in d["modal_dim"]["parents"]),f"{name}-start")
+        move(clock_ms)
+        wait(lambda d:not d["modal_dim"]["running"] and (factor(d,x11_parent["id"])<.7) == modal,name)
+        require_rgb(screenshot(name),x11_point,x11_normal,88/127 if modal else 1.0)
+    x11_modal(True,6600,"15-x11-modal-map")
+    x11_modal(False,7600,"16-x11-modal-unset")
+    x11_modal(True,8600,"17-x11-modal-set")
+    x11_client.terminate()
+    x11_client.wait(timeout=10)
+    wait(lambda d:not d["windows"] and not d["modal_dim"]["parents"],"x11-client-gone")
     assert compositor.poll() is None
     success = True
 finally:
@@ -322,5 +371,5 @@ finally:
 
 require_owned_cleanup(manifest["owned_cleanup"])
 if success:
-    (art / "assertions.txt").write_text("MD-NATIVE pass explicit xdg-dialog modal; nonmodal transient excluded\nMD-DIM pass 500ms quad RGB-only dim; transparent pixels unchanged\nMD-OVERLAP pass two modal children; first close preserves dim\nMD-UNDIM pass 250ms quad restoration\nMD-MOTION pass actual GTK reduced/off settings bridge\nMD-PREFERENCE pass live GTK attach-modal-dialogs disable restores RGB immediately; enable restores logical dim without restart\nMD-DEATH pass parent destruction clears state and retained close texture keeps dim\nMD-CLEANUP pass verified private session cleanup\n")
+    (art / "assertions.txt").write_text("MD-NATIVE pass explicit xdg-dialog modal; nonmodal transient excluded\nMD-DIM pass 500ms quad RGB-only dim; transparent pixels unchanged\nMD-OVERLAP pass two modal children; first close preserves dim\nMD-UNDIM pass 250ms quad restoration\nMD-MOTION pass actual GTK reduced/off settings bridge\nMD-PREFERENCE pass live GTK attach-modal-dialogs disable restores RGB immediately; enable restores logical dim without restart\nMD-DEATH pass parent destruction clears state and retained close texture keeps dim\nMD-OVERVIEW pass the parent's overview preview keeps the dim; undimmed with attach-modal-dialogs off\nMD-X11 pass GTK3 XWayland dialog dims its parent when mapped modal and on live _NET_WM_STATE_MODAL add; removal undims\nMD-CLEANUP pass verified private session cleanup\n")
     print(f"native modal dim proof passed: {art}")

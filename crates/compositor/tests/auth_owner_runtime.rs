@@ -404,11 +404,22 @@ fn query(conn: &mut ControlConn, request: u64, sequence: u32, question: &str, se
 }
 
 fn answer(conn: &mut ControlConn, id: u64, sequence: u32, text: &str) {
+    use tuna_shell_control::AuthService::Password;
+    answer_for(conn, id, Password, sequence, text);
+}
+
+fn answer_for(
+    conn: &mut ControlConn,
+    id: u64,
+    service: tuna_shell_control::AuthService,
+    sequence: u32,
+    text: &str,
+) {
     send(
         conn,
         id,
         CommandKind::AnswerQuery {
-            service: tuna_shell_control::AuthService::Password,
+            service,
             sequence,
             answer: Secret(text.into()),
         },
@@ -824,6 +835,178 @@ fn fingerprint_setting_client() {
     std::thread::sleep(Duration::from_secs(2));
 }
 
+const SMARTCARD_FAILED: &str = "Sorry, smart card authentication didn’t work. Please try again.";
+const PIN: &str = "4711-emulated";
+
+/// Smart-card unlock against the actual runtime, private helper and an
+/// emulated pam_sss behind `tuna-lock-smartcard` (ADR 0008 item 5: no
+/// sssd, reader or card): no card and a blocked card are unavailable; a
+/// wrong PIN, the password, an answer for the password service, an
+/// expired account, a cancel and a lost connection all stay locked; only
+/// the card's own PIN unlocks.
+fn smartcard_client() {
+    use tuna_shell_control::{AuthEvent, AuthService};
+    let root = PathBuf::from(std::env::var_os("TUNA_AUTH_OWNER_ROOT").unwrap());
+    let locked = || state(&root)["locked"] == true;
+    let ask_pin = |conn: &mut ControlConn, request: u64| {
+        begin(conn, request, AuthService::Smartcard);
+        assert_eq!(
+            auth_event(conn, request),
+            AuthEvent::Info {
+                text: "Emulated card found".into()
+            }
+        );
+        query(conn, request, 1, "Enter PIN for Emulated Card:", true);
+    };
+    let failed = |conn: &mut ControlConn, request: u64, text: &str| {
+        assert_eq!(
+            auth_event(conn, request),
+            AuthEvent::Problem { text: text.into() }
+        );
+        result(conn, request, false);
+        assert!(locked(), "request {request} unlocked the session");
+    };
+    wait(|| state(&root)["auth_owner"].is_object());
+    let mut a = connect();
+    send(&mut a, 10, CommandKind::Lock);
+    result(&mut a, 10, true);
+    wait(locked);
+    // No card, then a blocked one: the service is unavailable, unasked.
+    begin(&mut a, 11, AuthService::Smartcard);
+    assert_eq!(auth_event(&mut a, 11), AuthEvent::Unavailable);
+    result(&mut a, 11, false);
+    let card = root.join("card");
+    // So is a stack that denies without asking (pam_deny in `other`).
+    for (request, stack) in [(12, "blocked"), (13, "denied")] {
+        std::fs::write(&card, stack).unwrap();
+        begin(&mut a, request, AuthService::Smartcard);
+        assert_eq!(auth_event(&mut a, request), AuthEvent::Unavailable);
+        result(&mut a, request, false);
+    }
+    std::fs::write(&card, PIN).unwrap();
+    // A wrong PIN; the password service is refused while the card runs.
+    ask_pin(&mut a, 20);
+    begin(&mut a, 21, AuthService::Password);
+    result(&mut a, 21, false);
+    answer_for(&mut a, 22, AuthService::Smartcard, 1, "0000");
+    failed(&mut a, 20, SMARTCARD_FAILED);
+    // The password stack's secret is no PIN.
+    ask_pin(&mut a, 30);
+    answer_for(&mut a, 31, AuthService::Smartcard, 1, "first-secret");
+    failed(&mut a, 30, SMARTCARD_FAILED);
+    // The right PIN on an expired account: pam_acct_mgmt refuses it.
+    std::fs::write(root.join("card-expired"), "").unwrap();
+    ask_pin(&mut a, 40);
+    answer_for(&mut a, 41, AuthService::Smartcard, 1, PIN);
+    failed(&mut a, 40, ACCOUNT_EXPIRED);
+    std::fs::remove_file(root.join("card-expired")).unwrap();
+    // A cancelled conversation (the card was pulled) ends silently, and
+    // the right PIN after it goes nowhere.
+    ask_pin(&mut a, 50);
+    send(&mut a, 51, CommandKind::CancelVerification);
+    result(&mut a, 51, true);
+    match receive(&mut a, |m| {
+        matches!(m, Message::AuthEvent { request: 50, .. })
+            || matches!(m, Message::CommandResult { id: 50, .. })
+    }) {
+        Message::CommandResult {
+            status: CommandStatus::Denied { .. },
+            ..
+        } => {}
+        other => panic!("a cancelled conversation reports nothing else: {other:?}"),
+    }
+    answer_for(&mut a, 52, AuthService::Smartcard, 1, PIN);
+    assert!(locked(), "a cancelled card unlocked the session");
+    // The shell's connection goes away: its conversation retires, and the
+    // right PIN from another connection is not an answer to it.
+    let mut b = connect();
+    ask_pin(&mut b, 60);
+    answer_for(&mut a, 61, AuthService::Smartcard, 1, PIN);
+    drop(b);
+    wait(|| state(&root)["auth_owner"]["conversations"]["password"] == false);
+    assert!(locked(), "a stale origin's card unlocked the session");
+    // An answer for the password service never reaches the card; the
+    // card's own answer unlocks.
+    ask_pin(&mut a, 70);
+    answer(&mut a, 71, 1, "0000");
+    answer_for(&mut a, 72, AuthService::Smartcard, 1, PIN);
+    result(&mut a, 70, true);
+    wait(|| state(&root)["locked"] == false);
+    publish_json(
+        &root.join("success.json"),
+        &serde_json::json!({
+            "supervised_client_pid": std::process::id(),
+            "no_card_unavailable": true,
+            "blocked_card_unavailable": true,
+            "wrong_pin_denied": true,
+            "password_is_no_pin": true,
+            "expired_account_denied": true,
+            "cancel_denied_silently": true,
+            "stale_origin_stays_locked": true,
+            "password_answer_never_reaches_the_card": true,
+            "right_pin_unlocks": true,
+            "emulated": true,
+            "scope": "actual nested Runtime + private PAM helper on the smart-card service + emulated pam_sss module (pam_wrapper); no GTK, sssd, reader, card or installed stack"
+        }),
+    );
+    std::thread::sleep(Duration::from_secs(2));
+}
+
+/// `enable-smartcard-authentication` off: the compositor refuses the
+/// service itself though a card is in; PAM never runs.
+fn smartcard_setting_client() {
+    use tuna_shell_control::{AuthEvent, AuthService};
+    let root = PathBuf::from(std::env::var_os("TUNA_AUTH_OWNER_ROOT").unwrap());
+    wait(|| state(&root)["auth_owner"].is_object());
+    let mut a = connect();
+    send(&mut a, 10, CommandKind::Lock);
+    result(&mut a, 10, true);
+    wait(|| state(&root)["locked"] == true);
+    std::fs::write(root.join("card"), PIN).unwrap();
+    begin(&mut a, 11, AuthService::Smartcard);
+    assert_eq!(auth_event(&mut a, 11), AuthEvent::Unavailable);
+    result(&mut a, 11, false);
+    assert_eq!(state(&root)["locked"], true);
+    publish_json(
+        &root.join("success.json"),
+        &serde_json::json!({
+            "supervised_client_pid": std::process::id(),
+            "setting_off_refused_before_pam": true,
+            "emulated": true,
+            "scope": "actual nested Runtime; org.gnome.login-screen from a private schema and keyfile backend"
+        }),
+    );
+    std::thread::sleep(Duration::from_secs(2));
+}
+
+#[test]
+fn actual_main_runtime_smartcard_through_pam() {
+    match std::env::var(ROLE).ok().as_deref() {
+        Some("7") => return smartcard_client(),
+        Some(_) => return,
+        None => {}
+    }
+    run_parent(
+        Path::new(env!("CARGO_BIN_EXE_tuna-compositor")),
+        "7",
+        "smartcard",
+    );
+}
+
+#[test]
+fn actual_main_runtime_smartcard_setting_enforced() {
+    match std::env::var(ROLE).ok().as_deref() {
+        Some("8") => return smartcard_setting_client(),
+        Some(_) => return,
+        None => {}
+    }
+    run_parent(
+        Path::new(env!("CARGO_BIN_EXE_tuna-compositor")),
+        "8",
+        "smartcard-setting",
+    );
+}
+
 #[test]
 fn actual_main_runtime_fingerprint_through_pam() {
     match std::env::var(ROLE).ok().as_deref() {
@@ -928,15 +1111,15 @@ impl Drop for FprintdStub {
 }
 
 /// GNOME's `org.gnome.login-screen` schema (shipped by GDM, absent on CI)
-/// compiled under `root/schemas`, with `enable-fingerprint-authentication`
-/// set in the keyfile backend's file under `root/config`.
-fn login_screen_setting(root: &Path, enabled: bool) {
+/// compiled under `root/schemas`, with `key` set in the keyfile backend's file under `root/config`.
+fn login_screen_setting(root: &Path, key: &str, enabled: bool) {
     let schemas = root.join("schemas");
     std::fs::create_dir(&schemas).unwrap();
     std::fs::write(
         schemas.join("org.gnome.login-screen.gschema.xml"),
         "<schemalist><schema id='org.gnome.login-screen' path='/org/gnome/login-screen/'>\
          <key name='enable-fingerprint-authentication' type='b'><default>true</default></key>\
+         <key name='enable-smartcard-authentication' type='b'><default>true</default></key>\
          </schema></schemalist>",
     )
     .unwrap();
@@ -949,7 +1132,7 @@ fn login_screen_setting(root: &Path, enabled: bool) {
     std::fs::create_dir_all(&keyfile).unwrap();
     std::fs::write(
         keyfile.join("keyfile"),
-        format!("[org/gnome/login-screen]\nenable-fingerprint-authentication={enabled}\n"),
+        format!("[org/gnome/login-screen]\n{key}={enabled}\n"),
     )
     .unwrap();
 }
@@ -981,10 +1164,11 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
     };
     let end = Instant::now() + Duration::from_secs(30);
     // Role 4 is the interactive relay: the module's multi-prompt mode;
-    // roles 5 and 6 add the fingerprint service; every other role delays
-    // a single controlled password.
+    // roles 5 and 6 add the fingerprint service, 7 and 8 the smart card;
+    // every other role delays a single controlled password.
     let fingerprint = matches!(role, "5" | "6");
-    let (service, mode) = if role == "4" || fingerprint {
+    let smartcard = matches!(role, "7" | "8");
+    let (service, mode) = if role == "4" || fingerprint || smartcard {
         ("runtime-conversation", "multi")
     } else {
         ("runtime-delay", "runtime-delay")
@@ -1025,11 +1209,29 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
         ),
     )
     .unwrap();
+    // The smart-card service: the emulated pam_sss, its card and account
+    // placed by the client.
+    std::fs::write(
+        root.path().join("services").join("runtime-smartcard"),
+        format!(
+            "auth required {} smartcard-plan\naccount required {} smartcard-plan\n",
+            module.display(),
+            module.display()
+        ),
+    )
+    .unwrap();
     // A reader with an enrolled print, and GNOME's login-screen setting:
     // on for role 5, off for role 6.
     let fprintd = fingerprint.then(FprintdStub::spawn);
     if fingerprint {
-        login_screen_setting(root.path(), role == "5");
+        login_screen_setting(
+            root.path(),
+            "enable-fingerprint-authentication",
+            role == "5",
+        );
+    }
+    if smartcard {
+        login_screen_setting(root.path(), "enable-smartcard-authentication", role == "7");
     }
     let owned_bin = root.path().join("compositor-copy");
     if role == "3" {
@@ -1054,6 +1256,7 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
     command
         .env("TUNA_PAM_SERVICE", service)
         .env("TUNA_PAM_FINGERPRINT_SERVICE", "runtime-fingerprint")
+        .env("TUNA_PAM_SMARTCARD_SERVICE", "runtime-smartcard")
         .env("LD_PRELOAD", "/usr/lib/x86_64-linux-gnu/libpam_wrapper.so")
         .env("PAM_WRAPPER", "1")
         .env("PAM_WRAPPER_SERVICE_DIR", root.path().join("services"))
@@ -1091,12 +1294,14 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
         )
         .stdout(Stdio::null())
         .stderr(log);
+    if fingerprint || smartcard {
+        command
+            .env("GSETTINGS_BACKEND", "keyfile")
+            .env("GSETTINGS_SCHEMA_DIR", root.path().join("schemas"));
+    }
     match &fprintd {
         Some(stub) => {
-            command
-                .env("DBUS_SYSTEM_BUS_ADDRESS", &stub.address)
-                .env("GSETTINGS_BACKEND", "keyfile")
-                .env("GSETTINGS_SCHEMA_DIR", root.path().join("schemas"));
+            command.env("DBUS_SYSTEM_BUS_ADDRESS", &stub.address);
         }
         // No reader here: the fingerprint service must say unavailable.
         None => {

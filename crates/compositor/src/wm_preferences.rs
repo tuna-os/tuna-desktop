@@ -50,6 +50,9 @@ const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`); its
 /// `enabled` key shares the strip's name, so the watch filter covers it.
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
+/// Where a window Mosaic has no room for goes (#2177). Read only when the
+/// installed schema has it.
+const KEY_MOSAIC_OVERFLOW: &str = "overflow";
 /// Tuna Desktop's launcher placement rules (`share/glib-2.0/schemas`, #1686).
 pub(crate) const LAUNCHER_SCHEMA: &str = "org.tuna.shell.launcher";
 const KEY_LAUNCHER_APP_IDS: &str = "app-ids";
@@ -85,6 +88,9 @@ pub(crate) struct RawWmPreferences {
     pub(crate) high_contrast: Option<bool>,
     /// `org.tuna.shell.mosaic enabled`; `None` when not installed.
     pub(crate) mosaic: Option<bool>,
+    /// `org.tuna.shell.mosaic overflow`'s nick; `None` when the schema
+    /// lacks it.
+    pub(crate) mosaic_overflow: Option<String>,
     /// `org.tuna.shell.launcher app-ids`; `None` when not installed.
     pub(crate) launcher_app_ids: Option<Vec<String>>,
     /// `org.tuna.shell.workspaces edge-feedback`; `None` when not installed.
@@ -508,6 +514,7 @@ fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerI
             || key == KEY_HIGH_CONTRAST
             || key == KEY_LAUNCHER_APP_IDS
             || key == KEY_EDGE_FEEDBACK
+            || key == KEY_MOSAIC_OVERFLOW
             || WM_KEYS.iter().any(|(known, _)| *known == key)
         {
             if let Some(shared) = shared.upgrade() {
@@ -545,6 +552,8 @@ struct GioReader {
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `enabled`.
     mosaic: Option<gio::Settings>,
+    /// Whether `mosaic` has `overflow` (an enum, read as its nick).
+    mosaic_overflow: bool,
     /// `org.tuna.shell.launcher`, when installed with `app-ids`.
     launcher: Option<gio::Settings>,
     /// `org.tuna.shell.workspaces`, when installed with `edge-feedback`.
@@ -625,6 +634,8 @@ impl GioReader {
         self.mosaic = mosaic
             .filter(|schema| schema_matches(schema, &[(KEY_STRIP_ENABLED, "b")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
+        self.mosaic_overflow = self.mosaic.is_some()
+            && mosaic.is_some_and(|schema| schema_matches(schema, &[(KEY_MOSAIC_OVERFLOW, "s")]));
         if let Some(settings) = &self.mosaic {
             self.handlers
                 .push((settings.clone(), watch(settings, shared)));
@@ -711,6 +722,7 @@ impl GioReader {
             strip_default_width: false,
             a11y: None,
             mosaic: None,
+            mosaic_overflow: false,
             launcher: None,
             workspaces: None,
             handlers,
@@ -756,6 +768,11 @@ impl NativeReader for GioReader {
                     .set_strv(KEY_LAUNCHER_APP_IDS, ["org.tunaos.compass"])
                     .expect("set the launcher app-ids fixture");
             }
+        }
+        if let Some(mosaic) = self.mosaic.as_ref().filter(|_| self.mosaic_overflow) {
+            mosaic
+                .set_string(KEY_MOSAIC_OVERFLOW, "new-workspace")
+                .expect("set the mosaic overflow fixture");
         }
         if let Some(workspaces) = &self.workspaces {
             workspaces
@@ -891,6 +908,15 @@ impl NativeReader for GioReader {
             ),
             None => None,
         };
+        let mosaic_overflow = match self.mosaic.as_ref().filter(|_| self.mosaic_overflow) {
+            Some(mosaic) => Some(
+                mosaic
+                    .value(KEY_MOSAIC_OVERFLOW)
+                    .get::<String>()
+                    .ok_or_else(error)?,
+            ),
+            None => None,
+        };
         let launcher_app_ids = match &self.launcher {
             Some(launcher) => Some(
                 launcher
@@ -915,6 +941,7 @@ impl NativeReader for GioReader {
             strip,
             high_contrast,
             mosaic,
+            mosaic_overflow,
             launcher_app_ids,
             edge_feedback,
         })
@@ -1041,6 +1068,13 @@ mod tests {
         <key name='default-column-width' type='d'><range min='0.0' max='1.0'/><default>0.5</default></key>\
         </schema>";
 
+    const MOSAIC_XML: &str = "<enum id='org.tuna.shell.MosaicOverflow'>\
+        <value nick='transient' value='0'/><value nick='new-workspace' value='1'/>\
+        </enum><schema id='org.tuna.shell.mosaic' path='/tuna/mosaic-proof/'>\
+        <key name='enabled' type='b'><default>false</default></key>\
+        <key name='overflow' enum='org.tuna.shell.MosaicOverflow'><default>'transient'</default></key>\
+        </schema>";
+
     const WORKSPACES_XML: &str =
         "<schema id='org.tuna.shell.workspaces' path='/tuna/workspaces-proof/'>\
         <key name='edge-feedback' type='b'><default>false</default></key>\
@@ -1073,6 +1107,8 @@ mod tests {
                 )?;
                 let strip = schemas.lookup(STRIP_SCHEMA, false);
                 reader.add_strip_schemas(strip.as_ref(), None, Some(&backend), shared.clone());
+                let mosaic = schemas.lookup(MOSAIC_SCHEMA, false);
+                reader.add_mosaic_schema(mosaic.as_ref(), Some(&backend), shared.clone());
                 let launcher = schemas.lookup(LAUNCHER_SCHEMA, false);
                 reader.add_launcher_schema(launcher.as_ref(), Some(&backend), shared.clone());
                 let workspaces = schemas.lookup(WORKSPACES_SCHEMA, false);
@@ -1439,6 +1475,64 @@ mod tests {
         let changed = completed(&reader, &mut loop_, poll_at);
         assert_eq!(changed.edge_feedback, Some(true));
         retire(&reader);
+    }
+
+    #[test]
+    fn mosaic_overflow_defaults_to_transient_and_updates_live() {
+        let dir = tempfile::tempdir().unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}{MOSAIC_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(first.mosaic, Some(false));
+        assert_eq!(first.mosaic_overflow.as_deref(), Some("transient"));
+        let source = glib::idle_source_new(
+            Some("tuna-wm-preferences-mosaic-watch"),
+            glib::Priority::DEFAULT,
+            || {
+                LOCAL.with(|local| {
+                    local
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .native
+                        .as_ref()
+                        .unwrap()
+                        .change();
+                });
+                glib::ControlFlow::Break
+            },
+        );
+        source.attach(Some(&reader.shared.context));
+        let changed = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(changed.mosaic_overflow.as_deref(), Some("new-workspace"));
+        retire(&reader);
+    }
+
+    #[test]
+    fn ship_schema_has_mosaic_off_with_transient_overflow() {
+        use crate::windows::MosaicOverflow;
+        let dir = tempfile::tempdir().unwrap();
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        compile(dir.path(), xml);
+        let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = schemas.lookup(MOSAIC_SCHEMA, false).unwrap();
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        assert!(!settings.boolean(KEY_STRIP_ENABLED));
+        assert_eq!(settings.string(KEY_MOSAIC_OVERFLOW), "transient");
+        // Every nick the schema offers is one the compositor knows.
+        for policy in [MosaicOverflow::Transient, MosaicOverflow::NewWorkspace] {
+            settings
+                .set_string(KEY_MOSAIC_OVERFLOW, policy.nick())
+                .unwrap();
+            assert_eq!(MosaicOverflow::from_nick(policy.nick()), policy);
+        }
+        assert!(settings.set_string(KEY_MOSAIC_OVERFLOW, "other").is_err());
     }
 
     #[test]

@@ -14,13 +14,74 @@
 use std::io;
 use std::time::Duration;
 
-use tuna_extension::protocol::{Event, MenuItem, Request};
+use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS};
+use tuna_extension::protocol::{Event, MenuItem, NotifyAction, Request};
 use tuna_extension::sdk::Extension;
 
 fn main() -> io::Result<()> {
     let id =
         std::env::var("TUNA_EXTENSION_ID").unwrap_or_else(|_| "org.tuna.extensions.Hello".into());
     match id.rsplit('.').next().unwrap_or("") {
+        "BrokerNotify" => {
+            let mut ext = Extension::connect(&id)?;
+            ext.send(&Request::Notify {
+                title: "Broker notification".into(),
+                body: "Notification delivered through the broker.".into(),
+                icon: "face-smile-symbolic".into(),
+                id: "broker-test".into(),
+                actions: vec![NotifyAction {
+                    id: "open".into(),
+                    label: "Open".into(),
+                }],
+            })?;
+            while let Some(event) = ext.next_event()? {
+                if let Event::NotificationAction { id, action } = event {
+                    ext.send(&Request::SetIndicator {
+                        key: "notification-action".into(),
+                        icon: "face-smile-symbolic".into(),
+                        label: format!("{id}:{action}"),
+                        tooltip: String::new(),
+                        area: Default::default(),
+                    })?;
+                    return drain(ext);
+                }
+            }
+            Ok(())
+        }
+        "BrokerBurst" => {
+            // On a press, redraws one large menu 40 times at once: over
+            // 1 MiB, yet inside the request burst allowance.
+            let mut ext = Extension::connect(&id)?;
+            ext.send(&cell(0))?;
+            while let Some(event) = ext.next_event()? {
+                if matches!(event, Event::Activate { .. }) {
+                    for n in 1..=40 {
+                        ext.send(&Request::SetPanelMenu {
+                            key: "burst".into(),
+                            icon: "face-smile-symbolic".into(),
+                            label: n.to_string(),
+                            tooltip: String::new(),
+                            items: (0..140)
+                                .map(|row| MenuItem::action(&row.to_string(), &"x".repeat(200)))
+                                .collect(),
+                            placement: None,
+                        })?;
+                    }
+                    return drain(ext);
+                }
+            }
+            Ok(())
+        }
+        "BrokerFull" => {
+            // Uses its whole contribution allowance with large menus.
+            let ext = Extension::connect(&id)?;
+            fill(&ext)?;
+            drain(ext)
+        }
+        "BrokerFullExit" => {
+            let ext = Extension::connect(&id)?;
+            fill(&ext)
+        }
         "Crash" => {
             let _ext = Extension::connect(&id)?;
             std::process::abort();
@@ -112,6 +173,23 @@ fn main() -> io::Result<()> {
         }
         _ => hello(&id),
     }
+}
+
+/// As many menus as an extension may draw, each near the frame limit.
+fn fill(ext: &Extension) -> io::Result<()> {
+    for menu in 0..MAX_CONTRIBUTIONS {
+        ext.send(&Request::SetPanelMenu {
+            key: format!("menu-{menu}"),
+            icon: "face-smile-symbolic".into(),
+            label: String::new(),
+            tooltip: String::new(),
+            items: (0..MAX_MENU_ITEMS)
+                .map(|row| MenuItem::action(&row.to_string(), &"x".repeat(120)))
+                .collect(),
+            placement: None,
+        })?;
+    }
+    Ok(())
 }
 
 fn cell(presses: u32) -> Request {

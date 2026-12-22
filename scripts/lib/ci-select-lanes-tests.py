@@ -198,6 +198,13 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"])
         self.assertEqual(pr("docs/walkthrough.tsv"), ["gtk-shell"])
+        # The extension broker's gate (G-EXTENSION-BROKER) needs no other lane.
+        for path in ("crates/extension/src/bin/broker.rs", "crates/extension/src/bin/hello.rs",
+                     "crates/extension/src/link.rs", "crates/extension/tests/broker.rs"):
+            with self.subTest(path=path):
+                self.assertEqual(pr(path), ["gtk-shell"])
+        # The shard manifest also lists the gates journey checks.
+        self.assertEqual(pr("scripts/lib/tuna-proof-shards.manifest"), ["journey", "gtk-shell"])
         self.assertEqual(pr("scripts/tuna-greeter-proof"), ["journey", "gtk-shell", "orca-speech"])
         self.assertEqual(pr("scripts/lib/tuna-gdm-mock.py"), ["journey", "gtk-shell", "orca-speech"])
         self.assertEqual(pr("scripts/lib/org.gnome.login-screen.gschema.xml"),
@@ -231,6 +238,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/tuna-gtk-shell-proof"), ["journey", "gtk-shell"])
         # MP-*, WL-*, X11-* window-motion gates and the capture they pair with.
         for path in ("scripts/tuna-motion-pairing-proof", "scripts/tuna-x11-icon-geometry-proof",
+                     "scripts/tuna-modal-dim-proof", "scripts/lib/tuna-x11-modal-client.py",
                      "scripts/lib/motion_pairing.py",
                      "tests/gnome-reference/motion-reference.json"):
             self.assertEqual(pr(path), ["gtk-shell"], path)

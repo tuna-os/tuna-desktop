@@ -90,6 +90,7 @@ gtk-shell	assertions.txt	G-END-SESSION-REALNAME
 gtk-shell	assertions.txt	G-END-SESSION-RESTART
 gtk-shell	assertions.txt	G-END-SESSION-USERS
 gtk-shell	assertions.txt	G-EXT-RESTORE
+gtk-shell	assertions.txt	G-EXTENSION-BROKER
 gtk-shell	assertions.txt	G-EXTENSIONS
 gtk-shell	assertions.txt	G-EXTENSIONS-CRASH-GUARD
 gtk-shell	assertions.txt	G-FOCUS-AUTORAISE
@@ -548,6 +549,8 @@ gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-FPRINT-MAXTRIES
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-HYGIENE
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-MULTISTEP
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-NO-PRINTS
+gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD
+gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-REMOVED
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WRONG-CODE
 gtk-shell	lock-curtain/assertions.txt	LOCK-CURTAIN
 gtk-shell	lock-idle-frames/assertions.txt	LOCK-IDLE-FRAMES
@@ -582,11 +585,15 @@ gtk-shell	modal-dim/assertions.txt	MD-DIM
 gtk-shell	modal-dim/assertions.txt	MD-MOTION
 gtk-shell	modal-dim/assertions.txt	MD-NATIVE
 gtk-shell	modal-dim/assertions.txt	MD-OVERLAP
+gtk-shell	modal-dim/assertions.txt	MD-OVERVIEW
 gtk-shell	modal-dim/assertions.txt	MD-PREFERENCE
 gtk-shell	modal-dim/assertions.txt	MD-UNDIM
+gtk-shell	modal-dim/assertions.txt	MD-X11
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ARRANGE
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-COVER-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-NEW-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ORDER
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-OVERFLOW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-RELAYOUT

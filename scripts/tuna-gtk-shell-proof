@@ -1400,6 +1400,12 @@ fail() {
     exit 1
 }
 
+extension_broker_gate() {
+    cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --test broker -- --test-threads=1 ||
+        fail G-EXTENSION-BROKER "the standalone broker lifecycle or notification-link integration test failed"
+    pass G-EXTENSION-BROKER "the standalone broker restarts pre-Hello extensions and routes notifications and their actions"
+}
+
 showing() {
     jq -e --arg n "$2" 'any(.[]; .name == $n and .showing)' "$1" >/dev/null
 }
@@ -5485,6 +5491,11 @@ shard_leave() {
     exit 0
 }
 if shard_runs 1; then
+    # --grid-cancel-only also reaches part 1, with pre-admitted binaries and
+    # an empty HOME that has no Rust toolchain.
+    if [ "$INSTALLED_PACKAGE" = 0 ] && [ "$GRID_CANCEL_ONLY" = 0 ]; then
+        extension_broker_gate
+    fi
     # shellcheck source=scripts/lib/tuna-gtk-shell-proof-part-1.sh
     . "$ROOT/scripts/lib/tuna-gtk-shell-proof-part-1.sh"
 fi
