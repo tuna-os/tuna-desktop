@@ -1448,9 +1448,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/scroll-layout-settings"
           if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_apply_live_to_gap_presets_and_centering -- --exact > "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_fraction_applies_to_columns_opened_afterwards -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_zero_lets_the_window_choose -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows scroll_view_offset_is_restored_per_workspace -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1; then
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
-            printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps and preset widths update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
@@ -2476,7 +2478,7 @@ jobs:
           PY
       # Each proof's marker line is its assertions.txt ("<ID> pass <desc>"):
       # the parity ledger reads lock-idle-frames' (#1122).
-      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), remote access indicator (#1162 F2) and quick-settings dimming (#1615)
+      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), remote access indicator (#1162 F2), quick-settings dimming (#1615) and the end-session dialog's other users (#1210)
         run: |
           /usr/bin/python3 - <<'PY'
           import hashlib, json, os, pathlib, signal, subprocess
@@ -2497,6 +2499,7 @@ jobs:
               ('grid-tick-trace', 'TUNA_REQUIRE_GRID_ZOOM=1', 'grid_animation::gtk_zoom_tests::actual_gtk_page_tick_trace_records_real_clock_and_thread_scheduler', 'GRID-TICK-TRACE pass ', 'actual GTK frame-clock ticks log monotonic and populated, monotonic Linux main-thread CPU/runqueue/timeslice counters; scheduling attribution uses nested traces'),
               ('lock-idle-frames', 'TUNA_REQUIRE_LOCK_IDLE_FRAMES=1', 'lock::auth_transport_ui_tests::actual_gtk_settled_lock_screen_requests_no_frames', 'LOCK-IDLE-FRAMES pass ', 'actual GTK lock window, frame clock and layout under private X11; the session-lock surface and compositor-side frame callbacks are measured on the vkms replica (#1122)'),
               ('qs-dim', 'TUNA_REQUIRE_QS_DIM=1', 'qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu', 'QS-DIM pass ', 'actual GTK quick-settings grid, toggles and menus under private X11 (#1615); the drawn dimming of the real panel is proven by G-QS-DIM-ALL'),
+              ('end-session-users', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-USERS-PROMPT pass ', 'actual GTK end-session dialog widgets under private X11 with logind and AccountsService stand-ins on a private bus (#1210); the dialog of the running shell is proven by G-END-SESSION-USERS and G-END-SESSION-ACCOUNT-LIVE'),
               ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
               ('remote-access-indicator', 'TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR=1', 'remote_access::tests::actual_gtk_indicator_shows_stops_and_hides', 'REMOTE-ACCESS-INDICATOR pass ', 'actual GTK button and icon visibility, Stop clicks and the five-second GLib hold under private X11; the compositor grants and the real Stop are proven by G-REMOTE-ACCESS-INDICATOR and R-REMOTE-INDICATOR'),
           ]
@@ -4282,6 +4285,7 @@ jobs:
             --assertions ledger-in/gtk-shell/x11-icon-geometry/assertions.txt \
             --assertions ledger-in/gtk-shell/mosaic/assertions.txt \
             --assertions ledger-in/gtk-shell/osk/assertions.txt \
+            --assertions ledger-in/gtk-shell/end-session-users/assertions.txt \
             --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt \
             --assertions ledger-in/gtk-shell/startup-animation/assertions.txt \
             --assertions ledger-in/gtk-shell/subsurface/assertions.txt \

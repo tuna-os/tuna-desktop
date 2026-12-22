@@ -8558,6 +8558,8 @@ impl Runtime {
                     .preset_column_widths
                     .clone()
                     .unwrap_or_else(|| vec![0.3333333333, 0.5, 0.6666666667]);
+                self.manager
+                    .set_strip_default_width(strip.default_column_width.unwrap_or(0.5));
                 if self.manager.set_strip_preferences(
                     &mut self.state,
                     strip.gaps.unwrap_or(16),
