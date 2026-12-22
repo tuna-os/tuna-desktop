@@ -804,9 +804,11 @@ impl NativeReader for GioReader {
     }
     #[cfg(test)]
     fn set_strip_key(&self, key: &str, value: &str) {
-        let value = glib::Variant::parse(None, value).unwrap();
-        let strip = self.strip.as_ref().unwrap();
-        strip.set_value(key, &value).unwrap();
+        let value = glib::Variant::parse(None, value).expect("parse the strip key fixture");
+        let strip = self.strip.as_ref().expect("the strip schema fixture");
+        strip
+            .set_value(key, &value)
+            .expect("set the strip key fixture");
     }
     fn read(&mut self) -> Result<RawWmPreferences, ReadError> {
         // Watches connected BEFORE these reads; GSettings emits `changed`
