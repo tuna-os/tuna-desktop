@@ -106,10 +106,13 @@ pub fn switch_user_visible(allowed: bool, facts: &SeatFacts, locked: bool) -> bo
 /// `_otherUserButton`): its accessible name; it shows [`LABEL`].
 pub const OTHER_USER_LABEL: &str = "Log in as another user";
 
-/// unlockDialog.js `_updateUserSwitchVisibility`: the user manager can
-/// switch and has several users, `org.gnome.desktop.screensaver
+/// unlockDialog.js `_updateUserSwitchVisibility` (gnome-shell 51.0,
+/// js/ui/unlockDialog.js:1057-1063), term by term: the user manager
+/// `can_switch()` and `has_multiple_users`, `org.gnome.desktop.screensaver
 /// user-switch-enabled` is on, `disable-user-switching` allows it
-/// (`allowed`) and the prompt is on screen (`_promptBox.visible`).
+/// (`allowed`) and the prompt is on screen (`_promptBox.visible`). So a
+/// machine with one account has no button, however able its seat:
+/// <https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/unlockDialog.js#L1057-1063>
 pub fn other_user_visible(
     allowed: bool,
     facts: &SeatFacts,
@@ -717,6 +720,7 @@ mod tests {
 
     #[test]
     fn the_unlock_dialog_offers_another_user_when_the_seat_can_switch() {
+        // Each term of GNOME 51's condition hides it alone.
         assert!(other_user_visible(true, &switchable(), true, true));
         let single_user = SeatFacts {
             has_multiple_users: false,
@@ -724,7 +728,7 @@ mod tests {
         };
         assert!(
             !other_user_visible(true, &single_user, true, true),
-            "nobody else to log in as"
+            "one user, on a seat that can switch: `has_multiple_users`"
         );
         assert!(
             !other_user_visible(false, &switchable(), true, true),
