@@ -663,6 +663,12 @@ class Selection(unittest.TestCase):
                 lanes = pr(f"crates/compositor/src/{tracker}.rs", run=run)
                 self.assertIn("drm-smoke", lanes, (tracker, run))
                 self.assertTrue(set(m.CORE) <= set(lanes), (tracker, run))
+
+    def test_gpu_reset_detection_always_runs_drm_smoke(self):
+        for run in range(len(m.ROTATION)):
+            for source in ("gpu_reset.rs", "buffer_upload.rs"):
+                self.assertIn("drm-smoke", pr(f"crates/compositor/src/{source}", run=run), source)
+
     def test_native_desktop_driver_runs_the_vm_lane_that_drives_it(self):
         # #1013: a shared-driver change runs the VM lane whose autotz profile
         # drives it, not whatever slice the rotation picks.
