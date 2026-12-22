@@ -1,5 +1,5 @@
 //! Deterministic geometry motion shared by tile previews and strip columns.
-use crate::spring::Spring;
+use crate::animation_settings::{Animation, AnimationSettings, Track};
 use smithay::utils::{Logical, Rectangle};
 use tuna_shell_control::MotionPolicy;
 
@@ -52,20 +52,22 @@ fn interpolate(from: Rect, to: Rect, p: f64) -> Rect {
     )
 }
 
-/// niri's default window-movement and window-resize springs (800/1/0.0001),
-/// on a strip window's position and size: columns move and widen, and
+/// The window-movement and window-resize animations (niri's springs, 800/1/0.0001,
+/// unless set otherwise) on a strip window's position and size: columns move and widen, and
 /// windows inside a shared column move and change height.
 #[derive(Debug, Clone, Copy)]
 pub struct ColumnSpring {
     pub to: Rect,
-    x: Spring,
-    y: Spring,
-    width: Spring,
-    height: Spring,
+    x: Track,
+    y: Track,
+    width: Track,
+    height: Track,
     elapsed: f64,
+    movement: Animation,
+    resize: Animation,
 }
 impl ColumnSpring {
-    fn springs(&self) -> [&Spring; 4] {
+    fn springs(&self) -> [&Track; 4] {
         [&self.x, &self.y, &self.width, &self.height]
     }
     pub(crate) fn running(&self) -> bool {
@@ -74,46 +76,61 @@ impl ColumnSpring {
             .any(|spring| !spring.done_at(self.elapsed))
     }
     pub fn new(from: Rect, to: Rect) -> Self {
-        let spring = |a: i32, b: i32| Spring::view_movement(f64::from(a), f64::from(b), 0.0);
+        Self::with_settings(from, to, &AnimationSettings::default())
+    }
+    pub fn with_settings(from: Rect, to: Rect, settings: &AnimationSettings) -> Self {
+        Self::animated(from, to, settings.window_movement, settings.window_resize)
+    }
+    fn animated(from: Rect, to: Rect, movement: Animation, resize: Animation) -> Self {
+        let track =
+            |animation, a: i32, b: i32| Track::new(animation, f64::from(a), f64::from(b), 0.0);
         Self {
             to,
-            x: spring(from.loc.x, to.loc.x),
-            y: spring(from.loc.y, to.loc.y),
-            width: spring(from.size.w, to.size.w),
-            height: spring(from.size.h, to.size.h),
+            x: track(movement, from.loc.x, to.loc.x),
+            y: track(movement, from.loc.y, to.loc.y),
+            width: track(resize, from.size.w, to.size.w),
+            height: track(resize, from.size.h, to.size.h),
             elapsed: 0.0,
+            movement,
+            resize,
         }
+    }
+    /// Take new settings from the next target on.
+    pub fn set_settings(&mut self, settings: &AnimationSettings) {
+        self.movement = settings.window_movement;
+        self.resize = settings.window_resize;
     }
     pub fn retarget(&mut self, to: Rect) {
         if to == self.to {
             return;
         }
         let elapsed = self.elapsed;
-        let restart = |spring: &Spring, target: i32| {
-            Spring::view_movement(
-                spring.value_at(elapsed),
+        let restart = |animation, track: &Track, target: i32| {
+            Track::new(
+                animation,
+                track.value_at(elapsed),
                 f64::from(target),
-                spring.velocity_at(elapsed),
+                track.velocity_at(elapsed),
             )
         };
-        self.x = restart(&self.x, to.loc.x);
-        self.y = restart(&self.y, to.loc.y);
-        self.width = restart(&self.width, to.size.w);
-        self.height = restart(&self.height, to.size.h);
+        self.x = restart(self.movement, &self.x, to.loc.x);
+        self.y = restart(self.movement, &self.y, to.loc.y);
+        self.width = restart(self.resize, &self.width, to.size.w);
+        self.height = restart(self.resize, &self.height, to.size.h);
         self.to = to;
         self.elapsed = 0.0;
     }
     pub fn step(&mut self, dt: f64, enabled: bool) -> bool {
         self.elapsed += dt.max(0.0);
         if !enabled || !self.running() {
-            *self = Self::new(self.to, self.to);
+            *self = Self::animated(self.to, self.to, self.movement, self.resize);
             false
         } else {
             true
         }
     }
     pub fn value(&self) -> Rect {
-        let at = |spring: &Spring| spring.value_at(self.elapsed).round();
+        let at = |spring: &Track| spring.value_at(self.elapsed).round();
         Rect::new(
             (at(&self.x) as i32, at(&self.y) as i32).into(),
             (

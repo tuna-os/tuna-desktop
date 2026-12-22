@@ -1339,6 +1339,8 @@ pub struct Runtime {
     /// `org.tuna.shell.strip strip-swipe-fingers`: the sideways swipe
     /// that scrolls the strip while `strip_swipe_niri`.
     strip_swipe_fingers: crate::touchpad_swipe::StripSwipeFingers,
+    /// `org.tuna.shell.strip`'s animation keys as last applied.
+    animation_keys: Option<crate::animation_settings::AnimationKeys>,
     swipe_target: SwipeTarget,
     /// The overview's animations (#499): the open/close transition,
     /// the swipe driving it, and the settled scene's own motion.
@@ -2276,6 +2278,7 @@ impl Runtime {
             shell_swipe: Default::default(),
             strip_swipe_niri: true,
             strip_swipe_fingers: Default::default(),
+            animation_keys: None,
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
@@ -4481,8 +4484,8 @@ impl Runtime {
         let model = self.manager.model();
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
-        let slide = self.manager.workspace_slide_mut();
-        slide.observe(active, &workspaces, width, policy, suspended, now);
+        self.manager
+            .observe_workspace_slide(width, policy, suspended, now);
         // A key that ran into the first or last workspace: with
         // `edge-feedback` on, the strip bumps. Not under the overview or
         // the lock (they settle the strip), and a switch drawn this
@@ -8741,6 +8744,18 @@ impl Runtime {
                     .set_insert_hint(strip.insert_hint.unwrap_or(true))
                 {
                     self.active_at = now;
+                }
+                let keys = strip.animations.clone().unwrap_or_default();
+                if self.animation_keys.as_ref() != Some(&keys) {
+                    let (settings, invalid) =
+                        crate::animation_settings::AnimationSettings::from_keys(&keys);
+                    for key in invalid {
+                        eprintln!(
+                            "tuna-compositor: org.tuna.shell.strip {key} is not valid; using its default"
+                        );
+                    }
+                    self.manager.set_animation_settings(settings);
+                    self.animation_keys = Some(keys);
                 }
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
                 let fingers = strip

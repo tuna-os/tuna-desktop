@@ -151,6 +151,10 @@ CODE_OWNED = [
     # ledger assertions in the desktop-proofs lane.
     ("crates/compositor/src/windows.rs", ["desktop-proofs"]),
     ("crates/compositor/src/wm_preferences.rs", ["desktop-proofs"]),
+    # G-SCROLL-ANIMATIONS (#2025): scroll mode's animation settings.
+    ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/runtime.rs", ["desktop-proofs", "drm-smoke"]),
@@ -190,7 +194,8 @@ CODE_OWNED = [
     # The strip a swipe drags: its right-to-left layout and the
     # secondary monitor's rule are proven only by the two-output leg
     # (D-SWIPE-MULTI, D-SWIPE-RTL).
-    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke"]),
+    # Its scroll-mode timing is G-SCROLL-ANIMATIONS.
+    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke", "desktop-proofs"]),
     # Keyboard lock LEDs on libinput keyboards (#1619): only
     # D-KEYBOARD-LEDS's uinput keyboards on vkms read them back.
     ("crates/compositor/src/keyboard_leds.rs", ["drm-smoke"]),

@@ -14331,3 +14331,148 @@ fn take_mode_drops_in_place_and_clears_on_mode_change() {
     assert!(f.manager.set_scroll(&mut f.comp.state, false));
     assert!(f.manager.taken_windows().is_empty());
 }
+
+/// `org.tuna.shell.strip`'s animation keys, over the defaults (#2025).
+fn animation_settings(
+    edit: impl FnOnce(&mut tuna_compositor::animation_settings::AnimationKeys),
+) -> tuna_compositor::animation_settings::AnimationSettings {
+    let mut keys = Default::default();
+    edit(&mut keys);
+    let (settings, invalid) =
+        tuna_compositor::animation_settings::AnimationSettings::from_keys(&keys);
+    assert!(invalid.is_empty(), "{invalid:?}");
+    settings
+}
+
+/// Switch to the next workspace and back at `start`, and return how the
+/// switch back was recorded: its motion, planned duration and frames.
+fn timed_switch(
+    f: &mut ThreeFixture,
+    policy: tuna_shell_control::MotionPolicy,
+    start: std::time::Duration,
+) -> (String, f64) {
+    let ms = std::time::Duration::from_millis;
+    f.manager
+        .observe_workspace_slide(1280, policy, false, start);
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    f.manager
+        .observe_workspace_slide(1280, policy, false, start);
+    let slide = f.manager.workspace_slide_mut();
+    slide.step(start);
+    slide.step(start + ms(20_000));
+    assert!(!slide.running(), "the switch did not settle");
+    let last = slide.snapshot(start)["history"]
+        .as_array()
+        .and_then(|history| history.last().cloned())
+        .expect("a recorded switch");
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    // Settle the way back at once, as the overview does.
+    f.manager
+        .observe_workspace_slide(1280, policy, true, start + ms(20_000));
+    (
+        last["motion"].as_str().unwrap().to_owned(),
+        last["duration_ms"].as_f64().unwrap(),
+    )
+}
+
+#[test]
+fn strip_animation_settings_time_workspace_switches_in_scroll_mode_only() {
+    use tuna_shell_control::{MotionLevel, MotionPolicy};
+    let mut f = three_windows();
+    let full = MotionPolicy::default();
+    let reduced = MotionPolicy::new(MotionLevel::FadeOnly, 1.0);
+    let off = MotionPolicy::new(MotionLevel::Off, 1.0);
+    let mut start = std::time::Duration::from_secs(10);
+    let mut switch = |f: &mut ThreeFixture, policy| {
+        start += std::time::Duration::from_secs(100);
+        timed_switch(f, policy, start)
+    };
+    let slide = |ms: f64| ("slide".to_owned(), ms);
+    let fade = |ms: f64| ("fade".to_owned(), ms);
+
+    // The floating layout keeps GNOME's 250 ms whatever the strip's keys say.
+    let eased = animation_settings(|keys| {
+        keys.workspace_switch = "easing duration-ms=100 curve=linear".into();
+    });
+    f.manager.set_animation_settings(eased);
+    assert_eq!(switch(&mut f, full), slide(250.0));
+
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(switch(&mut f, full), slide(100.0));
+    assert_eq!(
+        switch(&mut f, MotionPolicy::new(MotionLevel::Full, 2.0)),
+        slide(200.0)
+    );
+    // Defaults are unchanged; `animation-time` alone retimes them.
+    f.manager.set_animation_settings(Default::default());
+    assert_eq!(switch(&mut f, full), slide(250.0));
+    f.manager
+        .set_animation_settings(animation_settings(|keys| keys.time = 0.4));
+    assert_eq!(switch(&mut f, full), slide(400.0));
+
+    // niri's spring settles in its own time. Reduced Motion crossfades
+    // over `animation-time` instead, and animations off stays instant.
+    let sprung = animation_settings(|keys| keys.workspace_switch = "spring".into());
+    f.manager.set_animation_settings(sprung);
+    let (motion, duration) = switch(&mut f, full);
+    assert_eq!(motion, "slide");
+    assert!((300.0..450.0).contains(&duration), "{duration} ms");
+    assert_eq!(switch(&mut f, reduced), fade(250.0));
+    assert_eq!(switch(&mut f, off), ("off".to_owned(), 0.0));
+
+    // `off` switches at once with motion on.
+    let instant = animation_settings(|keys| keys.workspace_switch = "off".into());
+    f.manager.set_animation_settings(instant);
+    assert_eq!(switch(&mut f, full).1, 0.0);
+}
+
+#[test]
+fn strip_animation_settings_drive_view_and_window_motion() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let settle = |f: &mut ThreeFixture| while f.manager.step_strip_view(1.0 / 60.0) {};
+    settle(&mut f);
+    let linear = "easing duration-ms=100 curve=linear";
+    f.manager.set_animation_settings(animation_settings(|keys| {
+        keys.view_movement = linear.into();
+        keys.window_movement = linear.into();
+        keys.window_resize = "off".into();
+    }));
+
+    // The view crosses its 632 px in 100 ms, linearly.
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    let from = f.manager.strip_view();
+    assert_eq!((from, f.manager.strip_offset()), (632.0, 0.0));
+    f.manager.step_strip_view(0.0);
+    assert!(f.manager.step_strip_view(0.05));
+    assert!((f.manager.strip_view() - 316.0).abs() < 1e-6);
+    assert!(!f.manager.step_strip_view(0.05));
+    assert_eq!(f.manager.strip_view(), 0.0);
+
+    // Super+R widens alpha at once and pushes beta over 100 ms.
+    let before = f.manager.render_geometry(f.id_b).unwrap();
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, R_KEYCODE);
+    release(&mut f.manager, &mut f.comp, R_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    let target = f.manager.geometry(f.id_b).unwrap();
+    assert_ne!(target.loc.x, before.loc.x);
+    assert!(f.manager.step_strip_view(0.05));
+    assert_eq!(
+        strip_drawn_geometry(&f.manager, f.id_a).unwrap().size,
+        f.manager.geometry(f.id_a).unwrap().size
+    );
+    let shown = strip_drawn_geometry(&f.manager, f.id_b).unwrap().loc.x;
+    assert!(
+        (shown - (before.loc.x + target.loc.x) / 2).abs() <= 1,
+        "{shown}"
+    );
+
+    // Reduced Motion lands everything at once.
+    f.manager.set_motion_allowed(false);
+    assert!(!f.manager.step_strip_view(0.0));
+    assert_eq!(
+        strip_drawn_geometry(&f.manager, f.id_b).unwrap().loc.x,
+        target.loc.x
+    );
+}

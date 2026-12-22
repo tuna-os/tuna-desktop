@@ -947,9 +947,11 @@ pub struct WindowManager {
     strip_shown: f64,
     animations_enabled: bool,
     column_animations: HashMap<u64, crate::animation::ColumnSpring>,
-    /// The running view spring and its elapsed seconds, while the drawn
+    /// `org.tuna.shell.strip`'s animation keys (#2025).
+    animation_settings: crate::animation_settings::AnimationSettings,
+    /// The running view animation and its elapsed seconds, while the drawn
     /// view has not settled on the target.
-    strip_anim: Option<(crate::spring::Spring, f64)>,
+    strip_anim: Option<(crate::animation_settings::Track, f64)>,
     /// Super+wheel travel short of a whole detent, per axis (value120).
     strip_wheel: (f64, f64),
     /// When Super+wheel last switched workspace, for niri's cooldown.
@@ -1393,6 +1395,7 @@ impl WindowManager {
             strip_shown: 0.0,
             animations_enabled: true,
             column_animations: HashMap::new(),
+            animation_settings: Default::default(),
             strip_anim: None,
             strip_wheel: (0.0, 0.0),
             strip_wheel_workspace_at: None,
@@ -2508,6 +2511,32 @@ impl WindowManager {
     /// The workspace switch motion (stepped by the runtime).
     pub fn workspace_slide(&self) -> &crate::workspace_slide::WorkspaceSlide {
         &self.workspace_slide
+    }
+
+    /// Follow the active workspace once a frame
+    /// ([`WorkspaceSlide::observe`](crate::workspace_slide::WorkspaceSlide::observe)).
+    pub fn observe_workspace_slide(
+        &mut self,
+        output_width: i32,
+        policy: tuna_shell_control::MotionPolicy,
+        suspended: bool,
+        now: std::time::Duration,
+    ) {
+        let settings = if self.mode == SessionMode::Scroll {
+            self.animation_settings
+        } else {
+            Default::default()
+        };
+        self.workspace_slide
+            .set_switch_animation(settings.workspace_switch, settings.time);
+        self.workspace_slide.observe(
+            self.model.active_workspace(),
+            self.model.workspaces(),
+            output_width,
+            policy,
+            suspended,
+            now,
+        );
     }
 
     pub fn workspace_slide_mut(&mut self) -> &mut crate::workspace_slide::WorkspaceSlide {
@@ -9390,6 +9419,15 @@ impl WindowManager {
         };
     }
 
+    /// Apply `org.tuna.shell.strip`'s animation keys. A motion already
+    /// running finishes as it began unless its target moves.
+    pub fn set_animation_settings(
+        &mut self,
+        settings: crate::animation_settings::AnimationSettings,
+    ) {
+        self.animation_settings = settings;
+    }
+
     /// Whether high contrast is on (the selection draws opaque).
     pub fn high_contrast(&self) -> bool {
         self.high_contrast
@@ -9493,18 +9531,20 @@ impl WindowManager {
             return false;
         };
         let animate = self.animations_enabled;
+        let settings = self.animation_settings;
         match &mut self.selection {
             Some((current, spring)) => {
+                spring.set_settings(&settings);
                 if *current != id || spring.running() {
                     spring.retarget(rect);
                     *current = id;
                 } else {
-                    *spring = ColumnSpring::new(rect, rect);
+                    *spring = ColumnSpring::with_settings(rect, rect, &settings);
                 }
                 spring.step(dt, animate)
             }
             None => {
-                self.selection = Some((id, ColumnSpring::new(rect, rect)));
+                self.selection = Some((id, ColumnSpring::with_settings(rect, rect, &settings)));
                 false
             }
         }
@@ -9734,7 +9774,8 @@ impl WindowManager {
     /// Springs use adjusted animation time; direct pointer manipulation uses
     /// the actual frame interval, independent of the user's slow-animation aid.
     pub fn step_strip_view_with_pointer_dt(&mut self, dt: f64, pointer_dt: f64) -> bool {
-        use crate::spring::Spring;
+        use crate::animation_settings::Track;
+        let settings = self.animation_settings;
         let edge_demand = self.step_strip_pointer_edge(pointer_dt);
         if matches!(self.grab, Some(PointerGrab::StripResize { .. })) {
             self.snap_strip_columns();
@@ -9756,6 +9797,7 @@ impl WindowManager {
                 .column_animations
                 .entry(id)
                 .or_insert_with(|| crate::animation::ColumnSpring::new(rect, rect));
+            animation.set_settings(&settings);
             animation.retarget(rect);
             columns_moving |= animation.step(dt, self.animations_enabled);
         }
@@ -9770,14 +9812,20 @@ impl WindowManager {
         }
         let target = self.strip_offset();
         let (spring, t) = match self.strip_anim {
-            Some((spring, t)) if spring.to == target => (spring, t + dt.max(0.0)),
+            Some((spring, t)) if spring.to() == target => (spring, t + dt.max(0.0)),
             Some((spring, t)) => (
-                Spring::view_movement(spring.value_at(t), target, spring.velocity_at(t)),
+                Track::new(
+                    settings.view_movement,
+                    spring.value_at(t),
+                    target,
+                    spring.velocity_at(t),
+                ),
                 0.0,
             ),
-            None if self.strip_shown != target => {
-                (Spring::view_movement(self.strip_shown, target, 0.0), 0.0)
-            }
+            None if self.strip_shown != target => (
+                Track::new(settings.view_movement, self.strip_shown, target, 0.0),
+                0.0,
+            ),
             None => return columns_moving || edge_demand,
         };
         if spring.done_at(t) {
@@ -9909,7 +9957,12 @@ impl WindowManager {
             self.snap_strip_view();
         } else {
             self.strip_anim = Some((
-                crate::spring::Spring::view_movement(current, self.strip_offset(), velocity),
+                crate::animation_settings::Track::new(
+                    self.animation_settings.view_movement,
+                    current,
+                    self.strip_offset(),
+                    velocity,
+                ),
                 0.0,
             ));
         }
