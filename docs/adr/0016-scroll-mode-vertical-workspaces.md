@@ -261,3 +261,27 @@ row P-WM-17 when it lands.
      workspaces to the primary without losing columns.
    - Lane: `hotplug`, `H-SCROLL-OUTPUTS`, which has several outputs on vkms
      and already runs for changes to `windows.rs`.
+
+## Evidence
+
+Nothing in the decision is implemented, so no test or proof covers it yet.
+What it starts from:
+
+- niri v26.04, read from source: `src/layout/monitor.rs` has
+  `WORKSPACE_GESTURE_MOVEMENT` at 300 and `workspace_gap` at a tenth of the
+  view's height; `resources/default-config.kdl` has the Page_Down/Up binds.
+- Today's slide: unit tests in `crates/compositor/src/workspace_slide.rs`,
+  among them `each_output_slides_by_its_own_width_plus_spacing` and
+  `a_swipe_follows_the_fingers_then_finishes_on_its_velocity`.
+- Which swipes switch workspaces:
+  `strip_swipe_fingers_pick_the_sideways_swipe_that_scrolls_the_strip` in
+  `crates/compositor/src/touchpad_swipe.rs`, and the gtk-shell proofs
+  `G-SCROLL-SWIPE` and `G-SCROLL-SWIPE-FINGERS`.
+- Per-workspace offsets: `scroll_view_offset_is_restored_per_workspace` in
+  `crates/compositor/tests/windows.rs`, reported as
+  `G-SCROLL-WORKSPACE-VIEW`.
+- The arrow chords that ignore Alt: the arrow branch of `on_workspace_key`
+  in `crates/compositor/src/windows.rs`, read from source. It takes the
+  Super+Alt arrows that `strip_chord` declines.
+- Open: the owner decision, then slices 1 to 5 with the tests and proofs
+  they name.
