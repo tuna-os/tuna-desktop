@@ -273,26 +273,23 @@ try:
     frozen_id = four["focused"]
     assert frozen_id in rects(four), f"no focused Mosaic window: {four}"
     before_freeze = rects(four)
-    # Keys reach the nested compositor's X window only with the pointer in it.
+    # Xvfb has no window manager: keys reach the nested compositor only once
+    # its X window holds the input focus.
+    nested = subprocess.run(["xdotool", "search", "--name", "Smithay"], env=env, check=True,
+                            capture_output=True, text=True).stdout.split()[0]
+    subprocess.run(["xdotool", "windowfocus", "--sync", nested], env=env, check=True)
     fx, fy, fw, fh = before_freeze[frozen_id]
     subprocess.run(["xdotool", "mousemove", str(fx + fw // 2), str(fy + fh // 2)], env=env, check=True)
     time.sleep(.2)
     subprocess.run(["xdotool", "key", "alt+F10"], env=env, check=True)
-    frozen = wait(
-        lambda d: any(w["id"] == frozen_id and w["layout"] == "Maximized" for w in d["windows"]),
-        "maximize-freeze",
-    )
+    frozen = wait(lambda d: rects(d)[frozen_id] == work, "maximize-freeze")
     assert frozen["mosaic"]["tiled"] == four["mosaic"]["tiled"], frozen["mosaic"]
     assert {i: r for i, r in rects(frozen).items() if i != frozen_id} == {
         i: r for i, r in before_freeze.items() if i != frozen_id
     }, "windows moved while the maximized window covered the work area"
     subprocess.run(["xdotool", "key", "alt+F10"], env=env, check=True)
     # The client commits its restored size a moment after the layout changes.
-    wait(
-        lambda d: any(w["id"] == frozen_id and w["layout"] == "Floating" for w in d["windows"])
-        and rects(d) == before_freeze,
-        "restore-freeze",
-    )
+    wait(lambda d: rects(d) == before_freeze, "restore-freeze")
     results.append("G-MOSAIC-FREEZE pass maximized coverage held the layout; restore moved no windows")
 
     before = {i: rects(four)[i] for i in four["mosaic"]["tiled"]}

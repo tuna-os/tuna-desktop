@@ -165,6 +165,20 @@ reports, stays full size at its normal place, so it shows there as soon as
 nothing scales it: when it comes to the front, when it is focused over a
 maximized window, or when Mosaic is turned off.
 
+A miniature only comes forward:
+
+- Focusing a dialog of a stashed window, or clicking a miniature blocked by
+  a modal dialog, brings the window forward with its dialog. Until then its
+  floating dialogs are hidden with it.
+- Super+drag and Super+resize on a miniature bring it forward and grab
+  nothing.
+- It cannot lock or confine the pointer; a constraint its window held ends.
+  A pointer warp lands on the matching point of the slot.
+
+Each workspace keeps its own arrangement. A workspace switch slides the
+miniatures of both workspaces in their slots, and an overflowing window the
+user moved is still there on the way back.
+
 Maximized and fullscreen windows hold the current layout until restored,
 so windows behind them do not churn. The stash is not drawn meanwhile.
 
@@ -186,7 +200,11 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
     manager moves real Wayland toplevels to the layout, floats the
     overflow window, and does nothing in scroll mode. Dialogs move with
     their parent, and a window on a second output stays there. Stashed
-    windows keep their normal geometry and take input only in their slot.
+    windows keep their normal geometry and take input only in their slot,
+    come forward with their dialogs, and slide with their workspace.
+  - `cargo test -p tuna-compositor --test input_protocols mosaic`: a
+    miniature holds no pointer constraint, and a pointer warp lands on the
+    matching point of its slot.
   - `cargo test -p tuna-compositor --test touch_events mosaic`: a touch on
     a stashed window's miniature lands at the matching client point.
 - **Nested proof.**

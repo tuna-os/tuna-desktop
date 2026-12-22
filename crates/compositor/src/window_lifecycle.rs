@@ -186,6 +186,8 @@ struct Cached {
     parent: Option<u64>,
     resizing: bool,
     restoring: bool,
+    /// Drawn as a miniature in Mosaic's stash.
+    stashed: bool,
     resize_snapshot: Option<
         smithay::backend::renderer::element::texture::TextureRenderElement<
             smithay::backend::renderer::gles::GlesTexture,
@@ -653,7 +655,16 @@ pub fn step_frame(
                 presentation = rect(buffer_geometry, f);
                 fade = f.alpha;
             }
-            let resizing = manager.size_changes().frame(*id);
+            // A miniature in Mosaic's stash closes from its slot.
+            let stash = manager.mosaic_drawn_stash(*id);
+            if let Some((slot, scale)) = stash {
+                presentation = crate::windows::stash_buffer(slot, scale, geo, size);
+                fade = 1.0;
+            }
+            let resizing = manager
+                .size_changes()
+                .frame(*id)
+                .filter(|_| stash.is_none());
             let mut resize_snapshot = None;
             let mut origin = (0, 0).into();
             if let Some((f, snapshot)) = resizing {
@@ -719,6 +730,7 @@ pub fn step_frame(
                     parent: manager.transient_parent(*id),
                     resizing: resizing.is_some(),
                     restoring: restoring.is_some(),
+                    stashed: stash.is_some(),
                     resize_snapshot,
                     brightness: manager.modal_dim().multiplier(*id),
                     order: index,
@@ -825,16 +837,22 @@ pub fn step_frame(
             );
             life.ghosts.push(Ghost {
                 id,
-                before: next.get(old.order).copied().flatten(),
+                // Miniatures are drawn above every window.
+                before: next
+                    .get(old.order)
+                    .copied()
+                    .flatten()
+                    .filter(|_| !old.stashed),
                 order: old.order,
                 parent: old.parent,
                 geometry: retained_geometry(
                     old.geometry,
                     old.presentation,
-                    minimizing || old.restoring,
+                    minimizing || old.restoring || old.stashed,
                 ),
                 pixels,
-                live_source_size: (minimizing || old.restoring).then_some(old.geometry.size),
+                live_source_size: (minimizing || old.restoring || old.stashed)
+                    .then_some(old.geometry.size),
                 snapshot: Snapshot {
                     texture,
                     id: smithay::backend::renderer::element::Id::new(),

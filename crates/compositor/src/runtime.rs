@@ -5348,6 +5348,10 @@ impl Runtime {
                     .render_entries()
                     .into_iter()
                     .find_map(|(id, _, geo)| {
+                        let geo = self
+                            .manager
+                            .mosaic_drawn_stash(id)
+                            .map_or(geo, |(slot, _)| slot);
                         (self.manager.surface_of(id).as_ref() == Some(surface)).then_some((id, geo))
                     })?,
             )
@@ -10969,6 +10973,21 @@ fn slide_clip(
     })
 }
 
+/// What a miniature in the stash slot `slot` is cut to: the slot, and the
+/// output a workspace switch slides on (`slide`, from [`slide_clip`]).
+/// `None` when nothing of it shows.
+fn stash_clip(
+    slot: Rectangle<i32, Logical>,
+    slide: Option<Rectangle<i32, smithay::utils::Physical>>,
+    view: View,
+) -> Option<Rectangle<i32, smithay::utils::Physical>> {
+    let slot = slide_clip(Some(slot), view)?;
+    match slide {
+        Some(output) => slot.intersection(output).filter(|clip| !clip.is_empty()),
+        None => Some(slot),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scene_elements(
     renderer: &mut GlesRenderer,
@@ -11076,12 +11095,19 @@ fn scene_elements(
             if split_from.is_none() && split.is_some_and(|s| *s == *surface) {
                 split_from = Some(elements.len());
             }
-            if let Some((stash, scale)) = manager.mosaic_stash(id) {
-                let geometry_loc = crate::popup::window_geometry_loc(&surface);
-                let origin = view.physical_f64(
-                    f64::from(stash.loc.x) - f64::from(geometry_loc.x) * scale,
-                    f64::from(stash.loc.y) - f64::from(geometry_loc.y) * scale,
+            if let Some((slot, scale)) = manager.mosaic_drawn_stash(id) {
+                let Some(clip) = stash_clip(slot, clip, view) else {
+                    continue;
+                };
+                // Only where it lies matters here: the elements carry
+                // their own sizes.
+                let buffer = crate::windows::stash_buffer(
+                    slot,
+                    scale,
+                    crate::popup::window_geometry_loc(&surface),
+                    geometry.size,
                 );
+                let origin = view.physical_f64(buffer.loc.x, buffer.loc.y);
                 let anchor = origin.to_i32_round();
                 let placement = crate::scaled_surface::Placement {
                     anchor,
@@ -11089,13 +11115,6 @@ fn scene_elements(
                     scale: (scale, scale).into(),
                     output_scale: view.scale.into(),
                 };
-                let clip = Rectangle::from_extremities(
-                    view.physical(f64::from(stash.loc.x), f64::from(stash.loc.y)),
-                    view.physical(
-                        f64::from(stash.loc.x + stash.size.w),
-                        f64::from(stash.loc.y + stash.size.h),
-                    ),
-                );
                 let alpha = manager.render_alpha(&window);
                 for element in
                     surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, alpha)
@@ -12684,6 +12703,24 @@ mod tests {
             Some(Rectangle::new((0, 0).into(), (1600, 1200).into()))
         );
         assert_eq!(slide_clip(None, view_a), None);
+
+        // A miniature in Mosaic's stash is cut to its slot, and to its
+        // output while it slides.
+        let slot = Rectangle::new((1150, 640).into(), (256, 140).into());
+        let output_a = slide_clip(
+            Some(Rectangle::new((0, 0).into(), (1280, 800).into())),
+            view_a,
+        );
+        assert_eq!(
+            super::stash_clip(slot, None, view_a),
+            Some(Rectangle::new((1150, 640).into(), (256, 140).into()))
+        );
+        assert_eq!(
+            super::stash_clip(slot, output_a, view_a),
+            Some(Rectangle::new((1150, 640).into(), (130, 140).into()))
+        );
+        let gone = Rectangle::new((1280, 640).into(), (256, 140).into());
+        assert_eq!(super::stash_clip(gone, output_a, view_a), None);
 
         let widths = vec![("A".to_string(), 1280), ("B".to_string(), 800)];
         let primary_only = per_output_slide_distances(&widths, Some("A"), true);
