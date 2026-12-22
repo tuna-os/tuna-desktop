@@ -11337,12 +11337,6 @@ fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
     f.manager.size_changes_mut().take_requests();
     f.manager.reconcile(&mut f.comp.state);
     assert_centred(&f, f.id_a, (1280, 32, 1024, 736));
-    let summary = f.manager.mosaic_summary();
-    assert_eq!(summary["tiled"], serde_json::json!([f.id_b]));
-    assert_eq!(
-        summary["outputs"]["secondary"]["tiled"],
-        serde_json::json!([f.id_a])
-    );
 
     // Beta springs to the centre, its dialog drawn along with it (#2035).
     let offset = |m: &WindowManager| {
@@ -11361,6 +11355,13 @@ fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
     assert_eq!(
         f.manager.render_geometry(dialog),
         f.manager.geometry(dialog)
+    );
+
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], serde_json::json!([f.id_b]));
+    assert_eq!(
+        summary["outputs"]["secondary"]["tiled"],
+        serde_json::json!([f.id_a])
     );
 }
 

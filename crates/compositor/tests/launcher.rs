@@ -279,6 +279,8 @@ fn connect_sandboxed(
 }
 
 fn pump(comp: &mut TestCompositor, manager: &mut WindowManager, peers: &mut [&mut Peer]) {
+    // Windows land at once: these tests press where the layout puts them.
+    manager.set_motion_allowed(false);
     for _ in 0..ROUNDS {
         for peer in peers.iter_mut() {
             let _ = peer.conn.flush();
