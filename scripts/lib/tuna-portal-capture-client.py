@@ -50,6 +50,12 @@ if mode in ("cancel", "locked"):
 if code != 0: raise RuntimeError("Start failed " + str(code))
 node = result["streams"][0][0]
 size = result["streams"][0][1].get("size")
+if mode == "serial":
+    # ScreenCast v6 (xdg-desktop-portal-gnome 52): the node's never-reused serial.
+    given = result["streams"][0][1].get("pipewire-serial")
+    actual = dump_module.node_serial(dump_module.dump_objects(subprocess.check_output(["pw-dump", "--no-colors"], timeout=5)), node)
+    out.with_suffix(".serial.json").write_text(json.dumps({"node": node, "pipewire-serial": given, "object.serial": actual}, indent=2))
+    if given != actual: raise RuntimeError("pipewire-serial %r is not node %d's object.serial %d" % (given, node, actual))
 reply, fds = bus.call_with_unix_fd_list_sync("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.ScreenCast", "OpenPipeWireRemote", GLib.Variant("(oa{sv})", (session, {})), None, Gio.DBusCallFlags.NONE, 30000, None, None)
 fd = fds.get(reply.unpack()[0])
 head = "pipewiresrc fd=%d path=%s num-buffers=1 ! videoconvert" % (fd, node)
