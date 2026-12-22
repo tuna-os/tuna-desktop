@@ -109,7 +109,7 @@ tested on virtual KMS in CI; physical GPU qualification is still open.
   | Distro | Command |
   |---|---|
   | Nix | `nix run github:tuna-os/tuna-desktop#nested` (flake) |
-  | Fedora 45 | `rpmbuild -ba packaging/copr/tuna-desktop.spec` (COPR spec) |
+  | Fedora 45 | `v=1.0.0-beta.3; rpmdev-setuptree && git archive --prefix=tuna-desktop-$v/ -o ~/rpmbuild/SOURCES/tuna-desktop-$v.tar.gz HEAD && sudo dnf builddep packaging/copr/tuna-desktop.spec && rpmbuild -ba packaging/copr/tuna-desktop.spec` (COPR spec) |
   | Arch | `TUNA_LOCAL_SRC="$PWD" makepkg -f --dir packaging/arch` (AUR: planned) |
 
 - **Installed**: [docs/install.md](docs/install.md) covers the TunaOS image,

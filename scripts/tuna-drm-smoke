@@ -52,6 +52,12 @@
 #              left, and a fullscreen window blocks it
 #   D-HOT-CORNER-RTL the same in a Hebrew (right-to-left) session: the
 #              barrier is at the top-right corner, none at the top-left
+#   D-CURSOR-PLANE with TUNA_HW_CURSOR=1 at scale 1 the kernel's own state
+#              (debugfs, read as root) shows a framebuffer on the CRTC's
+#              cursor plane; injected mouse motion moves that plane by the
+#              same pixels, to the position the compositor state reports,
+#              without a frame per move (#1931, ADR 0015). A card without a
+#              cursor plane fails
 #   D-TABLET   an emulated (uinput, ADR 0008) Wacom Cintiq 22HD pen and pad
 #              (P-IN-05): libwacom identity and pen/pad pairing, a GTK 4
 #              GtkGestureStylus client's position, pressure, tilt and tool
@@ -1159,12 +1165,17 @@ start_pointer_session
 echo 'ACTION!="remove", SUBSYSTEM=="input", ATTRS{name}=="Tuna D-POINTER Trackball", ENV{ID_INPUT_TRACKBALL}="1"' |
     sudo tee "$POINTER_UDEV_RULE" >/dev/null
 sudo udevadm control --reload
-mkfifo "$ARTIFACTS/pointer-emulator.fifo"
-# shellcheck disable=SC2024
-sudo python3 "$ROOT/scripts/lib/tuna-uinput-pointers.py" <"$ARTIFACTS/pointer-emulator.fifo" >"$POINTER_EMU_OUT" 2>&1 &
-POINTER_EMU_PID=$!
-exec 7>"$ARTIFACTS/pointer-emulator.fifo"
-pointer_sent=0
+# start_pointer_emulator FIFO: the emulator on descriptor 7, logging to
+# POINTER_EMU_OUT.
+start_pointer_emulator() {
+    mkfifo "$1"
+    # shellcheck disable=SC2024
+    sudo python3 "$ROOT/scripts/lib/tuna-uinput-pointers.py" <"$1" >"$POINTER_EMU_OUT" 2>&1 &
+    POINTER_EMU_PID=$!
+    exec 7>"$1"
+    pointer_sent=0
+}
+start_pointer_emulator "$ARTIFACTS/pointer-emulator.fifo"
 pemu() {
     echo "$*" >&7
     pointer_sent=$((pointer_sent + 1))
@@ -1385,12 +1396,7 @@ corner_run() {
     fi
     POINTER_EMU_OUT="$ARTIFACTS/corner-emulator-$corner_dir.log"
     rm -f "$ARTIFACTS/corner-emulator.fifo"
-    mkfifo "$ARTIFACTS/corner-emulator.fifo"
-    # shellcheck disable=SC2024
-    sudo python3 "$ROOT/scripts/lib/tuna-uinput-pointers.py" <"$ARTIFACTS/corner-emulator.fifo" >"$POINTER_EMU_OUT" 2>&1 &
-    POINTER_EMU_PID=$!
-    exec 7>"$ARTIFACTS/corner-emulator.fifo"
-    pointer_sent=0
+    start_pointer_emulator "$ARTIFACTS/corner-emulator.fifo"
     pemu add mouse
     state 'any(.input_devices[]?; .name == "Tuna D-POINTER Mouse" and .accel_profile == "flat")' 15 ||
         fail "$phase" "the emulated mouse did not arrive with flat acceleration: $(jq -c '.input_devices' "$CSTATE")"
@@ -1499,6 +1505,83 @@ locale -a | grep -qix 'he_IL.utf-\?8' ||
 corner_run rtl D-HOT-CORNER-RTL he_IL.UTF-8
 pass D-HOT-CORNER-RTL "in a Hebrew session GTK is right-to-left and the barrier is at the top-right with the same threshold, timeout, sliding filter and fullscreen guard; the top-left has none"
 if grep -q panicked "$CORNER_LOG"; then fail D-NOPANIC "panic in the hot-corner sessions"; fi
+
+# The KMS cursor plane (#1931, ADR 0015), off by default: its own session
+# with TUNA_HW_CURSOR=1, on the corner sessions' settings (flat mouse, so
+# motion is exact pixels) at scale 1. The kernel is the witness: the card's
+# debugfs `state` file, not only what the compositor says of itself.
+PLANE_LOG="$ARTIFACTS/compositor-cursor-plane.log"
+CSTATE="$ARTIFACTS/compositor-state-cursor-plane.json"
+LOG="$PLANE_LOG"
+env -u DISPLAY -u WAYLAND_DISPLAY \
+    XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-plane" XDG_DATA_HOME="$ARTIFACTS/data" \
+    LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
+    TUNA_HW_CURSOR=1 TUNA_SCALE=1 \
+    "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-plane \
+    --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$PLANE_LOG" 2>&1 &
+COMP_PID=$!
+state '.display_config.monitors[0].scale == 1 and (.layers | any(.namespace == "tuna-panel"))' 30 ||
+    fail D-CURSOR-PLANE "the session never mapped its panel at scale 1"
+POINTER_EMU_OUT="$ARTIFACTS/cursor-plane-emulator.log"
+start_pointer_emulator "$ARTIFACTS/cursor-plane-emulator.fifo"
+pemu add mouse
+state 'any(.input_devices[]?; .name == "Tuna D-POINTER Mouse" and .accel_profile == "flat")' 15 ||
+    fail D-CURSOR-PLANE "the emulated mouse did not arrive with flat acceleration: $(jq -c '.input_devices' "$CSTATE")"
+sudo mountpoint -q /sys/kernel/debug || sudo mount -t debugfs none /sys/kernel/debug
+PLANE_STATE="/sys/kernel/debug/dri/${CARD#/dev/dri/card}/state"
+sudo test -r "$PLANE_STATE" || fail D-CURSOR-PLANE "no $PLANE_STATE for $CARD"
+# plane_at X Y: within 5 s the pointer is at (X, Y), the compositor has it on
+# the plane, and the kernel's cursor plane has a framebuffer at the same
+# position. Leaves that position in plane_x and plane_y.
+plane_at() {
+    state ".pointer_position == [$1, $2]" 5 ||
+        fail D-CURSOR-PLANE "the pointer did not reach ($1, $2): $(jq -c .pointer_position "$CSTATE")"
+    end=$(($(date +%s) + 5))
+    while :; do
+        kernel_planes="$(sudo python3 "$ROOT/scripts/lib/drm_cursor_plane.py" "$CARD" "$PLANE_STATE" 2>&1)" ||
+            fail D-CURSOR-PLANE "$kernel_planes"
+        plane_position="$(jq -c '.cursor_planes[0] | select(.in_use) | .position' "$CSTATE")"
+        if [ -n "$plane_position" ] && printf '%s' "$kernel_planes" | jq -e --argjson at "$plane_position" \
+            'any(.[]; .fb != 0 and .crtc != null and .position == $at)' >/dev/null; then
+            break
+        fi
+        [ "$(date +%s)" -le "$end" ] ||
+            fail D-CURSOR-PLANE "with the pointer at ($1, $2) the kernel has $kernel_planes, the compositor $(jq -c .cursor_planes "$CSTATE")"
+        sleep 0.1
+    done
+    plane_x="$(printf '%s' "$plane_position" | jq '.[0]')"
+    plane_y="$(printf '%s' "$plane_position" | jq '.[1]')"
+}
+# Into the bottom-right corner, then out over the bare desktop: known
+# coordinates, clear of the panel and of the hot corner.
+pemu move mouse 5000 5000 1 0
+state '.pointer_position[0] > 0' 5 || fail D-CURSOR-PLANE "the emulated mouse moved nothing"
+MODE_H="$(jq '.outputs[0].rect[3]' "$CSTATE")"
+pemu move mouse -300 -300 1 0
+plane_at $((MODE_W - 301)) $((MODE_H - 301))
+first_x=$plane_x first_y=$plane_y
+cp "$CSTATE" "$ARTIFACTS/cursor-plane-first.json"
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-plane-kernel-first.txt" >/dev/null
+# Twenty moves 50 ms apart, each its own compositor tick. Composited, every
+# one repaints; the panel's clock may still change once or twice.
+sleep 1
+plane_frames="$(jq '.rendered_frames' "$CSTATE")"
+pemu move mouse -7 -5 20 50
+plane_at $((MODE_W - 441)) $((MODE_H - 401))
+plane_frames=$(($(jq '.rendered_frames' "$CSTATE") - plane_frames))
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-plane-kernel-moved.txt" >/dev/null
+[ $((first_x - plane_x)) = 140 ] && [ $((first_y - plane_y)) = 100 ] ||
+    fail D-CURSOR-PLANE "140,100 px of motion moved the kernel's plane from $first_x,$first_y to $plane_x,$plane_y"
+[ "$plane_frames" -le 10 ] ||
+    fail D-CURSOR-PLANE "20 pointer moves on the plane still drew $plane_frames frames"
+pass D-CURSOR-PLANE "the kernel's cursor plane has a framebuffer and followed 140,100 px of injected motion from $first_x,$first_y to $plane_x,$plane_y, as the compositor reports; 20 moves drew $plane_frames frames"
+exec 7>&-
+wait "$POINTER_EMU_PID" 2>/dev/null || true
+POINTER_EMU_PID=""
+kill -TERM "$COMP_PID"
+wait "$COMP_PID" || true
+COMP_PID=""
+if grep -q panicked "$PLANE_LOG"; then fail D-NOPANIC "panic in the cursor-plane session"; fi
 if [ -n "$POINTER_SCHEMA_DIR_BEFORE" ]; then
     GSETTINGS_SCHEMA_DIR="$POINTER_SCHEMA_DIR_BEFORE"
 else

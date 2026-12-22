@@ -836,6 +836,20 @@ def settings(action, size=None, locate=None):
     return {name: call_user("gsettings", "get", "org.gnome.desktop.interface", name) for name, _ in keys}
 
 
+def motion_settings(action, *values):
+    """GNOME's two motion preferences, as plain values (gsettings quotes the enum)."""
+    keys = (("org.gnome.desktop.interface", "enable-animations", ("true", "false")),
+            ("org.gnome.desktop.a11y.interface", "reduced-motion", ("no-preference", "reduce")))
+    if action == "set":
+        if len(values) != len(keys) or any(value not in key[2] for value, key in zip(values, keys)):
+            raise ValueError("invalid motion settings")
+        for value, (schema, name, _) in zip(values, keys):
+            call_user("gsettings", "set", schema, name, value)
+    elif action != "get" or values:
+        raise ValueError("unknown motion settings action")
+    return {name: call_user("gsettings", "get", schema, name).strip("'") for schema, name, _ in keys}
+
+
 def night_light_settings(action, enabled=None, temperature=None):
     schema = "org.gnome.settings-daemon.plugins.color"
     if action == "set":
@@ -2193,6 +2207,8 @@ def main():
         result = watch(nonce(args[0]), args[1], int(args[2]), float(args[3]), *args[4:5])
     elif action == "gates-settings":
         result = settings(*args)
+    elif action == "gates-motion":
+        result = motion_settings(*args)
     elif action == "gates-night-light":
         result = night_light_settings(*args)
     elif action.startswith("gates-tray-"):
