@@ -64,6 +64,12 @@ JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
 - Shell to broker: `Press`, `MenuItem` and notification-action responses.
   The broker routes them through the same session checks, so the shell can
   only report rows or notification actions the extension sent.
+  `SetRevoked` carries the capabilities the user revoked, by extension id.
+  It is always the whole setting; the shell sends it first on every
+  connection and again when the setting changes. The broker fails closed:
+  it launches no extension until the first one arrives. It remembers the
+  setting across shell links, and relaunches a running extension whose set
+  changed without charging its restart budget.
 - Extension processes and their sockets stay owned by the broker; they
   see no change.
 
@@ -117,12 +123,11 @@ the toggle contribution, and routes a press back to that process),
 `crates/extension/tests/link.rs`, and the unit tests in `link.rs`
 (grace, finite budget).
 
-The in-shell broker has two protections this binary lacks. Both must be
+The binary withholds revoked capabilities, as the in-shell broker does
+(the `SetRevoked` tests in `crates/extension/tests/broker.rs`). The
+in-shell broker has one protection this binary still lacks, which must be
 added before it is wired in:
 
-- **Revoked capabilities.** The binary passes an empty revoked set to
-  `Session::new`, so a capability the user revoked would be granted
-  again. The shell passes `registry.revoked(id)`.
 - **Resource scope.** The shell calls `app_scope::place_extension` after
   each launch to put the extension in its resource-limited scope. The
   binary does not.

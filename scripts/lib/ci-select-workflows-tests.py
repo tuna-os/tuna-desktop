@@ -105,14 +105,6 @@ class WorkflowSync(unittest.TestCase):
                 group = str((load(path).get("concurrency") or {}).get("group", ""))
                 self.assertNotIn("github.workflow", group)
 
-    def test_a_dispatched_run_gets_its_own_concurrency_group(self):
-        # GitHub replaces the older pending run in a group, so a push to main
-        # could cancel a dispatched run that shared main's group (#2174).
-        # ci-select-lanes-tests.py checks the whole expression.
-        group = load("ci.yml")["concurrency"]["group"]
-        self.assertIn("workflow_dispatch", group)
-        self.assertIn("github.run_id", group)
-
     def test_called_jobs_stop_when_the_run_is_cancelled(self):
         # A job with if: always() still waits for a runner after its run is
         # cancelled, and ci.yml's next run in the group stays pending until
