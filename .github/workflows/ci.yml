@@ -24,14 +24,15 @@ on:
   merge_group:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A dispatched run is a requested measurement: it gets its own group, so a
+  # later push to main cannot replace it while it is pending.
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
   # Supersede stale PR runs, but let every main run, the nightly included,
   # finish (#2105): main merges land minutes apart, and cancelling meant no
   # main run ever completed, which also starved performance-baseline.yml (it
   # needs a successful main run).
-  # Deliberately not the literal `false` in #2105's text, by the ruling on that
-  # issue: scheduled runs are always on main, where this is false already, and
-  # elsewhere it would make a new push wait for the stale head's whole run.
+  # Deliberately not a literal `false`, by the ruling on #2105: scheduled runs
+  # are always on main, where this is already false.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Least privilege by default: jobs that need more declare their own

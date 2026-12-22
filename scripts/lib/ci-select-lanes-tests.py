@@ -1584,7 +1584,10 @@ class ScheduleGate(unittest.TestCase):
 
     def test_concurrency_never_cancels_main_or_scheduled_runs(self):
         concurrency = self.workflow["concurrency"]
-        self.assertEqual(concurrency["group"], "${{ github.workflow }}-${{ github.ref }}")
+        # The run_id suffix is for workflow_dispatch only (#2174).
+        self.assertEqual(concurrency["group"],
+                         "${{ github.workflow }}-${{ github.ref }}"
+                         "${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}")
         # False on main, where every scheduled run is (#2105); a newer push
         # still supersedes a stale pull request run.
         self.assertEqual(concurrency["cancel-in-progress"], "${{ github.ref != 'refs/heads/main' }}")
