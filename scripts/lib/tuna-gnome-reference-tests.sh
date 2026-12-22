@@ -30,6 +30,18 @@ case "$1" in
                     printf 'script %s\nGREF close dialog done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = workspace-swipe ]; then
+                    printf 'script %s\nGREF workspace swipe done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = swipe-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"drag-next","error":"fake swipe boom"}\n' >"${arg%:/out:Z}/workspace-swipe.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = close-dialog-missing ]; then
                     printf 'GREF close dialog error: fake no dialog\n'
                     exit 0
@@ -132,6 +144,20 @@ if grep -q '^::error ' "$TMP/success.stderr"; then
     echo 'a successful capture must not be annotated as an error' >&2
     exit 1
 fi
+
+# --workspace-swipe runs its own script, needs its own marker and reports the
+# stage and error of its own record.
+mkdir -p "$TMP/workspace-swipe"
+TUNA_GREF_TEST_MODE=workspace-swipe TUNA_GREF_TEST_DIR="$TMP/workspace-swipe" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --workspace-swipe --out "$TMP/out-workspace-swipe" >"$TMP/workspace-swipe.stdout" 2>"$TMP/workspace-swipe.stderr"
+grep -Fxq 'script GREF_SCRIPT=workspace-swipe.js' "$TMP/out-workspace-swipe/gnome-shell.log"
+check_failure_log success 'GREF workspace motion done' --workspace-swipe
+grep -Fq "capture incomplete (no 'GREF workspace swipe done')" "$TMP/success.stderr"
+check_failure_log swipe-error 'workspace-swipe.json: stage=drag-next error=fake swipe boom' --workspace-swipe
+check_annotation swipe-error 'workspace-swipe.js stage=drag-next: fake swipe boom'
+# The container plays motion only for scripts run.sh lists.
+[ "$(grep -c 'workspace-swipe\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
 
 # --close-dialog runs its own script and needs its own marker.
 mkdir -p "$TMP/close-dialog"

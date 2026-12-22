@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --close-dialog | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --close-dialog | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -23,6 +23,11 @@
 # frames (default DIR target/gnome-reference-workspace-motion);
 # scripts/tuna-workspace-motion-reference turns them into
 # tests/gnome-reference/workspace-motion-reference.json.
+# --workspace-swipe runs workspace-swipe.js: finger-following workspace swipes,
+# held and released, into DIR/workspace-swipe.json and frames (default DIR
+# target/gnome-reference-workspace-swipe);
+# scripts/tuna-workspace-motion-reference --swipe turns them into
+# tests/gnome-reference/workspace-swipe-reference.json.
 # --close-dialog runs close-dialog.js: the "not responding" dialog over a
 # client held with SIGSTOP, as DIR/24-close-dialog.png, .json and .state.json.
 # DIR stays target/gnome-reference, where scripts/tuna-parity-capture
@@ -46,9 +51,10 @@ while [ $# -gt 0 ]; do
         --motion) SCRIPT=motion.js; DONE='GREF motion done'; shift ;;
         --overview-motion) SCRIPT=overview-motion.js; DONE='GREF overview motion done'; shift ;;
         --workspace-motion) SCRIPT=workspace-motion.js; DONE='GREF workspace motion done'; shift ;;
+        --workspace-swipe) SCRIPT=workspace-swipe.js; DONE='GREF workspace swipe done'; shift ;;
         --close-dialog) SCRIPT=close-dialog.js; DONE='GREF close dialog done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,37p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,42p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -57,6 +63,7 @@ if [ -z "$OUT" ]; then
         motion.js) OUT="$ROOT/target/gnome-reference-motion" ;;
         overview-motion.js) OUT="$ROOT/target/gnome-reference-overview-motion" ;;
         workspace-motion.js) OUT="$ROOT/target/gnome-reference-workspace-motion" ;;
+        workspace-swipe.js) OUT="$ROOT/target/gnome-reference-workspace-swipe" ;;
         orca.js) OUT="$ROOT/target/gnome-reference-orca" ;;
         *) OUT="$ROOT/target/gnome-reference" ;;
     esac
@@ -144,17 +151,17 @@ show_logs() {
 }
 # Name the cause in the job's last lines and in one GitHub annotation: the
 # error lines of each gnome-shell log without GNOME's D-Bus noise, and the
-# stage and error workspace-motion.js records when it fails.
+# stage and error workspace-motion.js or workspace-swipe.js records when it fails.
 show_failure_summary() {
-    local f record stage="" error=""
+    local f json="${SCRIPT%.js}.json" record stage="" error=""
     for f in gnome-shell.1.log gnome-shell.log; do
         [ -f "$OUT/$f" ] || continue
         echo "----- errors in $f -----" >&2
         grep -aE 'GREF|JS ERROR|Error:|Gjs-CRITICAL|Stack trace' "$OUT/$f" | tail -n 20 >&2 || true
     done
-    if [ -f "$OUT/workspace-motion.json" ]; then
+    if [ -f "$OUT/$json" ]; then
         # Two lines, stage then error; nothing when there is no error key.
-        record="$(python3 - "$OUT/workspace-motion.json" <<'PY' || true
+        record="$(python3 - "$OUT/$json" <<'PY' || true
 import json
 import sys
 
@@ -162,7 +169,7 @@ try:
     with open(sys.argv[1], encoding="utf-8") as source:
         record = json.load(source)
 except (OSError, ValueError) as error:
-    sys.exit(f"workspace-motion.json is unreadable: {error}")
+    sys.exit(f"{sys.argv[1]} is unreadable: {error}")
 if isinstance(record, dict) and "error" in record:
     for key in ("stage", "error"):
         print(" ".join(str(record.get(key) or "unknown").split()))
@@ -171,7 +178,7 @@ PY
         if [ -n "$record" ]; then
             stage="${record%%$'\n'*}"
             error="${record#*$'\n'}"
-            echo "workspace-motion.json: stage=$stage error=$error" >&2
+            echo "$json: stage=$stage error=$error" >&2
         fi
     fi
     for f in gnome-shell.log gnome-shell.1.log; do
