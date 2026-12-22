@@ -89,6 +89,7 @@ The same action tiles the window again.
 - A maximized, fullscreen or edge-tiled window cannot be toggled, and its
   menu row is greyed out. Dialogs already float.
 - The choice lasts until the window closes.
+- The state file's `mosaic` object lists the floated windows in `floated`.
 
 ### What GNOME designed
 
@@ -289,10 +290,9 @@ The compositor logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `TUNA_COMPOSITOR_STATE`, the state file has a `mosaic` object with
 `enabled` (also true while scrolling, if Mosaic is the layout before it),
 `active`, `work_area`, `tiled` and `overflow`, with
-`overflow_policy`, `floated` (the windows the user floated) and `moved`
-(each window `new-workspace` moved, and the workspace it returns to). The
-layout fields there are the primary output's; `outputs` has the same ones
-for every output, by name.
+`overflow_policy` and `moved` (each window `new-workspace` moved, and the
+workspace it returns to). The layout fields there are the primary
+output's; `outputs` has the same ones for every output, by name.
 
 ### Proofs
 

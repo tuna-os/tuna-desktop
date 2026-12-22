@@ -28,10 +28,6 @@
 //!   they are). Focusing a stashed window brings it
 //!   forward and stashes the previous one. The front one stays where it is
 //!   (or where the user drags it) until it is stashed or fits again.
-//! - The user can float a window above the mosaic and tile it again
-//!   (#2038, `toggle-mosaic-float` and the window menu). It keeps its own
-//!   size and the place it is given, above the tiled windows even when one
-//!   of them has the focus; `new-workspace` leaves it alone.
 //! - While a maximized or fullscreen window covers the work area Mosaic
 //!   holds the layout, and applies it once when that window is restored:
 //!   an unchanged arrangement moves nothing.
@@ -45,13 +41,17 @@
 //!   over another's slot takes that slot in the order (#2033), which is
 //!   kept across relaunches ([`super::mosaic_order`]); dropped anywhere
 //!   else it goes back into its place.
+//! - The user can float a window above the mosaic and tile it again
+//!   (#2038, `toggle-mosaic-float` and the window menu). It keeps its own
+//!   size and the place it is given, above the tiled windows even when one
+//!   of them has the focus; `new-workspace` leaves it alone.
 //! - Scroll mode wins: while the strip is on Mosaic does nothing.
 //! - Each output is laid out separately (#2036): its own work area, window
 //!   order and overflow, for the windows lying mostly on it. An unplugged
 //!   output keeps its order, so its windows return to their places when it
 //!   is plugged back in.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -134,10 +134,10 @@ pub(super) struct Mosaic {
     /// its client answers the restore, that is not its own size.
     covering: HashMap<u64, Size<i32, Logical>>,
     /// The windows the user floated above the mosaic (#2038).
-    floated: BTreeSet<u64>,
+    floated: std::collections::BTreeSet<u64>,
     /// The maximized and fullscreen windows when the floated ones were
     /// last stacked.
-    covers: BTreeSet<u64>,
+    covers: std::collections::BTreeSet<u64>,
     /// The windows `new-workspace` moved, by id, with the way back.
     moved: BTreeMap<u64, Moved>,
     /// The workspace moves waiting out [`MOVE_DEBOUNCE`], the next first.
@@ -511,6 +511,18 @@ impl WindowManager {
         if (x, y) != (old.x, old.y) {
             window.geometry.loc = (x, y).into();
             self.mosaic_carry_transients(&HashMap::from([(id, (x - old.x, y - old.y))]));
+        }
+    }
+
+    /// A floated window's size is its own, for when it is tiled again.
+    fn mosaic_track_floated(&mut self) {
+        for id in self.mosaic.floated.clone() {
+            let floating = |w: &super::ManagedWindow| w.layout == WindowLayout::Floating;
+            if self.windows.get(&id).is_some_and(floating) {
+                if let Some(size) = self.mosaic_size(id) {
+                    self.mosaic_track_own(id, size);
+                }
+            }
         }
     }
 
@@ -913,19 +925,11 @@ impl WindowManager {
         if std::mem::take(&mut self.mosaic.held) {
             self.mosaic_forget_applied();
         }
+        self.mosaic_track_floated();
         let workspace = self.model.active_workspace();
         let outputs = state.output_slices();
         self.mosaic.primary = state.primary_output_name();
         self.mosaic_track_orders(&outputs);
-        // A floated window's size is its own, for when it is tiled again.
-        for id in self.mosaic.floated.clone() {
-            let floating = |w: &super::ManagedWindow| w.layout == WindowLayout::Floating;
-            if self.windows.get(&id).is_some_and(floating) {
-                if let Some(size) = self.mosaic_size(id) {
-                    self.mosaic_track_own(id, size);
-                }
-            }
-        }
         for (output, rect) in &outputs {
             // A maximized or fullscreen window covers everything there:
             // hold the layout, and apply it once that window is restored.
