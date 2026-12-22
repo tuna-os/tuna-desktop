@@ -914,7 +914,7 @@ mod tests {
         // The stranger's idle is not gnome-session's.
         let stranger = zbus::block_on(builder(&bus).build()).unwrap();
         let start = Instant::now();
-        let deadline = start + Duration::from_secs(5);
+        let deadline = start + Duration::from_secs(10);
         while saver.next_deadline(Instant::now()).is_none() {
             assert!(
                 Instant::now() < deadline,
@@ -934,7 +934,13 @@ mod tests {
                 "a stranger's StatusChanged started the fade"
             );
             zbus::block_on(Presence::status_signal(&emitter, PRESENCE_IDLE)).unwrap();
-            std::thread::sleep(ms(50));
+            // Lost when the watcher has not subscribed yet, so the loop sends
+            // it again. Otherwise wait for it: arriving in the next round it
+            // would pass for the stranger's.
+            let arrival = Instant::now() + Duration::from_secs(2);
+            while saver.next_deadline(Instant::now()).is_none() && Instant::now() < arrival {
+                std::thread::sleep(ms(10));
+            }
         }
         assert!(saver.alpha(Instant::now() + ms(5_000)) > 0.5);
         saver.tick(Instant::now() + ms(10_000));
