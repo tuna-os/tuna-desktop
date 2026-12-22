@@ -88,6 +88,8 @@ class Selection(unittest.TestCase):
     def test_gnome_reference_capture_tooling_runs_desktop_proofs(self):
         for path in ("scripts/tuna-gnome-reference",
                      "scripts/lib/tuna-gnome-reference-tests.sh",
+                     "scripts/tuna-workspace-motion-reference",
+                     "scripts/lib/tuna-workspace-motion-reference-tests.py",
                      "tests/gnome-reference/workspace-motion.js"):
             for run in (0, 4):
                 self.assertEqual(pr(path, run=run), ["desktop-proofs"], path)
@@ -113,6 +115,14 @@ class Selection(unittest.TestCase):
         lanes, reason = m.select("pull_request", 0, 2, [".tekton/check.yaml", "scripts/ci-pac-job"])
         self.assertEqual(lanes, [])
         self.assertIn("Pipelines-as-Code", reason)
+
+    def test_the_flake_runs_the_nix_package_lane(self):
+        # #1365: the flake shipped with an attribute nixpkgs does not have
+        # and never evaluated; only nix-package builds it. No rotation: the
+        # lane is a release build from scratch.
+        for run in range(len(m.ROTATION)):
+            self.assertEqual(pr("flake.nix", "flake.lock", run=run), ["nix-package"])
+        self.assertNotIn("nix-package", m.ROTATION)
 
     def test_docs_only_runs_no_lane(self):
         self.assertEqual(pr("README.md", "docs/perf/x.md", ".github/workflows/fuzz.yml",
@@ -202,7 +212,8 @@ class Selection(unittest.TestCase):
         # runs it against the installed package.
         self.assertEqual(pr("scripts/tuna-gtk-shell-proof"), ["journey", "gtk-shell"])
         # G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK
-        # (#353) are sourced into it, with their pixel reader.
+        # (#353) and G-SOUND-ALERT-THEME (#1733) are sourced into it, with
+        # their pixel reader.
         for path in ("scripts/lib/tuna-sound-alerts-proof.sh", "scripts/lib/tuna-bell-pixels.py"):
             self.assertEqual(pr(path), ["journey", "gtk-shell"], path)
         # G-OSK-* live in the OSK proof the gtk-shell job runs.
@@ -888,11 +899,12 @@ jobs:
         self.assertEqual(lanes("gtk-shell-shard"), {"gtk-shell", "parity-ledger"})
         self.assertEqual(lanes("journey-shard"), {"journey", "parity-ledger", "docs-shots"})
         self.assertEqual(lanes("journey-package"), {"journey", "parity-ledger", "docs-shots"})
-        # The smoke aliases gtk-shell's apt step: editing it reruns both.
+        # The smoke and nix-package alias gtk-shell's apt step: editing it
+        # reruns all three.
         anchor = base.index("&gtk-shell-apt")
         end = base.index("\n", base.index("run:", anchor))
         self.assertEqual(m.workflow_lanes(base, base[:end] + " xterm" + base[end:]),
-                         {"gtk-shell", "gtk-shell-smoke", "parity-ledger"})
+                         {"gtk-shell", "gtk-shell-smoke", "nix-package", "parity-ledger"})
 
 
 class WorkflowSync(unittest.TestCase):
@@ -952,6 +964,28 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn('test -f /usr/share/tuna-desktop/greeter/gnome-login.session.conf', smoke)
         self.assertIn('test ! -e /etc/systemd/user/gnome-session@gnome-login.target.d', smoke)
 
+    def test_nix_package_runs_the_smoke_on_the_flakes_own_app(self):
+        # #1365: a package that does not start must not ship, so the lane
+        # drives `nix run .#nested`'s launcher with the nested smoke proof,
+        # on the committed lock, never on a cargo build of the checkout.
+        job = self.jobs["nix-package"]
+        self.assertEqual(self.needs(job), ["select-lanes"])
+        steps = job["steps"]
+        runs = [str(step.get("run", "")) for step in steps]
+        build = next(i for i, run in enumerate(runs) if "nix build" in run)
+        self.assertIn("--no-update-lock-file", runs[build])
+        self.assertIn(".#nested", runs[build])
+        self.assertIn("ln -sfn \"$nested/bin/tuna-nested\" nix-proof-bin/tuna-compositor", runs[build])
+        self.assertTrue((ROOT / "flake.lock").is_file())
+        proof = next(i for i, run in enumerate(runs) if "scripts/tuna-gtk-shell-proof --smoke-only" in run)
+        self.assertLess(build, proof)
+        self.assertEqual(steps[proof]["env"]["TUNA_PROOF_BIN_DIR"], "${{ github.workspace }}/nix-proof-bin")
+        self.assertEqual(steps[proof]["env"]["TUNA_REQUIRE_PAM_WRAPPER"], "1")
+        self.assertFalse(any("cargo build" in run for run in runs))
+        # The Nix release is checked against a digest before it runs as root.
+        install = next(run for run in runs if "releases.nixos.org" in run)
+        self.assertLess(install.index("sha256sum -c"), install.index("--daemon"))
+
     def test_gate_waits_for_every_job(self):
         gate = self.jobs["ci-gate"]
         # Every run but a cancelled (superseded) one: failed and skipped jobs
@@ -967,7 +1001,8 @@ class WorkflowSync(unittest.TestCase):
         # Jobs calling a reusable workflow run no script of this repository's
         # lanes: scripts/ci-select-workflows picks them.
         lane_jobs = {name: job for name, job in self.jobs.items()
-                     if name not in ("check", "select-lanes", "ci-gate", "pr-gate") and "uses" not in job}
+                     if name not in ("check", "check-scripts", "check-lint", "select-lanes", "ci-gate", "pr-gate")
+                     and "uses" not in job}
         tracked = subprocess.run(["git", "ls-files", "justfile", "scripts"], cwd=ROOT, check=True,
                                  capture_output=True, text=True).stdout.split()
         texts = {}
@@ -1137,12 +1172,13 @@ class WorkflowSync(unittest.TestCase):
         self.assertEqual(self.jobs["ci-gate"]["if"], "${{ !cancelled() }}")
         self.assertTrue(evaluate(self.jobs["pr-gate"]["if"], "merge_group"))
         self.assertEqual(evaluate(self.jobs["pr-gate"]["name"], "merge_group"), "ci-gate")
-        self.assertIn("github.event_name != 'merge_group'", self.jobs["check"]["runs-on"])
-        self.assertTrue(self.jobs["check"]["runs-on"].endswith("|| 'ubuntu-24.04' }}"))
+        for name in ("check", "check-scripts", "check-lint"):
+            self.assertIn("github.event_name != 'merge_group'", self.jobs[name]["runs-on"])
+            self.assertTrue(self.jobs[name]["runs-on"].endswith("|| 'ubuntu-24.04' }}"))
         # Canonical media is compared with the group's base, not with a
         # pull request base or a push's previous head, neither of which a
         # merge group has.
-        media = next(s for s in self.jobs["check"]["steps"]
+        media = next(s for s in self.jobs["check-scripts"]["steps"]
                      if "MEDIA_BASE_SHA" in (s.get("env") or {}))
         self.assertIn("github.event.merge_group.base_sha", media["env"]["MEDIA_BASE_SHA"])
 
@@ -1203,13 +1239,14 @@ class WorkflowSync(unittest.TestCase):
                 self.assertIn("github.event_name == 'pull_request'", str(job.get("if", "")), name)
                 continue
             gated = re.findall(pattern, str(job.get("if", "")))
-            if name not in ("select-lanes", "check", "ci-gate", "pr-gate"):
+            if name not in ("select-lanes", "check", "check-scripts", "check-lint", "ci-gate", "pr-gate"):
                 self.assertTrue(gated, f"{name} runs whatever the selection")
             if name == "pr-gate" and not evaluate(job["if"], "merge_group"):
                 continue
             if not gated or any(lane in lanes for lane in gated):
                 running.add(name)
-        self.assertEqual(running, {"select-lanes", "check", "gtk-shell-smoke", "ci-gate", "pr-gate"})
+        self.assertEqual(running, {"select-lanes", "check", "check-scripts", "check-lint", "gtk-shell-smoke",
+                                   "ci-gate", "pr-gate"})
         for name in running - {"ci-gate", "pr-gate"}:
             self.assertLessEqual(set(self.needs(self.jobs[name])), running, name)
 
@@ -1295,7 +1332,7 @@ class FastRequiredGate(unittest.TestCase):
 
     def test_the_required_gate_waits_only_for_selection_and_check(self):
         gate = self.jobs["pr-gate"]
-        self.assertEqual(set(gate["needs"]), {"select-lanes", "check"})
+        self.assertEqual(set(gate["needs"]), {"select-lanes", "check", "check-scripts", "check-lint"})
         self.assertNotIn("pr-gate", {need for job in self.jobs.values() for need in
                                      ([job["needs"]] if isinstance(job.get("needs"), str) else job.get("needs", []))})
         self.assertLessEqual(gate["timeout-minutes"], 5)
@@ -1303,26 +1340,27 @@ class FastRequiredGate(unittest.TestCase):
     def test_check_runs_on_every_event(self):
         # No `if`: pull requests and merge groups run check here, and no
         # Pipelines-as-Code run duplicates it.
-        self.assertNotIn("if", self.jobs["check"])
+        for name in ("check", "check-scripts", "check-lint"):
+            self.assertNotIn("if", self.jobs[name])
         self.assertFalse((ROOT / ".tekton/check.yaml").exists())
         for name in ("ci-gate", "pr-gate"):
             self.assertNotIn("CHECK_HERE", self.jobs[name]["steps"][0].get("env", {}))
 
     @unittest.skipUnless(__import__("shutil").which("jq"), "the gate expression runs under jq")
     def test_the_required_gate_verdict(self):
-        step = self.jobs["pr-gate"]["steps"][0]
-        expression = re.search(r"jq -e '([^']+)'", step["run"]).group(1)
+        # Both gates: each job alone can hold the merge or fail main.
+        for gate in ("pr-gate", "ci-gate"):
+            job = self.jobs[gate]
+            expression = re.search(r"jq -e '([^']+)'", job["steps"][0]["run"]).group(1)
 
-        def passes(select="success", check="success"):
-            results = {"select-lanes": {"result": select}, "check": {"result": check}}
-            return subprocess.run(["jq", "-e", expression], input=json.dumps(results), text=True,
-                                  capture_output=True).returncode == 0
-        self.assertTrue(passes())
-        self.assertFalse(passes(check="skipped"))
-        self.assertFalse(passes(check="failure"))
-        self.assertFalse(passes(check="cancelled"))
-        self.assertFalse(passes(select="failure"))
-        self.assertFalse(passes(select="skipped"))
+            def passes(**bad):
+                results = {name: {"result": bad.get(name, "success"), "outputs": {}} for name in job["needs"]}
+                return subprocess.run(["jq", "-e", expression], input=json.dumps(results), text=True,
+                                      capture_output=True).returncode == 0
+            self.assertTrue(passes(), gate)
+            for name in ("select-lanes", "check", "check-scripts", "check-lint"):
+                for result in ("failure", "cancelled", "skipped"):
+                    self.assertFalse(passes(**{name: result}), f"{gate} passes with {name} {result}")
 
 if __name__ == "__main__":
     unittest.main()
