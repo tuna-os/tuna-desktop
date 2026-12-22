@@ -2557,14 +2557,17 @@ mod auth_transport_ui_tests {
     /// its countdown never runs unseen while the lock surfaces are gone;
     /// and it moves to and from the overlay window as the session is
     /// unlocked and locked.
+    ///
+    /// GTK runs on one thread of a process, so this runs only where the
+    /// gtk-shell job admits it, alone; the job requires the pass marker,
+    /// which a skipped run never prints.
     #[test]
-    #[ignore = "requires owned Xvfb/private D-Bus and explicit lock power-card admission"]
     fn actual_gtk_power_card_is_modal_and_follows_the_lock() {
         use gtk::gdk::Key;
-        assert_eq!(
-            std::env::var("TUNA_REQUIRE_LOCK_POWER_CARD").as_deref(),
-            Ok("1")
-        );
+        if std::env::var("TUNA_REQUIRE_LOCK_POWER_CARD").as_deref() != Ok("1") {
+            eprintln!("lock power-card GTK test: needs TUNA_REQUIRE_LOCK_POWER_CARD=1, skipped");
+            return;
+        }
         assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
         gtk::init().expect("actual GTK display required");
         crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
@@ -2616,6 +2619,24 @@ mod auth_transport_ui_tests {
         assert!(entry.has_focus(), "the prompt has its focus back");
         curtain.show_page(Page::Clock);
 
+        // A second `Open` takes the old card away as it arrives, not when
+        // its own dialog opens: that waits for gnome-software and may be
+        // refused, and nothing is left to answer the old card's buttons.
+        power.open_restart(60);
+        assert!(press(&window, Key::Tab) && confirm.is_focus());
+        power.open_arrives();
+        assert!(!card.is_visible(), "a superseded card stayed up");
+        assert_eq!(power.open_state(), (None, false));
+        power.open_restart(60);
+        assert!(card.is_visible());
+        assert!(cancel.is_focus(), "the new card opens on Cancel");
+        // Also with no lock surface to take it from: the next one is clean.
+        ui.release_screens();
+        power.open_arrives();
+        let window = ui.screen(None, None);
+        window.present();
+        assert!(!parts().0.is_visible(), "a superseded card came back");
+
         // Lock surfaces gone, the session still locked: the countdown
         // waits, and the card is on the next lock screen at once.
         power.open_restart(2);
@@ -2641,6 +2662,19 @@ mod auth_transport_ui_tests {
             pump_until(Duration::from_secs(3), || power.open_state().1),
             "no dialog after the unlock"
         );
+        // Closed just as the session locks, before the dialog has moved:
+        // gone at once, since a fade gets no frames behind the lock.
+        let animate = |on| {
+            crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(on, false, 1.0));
+        };
+        animate(true);
+        ui.wants_lock.set(true);
+        power.cancel_from_lock();
+        assert!(!power.open_state().1, "the closed overlay is still fading");
+        animate(false);
+        ui.wants_lock.set(false);
+        power.open_restart(60);
+        assert!(power.open_state().1);
         // Locked with the overlay up: back on the lock screen.
         ui.wants_lock.set(true);
         let window = ui.screen(None, None);
@@ -2664,7 +2698,7 @@ mod auth_transport_ui_tests {
         assert!(press(&window, Key::a));
         assert_eq!(curtain.active(), Page::Prompt);
         println!(
-            "LOCK-POWER-CARD pass the lock screen's confirmation keeps keys, clicks and the wheel from the prompt; its countdown waits while no lock surface shows it; it moves to the overlay on unlock and back on lock"
+            "LOCK-POWER-CARD pass the lock screen's confirmation keeps keys, clicks and the wheel from the prompt; a newer Open takes it away at once; its countdown waits while no lock surface shows it; it moves to the overlay on unlock and back on lock"
         );
     }
 

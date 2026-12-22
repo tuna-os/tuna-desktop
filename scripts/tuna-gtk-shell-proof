@@ -567,6 +567,14 @@
 #                  (not on Power Off…); releasing it swaps back; Boot
 #                  Options has the shell set logind's 60 s boot loader
 #                  menu before the manager's Reboot(true)
+#   G-LOCK-POWER-MENU restart-enabled shows Power on the lock screen live;
+#                  Restart… and Power Off… ask through a modal card on the
+#                  lock surface, which Return, Cancel and Escape dismiss, a
+#                  newer Open takes away even when it is then refused, and
+#                  confirming carries through to logind; disable-log-out
+#                  hides Power (#365)
+#   G-LOCK-POWER-UNLOCK an open end-session dialog moves from its overlay
+#                  to the lock screen on lock and back on a PAM unlock (#365)
 #   G-LOCKDOWN-LOG-OUT disable-log-out flipped live removes Log Out…,
 #                  Restart… and Power Off… from the open power menu,
 #                  keeps Suspend, and restores them (#357)

@@ -671,6 +671,8 @@ SOFTWARE_TRACE="$ARTIFACTS/offline-update-trace"
 : >"$SOFTWARE_TRACE"
 : >"$SOFTWARE_LOG"
 echo prepared >"$SOFTWARE_STATE"
+software_start() {
+: >"$ARTIFACTS/offline-update-stub.log"
 "$PY" - "$SOFTWARE_STATE" "$SOFTWARE_LOG" "$SOFTWARE_DELAY" "$SOFTWARE_TRACE" >"$ARTIFACTS/offline-update-stub.log" 2>&1 <<'PYSOFT' &
 import sys
 from gi.repository import Gio, GLib
@@ -703,7 +705,9 @@ GLib.MainLoop().run()
 PYSOFT
 SOFTWARE_PID=$!
 for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/offline-update-stub.log" && break; sleep 0.3; done
-grep -q ready "$ARTIFACTS/offline-update-stub.log" || fail G-END-SESSION-BATTERY "the gnome-software stub did not start"
+grep -q ready "$ARTIFACTS/offline-update-stub.log"
+}
+software_start || fail G-END-SESSION-BATTERY "the gnome-software stub did not start"
 upower_set() {
     gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.UPower \
         --object-path /org/freedesktop/UPower/devices/DisplayDevice \
@@ -1272,6 +1276,29 @@ lockpow_confirmed keyboard "Tab and Return" Reboot
 lockpow_open poweroff "Power Off…" "will power off"
 lockpow_dump poweroff --press "Power Off" || fail G-LOCK-POWER-MENU "could not confirm Power Off"
 lockpow_confirmed poweroff "Power Off" PowerOff
+# A newer Open takes the card away though it is then refused: gnome-software
+# holds GetState while disable-log-out engages, so nothing replaces the card.
+echo none >"$SOFTWARE_STATE"
+: >"$SOFTWARE_DELAY"
+software_start || fail G-LOCK-POWER-MENU "the gnome-software stub did not start"
+end_direct Open 2 0 60 '[]' >/dev/null || fail G-LOCK-POWER-MENU "Restart's Open failed while locked"
+end_dump_until lock-power-superseded 'any(.[]; .showing and (.name | test("will restart automatically in")))' 5 ||
+    fail G-LOCK-POWER-MENU "Restart's Open showed no confirmation on the lock screen"
+echo 'GetState 3000' >"$SOFTWARE_DELAY"
+trace_mark=$(grep -c '^GetState$' "$SOFTWARE_TRACE")
+end_direct Open 1 0 60 '[]' >"$ARTIFACTS/lock-power-refused-open.log" 2>&1 &
+END_OPEN_PID=$!
+software_received GetState "$trace_mark" || fail G-LOCK-POWER-MENU "the newer Open never reached GetState"
+tuna_gsettings_set org.gnome.desktop.lockdown disable-log-out true
+if wait "$END_OPEN_PID"; then fail G-LOCK-POWER-MENU "Open succeeded with disable-log-out"; fi
+grep -q AccessDenied "$ARTIFACTS/lock-power-refused-open.log" ||
+    fail G-LOCK-POWER-MENU "Open was not refused by policy: $(cat "$ARTIFACTS/lock-power-refused-open.log")"
+lockpow_cancelled refused "a newer Open that was refused"
+: >"$SOFTWARE_DELAY"
+kill "$SOFTWARE_PID" 2>/dev/null || true
+tuna_gsettings_reset org.gnome.desktop.lockdown disable-log-out
+end_dump_until lock-power-allowed 'any(.[]; .showing and .name == "Power")' 10 ||
+    fail G-LOCK-POWER-MENU "Power did not return once disable-log-out was reset"
 # disable-log-out hides Power live.
 tuna_gsettings_set org.gnome.desktop.lockdown disable-log-out true
 end_dump_until lock-power-lockdown '(any(.[]; .showing and .name == "Power") | not)' 10 ||
@@ -1280,7 +1307,7 @@ tuna_gsettings_reset org.gnome.desktop.lockdown disable-log-out
 tuna_gsettings_reset org.gnome.desktop.screensaver restart-enabled
 end_dump_until lock-power-restored '(any(.[]; .showing and .name == "Power") | not)' 10 ||
     fail G-LOCK-POWER-MENU "Power stayed after restart-enabled was reset"
-pass G-LOCK-POWER-MENU "restart-enabled shows Power on the lock screen live; its Restart… and Power Off… rows open and Escape closes them; each shows its own lock-surface countdown; the card is modal and Return, Cancel and Escape dismiss it without reaching logind; Tab and Return confirm Restart and Power Off confirms itself, through the session manager to logind; disable-log-out hides Power, and resetting restores"
+pass G-LOCK-POWER-MENU "restart-enabled shows Power on the lock screen live; its Restart… and Power Off… rows open and Escape closes them; each shows its own lock-surface countdown; the card is modal and Return, Cancel and Escape dismiss it without reaching logind; a newer Open takes it away even when policy then refuses that Open; Tab and Return confirm Restart and Power Off confirms itself, through the session manager to logind; disable-log-out hides Power, and resetting restores"
 
 # GNOME's lock screen (ext-session-lock): a click lifts the curtain, a
 # wrong password is refused and the session stays locked, the right one

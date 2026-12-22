@@ -1368,7 +1368,7 @@ impl PowerUi {
         let was = self.drawn_on.get();
         let host = self.lock_card.borrow().clone();
         let place = host.map_or(DialogPlace::Overlay, |host| {
-            if opening && was == Some(DialogPlace::LockScreen) {
+            if opening {
                 host(None);
             }
             host(Some(LockCard {
@@ -1392,10 +1392,12 @@ impl PowerUi {
 
     /// Take the closed dialog off the screen, wherever it is.
     fn dismiss(&self) {
-        self.fade.hide();
         self.drawn_on.set(None);
-        if let Some(host) = self.lock_card.borrow().clone() {
-            host(None);
+        let host = self.lock_card.borrow().clone();
+        match host.map_or(DialogPlace::Overlay, |host| host(None)) {
+            DialogPlace::Overlay => self.fade.hide(),
+            // Locked, maybe before the dialog has moved off its overlay.
+            DialogPlace::LockScreen | DialogPlace::Nowhere => self.fade.hide_now(),
         }
     }
 
@@ -1408,6 +1410,12 @@ impl PowerUi {
             updates: None,
         };
         assert!(self.ask_for(content, seconds, Vec::new(), false));
+    }
+
+    /// A D-Bus `Open` as it arrives, before gnome-software has answered.
+    #[cfg(test)]
+    pub fn open_arrives(&self) {
+        self.supersede();
     }
 
     /// The open dialog's seconds left, and whether its overlay shows.
@@ -1666,6 +1674,19 @@ impl PowerUi {
         }
     }
 
+    /// A new `Open` replaces whatever dialog or confirmation is under
+    /// way, unanswered; nothing shows until it opens its own. Its serial.
+    fn supersede(&self) -> u64 {
+        let serial = self.serial.get() + 1;
+        self.serial.set(serial);
+        self.stop_updates();
+        self.pending.set(None);
+        self.confirming.set(false);
+        self.alt_capture.set(false);
+        self.dismiss();
+        serial
+    }
+
     /// `Close`: dismiss without an answer.
     fn close(&self) {
         self.serial.set(self.serial.get() + 1);
@@ -1860,13 +1881,7 @@ fn serve_end_session_dialog(ui: &Rc<PowerUi>) {
                             // Reserve the request before any await.
                             // Close and a newer Open invalidate this
                             // load as well as any older confirmation.
-                            let serial = ui.serial.get() + 1;
-                            ui.serial.set(serial);
-                            ui.stop_updates();
-                            ui.pending.set(None);
-                            ui.confirming.set(false);
-                            ui.alt_capture.set(false);
-                            ui.fade.hide();
+                            let serial = ui.supersede();
                             // `OpenAsync` asks gnome-software first; a
                             // scheduled update turns Restart into
                             // `UPDATE_RESTART`.
