@@ -712,6 +712,15 @@ class Selection(unittest.TestCase):
                     self.assertIn("drm-smoke", lanes)
                     self.assertIn("gtk-shell", lanes)
 
+    def test_magnifier_runs_the_two_output_leg(self):
+        # D-MAGNIFIER-MULTI (scripts/tuna-drm-dual, drm-smoke) proves each
+        # output's own zoom region; gtk-shell runs the nested M-* gates.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                lanes = pr("crates/compositor/src/magnifier.rs", run=run)
+                for lane in ("drm-smoke", "desktop-proofs", "gtk-shell"):
+                    self.assertIn(lane, lanes)
+
     def test_pull_requests_never_rotate_the_push_only_image_lane(self):
         self.assertNotIn("marlin-image", m.ROTATION)
         for run in range(len(m.ROTATION)):
@@ -1234,6 +1243,24 @@ class WorkflowSync(unittest.TestCase):
                     selected = pr(path, run=run, size=0)
                     self.assertIn("marlin-vm", selected)
                     self.assertIn("arch-package", selected)
+
+    def test_only_full_runs_get_their_own_concurrency_group(self):
+        # GitHub keeps one pending run per group and replaces the older one,
+        # so a push to main cancelled a waiting nightly or dispatched run
+        # that shared main's group (#2140, #2174).
+        concurrency = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["concurrency"]
+        group = concurrency["group"]
+        shared = "${{ github.workflow }}-${{ github.ref }}"
+        self.assertTrue(group.startswith(shared), group)
+        own = re.fullmatch(r"\$\{\{ (.+) && format\('-\{0\}', github\.run_id\) \|\| '' \}\}",
+                           group.removeprefix(shared))
+        self.assertIsNotNone(own, group)
+        for event, expected in (("schedule", True), ("workflow_dispatch", True), ("push", False),
+                                ("pull_request", False), ("merge_group", False)):
+            with self.subTest(event=event):
+                self.assertEqual(evaluate(own[1], event), expected)
+        # A push to main must not cancel the main run in progress either.
+        self.assertEqual(concurrency["cancel-in-progress"], "${{ github.ref != 'refs/heads/main' }}")
 
     def test_the_merge_queue_gets_its_required_check(self):
         # A repository rule requiring ci-gate from the merge queue holds

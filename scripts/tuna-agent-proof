@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""tuna-agent-proof — a coding agent's tools against a live nested session.
+
+Usage: scripts/tuna-agent-proof [--bin-dir DIR] [--artifacts DIR]
+
+Needs built tuna-compositor, tuna-shell-gtk, tuna-extensions and tuna-mcp.
+Drives an isolated session with scripts/lib/tuna_agent and writes
+assertions.txt ("<ID> pass|fail <description>"), screenshots and logs:
+
+  G-AGENT-UI        a control found by role and name is clicked with the
+                    pointer, and its setting and state follow
+  G-AGENT-APP       the same in an application window, and a text field is
+                    filled and read back
+  G-AGENT-MCP-LIVE  tuna-mcp's set_setting changes the running shell, and
+                    the undo it returns puts it back
+  G-AGENT-MCP-UI    the tuna-agent MCP server reads and clicks the session
+  G-AGENT-CLEAN     nothing crashed or logged a critical, and stopping the
+                    session leaves none of its processes
+
+Exits 1 when any of them fails.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+from tuna_agent import AgentError, Desktop, Session  # noqa: E402
+from tuna_agent.session import find_binaries, process_start, wait_for  # noqa: E402
+
+INTERFACE = ("org.gnome.desktop.interface", "color-scheme")
+
+
+def mcp(argv, env, *calls):
+    """The results of tool calls made to a stdio MCP server."""
+    lines = [{"jsonrpc": "2.0", "id": 0, "method": "initialize",
+              "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                         "clientInfo": {"name": "proof", "version": "1"}}},
+             {"jsonrpc": "2.0", "method": "notifications/initialized"}]
+    lines += [{"jsonrpc": "2.0", "id": i, "method": "tools/call",
+               "params": {"name": name, "arguments": arguments}}
+              for i, (name, arguments) in enumerate(calls, 1)]
+    done = subprocess.run(argv, env=env, input="".join(json.dumps(x) + "\n" for x in lines),
+                          capture_output=True, text=True, timeout=90)
+    replies = {r["id"]: r for r in map(json.loads, done.stdout.splitlines())}
+    results = []
+    for i, (name, _) in enumerate(calls, 1):
+        result = replies.get(i, {}).get("result")
+        if result is None or result.get("isError"):
+            raise AgentError(f"{name}: {replies.get(i)} {done.stderr[-500:]}")
+        results.append(result["content"][0]["text"])
+    return results
+
+
+class Proof:
+    def __init__(self, desktop, artifacts):
+        self.desktop, self.artifacts = desktop, artifacts
+        self.dark = desktop.get_by_role("toggle button", "Dark Style", app="tuna-shell")
+
+    def setting(self, schema, key):
+        return self.desktop.session.run(["gsettings", "get", schema, key]).stdout.strip()
+
+    def expect(self, what, check, seconds=5):
+        if not wait_for(check, seconds, 0.1):
+            self.desktop.screenshot(self.artifacts / "failure.png")
+            raise AgentError(f"never happened: {what}")
+
+    def shows_dark(self, on):
+        self.expect(f"Dark Style shown {'on' if on else 'off'}",
+                    lambda: bool({"checked", "pressed"} & self.dark.states()) == on)
+
+    def ui(self):
+        desktop = self.desktop
+        desktop.click("button:System", app="tuna-shell", pointer=True)
+        self.shows_dark(False)
+        desktop.screenshot(self.artifacts / "01-quick-settings.png")
+        self.dark.click(pointer=True)
+        self.expect("color-scheme prefer-dark",
+                    lambda: self.setting(*INTERFACE) == "'prefer-dark'")
+        self.shows_dark(True)
+        desktop.screenshot(self.artifacts / "02-dark.png")
+        self.dark.click(pointer=True)
+        self.expect("color-scheme back", lambda: self.setting(*INTERFACE) != "'prefer-dark'")
+        self.shows_dark(False)
+
+    def live_settings(self):
+        session = self.desktop.session
+        server = [str(Path(session.record["bin_dir"]) / "tuna-mcp")]
+        schema, key = INTERFACE
+        changed = json.loads(mcp(server, session.env, (
+            "set_setting", {"schema": schema, "key": key, "value": "prefer-dark"}))[0])
+        self.shows_dark(True)
+        self.desktop.screenshot(self.artifacts / "03-tuna-mcp-dark.png")
+        undo = changed["undo"]
+        mcp(server, session.env, (undo["tool"], undo["arguments"]))
+        self.shows_dark(False)
+
+    def app(self):
+        desktop = self.desktop
+        desktop.key("Escape")
+        # The search entry is the shell's; it echoes what it holds.
+        desktop.key("super")
+        self.expect("the overview", lambda: desktop.session.state()["overview_open"])
+        entry = desktop.get_by_role("search box", "Search", app="tuna-shell")
+        entry.fill("agent")
+        if entry.text() != "agent":
+            raise AgentError(f"the search entry holds {entry.text()!r}")
+        while desktop.session.state()["overview_open"]:
+            desktop.key("Escape")
+        desktop.open("tuna-extensions")
+        before = self.setting("org.tuna.shell.extensions", "disable-user-extensions")
+        switch = desktop.get_by_role("switch", "Turn Off User Extensions", app="tuna-extensions")
+        was = "checked" in switch.states()
+        switch.click(pointer=True)
+        self.expect("the switch to turn", lambda: ("checked" in switch.states()) != was)
+        self.expect("its setting to follow", lambda: self.setting(
+            "org.tuna.shell.extensions", "disable-user-extensions") != before)
+        desktop.screenshot(self.artifacts / "04-extensions.png")
+
+    def server(self):
+        name = self.desktop.session.record["name"]
+        argv = [str(ROOT / "scripts/tuna-agent"), "mcp", "--name", name]
+        tree, clicked = mcp(argv, dict(os.environ),
+                            ("desktop_snapshot", {"app": "tuna-extensions"}),
+                            ("desktop_click", {"target": "button:Close", "app": "tuna-extensions"}))
+        if "Turn Off User Extensions" not in tree or "Close" not in clicked:
+            raise AgentError(f"unexpected answers: {tree[:300]} / {clicked}")
+        self.expect("the window to close", lambda: not self.desktop.windows())
+
+    def clean(self):
+        session = self.desktop.session
+        problems = self.desktop.logs(problems=True)
+        pids = [session.record[k]["pid"] for k in ("compositor", "owner")]
+        for name in ("session.log", "apps.log", "keeper.log", "state.json", "actions.jsonl"):
+            if (session.dir / name).exists():
+                shutil.copy(session.dir / name, self.artifacts)
+        self.desktop.close()
+        left = [pid for pid in pids if process_start(pid)]
+        if left or not problems.startswith("no crashes"):
+            raise AgentError(f"processes left: {left}; log: {problems}")
+
+
+STEPS = (
+    ("G-AGENT-UI", Proof.ui, "A shell control found by role and name is clicked with the pointer; "
+     "its setting and shown state follow"),
+    ("G-AGENT-MCP-LIVE", Proof.live_settings,
+     "tuna-mcp set_setting changes the running shell and its undo puts it back"),
+    ("G-AGENT-APP", Proof.app, "The search entry is filled and read back, and an application's "
+     "switch is clicked by name and its setting follows"),
+    ("G-AGENT-MCP-UI", Proof.server, "The tuna-agent MCP server reads and clicks the session"),
+    ("G-AGENT-CLEAN", Proof.clean, "No crash or critical was logged and stopping leaves no process"),
+)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--bin-dir")
+    parser.add_argument("--artifacts", type=Path, default=ROOT / "target/agent-proof")
+    args = parser.parse_args()
+    artifacts = args.artifacts.resolve()
+    artifacts.mkdir(parents=True, exist_ok=True)
+    report = artifacts / "assertions.txt"
+    report.unlink(missing_ok=True)
+    binaries = find_binaries(args.bin_dir)
+    for name in ("tuna-extensions", "tuna-mcp"):
+        if not (binaries / name).exists():
+            raise AgentError(f"{binaries} has no {name}")
+    failed = 0
+    with tempfile.TemporaryDirectory(prefix="tuna-agent-proof.") as home:
+        os.environ["TUNA_AGENT_HOME"] = home
+        desktop = Desktop(Session.start("proof", bin_dir=binaries))
+        try:
+            proof = Proof(desktop, artifacts)
+            for ident, step, words in STEPS:
+                try:
+                    step(proof)
+                    verdict = "pass"
+                except Exception:  # noqa: BLE001 - every step reports its own verdict
+                    traceback.print_exc()
+                    verdict, failed = "fail", failed + 1
+                line = f"{ident} {verdict} {words}"
+                print(line, flush=True)
+                with report.open("a") as out:
+                    out.write(line + "\n")
+        finally:
+            if desktop.session.alive():
+                desktop.close()
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except AgentError as error:
+        sys.exit(f"tuna-agent-proof: {error}")

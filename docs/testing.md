@@ -1125,6 +1125,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `journey-package` | `scripts/tuna-release --allow-dirty --out package-artifacts && scripts/check-release-package package-artifacts/*.deb` | as above | The Debian package builds and passes its checks |
 | `desktop-proofs` | `scripts/tuna-app-content --artifacts "$RUNNER_TEMP/app-content-artifacts"` | `python3-venv`; the script installs Playwright and Chromium itself | Chromium maps as a Wayland client, tiles with Super+Left, closes with Alt+F4; uploaded as `app-content-shots` |
 | `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
+| `desktop-proofs` | `scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/agent-proof"` | `python3-gi` | [Agent tools](agent-testing.md) in a live session: controls clicked by role and name, `tuna-mcp` changing the running shell and undoing it, the `tuna-agent` MCP server; writes `assertions.txt`, uploaded as `agent-proof` |
 | `gtk-shell-shard` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --shard N --artifacts gtk-shell-artifacts`, N = 1 to 4 ([Proof shards](#proof-shards)) | gtk4-layer-shell (`scripts/ci-install-gtk4-layer-shell`), `xwayland pipewire wireplumber at-spi2-core python3-pyatspi fonts-cantarell ffmpeg libpam-wrapper` and the GStreamer PipeWire plugins; see the job for the full list | GTK shell panel, calendar, quick settings, overview, notifications, lock and unlock, AT-SPI trees; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
@@ -1519,6 +1520,19 @@ old behaviour produces:
   shapes: one overlay over either monitor only, and a Screen capture that
   is the primary's frame whatever Right selected, B in logical pixels, or
   the whole desktop.
+- `D-MAGNIFIER-MULTI` (P-A11Y-03): on the same layout, with the screen
+  magnifier full-screen at factor 2 and the pointer tracked centred, the
+  compositor state has one zoom region per connector, each over that
+  output's own physical pixels: the pointer's output is centred on the
+  pointer, the other on the point of its own nearest the pointer. A capture
+  of each output through the screenshot UI must show the magenta marker
+  within 4 px of the rectangle worked out from its window, the output's
+  offset and scale and the region, and no marker pixel on the other output;
+  first with the window and pointer on B, then on A, then with the
+  magnifier off again. Its unit tests reject one region spanning both
+  outputs, an unmagnified capture, the other output's scale and marker
+  pixels on the other output. It reads per-output captures and compositor
+  state, not scanout pixels or physical panels;
 - `D-LID-DOCKED` (P-SY-02): with A as the built-in panel
   (`TUNA_PROOF_BUILTIN_CONNECTOR`) and a uinput lid switch, closing the
   lid turns A's CRTC off in the kernel and leaves B alone at the origin
@@ -1990,6 +2004,10 @@ click and key is QEMU input.
 | ID | What it asserts |
 |---|---|
 | `V-XWAYLAND` | Runs first. No Xwayland process and no X11 readiness before any X11 client, with the X display already reserved; a `GDK_BACKEND=x11` GTK 4 app (the picker's X11 caller, unarmed) then starts Xwayland on demand, the session's systemd user environment publishes the reserved `DISPLAY`, and its X11 window maps, takes focus and receives a real key and click (`app-integration/xwayland.json`) |
+| `V-X11-RESIZE` | With one X11 (`GDK_BACKEND=x11`) and one native Wayland GTK 4 app (`tuna-vm-app-integration --x11-app`; this row and the next three): a real Super+middle-button drag by 80x60 from the X11 window's lower right third grows the window by that much with its origin unchanged, the client is allocated exactly that size, and the framebuffer shows the client's colour in the new corner (`app-integration/x11-apps.json`) |
+| `V-X11-DIALOG` | A real key opens the X11 app's own dialog: a transient child of its window, focused, stacked above it and horizontally centred on it; a real key reaches the dialog and not the parent; Escape closes it and focus returns to the parent. Blocking the parent of an X11 modal dialog is GTK's work here, not the compositor's, and is not asserted |
+| `V-X11-CLIPBOARD` | Real `c`, Alt+Tab and `v`: the text the X11 app copies pastes in the Wayland app, and the Wayland app's in the X11 app |
+| `V-X11-CAPTURE` | Real Alt+Print saves one picture in `Pictures/Screenshots`, of exactly the X11 window's size and showing its colour at the centre and near all four corners |
 | `V-PICKER` | For an X11 (`GDK_BACKEND=x11`) and a native Wayland GTK 4 caller, each opening the installed GNOME FileChooser portal (Nautilus) through its own parent handle: the caller is allocated its requested 1100x700 (the X11 caller, with no title bar of its own, is framed by `tuna-x11-frames` and its managed rectangle is that size grown by the frame's `_NET_FRAME_EXTENTS`); for OpenFile and SaveFile, cancel (Escape) and accept (type-ahead and Enter), the dialog maps as the focused transient child of the caller, horizontally centred on it; a click on the exposed parent is blocked; the portal answers 1 with no URI or 0 with the chosen file (SaveFile's file is then written by the caller); focus returns to the caller and a real key and click reach it; an unrelated bystander app receives nothing |
 | `V-PICKER-LOCKED` | For the same X11 and native Wayland callers, with the Nautilus OpenFile dialog open as the focused modal child, the owner's `loginctl lock-session` locks the session; a real pointer click on the exposed parent and a real key reach neither the caller nor answer the picker; after `loginctl unlock-session` the same dialog is still the only focused modal child of the caller, Escape answers 1 with no URI, focus returns to the caller and a real key and click reach it. Multi-output, scale and Flatpak document-grant journeys remain under #404 |
 | `V-INTROSPECT-SCREEN` | A session-bus client subscribed to Introspect `PropertiesChanged` sees `ScreenSize` equal the union of Mutter `GetCurrentState` logical monitors initially (1280x800), after hotplugging a 1024x768 second head, after rotating it 90° through `ApplyMonitorsConfig`, and after unplugging it, with no notification that repeats an unchanged size |
@@ -2569,8 +2587,8 @@ its own GTK shell (the frost runs above start none, `no-shell.sh`) at
 columns, changes the key live through dconf, and
 `scripts/lib/tuna-shell-blur.py` appends to `assertions.txt`
 (`shell-report.json`, `shell-<step>.png` for off, off-overview, on,
-overview, near, on-again, parts, parts-menu, osk, osk-off, osk-disabled
-and off-again):
+overview, near, on-again, parts, parts-menu, dialog, dialog-off, osk,
+osk-off, osk-disabled and off-again):
 
 - G-SHELL-BLUR-OFF: with the key unset, GNOME 51's default, no shell
   surface commits a blur region with the overview open or closed, the
@@ -2587,6 +2605,13 @@ and off-again):
 - G-SHELL-BLUR-MENU: the date menu popup (a bar layer popup in the snapshot) commits a blur region over smoothed stripes and keeps 4.5:1 for white text.
 - G-SHELL-BLUR-BANNER: a notification makes the banners layer commit a blur region (stripes smoothed against the unblurred capture, 4.5:1); `popup blur-notifications false` removes it.
 - G-SHELL-BLUR-PART-STYLES: the panel's red pipeline and its date-menu popup's distinct green pipeline render as different colours through the shell's own tints (72% black, 80% `#36363a`), set live on an idle session; `scripts/lib/tuna-shell-blur-tests.py` holds the gate's colours to `blur.rs`.
+- G-SHELL-BLUR-DIALOG: Alt+F2 opens the run dialog, whose full-screen
+  layer commits a blur region covering all of it; the stripes beside the
+  card, dimmed by the vignette, step by under an eighth of what they do
+  with `popup blur-behind-dialogs false`, and the card keeps 4.5:1 for
+  white text. The switch leaves the dialog showing with only its card's
+  region (`blur-dialogs` is still on). Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`.
 - G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a tap into a GTK
   entry (`GTK_DEBUG=touch-ui`: GTK 4.24 does not ask for the keyboard on a
   mouse click) opens `tuna-osk`, whose layer commits a blur region; the stripes

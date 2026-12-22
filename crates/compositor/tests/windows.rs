@@ -21,7 +21,7 @@ use smithay::wayland::seat::WaylandFocus;
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::windows::{
-    AxisStop, CenterFocusedColumn, FocusIndicator, ManagerInput, MosaicOverflow,
+    AxisStop, CenterFocusedColumn, FocusIndicator, LayoutMode, ManagerInput, MosaicOverflow,
     OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout, WindowManager,
     ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE,
     ARROW_UP_KEYCODE, B_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE, DOT_KEYCODE,
@@ -4034,16 +4034,77 @@ fn super_shift_t_asks_for_the_mode_to_be_saved() {
     press(&mut f.manager, &mut f.comp, T_KEYCODE);
     release(&mut f.manager, &mut f.comp, T_KEYCODE);
     assert_eq!(f.manager.session_mode(), SessionMode::Scroll);
-    assert_eq!(f.manager.take_mode_writes(), vec![true]);
+    assert_eq!(f.manager.take_mode_writes(), vec![LayoutMode::Scrolling]);
     press(&mut f.manager, &mut f.comp, T_KEYCODE);
     release(&mut f.manager, &mut f.comp, T_KEYCODE);
     release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     assert_eq!(f.manager.session_mode(), SessionMode::Gnome);
-    assert_eq!(f.manager.take_mode_writes(), vec![false]);
+    assert_eq!(f.manager.take_mode_writes(), vec![LayoutMode::Windowed]);
     // Setting the mode directly (the key, read back) writes nothing.
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     assert!(f.manager.take_mode_writes().is_empty());
+}
+
+/// Super+Shift+T returns to the layout scrolling replaced (#2039).
+#[test]
+fn super_shift_t_returns_to_the_previous_layout() {
+    let mut f = three_windows();
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    for previous in [LayoutMode::Mosaic, LayoutMode::Windowed] {
+        f.manager.set_layout_mode(&mut f.comp.state, previous);
+        assert_eq!(f.manager.layout_mode(), previous);
+        for expected in [LayoutMode::Scrolling, previous] {
+            press(&mut f.manager, &mut f.comp, T_KEYCODE);
+            release(&mut f.manager, &mut f.comp, T_KEYCODE);
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(f.manager.layout_mode(), expected);
+            assert_eq!(f.manager.previous_layout_mode(), previous);
+            assert_eq!(f.manager.take_mode_writes(), vec![expected]);
+            assert_eq!(
+                f.manager.mosaic_summary()["active"],
+                expected == LayoutMode::Mosaic
+            );
+        }
+    }
+    // Choosing a layout by the key leaves scrolling for that layout, not
+    // for the previous one.
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Mosaic);
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Scrolling);
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Windowed);
+    assert_eq!(f.manager.layout_mode(), LayoutMode::Windowed);
+    assert_eq!(f.manager.session_mode(), SessionMode::Gnome);
+    assert!(f.manager.take_mode_writes().is_empty());
+}
+
+/// The two `enabled` keys `layout-mode` replaced (#2039): scrolling wins
+/// when both were on, and Mosaic is then the layout to go back to.
+#[test]
+fn layout_mode_migrates_the_two_enabled_keys() {
+    use LayoutMode::{Mosaic, Scrolling, Windowed};
+    for (strip, mosaic, expected) in [
+        (None, None, None),
+        (Some(true), Some(true), Some((Scrolling, Mosaic))),
+        (Some(true), None, Some((Scrolling, Windowed))),
+        (Some(true), Some(false), Some((Scrolling, Windowed))),
+        (None, Some(true), Some((Mosaic, Mosaic))),
+        (Some(false), Some(true), Some((Mosaic, Mosaic))),
+        (Some(false), Some(false), Some((Windowed, Windowed))),
+    ] {
+        assert_eq!(
+            LayoutMode::migrate(strip, mosaic),
+            expected,
+            "strip {strip:?}, mosaic {mosaic:?}"
+        );
+    }
+    for mode in [Windowed, Mosaic, Scrolling] {
+        assert_eq!(LayoutMode::from_nick(mode.nick()), mode);
+    }
+    assert_eq!(LayoutMode::from_nick("bogus"), Windowed);
 }
 
 #[test]
