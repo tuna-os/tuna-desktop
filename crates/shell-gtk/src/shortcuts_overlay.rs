@@ -424,6 +424,10 @@ fn describe_window(action: tuna_shell_control::WindowAction) -> (Category, Strin
         W::Maximize => s("Maximize window"),
         W::ToggleTiledLeft => s("View split on left"),
         W::ToggleTiledRight => s("View split on right"),
+        W::ToggleTiledTopLeft => s("Tile window to top left"),
+        W::ToggleTiledTopRight => s("Tile window to top right"),
+        W::ToggleTiledBottomLeft => s("Tile window to bottom left"),
+        W::ToggleTiledBottomRight => s("Tile window to bottom right"),
         W::ToggleFullscreen => s("Toggle fullscreen"),
         W::Raise => s("Raise window above other windows"),
         W::Lower => s("Lower window below other windows"),
@@ -774,9 +778,22 @@ pub fn visible<'a>(all: &'a [Entry], category: Category, query: &str) -> Vec<&'a
 /// by default.
 pub const OPEN_AGENT_KEY: &str = "open-agent";
 
+/// [`SCHEMA`]'s keys that tile the focused window to a quarter, or untile
+/// it (#1644); unbound by default. `org.tuna.shell.wm corner-tiling`
+/// governs dragging only, so these work without it.
+const QUARTER_TILING_KEYS: [(&str, tuna_shell_control::WindowAction); 4] = {
+    use tuna_shell_control::WindowAction as W;
+    [
+        ("toggle-tiled-top-left", W::ToggleTiledTopLeft),
+        ("toggle-tiled-top-right", W::ToggleTiledTopRight),
+        ("toggle-tiled-bottom-left", W::ToggleTiledBottomLeft),
+        ("toggle-tiled-bottom-right", W::ToggleTiledBottomRight),
+    ]
+};
+
 /// Tuna's own bindings from [`SCHEMA`]: the overlay's [`KEY`] (else
-/// [`DEFAULT_ACCELERATOR`]) and [`OPEN_AGENT_KEY`] (else none) when
-/// installed.
+/// [`DEFAULT_ACCELERATOR`]), [`OPEN_AGENT_KEY`] and
+/// [`QUARTER_TILING_KEYS`] (else none) when installed.
 pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
     let read = |key: &str, default: &[&str]| -> Vec<String> {
         match settings.filter(|s| {
@@ -795,6 +812,7 @@ pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
         (Action::OpenAgent, read(OPEN_AGENT_KEY, &[])),
     ]
     .into_iter()
+    .chain(QUARTER_TILING_KEYS.map(|(key, action)| (Action::Window(action), read(key, &[]))))
     .flat_map(|(action, accels)| {
         accels
             .into_iter()
@@ -803,7 +821,7 @@ pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
                 action,
                 accelerator,
                 modes: MODE_NORMAL | MODE_OVERVIEW,
-                flags: 0,
+                flags: action.grab_flags(),
             })
     })
     .collect()
@@ -1526,6 +1544,93 @@ mod tests {
             describe(Action::OpenAgent).1,
             "Open the default coding agent"
         );
+    }
+
+    #[test]
+    fn quarter_tiling_keys_are_unbound_by_default() {
+        use tuna_shell_control::WindowAction as W;
+        // GNOME parity: no new default chord (#1644).
+        let quarters = [
+            (
+                "toggle-tiled-top-left",
+                W::ToggleTiledTopLeft,
+                "Tile window to top left",
+            ),
+            (
+                "toggle-tiled-top-right",
+                W::ToggleTiledTopRight,
+                "Tile window to top right",
+            ),
+            (
+                "toggle-tiled-bottom-left",
+                W::ToggleTiledBottomLeft,
+                "Tile window to bottom left",
+            ),
+            (
+                "toggle-tiled-bottom-right",
+                W::ToggleTiledBottomRight,
+                "Tile window to bottom right",
+            ),
+        ];
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let own_schema = xml
+            .split(r#"<schema id="org.tuna.shell.keybindings""#)
+            .nth(1)
+            .and_then(|rest| rest.split("</schema>").next())
+            .expect("org.tuna.shell.keybindings");
+        let panel =
+            include_str!("../../../share/gnome-control-center/keybindings/50-tuna-shell.xml");
+        for (key, action, title) in quarters {
+            let action = Action::Window(action);
+            assert!(own_bindings(None).iter().all(|b| b.action != action));
+            let declared = own_schema
+                .split(&format!(r#"<key name="{key}" type="as">"#))
+                .nth(1)
+                .unwrap_or_else(|| panic!("{key} in org.tuna.shell.keybindings"));
+            assert!(declared.trim_start().starts_with("<default>[]</default>"));
+            assert!(panel.contains(&format!(r#"<KeyListEntry name="{key}""#)));
+            assert_eq!(describe(action).1, title);
+        }
+    }
+
+    #[test]
+    fn bound_quarter_tiling_keys_tile_that_quarter() {
+        use tuna_shell_control::WindowAction as W;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("org.tuna.shell.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        assert!(std::process::Command::new("glib-compile-schemas")
+            .arg(dir.path())
+            .status()
+            .expect("glib-compile-schemas")
+            .success());
+        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let own = gio::Settings::new_full(
+            &source.lookup(SCHEMA, false).unwrap(),
+            Some(&gio::memory_settings_backend_new()),
+            None,
+        );
+        for (key, action) in [
+            ("toggle-tiled-top-left", W::ToggleTiledTopLeft),
+            ("toggle-tiled-top-right", W::ToggleTiledTopRight),
+            ("toggle-tiled-bottom-left", W::ToggleTiledBottomLeft),
+            ("toggle-tiled-bottom-right", W::ToggleTiledBottomRight),
+        ] {
+            let quarter = |b: &Binding| b.action == Action::Window(action);
+            assert!(!own_bindings(Some(&own)).iter().any(quarter));
+            own.set_strv(key, ["<Super>F5"]).unwrap();
+            let bound: Vec<Binding> = own_bindings(Some(&own))
+                .into_iter()
+                .filter(quarter)
+                .collect();
+            assert_eq!(bound.len(), 1, "{key}");
+            assert_eq!(bound[0].accelerator, "<Super>F5");
+            // A toggle: holding the chord acts once.
+            assert_eq!(bound[0].flags, tuna_shell_control::GRAB_IGNORE_AUTOREPEAT);
+        }
     }
 
     #[test]
