@@ -2642,7 +2642,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          factory_commit=01d74f3c354fe8219ccf21acd4122273b6984588
+          factory_commit=9883240df2616f88cfc27974087a829b5eb79a43
           factory=$(mktemp -d "$RUNNER_TEMP/orca-factory.XXXXXX")
           artifacts="$GITHUB_WORKSPACE/orca-speech-artifacts"
           mkdir -p "$artifacts"
@@ -2832,7 +2832,7 @@ jobs:
       # V-BACKGROUND-EFFECT: fixture tests and a real compositor capture
       # prove blur absent before commit, present while the object lives,
       # and gone after destroy.
-      - run: sudo apt-get install -y --no-install-recommends python3-pil
+      - run: sudo apt-get install -y --no-install-recommends python3-pil jq
       - run: python3 scripts/lib/background-effect-oracle-tests.py
       - run: shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/run-background-effect.sh tests/blur-reference/no-shell.sh
       - run: |
@@ -2994,6 +2994,60 @@ jobs:
           name: native-protocol-xml
           path: protocol-xml/
           if-no-files-found: error
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+
+  nix-package:
+    # The Nix flake (#1365): build `nix run .#nested` from the committed
+    # lock and drive it with the nested smoke proof, so a flake that does
+    # not evaluate, build or start a session never ships. The proof's own
+    # tools and test windows are the runner's, from gtk-shell's apt steps;
+    # the compositor, its shell and their libraries come from Nix alone.
+    # Always hosted: installing Nix creates /nix and its build users.
+    runs-on: ubuntu-24.04
+    needs: [select-lanes]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'nix-package')
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        env:
+          NIX_RELEASE: nix-2.31.2-x86_64-linux
+          NIX_SHA256: d1f67c86eed016214864ba08bfb9529c307aea7e8fafb74853f96fcc3bfd8a60
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o nix.tar.xz "https://releases.nixos.org/nix/${NIX_RELEASE%-x86_64-linux}/$NIX_RELEASE.tar.xz"
+          echo "$NIX_SHA256  nix.tar.xz" | sha256sum -c -
+          tar -xJf nix.tar.xz
+          echo 'experimental-features = nix-command flakes' > nix-extra.conf
+          "$NIX_RELEASE/install" --daemon --yes --no-channel-add --nix-extra-conf-file "$PWD/nix-extra.conf"
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+      - name: Build the flake's nested app
+        run: |
+          nix build --no-update-lock-file --print-build-logs --out-link nix-package .#tuna-desktop
+          nested=$(nix build --no-update-lock-file --no-link --print-out-paths .#nested)
+          for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "nix-package/bin/$bin" --version; done
+          # The proof starts `tuna-compositor`: give it the launcher that
+          # `nix run .#nested` runs, beside the package's other binaries.
+          mkdir nix-proof-bin
+          ln -s "$PWD"/nix-package/bin/tuna-* nix-proof-bin/
+          ln -sfn "$nested/bin/tuna-nested" nix-proof-bin/tuna-compositor
+      - *gtk-ubuntu-archive
+      - *gtk-shell-apt
+      - name: Session, bar, app windows, overview, lock and unlock
+        timeout-minutes: 20
+        env:
+          TUNA_REQUIRE_PAM_WRAPPER: "1"
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/nix-proof-bin
+        run: scripts/tuna-gtk-shell-proof --smoke-only --artifacts nix-package-artifacts
+      - if: always()
+        run: scripts/ci-prepare-artifacts nix-package-artifacts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: nix-package
+          path: nix-package-artifacts/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   marlin-image:
@@ -4383,7 +4437,7 @@ jobs:
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
     # captive-portal-report is report-only until V-CAPTIVE-PORTAL is promoted.
-    needs: [select-lanes, check, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, captive-portal-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [select-lanes, check, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, captive-portal-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:
