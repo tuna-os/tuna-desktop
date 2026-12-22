@@ -4094,6 +4094,43 @@ fn strip_off_policy_lands_without_waiting_for_a_motion_timer() {
     assert!(!f.manager.strip_animating());
 }
 
+/// `org.tuna.shell.strip strip-swipe-fingers` (#2028): the sideways swipe
+/// it names moves the strip's view and no other one does.
+#[test]
+fn strip_swipe_fingers_choose_which_swipe_scrolls_the_strip() {
+    use tuna_compositor::touchpad_swipe::{
+        ScrollModeSwipe, Step, StripSwipeFingers, TouchpadSwipe,
+    };
+    for (nick, fingers, scrolls) in [
+        ("three", 3, true),
+        ("three", 4, false),
+        ("four", 3, false),
+        ("four", 4, true),
+        ("disabled", 3, false),
+        ("disabled", 4, false),
+    ] {
+        let mut f = three_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        while f.manager.step_strip_view(1.0 / 60.0) {}
+        let mut swipe = TouchpadSwipe::default();
+        assert!(swipe.begin(fingers));
+        let Some(Step::Update {
+            orientation, delta, ..
+        }) = swipe.update(-150.0, 0.0, true, false)
+        else {
+            panic!("the swipe did not commit to an axis");
+        };
+        let strip = StripSwipeFingers::from_nick(nick);
+        if ScrollModeSwipe::of(orientation, swipe.fingers(), strip) == ScrollModeSwipe::Strip {
+            assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+            f.manager.strip_swipe_update(&mut f.comp.state, delta, 1010);
+        }
+        let view = if scrolls { 160.0 } else { 0.0 };
+        assert_eq!(f.manager.strip_view(), view, "{nick}, {fingers} fingers");
+    }
+}
+
 /// niri's three-finger horizontal swipe in scroll mode (#1648): the view
 /// follows the fingers (1200 units per work-area width) without moving
 /// focus, then settles on the nearest column edge with the fingers'
@@ -7963,6 +8000,300 @@ fn gnome_mode_forwards_super_f_and_super_c() {
     assert!(f.client_a.keys.contains(&(C_KEYCODE, true)));
 }
 
+/// niri's `reset-window-height` (Mod+Ctrl+R) and
+/// `switch-preset-window-height` (Mod+Ctrl+Shift+R) in a shared column.
+#[test]
+fn super_ctrl_r_resets_and_super_ctrl_shift_r_cycles_window_height() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let even = rects3(&f);
+    assert_eq!(even[0].size.h, even[1].size.h);
+
+    let ctrl_shift_r = [
+        SUPER_LEFT_KEYCODE,
+        CTRL_LEFT_KEYCODE,
+        SHIFT_LEFT_KEYCODE,
+        R_KEYCODE,
+    ];
+    // Work height 768, gap 16: presets 234, 360 and 485 pixels; the even
+    // split is already 360, so the first press steps past it.
+    chord3(&mut f, &ctrl_shift_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 485);
+    chord3(&mut f, &ctrl_shift_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 234);
+    chord3(&mut f, &ctrl_shift_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 360);
+    chord3(&mut f, &ctrl_shift_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 485);
+
+    // niri resets the focused window only: B is automatic already, so A
+    // keeps its preset.
+    let ctrl_r = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, R_KEYCODE];
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &ctrl_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 485);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &ctrl_r);
+    assert_eq!(rects3(&f), even);
+
+    // In a tabbed column it works from any tab: A's preset is reset with
+    // B the shown one, as splitting the column again shows.
+    let tab = [SUPER_LEFT_KEYCODE, W_KEYCODE];
+    chord3(&mut f, &ctrl_shift_r);
+    chord3(&mut f, &tab);
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &ctrl_r);
+    chord3(&mut f, &tab);
+    assert_eq!(rects3(&f), even);
+    sync_three(&mut f);
+    assert!(!f.client_a.keys.contains(&(R_KEYCODE, true)));
+}
+
+/// Super+Ctrl+Alt+R is bound to nothing, so it reaches the client.
+#[test]
+fn scroll_mode_forwards_unbound_super_ctrl_alt_r() {
+    let mut f = three_windows();
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    clear_three(&mut f);
+    chord3(
+        &mut f,
+        &[
+            SUPER_LEFT_KEYCODE,
+            CTRL_LEFT_KEYCODE,
+            ALT_LEFT_KEYCODE,
+            R_KEYCODE,
+        ],
+    );
+    sync_three(&mut f);
+    assert!(f.client_a.keys.contains(&(R_KEYCODE, true)));
+}
+
+const EXPAND_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, F_KEYCODE];
+const CENTER_VISIBLE_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE];
+
+/// Three 616px columns A, B, C in scroll mode, motion off. The work area
+/// is 1280px wide with 16px gaps.
+fn strip3() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f
+}
+
+/// Super+Alt+R: `id`'s column from the default half to the first preset.
+fn shrink_to_third(f: &mut ThreeFixture, id: u64) {
+    f.manager.focus(&mut f.comp.state, Some(id));
+    chord3(f, &[SUPER_LEFT_KEYCODE, ALT_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(width_of(f, id), 405);
+}
+
+fn width_of(f: &ThreeFixture, id: u64) -> i32 {
+    f.manager.geometry(id).unwrap().size.w
+}
+
+fn center_always(f: &mut ThreeFixture) {
+    f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        16,
+        vec![0.3333333333, 0.5, 0.6666666667],
+        tuna_compositor::windows::CenterFocusedColumn::Always,
+    );
+}
+
+/// `strip3` with a column D between A and B, D and B at 405px: along the
+/// strip A 0, D 632, B 1053, C 1474. The view scrolls 842px at most, so
+/// the middle pair can be centered away from both ends. Keep the client.
+fn strip4() -> (ThreeFixture, u64, impl Sized) {
+    let mut f = strip3();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    let id_d = f.manager.model().focused().unwrap();
+    let id_b = f.id_b;
+    shrink_to_third(&mut f, id_b);
+    shrink_to_third(&mut f, id_d);
+    (f, id_d, (conn, queue, client))
+}
+
+/// niri's Mod+Ctrl+F `expand-column-to-available-width`: the column takes
+/// what the other whole columns leave, and they stay whole.
+#[test]
+fn super_ctrl_f_expands_and_keeps_its_whole_neighbour_in_view() {
+    // The first column of the strip.
+    let mut f = strip3();
+    let (id_a, id_b, id_c) = (f.id_a, f.id_b, f.id_c);
+    shrink_to_third(&mut f, id_a);
+    chord3(&mut f, &EXPAND_CHORD);
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.loc.x, a.size.w), (16, 616));
+    assert_eq!((b.loc.x, b.size.w), (648, 616));
+    sync_three(&mut f);
+    assert!(!f.client_a.keys.contains(&(F_KEYCODE, true)));
+
+    // A column inside the strip, with A cut off on its left and C whole
+    // on its right: the view moves B to the left edge, so C stays whole.
+    let mut f = strip3();
+    shrink_to_third(&mut f, id_c);
+    shrink_to_third(&mut f, id_b);
+    assert_eq!(f.manager.strip_offset(), 210.0);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    let [_, b, c] = rects3(&f);
+    assert_eq!((b.loc.x, b.size.w), (16, 827));
+    assert_eq!((c.loc.x, c.size.w), (859, 405));
+
+    // Nothing left to take: a second press changes nothing.
+    let expanded = rects3(&f);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(rects3(&f), expanded);
+
+    // The whole neighbour on the left: it keeps the left edge.
+    let mut f = strip3();
+    shrink_to_third(&mut f, id_a);
+    shrink_to_third(&mut f, id_b);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.loc.x, a.size.w), (16, 405));
+    assert_eq!((b.loc.x, b.size.w), (437, 827));
+}
+
+/// niri does nothing when the focused column is not whole in view, a gap
+/// from each edge, or is full width already.
+#[test]
+fn super_ctrl_f_leaves_a_cut_off_or_full_width_column_alone() {
+    let mut f = strip3();
+    let id_a = f.id_a;
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    // 8px from the edge, then 160px along: cut off both times.
+    for (scroll, offset) in [(8.0, 8.0), (152.0, 160.0)] {
+        assert!(f.manager.scroll_strip_view(&mut f.comp.state, scroll));
+        let before = rects3(&f);
+        chord3(&mut f, &EXPAND_CHORD);
+        assert_eq!(f.manager.strip_offset(), offset);
+        assert_eq!(rects3(&f), before);
+    }
+
+    // Full width: Super+F still has the column's own width to give back.
+    f.manager.focus(&mut f.comp.state, None);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(width_of(&f, id_a), 1248);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(width_of(&f, id_a), 1248);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(width_of(&f, id_a), 616);
+}
+
+/// With no other whole column, or with the focused column always
+/// centered, niri toggles full width, which Super+F undoes.
+#[test]
+fn super_ctrl_f_alone_in_view_or_always_centered_is_full_width() {
+    let mut f = strip3();
+    let id_b = f.id_b;
+    f.manager.focus(&mut f.comp.state, Some(id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, C_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(width_of(&f, id_b), 1248);
+    assert!(f.manager.is_maximized(id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(width_of(&f, id_b), 616);
+
+    // B is whole beside D here, yet centering D leaves no room for both.
+    let (mut f, id_d, _client) = strip4();
+    center_always(&mut f);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(width_of(&f, id_d), 1248);
+    assert!(f.manager.is_maximized(id_d));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(width_of(&f, id_d), 405);
+}
+
+/// niri's Mod+Ctrl+C `center-visible-columns`: every whole column moves
+/// as one group.
+#[test]
+fn super_ctrl_c_centers_the_whole_columns_as_a_group() {
+    let (mut f, id_d, _client) = strip4();
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    chord3(&mut f, &CENTER_VISIBLE_CHORD);
+    // D and B span 405 + 16 + 405 = 826px, leaving 227px on each side.
+    assert_eq!(f.manager.strip_offset(), 421.0);
+    let (d, b) = (
+        f.manager.geometry(id_d).unwrap(),
+        f.manager.geometry(f.id_b).unwrap(),
+    );
+    assert_eq!((d.loc.x, b.loc.x + b.size.w), (227, 1280 - 227));
+    // Super+C centers D alone.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, C_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 210.5);
+
+    // One whole column is a group of one: C, widened, no longer fits.
+    let mut f = strip3();
+    f.manager.focus(&mut f.comp.state, Some(f.id_c));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    chord3(&mut f, &CENTER_VISIBLE_CHORD);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    sync_three(&mut f);
+    assert!(!f.client_b.keys.contains(&(C_KEYCODE, true)));
+}
+
+/// niri does nothing when the focused column is cut off, or when it is
+/// always centered.
+#[test]
+fn super_ctrl_c_leaves_a_cut_off_or_always_centered_column_alone() {
+    let mut f = strip3();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 160.0);
+    chord3(&mut f, &CENTER_VISIBLE_CHORD);
+    assert_eq!(f.manager.strip_offset(), 160.0);
+
+    // D sits centered with B whole beside it: the pair would move to 421.
+    let (mut f, _, _client) = strip4();
+    center_always(&mut f);
+    assert_eq!(f.manager.strip_offset(), 210.5);
+    chord3(&mut f, &CENTER_VISIBLE_CHORD);
+    assert_eq!(f.manager.strip_offset(), 210.5);
+}
+
+#[test]
+fn gnome_mode_forwards_super_ctrl_height_and_width_chords() {
+    let mut f = three_windows();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let before = rects3(&f);
+    clear_three(&mut f);
+    for key in [R_KEYCODE, F_KEYCODE, C_KEYCODE] {
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, key]);
+    }
+    chord3(
+        &mut f,
+        &[
+            SUPER_LEFT_KEYCODE,
+            CTRL_LEFT_KEYCODE,
+            SHIFT_LEFT_KEYCODE,
+            R_KEYCODE,
+        ],
+    );
+    sync_three(&mut f);
+    assert_eq!(rects3(&f), before);
+    for key in [R_KEYCODE, F_KEYCODE, C_KEYCODE] {
+        assert!(f.client_a.keys.contains(&(key, true)));
+    }
+}
+
 #[test]
 fn strip_columns_honour_client_min_and_max_sizes() {
     let mut f = three_windows();
@@ -9259,6 +9590,44 @@ fn primary_only_leaves_secondary_unshifted_and_every_output_slides_each_by_its_o
     assert_eq!(f.manager.slide_dx(f.id_b), 0);
 }
 
+/// Under a right-to-left text direction GNOME lays the workspaces out
+/// right to left (workspaceAnimation.js:287-317 at 51.0), so the strip
+/// slides the other way and still follows the fingers.
+#[test]
+fn right_to_left_mirrors_the_workspace_strip_under_a_held_swipe() {
+    let t0 = std::time::Duration::from_secs(10);
+    let on = tuna_shell_control::MotionPolicy::default();
+    let mut f = two_windows();
+    f.comp.state.add_output("primary", None, 1280, 800);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    let active = f.manager.model().active_workspace();
+    // A quarter of a workspace towards the next one.
+    let quarter = (0.25 * f64::from(1280 + 100)) as i32;
+    for (rtl, expected) in [(false, -quarter), (true, quarter), (false, -quarter)] {
+        f.manager.set_window_placement(false, rtl);
+        let slide = f.manager.workspace_slide_mut();
+        slide.begin_swipe(active, &[active, active + 1], 1280, on, 0, t0);
+        slide.update_swipe(-100.0, 10);
+        assert!(slide.step(t0));
+        assert_eq!(f.manager.slide_dx(f.id_a), expected, "rtl {rtl}");
+        let home = f.manager.geometry(f.id_a).unwrap();
+        let drawn = f
+            .manager
+            .render_entries()
+            .into_iter()
+            .find(|(id, ..)| *id == f.id_a)
+            .unwrap()
+            .2;
+        assert_eq!(drawn.loc.x - home.loc.x, expected, "drawn, rtl {rtl}");
+        // Settle the strip before the next swipe.
+        f.manager
+            .workspace_slide_mut()
+            .observe(active, &[active, active + 1], 1280, on, true, t0);
+    }
+}
+
 /// The lock takes the keyboard as it engages, not at the first key: an
 /// application behind the lock gets wl_keyboard.leave at once, and with
 /// no lock surface up nobody holds focus. Unlock hands the keyboard back
@@ -10505,9 +10874,9 @@ fn mosaic_holds_layout_while_a_window_covers_the_work_area() {
 }
 
 /// Mosaic (experiment): a dialog stays over its parent when Mosaic moves
-/// the parent, and a window on another output is left where it is.
+/// the parent, and a window moved to another output is arranged there.
 #[test]
-fn mosaic_carries_dialogs_and_leaves_other_outputs_alone() {
+fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
     use tuna_shell_control::{Direction, WindowAction};
     let mut f = layout_windows();
     let qh = f.queue_b.handle();
@@ -10575,17 +10944,9 @@ fn mosaic_carries_dialogs_and_leaves_other_outputs_alone() {
     }
     f.manager.set_mosaic_overflow(MosaicOverflow::Transient);
 
-    // Alpha moves to a second output: Mosaic arranges the primary's
-    // windows only and leaves alpha where the move put it.
+    // Alpha moves to a second output: Mosaic centres it there, alone, and
+    // the primary keeps beta.
     f.comp.state.add_output("secondary", None, 1024, 768);
-    let secondary = f
-        .comp
-        .state
-        .output_slices()
-        .into_iter()
-        .find(|(n, _)| n == "secondary")
-        .unwrap()
-        .1;
     assert!(f.manager.window_action(
         &mut f.comp.state,
         f.id_a,
@@ -10593,14 +10954,248 @@ fn mosaic_carries_dialogs_and_leaves_other_outputs_alone() {
             direction: Direction::Right
         }
     ));
-    let moved = f.manager.geometry(f.id_a).unwrap();
     f.manager.reconcile(&mut f.comp.state);
-    assert_eq!(f.manager.geometry(f.id_a).unwrap(), moved);
-    assert!(secondary.contains_rect(moved), "{moved:?} in {secondary:?}");
+    assert_centred(&f, f.id_a, (1280, 32, 1024, 736));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], serde_json::json!([f.id_b]));
+    assert_eq!(
+        summary["outputs"]["secondary"]["tiled"],
+        serde_json::json!([f.id_a])
+    );
+}
+
+/// Window `id` is centred in `work` (x, y, width, height), to the pixel.
+fn assert_centred(f: &Fixture, id: u64, work: (i32, i32, i32, i32)) {
+    let g = f.manager.geometry(id).unwrap();
+    let off = (
+        2 * g.loc.x + g.size.w - (2 * work.0 + work.2),
+        2 * g.loc.y + g.size.h - (2 * work.1 + work.3),
+    );
+    assert!(off.0.abs() <= 1 && off.1.abs() <= 1, "{g:?} in {work:?}");
+}
+
+/// Change the outputs as the runtime's hotplug sync does, then tick.
+fn mosaic_hotplug(f: &mut Fixture, change: impl FnOnce(&mut tuna_compositor::State)) {
+    let before = f.comp.state.output_slices();
+    change(&mut f.comp.state);
+    f.manager
+        .relocate_for_monitors_changed(&f.comp.state, &before);
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+fn mosaic_move_to(f: &mut Fixture, id: u64, direction: tuna_shell_control::Direction) {
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        id,
+        tuna_shell_control::WindowAction::MoveToMonitor { direction }
+    ));
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+/// Mosaic (experiment, #2036): each output is laid out in its own work
+/// area with its own overflow, and a covered output holds only its own
+/// layout.
+#[test]
+fn mosaic_lays_out_each_output_separately() {
+    use tuna_shell_control::Direction;
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let primary = f.comp.state.primary_output_name().unwrap();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    // Fits the primary's 1280x768 alone, not the secondary's 1024x736.
+    fix_beta_size(&mut f, (1000, 730));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["overflow"], serde_json::json!([f.id_b]));
+
+    let beta = f.id_b;
+    mosaic_move_to(&mut f, beta, Direction::Right);
+    let summary = f.manager.mosaic_summary();
+    let (first, second) = (
+        &summary["outputs"][primary.as_str()],
+        &summary["outputs"]["secondary"],
+    );
+    assert_eq!(first["work_area"], serde_json::json!([0, 32, 1280, 768]));
+    assert_eq!(first["tiled"], serde_json::json!([f.id_a]), "{summary}");
+    assert_eq!(first["overflow"], serde_json::json!([]), "{summary}");
+    assert_eq!(
+        second["work_area"],
+        serde_json::json!([1280, 32, 1024, 736])
+    );
+    assert_eq!(second["tiled"], serde_json::json!([]), "{summary}");
+    assert_eq!(second["overflow"], serde_json::json!([beta]), "{summary}");
+    assert_eq!(second["front"], serde_json::json!(beta), "{summary}");
+    assert_eq!(first["front"], serde_json::Value::Null, "{summary}");
+    // The top level still reports the primary's layout.
+    assert_eq!(summary["tiled"], first["tiled"]);
+    assert_centred(&f, f.id_a, (0, 32, 1280, 768));
+    assert_centred(&f, beta, (1280, 32, 1024, 736));
+
+    // Beta covers the secondary output: the primary still re-arranges.
+    assert!(f.manager.set_maximized(&mut f.comp.state, beta, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.resize_window(f.id_a, 700, 300));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_centred(&f, f.id_a, (0, 32, 1280, 768));
+}
+
+/// Mosaic (experiment, #2036): a window moved to an output is the newest
+/// there; unplugging that output lays its windows out on the primary, and
+/// plugging it back restores its layout in its own order. Changing the
+/// primary output moves nothing between outputs.
+#[test]
+fn mosaic_output_layouts_survive_hotplug() {
+    use tuna_shell_control::Direction;
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let primary = f.comp.state.primary_output_name().unwrap();
+    assert!(f.manager.resize_window(f.id_a, 400, 300));
+    assert!(f.manager.resize_window(f.id_b, 300, 250));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let (a, b) = (f.id_a, f.id_b);
     assert_eq!(
         f.manager.mosaic_summary()["tiled"],
-        serde_json::json!([f.id_b])
+        serde_json::json!([a, b])
     );
+    // Beta first, so the secondary's order is not the windows' age.
+    mosaic_move_to(&mut f, b, Direction::Right);
+    mosaic_move_to(&mut f, a, Direction::Right);
+    let geometries = |f: &Fixture| (f.manager.geometry(a), f.manager.geometry(b));
+    let before = f.manager.mosaic_summary();
+    let placed = geometries(&f);
+    let order = serde_json::json!([b, a]);
+    assert_eq!(before["outputs"]["secondary"]["tiled"], order, "{before}");
+
+    mosaic_hotplug(&mut f, |state| assert!(state.remove_output("secondary")));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], order, "{summary}");
+    assert!(summary["outputs"].get("secondary").is_none(), "{summary}");
+    let work = smithay::utils::Rectangle::<i32, smithay::utils::Logical>::new(
+        (0, 32).into(),
+        (1280, 768).into(),
+    );
+    let (ga, gb) = geometries(&f);
+    let (ga, gb) = (ga.unwrap(), gb.unwrap());
+    assert!(work.contains_rect(ga) && work.contains_rect(gb) && !ga.overlaps(gb));
+
+    mosaic_hotplug(&mut f, |state| {
+        state.add_output("secondary", None, 1024, 768)
+    });
+    assert_eq!(f.manager.mosaic_summary()["outputs"], before["outputs"]);
+    assert_eq!(geometries(&f), placed);
+
+    // The other output becomes the primary.
+    mosaic_hotplug(&mut f, |state| assert!(state.set_primary("secondary")));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], order, "{summary}");
+    assert_eq!(
+        summary["outputs"][primary.as_str()]["tiled"],
+        serde_json::json!([])
+    );
+    assert_eq!(geometries(&f), placed);
+
+    // Every output gone and back, as a dock or a lid does.
+    mosaic_hotplug(&mut f, |state| {
+        assert!(state.remove_output("secondary"));
+        assert!(state.remove_output(&primary));
+    });
+    assert_eq!(geometries(&f), placed);
+    mosaic_hotplug(&mut f, |state| {
+        state.add_output(&primary, None, 1280, 800);
+        state.add_output("secondary", None, 1024, 768);
+    });
+    assert_eq!(f.manager.mosaic_summary()["outputs"], before["outputs"]);
+    assert_eq!(geometries(&f), placed);
+}
+
+/// Mosaic (experiment, #2036): an output's overflowing windows are its own
+/// again after hotplug, centred, with the same one in front.
+#[test]
+fn mosaic_overflow_survives_hotplug() {
+    use tuna_shell_control::Direction;
+    let mut f = layout_windows();
+    for (client, conn, queue) in [
+        (&mut f.client_a, &f.conn_a, &mut f.queue_a),
+        (&mut f.client_b, &f.conn_b, &mut f.queue_b),
+    ] {
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel.set_min_size(1000, 760);
+        toplevel.set_max_size(1000, 760);
+        client.surface.as_ref().unwrap().commit();
+        sync_client(&mut f.comp, conn, queue, client);
+    }
+    let (a, b) = (f.id_a, f.id_b);
+    assert!(f.manager.resize_window(a, 1000, 760));
+    assert!(f.manager.resize_window(b, 1000, 760));
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.manager.set_mosaic(true);
+    mosaic_move_to(&mut f, a, Direction::Right);
+    mosaic_move_to(&mut f, b, Direction::Right);
+    // Alpha, the older one, stays in front once nothing has focus.
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.focus(&mut f.comp.state, None);
+    f.manager.reconcile(&mut f.comp.state);
+    let before = f.manager.mosaic_summary()["outputs"]["secondary"].clone();
+    assert_eq!(before["overflow"].as_array().unwrap().len(), 2, "{before}");
+    assert_eq!(before["front"], serde_json::json!(a), "{before}");
+
+    mosaic_hotplug(&mut f, |state| assert!(state.remove_output("secondary")));
+    f.manager.focus(&mut f.comp.state, None);
+    mosaic_hotplug(&mut f, |state| {
+        state.add_output("secondary", None, 1024, 768)
+    });
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["outputs"]["secondary"], before, "{summary}");
+    assert_eq!(summary["overflow"], serde_json::json!([]), "{summary}");
+    for id in [a, b] {
+        let loc = f.manager.geometry(id).unwrap().loc;
+        assert_eq!((loc.x, loc.y), (1280 + 12, 32));
+    }
+}
+
+/// Mosaic (experiment, #2036): with workspaces spanning every output,
+/// `new-workspace` moves a window its own output has no room for, and
+/// brings it back once that output has.
+#[test]
+fn mosaic_new_workspace_policy_applies_per_output() {
+    use tuna_shell_control::Direction;
+    let mut f = mosaic_overflowing(MosaicOverflow::Transient);
+    let policy = tuna_shell_control::WorkspacePolicy {
+        only_on_primary: false,
+        ..Default::default()
+    };
+    f.manager.apply_workspace_policy(&mut f.comp.state, policy);
+    f.comp.state.add_output("secondary", None, 1280, 800);
+    let (a, b) = (f.id_a, f.id_b);
+    mosaic_move_to(&mut f, a, Direction::Right);
+    f.manager.set_mosaic_overflow(MosaicOverflow::NewWorkspace);
+    mosaic_tick(&mut f);
+    // Each window has an output to itself: nothing has to leave.
+    assert_eq!(f.manager.mosaic_deadline(), None);
+
+    mosaic_move_to(&mut f, b, Direction::Right);
+    mosaic_tick(&mut f);
+    mosaic_move_when_due(&mut f);
+    assert_eq!((workspace_of(&f, a), workspace_of(&f, b)), (0, 1));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(
+        summary["outputs"]["secondary"]["tiled"],
+        serde_json::json!([b]),
+        "{summary}"
+    );
+
+    // Small enough to share the secondary output, it returns.
+    fix_beta_size(&mut f, (400, 300));
+    mosaic_tick(&mut f);
+    mosaic_move_when_due(&mut f);
+    assert_eq!((workspace_of(&f, a), workspace_of(&f, b)), (0, 0));
+    let summary = f.manager.mosaic_summary();
+    let tiled = summary["outputs"]["secondary"]["tiled"].as_array().unwrap();
+    assert_eq!(tiled.len(), 2, "{summary}");
 }
 
 /// Alpha 500x400 and beta 300x200, tiled in one row in open order, with

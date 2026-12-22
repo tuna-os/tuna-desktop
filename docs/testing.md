@@ -37,7 +37,12 @@ every proof lane but the merge queue's `gtk-shell-smoke` (see
 crates and the dependency audit). The required gate needs all three; elsewhere
 in this file `check` means the three together.
 The lightweight `select-lanes` job runs `scripts/ci-select-lanes`, diffs
-the PR against its base, and picks the proof lanes the change can affect:
+the PR against its base, and picks the proof lanes the change can affect.
+The `portal-security`, `remote-security`, `niri-parity`, `blur-parity` and
+`session-restore-gtk` lanes run one after another in a single job,
+`package-proofs`: each selected lane is a step with its own time limit and
+artifact, and runs even when an earlier one failed. An edit to that job
+selects all five. The selection:
 
 - `ci.yml`, `.github/actions/ci-tool/`, `scripts/ci-*`, `Cargo.toml`,
   `Cargo.lock`, `third-party/` (excluding `*.md`) or `scripts/tuna-nested`:
@@ -75,10 +80,12 @@ the PR against its base, and picks the proof lanes the change can affect:
 
 The step summary of `select-lanes` names the chosen lanes and why.
 Independent lanes start after selection, without waiting for workspace
-tests. GTK and grid-cancel comparison (`desktop-proofs`) admission still
-require the successful current-run `check`; the ledger also consumes its
-test list, and image publication waits for it. Package and screenshot
-consumers still wait for their producing proof jobs.
+tests. GTK (`gtk-shell`) and grid-cancel comparison
+(`grid-cancel-comparison`, in the `desktop-proofs` lane) admission still
+require the successful current-run `check`, so those two jobs need it;
+the ledger also consumes its test list, and image publication waits for
+it. Package and screenshot consumers still wait for their producing proof
+jobs.
 
 The `ci-gate` job requires both infrastructure jobs to succeed and fails
 when any selected job fails or is cancelled. Only unselected proof lanes may
@@ -176,9 +183,9 @@ into `orca-speech-artifacts/greeter`; the gtk-shell job's Orca 46 cannot run it.
 
 The separate `gnome-orca-reference` workflow records GNOME 51's own Orca with
 `scripts/tuna-gnome-reference --orca`. What it said at each step, with the
-package versions, is in its `record` job log and check summary; gate strings
-for the dash and the calendar are to be taken from there. The recording is a
-reference and qualifies nothing by itself.
+package versions, is in its `record` job log and check summary. The dash gate
+(`G-ORCA-SPEECH-DASH`) takes its string from there, and the calendar gate is
+to. The recording is a reference and qualifies nothing by itself.
 
 This factory revision includes the executable-mode fix from
 [`tunaos-packages#960`](https://github.com/tuna-os/tunaos-packages/pull/960).
@@ -1122,15 +1129,16 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
 | `gtk-shell-smoke` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts gtk-shell-smoke-artifacts` | as for `gtk-shell` | The merge queue's battery: bar, app windows, overview, lock and unlock through PAM; writes `assertions.txt` |
+| `fedora-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts fedora-package-artifacts`, after `dnf builddep` + `rpmbuild -ba packaging/copr/tuna-desktop.spec` and `dnf install` of the RPM (see the job) | as for `gtk-shell`, on Fedora 45 | The `gtk-shell-smoke` gates on the installed RPM; writes `assertions.txt` |
 | `nix-package` | `TUNA_PROOF_BIN_DIR="$PWD/nix-proof-bin" TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts nix-package-artifacts`, after `nix build .#nested` (see the job for `nix-proof-bin`) | as for `gtk-shell`, plus Nix with flakes | The `gtk-shell-smoke` gates on the session `nix run .#nested` starts; writes `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-drm-smoke --artifacts drm-smoke-artifacts` | `seatd jq ffmpeg kmod python3-evdev python3-gi gir1.2-gtk-4.0 gsettings-desktop-schemas acl`; run `scripts/ci-install-vkms` after `apt-get update` to ensure vkms for the running kernel | Hardware backend on the vkms virtual KMS device; needs `sudo` for `modprobe`, seatd, uinput and the card's seat ACL (`setfacl`, which a logind seat session would grant; the DRM lease device opens its own non-master fd) |
 | `drm-smoke` | `scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt` | as above, after `scripts/tuna-drm-smoke` (its vkms card and debug build) | Idle wakeup budget (#1542): a DRM session with `tuna-shell-gtk` left alone for 90 s, then every thread's voluntary context switches over 60 s; `tuna-compositor` and `tuna-shell-gtk` must each stay under 1 wakeup/s. `threads.txt` names the thread that broke it; appends D-IDLE-WAKEUPS to drm-smoke's `assertions.txt` |
-| `drm-smoke` | `scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt` | as above; Linux 6.19 or newer for vkms configfs (the job pins `ubuntu-26.04`) | Two connectors of a vkms configfs device: mirroring, disabling and kept layouts, workspaces on the primary only, the workspace slide per monitor, mixed fractional/integer scale, the screenshot UI's per-monitor screen selectors; appends to drm-smoke's `assertions.txt` |
+| `drm-smoke` | `scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt` | as above; Linux 6.19 or newer for vkms configfs (the job pins `ubuntu-26.04`) | Two connectors of a vkms configfs device: mirroring, disabling and kept layouts, workspaces on the primary only, the workspace slide and touchpad swipes per monitor, right-to-left swipes, mixed fractional/integer scale, the screenshot UI's per-monitor screen selectors; appends to drm-smoke's `assertions.txt` |
 | `hotplug` | `scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts` | as for `drm-smoke`, plus `libpam-wrapper colord pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools xdg-desktop-portal-gnome`; Linux 6.19+ for vkms configfs (the job pins `ubuntu-26.04`) | Connector hotplug on vkms: outputs, window re-homing, a full unplug, lock, colord and screencast gates (see [Output hotplug storm](#output-hotplug-storm)); writes `assertions.txt` |
 
 The `desktop-proofs` app content and scroll-mode strip proofs download
 Playwright and Chromium into a temporary venv on every run, so they need
-network access. In CI they reuse the grid-cancel comparison's fixed build
+network access. In CI they share one build, made by a step before them
 (`CARGO_TARGET_DIR`, which both scripts honor).
 The scroll-mode proof completes those downloads before launching its
 compositor: the normal five-minute idle lock remains enabled, so dependency
@@ -1388,6 +1396,18 @@ regression covers this mirrored/clamped arithmetic without timing sleeps.
 Fresh native evidence is still required for that RTL route correction and
 the remainder of the DRM lane.
 
+`D-CURSOR-PLANE` (P-IN-03, #1931, [ADR 0015](adr/0015-off-main-loop-hardware-cursor.md))
+runs its own session with `TUNA_HW_CURSOR=1` at scale 1 and moves the
+uinput mouse. `scripts/lib/drm_cursor_plane.py` finds the card's cursor
+plane by its KMS `type` and reads it from debugfs
+(`/sys/kernel/debug/dri/N/state`, as root; the script mounts debugfs when it
+is missing). The gate requires a framebuffer on that plane, the same
+position there as in the compositor state's `cursor_planes`, and 140,100 px
+of motion to move it by exactly that much. Twenty moves may draw at most ten
+frames, where the composited cursor repaints for each. A card without a
+cursor plane fails the gate. The plane is still moved from the main loop, so
+this does not prove that the cursor survives a stall.
+
 `D-OVERVIEW-EXIT` starts a session in the overview, as a GDM login does,
 and presses Escape once on an emulated USB keyboard
 (`scripts/lib/tuna-uinput-keyboard.py`, `tap KEY...` on stdin). After
@@ -1461,6 +1481,19 @@ old behaviour produces:
   kernel readback shows A's and B's CRTCs flipping through the slide, the
   compositor's `workspace_slide.in_flight.per_output` reports each output's
   own width plus the 100 px spacing, and the popup stays on A;
+- `D-SWIPE-MULTI` (P-IN-02): `D-TOUCHPAD-SWIPE`'s emulated clickpad
+  swipes sideways with three fingers. With `workspaces-only-on-primary`
+  and the pointer on B, a held and a whole swipe move neither the strip
+  nor the open overview's workspaces and switch nothing (a swipe up still
+  opens the overview); with the pointer on A the held swipe draws A's
+  window part way (`workspace_slide.in_flight.window_dx`) with B's in
+  place, and a whole one switches. With the key false a swipe over B
+  shifts both windows, each by its own output's width plus the spacing;
+- `D-SWIPE-RTL` (P-IN-02): in a Hebrew session with four fixed
+  workspaces, three fingers moving right hold A's window shifted right
+  and switch to the next workspace, and fingers moving left come back;
+  the overview's cards and thumbnails run right to left and a held swipe
+  moves them right;
 - `D-SCALE-MIXED` (P-SY-03): a GNOME `monitors.xml` gives A a fractional
   scale and B scale 2 in the smallest mode Mutter allows both in; a GTK
   window Alt-dragged to span them gets B's scale over
@@ -2442,15 +2475,24 @@ the states are in [pixel parity with GNOME 51](gnome-parity.md).
 `scripts/tuna-gnome-reference --orca` records a real GNOME 51 Orca session on
 a host with podman: Orca (Fedora 45's, installed beside GNOME Shell 51) is
 turned on through `screen-reader-enabled` and driven by
-`tests/gnome-reference/orca.js` through the dash, the app grid, the calendar
-and a held Ctrl+Alt+Tab. `target/gnome-reference-orca/spoken.log` holds what it
+`tests/gnome-reference/orca.js`. It first hides the overview GNOME opens at
+login, and returns to the desktop before each part: the dash (Super, a quick
+Ctrl+Alt+Tab onto its first item, Right twice), the app grid (opened and
+closed; no app tile is focused), the calendar and a held Ctrl+Alt+Tab, on the
+desktop and again with the overview open. In the calendar, Super+V focuses the
+message list's Clear button; five Tabs go to the today button, Previous month,
+the month, Next month and today's weekday heading, the first of seven headings
+that come before the days. Down then moves to the first day under that heading
+(`calendar-day`), and Down again to the day a week later (`calendar-arrow`).
+The job log says whether the overview was open as each step started.
+`target/gnome-reference-orca/spoken.log` holds what it
 said, one `=== <step>` mark per step, and `image.txt` the package versions. The
 script prints both, keeps the speech as `spoken-report.txt`, and fails when a
 step is missing or Orca said nothing; it asserts no utterance. The
 `gnome-orca-reference` workflow runs it on demand and on pull requests that
-touch the recorder. The recording is the reference for future
-`G-ORCA-SPEECH-DASH` and `G-ORCA-SPEECH-CALENDAR` gates in
-`scripts/tuna-orca-speech-proof`.
+touch the recorder. The recording is the reference for `G-ORCA-SPEECH-DASH` in
+`scripts/tuna-orca-speech-proof` and for a future `G-ORCA-SPEECH-CALENDAR`
+gate there.
 
 ## Rounded background blur parity
 
