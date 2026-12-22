@@ -1061,7 +1061,9 @@ pass G-SCREENSAVER "GetActive reports the compositor lock; SetActive(false) cann
 # (gnome-shell 51 systemActions.js, #365). Drawn inside the lock surface: the
 # compositor shows only lock surfaces while locked. Still locked here.
 lockpow_dump() {
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lock-power-$1.json" 20 "${@:2}"
+    lockpow_name=$1
+    shift
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lock-power-$lockpow_name.json" 20 "$@"
 }
 lockpow_log_lines=$(wc -l < "$POWER_LOG" 2>/dev/null || echo 0)
 lockpow_dump default || fail G-LOCK-POWER-MENU "accessibility dump failed"

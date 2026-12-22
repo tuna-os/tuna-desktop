@@ -515,5 +515,18 @@ class TransientCloseWaitsForDrawnMenu(unittest.TestCase):
         self.assertEqual(inputs, 3, 'first Escape, second Escape, outside click')
 
 
+class PosixShellParts(unittest.TestCase):
+    """The proof is #!/bin/sh (dash in CI) and sources its parts."""
+
+    def test_no_part_slices_the_positional_parameters(self):
+        # dash exits 2 on "${@:2}" (Bad substitution); bash -n accepts it.
+        parts = sorted((ROOT / 'scripts/lib').glob('tuna-gtk-shell-proof-part-*.sh'))
+        self.assertTrue(parts, 'no proof parts found')
+        found = [f'{part.name}:{number}' for part in parts
+                 for number, line in enumerate(part.read_text().splitlines(), 1)
+                 if '${@:' in line]
+        self.assertEqual(found, [], 'bash-only ${@:n} in a POSIX sh proof part')
+
+
 if __name__ == '__main__':
     unittest.main()

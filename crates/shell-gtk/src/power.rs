@@ -449,14 +449,14 @@ pub struct LockCard {
     pub confirm: String,
 }
 
-/// The lock screen's end of the confirmation: `Some(card)` shows or
-/// updates it, `None` hides it. Returns whether a lock surface shows it.
 /// True when the dialog was drawn on the lock surface but the lock host
 /// no longer takes it, so the overlay window must show it instead.
 fn lock_card_needs_overlay(was_on_lock: bool, host_took_it: bool) -> bool {
     was_on_lock && !host_took_it
 }
 
+/// The lock screen's end of the confirmation: `Some(card)` shows or
+/// updates it, `None` hides it. Returns whether a lock surface shows it.
 pub type LockCardHost = Rc<dyn Fn(Option<LockCard>) -> bool>;
 
 /// Whether this shell runs inside another desktop.
