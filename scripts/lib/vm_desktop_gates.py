@@ -27,6 +27,8 @@ The installed-image proof of rows the nested session already passes:
                                 reading Gtk.Settings) follows the session's
                                 enable-animations preference live, false then
                                 true, in step with the compositor's own state
+  V-NIGHT-LIGHT        P-DS-01 an installed framebuffer's 2700 K Night Light
+                                pixels against GNOME 51's colord reference
 
 The guest probe packaging/marlin/vm-lane/tuna-vm-desktop-gates (gates-*
 actions through tuna-vm-lifecycle) launches real GTK clients and the nested
@@ -36,6 +38,8 @@ pointer move, click and key below is a QMP input event on the VM's own tablet
 and keyboard; the guest never synthesizes input.
 """
 import json
+import importlib.machinery
+import importlib.util
 import os
 import secrets
 import threading
@@ -43,7 +47,16 @@ import time
 
 from vm_strip_acceptance import exposed_point
 
-GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-TRAY", "V-A11Y-CLIENT")
+_PIXELS_LOADER = importlib.machinery.SourceFileLoader(
+    "tuna_night_light_pixels",
+    os.path.join(os.path.dirname(__file__), "tuna-night-light-pixels.py"),
+)
+_PIXELS_SPEC = importlib.util.spec_from_loader(_PIXELS_LOADER.name, _PIXELS_LOADER)
+_PIXELS = importlib.util.module_from_spec(_PIXELS_SPEC)
+_PIXELS_LOADER.exec_module(_PIXELS)
+
+GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-TRAY",
+         "V-A11Y-CLIENT", "V-NIGHT-LIGHT")
 WIDTH, HEIGHT = 1280, 800
 # GNOME Shell 51 windowManager.js MINIMIZE_WINDOW_ANIMATION_TIME.
 MINIMIZE_MS = 400
@@ -287,6 +300,58 @@ def changed_pixels(left, right, rect):
             offset = (row * width + column) * 3
             changed += max(abs(a - b) for a, b in zip(left[2][offset:offset + 3], right[2][offset:offset + 3])) > 24
     return changed
+
+
+class _PixelFrame:
+    def __init__(self, frame):
+        self.width, self.height, self.pixels = frame
+        self.size = (self.width, self.height)
+
+    def getpixel(self, point):
+        x, y = point
+        offset = (y * self.width + x) * 3
+        return tuple(self.pixels[offset:offset + 3])
+
+
+def night_light_pixel_problems(neutral, warm, regions, *, kelvin=2700, tolerance=3):
+    """Compare installed window and cursor pixels with GNOME 51's reference."""
+    if neutral[:2] != warm[:2]:
+        return ["frame dimensions changed"]
+    width, height = neutral[:2]
+    if (len(neutral[2]) != width * height * 3 or len(warm[2]) != width * height * 3
+            or not isinstance(regions, (list, tuple))):
+        return ["invalid pixel frame or sample rectangle"]
+    kinds = {region.get("kind") for region in regions if isinstance(region, dict)}
+    if not {"window", "cursor"} <= kinds:
+        return ["GNOME 51 pixel comparison requires window and cursor samples"]
+    try:
+        _PIXELS.verify_regions(
+            _PixelFrame(neutral),
+            _PixelFrame(warm),
+            regions,
+            kelvin,
+            tolerance=tolerance,
+            required_kinds=frozenset(("window", "cursor")),
+        )
+    except (AssertionError, IndexError, KeyError, TypeError, ValueError) as error:
+        return [f"installed pixels differ from the GNOME 51 reference: {error!r}"]
+    pixels = _PixelFrame(neutral)
+    for region in regions:
+        if region["kind"] != "cursor":
+            continue
+        background = region.get("background")
+        if not isinstance(background, (list, tuple)) or len(background) != 3:
+            return ["cursor sample has no known fixture background"]
+        x, y, w, h = region["rect"]
+        visible = sum(
+            max(abs(channel - expected) for channel, expected in zip(pixels.getpixel((column, row)), background))
+            > tolerance
+            for row in range(y, y + h)
+            for column in range(x, x + w)
+        )
+        if not visible:
+            return ["installed framebuffer cursor sample contains no visible cursor pixels"]
+    return []
 
 
 def clip(rect):
@@ -743,6 +808,67 @@ class Gates:
                 "and the compositor's animations_enabled agreed after each change "
                 "(desktop-gates/a11y-client.json)")
 
+    def night_light(self):
+        original = self.guest("gates-night-light", "get")
+        cursor_moved = False
+        try:
+            fixture = self.guest("gates-start", "night-light", self.key)
+            self.guest("gates-night-light", "set", "false", "6500")
+            value = self.wait_night_light(False, 6500)
+            window = fixture_window(value["scene"], fixture["fixture"])
+            if window is None:
+                raise GateError("the Night Light pixel fixture window did not map")
+            rect = window["rect"]
+            sample = [rect[0] + rect[2] // 2 - 8, rect[1] + rect[3] // 2 - 8, 16, 16]
+            cursor_point = (rect[0] + rect[2] // 2 + 32, rect[1] + rect[3] // 2)
+            if not inside(cursor_point, rect):
+                raise GateError(f"cursor sample point {cursor_point} is outside the fixture window {rect}")
+            self.move(*cursor_point)
+            cursor_moved = True
+            pointer = self.state().get("scene", {}).get("pointer_position")
+            if (not isinstance(pointer, (list, tuple)) or len(pointer) != 2
+                    or any(type(value) not in (int, float) for value in pointer)):
+                raise GateError(f"the compositor did not report the Night Light cursor position: {pointer}")
+            regions = [
+                {"name": "fixture-window", "kind": "window", "rect": sample,
+                 "baseline": [204, 102, 51]},
+                {"name": "rendered-cursor", "kind": "cursor",
+                 "rect": [round(pointer[0]) + 2, round(pointer[1]) + 2, 12, 12],
+                 "background": [204, 102, 51]},
+            ]
+            neutral = self.frame("night-light-neutral")
+            self.guest("gates-night-light", "set", "true", "2700")
+            self.guest("gates-night-light", "preview")
+            self.wait_night_light(True, 2700)
+            warm = self.frame("night-light-warm")
+            problems = night_light_pixel_problems(neutral, warm, regions)
+            self.save("night-light.json", {"reference": "GNOME 51 colord Planckian blackbody at 2700 K",
+                                           "regions": regions, "problems": problems})
+            if problems:
+                raise GateError("; ".join(problems))
+            return ("the installed framebuffer's Night Light tint matches GNOME 51's colord "
+                    "2700 K blackbody within 3 levels in the window and cursor "
+                    "(desktop-gates/night-light-*.png)")
+        finally:
+            try:
+                self.guest("gates-night-light", "set", str(original["enabled"]).lower(),
+                           str(original["temperature"]))
+                self.wait_night_light(original["active"], original["current_temperature"])
+            finally:
+                if cursor_moved:
+                    self.move(1200, 780)
+
+    def wait_night_light(self, active, current_temperature):
+        deadline = time.monotonic() + 30
+        last = None
+        while time.monotonic() < deadline:
+            last = self.guest("gates-night-light", "get", timeout=10)
+            if (last.get("active") is active
+                    and last.get("current_temperature") == current_temperature):
+                return self.state()
+            time.sleep(0.15)
+        raise GateError(f"Night Light did not reach {current_temperature} K / active={active}: {last}")
+
     def wait_tray(self, predicate, message):
         deadline = time.monotonic() + 30
         last = None
@@ -756,7 +882,7 @@ class Gates:
 
 
 def run(qmp, agent, out, record, read_ppm):
-    """All six gates; each records pass or fail on its own. Raises only when
+    """All gates; each records pass or fail on its own. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
     window baseline changed."""
     gates = Gates(qmp, agent, out, record, read_ppm)
@@ -793,6 +919,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.recorded.add("V-WINDOW-BUTTONS")
         gates.gate("V-TRAY", gates.tray)
         gates.gate("V-A11Y-CLIENT", gates.a11y_client)
+        gates.gate("V-NIGHT-LIGHT", gates.night_light)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:

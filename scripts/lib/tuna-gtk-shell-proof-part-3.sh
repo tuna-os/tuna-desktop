@@ -1535,16 +1535,30 @@ cstate '.focused_rect[2] == 616' "Super+Shift+F restored preset" ||
     fail G-SCROLL-LAYOUTS "Super+Shift+F changed the preset width"
 cstate '.layers | any(.namespace == "tuna-panel")' "Super+Shift+F restores panel" ||
     fail G-SCROLL-LAYOUTS "Super+Shift+F did not restore the panel"
+scroll_preset_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
 scroll_request 3 maximize
 strip_whole "maximize kept a column" || fail G-SCROLL-LAYOUTS "maximize escaped the strip"
-cstate '.focused_rect[2] == 616' "maximize kept width" || fail G-SCROLL-LAYOUTS "maximize changed the preset"
+cstate ".focused_rect[0] == 16 and .focused_rect[2] == $((WIDTH - 32))" "maximize widened column" ||
+    fail G-SCROLL-LAYOUTS "maximize did not widen the column to the work area"
 scroll_request 4 unmaximize
 strip_whole "unmaximize kept a column" || fail G-SCROLL-LAYOUTS "unmaximize escaped the strip"
-cstate '.focused_rect[2] == 616' "unmaximize kept width" || fail G-SCROLL-LAYOUTS "unmaximize changed the preset"
+cstate ".focused_rect[2] == $scroll_preset_w" "unmaximize restored column" ||
+    fail G-SCROLL-LAYOUTS "unmaximize did not restore the earlier column width"
+# Unmaximize restores the width, not the view, which maximize scrolled to
+# this column's left edge. Walk to the parent column and back so both are on
+# screen again: the drag below then drops the probe before its parent, the
+# column order the move, wheel, swipe and dialog gates start from.
+xdotool key super+Left
+cstate ".focused == $scroll_parent" "parent column focused before the drag" ||
+    fail G-SCROLL-LAYOUTS "Super+Left did not reach the parent column after unmaximize"
+xdotool key super+Right
+cstate ".focused == $scroll_probe and any(.windows[]; .id == $scroll_parent and .rect[0] >= 16)" "parent and probe columns in view" ||
+    fail G-SCROLL-LAYOUTS "the parent column is not in view beside the probe before the drag"
+strip_whole "probe column whole before the drag" || fail G-SCROLL-LAYOUTS "the probe column is not whole before the drag"
 fx="$(jq -r '.focused_rect[0]' "$CSTATE")"
 drag $((fx + 200)) 70 2 100
 strip_whole "edge tiling kept a column" || fail G-SCROLL-LAYOUTS "edge snap escaped strip"
-pass G-SCROLL-LAYOUTS "fullscreen covers the output and restores its scroll column; maximize and edge tiling retain strip membership"
+pass G-SCROLL-LAYOUTS "fullscreen covers the output and restores its scroll column; maximize widens and restores a column; edge tiling retains strip membership"
 xdotool key super+shift+Left
 sleep 1
 moved_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
@@ -2200,22 +2214,36 @@ pass G-SWIPE-FOLLOW "a held three-finger swipe drags the workspace strip and a s
 
 # At the first workspace, edge feedback stretches a held swipe past the
 # strip's boundary and springs back on release. With the key off, the same
-# gesture holds at the edge.
+# gesture holds at the edge. The clock is frozen over the release: the
+# spring-back lasts about 120 ms, shorter than cstate's 300 ms poll.
 edge_swipe_home="$(jq -r '.active_workspace' "$CSTATE")"
 tuna_gsettings_set org.tuna.shell.workspaces edge-feedback true
 cstate '.workspace_slide.edge_feedback and .motion_policy == "full"' "swipe edge feedback on" ||
     fail G-WS-EDGE-STRETCH "edge-feedback did not enable swipe stretch"
+anim_clock 0
+cstate '.animation_clock_manual' "edge stretch clock frozen" ||
+    fail G-WS-EDGE-STRETCH "the animation clock did not freeze"
 swipe_at begin 0 90000
 swipe_at update 100 90010
 cstate ".active_workspace == $edge_swipe_home and (.workspace_slide.in_flight | .following and .from_slot == 0 and (.strip | index($edge_swipe_home)) == 0 and .position < .from_slot and .position > .from_slot - 0.12)" "swipe stretched past first workspace" ||
     fail G-WS-EDGE-STRETCH "the first-workspace swipe did not stretch past the edge by less than 0.12: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
 snapshot_state "$CSTATE" "$ARTIFACTS/workspace-edge-stretch.json"
 edge_stretch_position="$(jq -r '.workspace_slide.in_flight.position' "$CSTATE")"
+edge_stretch_history="$(jq -c '.workspace_slide.history' "$CSTATE")"
 swipe_at end 0 90420 0
-cstate ".workspace_slide.in_flight != null and (.workspace_slide.in_flight | (.following | not) and .to_slot == 0 and .position > $edge_stretch_position and .position < 0 and .record.gesture and .record.motion == \"slide\" and .record.to == $edge_swipe_home)" "edge stretch springs toward home" ||
+cstate ".workspace_slide.in_flight != null and (.workspace_slide.in_flight | (.following | not) and .to_slot == 0 and .record.gesture and .record.motion == \"slide\" and .record.to == $edge_swipe_home)" "edge stretch released" ||
     fail G-WS-EDGE-STRETCH "releasing the stretched swipe did not start a fresh spring-back toward the first workspace: $(jq -c '.workspace_slide' "$CSTATE")"
+edge_release_ms="$(jq '.workspace_slide.in_flight.record.duration_ms | floor' "$CSTATE")"
+anim_clock $((edge_release_ms / 2))
+cstate ".workspace_slide.in_flight != null and (.workspace_slide.in_flight | .position > $edge_stretch_position and .position < 0)" "edge stretch springs toward home" ||
+    fail G-WS-EDGE-STRETCH "half way through its release the stretched strip was not moving back to the first workspace: $(jq -c '.workspace_slide' "$CSTATE")"
+anim_clock $((edge_release_ms + 1))
 slide_settled "$edge_swipe_home" "edge stretch settled" ||
     fail G-WS-EDGE-STRETCH "the edge stretch did not spring back to the first workspace"
+# The settled slide must be this release's own record, not an earlier one.
+cstate ".workspace_slide | .history != $edge_stretch_history and (.history[-1] | .gesture and .motion == \"slide\" and .to == $edge_swipe_home and .duration_ms > 0 and .frames > 0)" "edge stretch recorded" ||
+    fail G-WS-EDGE-STRETCH "the spring-back left no new history record: $(jq -c '.workspace_slide' "$CSTATE")"
+real_clock || fail G-WS-EDGE-STRETCH "the animation clock did not resume"
 
 tuna_gsettings_reset org.tuna.shell.workspaces edge-feedback
 cstate '(.workspace_slide.edge_feedback | not)' "swipe edge feedback off" ||
