@@ -98,7 +98,8 @@ strip on screen snaps to its start only. Workspaces still slide sideways and
 use GNOME's 400 units per workspace where niri uses 300
 ([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669));
 [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md) proposes niri's
-vertical slide and 300 units; the owner decision is pending. In the
+vertical slide and 300 units, except for the sideways workspace swipes above,
+which would keep GNOME's; the owner decision is pending. In the
 overview a three-finger sideways swipe moves GNOME's workspaces, where niri
 scrolls the hovered workspace's columns.
 

@@ -5,7 +5,8 @@
 - Owner: project (decision pending)
 - Related: [scroll mode and niri](../niri-parity.md), ledger rows P-WM-07
   and P-WM-17 in [the parity ledger](../parity-ledger.md), #1648 (touchpad
-  swipes), #1652 (Super+wheel), #2183 (per-workspace view offsets)
+  swipes), #2028 (`strip-swipe-fingers`), #1652 (Super+wheel), #2183
+  (per-workspace view offsets)
 
 ## Context
 
@@ -26,6 +27,14 @@ and Super+wheel down or up. The slide it draws is still GNOME's:
   ([`resources/default-config.kdl`](https://github.com/YaLTeR/niri/blob/v26.04/resources/default-config.kdl)).
   Neither niri action exists in scroll mode.
 
+Some sideways swipes switch workspaces in scroll mode too, where niri has no
+such gesture. On a touchpad, `ScrollModeSwipe::of`
+(`crates/compositor/src/touchpad_swipe.rs`) leaves GNOME's workspace swipe
+every sideways swipe of three or more fingers that does not scroll the
+strip: four fingers by default, three with `strip-swipe-fingers` at `four`,
+and both with `disabled`. On a touchscreen, GNOME's three-finger sideways
+swipe switches workspaces whatever those settings say.
+
 Each workspace already keeps its own strip offset (#2183), which any
 arrangement needs.
 
@@ -39,9 +48,12 @@ screen with the fingers.
 
 **B. Use niri's layout in scroll mode.** Workspaces are stacked vertically,
 with a vertical slide, a 300-unit vertical swipe and niri's two pairs of
-Page_Down/Up binds. Sideways then always means columns and vertical always
-means workspaces. The cost is a second slide axis, and a chord that changes
-meaning with the session mode.
+Page_Down/Up binds. The strip's own swipe, arrows and wheel are then
+sideways, and the default workspace swipe, keys and wheel vertical. GNOME's
+sideways workspace swipes above are the exception: they keep a sideways
+slide, so the screen still follows the fingers. The cost is a second slide
+axis, that exception, and a chord that changes meaning with the session
+mode.
 
 ## Decision
 
@@ -50,42 +62,91 @@ horizontal slide, 400-unit swipe and key bindings unchanged.
 
 In scroll mode:
 
-1. The next workspace is below and the previous one above. A switch slides
-   each participating output vertically by its own height plus a gap. The
-   gap is niri's, a tenth of the output's height. Duration, easing,
-   reduced motion and edge feedback stay as in `workspace_slide.rs`.
-2. A vertical three-finger swipe moves one workspace per 300 touchpad
-   units, and the release projection uses the same distance.
-3. Super+Ctrl+Page_Down/Up moves the focused column, with all its windows,
+1. The next workspace is below and the previous one above. Every switch
+   except a sideways swipe (item 3) slides each participating output
+   vertically by its own height plus a gap. The gap is niri's, a tenth of
+   the output's height. Duration, easing, reduced motion and edge feedback
+   stay as in `workspace_slide.rs`. Right-to-left text does not mirror a
+   vertical slide.
+2. A vertical three-finger touchpad swipe moves one workspace per 300
+   touchpad units, and the release projection uses the same distance.
+3. A sideways swipe that switches workspaces, on a touchpad or a
+   touchscreen, stays GNOME's: a sideways slide that follows the fingers,
+   one output width plus 100px and 400 units per workspace, mirrored under
+   right-to-left text. A touchscreen's travel is scaled to those units, as
+   now, so the screen moves with the fingers one to one.
+4. Super+Ctrl+Page_Down/Up moves the focused column, with all its windows,
    to the workspace below or above, and focus follows it.
-4. Super+Shift+Page_Down/Up swaps the active workspace with the one below
-   or above, and the moved workspace stays active.
+5. Super+Shift+Page_Down/Up swaps the active workspace with the one below
+   or above. The moved workspace stays active and on screen, so nothing
+   slides.
+
+A motion keeps its axis until it settles. A key press during a sideways
+swipe, or during its release, finishes sideways from where the view is
+drawn. A swipe along the other axis first settles the running slide at
+once, as opening the overview does, then starts on its own axis.
+
+### At the ends of the list
+
+A move that cannot last does nothing, rather than happening and then being
+undone when `reconcile_dynamic_workspaces` removes an empty workspace and
+renumbers the rest:
+
+- **First workspace.** Moving a column or the workspace up does nothing. It
+  does not insert a workspace before the first, as GNOME's window move does.
+- **Dynamic workspaces.** GNOME's trailing empty workspace keeps its place:
+  no swap involves it. Moving the last occupied workspace down, or the
+  trailing empty one up, therefore does nothing. A column can move down onto
+  the trailing workspace, which gains a new empty one after it, unless it is
+  all that the last occupied workspace holds: that move does nothing either.
+  "Occupied" is as `reconcile_dynamic_workspaces` counts it, so a workspace
+  where an application is starting is occupied, and a window shown on all
+  workspaces occupies none.
+- **Fixed workspace count.** Every workspace is a real place, empty or not,
+  and none is removed. Swaps and column moves work between any two
+  neighbours. Moving down from the last workspace does nothing.
 
 ### What this affects
 
 - **Overview.** It stays GNOME's: workspace cards and thumbnails in a row,
-  and a sideways three-finger swipe at 400 units. Opening it already
+  and sideways touchpad swipes at 400 units. Opening it already
   settles a running slide, so the two arrangements are never drawn
   together.
 - **Workspace popup.** Super+Page_Down/Up keeps GNOME's popup, still a row
   of dots: it shows an index and a count, not a direction. The new binds
-  show it too, since both change the active workspace's position.
-- **`org.tuna.shell.strip touchpad-swipe`** (#1648). `niri`, the default,
-  selects the 300-unit vertical swipe. `gnome` keeps GNOME's three-finger
-  gestures in scroll mode, so its sideways workspace swipe stays at 400
-  units and draws a sideways slide that follows the fingers. Key and wheel
-  switches slide vertically under either value.
+  show it too, since both change the active workspace's position. As with
+  Super+Page_Down/Up at an end, it also appears when the move does nothing.
+- **`org.tuna.shell.strip touchpad-swipe`** (#1648) and
+  **`strip-swipe-fingers`** (#2028). Neither changes meaning. Together they
+  decide what a touchpad swipe does in scroll mode, outside the overview:
+
+  | `touchpad-swipe` | `strip-swipe-fingers` | Scrolls the strip | Switches workspaces, sideways slide, 400 units | Switches workspaces, vertical slide, 300 units |
+  | --- | --- | --- | --- | --- |
+  | `niri` (default) | `three` (default) | three fingers sideways | four or more sideways | three up or down |
+  | `niri` | `four` | four sideways | three, or five or more, sideways | three up or down |
+  | `niri` | `disabled` | none | three or more sideways | three up or down |
+  | `gnome` | no effect | none | three or more sideways | none (up and down is the overview) |
+
+  Key and wheel switches slide vertically in every row.
+- **Touchscreen.** Its three-finger gestures stay GNOME's: sideways switches
+  workspaces with a sideways slide, up and down moves the overview.
 - **Super+wheel** (#1652). Binds and the 150 ms cooldown do not change.
   Super+wheel down already means the next workspace, and now the slide
   agrees with it.
 - **Per-workspace offsets** (#2183). An offset belongs to its workspace, so
-  moving a workspace must carry its offset along (`remap_strip_offsets`).
-  Moving a column leaves the source workspace's offset in place, subject to
-  the usual clamp, and scrolls the target's view only as far as showing the
+  moving a workspace must carry its offset along (`remap_strip_offsets`),
+  with the other per-workspace state that `reconcile_dynamic_workspaces`
+  remaps. Moving a column leaves the source workspace's offset in place,
+  subject to the usual clamp, and scrolls the target's view only as far as showing the
   column requires.
 - **GNOME's window-move keys.** Super+Shift+Page_Down/Up no longer moves a
-  single window in scroll mode. The other default accelerators for the same
-  action, such as Super+Shift+Alt+Left/Right, still do.
+  single window in scroll mode. GNOME's other default accelerators for that
+  action take its place. Ctrl+Shift+Alt+Left/Right and Super+Shift with the
+  keypad's Page keys already work there. Super+Shift+Alt+Left/Right does
+  not: scroll mode's arrow handling ignores Alt and moves the column before
+  the shell's grab sees the chord. Super+Alt+Left/Right, which should switch
+  workspace, moves focus along the strip for the same reason. Both chords
+  must reach the shell before Super+Shift+Page_Down/Up changes meaning.
 
 ### Per-output strips stay separate
 
@@ -102,12 +163,18 @@ unplug. Until then the vertical stack is one shared list. GNOME's
   layout's reference.
 - **Add a setting for the slide's axis.** Rejected: the session mode
   already selects it, and a setting would double the combinations to test.
+- **Slide vertically for sideways workspace swipes.** Rejected: the screen
+  would move across the fingers, the mismatch that rules out option A.
+- **Stop sideways swipes from switching workspaces in scroll mode.**
+  Rejected: niri has no such gesture, but #2028 documents it, `gnome`
+  exists to keep it, and on a touchscreen it is the only workspace swipe.
 - **Wait for per-output strips.** Rejected: the slide, swipe and binds work
   on the shared workspace list and do not depend on the output model.
 
 ## Consequences
 
-- `workspace_slide.rs` needs an axis for each motion. Drawing, output
+- `workspace_slide.rs` needs an axis for each motion, chosen by the input
+  that starts it and not by the session mode alone. Drawing, output
   clipping and the state snapshot must all use it, where today a placement
   is a horizontal offset.
 - With the GTK shell running, Super+Shift+Page_Down/Up is one of the
@@ -115,7 +182,14 @@ unplug. Until then the vertical stack is one shared list. GNOME's
   stands aside. The scroll-mode chord must win over that grab, and the
   shell's window move must not run as well.
 - The shortcuts overlay (`crates/shell-gtk/src/shortcuts_overlay.rs`) and
-  the key table in `docs/niri-parity.md` change with the binds.
+  these documents change with the binds: the key table in
+  `docs/niri-parity.md`; the Super+PgUp/PgDn row of `docs/keymap.md`, and
+  its "Drag a preview to another workspace" row, whose keyboard alternative
+  becomes Super+Shift+Alt+Left/Right in scroll mode; and the
+  `move-to-workspace-left/right` rows of `docs/keybinding-parity.md`.
+- The swipe descriptions in `docs/niri-parity.md` and the `touchpad-swipe`
+  and `strip-swipe-fingers` rows of `docs/settings-map.md` change with the
+  slide and the swipe distance.
 - The decision is reversible. No setting or saved state depends on it, and
   going back to A restores the horizontal axis, the 400-unit distance and
   GNOME's chord.
@@ -130,32 +204,51 @@ row P-WM-17 when it lands.
    - Acceptance test: a `workspace_slide.rs` unit test finds the next
      workspace below, one output height plus the gap away, with no
      horizontal offset in scroll mode, and GNOME's horizontal placement
-     unchanged in the floating layout.
+     unchanged in the floating layout. In scroll mode a sideways swipe keeps
+     the horizontal placement, a key press during it finishes on that axis,
+     and a vertical swipe during its release starts settled on the vertical
+     one. Right-to-left mirrors only the horizontal placement.
    - Lane: `gtk-shell`, `G-SCROLL-VERTICAL-SLIDE`. A switch frozen
      mid-flight in scroll mode reports and draws a vertical offset; the
      same switch in the floating layout is horizontal.
 2. **300-unit swipe.**
    - Acceptance test: 150 units of vertical travel hold the slide halfway
-     between two workspaces with `touchpad-swipe` at `niri`. With `gnome`,
-     and in the floating layout, halfway takes 200 sideways units.
-   - Lane: `gtk-shell`, extending `G-SCROLL-SWIPE`, which already feeds
-     synthetic swipes.
+     between two workspaces with `touchpad-swipe` at `niri`. Halfway takes
+     200 sideways units, with a horizontal offset and no vertical one, for
+     each sideways workspace swipe: under `niri`, four fingers by default,
+     three with `strip-swipe-fingers` at `four`, and three and four with
+     `disabled`; three under `gnome`; three in the floating layout. A
+     touchscreen swipe in scroll mode of half the output width plus gap does
+     the same.
+   - Lane: `gtk-shell`. `G-SCROLL-SWIPE` asserts the vertical axis and
+     distance. `G-SCROLL-SWIPE-FINGERS`, which already feeds the sideways
+     swipes for `four` and `disabled`, asserts their axis and distance and
+     gains the default's four-finger swipe.
 3. **Super+Ctrl+Page_Down/Up moves the focused column.**
    - Acceptance test: in `crates/compositor/tests/windows.rs`, a column of
      two windows changes workspace with its order, width and heights
      intact, focus follows, and the source workspace's offset is kept.
-     The floating layout does not consume the chord.
+     Nothing changes when the column moves up from the first workspace, down
+     from the last of a fixed count, or down from the last occupied dynamic
+     workspace when it is alone there; with another column beside it, it
+     moves. The floating layout does not consume the chord.
    - Lane: `gtk-shell`, `G-SCROLL-COLUMN-TO-WORKSPACE`, with the shell's
      accelerators grabbed.
 4. **Super+Shift+Page_Down/Up moves the workspace.**
    - Acceptance test: in `crates/compositor/tests/windows.rs`, two occupied
      workspaces with different offsets swap places, each keeping its
-     windows and offset, and the moved one stays active. Moving up from the
-     first workspace does nothing. The floating layout still moves only the
-     focused window.
+     windows and offset, and the moved one stays active. After the next
+     `reconcile_dynamic_workspaces`, nothing has changed when the first
+     workspace moves up, the last occupied one moves down, or the trailing
+     empty one moves up. With a fixed count, the last occupied workspace
+     swaps with an empty one below it and stays there, and moving down from
+     the last workspace does nothing. The floating layout still moves only
+     the focused window.
+   - The same test file checks that Super+Alt+Left/Right and
+     Super+Shift+Alt+Left/Right reach the shell's grab in scroll mode.
    - Lane: `gtk-shell`, `G-SCROLL-MOVE-WORKSPACE`, with the shell's
      accelerators grabbed, checking that the shell does not also move the
-     window.
+     window, and that Super+Shift+Alt+Right moves the window alone.
 5. **Per-output strips.** Starts with the output model described above,
    which needs its own design before code.
    - Acceptance test: in `crates/compositor/tests/windows.rs`, two outputs
