@@ -10370,6 +10370,43 @@ fn mosaic_stash_survives_an_output_below_the_primary() {
     assert!(f.manager.mosaic_stash(stashed).is_some());
 }
 
+/// Mosaic (#1722): a stashed window's full-size rectangle reaches past the
+/// primary output, but it is drawn in its slot, so the top bar stays hidden
+/// over a fullscreen window on the output beside it.
+#[test]
+fn mosaic_stashed_window_does_not_uncover_a_fullscreen_output() {
+    // The narrow one overflows by its height, so it stays off the side output.
+    let (mut f, _, _) = mosaic_two_overflowing((1300, 700), (1200, 780));
+    let (wide, narrow) = (f.id_a, f.id_b);
+    f.comp.state.add_output("side", None, 1280, 800);
+    f.comp.state.set_output_location("side", (1280, 0));
+    let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+    f.manager.reconcile(&mut f.comp.state);
+    let video = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "gamma")
+        .unwrap()
+        .id;
+    f.manager.move_window(video, 1400, 100);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, video, true));
+    // Stacks the wide window above the fullscreen one.
+    for id in [video, wide, narrow] {
+        f.manager.focus(&mut f.comp.state, Some(id));
+        f.manager.reconcile(&mut f.comp.state);
+    }
+    assert_eq!(real_rect(&f, video), (1280, 0, 1280, 800));
+    assert!(f.manager.mosaic_stash(wide).is_some());
+    assert!(f.manager.mosaic_stash(narrow).is_none());
+    let outputs = f.comp.state.output_slices();
+    let (_, side) = outputs.iter().find(|(name, _)| name == "side").unwrap();
+    assert!(f.manager.geometry(wide).unwrap().overlaps(*side));
+    assert_eq!(f.manager.fullscreen_outputs(&outputs), vec!["side"]);
+}
+
 /// Mosaic (#1722): a stashed window takes input in its slot only, not
 /// over the full-size rectangle it is not drawn in.
 #[test]

@@ -10988,6 +10988,22 @@ fn stash_clip(
     }
 }
 
+/// Stacks the window, stash and popup layers bottom to top, each a list of
+/// elements with the owner of each. While there is a stash, the popups of
+/// ordinary windows go above the miniatures, as input picks them first.
+fn stack_layers<E, O>(
+    windows: (Vec<E>, Vec<O>),
+    stash: (Vec<E>, Vec<O>),
+    popups: (Vec<E>, Vec<O>),
+) -> (Vec<E>, Vec<O>) {
+    let (mut elements, mut owners) = windows;
+    for (layer, layer_owners) in [stash, popups] {
+        elements.extend(layer);
+        owners.extend(layer_owners);
+    }
+    (elements, owners)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scene_elements(
     renderer: &mut GlesRenderer,
@@ -11054,6 +11070,13 @@ fn scene_elements(
     let mut owners: Vec<Option<u64>> = Vec::new();
     let mut stashed_elements = Vec::new();
     let mut stashed_owners = Vec::new();
+    // Ordinary windows' popups, held back only while there is a stash.
+    let mut popup_elements = Vec::new();
+    let mut popup_owners = Vec::new();
+    let has_stash = manager
+        .render_entries()
+        .iter()
+        .any(|(id, _, _)| manager.mosaic_drawn_stash(*id).is_some());
     // Bottom-to-top index where the dragged window starts.
     let mut split_from = None;
     let tree = |renderer: &mut GlesRenderer,
@@ -11264,11 +11287,16 @@ fn scene_elements(
             // Below 1 only while a fade-only workspace switch crossfades.
             let alpha = manager.render_alpha(&window);
             tree(renderer, &mut elements, &surface, origin, sx, alpha, clip);
-            // Popups (#88) right above their window.
+            // Popups (#88) right above their window, or above the
+            // miniatures while there is a stash (`stack_layers`).
             for popup in crate::popup::placed_popups(&surface, origin, true) {
                 tree(
                     renderer,
-                    &mut elements,
+                    if has_stash {
+                        &mut popup_elements
+                    } else {
+                        &mut elements
+                    },
                     &popup.surface,
                     popup.origin,
                     1.0,
@@ -11277,10 +11305,14 @@ fn scene_elements(
                 );
             }
             owners.resize(elements.len(), Some(id));
+            popup_owners.resize(popup_elements.len(), Some(id));
         }
     }
-    elements.extend(stashed_elements);
-    owners.extend(stashed_owners);
+    let (mut elements, mut owners) = stack_layers(
+        (elements, owners),
+        (stashed_elements, stashed_owners),
+        (popup_elements, popup_owners),
+    );
     let rendered_ids: Vec<_> = manager.render_entries().iter().map(|e| e.0).collect();
     for ghost in manager
         .window_lifecycle()
@@ -12478,6 +12510,38 @@ fn input_time(input: &ManagerInput) -> u64 {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// Mosaic (#1722): open popups draw above the stash's miniatures, as
+    /// input picks them first, and each owner stays with its element.
+    #[test]
+    fn popups_draw_above_mosaic_miniatures() {
+        let windows = || (vec!["front", "tiled"], vec![Some(1), Some(2)]);
+        let stash = || (vec!["mini a", "mini b"], vec![Some(3), Some(4)]);
+        let popups = || (vec!["menu", "submenu"], vec![Some(1), Some(1)]);
+        let none = || (Vec::new(), Vec::new());
+        assert_eq!(
+            stack_layers(windows(), stash(), popups()),
+            (
+                vec!["front", "tiled", "mini a", "mini b", "menu", "submenu"],
+                vec![Some(1), Some(2), Some(3), Some(4), Some(1), Some(1)],
+            )
+        );
+        assert_eq!(
+            stack_layers(windows(), none(), popups()),
+            (
+                vec!["front", "tiled", "menu", "submenu"],
+                vec![Some(1), Some(2), Some(1), Some(1)],
+            )
+        );
+        assert_eq!(
+            stack_layers(windows(), stash(), none()),
+            (
+                vec!["front", "tiled", "mini a", "mini b"],
+                vec![Some(1), Some(2), Some(3), Some(4)],
+            )
+        );
+        assert_eq!(stack_layers(windows(), none(), none()), windows());
+    }
 
     #[test]
     fn the_lock_screen_draws_the_pointer_once_it_is_up() {

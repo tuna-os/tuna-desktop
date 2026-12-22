@@ -2542,9 +2542,10 @@ impl WindowManager {
     /// transient of a fullscreen window (a dialog over a fullscreen
     /// video keeps the bar hidden). Any other window above it on that
     /// output brings the bar back, as does un-fullscreening, minimizing
-    /// or leaving the workspace.
+    /// or leaving the workspace. A window in the Mosaic stash counts at its
+    /// slot, and its hidden dialogs do not count.
     pub fn fullscreen_outputs(&self, outputs: &[(String, Rectangle<i32, Logical>)]) -> Vec<String> {
-        let entries = self.visible_entries();
+        let entries = self.presented_entries();
         let mut decided: Vec<&str> = Vec::new();
         let mut fullscreen = Vec::new();
         for (id, _, geometry) in entries.iter().rev() {
