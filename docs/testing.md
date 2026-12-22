@@ -278,7 +278,7 @@ settings local builds need (`just` lists the recipes):
 
 | Recipe | Runs |
 |---|---|
-| `just check` | `fmt-check`, `clippy` and `test`, like the `check` job's core |
+| `just check` | `fmt-check`, `crate-boundaries`, `rerun-policy`, `clippy` and `test`, like the `check` job's core |
 | `just test [cargo args]` | `cargo test --workspace`, or e.g. `just test -p tuna-compositor --lib orca::` |
 | `just clippy` / `just fmt` / `just build [args]` | the matching cargo command |
 | `just doc-refs [base]` | `scripts/tuna-doc-refs --base <base>` (default `origin/main`, also the fallback when `base` is missing): relative links and backticked repository paths in the Markdown changed since `base` must resolve, as in the `check` job |
@@ -1218,7 +1218,11 @@ same policy, Mutter's 100 ms repeat drop), G-XSETTINGS-SOUNDS (the
 distribution gsd-xsettings owns XSETTINGS and publishes
 `input-feedback-sounds` as `Net/EnableInputFeedbackSounds`),
 G-QS-VOLUME-FEEDBACK (a real drag of the quick-settings volume slider sounds
-once at its end, a scroll once, a playing sink or `event-sounds` off never)
+once at its end, a scroll once, a playing sink or `event-sounds` off never),
+G-QS-MIC-FEEDBACK (a real drag of the microphone slider sounds once at its end
+over an idle default source, even with the sink playing; an app recording from
+that source or `event-sounds` off never; zero mutes the source and raising it
+unmutes)
 and G-SOUND-ALERT-THEME (the `__custom` sound theme GNOME Settings writes for
 a chosen alert is what the next bell and the shell's own player ask for,
 nothing plays with `audible-bell` off, and a reset returns to `freedesktop`).
@@ -1230,6 +1234,9 @@ idle, the default again: the full proof's G-QS-SOUND-MENU leaves the HDMI
 output selected. Its scroll is one wheel notch through the compositor's proof
 input, because the nested winit backend turns an `xdotool click 5` into two
 notches (button press and release).
+The microphone gate shows the slider with a fixture recording stream and sets
+the default source's state through the fixture's `source-state` file
+(`running` when absent); it restores every fixture file it changes.
 A `canberra-gtk-play` stand-in logs every event sound to `canberra-calls`;
 none of these gates plays or captures audio.
 The `gtk-shell` CI job runs this focused slice before the full shell proof,
@@ -1512,6 +1519,19 @@ old behaviour produces:
   shapes: one overlay over either monitor only, and a Screen capture that
   is the primary's frame whatever Right selected, B in logical pixels, or
   the whole desktop.
+- `D-MAGNIFIER-MULTI` (P-A11Y-03): on the same layout, with the screen
+  magnifier full-screen at factor 2 and the pointer tracked centred, the
+  compositor state has one zoom region per connector, each over that
+  output's own physical pixels: the pointer's output is centred on the
+  pointer, the other on the point of its own nearest the pointer. A capture
+  of each output through the screenshot UI must show the magenta marker
+  within 4 px of the rectangle worked out from its window, the output's
+  offset and scale and the region, and no marker pixel on the other output;
+  first with the window and pointer on B, then on A, then with the
+  magnifier off again. Its unit tests reject one region spanning both
+  outputs, an unmagnified capture, the other output's scale and marker
+  pixels on the other output. It reads per-output captures and compositor
+  state, not scanout pixels or physical panels;
 - `D-LID-DOCKED` (P-SY-02): with A as the built-in panel
   (`TUNA_PROOF_BUILTIN_CONNECTOR`) and a uinput lid switch, closing the
   lid turns A's CRTC off in the kernel and leaves B alone at the origin
@@ -2715,7 +2735,48 @@ Read `nested.log` in the artifacts directory first (`compositor.log` for
 `tuna-drm-smoke`); see
 [nested session troubleshooting](nested-session.md#troubleshooting). Do not
 retry a deterministic test until it passes: the timing rule in the
-[development guide](development.md#writing-a-test) applies.
+[development guide](development.md#writing-a-test) applies. CI itself
+reruns a failed run at most once, and only for an infrastructure failure or a
+job listed in [`.github/flaky-jobs.yml`](../.github/flaky-jobs.yml); see
+[Reruns](ci-runners.md#reruns-classify-first-then-once).
+
+### Why ci-gate looked flaky
+
+The rerun audit of the 7 days to 2026-12-20 (#2112) counted `ci-gate`
+recovering by rerun 10 times, more than any other job. The gate has no flake
+of its own to fix: its one step runs `jq` over the results of the jobs it
+needs, with no checkout, network or timing. The same results always give the
+same verdict, so it can recover only when a job it needs recovers, or when
+its runner is lost. For nearly all of that week (until #2110 on 2026-12-19)
+the check named `ci-gate` on a pull request needed every proof lane, so each
+lane's flake was also counted against it. The audit's other candidates,
+`colour-native` (3), `journey` (2) and `gtk-shell-shard (3)` (2), account for
+at most 7 of the 10. This follows from the workflow's definition and history.
+
+Still open in #2112: which job failed in each of the 10 runs. At least 3 of
+them are unexplained. This lists every failed job of the first attempt of each
+run that a rerun turned green, with its first failed step (`runner lost?` when
+there is none):
+
+```sh
+api=repos/tuna-os/tuna-desktop/actions
+gh api --paginate "$api/workflows/ci.yml/runs?status=success&created=2026-12-13..2026-12-20" \
+  --jq '.workflow_runs[] | select(.run_attempt > 1) | .id' |
+while read -r run; do
+  gh api --paginate "$api/runs/$run/attempts/1/jobs" --jq '
+    def bad: IN("failure", "timed_out", "cancelled");
+    .jobs[] | select(.conclusion | bad) | [.run_id, .name, .conclusion,
+      (first(.steps[] | select(.conclusion | bad) | .name) // "runner lost?")] | @tsv'
+done
+```
+
+A run that is red overall can still hold a recovered `ci-gate`; for those, use
+the run IDs in the audit's report.
+
+Since then a pull request's `ci-gate` needs only `select-lanes` and the three
+`check` jobs, and the lanes report as `proof-lanes`, so a lane's flake no
+longer reaches the required check. When `ci-gate` is red, look for the red job
+it lists. Its quarantine entry counts only when none is red.
 
 If the compositor cannot start the shell at all, for example because
 `--shell-bin` or `TUNA_PROOF_BIN_DIR` names a missing binary, `nested.log`

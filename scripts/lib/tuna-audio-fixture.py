@@ -30,11 +30,12 @@ def node(ident, name, cls, volume, muted=False, state='running', **props):
         'params': {'Props': [{'mute': muted, 'channelVolumes': [volume ** 3]}]}}}
 
 
-def sink_state():
-    # The proof idles the built-in sink to admit volume feedback, as
-    # PipeWire suspends a sink nothing plays to.
+def node_state(name):
+    # The proof idles the built-in sink (sink-state) or the microphone
+    # (source-state) to admit volume feedback, as PipeWire suspends a node
+    # nothing plays to or records from.
     try:
-        return (root / 'sink-state').read_text().strip() or 'running'
+        return (root / name).read_text().strip() or 'running'
     except OSError:
         return 'running'
 
@@ -44,10 +45,10 @@ def emit():
     route = int(number('audio-route', 1))
     source = int(number('default-source', 49))
     batch = [node(48, 'Built-in Audio Analog Stereo', 'Audio/Sink', number('volume', .8), number('volume-muted', 0) >= 1,
-                  state=sink_state(), **{'device.id': 40, 'card.profile.device': 0}),
+                  state=node_state('sink-state'), **{'device.id': 40, 'card.profile.device': 0}),
              node(52, 'Tuna Desktop HDMI Output', 'Audio/Sink', 1),
              node(49, 'Microphone', 'Audio/Source', number('mic-volume', .5),
-                  number('mic-muted', 0) >= 1),
+                  number('mic-muted', 0) >= 1, state=node_state('source-state')),
              node(53, 'USB Microphone', 'Audio/Source', .5)
              if not (root / 'no-usb-mic').exists() else {'id': 53, 'info': None},
              {'id': 40, 'type': 'PipeWire:Interface:Device', 'info': {'params': {

@@ -870,7 +870,7 @@
 #               switch-applications; the three test windows are three apps), and
 #               releasing Alt focuses the highlighted one
 #   G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK,
-#   G-SOUND-ALERT-THEME
+#   G-QS-MIC-FEEDBACK, G-SOUND-ALERT-THEME
 #               bells, input-feedback-sounds, slider feedback and the alert
 #               sound chosen in GNOME Settings (#353, #1733);
 #               see scripts/lib/tuna-sound-alerts-proof.sh, which

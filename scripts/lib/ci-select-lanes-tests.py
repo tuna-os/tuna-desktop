@@ -241,7 +241,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/tuna-gtk-shell-proof"), ["journey", "gtk-shell"])
         self.assertEqual(pr("scripts/lib/tuna-proof-shards.manifest"), ["journey", "gtk-shell"])
         # G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK
-        # (#353) and G-SOUND-ALERT-THEME (#1733) are sourced into it, with
+        # (#353), G-QS-MIC-FEEDBACK and G-SOUND-ALERT-THEME (#1733) are sourced into it, with
         # their pixel reader.
         for path in ("scripts/lib/tuna-sound-alerts-proof.sh", "scripts/lib/tuna-bell-pixels.py"):
             self.assertEqual(pr(path), ["journey", "gtk-shell"], path)
@@ -594,6 +594,7 @@ class Selection(unittest.TestCase):
                      "scripts/tuna-site", "scripts/lib/tuna-site-tests.py", "site/style.css",
                      "site/site.js", ".github/workflows/pages.yml",
                      "scripts/bench-vs-gnome", "scripts/himachal-bench.sh",
+                     "scripts/tuna-ci-rerun", ".github/flaky-jobs.yml",
                      "scripts/lib/bench_workload.py", "scripts/lib/bench_report.py",
                      "scripts/lib/bench_parity.py"):
             self.assertEqual(pr(path, "docs/x.md", run=3), [], path)
@@ -716,6 +717,15 @@ class Selection(unittest.TestCase):
                     lanes = pr(path, run=run)
                     self.assertIn("drm-smoke", lanes)
                     self.assertIn("gtk-shell", lanes)
+
+    def test_magnifier_runs_the_two_output_leg(self):
+        # D-MAGNIFIER-MULTI (scripts/tuna-drm-dual, drm-smoke) proves each
+        # output's own zoom region; gtk-shell runs the nested M-* gates.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                lanes = pr("crates/compositor/src/magnifier.rs", run=run)
+                for lane in ("drm-smoke", "desktop-proofs", "gtk-shell"):
+                    self.assertIn(lane, lanes)
 
     def test_pull_requests_never_rotate_the_push_only_image_lane(self):
         self.assertNotIn("marlin-image", m.ROTATION)
