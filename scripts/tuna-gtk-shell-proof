@@ -175,6 +175,12 @@
 #   G-QS-DIM-ALL an open toggle menu dims every quick-settings toggle,
 #               the Printers tile included (quickSettings.js _setDimmed)
 #   G-QS-OPEN   clicking the system indicators opens quick settings
+#   G-QS-EDIT   the opt-in Quick Settings editor (#1645) is absent by
+#               default; it hides, restores and reorders toggles, and the
+#               grid follows the saved layout
+#   G-QS-EDIT-RESTART the saved order and hidden toggle survive a shell
+#               restart (source builds only: the installed run keeps its
+#               original shell)
 #   A11Y-QS     quick-settings toggles and the volume slider are exposed
 #   G-WINDOWS   three libadwaita app windows map
 #   G-OV-OPEN   Super opens the overview with a preview per window (#54)
@@ -798,6 +804,7 @@
 #               it from the inbox and posts a notification with a Show in
 #               Files button (#1908, #1909)
 #   G-EXTENSIONS the shell notices live manifest and executable changes,
+#                shows and removes an extension's Quick Settings toggle,
 #               restarting only the affected extension without resetting
 #               its crash budget. Its indicator reacts to a press and
 #               supersedes a tray item only while it runs. The dev CLI
@@ -3722,6 +3729,18 @@ extensions_gate() {
     ext_shows() {
         ext_dump && "$1" "$ARTIFACTS/a11y-ext.json" "$2"
     }
+    ext_qs_toggle_visible() {
+        ext_dump &&
+            jq -e --arg title "$1" \
+                'any(.[]; .showing and .role == "toggle button" and .name == $title)' \
+                "$ARTIFACTS/a11y-ext.json" >/dev/null
+    }
+    ext_qs_toggle_absent() {
+        ext_dump &&
+            jq -e --arg title "$1" \
+                'all(.[]; .role != "toggle button" or .name != $title or ( .showing | not))' \
+                "$ARTIFACTS/a11y-ext.json" >/dev/null
+    }
     # Decode the List reply before looking up a particular ID. A call
     # failure must not pass an absence assertion.
     ext_list() {
@@ -3878,6 +3897,10 @@ EXT
     mv -f "$EXT_MANIFEST.new" "$EXT_MANIFEST"
     ext_retry ext_field "$EXT_ID" state running || ext_fail "the pre-enabled sample did not start on install"
     ext_retry ext_shows showing "Hello" || ext_fail "the extension's indicator never showed"
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    ext_retry ext_qs_toggle_visible "Hello" ||
+        ext_fail "the extension's Quick Settings toggle did not appear"
+    xdotool key Escape
     ext_retry ext_shows hidden "Tuna Desktop Tray Probe" ||
         ext_fail "the superseded tray item stayed while the extension ran"
     ext_dump --press "Hello" || ext_fail "could not press the indicator"
@@ -3936,9 +3959,13 @@ EXT
     ext_retry ext_shows hidden "Tuna Desktop Tray Probe" ||
         ext_fail "the restarted extension did not supersede the tray item again"
     # Remove a running manifest without changing settings or calling Reload.
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     rm -f "$EXT_MANIFEST"
     ext_retry ext_absent "$EXT_ID" || ext_fail "List kept the removed manifest"
     ext_retry ext_shows hidden "Hello" || ext_fail "the removed extension's indicator stayed"
+    ext_retry ext_qs_toggle_absent "Hello" ||
+        ext_fail "the removed extension's Quick Settings toggle stayed"
+    xdotool key Escape
     ext_retry ext_shows showing "Tuna Desktop Tray Probe" ||
         ext_fail "the tray item did not come back when the manifest was removed"
     [ "$(wc -l <"$EXT_OTHER_STARTS")" = 1 ] &&
@@ -3995,7 +4022,7 @@ EXT
             ext_fail "dev changed extension settings"
         EXT_DEV_EVIDENCE="; dev streamed raw stderr across a rebuild and removed its extension on exit"
     fi
-    pass G-EXTENSIONS "live install, edit and removal; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
+    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
 }
 
 # Shell crash recovery (#1900, docs/extensions.md "Shell crash recovery and

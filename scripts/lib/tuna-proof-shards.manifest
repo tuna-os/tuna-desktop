@@ -235,6 +235,8 @@ gtk-shell	assertions.txt	G-QS-CAFFEINE
 gtk-shell	assertions.txt	G-QS-DARK
 gtk-shell	assertions.txt	G-QS-DIM-ALL
 gtk-shell	assertions.txt	G-QS-DIM-OPAQUE
+gtk-shell	assertions.txt	G-QS-EDIT
+gtk-shell	assertions.txt	G-QS-EDIT-RESTART
 gtk-shell	assertions.txt	G-QS-EXTERNAL-SYNC
 gtk-shell	assertions.txt	G-QS-INPUT-MENU
 gtk-shell	assertions.txt	G-QS-LOCATION
@@ -1023,6 +1025,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-QS-CAFFEINE
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DARK
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DIM-ALL
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DIM-OPAQUE
+tuna-deb-installed-proof	controls/assertions.txt	G-QS-EDIT
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-EXTERNAL-SYNC
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-INPUT-MENU
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-LOCATION

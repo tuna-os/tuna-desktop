@@ -1141,6 +1141,30 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.quick-settings" path="/org/tuna/shell/quick-settings/">
+    <key name="editable" type="b">
+      <default>false</default>
+      <summary>Show the Quick Settings editor</summary>
+      <description>
+        When true, Quick Settings offers an editor for adding, removing and
+        ordering toggles. False keeps GNOME 51's fixed grid.
+      </description>
+    </key>
+    <key name="layout" type="as">
+      <default>[]</default>
+      <summary>Ordered Quick Settings toggle ids</summary>
+      <description>
+        Toggle ids in display order. Toggles not listed here, including newly
+        installed extension toggles, are appended in their default order.
+      </description>
+    </key>
+    <key name="hidden" type="as">
+      <default>[]</default>
+      <summary>Hidden Quick Settings toggle ids</summary>
+      <description>
+        Toggle ids omitted from the Quick Settings grid while retaining their
+        availability in the editor.
+      </description>
+    </key>
     <key name="auto-brightness" type="b">
       <default>false</default>
       <summary>Automatic Screen Brightness switch in Quick Settings</summary>
