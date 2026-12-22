@@ -7,6 +7,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -23,6 +24,7 @@ sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
 sys.path.insert(0, str(ROOT / 'packaging/marlin/vm-lane/tuna-native-session'))
 import core_apps
 import core_apps_legs as legs
+import vm_shell_gates
 
 _spec = importlib.util.spec_from_file_location(
     'core_apps_legs_guest', ROOT / 'packaging/marlin/vm-lane/core-apps/guest.py')
@@ -585,38 +587,58 @@ class Workflow(unittest.TestCase):
         self.assertFalse(passes('true', 'success', core_apps_image='cancelled'))
         self.assertTrue(passes('true', 'success', captive_portal_report='failure'))
 
+    def test_report_only_matrix_covers_every_report_only_gate(self):
+        job = self.jobs['captive-portal-report']
+        self.assertEqual(job['name'], '${{ matrix.report }}-report (report-only)')
+        self.assertIs(job['strategy']['fail-fast'], False)
+        self.assertEqual(job['strategy']['matrix'], {'include': [
+            {'report': 'captive-portal', 'gate': 'V-CAPTIVE-PORTAL'},
+            {'report': 'sound-feedback', 'gate': 'V-SOUND-FEEDBACK'}]})
+        self.assertEqual(tuple(entry['gate'] for entry in job['strategy']['matrix']['include']),
+                         vm_shell_gates.REPORT_ONLY_GATES)
+        step = self.step(job, 'Report gate result')
+        self.assertEqual(step['env'], {'REPORT': '${{ matrix.report }}', 'GATE': '${{ matrix.gate }}'})
+        self.assertNotIn('${{', step['run'])
+
     def test_captive_portal_report_handles_pass_fail_and_invalid_results(self):
         job = self.jobs['captive-portal-report']
-        step = self.step(job, 'Report captive portal result')
+        step = self.step(job, 'Report gate result')
+        download = next(step['with'] for step in job['steps'] if 'download-artifact' in step.get('uses', ''))
+        self.assertEqual(download['name'], 'marlin-vm')
 
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            result_path = root / 'captive-portal-artifact/download/shell-gates/captive-portal-result.json'
-            result_path.parent.mkdir(parents=True)
+        for entry in job['strategy']['matrix']['include']:
+            report, gate = entry['report'], entry['gate']
+            with self.subTest(report=report), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                gates_dir = root / download['path'] / 'download/shell-gates'
+                gates_dir.mkdir(parents=True)
+                # Another gate's passing result must never stand in for this one's.
+                (gates_dir / 'other-result.json').write_text('{"passed": true}')
 
-            def run_report(content=None):
-                if content is None:
-                    result_path.unlink(missing_ok=True)
-                else:
-                    result_path.write_text(content)
-                return subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']],
-                                      cwd=root, capture_output=True, text=True, timeout=30)
+                def run_report(content=None, evidence=None):
+                    for name, text in ((f'{report}-result.json', content), (f'{report}.json', evidence)):
+                        (gates_dir / name).unlink(missing_ok=True)
+                        if text is not None:
+                            (gates_dir / name).write_text(text)
+                    return subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=root,
+                                          env={**os.environ, 'REPORT': report, 'GATE': gate},
+                                          capture_output=True, text=True, timeout=30)
 
-            passing = run_report(json.dumps({'passed': True, 'detail': 'portal opened'}))
-            self.assertEqual(passing.returncode, 0, passing.stdout + passing.stderr)
-            self.assertIn('V-CAPTIVE-PORTAL (report-only): PASS portal opened', passing.stdout)
-
-            failing = run_report(json.dumps({'passed': False, 'detail': 'portal window missing'}))
-            self.assertEqual(failing.returncode, 1)
-            self.assertIn('V-CAPTIVE-PORTAL (report-only): FAIL portal window missing', failing.stdout)
-
-            malformed = run_report('{not json')
-            self.assertEqual(malformed.returncode, 1)
-            self.assertIn('FAIL could not read result:', malformed.stdout)
-
-            missing = run_report()
-            self.assertEqual(missing.returncode, 1)
-            self.assertIn('FAIL result file missing', missing.stdout)
+                cases = (
+                    (json.dumps({'passed': True, 'detail': 'it worked'}), 0, 'PASS it worked'),
+                    (json.dumps({'passed': False, 'detail': 'it broke'}), 1, 'FAIL it broke'),
+                    ('{not json', 1, 'FAIL could not read result:'),
+                    (None, 1, 'FAIL result file missing'),
+                )
+                for content, status, verdict in cases:
+                    # Evidence is only printed: absent or malformed, the verdict stands.
+                    for evidence in (None, '{"peak": 4242}', '{broken evidence'):
+                        with self.subTest(content=content, evidence=evidence):
+                            ran = run_report(content, evidence)
+                            self.assertEqual(ran.returncode, status, ran.stdout + ran.stderr)
+                            self.assertIn(f'{gate} (report-only): {verdict}', ran.stdout)
+                            if evidence is not None:
+                                self.assertIn(evidence, ran.stdout)
 
 
 if __name__ == '__main__':

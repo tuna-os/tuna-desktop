@@ -3861,35 +3861,55 @@ jobs:
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   captive-portal-report:
-    name: captive-portal-report (report-only)
+    name: ${{ matrix.report }}-report (report-only)
     needs: [select-lanes, marlin-vm]
     if: ${{ !cancelled() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.marlin-vm.result != 'skipped' }}
     runs-on: *runner-light
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - report: captive-portal
+            gate: V-CAPTIVE-PORTAL
+          - report: sound-feedback
+            gate: V-SOUND-FEEDBACK
     permissions:
       contents: read
     steps:
       - uses: actions/download-artifact@v8.0.2
         with:
           name: marlin-vm
-          path: captive-portal-artifact
+          path: report-artifact
           if-no-artifact-found: ignore
-      - name: Report captive portal result
+      - name: Report gate result
+        env:
+          REPORT: ${{ matrix.report }}
+          GATE: ${{ matrix.gate }}
         run: |
-          mkdir -p captive-portal-artifact
-          result_file=$(find captive-portal-artifact -type f -path '*/shell-gates/captive-portal-result.json' -print -quit)
+          mkdir -p report-artifact
+          result_file=$(find report-artifact -type f -path "*/shell-gates/$REPORT-result.json" -print -quit)
+          # The detailed evidence is only printed; it never decides the verdict.
+          evidence_file=$(find report-artifact -type f -path "*/shell-gates/$REPORT.json" -print -quit)
+          if [ -n "$evidence_file" ]; then
+            echo "$GATE evidence ($REPORT.json):"
+            cat "$evidence_file" || true
+            echo
+          fi
           if [ -z "$result_file" ]; then
-            echo "V-CAPTIVE-PORTAL (report-only): FAIL result file missing; downloaded files:"
-            find captive-portal-artifact -type f -print
+            echo "$GATE (report-only): FAIL result file missing; downloaded files:"
+            find report-artifact -type f -print
             exit 1
           fi
 
           cat "$result_file"
           python3 - "$result_file" <<'PY'
           import json
+          import os
           import sys
 
           path = sys.argv[1]
+          gate = os.environ["GATE"]
           try:
               with open(path, encoding="utf-8") as result_file:
                   result = json.load(result_file)
@@ -3900,10 +3920,10 @@ jobs:
               if not isinstance(detail, str):
                   detail = str(detail)
               status = "PASS" if passed else "FAIL"
-              print(f"V-CAPTIVE-PORTAL (report-only): {status} {detail}")
+              print(f"{gate} (report-only): {status} {detail}")
               sys.exit(0 if passed else 1)
           except (OSError, ValueError) as error:
-              print(f"V-CAPTIVE-PORTAL (report-only): FAIL could not read result: {error}")
+              print(f"{gate} (report-only): FAIL could not read result: {error}")
               sys.exit(1)
           PY
 
@@ -4485,7 +4505,8 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    # captive-portal-report is report-only until V-CAPTIVE-PORTAL is promoted.
+    # The captive-portal-report job key covers both report-only gates,
+    # V-CAPTIVE-PORTAL and V-SOUND-FEEDBACK, so its result is ignored below.
     needs: [select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, captive-portal-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
