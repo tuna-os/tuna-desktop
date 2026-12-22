@@ -5607,8 +5607,12 @@ def main():
         sys.exit("tuna-vm-lane: assertions passed but the tour video was not produced")
     if failed:
         print(excerpt(text), file=sys.stderr)
-        sys.exit(f"tuna-vm-lane: FAILED {', '.join(sorted(failed))} "
-                 f"(after {elapsed:.0f}s of {a.timeout}s)")
+        # The reasons go last, where the job log is read; `elapsed` is when
+        # the session came up, not when an assertion failed (#2140).
+        for test_id in sorted(failed):
+            print(f"tuna-vm-lane: {test_id} FAIL: {results[test_id][1]}", file=sys.stderr)
+        reached = f"session up after {elapsed:.0f}s" if drm and shell else "session not up"
+        sys.exit(f"tuna-vm-lane: FAILED {', '.join(sorted(failed))} ({reached}; boot limit {a.timeout}s)")
     log(f"OK: Tuna Desktop hardware session up on Marlin in {elapsed:.0f}s; artifacts in {out}")
 
 

@@ -248,6 +248,34 @@ class LegRun(unittest.TestCase):
             with self.modules, self.assertRaisesRegex(RuntimeError, 'Core matrix incomplete'):
                 desktop.run()
 
+    def test_failed_leg_names_its_cause_and_the_applications_it_left_open(self):
+        desktop = self.desktop('data', self.own)
+        cause = 'actual readiness absolute deadline expired: normal-launch-org.gnome.TextEditor;\n last read'
+
+        def stop(current):
+            current._actors = {app: {} for app in ('org.gnome.Nautilus', 'org.gnome.TextEditor')}
+            current._results.append({'app': {'app_id': 'org.gnome.Nautilus'}})
+            raise TimeoutError(cause + ' x' * 2000)
+        with patch.object(core_apps.importlib, 'import_module', return_value=SimpleNamespace(run=stop)), \
+                self.assertRaises(RuntimeError) as raised:
+            desktop.run()
+        message = str(raised.exception)
+        self.assertIn('Core matrix incomplete: TimeoutError: actual readiness absolute deadline expired: '
+                      'normal-launch-org.gnome.TextEditor; last read', message)
+        self.assertIn('1 of 5 applications completed', message)
+        self.assertIn('opened but not completed: org.gnome.TextEditor', message)
+        # One bounded assertions.txt row.
+        self.assertNotIn('\n', message)
+        self.assertLess(len(message), 1000)
+
+    def test_leg_that_fails_before_its_assignment_says_so(self):
+        desktop = self.desktop('data', self.own)
+        desktop._observer_members = {'/usr/libexec/tuna-core-apps/guest.py': '9' * 64}
+        with self.modules, self.assertRaisesRegex(
+                RuntimeError, 'observers differ from admitted image/source.*'
+                              'before any application was assigned'):
+            desktop.run()
+
     def test_desktop_requires_a_declared_leg(self):
         for leg in (None, 'everything'):
             with self.assertRaisesRegex(ValueError, 'declared native Core leg required'):

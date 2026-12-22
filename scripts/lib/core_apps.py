@@ -1590,6 +1590,22 @@ class Desktop(NativeDesktop):
         self.retain('app-result-' + app_id, result)
         return result
 
+    def _incomplete(self, failure):
+        """One bounded line for assertions.txt: the cause and how far the leg got."""
+        cause = ' '.join(str(failure).split())
+        cause = cause if len(cause) <= 500 else cause[:500] + '...'
+        if self.assigned is None:
+            progress = 'before any application was assigned'
+        else:
+            completed = {row['app']['app_id'] for row in self._results}
+            progress = '%d of %d applications completed' % (
+                len(completed & set(self.assigned)), len(self.assigned))
+            opened = [app for app in self._actors if app not in completed]
+            if opened:
+                progress += ', opened but not completed: ' + ', '.join(opened)
+        return ('actual Core matrix incomplete: ' + type(failure).__name__ + ': ' + cause
+                + ' (' + progress + '); original failure evidence retained')
+
     def run(self):
         failure = None
         cleanup_errors = []
@@ -1677,7 +1693,7 @@ class Desktop(NativeDesktop):
                 'original_VM_retirement_required': self._uncertain is not None,
                 'installed_signed_release_qualified': False})
         if failure is not None:
-            raise RuntimeError('actual Core matrix incomplete; original failure evidence retained') from failure
+            raise RuntimeError(self._incomplete(failure)) from failure
         if cleanup_errors:
             raise RuntimeError('actual Core matrix owned fixture restoration failed')
         result = {'leg': self.leg, 'assigned_apps': self.assigned, 'apps': self._results,

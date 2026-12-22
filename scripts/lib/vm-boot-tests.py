@@ -108,8 +108,14 @@ class CoreNativeRouting(unittest.TestCase):
                     patch.object(lane, "gdm_login", return_value=False), \
                     patch.object(lane, "read_text", return_value=""), \
                     patch.object(lane.subprocess, "run", return_value=SimpleNamespace(stdout="QEMU test\n")), \
-                    patch("sys.stderr", io.StringIO()), self.assertRaisesRegex(SystemExit, "V-CORE-APPS-LEG"):
+                    patch("sys.stderr", io.StringIO()) as stderr, \
+                    self.assertRaisesRegex(SystemExit, "V-CORE-APPS-LEG") as stopped:
                 lane.main()
+            # The job log ends with each failure's reason, and the boot time is
+            # not presented as the time of the failure (#2140).
+            self.assertIn("V-CORE-APPS-LEG FAIL: native Core leg web: original native session never admitted",
+                          stderr.getvalue())
+            self.assertIn("(session not up; boot limit 900s)", str(stopped.exception))
             manifest = json.loads((Path(out) / "manifest.json").read_text())
             self.assertFalse(manifest["assertions"]["V-CORE-APPS-LEG"]["pass"])
             self.assertNotIn("V-CORE-APPS", manifest["assertions"])
