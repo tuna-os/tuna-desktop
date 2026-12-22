@@ -29,6 +29,9 @@ const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 const INITIAL_SNAPSHOT_QUIET: Duration = Duration::from_millis(100);
 const INITIAL_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_QUEUED_BYTES: usize = 1024 * 1024;
+/// With this much waiting for the shell, state updates are dropped and
+/// one snapshot is sent once the queue drains.
+const RESYNC_QUEUED_BYTES: usize = 256 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(HELLO_TIMEOUT_SECONDS);
 const RECONNECT_SOCKET_ENV: &str = "TUNA_EXTENSION_BROKER_SOCKET";
 
@@ -177,6 +180,8 @@ struct Broker {
     extensions: Vec<Extension>,
     hub: Hub,
     snapshot_sent: bool,
+    /// State updates were dropped; the shell is owed a snapshot.
+    resync: bool,
     startup_deadline: Instant,
     last_extension_frame: Instant,
 }
@@ -294,6 +299,7 @@ impl Broker {
             extensions: Vec::new(),
             hub: Hub::new(),
             snapshot_sent: false,
+            resync: false,
             startup_deadline: now + INITIAL_SNAPSHOT_TIMEOUT,
             last_extension_frame: now,
         };
@@ -318,6 +324,7 @@ impl Broker {
         self.link_writer = FrameQueue::default();
         self.pending_notifications = FrameQueue::default();
         self.link_closed = true;
+        self.resync = false;
     }
 
     fn launch_extension(&mut self, index: usize) -> io::Result<()> {
@@ -370,6 +377,18 @@ impl Broker {
             }
             return;
         }
+        // Dropping state is safe: the hub keeps the full state within one
+        // frame, and the snapshot sent once the queue drains replaces
+        // everything the shell has. Notifications are in no snapshot, so
+        // they are always queued.
+        if !matches!(message, ToShell::Notification { .. }) {
+            if self.link_writer.queued_bytes >= RESYNC_QUEUED_BYTES {
+                self.resync = true;
+            }
+            if self.resync {
+                return;
+            }
+        }
         if let Err(error) = self.link_writer.queue(message) {
             self.close_link(format!("shell link write failed: {error}"));
         }
@@ -385,6 +404,16 @@ impl Broker {
             self.close_link(format!("pending notification delivery failed: {error}"));
         } else {
             self.snapshot_sent = true;
+            self.resync = false;
+        }
+    }
+
+    fn flush_link(&mut self) {
+        if self.link_closed {
+            return;
+        }
+        if let Err(error) = self.link_writer.flush(&mut self.link) {
+            self.close_link(format!("shell link write failed: {error}"));
         }
     }
 
@@ -416,10 +445,10 @@ impl Broker {
             if !self.snapshot_sent && Instant::now() >= self.initial_snapshot_at() {
                 self.send_snapshot();
             }
-            if !self.link_closed {
-                if let Err(error) = self.link_writer.flush(&mut self.link) {
-                    self.close_link(format!("shell link write failed: {error}"));
-                }
+            self.flush_link();
+            if !self.link_closed && self.resync && self.link_writer.frames.is_empty() {
+                self.send_snapshot();
+                self.flush_link();
             }
             self.wait()?;
         }
@@ -488,6 +517,7 @@ impl Broker {
                 self.link_writer = FrameQueue::default();
                 self.pending_notifications = FrameQueue::default();
                 self.snapshot_sent = false;
+                self.resync = false;
                 self.link_closed = false;
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
@@ -817,6 +847,7 @@ mod tests {
     use super::*;
     use std::process::Command;
     use std::thread;
+    use tuna_extension::broker::Contribution;
 
     fn parse(args: &[&str]) -> Result<Arguments, String> {
         parse_args(args.iter().map(OsString::from))
@@ -919,9 +950,10 @@ mod tests {
         assert!(!path.exists(), "restarted broker left its socket behind");
     }
 
-    #[test]
-    fn publish_backpressure_closes_shell_link() {
-        let (link, mut peer) = UnixStream::pair().unwrap();
+    /// A broker with no extensions whose first snapshot has been sent,
+    /// and the shell's end of its link.
+    fn connected_broker() -> (Broker, UnixStream) {
+        let (link, peer) = UnixStream::pair().unwrap();
         let path = std::env::temp_dir().join(format!(
             "tuna-extension-broker-test-{}-{}.sock",
             std::process::id(),
@@ -941,10 +973,43 @@ mod tests {
         };
         let mut broker = Broker::new(link, listener, Vec::new());
         broker.snapshot_sent = true;
+        (broker, peer)
+    }
+
+    #[test]
+    fn state_updates_past_the_threshold_wait_for_a_snapshot() {
+        let (mut broker, _peer) = connected_broker();
+        for n in 0..40 {
+            broker.publish(&ToShell::Upsert {
+                extension: "org.example.Burst".into(),
+                key: "menu".into(),
+                contribution: Contribution::Indicator {
+                    icon: "x".into(),
+                    label: n.to_string(),
+                    tooltip: "x".repeat(28 * 1024),
+                    area: Default::default(),
+                },
+            });
+        }
+
+        assert!(!broker.link_closed);
+        assert!(broker.resync);
+        assert!(broker.link_writer.queued_bytes < MAX_QUEUED_BYTES);
+    }
+
+    #[test]
+    fn publish_backpressure_closes_shell_link() {
+        let (mut broker, mut peer) = connected_broker();
         broker.link_writer.queued_bytes = MAX_QUEUED_BYTES;
 
-        let snapshot = broker.hub.snapshot();
-        broker.publish(&snapshot);
+        broker.publish(&ToShell::Notification {
+            extension: "org.example.Burst".into(),
+            title: "Title".into(),
+            body: String::new(),
+            icon: String::new(),
+            id: String::new(),
+            actions: Vec::new(),
+        });
 
         assert!(broker.link_closed);
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();

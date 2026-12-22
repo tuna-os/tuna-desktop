@@ -188,13 +188,13 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"])
         self.assertEqual(pr("docs/walkthrough.tsv"), ["gtk-shell"])
-        # The extension broker's gate (G-EXTENSION-BROKER) and the shard
-        # manifest that counts it need no other lane.
+        # The extension broker's gate (G-EXTENSION-BROKER) needs no other lane.
         for path in ("crates/extension/src/bin/broker.rs", "crates/extension/src/bin/hello.rs",
-                     "crates/extension/src/link.rs", "crates/extension/tests/broker.rs",
-                     "scripts/lib/tuna-proof-shards.manifest"):
+                     "crates/extension/src/link.rs", "crates/extension/tests/broker.rs"):
             with self.subTest(path=path):
                 self.assertEqual(pr(path), ["gtk-shell"])
+        # The shard manifest also lists the gates journey checks.
+        self.assertEqual(pr("scripts/lib/tuna-proof-shards.manifest"), ["journey", "gtk-shell"])
         self.assertEqual(pr("scripts/tuna-greeter-proof"), ["journey", "gtk-shell", "orca-speech"])
         self.assertEqual(pr("scripts/lib/tuna-gdm-mock.py"), ["journey", "gtk-shell", "orca-speech"])
         self.assertEqual(pr("scripts/lib/org.gnome.login-screen.gschema.xml"),

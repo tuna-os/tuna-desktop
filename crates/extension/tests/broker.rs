@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tempfile::tempdir;
+use tuna_extension::broker::Contribution;
 use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
-use tuna_extension::link::{FromShell, ToShell};
+use tuna_extension::link::{FromShell, ShellView, ToShell};
 use tuna_extension::protocol::{write_frame, FrameReader};
 
 const BROKER: &str = env!("CARGO_BIN_EXE_tuna-extension-broker");
@@ -299,6 +300,86 @@ fn broker_delivers_notifications_and_routes_their_actions() {
         update["contribution"]["Indicator"]["label"],
         "broker-test:open"
     );
+}
+
+/// Apply frames to `view` until `done`; the link closing is a failure.
+fn read_until(
+    stream: &mut UnixStream,
+    reader: &mut FrameReader,
+    view: &mut ShellView,
+    done: impl Fn(&ToShell, &ShellView) -> bool,
+) {
+    stream
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(Instant::now() < deadline, "the expected state never came");
+        let frame = reader
+            .read_frame(stream)
+            .expect("the broker closed the shell link");
+        if let Some(frame) = frame {
+            let message: ToShell = serde_json::from_slice(&frame).unwrap();
+            view.apply(message.clone());
+            if done(&message, view) {
+                return;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_burst_from_one_extension_keeps_the_shell_link_open() {
+    let dir = tempdir().unwrap();
+    let id = "org.tuna.extensions.BrokerBurst";
+    let manifest = manifest_for(dir.path(), id, HELLO);
+    let pid_file = dir.path().join("extension.pid");
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
+    let child = Command::new(BROKER)
+        .arg(manifest)
+        .env(
+            "TUNA_EXTENSION_BROKER_SOCKET",
+            dir.path().join("broker.sock"),
+        )
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _broker = Broker(child);
+    let extension_pid = wait_for_pid(&pid_file);
+    let mut reader = FrameReader::new();
+    let mut view = ShellView::new();
+    let press = FromShell::Press {
+        extension: id.into(),
+        key: "cell".into(),
+        active: false,
+    };
+
+    let snapshot: ToShell = read(&mut shell_end, &mut reader);
+    assert!(matches!(snapshot, ToShell::Snapshot { .. }));
+    view.apply(snapshot);
+    write(&mut shell_end, &press);
+
+    // The last update may come as a delta or inside a snapshot.
+    read_until(&mut shell_end, &mut reader, &mut view, |_, view| {
+        view.shown().iter().any(|(extension, key, shown)| {
+            *extension == id
+                && *key == "burst"
+                && matches!(
+                    shown.contribution,
+                    Contribution::PanelMenu { label, .. } if label == "40"
+                )
+        })
+    });
+
+    assert_eq!(wait_for_pid(&pid_file), extension_pid);
+    assert!(PathBuf::from(format!("/proc/{extension_pid}")).exists());
+    write(&mut shell_end, &press);
+    write(&mut shell_end, &FromShell::Reconnect);
+    read_until(&mut shell_end, &mut reader, &mut view, |message, _| {
+        matches!(message, ToShell::Snapshot { .. })
+    });
 }
 
 /// Times the process has blocked so far, i.e. how often it has woken.

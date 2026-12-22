@@ -45,7 +45,10 @@ JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
   `Removed` and `Unavailable` deltas, and notifications with their
   action buttons. The snapshot replaces the shell's state, as the control
   socket's does ([ADR 0002](0002-shell-control-ipc-envelope.md)), so a
-  missed delta cannot leave the bar wrong.
+  missed delta cannot leave the bar wrong. When the shell falls behind,
+  the broker drops further state deltas and sends a fresh snapshot once
+  the queue drains, so an extension's burst of updates does not cost the
+  shell its link.
 - Shell to broker: `Press`, `MenuItem` and notification-action responses.
   The broker routes them through the same session checks, so the shell can
   only report rows or notification actions the extension sent.
@@ -101,6 +104,16 @@ hello extension PIDs stable across a fresh shell connection, restores
 the toggle contribution, and routes a press back to that process),
 `crates/extension/tests/link.rs`, and the unit tests in `link.rs`
 (grace, finite budget).
+
+The in-shell broker has two protections this binary lacks. Both must be
+added before it is wired in:
+
+- **Revoked capabilities.** The binary passes an empty revoked set to
+  `Session::new`, so a capability the user revoked would be granted
+  again. The shell passes `registry.revoked(id)`.
+- **Resource scope.** The shell calls `app_scope::place_extension` after
+  each launch to put the extension in its resource-limited scope. The
+  binary does not.
 
 The reconnect socket on a filesystem path is a provisional choice of this
 unwired prototype. It replaces the earlier inherited-only proposal because

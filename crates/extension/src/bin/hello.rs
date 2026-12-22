@@ -47,6 +47,30 @@ fn main() -> io::Result<()> {
             }
             Ok(())
         }
+        "BrokerBurst" => {
+            // On a press, redraws one large menu 40 times at once: over
+            // 1 MiB, yet inside the request burst allowance.
+            let mut ext = Extension::connect(&id)?;
+            ext.send(&cell(0))?;
+            while let Some(event) = ext.next_event()? {
+                if matches!(event, Event::Activate { .. }) {
+                    for n in 1..=40 {
+                        ext.send(&Request::SetPanelMenu {
+                            key: "burst".into(),
+                            icon: "face-smile-symbolic".into(),
+                            label: n.to_string(),
+                            tooltip: String::new(),
+                            items: (0..140)
+                                .map(|row| MenuItem::action(&row.to_string(), &"x".repeat(200)))
+                                .collect(),
+                            placement: None,
+                        })?;
+                    }
+                    return drain(ext);
+                }
+            }
+            Ok(())
+        }
         "Crash" => {
             let _ext = Extension::connect(&id)?;
             std::process::abort();

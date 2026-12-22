@@ -266,7 +266,8 @@ OWNED = [
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
-    ("scripts/lib/tuna-proof-shards.manifest", ["gtk-shell"]),
+    # It also lists the gates journey checks in its own artifacts.
+    ("scripts/lib/tuna-proof-shards.manifest", ["gtk-shell", "journey"]),
     # Sourced by it, in place: the proof's later sections, split into
     # parts so no single file outgrows what CI's shellcheck can analyse.
     ("scripts/lib/tuna-gtk-shell-proof-part-*.sh", ["gtk-shell", "journey"]),
