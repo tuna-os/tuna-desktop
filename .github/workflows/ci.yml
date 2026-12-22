@@ -3869,11 +3869,13 @@ jobs:
     permissions:
       contents: read
     steps:
+      # marlin-vm can fail before it uploads its artifact; the report step
+      # then says that the result file is missing.
       - uses: actions/download-artifact@v8.0.2
+        continue-on-error: true
         with:
           name: marlin-vm
           path: report-artifact
-          if-no-artifact-found: ignore
       - name: Report gate result
         env:
           REPORT: sound-feedback

@@ -672,9 +672,21 @@ class Workflow(unittest.TestCase):
     def test_sound_feedback_report_handles_pass_fail_and_invalid_results(self):
         job = self.jobs['sound-feedback-report']
         step = self.step(job, 'Report gate result')
-        download = next(step['with'] for step in job['steps'] if 'download-artifact' in step.get('uses', ''))
-        self.assertEqual(download['name'], 'marlin-vm')
+        fetch = next(step for step in job['steps'] if 'download-artifact' in step.get('uses', ''))
+        # marlin-vm can fail before it uploads. The action has no input to
+        # tolerate a missing artifact and ignores unknown ones, so the step
+        # itself must let the report run and name the missing result.
+        self.assertIs(fetch.get('continue-on-error'), True)
+        download = fetch['with']
+        self.assertEqual(download, {'name': 'marlin-vm', 'path': 'report-artifact'})
         report, gate = step['env']['REPORT'], step['env']['GATE']
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # A failed download leaves no directory at all.
+            ran = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=tmp,
+                                 env={**os.environ, **step['env']}, capture_output=True, text=True, timeout=30)
+            self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+            self.assertIn(f'{gate} (report-only): FAIL result file missing', ran.stdout)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
