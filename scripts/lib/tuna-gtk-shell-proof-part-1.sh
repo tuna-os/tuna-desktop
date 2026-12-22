@@ -5384,19 +5384,69 @@ cstate 'all(.layers[]; .namespace != "tuna-pointer-a11y")' "pie gone" ||
 # secondary click, made back where the pointer dwelled.
 tuna_gsettings_set "$A11Y_MOUSE" dwell-mode gesture
 cstate '.input_aids.pointer.dwell_gesture' "gesture mode" || fail G-A11Y-DWELL "dwell-mode gesture did not apply"
+# Long enough to see the crosshair and still move within the gesture.
+tuna_gsettings_set "$A11Y_MOUSE" dwell-time 1.5
+cstate '.cursor.source != "gesture"' "no crosshair yet" ||
+    fail G-A11Y-DWELL "the crosshair showed before a gesture began"
 gesture_x=$((a11y_cx - 80))
 xdotool mousemove --window "$WID" "$gesture_x" "$a11y_cy"
-cstate '.input_aids.pointer.gesture' "gesture open" 6 ||
-    fail G-A11Y-DWELL "the dwell did not open the direction gesture"
+cstate '.input_aids.pointer.gesture and .cursor.name == "crosshair" and .cursor.source == "gesture"' "gesture open" 8 ||
+    fail G-A11Y-DWELL "the dwell did not open the direction gesture under GNOME's crosshair"
 xdotool mousemove --window "$WID" $((gesture_x + 40)) "$a11y_cy"
 a11y_wait "(.buttons | length) == $((buttons + 2)) and .buttons[-1].button == 3" "gesture secondary" ||
     fail G-A11Y-DWELL "moving right after the dwell did not make a secondary click"
 cstate ".pointer_position == [$gesture_x, $a11y_cy]" "click where it dwelled" ||
     fail G-A11Y-DWELL "the gesture click was not made where the pointer dwelled"
+cstate '(.input_aids.pointer.gesture | not) and .cursor.source != "gesture"' "crosshair gone" ||
+    fail G-A11Y-DWELL "the crosshair stayed after the gesture"
 cp "$A11Y_KEYS" "$ARTIFACTS/a11y-dwell.json"
 tuna_gsettings_set "$A11Y_MOUSE" dwell-click-enabled false
 cstate '(.input_aids.pointer.dwell_click | not)' "dwell off" || fail G-A11Y-DWELL "dwell-click-enabled false did not apply"
-pass G-A11Y-DWELL "a resting pointer clicks once after dwell-time with GNOME's pie timer; a gesture picks the click by direction"
+pass G-A11Y-DWELL "a resting pointer clicks once after dwell-time with GNOME's pie timer; a gesture picks the click by direction under GNOME's crosshair"
+
+# The click-type chooser: real clicks open it in the top bar and pick
+# Secondary Click, the next dwell makes that click, and the one after is a
+# single click again (the choice is one-shot, as in GNOME).
+tuna_gsettings_set "$A11Y_MOUSE" dwell-mode window
+tuna_gsettings_set "$A11Y_MOUSE" dwell-click-enabled true
+cstate '.input_aids.pointer.dwell_click and (.input_aids.pointer.dwell_gesture | not) and .input_aids.pointer.click_type == "primary"' "window mode" ||
+    fail G-A11Y-DWELL-CHOOSER "hover click's window mode did not apply"
+dwell_button='[.[] | select(.showing and .name == "Dwell Click" and ((.bounds[2] // 0) > 0) and ((.bounds[3] // 0) > 0))][0].bounds | select(. != null)'
+a11y_settled "$ARTIFACTS/a11y-dwell-chooser-button.json" "$dwell_button" ||
+    fail G-A11Y-DWELL-CHOOSER "window mode showed no Dwell Click button in the top bar"
+dwell_point="$(jq -r "$dwell_button | \"\\(.[0] + .[2] / 2 | floor) \\(.[1] + .[3] / 2 | floor)\"" "$ARTIFACTS/a11y-dwell-chooser-button.json")"
+# shellcheck disable=SC2086
+xdotool mousemove --window "$WID" $dwell_point click 1
+dwell_popups='[.layers[] | select(.namespace == "tuna-panel") | .popups[]]'
+cstate "$dwell_popups | length == 1" "chooser open" ||
+    fail G-A11Y-DWELL-CHOOSER "clicking the Dwell Click button did not open the chooser"
+# GTK reports a popover's bounds in its own frame, so place the rows by
+# the popup the compositor mapped: their block is centred in it.
+dwell_rows='[.[] | select(.showing and (.role == "push button" or .role == "button") and (.name | IN("Single Click", "Double Click", "Drag", "Secondary Click")) and ((.bounds[3] // 0) > 0))] | select(length == 4)'
+a11y_settled "$ARTIFACTS/a11y-dwell-chooser.json" "$dwell_rows | map(.bounds)" ||
+    fail G-A11Y-DWELL-CHOOSER "the chooser does not show GNOME's four click types"
+scrot -o "$ARTIFACTS/a11y-dwell-chooser.png" >/dev/null
+dwell_popup="$(jq -c "${dwell_popups}[0].rect" "$CSTATE")"
+dwell_point="$(jq -er --argjson popup "$dwell_popup" "$dwell_rows"' | (map(.bounds[1]) | min) as $top | (map(.bounds[1] + .bounds[3]) | max) as $bottom | (.[] | select(.name == "Secondary Click") | .bounds) as $row | "\($popup[0] + $popup[2] / 2 | floor) \($popup[1] + $popup[3] / 2 + $row[1] + $row[3] / 2 - ($top + $bottom) / 2 | floor)"' "$ARTIFACTS/a11y-dwell-chooser.json")" ||
+    fail G-A11Y-DWELL-CHOOSER "the Secondary Click row has no place on screen"
+# shellcheck disable=SC2086
+xdotool mousemove --window "$WID" $dwell_point click 1
+cstate ".input_aids.pointer.click_type == \"secondary\" and ($dwell_popups | length == 0)" "secondary picked" ||
+    fail G-A11Y-DWELL-CHOOSER "clicking Secondary Click did not pick it and close the chooser"
+buttons="$(a11y_buttons)"
+xdotool mousemove --window "$WID" "$a11y_cx" "$a11y_cy"
+a11y_wait "(.buttons | length) == $((buttons + 1)) and .buttons[-1].button == 3" "chosen secondary" ||
+    fail G-A11Y-DWELL-CHOOSER "the dwell after picking Secondary Click did not make one"
+cstate '.input_aids.pointer.click_type == "primary"' "choice spent" ||
+    fail G-A11Y-DWELL-CHOOSER "the chosen click did not return to a single click once used"
+xdotool mousemove --window "$WID" $((a11y_cx - 30)) "$a11y_cy"
+a11y_wait "(.buttons | length) == $((buttons + 2)) and .buttons[-1].button == 1" "single again" ||
+    fail G-A11Y-DWELL-CHOOSER "the next dwell did not make a single click"
+cp "$A11Y_KEYS" "$ARTIFACTS/a11y-dwell-chooser-input.json"
+tuna_gsettings_set "$A11Y_MOUSE" dwell-click-enabled false
+cstate '(.input_aids.pointer.dwell_click | not)' "chooser dwell off" ||
+    fail G-A11Y-DWELL-CHOOSER "dwell-click-enabled false did not apply"
+pass G-A11Y-DWELL-CHOOSER "real clicks open the top bar's chooser and pick Secondary Click; the next dwell makes it once, the one after is a single click"
 
 # Simulated secondary click: a held primary button becomes a secondary
 # click on release; a quick click stays a plain click.
