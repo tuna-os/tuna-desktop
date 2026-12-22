@@ -23,7 +23,7 @@ import time
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-from background_effect_oracle import locate, require, verify  # noqa: E402
+from background_effect_oracle import require, settle, verify  # noqa: E402
 
 
 def main():
@@ -68,6 +68,7 @@ def main():
         subprocess.run([item.replace("{output}", str(path)) for item in capture], check=True, timeout=20)
         with Image.open(path) as image:
             images[name] = image.convert("RGB")
+        return images[name]
 
     result = {"result": "failed", "qualification": "real-wayland-sdr-output-pixels",
               "hdr_precision_qualified": False,
@@ -76,8 +77,8 @@ def main():
     code = 1
     try:
         require(receipt().get("result") == "ready", "consumer did not map real buffers")
-        screenshot("off")
-        rect = locate(images["off"])
+        # The window-open animation scales and fades the first frames.
+        images["off"], rect = settle(lambda: screenshot("off"))
         for operation, name in (
             ("on-pending", "on-pending"), ("child-commit", "on-child-cached"), ("parent-commit", "on"),
             ("unmap", "unmapped"), ("remap", "remapped"),
