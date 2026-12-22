@@ -258,13 +258,13 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
 Remaining differences: a lone window stays full height (niri lets a vertical
 resize shorten it, and has no reset bind here); the dragged window keeps its
 slot until the drop instead of leaving the layout, so both sides of that slot
-name it; dialogs cannot be moved or resized by pointer in scroll mode and
-fixed-size windows without a parent still take a column (niri floats both
-kinds and lets them be dragged); interactive sizes floor at 120×80px; tabbed columns have no drawn
-tab indicator, no click on it and no `default-column-display` option
-([#1667](https://github.com/tuna-os/tuna-desktop/issues/1667)), window height
-presets or `Mod+Ctrl+R` height reset
-([#1666](https://github.com/tuna-os/tuna-desktop/issues/1666)).
+name it; dialogs cannot
+be moved or resized by pointer in scroll mode and fixed-size windows without
+a parent still take a column (niri floats both kinds and lets them be
+dragged); interactive sizes floor at 120×80px; tabbed columns have no
+`default-column-display` or `tab-indicator` options, and a strip without gaps
+draws no tab indicator; there are no window height presets or `Mod+Ctrl+R`
+height reset ([#1666](https://github.com/tuna-os/tuna-desktop/issues/1666)).
 
 ## Gaps against niri 26.04
 
