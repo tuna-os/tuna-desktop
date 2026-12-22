@@ -1197,10 +1197,12 @@ impl WindowManager {
 
     /// Mutter's automatic placement preferences: `center-new-windows`
     /// and the text direction its first-fit and cascade mirror under.
-    /// Applies to windows placed from now on, as in mutter.
+    /// Applies to windows placed from now on, as in mutter. The workspace
+    /// strip mirrors under the same text direction.
     pub fn set_window_placement(&mut self, center_new_windows: bool, right_to_left: bool) {
         self.center_new_windows = center_new_windows;
         self.right_to_left = right_to_left;
+        self.workspace_slide.set_right_to_left(right_to_left);
     }
 
     /// Follow `org.gnome.mutter auto-maximize` live; it decides for
