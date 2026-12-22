@@ -26,7 +26,9 @@
 # --orca runs orca.js instead: GNOME 51's own Orca (screen reader) driven
 # through the dash, app grid, calendar and the Ctrl+Alt+Tab group switcher,
 # with everything it says recorded in DIR/spoken.log (default DIR
-# target/gnome-reference-orca); the reference for G-ORCA-SPEECH gates.
+# target/gnome-reference-orca); the reference for G-ORCA-SPEECH gates. It
+# prints what Orca said at each step, keeps that as DIR/spoken-report.txt,
+# and fails when a step is missing or Orca said nothing.
 # PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").
 set -eu
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -40,7 +42,7 @@ while [ $# -gt 0 ]; do
         --overview-motion) SCRIPT=overview-motion.js; DONE='GREF overview motion done'; shift ;;
         --workspace-motion) SCRIPT=workspace-motion.js; DONE='GREF workspace motion done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,30p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,32p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -61,7 +63,7 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 IMAGE=localhost/tuna-gnome51-reference
 "${podman[@]}" build -q -t "$IMAGE" "$ROOT/tests/gnome-reference" >/dev/null
-rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT/share" "$OUT/spoken.log" "$OUT/speechd" \
+rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT/share" "$OUT/spoken.log" "$OUT/spoken-report.txt" "$OUT/speechd" \
     "$OUT"/*.log
 # The image identity and GNOME package versions behind these frames.
 {
@@ -175,6 +177,61 @@ PY
     printf '::error title=GNOME 51 reference capture::%s stage=%s: %s\n' \
         "$SCRIPT" "${stage:-unknown}" "${error//%/%25}" >&2
 }
+# The steps tests/gnome-reference/orca.js marks in spoken.log, in order
+# (scripts/lib/tuna-orca-speech-tests.py keeps the two lists equal).
+ORCA_STEPS=(overview dash-enter dash-first dash-second dash-close
+    app-grid app-grid-close
+    calendar calendar-tab calendar-arrow calendar-close
+    group-switcher)
+# One GitHub notice from stdin: `notice TITLE`.
+notice() {
+    local text
+    text="$(cat)"
+    text="${text//%/%25}"
+    text="${text//$'\r'/%0D}"
+    text="${text//$'\n'/%0A}"
+    printf '::notice title=GNOME 51 Orca %s::%s\n' "$1" "$text"
+}
+# The report on stdin from step FROM (empty: the start) up to step UNTIL
+# (empty: the end).
+report_part() {
+    awk -v from="$1" -v until="$2" '
+        BEGIN { on = from == "" }
+        from != "" && $0 == "=== " from { on = 1 }
+        until != "" && $0 == "=== " until { on = 0 }
+        on'
+}
+# Publish the recording in the job log, the check summary and the check run's
+# notices. Returns 1 when a step is missing or Orca said nothing.
+publish_orca_report() {
+    local status=0 shown
+    python3 "$ROOT/scripts/lib/tuna-orca-speech.py" report "$OUT/spoken.log" \
+        "${ORCA_STEPS[@]}" >"$OUT/spoken-report.txt" || status=$?
+    # GitHub reads a line as a workflow command even after leading spaces,
+    # so everything but the step headings gets a visible prefix.
+    shown="$(sed '/^=== /!s/^/  | /' "$OUT/spoken-report.txt")"
+    echo "===== BEGIN GNOME 51 Orca recording ====="
+    cat "$OUT/image.txt"
+    printf '%s\n' "$shown"
+    echo "===== END GNOME 51 Orca recording ====="
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        {
+            echo '### GNOME 51 Orca recording'
+            echo '```'
+            cat "$OUT/image.txt"
+            printf '%s\n' "$shown"
+            echo '```'
+        } >>"$GITHUB_STEP_SUMMARY"
+    fi
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        notice versions <"$OUT/image.txt"
+        report_part "" app-grid <<<"$shown" | notice dash
+        report_part app-grid calendar <<<"$shown" | notice "app grid"
+        report_part calendar group-switcher <<<"$shown" | notice calendar
+        report_part group-switcher "" <<<"$shown" | notice "group switcher"
+    fi
+    return "$status"
+}
 # A headless gnome-shell occasionally stalls at startup; one retry.
 if capture gnome-shell.1.log; then
     cp "$OUT/gnome-shell.1.log" "$OUT/gnome-shell.log"
@@ -193,6 +250,10 @@ if ! grep -q "$DONE" "$OUT/gnome-shell.log"; then
     exit 1
 fi
 if [ "$SCRIPT" = orca.js ]; then
+    if ! publish_orca_report; then
+        echo "tuna-gnome-reference: the Orca recording is incomplete; see $OUT/spoken-report.txt" >&2
+        exit 1
+    fi
     echo "tuna-gnome-reference: GNOME 51 Orca session in $OUT/spoken.log ($(grep -c '^=== ' "$OUT/spoken.log" || true) steps)"
     exit 0
 fi

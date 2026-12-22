@@ -15,6 +15,9 @@
 #   datemenu      the date menu open (a popup of the bar's layer surface)
 #   banner        a notification's banner showing
 #   banner-off    the banner still showing, blur-notifications false
+#   osk           the on-screen keyboard showing
+#   osk-off       the keyboard still showing, blur-keyboard false
+#   osk-disabled  the keyboard still showing, the whole blur disabled live
 #   off-again     disabled while the shell runs
 # plus shell-off.offset, the size the compositor log (the shell's
 # WAYLAND_DEBUG=client requests among it) had when the key was set.
@@ -178,7 +181,46 @@ gdbus call --session --dest org.freedesktop.Notifications \
     --object-path /org/freedesktop/Notifications \
     --method org.freedesktop.Notifications.CloseNotification "$notification" >/dev/null
 wait_for "[$BANNERS | select(.blur_region != null)] | length == 0" "banner closed"
+# The on-screen keyboard: as in GNOME, the setting only lets it open; a
+# tap into a focused text field asks for it. GTK 4.24 asks only for touch
+# (gtktext.c gtk_text_click_gesture_released), never for a mouse click, so
+# touch-ui makes the entry client take the pointer for one.
+OSK='.layers[] | select(.namespace == "tuna-osk")'
+ENTRY='.windows[] | select(.app_id == "org.tuna.BlurProbe.Entry")'
+gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+GTK_DEBUG=touch-ui GTK_IM_MODULE=wayland WAYLAND_DISPLAY=tuna-shell-blur \
+    python3 "$BREF/blur-client.py" entry \
+    >"$OUT/shell-entry.log" 2>&1 &
+client=$!
+pids="$pids $client"
+wait_for "[$ENTRY] | length == 1" "osk: the entry window maps"
+xdotool windowfocus --sync "$wid"
+# GTK 4.24 sends show_input_panel after the tap's last commit, and it
+# applies at the next one, which another tap makes: tap until it opens.
+for _ in $(seq 1 10); do
+    sleep 1
+    ! jq -e "[$OSK] | length == 1" "$TUNA_COMPOSITOR_STATE" >/dev/null 2>&1 || break
+    # The entry is in the middle of its window.
+    entry_x="$(jq -r "$ENTRY | .rect[0] + (.rect[2] / 2 | floor)" "$TUNA_COMPOSITOR_STATE")"
+    entry_y="$(jq -r "$ENTRY | .rect[1] + (.rect[3] / 2 | floor)" "$TUNA_COMPOSITOR_STATE")"
+    xdotool mousemove --window "$wid" "$entry_x" "$entry_y" click 1
+done
+wait_for "[$OSK] | length == 1" "osk: tapping the entry opens the keyboard"
+wait_for "[$OSK | select(.blur_region != null)] | length == 1" "osk: tuna-osk commits a region"
+capture osk
+gsettings set org.tuna.shell.blur-my-shell.popup blur-keyboard false
+wait_for "[$OSK | .blur_region] == [null]" "osk-off: the switch removes the region, the keyboard stays"
+capture osk-off
+gsettings reset org.tuna.shell.blur-my-shell.popup blur-keyboard
+wait_for "[$OSK | select(.blur_region != null)] | length == 1" "osk: the region is back with the switch"
+# The whole blur off while the keyboard shows: its region goes too.
 gsettings set org.tuna.shell.blur enabled false
+wait_for "[$OSK | .blur_region] == [null]" "osk-disabled: disabling the blur removes the region, the keyboard stays"
+capture osk-disabled
+gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
+wait_for "[$OSK] | length == 0" "osk: the keyboard closes with the setting"
+kill "$client"
+wait_for ".windows | length == 0" "osk: the entry window is gone"
 wait_for "$PANEL | .blur_region == null"
 capture off-again
 grep -h 'tuna-shell-gtk: shell blur' "$OUT/shell-compositor.log" >"$OUT/shell-blur-states.txt" || true
