@@ -52,13 +52,15 @@ Page_Down/Up binds. The strip's own swipe, arrows and wheel are then
 sideways, and the default workspace swipe, keys and wheel vertical. GNOME's
 sideways workspace swipes above are the exception: they keep a sideways
 slide, so the screen still follows the fingers. The cost is a second slide
-axis, that exception, and a chord that changes meaning with the session
+axis, that exception, and a chord that changes meaning with the layout
 mode.
 
 ## Decision
 
-Choose **B, in scroll mode only**. The floating layout keeps GNOME's
-horizontal slide, 400-unit swipe and key bindings unchanged.
+Choose **B, in scroll mode only**, that is, while
+`org.tuna.shell.wm layout-mode` is `scrolling`. The other two layouts,
+`windowed` and the experimental `mosaic`, keep GNOME's horizontal slide,
+400-unit swipe and key bindings unchanged.
 
 In scroll mode:
 
@@ -137,8 +139,8 @@ renumbers the rest:
   moving a workspace must carry its offset along (`remap_strip_offsets`),
   with the other per-workspace state that `reconcile_dynamic_workspaces`
   remaps. Moving a column leaves the source workspace's offset in place,
-  subject to the usual clamp, and scrolls the target's view only as far as showing the
-  column requires.
+  subject to the usual clamp, and scrolls the target's view only as far as
+  showing the column requires.
 - **GNOME's window-move keys.** Super+Shift+Page_Down/Up no longer moves a
   single window in scroll mode. GNOME's other default accelerators for that
   action take its place. Ctrl+Shift+Alt+Left/Right and Super+Shift with the
@@ -159,9 +161,11 @@ unplug. Until then the vertical stack is one shared list. GNOME's
 
 ## Alternatives
 
-- **Also stack the floating layout vertically.** Rejected: GNOME 51 is that
-  layout's reference.
-- **Add a setting for the slide's axis.** Rejected: the session mode
+- **Also stack the `windowed` and `mosaic` layouts vertically.** Rejected:
+  GNOME 51 is the reference for `windowed`. `mosaic` changes how windows
+  share a workspace, not how workspaces are arranged, and has no strip for a
+  sideways slide to be confused with.
+- **Add a setting for the slide's axis.** Rejected: `layout-mode`
   already selects it, and a setting would double the combinations to test.
 - **Slide vertically for sideways workspace swipes.** Rejected: the screen
   would move across the fingers, the mismatch that rules out option A.
@@ -174,7 +178,7 @@ unplug. Until then the vertical stack is one shared list. GNOME's
 ## Consequences
 
 - `workspace_slide.rs` needs an axis for each motion, chosen by the input
-  that starts it and not by the session mode alone. Drawing, output
+  that starts it and not by the layout mode alone. Drawing, output
   clipping and the state snapshot must all use it, where today a placement
   is a horizontal offset.
 - With the GTK shell running, Super+Shift+Page_Down/Up is one of the
@@ -204,20 +208,20 @@ row P-WM-17 when it lands.
    - Acceptance test: a `workspace_slide.rs` unit test finds the next
      workspace below, one output height plus the gap away, with no
      horizontal offset in scroll mode, and GNOME's horizontal placement
-     unchanged in the floating layout. In scroll mode a sideways swipe keeps
-     the horizontal placement, a key press during it finishes on that axis,
-     and a vertical swipe during its release starts settled on the vertical
-     one. Right-to-left mirrors only the horizontal placement.
+     unchanged in `windowed` and `mosaic`. In scroll mode a sideways swipe
+     keeps the horizontal placement, a key press during it finishes on that
+     axis, and a vertical swipe during its release starts settled on the
+     vertical one. Right-to-left mirrors only the horizontal placement.
    - Lane: `gtk-shell`, `G-SCROLL-VERTICAL-SLIDE`. A switch frozen
      mid-flight in scroll mode reports and draws a vertical offset; the
-     same switch in the floating layout is horizontal.
+     same switch in `windowed` and in `mosaic` is horizontal.
 2. **300-unit swipe.**
    - Acceptance test: 150 units of vertical travel hold the slide halfway
      between two workspaces with `touchpad-swipe` at `niri`. Halfway takes
      200 sideways units, with a horizontal offset and no vertical one, for
      each sideways workspace swipe: under `niri`, four fingers by default,
      three with `strip-swipe-fingers` at `four`, and three and four with
-     `disabled`; three under `gnome`; three in the floating layout. A
+     `disabled`; three under `gnome`; three in `windowed` and `mosaic`. A
      touchscreen swipe in scroll mode of half the output width plus gap does
      the same.
    - Lane: `gtk-shell`. `G-SCROLL-SWIPE` asserts the vertical axis and
@@ -231,7 +235,7 @@ row P-WM-17 when it lands.
      Nothing changes when the column moves up from the first workspace, down
      from the last of a fixed count, or down from the last occupied dynamic
      workspace when it is alone there; with another column beside it, it
-     moves. The floating layout does not consume the chord.
+     moves. `windowed` and `mosaic` do not consume the chord.
    - Lane: `gtk-shell`, `G-SCROLL-COLUMN-TO-WORKSPACE`, with the shell's
      accelerators grabbed.
 4. **Super+Shift+Page_Down/Up moves the workspace.**
@@ -242,8 +246,8 @@ row P-WM-17 when it lands.
      workspace moves up, the last occupied one moves down, or the trailing
      empty one moves up. With a fixed count, the last occupied workspace
      swaps with an empty one below it and stays there, and moving down from
-     the last workspace does nothing. The floating layout still moves only
-     the focused window.
+     the last workspace does nothing. `windowed` and `mosaic` still move
+     only the focused window.
    - The same test file checks that Super+Alt+Left/Right and
      Super+Shift+Alt+Left/Right reach the shell's grab in scroll mode.
    - Lane: `gtk-shell`, `G-SCROLL-MOVE-WORKSPACE`, with the shell's
