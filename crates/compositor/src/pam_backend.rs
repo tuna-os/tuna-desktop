@@ -18,6 +18,7 @@ const POISONED: u8 = 2;
 const TEXT_LIMIT: usize = 4096;
 static LIVE: OnceLock<Option<Backend>> = OnceLock::new();
 static LIVE_FINGERPRINT: OnceLock<Option<Backend>> = OnceLock::new();
+static LIVE_SMARTCARD: OnceLock<Option<Backend>> = OnceLock::new();
 
 type Factory = Arc<
     dyn Fn(Identity, String, String, Duration, Cancellation) -> io::Result<Supervisor>
@@ -319,7 +320,7 @@ impl Drop for OwnerGuard {
 }
 impl Backend {
     pub fn shutdown_live() {
-        for live in [&LIVE, &LIVE_FINGERPRINT] {
+        for live in [&LIVE, &LIVE_FINGERPRINT, &LIVE_SMARTCARD] {
             if let Some(Some(backend)) = live.get() {
                 backend.shutdown();
             }
@@ -336,6 +337,11 @@ impl Backend {
     /// it has its own stable creator and admission.
     pub fn live_fingerprint() -> Option<Self> {
         Self::live_in(&LIVE_FINGERPRINT, crate::gdm_reauth::Reauth::fingerprint)
+    }
+    /// The smart-card owner. It never runs beside the password (they share
+    /// the runtime's Slot), but GDM verifies it on `gdm-smartcard`.
+    pub fn live_smartcard() -> Option<Self> {
+        Self::live_in(&LIVE_SMARTCARD, crate::gdm_reauth::Reauth::smartcard)
     }
     fn live_in(
         cell: &'static OnceLock<Option<Backend>>,

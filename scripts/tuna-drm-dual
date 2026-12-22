@@ -68,6 +68,11 @@ the compositor's state document:
                     daily-driver cutline, Mutter's lid-is-closed). A root
                     handle-lid-switch block inhibitor keeps logind from
                     suspending the runner meanwhile.
+  D-A11Y-DWELL-OUTPUT with hover click on, resting the pointer on A and then
+                    on B maps GNOME's pie timer on that output, centred on
+                    the pointer, and clicks once each; in gesture mode the
+                    cursor drawn on B is the crosshair while the direction is
+                    read, and staying still clicks nothing (P-A11Y-07)
 Each assertion line ("<ID> pass|fail <detail>") is appended to FILE
 (default DIR/assertions.txt), which the parity ledger reads with
 drm-smoke's. Needs root (sudo) for modprobe, configfs, seatd, uinput and
@@ -1235,6 +1240,54 @@ def run(args):
                f"{A} as the built-in panel beside {B}: the uinput lid switch closed turned {A}'s CRTC off in the "
                f"kernel with {B} alone at the origin as primary; opened, {A} relit at the origin with {B} at {wa}, "
                f"as before; logind {'held off by a handle-lid-switch inhibitor' if logind else 'not running'}")
+
+        # D-A11Y-DWELL-OUTPUT: hover click's pie timer and crosshair on the
+        # pointer's output, the secondary one included.
+        gate[0] = "D-A11Y-DWELL-OUTPUT"
+        a11y_mouse = "org.gnome.desktop.a11y.mouse"
+        # Long enough for the state to show each timeout while it runs.
+        gsettings(a11y_mouse, "dwell-time", "2.0")
+        gsettings(a11y_mouse, "dwell-mode", "window")
+        start_session("dwell")
+        wait_state("dwell outputs", lambda s: dual.check_outputs(s, side_by_side))
+        open_client("P", B)
+
+        def aids():
+            return (state().get("input_aids") or {}).get("pointer") or {}
+
+        def pie_gone():
+            return all(layer.get("namespace") != dual.PIE_NAMESPACE for layer in state().get("layers", []))
+
+        gsettings(a11y_mouse, "dwell-click-enabled", "true")
+        wait_for("hover click reaches the compositor", lambda: aids().get("dwell_click"))
+        pies = {}
+        for name in (A, B):
+            before = aids()["dwell_clicks"]
+            point_into(name)
+            wait_state(f"pie timer on {name}", lambda s: dual.check_pie(s, name))
+            pies[name] = json.loads((out / f"state-pie-timer-on-{name}.json").read_text())["pointer_position"]
+            wait_for(f"the dwell on {name} clicks once and its pie timer ends",
+                     lambda: aids().get("dwell_clicks") == before + 1 and pie_gone())
+        gsettings(a11y_mouse, "dwell-mode", "gesture")
+        wait_for("gesture mode reaches the compositor", lambda: aids().get("dwell_gesture"))
+        before = aids()["dwell_clicks"]
+        # Off B and back: a dwell needs motion first.
+        point_into(A)
+        point_into(B)
+        wait_state(f"gesture crosshair on {B}", lambda s: dual.check_gesture_crosshair(s, B))
+        wait_for("the gesture ends and the cursor is the client's again",
+                 lambda: aids().get("gesture") is False
+                 and (state().get("cursor") or {}).get("source") != "gesture")
+        if aids()["dwell_clicks"] != before:
+            raise GateFailure("a gesture that never moved clicked")
+        for key in ("dwell-click-enabled", "dwell-mode", "dwell-time"):
+            subprocess.run(["gsettings", "reset", a11y_mouse, key], env=env, check=True)
+        close_clients()
+        stop_session()
+        record("D-A11Y-DWELL-OUTPUT", True,
+               f"resting the pointer on {A} at {pies[A]} and on {B} at {pies[B]} mapped the pie timer on that "
+               f"output, centred there, and clicked once each; in gesture mode the cursor on {B} was the "
+               "crosshair while the direction was read, and no movement clicked nothing")
     except GateFailure as error:
         record(gate[0], False, str(error))
     except Exception as error:  # noqa: BLE001 - the harness failure is the gate's

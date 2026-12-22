@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 FRACTIONAL_DENOMINATOR = 120
 # tuna_shell_control::SCREENSHOT_NAMESPACE, the screenshot UI's layers.
 SCREENSHOT_NAMESPACE = "tuna-screenshot-ui"
+PIE_NAMESPACE = "tuna-pointer-a11y"
 # The marker client's colour (magenta, which the desktop never shows) and
 # how much of a capture it must cover: at least MARKER_MIN_SHARE of the
 # output showing it, at most MARKER_MAX_SHARE of one that does not.
@@ -642,4 +643,36 @@ def check_overview_swipe_right_to_left(state, home, rest_x):
     x = card_x(state, home)
     if x is None or x <= rest_x:
         problems.append(f"workspace {home}'s card is at {x}, not right of {rest_x}")
+    return problems
+
+
+def check_pie(state, output, threshold=10):
+    """GNOME's pie timer is a layer on the pointer's output, centred on
+    where the dwell began: at most `threshold` (the dwell-threshold
+    default) from the pointer, or the dwell would have been cancelled."""
+    problems = check_popup_on(state, output, PIE_NAMESPACE)
+    pos = state.get("pointer_position")
+    if not pos:
+        return problems + ["no pointer position"]
+    for layer in state.get("layers", []):
+        if layer.get("namespace") == PIE_NAMESPACE:
+            x, y, w, h = layer["rect"]
+            # One pixel for rounding the position to the layer's margins.
+            if math.hypot(x + w / 2 - pos[0], y + h / 2 - pos[1]) > threshold + 1:
+                problems.append(f"the pie timer at {layer['rect']} is not centred on the pointer at {pos}")
+    return problems
+
+
+def check_gesture_crosshair(state, output):
+    """While hover click reads a gesture's direction on `output`, the
+    drawn cursor is the gesture's crosshair, not a client's."""
+    problems = []
+    if not ((state.get("input_aids") or {}).get("pointer") or {}).get("gesture"):
+        problems.append("no gesture is being read")
+    cursor = state.get("cursor") or {}
+    if (cursor.get("name"), cursor.get("source")) != ("crosshair", "gesture"):
+        problems.append(f"the cursor is {cursor.get('name')} from {cursor.get('source')}, not the gesture's crosshair")
+    pos = state.get("pointer_position")
+    if not pos or output_overlapping_most([pos[0], pos[1], 1, 1], state) != output:
+        problems.append(f"the pointer at {pos} is not on {output}")
     return problems

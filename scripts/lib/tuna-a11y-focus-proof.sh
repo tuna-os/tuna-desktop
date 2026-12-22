@@ -340,6 +340,13 @@ shell_stable_gate() {
         [ "$shell_allowed" = 1 ] ||
             fail G-SHELL-STABLE "the deliberate accessibility-menu restart logged $shell_allowed shell exits, not one"
     fi
+    if [ -n "${QS_RESTART_TO:-}" ]; then
+        qs_shell_exits="$(tail -c +"$((QS_RESTART_FROM + 1))" "$LOG" |
+            head -c "$((QS_RESTART_TO - QS_RESTART_FROM))" | grep -c ShellExited || true)"
+        [ "$qs_shell_exits" = 1 ] ||
+            fail G-SHELL-STABLE "the deliberate Quick Settings restart logged $qs_shell_exits shell exits, not one"
+        shell_allowed=$((shell_allowed + qs_shell_exits))
+    fi
     # G-EXTENSIONS-CRASH-GUARD's deliberate kill (#1900).
     if [ -n "${EXT_GUARD_TO:-}" ]; then
         guard_exits="$(tail -c +"$((EXT_GUARD_FROM + 1))" "$LOG" |
