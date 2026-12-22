@@ -2,13 +2,16 @@
 """Self-test for scripts/tuna-site (docs/site.md): artifact selection and
 extraction, the data each section reads, and a build that degrades to
 "No current capture" for every missing artifact instead of failing."""
+import datetime
 import importlib.machinery
 import importlib.util
 import json
 import tempfile
 import unittest
+import urllib.error
 import zipfile
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/tuna-site"
@@ -106,10 +109,21 @@ class Fetch(unittest.TestCase):
 
         def get(path):
             calls.append(path)
+            query = parse_qs(urlsplit(path).query)
+            size, page = int(query["per_page"][0]), int(query.get("page", ["1"])[0])
+            self.assertLessEqual(size, 100, "the API's largest page")
+
+            def one_page(rows):
+                return rows[(page - 1) * size:page * size]
             if "/workflows/" in path:
-                return {"workflow_runs": runs}
+                # A search by creation date serves its first 1000 runs only.
+                # A run without created_at is a new one.
+                since, _, until = query["created"][0].removeprefix(">=").partition("..")
+                return {"workflow_runs": one_page([
+                    run for run in runs
+                    if since <= run.get("created_at", "9999")[:10] <= (until or "9999")][:1000])}
             run_id = int(path.split("/runs/")[1].split("/")[0])
-            return {"artifacts": artifacts.get(run_id, [])}
+            return {"artifacts": one_page(artifacts.get(run_id, []))}
         return get, calls
 
     def test_newest_run_with_an_unexpired_artifact_wins(self):
@@ -120,6 +134,100 @@ class Fetch(unittest.TestCase):
         run, artifact = S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")
         self.assertEqual((run["id"], artifact["id"]), (1, 10))
         self.assertIn("branch=main&status=success", calls[0])
+
+    def test_skipped_nightlies_do_not_hide_a_retained_artifact(self):
+        # A nightly that ci.yml skips, and a light push, succeed without
+        # artifacts; overview-demo is kept 90 days, so the run holding it may
+        # be behind more than one page of them.
+        for newer in (90, 99, 100, 250):
+            with self.subTest(newer=newer):
+                runs = [main_run(n, "schedule" if n % 9 == 0 else "push") for n in range(newer + 1, 0, -1)]
+                get, _ = self.fake_api(runs, {1: [{"id": 10, "name": "overview-demo", "expired": False}]})
+                run, _ = S.newest_artifact(get, "o/r", "ci.yml", "overview-demo")
+                self.assertEqual(run and run["id"], 1)
+
+    def test_the_search_stops_at_the_artifact_and_at_the_end_of_history(self):
+        runs = [main_run(n) for n in range(250, 0, -1)]
+        get, calls = self.fake_api(runs, {250: [{"id": 10, "name": "gtk-shell", "expired": False}]})
+        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")[0]["id"], 250)
+        self.assertEqual(len(calls), 2, "the newest run holds it: one page of runs, one of artifacts")
+        get, calls = self.fake_api(runs, {})
+        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell"), (None, None))
+        self.assertEqual(sum("/workflows/" in c for c in calls), 3 + self.OLDER_WINDOWS)
+
+    # Searches a missing artifact adds to the one for the newest runs.
+    OLDER_WINDOWS = 17
+    TODAY = datetime.date(2026, 12, 22)
+
+    def test_only_runs_that_can_still_hold_an_artifact_are_listed(self):
+        # 90 days of retention, counted from a re-run up to 30 days later.
+        get, calls = self.fake_api([], {})
+        S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell", S.run_windows(self.TODAY))
+        created = [parse_qs(urlsplit(c).query)["created"][0] for c in calls]
+        self.assertEqual(len(created), 1 + self.OLDER_WINDOWS)
+        # The newest is open: a run created while fetch runs still counts.
+        self.assertEqual(created[0], ">=2026-12-16")
+        # Every day back to the oldest is in exactly one search.
+        newer = datetime.date(2026, 12, 16)
+        for window in created[1:]:
+            since, until = map(datetime.date.fromisoformat, window.split(".."))
+            self.assertEqual(until, newer - datetime.timedelta(days=1))
+            self.assertLessEqual(since, until)
+            newer = since
+        self.assertEqual(newer, datetime.date(2026, 8, 24))
+
+    def history(self, per_day):
+        """PER_DAY runs on each of the 121 days a run can hold an artifact, newest first."""
+        days = [self.TODAY - datetime.timedelta(days=n) for n in range(121)]
+        return [main_run(len(days) * per_day - n, created_at=f"{days[n // per_day]}T12:00:00Z")
+                for n in range(len(days) * per_day)]
+
+    def test_an_artifact_behind_more_runs_than_one_search_serves_is_found(self):
+        runs = self.history(12)
+        self.assertGreater(len(runs), 1000)
+        for holder in (1, len(runs) - 1000):
+            with self.subTest(holder=holder):
+                get, _ = self.fake_api(runs, {holder: [{"id": 10, "name": "overview-demo", "expired": False}]})
+                run, _ = S.newest_artifact(get, "o/r", "ci.yml", "overview-demo", S.run_windows(self.TODAY))
+                self.assertEqual(run and run["id"], holder)
+
+    def test_a_missing_artifact_does_not_spend_the_requests_of_a_newer_one(self):
+        # Every run of the retained history takes a request: more than
+        # GITHUB_TOKEN allows in an hour. What newer runs hold is fetched first.
+        runs = self.history(12)
+        get, calls = self.fake_api(runs, {len(runs) - 200: [{"id": 10, "name": "overview-demo", "expired": False}]})
+
+        def spend():
+            if len(calls) >= 1000:
+                raise urllib.error.URLError("rate limit exceeded")
+
+        def limited(path):
+            spend()
+            return get(path)
+
+        def fetch_zip(_artifact, path):
+            spend()
+            write_zip(path, {"assertions.txt": "x"})
+        with tempfile.TemporaryDirectory() as tmp:
+            sources = S.fetch(Path(tmp), "o/r", None, get=limited, fetch_zip=fetch_zip, today=self.TODAY)
+        self.assertEqual(sources["overview-demo"].get("run_id"), len(runs) - 200)
+        self.assertEqual(set(sources), set(S.ARTIFACTS))
+        self.assertIn("rate limit", sources["gtk-shell"]["missing"])
+
+    def test_an_artifact_behind_a_page_of_the_runs_others_is_found(self):
+        listed = [{"id": n, "name": f"other-{n}", "expired": False} for n in range(100)]
+        get, _ = self.fake_api([main_run(1)], {1: listed + [{"id": 200, "name": "gtk-shell", "expired": False}]})
+        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")[1]["id"], 200)
+
+    def test_missing_artifacts_do_not_list_the_same_runs_again(self):
+        # GITHUB_TOKEN allows 1000 requests an hour; a search for a missing
+        # artifact reads every retained run.
+        get, calls = self.fake_api([main_run(n) for n in range(150, 0, -1)], {})
+        with tempfile.TemporaryDirectory() as tmp:
+            S.fetch(Path(tmp), "o/r", None, get=get)
+        self.assertEqual(len(calls), len(set(calls)))
+        workflows = {workflow for workflow, _, _ in S.ARTIFACTS.values()}
+        self.assertEqual(len(calls), 150 + (2 + self.OLDER_WINDOWS) * len(workflows))
 
     def test_no_run_holds_it(self):
         get, _ = self.fake_api([main_run(1)], {1: [{"id": 5, "name": "other", "expired": False}]})
@@ -140,7 +248,8 @@ class Fetch(unittest.TestCase):
         artifacts = {run["id"]: [{"id": run["id"] * 10, **held}] for run in others}
         get, calls = self.fake_api(others, artifacts)
         self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell"), (None, None))
-        self.assertEqual(len(calls), 1, "no artifact of another repository's run is even listed")
+        self.assertFalse([c for c in calls if "/artifacts" in c],
+                         "no artifact of another repository's run is even listed")
         artifacts[1] = [{"id": 10, **held}]
         get, _ = self.fake_api(others + [main_run(1)], artifacts)
         run, artifact = S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")

@@ -354,7 +354,7 @@ its own exemptions:
 | Gate | Rule |
 |---|---|
 | Last release | The last tag has its GitHub Release. A final `vX.Y.Z` ends the automatic track; the next series is a maintainer's call. |
-| Green `main` | The candidate is the newest `main` commit with a successful nested-stress run (`stress.yml`, nightly or dispatched) whose latest `ci` run (push, nightly or dispatched) succeeded with `ci-gate` green, as [ADR 0008](adr/0008-v1-beta-track-and-release-scope.md) requires. |
+| Green `main` | The candidate is the newest `main` commit with a successful nested-stress run (`stress.yml`, nightly or dispatched) whose latest full `ci` run (push, nightly or dispatched) succeeded with `ci-gate` green and no failed `ci` run after it, as [ADR 0008](adr/0008-v1-beta-track-and-release-scope.md) requires. A full run is one whose `parity-ledger` passed; a batched light push and a skipped nightly are not. |
 | Something to ship | A first-parent commit since the last tag changes `crates/`, `share/`, `packaging/`, `third-party/`, `Cargo.toml`, `Cargo.lock` or `scripts/tuna-release` (Markdown, `tests/` and `benches/` do not count) and has neither the `release:skip` label nor a `Release: skip` trailer. |
 | Visual review | `docs/reviews/<tag>.md` exists at the candidate with no `TBD`, as `scripts/tuna-release` requires. |
 | Package | `scripts/tuna-release` (no `--allow-dirty`) builds the `.deb` from the candidate with the tag set locally; `scripts/check-release-package`, `scripts/check-deb-clean-install` on `ubuntu:26.04` and every binary's `--version` must pass. |
