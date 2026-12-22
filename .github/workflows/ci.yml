@@ -4618,15 +4618,14 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    # sound-feedback-report is report-only until V-SOUND-FEEDBACK is promoted.
-    needs: [select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, sound-feedback-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and all(to_entries[] | select(.key != "sound-feedback-report"); .value.result == "success" or .value.result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and all(.[]; .result == "success" or .result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset

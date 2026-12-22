@@ -1064,7 +1064,8 @@ class WorkflowSync(unittest.TestCase):
         # Every run but a cancelled (superseded) one: failed and skipped jobs
         # still reach the gate.
         self.assertEqual(gate.get("if"), "${{ !cancelled() }}")
-        self.assertEqual(set(self.needs(gate)), set(self.jobs) - {"ci-gate", "pr-gate"})
+        # sound-feedback-report is report-only and never fails, so the gate does not wait for it.
+        self.assertEqual(set(self.needs(gate)), set(self.jobs) - {"ci-gate", "pr-gate", "sound-feedback-report"})
 
     def test_no_lane_scripts_are_not_run_by_a_lane(self):
         # NO_LANE promises that editing a listed tool cannot change a lane's

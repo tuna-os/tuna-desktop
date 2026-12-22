@@ -659,7 +659,6 @@ class Workflow(unittest.TestCase):
             self.assertFalse(passes('true', result), result)
         self.assertFalse(passes('true', 'success', core_apps_leg='failure'))
         self.assertFalse(passes('true', 'success', core_apps_image='cancelled'))
-        self.assertTrue(passes('true', 'success', sound_feedback_report='failure'))
 
     def test_sound_feedback_report_covers_every_report_only_gate(self):
         job = self.jobs['sound-feedback-report']
