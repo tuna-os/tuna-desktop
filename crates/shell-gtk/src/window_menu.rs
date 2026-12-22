@@ -77,7 +77,7 @@ pub fn rows(req: &WindowMenuRequest) -> Vec<Row> {
         rows.push(row(
             "Float Above Mosaic",
             Item::Action(WindowAction::ToggleMosaicFloat),
-            !req.maximized,
+            req.mosaic_can_toggle,
             floated,
         ));
     }
@@ -320,26 +320,35 @@ mod tests {
             workspace_left: left,
             workspace_right: true,
             mosaic_floated: None,
+            mosaic_can_toggle: false,
         }
     }
 
     #[test]
     fn mosaic_windows_offer_float_above_mosaic() {
-        let float = |mosaic_floated, maximized| {
+        let float = |mosaic_floated, mosaic_can_toggle| {
             let req = WindowMenuRequest {
                 mosaic_floated,
-                ..req(maximized, false)
+                mosaic_can_toggle,
+                ..req(false, false)
             };
             rows(&req)
                 .into_iter()
                 .find(|r| r.item == Some(Item::Action(WindowAction::ToggleMosaicFloat)))
         };
         assert_eq!(float(None, false), None, "GNOME's menu without Mosaic");
-        let tiled = float(Some(false), false).unwrap();
+        let tiled = float(Some(false), true).unwrap();
         assert_eq!(tiled.label, "Float Above Mosaic");
         assert!(tiled.sensitive && !tiled.checked);
-        assert!(float(Some(true), false).unwrap().checked);
-        assert!(!float(Some(false), true).unwrap().sensitive, "maximized");
+        let floated = float(Some(true), true).unwrap();
+        assert!(floated.sensitive && floated.checked);
+        // Maximized, fullscreen or tiled to an edge: the compositor would
+        // refuse, so the row is greyed out, not a silent no-op.
+        for state in [false, true] {
+            let held = float(Some(state), false).unwrap();
+            assert!(!held.sensitive);
+            assert_eq!(held.checked, state);
+        }
     }
 
     #[test]

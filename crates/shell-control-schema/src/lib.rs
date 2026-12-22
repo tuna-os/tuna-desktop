@@ -381,7 +381,8 @@ impl ProtocolVersion {
     /// `WindowAction` (the optional quarter-tiling keys, #1644).
     /// Positional postcard peers must ship together.
     /// `0.88` appends `ToggleMosaicFloat` to `WindowAction` and
-    /// `mosaic_floated` to `WindowMenu` (Mosaic's float/tile toggle, #2038).
+    /// `mosaic_floated` and `mosaic_can_toggle` to `WindowMenu` (Mosaic's
+    /// float/tile toggle, #2038).
     /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
@@ -1747,6 +1748,9 @@ pub enum Message {
         /// Whether the user floated it above the Mosaic tiling; `None`
         /// when it has no part in one (Mosaic off, a dialog). Since 0.88.
         mosaic_floated: Option<bool>,
+        /// Whether `ToggleMosaicFloat` would act on it now: not while it is
+        /// maximized, fullscreen or tiled to an edge. Since 0.88.
+        mosaic_can_toggle: bool,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
     /// the overview; the shell shows GNOME's switcher popup. Sits last.

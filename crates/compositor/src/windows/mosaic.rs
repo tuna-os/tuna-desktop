@@ -332,18 +332,20 @@ impl WindowManager {
         .then(|| self.mosaic.floated.contains(&id))
     }
 
+    /// Whether [`Self::toggle_mosaic_float`] would act on `id`: not while it
+    /// is maximized, fullscreen or tiled to an edge.
+    pub fn mosaic_can_toggle(&self, id: u64) -> bool {
+        self.mosaic_floated(id).is_some() && self.windows[&id].layout == WindowLayout::Floating
+    }
+
     /// Take `id` out of the tiling, floating where it is at its own size,
-    /// or put it back in its place in the order (#2038). Only a window that
-    /// is neither maximized, fullscreen nor tiled to an edge.
+    /// or put it back in its place in the order (#2038), if
+    /// [`Self::mosaic_can_toggle`].
     pub(super) fn toggle_mosaic_float(&mut self, state: &State, id: u64) -> bool {
-        let Some(floated) = self.mosaic_floated(id) else {
-            return false;
-        };
-        if self.windows[&id].layout != WindowLayout::Floating {
+        if !self.mosaic_can_toggle(id) {
             return false;
         }
-        if floated {
-            self.mosaic.floated.remove(&id);
+        if self.mosaic.floated.remove(&id) {
             return true;
         }
         self.mosaic.floated.insert(id);

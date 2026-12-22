@@ -7795,6 +7795,7 @@ impl Runtime {
                     workspace_left: self.manager.workspace_left_of(window),
                     workspace_right: self.manager.workspace_right_of(window),
                     mosaic_floated: self.manager.mosaic_floated(window),
+                    mosaic_can_toggle: self.manager.mosaic_can_toggle(window),
                 });
         }
         if !self.control.overview_open() {

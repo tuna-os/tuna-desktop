@@ -11031,6 +11031,46 @@ fn mosaic_float_toggle_takes_a_window_out_of_the_tiling_and_back() {
     assert_eq!(f.manager.geometry(f.id_b), tile_b);
 }
 
+/// Mosaic (experiment, #2038): the window menu's sensitivity and the toggle
+/// agree in every layout: only a window at its own geometry toggles.
+#[test]
+fn mosaic_float_is_offered_only_where_the_toggle_works() {
+    use tuna_shell_control::WindowAction::{
+        ToggleFullscreen, ToggleMaximize, ToggleMosaicFloat, ToggleTiledLeft, ToggleTiledTopRight,
+    };
+    let mut f = layout_windows();
+    let id = f.id_a;
+    assert!(!f.manager.mosaic_can_toggle(id), "Mosaic is off");
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    for floated in [false, true] {
+        assert!(f.manager.mosaic_can_toggle(id));
+        for layout in [
+            ToggleMaximize,
+            ToggleFullscreen,
+            ToggleTiledLeft,
+            ToggleTiledTopRight,
+        ] {
+            let act = |f: &mut Fixture, action| {
+                let done = f.manager.window_action(&mut f.comp.state, id, action);
+                f.manager.reconcile(&mut f.comp.state);
+                done
+            };
+            assert!(act(&mut f, layout), "{layout:?}");
+            assert!(!f.manager.mosaic_can_toggle(id), "{layout:?}");
+            assert!(!act(&mut f, ToggleMosaicFloat), "{layout:?}");
+            assert_eq!(f.manager.mosaic_floated(id), Some(floated), "{layout:?}");
+            assert!(act(&mut f, layout), "undo {layout:?}");
+            assert!(f.manager.mosaic_can_toggle(id), "undo {layout:?}");
+        }
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, id, ToggleMosaicFloat));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.mosaic_floated(id), Some(!floated));
+    }
+}
+
 /// Mosaic (experiment, #2038): a shrunk window gets its own size back when
 /// it is floated, inside the work area, and the rest grow into its room.
 #[test]

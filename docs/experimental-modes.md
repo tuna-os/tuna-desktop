@@ -73,8 +73,8 @@ The same action tiles the window again.
 - Tiled again, it takes its old place in the window order.
 - `new-workspace` never moves it, and does not count it when deciding
   whether another window is alone on its workspace.
-- A maximized, fullscreen or edge-tiled window cannot be toggled. Dialogs
-  already float.
+- A maximized, fullscreen or edge-tiled window cannot be toggled, and its
+  menu row is greyed out. Dialogs already float.
 - The choice lasts until the window closes.
 
 ### What GNOME designed

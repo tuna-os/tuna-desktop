@@ -199,7 +199,8 @@ before decoding.
   `ToggleTiledTopRight`, `ToggleTiledBottomLeft` and `ToggleTiledBottomRight`
   (peers >=87, #1644).
 - Mosaic float toggle (0.88): appends `WindowAction::ToggleMosaicFloat` and
-  `Message::WindowMenu::mosaic_floated` (peers >=88, #2038).
+  `Message::WindowMenu`'s `mosaic_floated` and `mosaic_can_toggle`
+  (peers >=88, #2038).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
