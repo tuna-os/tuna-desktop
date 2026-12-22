@@ -587,8 +587,10 @@ gtk-shell	modal-dim/assertions.txt	MD-OVERLAP
 gtk-shell	modal-dim/assertions.txt	MD-PREFERENCE
 gtk-shell	modal-dim/assertions.txt	MD-UNDIM
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ARRANGE
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-COVER-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-NEW-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ORDER
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-OVERFLOW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-RELAYOUT

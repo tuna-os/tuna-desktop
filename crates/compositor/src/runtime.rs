@@ -7181,6 +7181,8 @@ impl Runtime {
             self.state.protocols.idle_notifier.next_deadline(),
             self.orca.next_deadline(),
             self.manager.workspace_lease_deadline(),
+            // Mosaic's debounced moves between workspaces (#2177).
+            self.manager.mosaic_deadline(),
             // Mutter's 3 s from hidden to suspended (#503).
             self.manager.suspend_deadline(),
             // The wallpaper is looked at again only as it is drawn: while
@@ -7429,6 +7431,14 @@ impl Runtime {
             );
         }
         self.manager.reconcile(&mut self.state);
+        // Not under an overview drag, whose drop targets are workspaces.
+        if self.overview_drag.is_none()
+            && self
+                .manager
+                .run_mosaic_timers(&mut self.state, Instant::now())
+        {
+            self.active_at = Instant::now();
+        }
         crate::grid_trace::stage(&self.state, "reconciled");
         // mutter's startup_sequence_timeout: the busy cursor ends with
         // the last pending launch, and that frame is drawn.
@@ -8617,8 +8627,19 @@ impl Runtime {
             }
             // Mosaic (experiment) follows its key; scroll mode wins while on.
             let mosaic = raw.mosaic.unwrap_or(false);
-            if mosaic != self.manager.mosaic_enabled() {
+            let overflow = raw
+                .mosaic_overflow
+                .as_deref()
+                .map(crate::windows::MosaicOverflow::from_nick)
+                .unwrap_or_default();
+            if (mosaic, overflow)
+                != (
+                    self.manager.mosaic_enabled(),
+                    self.manager.mosaic_overflow(),
+                )
+            {
                 self.manager.set_mosaic(mosaic);
+                self.manager.set_mosaic_overflow(overflow);
                 self.active_at = now;
                 self.publish_state();
             }
