@@ -564,7 +564,10 @@ shell blur off), G-BLUR-APPS (blurred, under 16, once
 G-BLUR-APPS-LIST (sharp off the whitelist, blurred with `enable-all`,
 sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
 `brightness` 0.5 darkens the blurred backdrop by more than 30 grey levels;
-`sigma` 30 blurs with radius 60).
+`sigma` 30 blurs with radius 60). G-BLUR-APPS-PIPELINE gives the
+applications part a half-red pipeline of its own, live: red leads green by
+more than 60 behind the window, and by under 10 before it and with a
+pipeline that does not exist.
 
 `scripts/tuna-gtk-shell-proof --color-filter-only --artifacts DIR` maps a
 window of three bands (red, green, blue) and reads them back from the
