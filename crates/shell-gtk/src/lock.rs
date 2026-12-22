@@ -2079,14 +2079,16 @@ mod auth_transport_ui_tests {
 
     /// Login Options (#366): hidden without a choice, lists the smart card
     /// when it is offered; choosing it asks for the PIN in an empty entry
-    /// that nothing typed before it reaches, and Escape closes the menu.
+    /// that nothing typed before it reaches.
+    ///
+    /// GTK runs on one thread of a process, so this runs only where
+    /// `scripts/tuna-auth-no-replay-gtk-proof` admits it, alone.
     #[test]
-    #[ignore = "requires admitted Xvfb GTK proof"]
     fn actual_gtk_login_options_choose_the_smart_card() {
-        assert!(
-            std::env::var_os("TUNA_REQUIRE_AUTH_PROMPT_GTK").is_some(),
-            "dedicated admission required"
-        );
+        if std::env::var_os("TUNA_REQUIRE_AUTH_PROMPT_GTK").is_none() {
+            eprintln!("Login Options GTK test: not admitted, skipped");
+            return;
+        }
         gtk::init().expect("actual GTK display required");
         crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
             false, false, 1.0,

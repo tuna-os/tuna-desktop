@@ -38,7 +38,7 @@ def prove(case,gate,outdir,scope):
   for variable,dirname in [('HOME','home'),('XDG_RUNTIME_DIR','runtime'),('XDG_CONFIG_HOME','config'),('XDG_DATA_HOME','data'),('XDG_CACHE_HOME','cache')]:
    directory=private/dirname;directory.mkdir(mode=0o700);env[variable]=str(directory)
   env.update(GDK_BACKEND='x11',**{gate:'1'})
-  argv=['dbus-run-session','--','xvfb-run','-a',str(binary),case,'--exact','--ignored','--test-threads=1','--nocapture']
+  argv=['dbus-run-session','--','xvfb-run','-a',str(binary),case,'--exact','--include-ignored','--test-threads=1','--nocapture']
   receipt={'source':source,'source_identity':source_identity,'run_identity':run_identity,'build_admission':admission,'cargo_artifact':rows[0],'argv':argv,'scope':scope}
   result=lifetime.bounded_command(argv,out/'output.txt',time.monotonic()+30,env=env)
   receipt['process']=result

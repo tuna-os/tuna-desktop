@@ -3,9 +3,10 @@
 //! `Gdm.Client.open_reauthentication_channel`, then the channel's
 //! `UserVerifier`). When GDM started the session, the lock screen's PAM
 //! conversations run in GDM's session worker on GDM's own services
-//! (`gdm-password`, `gdm-fingerprint`, `gdm-smartcard`), so the system's PAM policy applies
-//! to an unlock exactly as it applies to a login. Without GDM the private
-//! helper ([`crate::pam_backend`]) runs the `tuna-lock` services as before.
+//! (`gdm-password`, `gdm-fingerprint`, `gdm-smartcard`), so the system's
+//! PAM policy applies to an unlock exactly as it applies to a login. Without
+//! GDM the private helper ([`crate::pam_backend`]) runs the `tuna-lock`
+//! services as before.
 //!
 //! Selection ([`select`]): an opened channel is used. When none opens,
 //! a session GDM started (its logind `Service` is a `gdm-*` PAM service)

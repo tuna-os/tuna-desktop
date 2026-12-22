@@ -822,6 +822,8 @@ impl AuthMachine {
                 self.query = None;
                 self.deferred = None;
                 self.ready_answer = None;
+                // Whatever the PIN check found, it is over.
+                self.smartcard_in_progress = false;
                 (std::mem::take(&mut self.password_problem), self.legacy)
             }
             AuthService::Fingerprint => {
@@ -832,7 +834,9 @@ impl AuthMachine {
                 )
             }
         };
-        if std::mem::take(&mut self.smartcard_unavailable) {
+        // Only on the card's own result: fingerprint may end between the
+        // card's Unavailable and its Denied, while the card still retires.
+        if service == AuthService::Smartcard && std::mem::take(&mut self.smartcard_unavailable) {
             // No card service here (sssd refused it, the setting went off):
             // GNOME leaves such a prompt dead until another mechanism is
             // chosen; take the password, which always works, and say so.
@@ -1257,10 +1261,11 @@ impl AuthMachine {
     }
 
     /// authServices.js `_verificationFailed`, then authPrompt.js
-    /// `_onVerificationFailed`: clear the entry, reopen it if the host may
-    /// retry (the unlock screen always may) a password, wiggle it if the password
-    /// service was asking, and reset once queued messages are read: soft
-    /// to begin again, or for good when the host is done trying.
+    /// `_onVerificationFailed`: clear the entry, reopen it at once for a
+    /// password the host may retry (the unlock screen always may), wiggle it
+    /// if the selected mechanism was asking, and reset once queued messages
+    /// are read: soft to begin again, or for good when the host is done
+    /// trying.
     fn verification_failed(&mut self, host: &dyn Host, service: AuthService) {
         self.filter_service_messages(host, service, MessageKind::Error);
         let was_querying = service == self.selected && self.queried;
@@ -1827,6 +1832,60 @@ mod tests {
             m.view().message,
             Some((SMARTCARD_FAILED.to_owned(), MessageKind::Error))
         );
+    }
+
+    #[test]
+    fn a_fingerprint_result_never_takes_the_unavailable_cards_fallback() {
+        for fingerprint_failed in [false, true] {
+            let host = Fake::new();
+            let mut m = AuthMachine::new(1.0);
+            let sc = started_smartcard(&mut m, &host);
+            let fp = m.fingerprint.unwrap();
+            m.event(&host, sc, SC, &AuthEvent::Unavailable);
+            if fingerprint_failed {
+                m.event(&host, fp, FP, &problem("no match"));
+            }
+            // Fingerprint ends before the card's own result.
+            m.result(&host, fp, false);
+            assert_eq!(m.selected(), SC, "the card has not retired yet");
+            assert!(host.take().is_empty(), "nothing is cancelled or begun");
+            assert_ne!(
+                m.view().message.map(|(text, _)| text).as_deref(),
+                Some(SMARTCARD_FAILED)
+            );
+            // The card's result is what goes back to the password.
+            m.result(&host, sc, false);
+            assert_eq!(m.selected(), PW);
+            assert_eq!(
+                host.begins().iter().map(|b| b.0).collect::<Vec<_>>(),
+                [PW, FP]
+            );
+            assert_eq!(
+                m.view().message,
+                Some((SMARTCARD_FAILED.to_owned(), MessageKind::Error))
+            );
+        }
+    }
+
+    #[test]
+    fn an_insertion_after_a_refused_pin_starts_over() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let sc = started_smartcard(&mut m, &host);
+        let fp = m.fingerprint.unwrap();
+        m.event(&host, sc, SC, &query(1, "PIN:", true));
+        m.submit(&host, "0000".into());
+        // Fingerprint's end says nothing about the PIN.
+        m.result(&host, fp, false);
+        host.take();
+        m.smartcard_changed(&host, true);
+        assert!(host.take().is_empty(), "the PIN is still being checked");
+        m.event(&host, sc, SC, &problem(SMARTCARD_FAILED));
+        m.result(&host, sc, false);
+        assert!(host.take().is_empty(), "the failure is being read");
+        // The check is over: another card starts at once.
+        m.smartcard_changed(&host, true);
+        assert_eq!(host.begins().first().map(|b| b.0), Some(SC));
     }
 
     #[test]
