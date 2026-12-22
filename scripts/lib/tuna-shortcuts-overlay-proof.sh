@@ -47,6 +47,13 @@ so_card_fits() {
         "$ARTIFACTS/a11y-shortcuts-$1.json" >/dev/null
 }
 
+# The height of the card's heading in dump $1, which follows the text scale.
+so_text_height() {
+    jq -e '[.[] | select(.showing and .role == "label" and .name == "Keyboard Shortcuts")
+            | .bounds[3]] | max // empty | select(. > 0)' \
+        "$ARTIFACTS/a11y-shortcuts-$1.json"
+}
+
 so_open='any(.[]; .name == "Keyboard Shortcuts" and .showing)'
 so_closed='any(.[]; .name == "Keyboard Shortcuts" and .showing) | not'
 
@@ -117,6 +124,13 @@ shortcuts_overlay_proof() {
     sleep 1
     so_dump large-text || fail G-SHORTCUTS-OVERLAY "accessibility dump failed"
     scrot "$ARTIFACTS/shortcuts-overlay-large-text.png" >/dev/null
+    # "live" is the open overlay at the default text scale.
+    so_default_text="$(so_text_height live)" ||
+        fail G-SHORTCUTS-OVERLAY "the card's heading has no height at the default text scale"
+    so_large_text="$(so_text_height large-text)" ||
+        fail G-SHORTCUTS-OVERLAY "the card's heading has no height with Large Text"
+    [ "$so_large_text" -gt "$so_default_text" ] ||
+        fail G-SHORTCUTS-OVERLAY "Large Text did not apply: the heading is $so_default_text then $so_large_text px high"
     so_output="$(jq -c '.outputs[0].rect[2:4]' "$CSTATE")"
     so_card_fits large-text "$so_output" ||
         fail G-SHORTCUTS-OVERLAY "with Large Text the card, Close or a modifier chip is outside the output $so_output"

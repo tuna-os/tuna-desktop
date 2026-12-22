@@ -2126,13 +2126,14 @@ mod gtk_layout_tests {
     /// The card's bounds, and each result row's title and chord bounds, on
     /// a `width`x`height` output at a text scale. X11 has no layer shell, so
     /// an undecorated window of the output's size stands in for the surface.
+    /// Returns the height of the card's heading, which follows the text scale.
     fn check(
         ui: &ShortcutsOverlay,
         content: &gtk::Widget,
         (width, height): (i32, i32),
         scale: f64,
         failures: &mut Vec<String>,
-    ) {
+    ) -> i32 {
         let context = format!("{width}x{height} text {scale}");
         gtk::Settings::default()
             .unwrap()
@@ -2149,6 +2150,13 @@ mod gtk_layout_tests {
             // One turn for the new rows to be laid out.
             let settled = Instant::now() + Duration::from_millis(150);
             assert!(pump_until(|| Instant::now() > settled && card.width() > 0));
+            // GTK clamps a window to its screen, which would check the card
+            // at another size than the one named here.
+            assert_eq!(
+                (output.width(), output.height()),
+                (width, height),
+                "{context}: the X screen must be at least 1920x1080 (xvfb-run -s '-screen 0 1920x1080x24')"
+            );
             let at = card.compute_bounds(&output).unwrap();
             eprintln!(
                 "shortcuts layout {context} {category:?}: card {},{} {}x{} window {}x{}",
@@ -2168,8 +2176,44 @@ mod gtk_layout_tests {
                     "{context} {category:?}: the card leaves the output"
                 ));
             }
-            if width == 1920 && (at.width() < 860.0 || at.height() != 580.0) {
-                failures.push(format!("{context} {category:?}: the card shrank"));
+            if width == 1920 {
+                // The card's size from before it could shrink: 860x580, or
+                // as wide as its widest row with the keys on one line.
+                let rows = ui.row_keys.borrow();
+                let spare = rows
+                    .iter()
+                    .map(|(row, keys)| {
+                        let (min, nat, _, _) = keys.measure(gtk::Orientation::Horizontal, -1);
+                        let unwrapped = row.measure(gtk::Orientation::Horizontal, -1).0 - min + nat;
+                        // The list's content width, as `measure` counts the
+                        // row's CSS margins and `width` does not.
+                        row.parent().unwrap().width() - unwrapped
+                    })
+                    .min();
+                // An empty category (Custom without shortcuts) needs 860.
+                let full_width = if at.width() == 860.0 {
+                    spare.is_none_or(|spare| spare >= 0)
+                } else {
+                    spare == Some(0)
+                };
+                if at.height() != 580.0 || !full_width {
+                    failures.push(format!(
+                        "{context} {category:?}: the card is {}x{}, its rows {spare:?} px wider than their unwrapped keys need",
+                        at.width(),
+                        at.height()
+                    ));
+                }
+            }
+            for (row, keys) in ui.row_keys.borrow().iter() {
+                let header = keys.parent().and_then(|s| s.parent()).unwrap();
+                let natural = header.measure(gtk::Orientation::Horizontal, -1).1;
+                let one_line = keys.measure(gtk::Orientation::Horizontal, -1).1;
+                if row.width() >= natural && keys.width() < one_line {
+                    failures.push(format!(
+                        "{context}: the keys of {:?} wrap although they fit",
+                        row.title()
+                    ));
+                }
             }
             let mut widgets = Vec::new();
             descendants(&card, &mut widgets);
@@ -2211,20 +2255,24 @@ mod gtk_layout_tests {
                 }
             }
         }
+        let heading = card.first_child().and_then(|h| h.first_child()).unwrap();
+        let text_height = heading.measure(gtk::Orientation::Vertical, -1).1;
         output.set_child(None::<&gtk::Widget>);
         output.destroy();
+        text_height
     }
 
     /// The card stays on screen on small outputs and with Large Text, its
     /// accelerators wrap before they squeeze a label (#2245), and a large
-    /// output keeps its layout.
+    /// output keeps its layout. The gtk-shell job runs this under a private
+    /// 1920x1080 Xvfb with `TUNA_REQUIRE_SHORTCUTS_LAYOUT=1` and requires its
+    /// pass marker; anywhere else it skips.
     #[test]
-    #[ignore = "requires owned Xvfb/private D-Bus and explicit shortcuts admission"]
     fn actual_gtk_card_fits_small_outputs_and_large_text() {
-        assert_eq!(
-            std::env::var("TUNA_REQUIRE_SHORTCUTS_LAYOUT").as_deref(),
-            Ok("1")
-        );
+        if std::env::var("TUNA_REQUIRE_SHORTCUTS_LAYOUT").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_card_fits_small_outputs_and_large_text: needs TUNA_REQUIRE_SHORTCUTS_LAYOUT=1");
+            return;
+        }
         assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
         adw::init().expect("actual GTK display required");
         let app = gtk::Application::builder()
@@ -2239,12 +2287,17 @@ mod gtk_layout_tests {
         let mut failures = Vec::new();
         check(&ui, &content, (1920, 1080), 1.0, &mut failures);
         check(&ui, &content, (1280, 800), 1.0, &mut failures);
-        check(&ui, &content, (1024, 768), 1.0, &mut failures);
-        check(&ui, &content, (1280, 800), 1.5, &mut failures);
-        check(&ui, &content, (1024, 768), 1.5, &mut failures);
+        let default_text = check(&ui, &content, (1024, 768), 1.0, &mut failures);
+        for size in [(1280, 800), (1024, 768)] {
+            let large_text = check(&ui, &content, size, 1.5, &mut failures);
+            assert!(
+                large_text > default_text,
+                "text scale 1.5 did not apply: heading {default_text} then {large_text} px"
+            );
+        }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         println!(
-            "SHORTCUTS-LAYOUT pass the shortcuts card, its controls and chords fit 1024x768 and 1280x800 at text scale 1.5 without squeezing a label"
+            "SHORTCUTS-LAYOUT pass the shortcuts card, its controls and chords fit 1024x768 and 1280x800 at text scale 1.5 without squeezing a label, and at 1920x1080 the card keeps its full width"
         );
     }
 }
