@@ -140,6 +140,12 @@ pub(crate) struct RawFocusRing {
     pub(crate) urgent: String,
 }
 
+impl From<&RawFocusRing> for crate::windows::FocusRing {
+    fn from(raw: &RawFocusRing) -> Self {
+        Self::from_keys(raw.width, &raw.active, &raw.inactive, &raw.urgent)
+    }
+}
+
 /// `org.tuna.shell.strip` as read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RawStripSettings {
@@ -1588,9 +1594,22 @@ mod tests {
             assert_ne!(after, before, "{key} was re-read but not picked up");
             before = after;
         }
+        let last = before.unwrap();
+        // Each part of the ring reads its own key.
+        assert_eq!(
+            last.focus_ring
+                .as_ref()
+                .map(crate::windows::FocusRing::from),
+            Some(crate::windows::FocusRing {
+                width: 8,
+                active: [1.0, 0.0, 0.0],
+                inactive: [0.0, 1.0, 0.0],
+                urgent: [0.0, 0.0, 1.0],
+            })
+        );
         // Each edge reads its own key.
         assert_eq!(
-            before.unwrap().struts,
+            last.struts,
             Some(crate::windows::StripStruts {
                 left: 40,
                 right: 24,

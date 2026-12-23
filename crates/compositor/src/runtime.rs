@@ -8734,14 +8734,7 @@ impl Runtime {
                     strip
                         .focus_ring
                         .as_ref()
-                        .map(|ring| {
-                            crate::windows::FocusRing::from_keys(
-                                ring.width,
-                                &ring.active,
-                                &ring.inactive,
-                                &ring.urgent,
-                            )
-                        })
+                        .map(crate::windows::FocusRing::from)
                         .unwrap_or_default(),
                 );
                 let center = strip
