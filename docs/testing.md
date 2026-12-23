@@ -1572,7 +1572,9 @@ old behaviour produces:
   workspaces, three fingers moving right hold A's window shifted right
   and switch to the next workspace, and fingers moving left come back;
   the overview's cards and thumbnails run right to left and a held swipe
-  moves them right;
+  moves them right; three fingers up settle on the app grid, whose row of
+  four workspace cards runs right to left, and down come back to the
+  window picker;
 - `D-SCALE-MIXED` (P-SY-03): a GNOME `monitors.xml` gives A a fractional
   scale and B scale 2 in the smallest mode Mutter allows both in; a GTK
   window Alt-dragged to span them gets B's scale over
