@@ -2804,7 +2804,32 @@ cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "retu
     fail G-SCROLL-WORKSPACES "the returned window's column did not move to the first place"
 restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the swaps (now $(column_order))"
-pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, Super+Shift+Alt+Right moves one window, and once bound focus-workspace-previous toggles between two workspaces and a numbered move-column-to-workspace takes the focused column there"
+# move-column-to-new-workspace-below (#2003), without a chord by default: the
+# focused column gets a new workspace to itself, and later ones shift by one.
+# It needs another column here, since a lone one stays. Back up, the empty
+# workspace goes away again.
+new_workspace_key="move-column-to-new-workspace-below"
+cstate "($COLUMN_ORDER | length) >= 2 and .focused == $moved_column and $WINDOW_WORKSPACES == $workspaces_before" "two columns before the new workspace" ||
+    fail G-SCROLL-WORKSPACES "no second column before $new_workspace_key: $(column_order)"
+tuna_gsettings_set org.tuna.shell.strip.keybindings "$new_workspace_key" "['<Super>y']"
+cstate ".strip_keybindings_changed == {\"$new_workspace_key\": [\"<Super>y\"]}" "bound $new_workspace_key" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow $new_workspace_key"
+workspaces_inserted="$(jq -cn --argjson w "$workspaces_before" --arg id "$moved_column" --argjson from "$scroll_workspace" '$w | map_values(if . > $from then . + 1 else . end) | .[$id] = $from + 1')"
+xdotool key super+y
+cstate ".focused == $moved_column and .active_workspace == $next_workspace and $COLUMN_ORDER == [$moved_column] and $WINDOW_WORKSPACES == $workspaces_inserted" "column alone on a new workspace" ||
+    fail G-SCROLL-WORKSPACES "$new_workspace_key did not give the focused column a new workspace: $workspaces_before then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+tuna_gsettings_reset org.tuna.shell.strip.keybindings "$new_workspace_key"
+cstate '.strip_keybindings_changed == {}' "$new_workspace_key reset" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow the reset of $new_workspace_key"
+xdotool key super+ctrl+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and $WINDOW_WORKSPACES == $workspaces_before" "column back from the new workspace" ||
+    fail G-SCROLL-WORKSPACES "the column did not return from the new workspace: $workspaces_before then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+xdotool key super+ctrl+Home
+cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "column first after the new workspace" ||
+    fail G-SCROLL-WORKSPACES "the column back from the new workspace did not move to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the new workspace (now $(column_order))"
+pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, Super+Shift+Alt+Right moves one window, and once bound focus-workspace-previous toggles between two workspaces, a numbered move-column-to-workspace takes the focused column there and move-column-to-new-workspace-below gives it a new one"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"

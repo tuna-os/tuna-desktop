@@ -527,8 +527,15 @@ impl StateModel {
     /// Insert a workspace before `at`, shifting later windows and the active
     /// workspace, then place the dragged window in the new slot.
     pub fn insert_workspace_and_move(&mut self, id: u64, at: u32) -> bool {
+        self.insert_workspace_and_move_all(&[id], at)
+    }
+
+    /// [`insert_workspace_and_move`](Self::insert_workspace_and_move) for
+    /// several windows: all of them move, or none does.
+    pub fn insert_workspace_and_move_all(&mut self, ids: &[u64], at: u32) -> bool {
         if self.fixed_workspace_count.is_some()
-            || !self.windows.contains_key(&id)
+            || ids.is_empty()
+            || !ids.iter().all(|id| self.windows.contains_key(id))
             || self.workspaces.iter().any(|&w| w >= at && w == u32::MAX)
         {
             return false;
@@ -536,7 +543,7 @@ impl StateModel {
         let shifted: Vec<_> = self
             .windows
             .values()
-            .filter(|w| w.id != id && w.workspace >= at)
+            .filter(|w| !ids.contains(&w.id) && w.workspace >= at)
             .map(|w| (w.id, w.workspace + 1))
             .collect();
         for workspace in &mut self.workspaces {
@@ -561,13 +568,15 @@ impl StateModel {
                 active: self.active,
             });
         }
-        self.update(
-            id,
-            WindowUpdate {
-                workspace: Some(at),
-                ..Default::default()
-            },
-        );
+        for id in ids {
+            self.update(
+                *id,
+                WindowUpdate {
+                    workspace: Some(at),
+                    ..Default::default()
+                },
+            );
+        }
         self.prune_workspaces();
         true
     }
