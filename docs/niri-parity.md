@@ -51,6 +51,21 @@ In the strip:
 | Super+Ctrl+F | Widen the focused column by what the other columns whole in view leave free, keeping them whole; alone in view, full width (niri `expand-column-to-available-width`) |
 | Super+Ctrl+C | Center the columns whole in view as one group, as far as the strip's ends allow (niri `center-visible-columns`) |
 
+While Super stays held, the focus keys and wheel binds above only move the
+selection (PaperWM's navigation,
+[#2024](https://github.com/tuna-os/tuna-desktop/issues/2024)): the view, the
+focused-column mark and a tabbed column's shown tab follow it, but the
+keyboard stays with the window you started on. Releasing Super focuses the
+selected window, and Escape goes back to the first one. Any other Super
+chord or wheel bind, a click, a touch, or a stylus or tablet button press
+focuses the selection first, then acts. Focus moving any other way (a window being
+activated, or hovered where focus follows the pointer) ends the navigation
+there, also on the window you started on. If the selected window is minimized
+or leaves the workspace meanwhile, the selection falls back to the one before
+it. While the Super+Tab switcher is open, Super's release and Escape are the
+switcher's, and a wheel step focuses at once. niri has no such state: it
+focuses on every press.
+
 Plain wheel and two-finger touchpad scrolling reach the window under the
 pointer in scroll mode, as in niri and GNOME
 ([#1652](https://github.com/tuna-os/tuna-desktop/issues/1652)). Only a
@@ -347,7 +362,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Animations | `animations {}`: off, spring or easing per action, `slowdown` | off, spring or easing for workspace switches, view movement, window movement and window resize, plus PaperWM's `animation-time`, in `org.tuna.shell.strip`; no `cubic-bezier` curve and no settings for window open and close | [#2025](https://github.com/tuna-os/tuna-desktop/issues/2025) |
 | Windowed fullscreen | `toggle-windowed-fullscreen` | Super+Ctrl+Shift+F keeps the column and tells its client it is fullscreen (`G-SCROLL-WINDOWED-FULLSCREEN`) | done |
 | Consume / expel | Mod+[ / Mod+], Mod+, / Mod+. | same | done |
-| Focus and move | Mod+arrows, Mod+Ctrl+arrows move, Mod+Home/End, Mod+Ctrl+Home/End move | same; Shift+arrows move too | done |
+| Focus and move | Mod+arrows, Mod+Ctrl+arrows move, Mod+Home/End, Mod+Ctrl+Home/End move | same, but focused when Super is released and Escape cancels (PaperWM); Shift+arrows move too | by design |
 | Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down or a click on the indicator switch tabs; no `default-column-display` or `tab-indicator` options | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
