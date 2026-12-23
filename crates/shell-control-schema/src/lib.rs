@@ -421,13 +421,17 @@ impl ProtocolVersion {
     /// `0.98` appends `AuthService::Passkey` and `AuthEvent::Passkey`: SSSD's
     /// passkey on the lock screen through GDM, on web login's conversation
     /// (#366). Positional postcard peers must ship together.
-    /// `0.99` appends compositor-to-shell `StripMinimap`: the columns and
+    /// `0.99` appends `CommandKind::StripAction` and compositor-to-shell
+    /// `StripLayout`: focus, move and resize scroll-mode columns, and read
+    /// the column layout (#2014). Positional postcard peers must ship
+    /// together.
+    /// `0.100` appends compositor-to-shell `StripMinimap`: the columns and
     /// windows of the active workspace's strip while Super is held in a
     /// strip navigation (#2010). Positional postcard peers must ship
     /// together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 99,
+        minor: 100,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -893,6 +897,63 @@ pub enum CommandKind {
     /// read. Applied without effect elsewhere and past the strip's ends.
     /// Denied for 0 and while locked.
     FocusStripColumn { step: i32 },
+    /// Since 0.99: act on the focused column of the scroll-mode strip
+    /// (#2014). Denied while locked and with no focused column (always so
+    /// outside scroll mode). The effect shows in [`Message::StripLayout`].
+    StripAction { action: StripAction },
+}
+
+/// Since 0.99: what [`CommandKind::StripAction`] does, as niri's actions of
+/// the same names. Focus and moves stop at the strip's ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StripAction {
+    /// Focus the column to the left, on its window focused last.
+    FocusColumnLeft,
+    /// Focus the column to the right, on its window focused last.
+    FocusColumnRight,
+    /// Swap the focused column with the one to its left.
+    MoveColumnLeft,
+    /// Swap the focused column with the one to its right.
+    MoveColumnRight,
+    /// Make the focused column `width` logical pixels wide, clamped to what
+    /// Super+Minus and Super+Equal allow and to its windows' size limits.
+    SetColumnWidth { width: u32 },
+}
+
+/// Since 0.99: the active workspace's scroll-mode strip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripLayout {
+    /// The workspace the strip belongs to.
+    pub workspace: WorkspaceId,
+    /// Its columns, left to right.
+    pub columns: Vec<StripColumn>,
+    /// Index into `columns` of the one holding the focus, itself or through
+    /// a dialog of one of its windows.
+    pub focused_column: Option<u32>,
+}
+
+/// One column of a [`StripLayout`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripColumn {
+    /// Its windows, top to bottom.
+    pub windows: Vec<WindowId>,
+    /// Its width in logical pixels.
+    pub width: u32,
+}
+
+/// Most windows, and so most columns, a [`StripLayout`] carries.
+pub const MAX_STRIP_WINDOWS: usize = 4096;
+
+impl StripLayout {
+    /// Whether it is within [`MAX_STRIP_WINDOWS`], has no empty column and
+    /// `focused_column` names one of its columns.
+    pub fn is_valid(&self) -> bool {
+        self.columns.iter().all(|column| !column.windows.is_empty())
+            && self.columns.iter().map(|c| c.windows.len()).sum::<usize>() <= MAX_STRIP_WINDOWS
+            && self
+                .focused_column
+                .is_none_or(|index| (index as usize) < self.columns.len())
+    }
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -2374,12 +2435,17 @@ pub enum Message {
     /// One read before the result of a later `SetInputSource` is overtaken
     /// by that command.
     InputSourceChanged { index: u32 },
-    /// Since 0.99: the active workspace's strip while a strip navigation is
+    /// Since 0.99: the scroll-mode strip's columns, whole on every change
+    /// and in each handshake while there is one (#2014). `None` outside
+    /// scroll mode, while locked, and past [`MAX_STRIP_WINDOWS`]. Sent only
+    /// to peers advertising minor >= 99.
+    StripLayout { layout: Option<StripLayout> },
+    /// Since 0.100: the active workspace's strip while a strip navigation is
     /// under way with Super held (#2010, PaperWM's minimap), `None`
     /// otherwise: also for fewer than two columns, in the overview, while
     /// the session is locked and for a strip over the bounds of
     /// [`StripMinimap`]. Sent on change and in each handshake while set,
-    /// only to peers advertising minor >= 99.
+    /// only to peers advertising minor >= 100.
     StripMinimap { map: Option<StripMinimap> },
 }
 
@@ -3887,6 +3953,13 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
         Message::DockOverlap { output, .. } | Message::DockPressure { output } => {
             check_title(output)?
         }
+        Message::StripLayout { layout } => {
+            if layout.as_ref().is_some_and(|layout| !layout.is_valid()) {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
+        }
         Message::ClipboardHistory { current, items } => {
             if items.len() > MAX_CLIP_ITEMS {
                 return Err(DecodeError::CollectionTooLong {
@@ -4339,11 +4412,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_99() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 99));
-        // A 0.98 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 100).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_100() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 100));
+        // A 0.99 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 99).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 101).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -7343,6 +7416,86 @@ mod mosaic_float_wire_tests {
 }
 
 #[cfg(test)]
+mod strip_wire_tests {
+    use super::*;
+
+    fn layout(columns: Vec<StripColumn>, focused_column: Option<u32>) -> Message {
+        Message::StripLayout {
+            layout: Some(StripLayout {
+                workspace: 1,
+                columns,
+                focused_column,
+            }),
+        }
+    }
+
+    fn column(windows: Vec<WindowId>) -> StripColumn {
+        StripColumn {
+            windows,
+            width: 616,
+        }
+    }
+
+    #[test]
+    fn strip_actions_and_layout_are_appended_and_round_trip() {
+        let command = |action| Message::Command {
+            id: 1,
+            kind: CommandKind::StripAction { action },
+        };
+        // Body: the message tag, the id, then the command's tag.
+        let last = encode_frame(&Message::Command {
+            id: 1,
+            kind: CommandKind::FocusStripColumn { step: 1 },
+        })[6];
+        for (tag, action) in [
+            StripAction::FocusColumnLeft,
+            StripAction::FocusColumnRight,
+            StripAction::MoveColumnLeft,
+            StripAction::MoveColumnRight,
+            StripAction::SetColumnWidth { width: 800 },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame = encode_frame(&command(action));
+            assert_eq!(frame[6..8], [last + 1, tag as u8]);
+            assert_eq!(decode_frame(&frame).unwrap(), command(action));
+        }
+
+        // StripLayout directly follows 0.96's InputSourceChanged.
+        let last = encode_frame(&Message::InputSourceChanged { index: 0 })[4];
+        for message in [
+            Message::StripLayout { layout: None },
+            layout(Vec::new(), None),
+            layout(vec![column(vec![3, 9]), column(vec![4])], Some(1)),
+        ] {
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], last + 1);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn strip_layouts_out_of_bounds_are_refused_on_decode() {
+        let most = layout(vec![column(vec![1; MAX_STRIP_WINDOWS])], Some(0));
+        assert_eq!(decode_frame(&encode_frame(&most)).unwrap(), most);
+        for (what, message) in [
+            (
+                "windows",
+                layout(
+                    vec![column(vec![1; MAX_STRIP_WINDOWS]), column(vec![2])],
+                    None,
+                ),
+            ),
+            ("empty column", layout(vec![column(Vec::new())], None)),
+            ("focus", layout(vec![column(vec![1])], Some(1))),
+        ] {
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod strip_view_wire_tests {
     use super::*;
 
@@ -7421,8 +7574,8 @@ mod strip_minimap_wire_tests {
     }
 
     #[test]
-    fn strip_minimap_follows_input_source_changed_and_round_trips() {
-        let previous = encode_frame(&Message::InputSourceChanged { index: 0 })[4];
+    fn strip_minimap_follows_strip_layout_and_round_trips() {
+        let previous = encode_frame(&Message::StripLayout { layout: None })[4];
         for (map, body) in [
             (
                 Some(map()),

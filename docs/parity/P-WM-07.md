@@ -41,8 +41,8 @@
 - cargo:strip_minimap_columns_keep_their_widths_and_gaps
 - cargo:strip_minimap_keeps_a_sliver_of_a_column_apart_from_its_neighbours
 - cargo:strip_minimap_is_none_over_its_bounds
-- cargo:strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_99
-- cargo:strip_minimap_follows_input_source_changed_and_round_trips
+- cargo:strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_100
+- cargo:strip_minimap_follows_strip_layout_and_round_trips
 - cargo:malformed_strip_minimaps_are_rejected
 - cargo:strip_minimap_draws_columns_and_the_view_in_proportion
 - cargo:strip_minimap_scales_a_long_strip_to_the_monitor
@@ -101,6 +101,12 @@
 - proof:G-SCROLL-SIZES
 - proof:G-SCROLL-INSERT-HINT
 - proof:G-SCROLL-NAVIGATE
+- proof:G-SCROLL-STRIP-PROTOCOL
+- cargo:strip_protocol_actions_focus_move_and_resize_columns
+- cargo:strip_protocol_actions_commit_a_navigation_and_carry_shared_columns
+- cargo:hub_carries_strip_actions_and_layout_and_gates_lock_and_minor
+- cargo:strip_actions_and_layout_are_appended_and_round_trip
+- cargo:strip_layouts_out_of_bounds_are_refused_on_decode
 - cargo:strip_navigation_commits_on_super_release_and_escape_cancels
 - cargo:strip_navigation_previews_tabs_and_columns_remember_the_selection
 - cargo:strip_navigation_commits_before_other_chords_and_survives_a_close
@@ -168,6 +174,11 @@
 - cargo:a_workspace_swaps_with_an_empty_kept_one
 - cargo:reordering_swaps_empty_workspaces_of_a_fixed_count
 - cargo:super_shift_page_down_moves_one_window_outside_scroll_mode
+- cargo:previous_workspace_toggles_between_two_workspaces
+- cargo:previous_workspace_follows_a_shell_switch
+- cargo:previous_workspace_survives_renumbering
+- cargo:previous_workspace_is_forgotten_with_its_workspace
+- cargo:strip_column_moves_whole_to_the_previous_and_a_numbered_workspace
 - cargo:scroll_mode_leaves_alt_arrows_to_the_shell_and_keeps_shift_page_keys
 - cargo:super_ctrl_wheel_moves_the_column_between_workspaces
 - cargo:super_ctrl_wheel_moves_a_column_to_its_dialogs_workspace
@@ -239,6 +250,7 @@
 a Tuna Desktop extra with niri 26.04 as its reference (`docs/niri-parity.md`): 16px gaps on every side, columns tiled on every edge (no CSD shadow; X11 columns through `_GTK_EDGE_CONSTRAINTS`, so a frames-client frame drops its shadow too), new columns right of the focused one by default (Super+Shift+W cycles PaperWM's open-window-position right, left, start, end, below, above, the last two joining the focused column; asserted by scripts/tuna-scroll-proof; Super+T takes the focused window, Super+Ctrl+T adds another and Super+T drops them as columns right of the focused one, asserted by scripts/tuna-scroll-proof; the cycle is written to `org.tuna.shell.strip open-window-position`, which the compositor follows live and the top panel's indicator in `crates/shell-gtk/src/strip_position.rs` shows, with a per-position icon and tooltip, only in scroll mode; asserted by scripts/tuna-scroll-proof's `open-window-position written left`), the view scrolling the least that shows the focused column whole (niri's default), niri's 4px #7fc8ff focus ring;
 the view glides to its target on niri's default view-movement spring (critically damped, stiffness 800, epsilon 0.0001; `crates/compositor/src/spring.rs`), settling in about 0.4 s, while clients are configured once at the target and only drawn positions animate, windows moving and changing height inside a column on the same spring;
 columns hold several windows: Super+Shift+[ / Super+Shift+] consume a lone window into the bottom of the neighboring column or expel a shared one into a new column on that side keeping the column's width, Super+I / Super+O take the next column's top window and send the bottom one out (niri's actions; niri binds them to Mod+[ / Mod+] / Mod+, / Mod+., which PaperWM's keys took in #1989; GNOME 51 binds none of these chords), Super+Up/Down move focus inside a shared column and Shift moves the window;
+the shell control protocol focuses, moves and resizes the focused column and reports the columns (`StripAction`, `StripLayout`; #2014);
 while Super is held these focus keys only select (PaperWM's navigation): Super's release focuses the selected window and Escape goes back to the first;
 meanwhile a minimap under the top bar shows the strip's columns with their app icons, the selected column highlighted and the part in view framed (#2010; G-SCROLL-MINIMAP, which no cited run has passed yet);
 windows share the column height by weight, minimums are met and one resized window keeps a fixed height (niri `update_tile_sizes`), and column widths clamp to the clients' min/max sizes, re-sizing when a client changes them;
@@ -252,6 +264,7 @@ Super+F gives the focused column the full work-area width and back (niri `maximi
 these chords are the defaults of `org.tuna.shell.strip.keybindings`, one live accelerator list per action matched by keysym, so a letter follows the active layout (#2002, G-SCROLL-KEYBINDINGS);
 Super+Shift+Page_Down/Up swaps the active workspace with its neighbour (niri `move-workspace-down/up`, #2003), workspace names staying with their position, while Super+Shift+Alt+Left/Right still moves one window as in GNOME;
 niri's `focus-window-or-workspace-*`, `swap-window-*` and looping focus actions and PaperWM's `switch-second` to `switch-eleventh` are keys there too, unbound by default (#2002);
+so are `focus-workspace-previous`, `move-column-to-workspace-previous` and `move-column-to-workspace-1` to `-9`, a number past the end meaning the last workspace, while Super+digit and Super+Above_Tab stay GNOME's (#2003; G-SCROLL-WORKSPACES binds the first and a numbered one, which no cited run has passed yet);
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
 Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
 Super+Ctrl+F expands it to the width the other whole columns leave, keeping them whole (`expand-column-to-available-width`), Super+Ctrl+C centers the whole columns in view as a group (`center-visible-columns`), Super+Ctrl+Shift+R steps the focused window, alone in its column or not, through the height presets and Super+Ctrl+R gives it its automatic height back, all consumed only in scroll mode;
