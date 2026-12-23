@@ -28,7 +28,8 @@ use tuna_compositor::overlay::Overlay;
 use tuna_compositor::state::{StateModel, TokenStore};
 use tuna_compositor::SEAT_NAME;
 use tuna_shell_control::{
-    decode_frame, encode_frame, CommandKind, CommandStatus, Message, CURRENT_VERSION,
+    decode_frame, encode_frame, CommandKind, CommandStatus, Message, ProtocolVersion,
+    CURRENT_VERSION,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -233,6 +234,101 @@ fn set_idle_timeout_is_applied_and_handed_over_once() {
     assert_eq!(session.take_idle_timeout(), Some(600_000));
     assert_eq!(session.take_idle_timeout(), None, "handed over once");
     assert!(!locked.get(), "a timeout change never locks");
+}
+
+/// The parental limit arrives as `SetParentalLock` (#1637): applied at once,
+/// handed to the runtime once, and never touching the lock flag. A 0.93
+/// shell does not know it.
+#[test]
+fn set_parental_lock_is_applied_and_handed_over_once() {
+    for minor in [93, 94] {
+        let mut model = two_window_model();
+        let (server, mut client) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(TIMEOUT))
+            .and(client.set_write_timeout(Some(TIMEOUT)))
+            .unwrap();
+        let locked = Rc::new(Cell::new(false));
+        client_write(
+            &mut client,
+            &Message::Hello {
+                version: ProtocolVersion::new(CURRENT_VERSION.major, minor),
+            },
+        );
+        let mut session = Session::handshake_with(
+            ControlConn::new(server).unwrap(),
+            &model,
+            deny_all_tokens,
+            Rc::new(|_| String::new()),
+            Rc::new(Cell::new(false)),
+            locked.clone(),
+        )
+        .unwrap();
+        assert!(matches!(client_read(&mut client), Message::Hello { .. }));
+        assert_unlocked_with_titles(&client_read(&mut client));
+        assert_eq!(session.take_parental_lock(), None);
+
+        for (id, value) in [(4, true), (5, false)] {
+            client_write(
+                &mut client,
+                &Message::Command {
+                    id,
+                    kind: CommandKind::SetParentalLock { locked: value },
+                },
+            );
+            let handled = session.handle_next(&mut model).unwrap();
+            let reply = client_read(&mut client);
+            if minor < 94 {
+                assert!(matches!(handled, Handled::ErrorSent { .. }));
+                assert!(matches!(reply, Message::Error { .. }));
+                assert_eq!(session.take_parental_lock(), None);
+                continue;
+            }
+            assert!(matches!(
+                handled,
+                Handled::CommandResult { applied: true, .. }
+            ));
+            assert_eq!(
+                reply,
+                Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied
+                }
+            );
+            assert_eq!(session.take_parental_lock(), Some(value));
+            assert_eq!(session.take_parental_lock(), None, "handed over once");
+            assert!(!locked.get(), "the limit never locks by itself");
+        }
+    }
+}
+
+/// The hub hands the limit to the runtime in one poll, and a shell that
+/// disconnects clears nothing.
+#[test]
+fn parental_lock_reaches_the_poll_outcome_once_and_a_disconnect_sends_nothing() {
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub = ControlHub::bind(path.clone(), Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = two_window_model();
+    let mut client = connect(&path);
+    client_write(&mut client, &hello());
+    hub.poll(&mut model);
+    client_write(
+        &mut client,
+        &Message::Command {
+            id: 1,
+            kind: CommandKind::SetParentalLock { locked: true },
+        },
+    );
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        seen.extend(hub.poll(&mut model).parental_lock);
+    }
+    assert_eq!(seen, [true]);
+    drop(client);
+    for _ in 0..20 {
+        assert_eq!(hub.poll(&mut model).parental_lock, None);
+    }
 }
 
 /// A lock-screen notification wakes the screen only while locked

@@ -4450,6 +4450,7 @@ fn build(app: &adw::Application) {
         let (show_countdown, hide_countdown) = osd_ui.countdown_hooks();
         let lock_shell = shell.clone();
         let effect_shell = shell.clone();
+        let parental_shell = shell.clone();
         let action_notices = notify.clone();
         let register_notices = notify.clone();
         let drop_notices = notify.clone();
@@ -4522,6 +4523,22 @@ fn build(app: &adw::Application) {
                         }
                     } else {
                         false
+                    }
+                }),
+                // Reconciled like the effects. Before the compositor's Hello
+                // there is nobody to send it to; the next tick tries again.
+                parental_lock: Rc::new(move |locked: bool| {
+                    let mut shell = parental_shell.borrow_mut();
+                    let Some(control) = shell.control.as_mut() else {
+                        return false;
+                    };
+                    match control.reconcile_parental_lock(locked) {
+                        Ok(applied) => applied,
+                        Err(e) if is_would_block(&e) => false,
+                        Err(e) => {
+                            eprintln!("tuna-shell-gtk: wellbeing: parental lock send failed: {e}");
+                            false
+                        }
                     }
                 }),
                 show_countdown,

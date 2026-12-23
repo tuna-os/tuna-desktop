@@ -232,6 +232,10 @@ before decoding.
 - Power off monitors (0.93): `CommandKind::PowerOffMonitors` (peers >=93)
   turns the displays off until the next input
   (`org.tuna.shell.keybindings power-off-monitors`, #2031).
+- Parental lock (0.94): `CommandKind::SetParentalLock { locked }` (peers >=94)
+  says whether the parental session limit is reached. While it is, the
+  compositor refuses to unlock, after a successful authentication and on
+  logind's `Unlock`; only an explicit `locked: false` clears it (#1637).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
