@@ -38,6 +38,32 @@ case "$1" in
                     printf 'script %s\nGREF pointer a11y done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
                 fi
+                # Shutdown failures, as run.sh reports them: a-b-c is record
+                # a (good, none, error or broken), marker b (done or stall)
+                # and the attempt c that has them (the others only stall).
+                if [[ "$TUNA_GREF_TEST_MODE" = shutdown-* ]]; then
+                    IFS=- read -r _ record marker on <<<"$TUNA_GREF_TEST_MODE"
+                    if [ "$attempt" = "$on" ]; then
+                        for arg in "$@"; do
+                            case "$arg" in *:/out:Z) json="${arg%:/out:Z}/pointer-a11y.json" ;; esac
+                        done
+                        case "$record" in
+                            good) printf '{"gnome_shell":"fake"}\n' >"$json" ;;
+                            error) printf '{"stage":"chooser","error":"fake boom"}\n' >"$json" ;;
+                            broken) printf '{"gnome_shell":\n' >"$json" ;;
+                        esac
+                        [ "$marker" != done ] || printf 'GREF pointer a11y done\n'
+                        printf 'gnome-shell session exit status: 139 (124 means timeout)\n'
+                        exit 139
+                    fi
+                    printf 'gnome-shell session exit status: 124 (124 means timeout)\n'
+                    exit 124
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = motion-shutdown ]; then
+                    printf 'GREF workspace motion done\n'
+                    printf 'gnome-shell session exit status: 139 (124 means timeout)\n'
+                    exit 139
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = swipe-error ]; then
                     for arg in "$@"; do
                         case "$arg" in
@@ -201,6 +227,47 @@ rm -f "$TMP/success/attempts"
 check_failure_log success 'GREF workspace motion done' --pointer-a11y
 grep -Fq "capture incomplete (no 'GREF pointer a11y done')" "$TMP/success.stderr"
 [ "$(grep -c 'pointer-a11y\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+if grep -q '^::' "$TMP/pointer-a11y.stderr"; then
+    echo 'a clean pointer-a11y capture must not be annotated' >&2
+    exit 1
+fi
+
+# A complete pointer-a11y record outlives a GNOME Shell that fails while
+# shutting down: kept with one warning, from whichever attempt has it.
+for attempt in 1 2; do
+    mode="shutdown-good-done-$attempt"
+    mkdir -p "$TMP/$mode"
+    if ! TUNA_GREF_TEST_MODE="$mode" TUNA_GREF_TEST_DIR="$TMP/$mode" \
+        PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+            --pointer-a11y --out "$TMP/out-$mode" >"$TMP/$mode.stdout" 2>"$TMP/$mode.stderr"; then
+        echo "$mode: a complete record must be kept" >&2
+        exit 1
+    fi
+    [ "$(cat "$TMP/$mode/attempts")" = "$attempt" ]
+    [ "$(grep -c '^::' "$TMP/$mode.stderr")" = 1 ]
+    grep '^::warning title=GNOME 51 reference capture::' "$TMP/$mode.stderr" | grep -Fq 'session exit 139'
+    grep -Fxq "fake GNOME diagnostic from attempt $attempt" "$TMP/out-$mode/gnome-shell.log"
+done
+
+# Without the marker, or a readable record free of errors, it still fails.
+check_failure_log shutdown-none-done-1 'fake GNOME diagnostic from attempt 2' --pointer-a11y
+# The status is that of the attempt whose line is quoted.
+check_annotation shutdown-none-done-1 'pointer-a11y.js stage=unknown: GREF pointer a11y done (session exit 139)'
+check_failure_log shutdown-none-done-2 'GREF pointer a11y done' --pointer-a11y
+check_annotation shutdown-none-done-2 'pointer-a11y.js stage=unknown: GREF pointer a11y done (session exit 139)'
+check_failure_log shutdown-broken-done-2 'GREF pointer a11y done' --pointer-a11y
+check_failure_log shutdown-error-done-2 'GREF pointer a11y done' --pointer-a11y
+check_annotation shutdown-error-done-2 'pointer-a11y.js stage=chooser: fake boom (session exit 139)'
+check_failure_log shutdown-good-stall-2 'session exit status: 139' --pointer-a11y
+check_annotation shutdown-good-stall-2 'pointer-a11y.js stage=unknown: no GREF line (session exit 139)'
+# Every other mode fails on a non-zero exit, marker or not.
+check_failure_log motion-shutdown 'GREF workspace motion done'
+check_annotation motion-shutdown 'workspace-motion.js stage=unknown: GREF workspace motion done (session exit 139)'
+if grep -q '^::warning ' "$TMP"/shutdown-{none,broken,error}-*.stderr "$TMP/shutdown-good-stall-2.stderr" \
+    "$TMP/motion-shutdown.stderr"; then
+    echo 'a rejected capture must not be reported as kept' >&2
+    exit 1
+fi
 
 # --close-dialog runs its own script and needs its own marker.
 mkdir -p "$TMP/close-dialog"
