@@ -265,7 +265,7 @@ Stale rows corrected in this review (they were `Ignored` while main consumed the
 | toolkit-accessibility | Ignored | No Tuna Desktop consumer or verified toolkit translation for this preference | toolkit — gnome-settings-daemon 51 `plugins/a11y-settings/gsd-a11y-settings-manager.c:167` sets it; toolkits read it |
 ## org.gnome.desktop.lockdown
 
-Consumers re-checked against gnome-shell 51.0, gnome-session 51.0 and gnome-settings-daemon 51.0 (#357); mechanism and proofs in [parity-ledger.md](parity-ledger.md) P-ST-05.
+Consumers re-checked against gnome-shell 51.0, gnome-session 51.0 and gnome-settings-daemon 51.0 (#357); mechanism and proofs in ledger row [P-ST-05](parity/P-ST-05.md).
 
 | Key | Status | Reason | Owner |
 |---|---|---|---|

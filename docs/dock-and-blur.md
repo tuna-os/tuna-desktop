@@ -126,7 +126,7 @@ instead. Not read: `quicklist` (dbusmenu) and `updating`. Dash to Dock's
 count, is not read either.
 
 Keys not listed are not read yet; the follow-up work is tracked in
-[parity-ledger.md](parity-ledger.md) row P-EX-01.
+ledger row [P-EX-01](parity/P-EX-01.md).
 
 The overview's dash takes the dock's size, position and icons while the
 dock is on, as Dash to Dock's does.
@@ -281,8 +281,8 @@ removes it). G-SHELL-BLUR-LOCK there proves the lock screen: GNOME's look
 without pipelines, a lockscreen pipeline's brightness set while locked, and
 GNOME's look again with `lockscreen blur` off.
 
-Follow-up work is tracked in [parity-ledger.md](parity-ledger.md) row
-P-EX-02.
+Follow-up work is tracked in ledger row
+[P-EX-02](parity/P-EX-02.md).
 
 ### Effects
 

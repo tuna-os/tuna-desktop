@@ -334,7 +334,7 @@ first default is deterministic.
   `G-SEARCH-PROVIDER` (a provider result lists), `G-SEARCH-ACTIVATE`
   (its activation reaches the provider and closes the overview),
   `G-SEARCH-VIEW`, `G-SEARCH-KEYNAV` and `G-SEARCH-LEAK`.
-- Ledger: `docs/parity-ledger.md` row `P-OV-04` cites these proofs.
+- Ledger: `docs/parity/P-OV-04.md` cites these proofs.
 - Compass-side evidence lives in Compass: `shell_search_files.rs` checks
   the shipped `.ini`, and `compass-search-provider` has client and
   private-bus tests.
