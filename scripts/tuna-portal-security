@@ -16,32 +16,46 @@ cleanup_artifacts() {
     find "$out" \( -type s -o -type p -o -type b -o -type c \) -delete
 }
 trap cleanup_artifacts EXIT
-podman run --rm --network=none --security-opt label=disable --volume "$ROOT:/repo:ro" --volume "$candidate:/candidate:ro" --volume "$out:/out" localhost/tuna-portal-reference /repo/tests/portal-reference/run.sh
+# Components log to files in the stage's directory, so the job log alone does
+# not explain a failure. Print the ends of the newest logs, newest last.
+report_failure() {
+    find "$1" -maxdepth 1 -type f -name '*.log' -size +0 -printf '%T@ %p\n' | sort -n | tail -n 8 | cut -d' ' -f2- |
+        while IFS= read -r log; do
+            echo "--- ${log##*/}" >&2
+            # awk ends an unterminated last line, so the next line stands alone.
+            tail -n 20 "$log" | awk 1 >&2 || true
+        done
+}
+# run_stage NAME OUTPUT_DIR IMAGE SCRIPT: stop at the first failing stage, with
+# its exit status and its name as the last line.
+run_stage() {
+    local status=0
+    mkdir -p "$2"
+    podman run --rm --network=none --security-opt label=disable --volume "$ROOT:/repo:ro" --volume "$candidate:/candidate:ro" --volume "$2:/out" "$3" "$4" || status=$?
+    [ "$status" != 0 ] || return 0
+    report_failure "$2" || true
+    echo "tuna-portal-security: stage $1 failed with status $status" >&2
+    exit "$status"
+}
+run_stage portal "$out" localhost/tuna-portal-reference /repo/tests/portal-reference/run.sh
 
 # A fresh session checks the stock Settings UI with shared persisted settings.
 # It never inherits the locked portal/security desktop or its memory backend.
-mkdir -p "$out/stock-settings"
-podman run --rm --network=none --security-opt label=disable --volume "$ROOT:/repo:ro" --volume "$candidate:/candidate:ro" --volume "$out/stock-settings:/out" localhost/tuna-portal-reference /repo/tests/portal-reference/settings-run.sh
+run_stage stock-settings "$out/stock-settings" localhost/tuna-portal-reference /repo/tests/portal-reference/settings-run.sh
 
 # Independent shared settings session for the genuine GNOME shortcuts provider.
 # This backend-only stage does not use a host-app-ID frontend test bypass.
-mkdir -p "$out/global-shortcuts"
-podman run --rm --network=none --security-opt label=disable --volume "$ROOT:/repo:ro" --volume "$candidate:/candidate:ro" --volume "$out/global-shortcuts:/out" localhost/tuna-portal-reference /repo/tests/portal-reference/global-shortcuts-run.sh
+run_stage global-shortcuts "$out/global-shortcuts" localhost/tuna-portal-reference /repo/tests/portal-reference/global-shortcuts-run.sh
 
-mkdir -p "$out/stock-backgrounds"
-podman run --rm --network=none --security-opt label=disable --volume "$ROOT:/repo:ro" --volume "$candidate:/candidate:ro" --volume "$out/stock-backgrounds:/out" localhost/tuna-portal-reference /repo/tests/portal-reference/backgrounds-run.sh
+run_stage stock-backgrounds "$out/stock-backgrounds" localhost/tuna-portal-reference /repo/tests/portal-reference/backgrounds-run.sh
 
-mkdir -p "$out/stock-slideshow"
-podman run --rm --network=none --security-opt label=disable --volume "$ROOT:/repo:ro" --volume "$candidate:/candidate:ro" --volume "$out/stock-slideshow:/out" localhost/tuna-portal-reference /repo/tests/portal-reference/slideshow-run.sh
+run_stage stock-slideshow "$out/stock-slideshow" localhost/tuna-portal-reference /repo/tests/portal-reference/slideshow-run.sh
 
-mkdir -p "$out/stock-svg"
-podman run --rm --network=none --security-opt label=disable --volume "$ROOT:/repo:ro" --volume "$candidate:/candidate:ro" --volume "$out/stock-svg:/out" localhost/tuna-portal-reference /repo/tests/portal-reference/svg-run.sh
+run_stage stock-svg "$out/stock-svg" localhost/tuna-portal-reference /repo/tests/portal-reference/svg-run.sh
 
 # The Sound panel against a private PipeWire with null devices (#1733).
-mkdir -p "$out/stock-sound"
-podman run --rm --network=none --security-opt label=disable --volume "$ROOT:/repo:ro" --volume "$candidate:/candidate:ro" --volume "$out/stock-sound:/out" localhost/tuna-portal-reference /repo/tests/portal-reference/sound-run.sh
+run_stage stock-sound "$out/stock-sound" localhost/tuna-portal-reference /repo/tests/portal-reference/sound-run.sh
 
 # GNOME 52's portal backend, built from its pinned main commit (#1636).
 podman build --tag localhost/tuna-portal52-reference --file "$ROOT/tests/portal-reference/Containerfile.gnome52" "$ROOT/tests/portal-reference"
-mkdir -p "$out/gnome52-screencast"
-podman run --rm --network=none --security-opt label=disable --volume "$ROOT:/repo:ro" --volume "$candidate:/candidate:ro" --volume "$out/gnome52-screencast:/out" localhost/tuna-portal52-reference /repo/tests/portal-reference/gnome52-screencast-run.sh
+run_stage gnome52-screencast "$out/gnome52-screencast" localhost/tuna-portal52-reference /repo/tests/portal-reference/gnome52-screencast-run.sh
