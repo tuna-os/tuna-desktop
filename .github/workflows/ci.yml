@@ -2237,6 +2237,23 @@ jobs:
           name: launcher-proof
           path: ${{ runner.temp }}/launcher/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # GNOME 51 thunderbolt.js against boltd (P-SY-14, #1208): the
+      # distribution's boltd over a umockdev Thunderbolt domain (emulated
+      # evidence, ADR 0008) on a private system bus with dbusmock's polkitd.
+      # Its packages are installed here, on the one shard that needs them.
+      - name: Prove Thunderbolt authorisation against boltd
+        if: matrix.shard == 5
+        run: |
+          scripts/ci-apt-get install -y --no-install-recommends bolt umockdev gir1.2-umockdev-1.0 python3-dbusmock
+          /usr/bin/python3 scripts/tuna-thunderbolt-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/thunderbolt" --display :123
+          mkdir -p gtk-shell-artifacts/thunderbolt
+          cp "$RUNNER_TEMP/thunderbolt/assertions.txt" "$RUNNER_TEMP/thunderbolt/manifest.json" gtk-shell-artifacts/thunderbolt/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ matrix.shard == 5 && (failure() || github.event_name != 'pull_request') }}
+        with:
+          name: thunderbolt-proof
+          path: ${{ runner.temp }}/thunderbolt/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Lockdown admin UX (#357): real GTK widgets follow the policy on a
       # display, and the memory-backend round trip runs against the
       # installed schema.
@@ -5118,6 +5135,7 @@ jobs:
             --assertions ledger-in/gtk-shell/subsurface/assertions.txt \
             --assertions ledger-in/gtk-shell/battery-gauge/assertions.txt \
             --assertions ledger-in/gtk-shell/launcher/assertions.txt \
+            --assertions ledger-in/gtk-shell/thunderbolt/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-auth/assertions.txt \
             --assertions ledger-in/gtk-shell/colour/assertions.txt \
             --assertions ledger-in/gtk-shell/colour-icc/assertions.txt \

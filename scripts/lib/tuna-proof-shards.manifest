@@ -811,6 +811,9 @@ gtk-shell	startup-animation/assertions.txt	G-STARTUP-ANIM-ONESHOT
 gtk-shell	startup-animation/assertions.txt	G-STARTUP-ANIM-POLICY
 gtk-shell	subsurface/assertions.txt	G-SHELL-CAIRO
 gtk-shell	subsurface/assertions.txt	G-SUBSURFACE-STACKING
+gtk-shell	thunderbolt/assertions.txt	G-THUNDERBOLT-ENROLL
+gtk-shell	thunderbolt/assertions.txt	G-THUNDERBOLT-LOCKED
+gtk-shell	thunderbolt/assertions.txt	G-THUNDERBOLT-UNAUTHORIZED
 gtk-shell	welcome/assertions.txt	G-SHELL-CAIRO
 gtk-shell	welcome/assertions.txt	G-SHELL-RESTART-IN-PLACE
 gtk-shell	welcome/assertions.txt	G-SHELL-STABLE

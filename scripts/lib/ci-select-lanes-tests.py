@@ -360,6 +360,9 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-osk-proof", "scripts/lib/tuna-osk-probe.py",
                      "scripts/lib/tuna-osk-proof.py"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
+        # G-THUNDERBOLT-* live in the boltd proof the same job runs.
+        for path in ("scripts/tuna-thunderbolt-proof", "scripts/lib/tuna-bolt-testbed.py"):
+            self.assertEqual(pr(path), ["gtk-shell"], path)
         # M-* live in the magnifier proof the same job runs.
         for path in ("scripts/tuna-magnifier-proof", "scripts/lib/tuna-magnifier-probe.py",
                      "scripts/lib/tuna-magnifier-pixels.py", "scripts/lib/tuna-caret-probe.py"):
