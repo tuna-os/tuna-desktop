@@ -498,3 +498,20 @@ The candidate directory must contain `usr/bin/tuna-compositor` and
 both compositors, checks endpoint geometry/content and records timing and
 pixel reports in the `niri-parity` artifact. The broader interactions remain
 in `gtk-shell`; both jobs must pass before the comparison change is merged.
+
+### Binds outside the layout
+
+niri binds Super+Shift+P to `power-off-monitors`. Tuna Desktop has the
+action, in every layout, but leaves it unbound as GNOME 51 has no such key.
+To bind it as niri does:
+
+```sh
+gsettings set org.tuna.shell.keybindings power-off-monitors "['<Shift><Super>p']"
+```
+
+The displays turn back on with the next key press, click, scroll, touch or
+pointer motion.
+
+niri's screencast target switching (`set-dynamic-cast-window`,
+`set-dynamic-cast-monitor` and `clear-dynamic-cast-target`) is not
+implemented.

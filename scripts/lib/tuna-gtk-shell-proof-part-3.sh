@@ -4433,6 +4433,32 @@ fi
 pass G-POWER-SAVE-MODE "gsd idle sequence: Shell.Brightness dim, DisplayConfig PowerSaveMode 3 stops scanout (-1 ignored), 0 repaints, live idle restore and undim restore baseline; nested, no CRTC off"
 rm -rf "$ARTIFACTS/backlight/aaa-other"
 pass G-MONITOR-BRIGHTNESS-KEYS "bound monitor up/down/cycle change only the connector under the pointer; cycle wraps"
+# The power-off-monitors key (#2031, niri's action, unbound by default)
+# blanks through the same mode. gsd relights only what it blanked, so the
+# next input ends this blank; letting go of the shortcut does not. Quick
+# settings, left open above, pauses the desktop's chords: close it first.
+xdotool key Escape
+sleep 1
+tuna_gsettings_set org.tuna.shell.keybindings power-off-monitors "['<Shift><Super>p']"
+sleep 1.5
+# Hold the modifiers until the displays are off, so their releases are what
+# the blank has to outlast ("p" is keysym 70, tapped by keycode).
+xdo_mods keydown "Super_L Shift_L"
+sleep 0.3
+"$PY" "$ROOT/scripts/lib/xkeycode-tap.py" "$DISPLAY" 70 >&2 ||
+    { xdo_mods keyup "Shift_L Super_L"; fail G-POWER-OFF-KEY "could not press Super+Shift+P"; }
+cstate '.power_save_mode == 3' "power off key" 5 ||
+    { xdo_mods keyup "Shift_L Super_L"; fail G-POWER-OFF-KEY "Super+Shift+P did not turn the displays off"; }
+xdo_mods keyup "Shift_L Super_L"
+sleep 1
+jq -e '.power_save_mode == 3' "$CSTATE" >/dev/null ||
+    fail G-POWER-OFF-KEY "releasing the shortcut turned the displays back on"
+power_frames="$(jq .rendered_frames "$CSTATE")"
+xdotool mousemove_relative -- 7 5
+cstate ".power_save_mode == 0 and .rendered_frames > $power_frames" "wake after the power off key" 5 ||
+    fail G-POWER-OFF-KEY "moving the pointer did not turn the displays back on"
+tuna_gsettings_reset org.tuna.shell.keybindings power-off-monitors
+pass G-POWER-OFF-KEY "bound live, the key turns the displays off, they stay off when it is released and pointer motion repaints them; nested, no CRTC off"
 # A rebound notification key focuses the active banner itself, as GNOME's
 # FocusGrabber navigates into the focusable message before its buttons.
 # The earlier DND proof intentionally leaves banners disabled. Restore

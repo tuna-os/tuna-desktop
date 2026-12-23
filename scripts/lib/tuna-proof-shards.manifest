@@ -241,6 +241,7 @@ gtk-shell	assertions.txt	G-POWER-DIALOG
 gtk-shell	assertions.txt	G-POWER-ESCAPE
 gtk-shell	assertions.txt	G-POWER-MENU
 gtk-shell	assertions.txt	G-POWER-OFF
+gtk-shell	assertions.txt	G-POWER-OFF-KEY
 gtk-shell	assertions.txt	G-POWER-SAVE-MODE
 gtk-shell	assertions.txt	G-PRIVACY-PORTAL
 gtk-shell	assertions.txt	G-QS-ABSENT
@@ -1092,6 +1093,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-POWER-DIALOG
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-ESCAPE
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-MENU
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-OFF
+tuna-deb-installed-proof	controls/assertions.txt	G-POWER-OFF-KEY
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-SAVE-MODE
 tuna-deb-installed-proof	controls/assertions.txt	G-PRIVACY-PORTAL
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-ABSENT
