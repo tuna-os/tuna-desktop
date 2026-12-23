@@ -346,6 +346,22 @@ niri and PaperWM ship the same defaults for 1 to 3, and Super+Ctrl+arrows
 already move columns, so giving Super+Shift+arrows to monitors loses no way to
 move a column.
 
+## Workspace names
+
+`gsettings set org.gnome.desktop.wm.preferences workspace-names "['Mail', 'Code']"`
+names workspaces by position, as in GNOME: the first entry names the first
+workspace, and a missing or blank entry leaves its workspace unnamed. In scroll
+mode the panel shows the active workspace's name after Activities
+(`G-SCROLL-WS-NAME`). A name does not follow its workspace when dynamic
+workspaces are compacted and renumbered, and it never creates or keeps one.
+
+Deferred in [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006):
+
+- named workspaces that always exist, and `empty-workspace-above-first`:
+  persistent workspaces need a rule for living with GNOME's dynamic compaction;
+- `open-on-workspace` by name: it needs window rules, which Tuna does not have;
+- PaperWM's per-workspace colour, background, directory and top-bar visibility.
+
 ## Gaps against niri 26.04
 
 Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
@@ -366,7 +382,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down or a click on the indicator switch tabs; no `default-column-display` or `tab-indicator` options | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
-| Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669) |
+| Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
 | Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for per-output strips (#1669) | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
 | Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot, 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag does not scroll and floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
 | Overview | zoomed-out workspaces | GNOME's overview | by design |
