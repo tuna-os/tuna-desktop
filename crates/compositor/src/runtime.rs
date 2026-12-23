@@ -1316,6 +1316,9 @@ pub struct Runtime {
     /// write with when it was made (the write's grace window).
     position_setting: Option<crate::windows::OpenWindowPosition>,
     position_written: Option<(crate::windows::OpenWindowPosition, Instant)>,
+    /// The same for `center-focused-column` and Super+Shift+C.
+    centering_setting: Option<crate::windows::CenterFocusedColumn>,
+    centering_written: Option<(crate::windows::CenterFocusedColumn, Instant)>,
     /// GNOME's per-device tablet and stylus settings (owned GIO reader).
     tablet_settings: crate::tablet_settings::Reader,
     tablet_settings_status: Option<crate::night_light_settings::CacheStatus>,
@@ -2234,6 +2237,8 @@ impl Runtime {
             layout_written: None,
             position_setting: None,
             position_written: None,
+            centering_setting: None,
+            centering_written: None,
             // Tablet and stylus settings, read on their own GIO thread as
             // Mutter's meta-input-settings.c reads them in-process.
             tablet_settings: crate::tablet_settings::Reader::new(&wake),
@@ -8849,11 +8854,13 @@ impl Runtime {
                         .map(crate::windows::FocusRing::from)
                         .unwrap_or_default(),
                 );
-                let center = strip
-                    .center_focused_column
-                    .as_deref()
-                    .map(crate::windows::CenterFocusedColumn::from_nick)
-                    .unwrap_or_default();
+                let center = follow_centering(
+                    strip.center_focused_column.as_deref(),
+                    self.manager.centering_mode(),
+                    &mut self.centering_setting,
+                    &mut self.centering_written,
+                    now,
+                );
                 let presets = strip
                     .preset_column_widths
                     .clone()
@@ -8996,6 +9003,17 @@ impl Runtime {
             );
             self.wm_preferences
                 .write_open_window_position(position.nick());
+        }
+        // And Super+Shift+C cycles.
+        for mode in self.manager.take_centering_writes() {
+            self.centering_setting = Some(mode);
+            self.centering_written = Some((mode, now));
+            // Greppable end-to-end signal for the CI proof.
+            eprintln!(
+                "tuna-compositor: center-focused-column written {}",
+                mode.nick()
+            );
+            self.wm_preferences.write_center_focused_column(mode.nick());
         }
         if !self.is_locked() {
             self.manager.repick_pointer_window(&mut self.state);
@@ -11303,10 +11321,10 @@ fn tile_elements(
 }
 
 /// Whether a read key the keyboard also writes (`open-window-position`,
-/// `layout-mode`) changes the manager's value, and the pending-write
-/// record to keep. A key still showing the pre-write value inside
-/// [`STRIP_WRITE_GRACE`] of a Super+Shift+W or Super+Shift+T write is
-/// stale and must not undo it.
+/// `center-focused-column`, `layout-mode`) changes the manager's value,
+/// and the pending-write record to keep. A key still showing the pre-write
+/// value inside [`STRIP_WRITE_GRACE`] of a Super+Shift+W, +C or +T write
+/// is stale and must not undo it.
 fn follow_written_key<T: Copy + PartialEq>(
     key: T,
     setting: Option<T>,
@@ -11320,6 +11338,75 @@ fn follow_written_key<T: Copy + PartialEq>(
         return (false, written);
     }
     (setting != Some(key), None)
+}
+
+/// The centering mode to apply with the other strip preferences: the read
+/// key's, or `current` while the read predates a Super+Shift+C write or
+/// the schema lacks the key.
+fn follow_centering(
+    nick: Option<&str>,
+    current: crate::windows::CenterFocusedColumn,
+    setting: &mut Option<crate::windows::CenterFocusedColumn>,
+    written: &mut Option<(crate::windows::CenterFocusedColumn, Instant)>,
+    now: Instant,
+) -> crate::windows::CenterFocusedColumn {
+    let Some(nick) = nick else {
+        return current;
+    };
+    let key = crate::windows::CenterFocusedColumn::from_nick(nick);
+    let (apply, pending) = follow_written_key(key, *setting, *written, now);
+    *written = pending;
+    if !apply {
+        return current;
+    }
+    *setting = Some(key);
+    key
+}
+
+#[cfg(test)]
+mod centering_follow_tests {
+    use super::*;
+    use crate::windows::CenterFocusedColumn as C;
+
+    #[test]
+    fn a_stale_read_does_not_undo_a_focus_mode_cycle() {
+        let now = Instant::now();
+        // Super+Shift+C just wrote `always`; the read still says `never`.
+        let (mut setting, mut written) = (Some(C::Always), Some((C::Always, now)));
+        let mut read = |nick, current, at| {
+            let mode = follow_centering(nick, current, &mut setting, &mut written, at);
+            (mode, written.is_some())
+        };
+        assert_eq!(read(Some("never"), C::Always, now), (C::Always, true));
+        // The read catches up, and a change made elsewhere applies at once.
+        assert_eq!(read(Some("always"), C::Always, now), (C::Always, false));
+        assert_eq!(
+            read(Some("on-overflow"), C::Always, now),
+            (C::OnOverflow, false)
+        );
+        // A schema without the key leaves the mode alone.
+        assert_eq!(read(None, C::Always, now), (C::Always, false));
+    }
+
+    #[test]
+    fn a_read_past_the_grace_window_sets_the_focus_mode() {
+        let now = Instant::now();
+        let (mut setting, mut written) = (Some(C::Always), Some((C::Always, now)));
+        let later = now + STRIP_WRITE_GRACE * 2;
+        assert_eq!(
+            follow_centering(Some("never"), C::Always, &mut setting, &mut written, later),
+            C::Never
+        );
+        assert_eq!((setting, written), (Some(C::Never), None));
+    }
+
+    #[test]
+    fn centering_nicks_round_trip() {
+        for mode in [C::Never, C::Always, C::OnOverflow] {
+            assert_eq!(C::from_nick(mode.nick()), mode);
+        }
+        assert_eq!(C::from_nick("bogus"), C::Never);
+    }
 }
 
 #[cfg(test)]

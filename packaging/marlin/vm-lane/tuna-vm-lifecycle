@@ -1211,6 +1211,17 @@ def usbguard_authorized(pid):
                           capture_output=True, timeout=15).returncode == 0
 
 
+def usbguard_bridge_ready():
+    """Whether usbguard-dbus answers for the daemon. It owns its bus name
+    before it reaches the daemon and refuses every call until then, and gsd
+    reads the parameters once, when it starts."""
+    try:
+        return call("busctl", "--system", "call", "org.usbguard1", "/org/usbguard1", "org.usbguard1",
+                    "getParameter", "s", "InsertedDevicePolicy") == 's "apply-policy"'
+    except subprocess.CalledProcessError:
+        return False
+
+
 def usbguard_observe():
     """USBGuard's own policy and decisions, the kernel's devices, and the
     lock as the screen saver and the compositor report it."""
@@ -1253,6 +1264,7 @@ def usbguard_start():
     for unit in USBGUARD_UNITS:
         call("systemctl", "start", unit)
     await_fixture(lambda: system_bus_pid("org.usbguard1") is not None, 15, "org.usbguard1 on the system bus")
+    await_fixture(usbguard_bridge_ready, 30, "usbguard-dbus never connected to the USBGuard daemon")
     # polkitd reloads its rules directory on its own.
     await_fixture(lambda: usbguard_authorized(bus_owner(USB_PROTECTION)[1]), 15, "the fixture polkit rule")
     restart_usb_protection()
