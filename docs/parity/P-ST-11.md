@@ -19,6 +19,8 @@
 - proof:G-WALLPAPER-COLORS-RESTART
 - proof:G-ACCENT-COLOR
 - proof:G-ACCENT-COLOR-RESTART
+- proof:V-BACKGROUND-COLORS
+- proof:V-ACCENT-COLOR
 - proof:G-ICON-THEME
 - proof:G-ICON-THEME-RESTART
 
@@ -29,8 +31,9 @@ Every one of the 428 desktop keys names its GNOME 51 enforcing owner in the [inv
 Stale `Ignored` and `observable proof pending` rows corrected (locate-pointer, switch-panels, bells, per-app notifications, tablets, background gradients, document/monospace/font-rendering, WM keybindings, `user-switch-enabled`, unlock-dialog `disable-user-switching`, `screen-reader-enabled`, pointer `natural-scroll`/`disable-while-typing`/`left-handed`, `search-providers disabled`, `visual-bell`/`visual-bell-type`).
 The lock-screen power rows that follow `restart-enabled` have nested gates (`proof:G-LOCK-POWER-MENU`, `proof:G-LOCK-POWER-UNLOCK`);
 matched-image capture is still pending.
-The desktop background's `primary-color`, `secondary-color` and `color-shading-type` have nested gates too (`proof:G-WALLPAPER-COLORS`, `proof:G-WALLPAPER-COLORS-RESTART`);
-their matched-image capture is unmeasured.
-So do `accent-color`, on the compositor's tile preview (`proof:G-ACCENT-COLOR`; `proof:G-ACCENT-COLOR-RESTART` proves republication only), and `icon-theme`, on an overview search result (`proof:G-ICON-THEME`, `proof:G-ICON-THEME-RESTART`);
-matched-image capture for both is unmeasured.
+The desktop background's `primary-color`, `secondary-color` and `color-shading-type` have nested gates too (`proof:G-WALLPAPER-COLORS`, `proof:G-WALLPAPER-COLORS-RESTART`), and an installed Marlin image gate on framebuffer pixels (`proof:V-BACKGROUND-COLORS`, marlin-vm lifecycle).
+So does `accent-color`, on the compositor's tile preview only (`proof:G-ACCENT-COLOR`; `proof:G-ACCENT-COLOR-RESTART` proves republication only; `proof:V-ACCENT-COLOR` on the installed image).
+For both, the shell restart is proved nested only and there is no paired GNOME 51 capture.
+`icon-theme` has nested gates, on an overview search result (`proof:G-ICON-THEME`, `proof:G-ICON-THEME-RESTART`);
+its matched-image capture is unmeasured.
 Key-count coverage is not behaviour coverage: 18 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#365](https://github.com/tuna-os/tuna-desktop/issues/365))
