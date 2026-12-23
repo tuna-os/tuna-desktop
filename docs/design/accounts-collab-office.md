@@ -75,7 +75,8 @@ discussion, with no code).
   - a `[providers] disable=` key in `goa.conf`;
   - Kerberos password changes;
   - the Google Files feature switched off, because gvfs deprecated its
-    Google backend.
+    Google backend. [ADR 0017](../adr/0017-google-drive-gvfs-backend.md)
+    decides how Drive is to return.
 
   3.58.1 (April 2026) is the latest release; master has had only
   translations since.

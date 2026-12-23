@@ -52,7 +52,9 @@ react live; no restart or logout is needed.
     (GNOME's, the default), `scrolling` (niri-style scrolling tiling;
     Super+Shift+T switches to it and back) or `mosaic` (experimental
     non-overlapping layout).
-  - `org.tuna.shell.strip focus-indicator, touchpad-swipe,
+  - `org.tuna.shell.strip focus-indicator, focus-ring-width,
+    focus-ring-active-color, focus-ring-inactive-color,
+    focus-ring-urgent-color, touchpad-swipe,
     strip-swipe-fingers` (`three`, `four` or `disabled`) — scrolling's
     options.
   - `org.tuna.shell.mosaic overflow` (`transient` or `new-workspace`) —

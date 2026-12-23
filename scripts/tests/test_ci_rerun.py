@@ -528,7 +528,10 @@ class Quarantine(unittest.TestCase):
 
     def test_repository_list_names_real_jobs(self):
         entries = rerun.parse((ROOT / ".github/flaky-jobs.yml").read_text())
-        self.assertLessEqual(FLAKY, {entry["job"] for entry in entries})
+        listed = {entry["job"] for entry in entries}
+        self.assertLessEqual(FLAKY - {"ci-gate"}, listed)
+        # A gate only reports other jobs' results: quarantine the flaky job.
+        self.assertFalse(listed.intersection(rerun.GATES))
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         for name in [entry["job"].split(" (")[0] for entry in entries] + list(rerun.JOINS):
             self.assertIn(f"\n  {name}:\n", workflow)

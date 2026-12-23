@@ -3847,6 +3847,15 @@ impl Runtime {
                 crate::windows::FocusIndicator::Ring => "ring",
                 crate::windows::FocusIndicator::None => "none",
             },
+            // The ring's width and its colour now (#2027), drawn only when
+            // it is the indicator.
+            "focus_ring": {
+                "width": self.manager.focus_ring().width,
+                "color": self
+                    .manager
+                    .focus_ring_color(&self.state)
+                    .map(|color| color.map(|channel| (channel * 255.0).round() as u8)),
+            },
             "high_contrast": self.manager.high_contrast(),
             "selection_rect": self
                 .manager
@@ -5695,9 +5704,12 @@ impl Runtime {
             elements
                 .tile
                 .extend(tab_indicator_elements(&self.manager, view, accent));
-            elements
-                .tile
-                .extend(focus_ring_elements(&self.manager, view, accent));
+            elements.tile.extend(focus_ring_elements(
+                &self.manager,
+                &self.state,
+                view,
+                accent,
+            ));
         }
         elements.top = switcher_elements(
             renderer,
@@ -8759,7 +8771,11 @@ impl Runtime {
                         .as_deref()
                         .unwrap_or_default(),
                 ));
-            let look = (self.manager.focus_indicator(), self.manager.high_contrast());
+            let look = (
+                self.manager.focus_indicator(),
+                self.manager.focus_ring(),
+                self.manager.high_contrast(),
+            );
             self.manager
                 .set_high_contrast(raw.high_contrast.unwrap_or(false));
             if let Some(strip) = &raw.strip {
@@ -8767,6 +8783,13 @@ impl Runtime {
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(
                         &strip.focus_indicator,
                     ));
+                self.manager.set_focus_ring(
+                    strip
+                        .focus_ring
+                        .as_ref()
+                        .map(crate::windows::FocusRing::from)
+                        .unwrap_or_default(),
+                );
                 let center = strip
                     .center_focused_column
                     .as_deref()
@@ -8859,7 +8882,13 @@ impl Runtime {
                 raw.launcher_app_ids.as_deref().unwrap_or_default(),
             );
             // A new look repaints at once, even with nothing else moving.
-            if look != (self.manager.focus_indicator(), self.manager.high_contrast()) {
+            if look
+                != (
+                    self.manager.focus_indicator(),
+                    self.manager.focus_ring(),
+                    self.manager.high_contrast(),
+                )
+            {
                 self.active_at = now;
             }
         }
@@ -9375,9 +9404,12 @@ impl Runtime {
                         elements
                             .tile
                             .extend(tab_indicator_elements(&self.manager, view, accent));
-                        elements
-                            .tile
-                            .extend(focus_ring_elements(&self.manager, view, accent));
+                        elements.tile.extend(focus_ring_elements(
+                            &self.manager,
+                            &self.state,
+                            view,
+                            accent,
+                        ));
                     }
                     elements.top = switcher_elements(
                         renderer,
@@ -9874,9 +9906,12 @@ impl Runtime {
                         elements
                             .tile
                             .extend(tab_indicator_elements(&self.manager, view, accent));
-                        elements
-                            .tile
-                            .extend(focus_ring_elements(&self.manager, view, accent));
+                        elements.tile.extend(focus_ring_elements(
+                            &self.manager,
+                            &self.state,
+                            view,
+                            accent,
+                        ));
                     }
                     elements.top = switcher_elements(
                         renderer,
@@ -11258,6 +11293,7 @@ mod open_position_follow_tests {
 /// ring, or nothing. Drawn with the tile preview, beneath the windows.
 fn focus_ring_elements(
     manager: &WindowManager,
+    state: &State,
     view: View,
     accent: [f32; 3],
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
@@ -11268,7 +11304,7 @@ fn focus_ring_elements(
         crate::windows::FocusIndicator::PaperWm => {
             selection_elements(manager, view, accent, manager.high_contrast())
         }
-        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, view),
+        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, view),
         crate::windows::FocusIndicator::None => Vec::new(),
     }
 }
@@ -11438,40 +11474,67 @@ fn selection_elements(
     })
 }
 
-/// niri's focus ring in scroll mode (its default `focus-ring`): 4px of
-/// #7fc8ff around the focused column, outside its edges, where the
-/// strip's 16px gaps leave room.
+/// niri's focus ring in scroll mode, around the focused column, in the
+/// width and colours of `org.tuna.shell.strip focus-ring-*` (#2027).
 fn niri_ring_elements(
     manager: &WindowManager,
+    state: &State,
+    view: View,
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    let rect = manager
+        .strip_selected()
+        .and_then(|id| manager.render_geometry(id));
+    match (rect, manager.focus_ring_color(state)) {
+        (Some(rect), Some(color)) => ring_elements(rect, manager.focus_ring().width, color, view),
+        _ => Vec::new(),
+    }
+}
+
+/// A ring `width` logical pixels wide just outside `rect`, as four
+/// solids: top, bottom, left and right.
+fn ring_elements(
+    rect: Rectangle<i32, Logical>,
+    width: i32,
+    color: [f32; 3],
     view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::element::Id;
-    const WIDTH: i32 = 4;
-    let Some(rect) = manager
-        .strip_selected()
-        .and_then(|id| manager.render_geometry(id))
-    else {
+    use smithay::backend::renderer::utils::CommitCounter;
+    if width <= 0 {
         return Vec::new();
-    };
-    let outer = view.physical(f64::from(rect.loc.x - WIDTH), f64::from(rect.loc.y - WIDTH));
+    }
+    let outer = view.physical(f64::from(rect.loc.x - width), f64::from(rect.loc.y - width));
     let outer_end = view.physical(
-        f64::from(rect.loc.x + rect.size.w + WIDTH),
-        f64::from(rect.loc.y + rect.size.h + WIDTH),
+        f64::from(rect.loc.x + rect.size.w + width),
+        f64::from(rect.loc.y + rect.size.h + width),
     );
     let r = Rectangle::from_extremities(outer, outer_end);
-    let b = (f64::from(WIDTH) * view.scale).round().max(1.0) as i32;
+    let b = (f64::from(width) * view.scale).round().max(1.0) as i32;
     let (w, h) = (r.size.w, r.size.h);
     if w <= 2 * b || h <= 2 * b {
         return Vec::new();
     }
-    let color = Color32F::new(0x7f as f32 / 255.0, 0xc8 as f32 / 255.0, 1.0, 1.0);
+    let [red, green, blue] = color;
+    let color = Color32F::new(red, green, blue, 1.0);
     let at = |x: i32, y: i32, w: i32, h: i32| -> Rectangle<i32, smithay::utils::Physical> {
         Rectangle::new((r.loc.x + x, r.loc.y + y).into(), (w, h).into())
     };
+    // Stable ids keep damage tracking quiet at rest. A new colour moves
+    // nothing, so it damages the ring only through a new commit.
     thread_local! {
         static IDS: [Id; 4] = std::array::from_fn(|_| Id::new());
+        static LAST: std::cell::RefCell<(CommitCounter, Color32F)> =
+            std::cell::RefCell::new((CommitCounter::default(), Color32F::TRANSPARENT));
     }
+    let commit = LAST.with(|last| {
+        let (commit, last) = &mut *last.borrow_mut();
+        if *last != color {
+            *last = color;
+            commit.increment();
+        }
+        *commit
+    });
     IDS.with(|ids| {
         [
             at(0, 0, w, b),
@@ -11482,10 +11545,93 @@ fn niri_ring_elements(
         .into_iter()
         .zip(ids.iter())
         .map(|(geo, id)| {
-            SolidColorRenderElement::new(id.clone(), geo, 0usize, color, Kind::Unspecified)
+            SolidColorRenderElement::new(id.clone(), geo, commit, color, Kind::Unspecified)
         })
         .collect()
     })
+}
+
+#[cfg(test)]
+mod focus_ring_tests {
+    use super::*;
+    use crate::windows::FocusRing;
+    use smithay::backend::renderer::element::Element;
+
+    const VIEW: View = View {
+        offset: (0, 0),
+        scale: 2.0,
+    };
+
+    fn draw(
+        ring: FocusRing,
+        active: bool,
+        urgent: bool,
+    ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+        let rect = Rectangle::new((100, 50).into(), (300, 200).into());
+        ring_elements(rect, ring.width, ring.color(active, urgent), VIEW)
+    }
+
+    #[test]
+    fn focus_ring_width_changes_the_drawn_ring() {
+        let left = |width| {
+            let ring = FocusRing {
+                width,
+                ..FocusRing::default()
+            };
+            draw(ring, true, false)
+                .get(2)
+                .map(|element| element.geometry(1.0.into()))
+        };
+        // Outside the column, at twice its logical size.
+        assert_eq!(
+            left(FocusRing::default().width),
+            Some(Rectangle::new((192, 100).into(), (8, 400).into()))
+        );
+        assert_eq!(
+            left(10),
+            Some(Rectangle::new((180, 100).into(), (20, 400).into()))
+        );
+        assert_eq!(left(0), None);
+    }
+
+    /// A new colour moves nothing, so only a new commit repaints the ring.
+    #[test]
+    fn focus_ring_colors_change_and_damage_the_drawn_ring() {
+        let ring = FocusRing::from_keys(4, "#ff0000", "#00ff00", "#0000ff");
+        let active = draw(ring, true, false);
+        let still = draw(ring, true, false);
+        let inactive = draw(ring, false, false);
+        let urgent = draw(ring, true, true);
+        for index in 0..4 {
+            assert_eq!(active[index].color(), Color32F::new(1.0, 0.0, 0.0, 1.0));
+            assert_eq!(inactive[index].color(), Color32F::new(0.0, 1.0, 0.0, 1.0));
+            assert_eq!(urgent[index].color(), Color32F::new(0.0, 0.0, 1.0, 1.0));
+            assert_eq!(active[index].id(), urgent[index].id());
+            assert_eq!(
+                active[index].current_commit(),
+                still[index].current_commit()
+            );
+            assert_ne!(
+                active[index].current_commit(),
+                inactive[index].current_commit()
+            );
+            assert_ne!(
+                inactive[index].current_commit(),
+                urgent[index].current_commit()
+            );
+        }
+    }
+
+    #[test]
+    fn focus_ring_keys_fall_back_to_niris_defaults() {
+        let default = FocusRing::default();
+        assert_eq!(
+            FocusRing::from_keys(4, "#7fc8ff", "#505050", "#9b0000"),
+            default
+        );
+        assert_eq!(FocusRing::from_keys(4, "blue", "", "#12"), default);
+        assert_eq!(FocusRing::from_keys(-3, "", "", "").width, 0);
+    }
 }
 
 /// Window and layer-shell elements for one output whose top-left sits

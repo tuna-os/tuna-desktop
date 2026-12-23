@@ -1193,6 +1193,9 @@ lockpow_log_lines=$(wc -l <"$POWER_LOG")
 lockpow_dump default || fail G-LOCK-POWER-MENU "accessibility dump failed"
 hidden "$ARTIFACTS/a11y-lock-power-default.json" "Power" ||
     fail G-LOCK-POWER-MENU "the Power toggle showed with restart-enabled at its default"
+# gsettings-desktop-schemas before 51 has no such key; the installed journey
+# runs this gate on GNOME 51's schemas.
+if gsettings range org.gnome.desktop.screensaver restart-enabled >/dev/null 2>&1; then
 tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled true
 end_dump_until lock-power-on 'any(.[]; .showing and .name == "Power")' 10 ||
     fail G-LOCK-POWER-MENU "restart-enabled true did not show Power on the lock screen"
@@ -1308,6 +1311,9 @@ tuna_gsettings_reset org.gnome.desktop.screensaver restart-enabled
 end_dump_until lock-power-restored '(any(.[]; .showing and .name == "Power") | not)' 10 ||
     fail G-LOCK-POWER-MENU "Power stayed after restart-enabled was reset"
 pass G-LOCK-POWER-MENU "restart-enabled shows Power on the lock screen live; its Restart… and Power Off… rows open and Escape closes them; each shows its own lock-surface countdown; the card is modal and Return, Cancel and Escape dismiss it without reaching logind; a newer Open takes it away even when policy then refuses that Open; Tab and Return confirm Restart and Power Off confirms itself, through the session manager to logind; disable-log-out hides Power, and resetting restores"
+else
+    echo "tuna-gtk-shell-proof: G-LOCK-POWER-MENU not run: the host's screensaver schema has no restart-enabled"
+fi
 
 # GNOME's lock screen (ext-session-lock): a click lifts the curtain, a
 # wrong password is refused and the session stays locked, the right one
