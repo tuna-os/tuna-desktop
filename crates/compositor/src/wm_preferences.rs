@@ -89,6 +89,8 @@ const KEY_WORKSPACE_SWITCH_ANIMATION: &str = "workspace-switch-animation";
 const KEY_VIEW_MOVEMENT_ANIMATION: &str = "view-movement-animation";
 const KEY_WINDOW_MOVEMENT_ANIMATION: &str = "window-movement-animation";
 const KEY_WINDOW_RESIZE_ANIMATION: &str = "window-resize-animation";
+const KEY_WINDOW_OPEN_ANIMATION: &str = "window-open-animation";
+const KEY_WINDOW_CLOSE_ANIMATION: &str = "window-close-animation";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`).
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
 /// Where a window Mosaic has no room for goes (#2177).
@@ -1000,6 +1002,8 @@ impl GioReader {
                         (KEY_VIEW_MOVEMENT_ANIMATION, "s"),
                         (KEY_WINDOW_MOVEMENT_ANIMATION, "s"),
                         (KEY_WINDOW_RESIZE_ANIMATION, "s"),
+                        (KEY_WINDOW_OPEN_ANIMATION, "s"),
+                        (KEY_WINDOW_CLOSE_ANIMATION, "s"),
                     ],
                 )
             });
@@ -1407,6 +1411,8 @@ impl NativeReader for GioReader {
                         view_movement: text(KEY_VIEW_MOVEMENT_ANIMATION)?,
                         window_movement: text(KEY_WINDOW_MOVEMENT_ANIMATION)?,
                         window_resize: text(KEY_WINDOW_RESIZE_ANIMATION)?,
+                        window_open: text(KEY_WINDOW_OPEN_ANIMATION)?,
+                        window_close: text(KEY_WINDOW_CLOSE_ANIMATION)?,
                     })
                 } else {
                     None
@@ -1896,7 +1902,9 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 37] = [
+        // A slice, not a counted array: two PRs that each add a key merge cleanly,
+        // but a count both raised to the same number no longer compiles.
+        const CHANGES: &[(&str, &str)] = &[
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_SELECTION_BORDER_SIZE, "14"),
             (KEY_SELECTION_BORDER_RADIUS, "0"),
@@ -1934,6 +1942,8 @@ mod tests {
             (KEY_VIEW_MOVEMENT_ANIMATION, "'off'"),
             (KEY_WINDOW_MOVEMENT_ANIMATION, "'off'"),
             (KEY_WINDOW_RESIZE_ANIMATION, "'off'"),
+            (KEY_WINDOW_OPEN_ANIMATION, "'off'"),
+            (KEY_WINDOW_CLOSE_ANIMATION, "'spring'"),
         ];
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -1955,7 +1965,7 @@ mod tests {
             .map(|key| key.to_string())
             .collect();
         shipped.sort();
-        let mut covered = CHANGES.map(|(key, _)| key);
+        let mut covered: Vec<&str> = CHANGES.iter().map(|(key, _)| *key).collect();
         covered.sort();
         assert_eq!(shipped, covered);
 
@@ -1965,7 +1975,7 @@ mod tests {
         let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
         let mut before = completed(&reader, &mut loop_, poll_at).strip;
         assert!(before.is_some());
-        for (key, value) in CHANGES {
+        for &(key, value) in CHANGES {
             // Names the key if the wait below fails.
             eprintln!("changing only {key}");
             let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
