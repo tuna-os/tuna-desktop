@@ -1,5 +1,5 @@
 //! `org.tuna.CloudDrive1` over [`Drive`]s. The interface is unstable until a
-//! real engine ships (ADR 0017). Paths are absolute local paths. Nothing here
+//! real engine ships (ADR 0020). Paths are absolute local paths. Nothing here
 //! returns or logs a credential, or an engine's own error text.
 
 use std::sync::Arc;

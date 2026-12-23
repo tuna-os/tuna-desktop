@@ -4379,6 +4379,9 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         agent, result["before_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["lane_boot"],
                                                             published=published)
         log_in_again(qmp, agent, out, serial_path, "restart")
+        # Report-only and never raises: the first new session since V-SOUND-PROFILE's reboot.
+        from vm_shell_gates import run_sound_profile_restart
+        run_sound_profile_restart(qmp, agent, out)
         confirm_end_session(qmp, agent, serial_path, "restart", "Restart", "Reboot")
         agent.close()
         agent, result["after_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["before_restart"],

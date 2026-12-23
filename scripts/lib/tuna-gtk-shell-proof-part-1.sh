@@ -240,8 +240,8 @@ qs_editor_proof() {
         fail G-QS-EDIT "Quick Settings did not stay open on its grid after editing"
     pass G-QS-EDIT "Quick Settings editing stays off by default; accessible controls remove, restore and reorder toggles, and the grid follows the saved layout"
 }
-# The saved layout, and the background colours, across one deliberate shell
-# restart, which shell_stable_gate admits by its log range.
+# The saved layout, background colours, accent and icon theme across one
+# deliberate shell restart, which shell_stable_gate admits by its log range.
 qs_editor_restart_proof() {
     tuna_gsettings_set org.tuna.shell.quick-settings editable true
     tuna_gsettings_set org.tuna.shell.quick-settings hidden "['wifi']"
@@ -261,6 +261,7 @@ qs_editor_restart_proof() {
         fail G-QS-EDIT-RESTART "the restarted shell did not map its panel"
     QS_RESTART_TO="$(wc -c <"$LOG")"
     wallpaper_colors_restart_check
+    icon_theme_restart_check
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     # Wired showing means the network tiles have loaded: only then does a
     # missing Wi-Fi toggle mean it is hidden.
@@ -628,6 +629,10 @@ cstate ".tile_preview.rect == [0, 32, $((WIDTH / 2)), $((HEIGHT - 32))]" "tile p
     fail G-TILE-PREVIEW "no left-half tile preview at the left edge"
 sleep 0.5
 scrot "$ARTIFACTS/08-tile-preview.png" >/dev/null
+# The comparison slice skips the accent on the held preview.
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    accent_color_gate
+fi
 xdotool mousemove --window "$WID" $((bx + 120)) $((by + 20))
 cstate '.tile_preview == null' "no preview" 5 ||
     fail G-TILE-PREVIEW "the preview stayed after leaving the edge"
@@ -1247,6 +1252,9 @@ showing "$ARTIFACTS/a11y-search.json" "Tuna Probe" ||
     fail G-OV-SEARCH "typing did not list the probe app"
 pass G-OV-SEARCH "typing in the overview lists matching apps"
 scrot "$ARTIFACTS/10-search.png" >/dev/null
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    icon_theme_gate
+fi
 # GNOME Shell's caret is steady (StEntry, ClutterText): with the search
 # entry focused and nothing changing, the overview draws no frames (#503).
 # A blinking GTK caret would redraw the entry at the display rate. The
