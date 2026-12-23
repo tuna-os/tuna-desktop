@@ -289,7 +289,8 @@ Maximized and fullscreen windows hold the current layout until restored,
 so windows behind them do not churn. The miniatures stay in their slots,
 right below the covering window: they are there while it grows, shrinks or
 is dragged off maximize. One focused over the covering window shows there
-at full size until that window is on top again.
+at full size until that window is on top again, or for good if it is
+[floated](#floating-a-window) there.
 
 Turned off, Mosaic gives the windows it shrank their own sizes back and
 leaves them where they are, moved only as far as needed to lie inside
@@ -306,7 +307,9 @@ window that way; Alt+Tab goes back to it. Where focus follows the pointer,
 the window keeps the focus after either chord until the pointer moves. With
 Mosaic off, in scroll mode and in the overview the keys are not taken, and a
 binding the user gives the same keys in the shell wins. The nested proof
-checks the chords as `G-MOSAIC-KEYS`.
+checks the chords as `G-MOSAIC-KEYS`. A swap is stored as a drop is (see
+below), checked as `G-MOSAIC-KEYS-SAVED`; a focus move or a refused swap
+stores nothing.
 
 While the user moves or resizes a window with the pointer, Mosaic waits.
 When the grab ends it arranges again, and a resized window is laid out at
@@ -344,7 +347,8 @@ window of a remembered app opens, in this session or a later one, it takes
 a free place of that app in the order: one whose window closed, or that has
 not reopened yet. A minimized or maximized window keeps its place. Windows on
 other workspaces and outputs do not use up the places here. Every other window
-joins at the end. Nothing is stored until the user drops a window on a slot.
+joins at the end. Nothing is stored until the user drops a window on a slot
+or swaps two from the keyboard (#2298).
 
 #### Logs and state
 
@@ -373,8 +377,8 @@ output's; `outputs` has the same ones for every output, by name.
     overflow policies are covered, with the 200 ms debounce, the way back
     and renumbered workspaces. Stashed windows keep their normal geometry
     and take input only in their slot. A tiled window dropped on another's
-    slot takes it, lands where the preview showed, and the order survives a
-    relaunch. The overview glides
+    slot takes it, lands where the preview showed, and that order, like a
+    keyboard swap's, survives a relaunch. The overview glides
     miniatures between their slot and preview.
   - `cargo test -p tuna-compositor --lib mosaic_`: drawn frames, where
     surfaceless EGL is available: a miniature minimizes, restores, opens,
@@ -391,7 +395,8 @@ output's; `outputs` has the same ones for every output, by name.
   overflowing one, floats a window with the key, clicks a tiled window under
   it and tiles it again from the window menu, and closes two on the way. It
   drops a tiled window on another's slot, where the preview showed it would
-  land, and relaunches it. Then it opens the evaluation's eight
+  land, and relaunches it, then swaps it from the keyboard and relaunches it
+  again. Then it opens the evaluation's eight
   windows (one fixed-size), which all tile shrunk, and closes five so the
   rest grow back, then opens the four windows of #1721 forward and in
   reverse, and turns Mosaic off with a shrunk window open. Last, it
@@ -400,7 +405,7 @@ output's; `outputs` has the same ones for every output, by name.
   workspace and come back. It starts from a profile with both old
   `enabled` keys on. It records `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
   `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-FLOAT`, `G-MOSAIC-RELAYOUT`,
-  `G-MOSAIC-REORDER`, `G-MOSAIC-DROP-PREVIEW`,
+  `G-MOSAIC-REORDER`, `G-MOSAIC-KEYS-SAVED`, `G-MOSAIC-DROP-PREVIEW`,
   `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
   `G-MOSAIC-NEW-WORKSPACE`, `G-MOSAIC-OFF` and `G-MOSAIC-COVER-WORKSPACE` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
@@ -415,9 +420,6 @@ output's; `outputs` has the same ones for every output, by name.
 - When the windows tile only in an order other than theirs (step 7 above),
   the slots do not follow the order, so a drop may not land where it was
   aimed.
-- A keyboard swap (Super+Ctrl+Shift+arrows, #2034) is not saved by app id
-  as a drop is, so a relaunched window does not come back to its swapped
-  place.
 - Windows snap to their new positions with no animation.
 - Dropping a tiled window on a slot of another output does not take that
   slot: the window joins that output's layout as the newest.
