@@ -17,6 +17,7 @@ or framebuffer qualification: the marlin-vm lane proves the gates.
 import ast
 import importlib.machinery
 import importlib.util
+import inspect
 import json
 import sys
 import tempfile
@@ -131,6 +132,20 @@ class Points(unittest.TestCase):
         grid = {"layers": [BAR, {"namespace": "tuna-shell-appgrid", "rect": [0, 120, 1280, 600]}]}
         tile = [{"name": "App", "role": "button", "toplevel": "App Grid", "extents": [100, 50, 96, 96]}]
         self.assertEqual(shell.node_point(tile, "App", grid, "App Grid"), (148, 218))
+
+    def test_a_banner_read_while_it_slides_in_is_clicked_as_one_control(self):
+        # marlin-vm run 51157699763: the title's x was read a frame after the banner's.
+        nodes = [{"name": "Sign in to Network", "role": "alert", "toplevel": "Notifications",
+                  "extents": [2, 9, 513, 102]},
+                 {"name": "Sign in to Network", "role": "label", "toplevel": "Notifications",
+                  "extents": [1, 47, 487, 19]}]
+        scene = {"layers": [{"namespace": "tuna-shell-banners", "rect": [380, 40, 521, 110]}]}
+        with self.assertRaises(shell.GateError):
+            shell.node_point(nodes, "Sign in to Network", scene, "Notifications")
+        self.assertEqual(shell.node_point(nodes, "Sign in to Network", scene, "Notifications", roles=("alert",)),
+                         (638, 100))
+        gate = inspect.getsource(shell.ShellGates.captive_portal)
+        self.assertIn('roles=("alert",)', gate)
 
     def test_ambiguous_missing_or_unplaceable_controls_are_refused(self):
         scene = {"layers": [BAR]}
@@ -923,6 +938,8 @@ class World:
             expanded = inside(self.pointer, self.BANNER) and "no-hover-expand" not in self.quirks
             for note in self.banners():
                 extents = (10, 10, 200, 20) if note["title"] == "Sign in to Network" else (0, 0, 20, 20)
+                # The banner is an alert named by its title.
+                add("Notifications", "alert", note["title"], extents=extents)
                 add("Notifications", "label", note["title"], extents=extents, focused=self.banner_focus)
                 if note.get("body"):
                     add("Notifications", "label", note["body"], extents=(10, 35, 200, 20))

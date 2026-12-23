@@ -138,6 +138,8 @@ class FakeGuest:
         self.key_calls.append(names)
         # tuna-baseline.Qmp.keys settles each chord, including text characters.
         self.settle(0.15)
+        if self.clock() < self.faults.get("shown_at", 0):
+            return
         if self.mode == "list":
             self._hover()
         if names == ("esc",):
@@ -275,7 +277,9 @@ class FakeGuest:
             boot = self.boot if not self.faults.get("stale_boot") else 1
             ready = self.logged_in is None and not (self.boot > 1 and self.faults.get("unready_greeter"))
             result = {"ready": ready, "boot_id": f"boot-{boot}",
-                      "greeter_kind": "tuna-greeter" if self.tuna else "gnome-shell"}
+                      "greeter_kind": "tuna-greeter" if self.tuna else "gnome-shell",
+                      "greeter_page": "users" if self.tuna and self.clock() >= self.faults.get("shown_at", 0)
+                      else None}
             if len(self.logins) == 4 and not self.reboot_requests:
                 if self.faults.get("missing_old_boot_id"):
                     result.pop("boot_id")
@@ -464,6 +468,21 @@ class JourneyTest(unittest.TestCase):
                     self.assertNotIn(("shift", "tab"), guest.key_calls)
                     self.assertNotIn(("up",), guest.key_calls)
                     self.assertEqual(guest.key_calls.count(("tab",)), len(expected))
+
+    def test_no_key_is_sent_before_the_tuna_login_screen_is_shown(self):
+        """marlin-vm-integration run 51176861530: the greeter ran for 5 s before
+        its first frame, the walk to "Not listed?" was lost, and Return opened
+        the first listed account."""
+        guest = FakeGuest(tuna=True, shown_at=3.5)
+        passed, results, error, _ = journey(guest)
+        self.assertTrue(passed, (results, error))
+        self.assertGreaterEqual(guest.pointer_times[0], 3.5)
+        self.assertEqual({user for _, user in guest.logins}, set(fresh_accounts.JOURNEY_USERS))
+        never = FakeGuest(tuna=True, shown_at=1e9)
+        passed, _, error, _ = journey(never)
+        self.assertFalse(passed)
+        self.assertIn("greeter did not become ready", error)
+        self.assertEqual(never.key_calls, [])
 
     def test_tuna_walk_misses_not_listed_on_gnome_shell_ring(self):
         """Falsification: the Tuna walk on GNOME Shell's ring lands on a user,

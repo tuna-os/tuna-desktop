@@ -372,6 +372,8 @@ pub struct Session<'a> {
     /// Blur my Shell's overview blur (sigma, brightness), `Some(None)`
     /// turning it off, when the shell changed it.
     overview_blur: Option<Option<(u32, u32)>>,
+    /// Blur my Shell's lock-screen blur, the same way.
+    lock_blur: Option<Option<(u32, u32)>>,
     dock_pressure: Option<u32>,
     activities_bounds: Option<(u32, u32)>,
     clipboard_settings: Option<(bool, u32, u32, u32)>,
@@ -514,6 +516,7 @@ impl<'a> Session<'a> {
             blur_part_styles: Vec::new(),
             workspace_edge: None,
             overview_blur: None,
+            lock_blur: None,
             dock_pressure: None,
             activities_bounds: None,
             clipboard_settings: None,
@@ -1217,6 +1220,23 @@ impl<'a> Session<'a> {
                     },
             } => {
                 self.overview_blur = Some(enabled.then_some((sigma, brightness_milli)));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            // Applied while locked too: it only restyles the background.
+            Message::Command {
+                id,
+                kind:
+                    CommandKind::SetLockBlur {
+                        enabled,
+                        sigma,
+                        brightness_milli,
+                    },
+            } => {
+                self.lock_blur = Some(enabled.then_some((sigma, brightness_milli)));
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -2219,6 +2239,7 @@ fn apply_command(
         | CommandKind::SetBlurPartStyle { .. }
         | CommandKind::WorkspaceEdge { .. }
         | CommandKind::SetOverviewBlur { .. }
+        | CommandKind::SetLockBlur { .. }
         | CommandKind::SetDockPressure { .. }
         | CommandKind::SetActivitiesBounds { .. }
         | CommandKind::SetClipboardHistory { .. }
@@ -2295,6 +2316,9 @@ pub struct PollOutcome {
     /// Blur my Shell's overview blur (sigma, brightness thousandths; `None`:
     /// off), when changed.
     pub overview_blur: Option<Option<(u32, u32)>>,
+    /// Blur my Shell's lock-screen blur (sigma, brightness thousandths;
+    /// `None`: GNOME's own look), when changed.
+    pub lock_blur: Option<Option<(u32, u32)>>,
     /// Dash to Dock's pressure threshold (0: off), when changed.
     pub dock_pressure: Option<u32>,
     /// Where the shell drew Activities (`start`, `width`), when sent.
@@ -3478,6 +3502,9 @@ impl ControlHub {
                     if let Some(blur) = session.overview_blur.take() {
                         outcome.overview_blur = Some(blur);
                     }
+                    if let Some(blur) = session.lock_blur.take() {
+                        outcome.lock_blur = Some(blur);
+                    }
                     if let Some(threshold) = session.dock_pressure.take() {
                         outcome.dock_pressure = Some(threshold);
                     }
@@ -4297,6 +4324,34 @@ mod auth_origin_tests {
             [(4, CommandStatus::Denied { .. })]
         ));
         assert!(outcome.blur_part_styles.is_empty());
+    }
+    /// Blur my Shell's settings can change while the lock screen shows.
+    #[test]
+    fn set_lock_blur_reaches_the_outcome_locked_or_not() {
+        let (_dir, mut hub, mut model) = setup();
+        let mut client = connect(&mut hub, &mut model);
+        let send = |client: &mut ControlConn, id, enabled| {
+            client
+                .write_frame(&Message::Command {
+                    id,
+                    kind: CommandKind::SetLockBlur {
+                        enabled,
+                        sigma: 15,
+                        brightness_milli: 300,
+                    },
+                })
+                .unwrap();
+        };
+        for locked in [false, true] {
+            hub.set_locked(locked);
+            for (id, enabled) in [(1, true), (2, false)] {
+                send(&mut client, id, enabled);
+                let outcome = hub.poll(&mut model);
+                assert_eq!(drain(&mut client), [(id, CommandStatus::Applied)]);
+                assert_eq!(outcome.lock_blur, Some(enabled.then_some((15, 300))));
+            }
+            assert_eq!(hub.poll(&mut model).lock_blur, None, "sent once");
+        }
     }
     #[test]
     fn same_wire_id_routes_only_to_origin_and_all_excess_requests_are_denied() {

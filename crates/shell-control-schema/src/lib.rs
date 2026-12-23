@@ -388,9 +388,12 @@ impl ProtocolVersion {
     /// `mosaic_floated` and `mosaic_can_toggle` to `WindowMenu` (Mosaic's
     /// float/tile toggle, #2038).
     /// Positional postcard peers must ship together.
+    /// `0.90` appends `CommandKind::SetLockBlur`: Blur my Shell's
+    /// lockscreen component, the lock background's blur and brightness
+    /// (#1946). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 89,
+        minor: 90,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -814,6 +817,18 @@ pub enum CommandKind {
     /// `brightness_milli` at most 2000; out-of-range values are rejected,
     /// see [`BlurPartStyle::is_valid`].
     SetBlurPartStyle { style: BlurPartStyle },
+    /// Since 0.90: Blur my Shell's lockscreen component (#1946). With
+    /// `enabled`, the lock background is the wallpaper blurred with a
+    /// gaussian of `sigma` logical pixels (clamped to 100) and multiplied
+    /// by `brightness_milli` thousandths (clamped to GNOME's 650, so the
+    /// lock screen is never brighter than GNOME's); without, GNOME 51's
+    /// own look (sigma 20, brightness 0.65). Applied while locked too: it
+    /// changes only how the background is drawn.
+    SetLockBlur {
+        enabled: bool,
+        sigma: u32,
+        brightness_milli: u32,
+    },
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -3875,11 +3890,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_89() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 89));
-        // A 0.88 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 88).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 90).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_90() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 90));
+        // A 0.89 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 89).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 91).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -6485,6 +6500,28 @@ mod blur_effects_wire_tests {
         ] {
             assert!(!bad.is_valid(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn set_lock_blur_follows_set_blur_part_style_and_roundtrips() {
+        let mut buffer = [0_u8; 64];
+        let style = BlurPartStyle {
+            part: BlurPart::Panel,
+            sigma: 15,
+            brightness_milli: 600,
+            effects: BlurEffects::NEUTRAL,
+        };
+        let part =
+            postcard::to_slice(&CommandKind::SetBlurPartStyle { style }, &mut buffer).unwrap()[0];
+        let kind = CommandKind::SetLockBlur {
+            enabled: true,
+            sigma: 15,
+            brightness_milli: 300,
+        };
+        let mut buffer = [0_u8; 64];
+        assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], part + 1);
+        let message = Message::Command { id: 6, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
     }
 
     #[test]
