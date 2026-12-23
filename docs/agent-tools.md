@@ -101,7 +101,9 @@ prompt for MCP tools is the second gate.
   `org.tuna.shell.extensions` is not in it: enabling extensions goes
   through `set_extension_enabled` only, and `revoked-capabilities` and
   `disable-user-extensions` (the user's security controls) are not
-  writable at all. Relocatable schemas are refused.
+  writable at all. `org.tuna.shell.screenshot` is not in it either:
+  whether apps may ask for a screen capture is the user's choice.
+  Relocatable schemas are refused.
 - **Lock screen and idle settings** (`org.gnome.desktop.screensaver`,
   `org.gnome.desktop.session`): readable, never writable
   (`allowlist::READ_ONLY_SCHEMAS`). An agent must not be able to turn off

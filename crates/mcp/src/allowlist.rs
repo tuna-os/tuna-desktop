@@ -148,6 +148,9 @@ mod tests {
             // an agent's.
             "org.tuna.shell",
             "org.tuna.shell.keybindings",
+            // Whether apps may open the screenshot UI through the portal
+            // (#590): screen capture policy stays with the user.
+            "org.tuna.shell.screenshot",
         ];
         for line in SETTINGS_MAP.lines() {
             let Some(cell) = line.strip_prefix("| ") else {
@@ -181,6 +184,8 @@ mod tests {
         // Compass's list-windows consent grants (#1940): the user sets them
         // through the consent prompt, never the agent.
         assert!(!schema_allowed("org.tuna.shell.launcher"));
+        // Which apps' requests may open the screenshot UI (#590).
+        assert!(!schema_allowed("org.tuna.shell.screenshot"));
         assert!(!schema_allowed("org.gnome.online-accounts"));
         assert!(!schema_allowed("ca.desrt.dconf-editor.Settings"));
         assert!(!schema_allowed(""));
