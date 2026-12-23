@@ -16,20 +16,18 @@ spec = importlib.util.spec_from_loader(loader.name, loader)
 V = importlib.util.module_from_spec(spec)
 loader.exec_module(V)
 
-LEDGER_FIXTURE = """\
-# Parity ledger
-| Area | Check | Status |
-| --- | --- | --- |
-| shell | overview | pass |
-| shell | `search` | pass |
-| shell | app grid | pass (nested) |
-| input | ime | partial |
-| capture | screencast | missing |
-| perf | p95 | deviation |
-| a11y | contrast | untested |
-not a table row
-| short | row |
-"""
+LEDGER_FIXTURE = {
+    "P-SH-01": "pass", "P-SH-02": "pass", "P-SH-03": "pass (nested)", "P-IN-01": "partial",
+    "P-CA-01": "missing", "P-PF-01": "deviation", "P-A11Y-01": "untested",
+}
+
+
+def write_ledger(directory, statuses):
+    """One docs/parity row file per ID."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for ident, status in statuses.items():
+        (directory / f"{ident}.md").write_text(
+            f"# {ident}\n\n**Behavior:** b\n\n**Status:** {status}\n\n**Owner:** —\n\n**Tests:**\n\n**Evidence:**\n\ne\n")
 
 
 @contextmanager
@@ -48,8 +46,9 @@ def temp_script(body):
 
 def test_ledger_counts_parses_statuses_and_ignores_noise():
     with tempfile.TemporaryDirectory() as tmp:
-        ledger = Path(tmp) / "ledger.md"
-        ledger.write_text(LEDGER_FIXTURE)
+        ledger = Path(tmp) / "parity"
+        write_ledger(ledger, LEDGER_FIXTURE)
+        (ledger / "notes.txt").write_text("**Status:** pass\n")
         counts, note = V.ledger_counts(str(ledger))
     assert counts == {
         "pass": 2, "pass (nested)": 1, "partial": 1, "missing": 1, "deviation": 1, "untested": 1,
@@ -59,15 +58,13 @@ def test_ledger_counts_parses_statuses_and_ignores_noise():
 
 def test_ledger_counts_empty_input_reports_note():
     with tempfile.TemporaryDirectory() as tmp:
-        ledger = Path(tmp) / "ledger.md"
-        ledger.write_text("# Parity ledger\n\n| Area | Check | Status |\n| --- | --- | --- |\n")
-        counts, note = V.ledger_counts(str(ledger))
+        counts, note = V.ledger_counts(tmp)
     assert sum(counts.values()) == 0, counts
     assert note == "no ledger rows parsed", note
 
 
 def test_ledger_counts_missing_file_returns_note_not_crash():
-    counts, note = V.ledger_counts("/nonexistent-dir/parity-ledger.md")
+    counts, note = V.ledger_counts("/nonexistent-dir/parity")
     assert sum(counts.values()) == 0, counts
     assert note, "expected a note explaining the missing ledger"
 
@@ -85,9 +82,7 @@ def test_open_gaps_parses_gh_count_and_survives_failure():
 
 def test_main_end_to_end_writes_signal():
     with tempfile.TemporaryDirectory() as root:
-        docs = Path(root) / "docs"
-        docs.mkdir()
-        (docs / "parity-ledger.md").write_text(LEDGER_FIXTURE)
+        write_ledger(Path(root) / "docs/parity", LEDGER_FIXTURE)
         with tempfile.TemporaryDirectory() as cwd, temp_script("#!/bin/sh\necho 2\n"):
             old_root = os.environ.get("VICTORY_ROOT")
             old_cwd = os.getcwd()
@@ -114,11 +109,7 @@ def test_main_end_to_end_writes_signal():
 
 def test_ledger_regression_visibly_breaks_signal():
     with tempfile.TemporaryDirectory() as root:
-        docs = Path(root) / "docs"
-        docs.mkdir()
-        (docs / "parity-ledger.md").write_text(
-            "| Area | Check | Status |\n| --- | --- | --- |\n| shell | overview | missing |\n"
-        )
+        write_ledger(Path(root) / "docs/parity", {"P-SH-01": "missing"})
         with tempfile.TemporaryDirectory() as cwd, temp_script("#!/bin/sh\necho 5\n"):
             old_root = os.environ.get("VICTORY_ROOT")
             old_cwd = os.getcwd()
@@ -141,15 +132,12 @@ def test_ledger_regression_visibly_breaks_signal():
 def test_real_ledger_rows_all_have_a_counted_status():
     # Every ledger row (ID like P-OV-01) must land in a counted status, so
     # a new status word cannot silently shrink the signal's denominator.
-    ledger = SCRIPT.parents[1] / "docs" / "parity-ledger.md"
-    rows = []
-    for line in ledger.read_text(encoding="utf-8").splitlines():
-        cells = [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
-        if line.startswith("|") and len(cells) >= 3 and re.fullmatch(r"P(-[A-Z0-9]+)+", cells[0]):
-            rows.append(cells[2])
+    ledger = SCRIPT.parents[1] / "docs" / "parity"
+    rows = [re.search(r"^\*\*Status:\*\* (.*)$", path.read_text(encoding="utf-8"), re.M).group(1)
+            for path in ledger.glob("P-*.md")]
     counts, note = V.ledger_counts(str(ledger))
     assert note == "", note
-    assert rows, "expected ledger rows in docs/parity-ledger.md"
+    assert rows, "expected ledger rows in docs/parity"
     uncounted = sorted({status for status in rows if status not in V.STATUSES})
     assert not uncounted, f"ledger statuses not counted: {uncounted}"
     assert sum(counts.values()) == len(rows), (counts, len(rows))
