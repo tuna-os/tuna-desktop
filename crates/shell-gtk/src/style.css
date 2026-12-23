@@ -86,6 +86,12 @@ window.tuna-panel {
   margin: 0 6px;
 }
 
+/* Scroll mode's position bar (strip_view.rs draws it in this colour). */
+.tuna-panel .strip-view {
+  color: #ffffff;
+  margin: 0 6px;
+}
+
 /* Status icons (.system-status-icon): 16px, 4px margins, 4px apart. */
 .tuna-panel .system-status-icon {
   margin: 0 4px;

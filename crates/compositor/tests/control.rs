@@ -1654,3 +1654,60 @@ fn startup_sequences_require_minor53() {
         }
     }
 }
+
+/// The position bar's view (#2010): sent on change, to a shell joining
+/// mid-state, and never to a peer older than 0.92.
+#[test]
+fn strip_view_is_sent_on_change_and_to_newcomers_from_minor_92() {
+    let view = Some(tuna_shell_control::StripView {
+        columns: 3,
+        focused: Some(0),
+        start: 0,
+        end: 669,
+    });
+    for minor in [91, 92] {
+        let dir = private_tempdir();
+        let path = dir.path().join("control.sock");
+        let mut hub =
+            ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+        let mut model = StateModel::new();
+        hub.set_strip_view(view);
+        let mut client = hub_client(&path);
+        client_write(
+            &mut client,
+            &Message::Hello {
+                version: ProtocolVersion::new(0, minor),
+            },
+        );
+        for _ in 0..3 {
+            hub.poll(&mut model);
+        }
+        hub.set_strip_view(None);
+        hub.poll(&mut model);
+        // Unchanged: nothing more is sent.
+        hub.poll(&mut model);
+        // The answer to a command marks the end of what was sent.
+        client_write(
+            &mut client,
+            &Message::Command {
+                id: 1,
+                kind: CommandKind::WakeUpScreen,
+            },
+        );
+        hub.poll(&mut model);
+        let mut views = Vec::new();
+        loop {
+            match client_read(&mut client) {
+                Message::StripView { view } => views.push(view),
+                Message::CommandResult { .. } | Message::Error { .. } => break,
+                _ => {}
+            }
+        }
+        let expected = if minor >= 92 {
+            vec![view, None]
+        } else {
+            vec![]
+        };
+        assert_eq!(views, expected, "minor {minor}");
+    }
+}

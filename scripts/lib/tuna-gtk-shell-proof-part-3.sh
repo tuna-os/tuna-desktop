@@ -1719,6 +1719,40 @@ cstate '.strip_offset == 0' "strip at its start" || fail G-SCROLL-SWIPE "the vie
 swipe_first="$(jq .focused "$CSTATE")"
 swipe_ws="$(jq .active_workspace "$CSTATE")"
 swipe_count="$(jq '.windows | length' "$CSTATE")"
+# The top bar's position bar (#2010): its name says the focused column and
+# the visible range the compositor reports, and the part in view is drawn
+# brighter than the rest of the strip. $1 is the end of the strip in view,
+# start or end, and $2 a jq condition on the reported view.
+position_bar_shows() {
+    cstate ".strip_view_position | .columns >= 2 and ($2)" "strip position at its $1" ||
+        fail G-SCROLL-POSITION "the reported strip position is not at its $1: $(jq -c .strip_view_position "$CSTATE")"
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-position-$1.json"
+    position_name="$(jq -r '.strip_view_position | def percent: (. + 5) / 10 | floor;
+        "Column \(.focused + 1) of \(.columns), showing \(.start | percent)–\(.end | percent)% of the strip"' "$ARTIFACTS/scroll-position-$1.json")"
+    a11y_until "$ARTIFACTS/a11y-scroll-position-$1.json" \
+        "any(.[]; .showing and .name == \"$position_name\" and .bounds[2] > 0)" ||
+        fail G-SCROLL-POSITION "the top bar does not show \"$position_name\""
+    read -r position_left position_right position_y <<EOF
+$(jq -r --arg name "$position_name" '[.[] | select(.showing and .name == $name)][0].bounds |
+    "\(.[0] + 4 | floor) \(.[0] + .[2] - 5 | floor) \(.[1] + .[3] / 2 | floor)"' "$ARTIFACTS/a11y-scroll-position-$1.json")
+EOF
+    position_png="$ARTIFACTS/24l-scroll-position-$1.png"
+    scrot -o "$position_png" >/dev/null
+    read -r _ position_seen _ <<EOF
+$(px "$position_png" "$position_left" "$position_y")
+EOF
+    read -r _ position_rest _ <<EOF
+$(px "$position_png" "$position_right" "$position_y")
+EOF
+    if [ "$1" = end ]; then
+        position_swap="$position_seen"
+        position_seen="$position_rest"
+        position_rest="$position_swap"
+    fi
+    [ "$position_seen" -ge $((position_rest + 40)) ] ||
+        fail G-SCROLL-POSITION "the bar's $1 is not drawn in view (level $position_seen against $position_rest)"
+}
+position_bar_shows start '.focused == 0 and .start == 0 and .end < 1000'
 strip_swipe begin 0 0 40000
 strip_swipe update -150 0 40010
 cstate ".strip_swipe and .strip_offset > 100 and .strip_view == .strip_offset and .focused == $swipe_first and .active_workspace == $swipe_ws" "view follows three fingers" ||
@@ -1731,6 +1765,17 @@ cstate "(.strip_swipe | not) and .focused != $swipe_first and .strip_offset > 0 
 strip_whole "swipe-focused column whole" || fail G-SCROLL-SWIPE "the swipe-focused column is not whole"
 snapshot_state "$CSTATE" "$ARTIFACTS/scroll-swipe-snapped.json"
 full_column="$(jq '.focused' "$ARTIFACTS/scroll-swipe-snapped.json")"
+for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
+position_bar_shows end '.focused == .columns - 1 and .start > 0 and .end == 1000'
+for _ in 1 2 3 4 5; do
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-position-restore.json"
+    [ "$(jq .focused "$ARTIFACTS/scroll-position-restore.json")" != "$full_column" ] || break
+    xdotool key super+Left
+    sleep 0.5
+done
+cstate ".focused == $full_column" "focus back after the position bar" ||
+    fail G-SCROLL-POSITION "focus did not return to column $full_column"
+pass G-SCROLL-POSITION "the top bar's position bar names the focused column and the visible range of a multi-column strip, draws the part in view, and follows both from one end to the other"
 strip_swipe begin 0 0 41000
 strip_swipe update 0 -240 41010
 strip_swipe end 0 0 41600

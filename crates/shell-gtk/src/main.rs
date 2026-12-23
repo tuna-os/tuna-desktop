@@ -207,6 +207,7 @@ mod shortcuts_overlay;
 mod sound_feedback;
 mod startup_animation;
 mod strip_position;
+mod strip_view;
 mod switcher;
 mod switcheroo;
 #[cfg(test)]
@@ -326,6 +327,9 @@ struct Drained {
     /// Whether a window reaches the bar, when the compositor changed it
     /// (wire 0.63; the opt-in shell blur follows it).
     window_near_panel: Option<bool>,
+    /// Where scroll mode's view is in the strip, when it changed (wire
+    /// 0.92): the top bar's position bar.
+    strip_view: Option<Option<tuna_shell_control::StripView>>,
     /// An overview window drag started or ended (wire 0.67).
     overview_window_drag: Option<bool>,
     /// Windows' attention flags `(window, demands_attention, urgent)`, in
@@ -518,6 +522,7 @@ fn drain(
             Handled::ClosePadOsd { pad } => out.tablet.push(TabletUi::Close(pad)),
             Handled::SeatTouchMode(touch_mode) => out.touch_mode = Some(touch_mode),
             Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
+            Handled::StripView(view) => out.strip_view = Some(view),
             Handled::DockPressure { output } => out.dock_pressures.push(output),
             Handled::ClipboardHistory { current, items } => out.clipboard = Some((current, items)),
             Handled::ClipboardRevealed { id, text } => out.clipboard_reveals.push((id, text)),
@@ -3767,6 +3772,9 @@ fn build(app: &adw::Application) {
         move |text| workspace_names::show(&workspace_label, text),
     );
     workspace_names.set_active(active_workspace_position(&shell.borrow()));
+    // Scroll mode's position bar (#2010).
+    let strip_view_bar = strip_view::Bar::new();
+    panel_left.append(strip_view_bar.widget());
     bar.set_start_widget(Some(&panel_left));
     let panel_center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     panel_center.append(&clock);
@@ -5659,6 +5667,7 @@ fn build(app: &adw::Application) {
         }
         let sync: Rc<dyn Fn(Drained)> = {
             let workspace_names = workspace_names.clone();
+            let strip_view_bar = strip_view_bar.clone();
             let (chrome, notify, switcher_ui) =
                 (chrome.clone(), notify.clone(), switcher_ui.clone());
             let switcher_was_open = Rc::new(Cell::new(false));
@@ -5696,6 +5705,7 @@ fn build(app: &adw::Application) {
                     osk: osk_updates,
                     touch_mode,
                     window_near_panel,
+                    strip_view,
                     overview_window_drag,
                     window_attention: attention_updates,
                     dock_overlaps,
@@ -5725,6 +5735,9 @@ fn build(app: &adw::Application) {
                     .map(|c| c.locked());
                 render_pills(&mut shell);
                 workspace_names.set_active(active_workspace_position(&shell));
+                if let Some(view) = strip_view {
+                    strip_view_bar.set(view);
+                }
                 // After the model: a swipe's release retimes the switch
                 // the model just reported.
                 if let Some((position, duration_us)) = workspace_progress {

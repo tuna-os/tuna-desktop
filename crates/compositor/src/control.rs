@@ -840,6 +840,18 @@ impl<'a> Session<'a> {
         self.conn.write_frame(&Message::WindowNearPanel { near })
     }
 
+    /// Send where scroll mode's view is in the strip. Peers older than
+    /// 0.92 cannot decode it and receive nothing.
+    pub fn send_strip_view(
+        &mut self,
+        view: Option<tuna_shell_control::StripView>,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 92 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::StripView { view })
+    }
+
     /// Send a window's attention flags (gnome-shell's "is ready"
     /// notification). Peers older than 0.64 cannot decode it and receive
     /// nothing.
@@ -1972,6 +1984,7 @@ impl<'a> Session<'a> {
             | Message::ClipboardHistory { .. }
             | Message::ClipboardRevealed { .. }
             | Message::ClipboardConsent { .. }
+            | Message::StripView { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -2053,6 +2066,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
+        Message::StripView { .. } => "StripView",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -2618,6 +2632,10 @@ pub struct ControlHub {
     /// runtime, and the value every live session holds.
     panel_near: bool,
     panel_near_sent: Option<bool>,
+    /// Where scroll mode's view is in the strip (0.92), as last set by the
+    /// runtime, and the value every live session holds.
+    strip_view: Option<tuna_shell_control::StripView>,
+    strip_view_sent: Option<tuna_shell_control::StripView>,
     /// A window preview is being dragged in the overview (0.67).
     window_drag: bool,
     window_drag_sent: bool,
@@ -2758,6 +2776,8 @@ impl ControlHub {
             // message.
             panel_near: false,
             panel_near_sent: Some(false),
+            strip_view: None,
+            strip_view_sent: None,
             window_drag: false,
             window_drag_sent: false,
             attention: Default::default(),
@@ -2952,6 +2972,7 @@ impl ControlHub {
             || self.osk_shift != self.osk_shift_sent
             || self.touch_mode_sent != Some(self.touch_mode)
             || self.panel_near_sent != Some(self.panel_near)
+            || self.strip_view_sent != self.strip_view
             || self.window_drag_sent != self.window_drag
             || self.attention != self.attention_sent
             || self.docks != self.docks_sent
@@ -3052,6 +3073,12 @@ impl ControlHub {
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_window_near_panel(&mut self, near: bool) {
         self.panel_near = near;
+    }
+
+    /// Refresh where scroll mode's view is in the strip; the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_strip_view(&mut self, view: Option<tuna_shell_control::StripView>) {
+        self.strip_view = view;
     }
 
     /// Refresh whether an overview window drag is running; the next
@@ -3732,6 +3759,17 @@ impl ControlHub {
                 self.panel_near_sent = Some(self.panel_near);
             }
         }
+        if self.strip_view_sent != self.strip_view {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_strip_view(self.strip_view).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.strip_view_sent = self.strip_view;
+            }
+        }
         if self.window_drag_sent != self.window_drag {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -3970,6 +4008,9 @@ impl ControlHub {
                 }
                 if self.panel_near {
                     let _ = session.send_window_near_panel(true);
+                }
+                if self.strip_view.is_some() {
+                    let _ = session.send_strip_view(self.strip_view);
                 }
                 if self.window_drag {
                     let _ = session.send_overview_window_drag(true);
