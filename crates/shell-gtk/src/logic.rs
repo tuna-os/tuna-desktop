@@ -1027,11 +1027,6 @@ pub fn power_mode_label(profile: &str) -> &'static str {
     }
 }
 
-/// `wpctl set-volume` argument for a 0..=100 slider value.
-pub fn wpctl_volume_arg(percent: f64) -> String {
-    wpctl_volume_arg_with_limit(percent, 100.0)
-}
-
 /// GNOME Gvc's PA_VOLUME_UI_MAX: +11dB on PulseAudio's cubic scale,
 /// rounded to an integer PA volume (99957 / PA_VOLUME_NORM=65536).
 pub fn volume_limit(amplified: bool) -> f64 {
@@ -1042,6 +1037,7 @@ pub fn volume_limit(amplified: bool) -> f64 {
     }
 }
 
+/// `wpctl set-volume` argument for a 0..=`limit` slider value.
 pub fn wpctl_volume_arg_with_limit(percent: f64, limit: f64) -> String {
     let percent = percent.clamp(0.0, limit);
     if percent <= 100.0 {
@@ -1219,8 +1215,8 @@ mod service_tests {
 
     #[test]
     fn wpctl_volume_argument_is_bounded() {
-        assert_eq!(wpctl_volume_arg(40.0), "0.40");
-        assert_eq!(wpctl_volume_arg(250.0), "1.00");
+        assert_eq!(wpctl_volume_arg_with_limit(40.0, 100.0), "0.40");
+        assert_eq!(wpctl_volume_arg_with_limit(250.0, 100.0), "1.00");
     }
 
     #[test]
