@@ -1156,6 +1156,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `desktop-proofs` | `scripts/tuna-app-content --artifacts "$RUNNER_TEMP/app-content-artifacts"` | `python3-venv`; the script installs Playwright and Chromium itself | Chromium maps as a Wayland client, tiles with Super+Left, closes with Alt+F4; uploaded as `app-content-shots` |
 | `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
 | `desktop-proofs` | `scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/agent-proof"` | `python3-gi` | [Agent tools](agent-testing.md) in a live session: controls clicked by role and name, `tuna-mcp` changing the running shell and undoing it, the `tuna-agent` MCP server; writes `assertions.txt`, uploaded as `agent-proof` |
+| `desktop-proofs` | `scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-portal"` | `apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal` | The Accounts portal on a private bus with the real permission store, called by a bubblewrap app with a `/.flatpak-info`: consent asked once, refusal remembered, nothing after revocation, `SignIn`'s prefilled URL, no token in any reply; the dialog, identity service and browser launcher are stand-ins; writes `assertions.txt`, uploaded as `accounts-portal` |
 | `gtk-shell-shard` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --shard N --artifacts gtk-shell-artifacts`, N = 1 to 4 ([Proof shards](#proof-shards)) | gtk4-layer-shell (`scripts/ci-install-gtk4-layer-shell`), `xwayland pipewire wireplumber at-spi2-core python3-pyatspi fonts-cantarell ffmpeg libpam-wrapper` and the GStreamer PipeWire plugins; see the job for the full list | GTK shell panel, calendar, quick settings, overview, notifications, lock and unlock, AT-SPI trees; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
@@ -2571,6 +2572,23 @@ touch the recorder. The recording is the reference for `G-ORCA-SPEECH-DASH` in
 `scripts/tuna-orca-speech-proof` and for a future `G-ORCA-SPEECH-CALENDAR`
 gate there.
 
+`scripts/tuna-gnome-reference --swipe-motion` records GNOME 51's three-finger
+touchpad swipes on a host with podman (`tests/gnome-reference/swipe-motion.js`).
+The input is synthetic events handed to GNOME's own `TouchpadSwipeGesture`, with
+fixed timestamps and natural scrolling on: it exercises GNOME's recogniser,
+tracker and drawing, not libinput or a physical touchpad. Four swipes start on
+the desktop: a slow one up and a slow one sideways, each held at two positions
+and released to settle back, and a flick each way that opens the overview or
+switches workspace. `swipe-motion.json` has every event, what GNOME drew at each
+hold (the overview state, or the workspace strip's progress and x), the
+release's duration and target, and the settled state, with a frame per hold and
+per settled state. `scripts/tuna-swipe-motion-reference` distils it to
+`swipe-motion-reference.json` and rejects a failed or incomplete capture, a hold
+that never moved and a swipe that ended in the wrong place. The manual
+`gnome-motion-reference` workflow runs both and prints the distilled JSON in its
+log. No reference has been recorded yet and no gate compares Tuna Desktop with
+one.
+
 ## Rounded background blur parity
 
 The `blur-parity` lane runs `scripts/tuna-blur-parity --candidate DIR`
@@ -2821,12 +2839,31 @@ needs, with no checkout, network or timing. The same results always give the
 same verdict, so it can recover only when a job it needs recovers, or when
 its runner is lost. For nearly all of that week (until #2110 on 2026-12-19)
 the check named `ci-gate` on a pull request needed every proof lane, so each
-lane's flake was also counted against it. The audit's other candidates,
-`colour-native` (3), `journey` (2) and `gtk-shell-shard (3)` (2), account for
-at most 7 of the 10. This follows from the workflow's definition and history.
+lane's flake was also counted against it.
 
-Still open in #2112: which job failed in each of the 10 runs. At least 3 of
-them are unexplained. The report mode of
+The [report of 2026-12-22](https://github.com/tuna-os/tuna-desktop/actions/runs/51197235103)
+agrees. It found 11 recovered `ci-gate` attempts (the audit counted 10), and
+each had another red or cancelled job in the same attempt:
+
+| Run | Attempt | Other jobs in the attempt |
+| --- | --- | --- |
+| 49053672419 | 1 | `coverage / coverage` failed |
+| 49835691196 | 1 | `check` failed |
+| 50168988702 | 1 | `marlin-vm` failed |
+| 50179591369 | 1 | `journey` and `gtk-shell` failed |
+| 50211527310 | 1 | `colour-native` failed |
+| 50295284234 | 1 | `colour-native` failed |
+| 50310821490 | 1 | `gtk-shell-shard (3)` failed |
+| 50345069301 | 2 | `journey-shard (3)` failed |
+| 50413931112 | 1 | `journey-package` failed |
+| 50423486775 | 1 | `ratchet / Ratchet` failed |
+| 50430590448 | 1 | none failed; `marlin-vm` was cancelled |
+
+So no recovery shows a flake of `ci-gate` itself. Being red in the same
+attempt does not by itself prove that a job caused the gate's failure: which
+jobs the gate needs changed in #2110.
+
+The report mode of
 [`scripts/tuna-ci-rerun`](../scripts/tuna-ci-rerun) lists, for every rerun of
 the `ci` runs created on the given UTC dates (both included, at most 14 days),
 each job that failed or was cancelled, the first step that did, and its
@@ -2857,7 +2894,8 @@ GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
 Since then a pull request's `ci-gate` needs only `select-lanes` and the three
 `check` jobs, and the lanes report as `proof-lanes`, so a lane's flake no
 longer reaches the required check. When `ci-gate` is red, look for the red job
-it lists. Its quarantine entry counts only when none is red.
+it lists. The gate is not in the quarantine list: a flake belongs to the job
+that failed.
 
 If the compositor cannot start the shell at all, for example because
 `--shell-bin` or `TUNA_PROOF_BIN_DIR` names a missing binary, `nested.log`
