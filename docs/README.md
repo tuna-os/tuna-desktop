@@ -34,6 +34,7 @@ and plans under `.spektacular/` are historical records, not current state
 | Cutting or recovering a release | [release.md](release.md), [release-rollback.md](release-rollback.md) |
 | Performance budgets and the regression gate | [perf/README.md](perf/README.md#regression-gate-315), [`perf/budgets.json`](perf/budgets.json) |
 | Trust boundaries and security release gates | [security-model.md](security-model.md); report vulnerabilities per [SECURITY.md](../SECURITY.md) |
+| The proof of concept on Rune (Runa Tuna; this branch only) | [rfc/0001-runa-tuna.md](rfc/0001-runa-tuna.md), [spec/runa/](spec/runa/README.md), [../runa/README.md](../runa/README.md) |
 | Why something was decided | [adr/README.md](adr/README.md) |
 | Session logs and diagnostics | [session-operations.md](session-operations.md), [troubleshooting.md](troubleshooting.md) |
 

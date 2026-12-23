@@ -1,0 +1,69 @@
+# Runa Tuna: pixel comparison
+
+The method is [gnome-parity.md](../../gnome-parity.md)'s, with Tuna Desktop's GTK shell in GNOME
+Shell's place. That shell was itself measured against GNOME 51.
+
+`runa/parity` starts both shells under the same compositor, with the same wallpaper, settings, apps
+and windows, and puts them through the same states at once. `runa/parity.tsv` names the elements:
+the state to take each from, where it is, and the largest share of pixels that may be visibly off
+(by more than 24 of 255 levels in a channel). `scripts/lib/tuna-parity-compare.py` scores them.
+
+```sh
+runa/parity GTK_BIN_DIR RUNA_BINARY --out DIR           # DIR/compare has the pairs
+runa/parity GTK_BIN_DIR RUNA_BINARY --out DIR --check   # fails over a limit
+runa/parity GTK_BIN_DIR RUNA_BINARY --out DIR --score-only  # only compares again
+```
+
+![The GTK shell on the left, Runa on the right](parity.png)
+
+*The GTK shell on the left, Runa on the right: overview, app grid, calendar and a hovered window.*
+
+## Results, 2026-12-23
+
+Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's software Vulkan.
+"First" is from before any of the looks were adjusted by measurement.
+
+| Element | First | Now | Limit |
+|---|---|---|---|
+| top-bar | 2.2 | 1.9 | 3.0 |
+| calendar-menu | 2.2 | 1.3 | 2.2 |
+| month | 4.0 | 1.7 | 2.7 |
+| no-notifications | 0.9 | 0.5 | 1.1 |
+| quick-settings-off | 12.7 | 5.4 | 7.5 |
+| system-button | 0.2 | 0.2 | 0.8 |
+| overview | 0.1 | 0.1 | 0.6 |
+| search-entry | 2.2 | 2.2 | 3.4 |
+| dash | 0.2 | 0.2 | 0.8 |
+| search-results | 68.9 | 1.4 | 2.3 |
+| app-grid | 99.8 | 2.4 | 3.6 |
+| desktop-windows | 0.1 | 0.1 | 0.6 |
+| switcher | 30.7 | 2.5 | 3.8 |
+| overview-windows | 2.8 | 0.2 | 0.8 |
+| overview-hover | – | 0.2 | 0.8 |
+| workspace-popup | 0.4 | 0.4 | 1.0 |
+| banner | 7.7 | 5.0 | 7.0 |
+| message-in-menu | 8.9 | 6.3 | 8.7 |
+
+"First" for quick settings, search, the app grid and the switcher also includes a wrong crop,
+broken search and a different choice of apps, not only looks.
+
+What is left:
+
+- **Letters.** Rune and Pango place and smooth them differently, by up to half a pixel. This is
+  most of the difference in the bar, messages and labels.
+- **Labels** in the app grid are cut off a letter or two later.
+- **XTerm's icon** is made of text, which Rune leaves out of icons.
+- **Quick settings** have three buttons, where the GTK shell has more. They are compared one row
+  apart.
+
+Not compared: scale 2, light style, high contrast, hovering and pressing (other than previews),
+and anything in motion.
+
+## Improving an element
+
+1. Run it and open the pair in `DIR/compare`: GTK shell, Runa, difference.
+2. Read the exact size, colour or font from `crates/shell-gtk/src/style.css`. Don't guess it from
+   the picture.
+3. Change `adw::shell` in rune-adwaita, not `runa/`.
+4. Run it again and lower the limit in `runa/parity.tsv`. Limits only go down. They are 1.3 times
+   the measured value plus half a point, as text moves a little between runs.

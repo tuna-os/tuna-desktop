@@ -1,0 +1,84 @@
+# RFC 0001: Runa Tuna, the shell on Rune
+
+- Status: Proof of concept built, on a branch; whether to go further is open
+- Date: 2026-12-23
+- Decision: [ADR 0023](../adr/0023-runa-tuna-proof-of-concept.md)
+- Specs: [docs/spec/runa](../spec/runa/README.md); code: [`runa/`](../../runa/README.md)
+
+## Summary
+
+Draw Tuna Desktop's shell with [Rune](https://github.com/anomalyco/rune), a Rust UI framework with
+its own GPU renderer, in place of GTK 4 and libadwaita. The look of GNOME Shell comes from
+[rune-adwaita](https://github.com/hanthor/rune-adwaita). The compositor, its control socket and
+the shell's model stay as they are, so either shell can run on the same compositor.
+
+## Why
+
+- **One language and one kind of state.** A view is a function of the session's state. The GTK
+  shell creates widgets and then keeps them in step with the state by hand.
+- **Views can be tested without a display.** Runa's tests lay out, read and click real views in
+  milliseconds, inside `cargo test`.
+- **It shows whether rune-adwaita holds up** on something harder than an app's settings window.
+
+[ADR 0018](../adr/0018-rune-ui-framework-evaluation.md) advises against Rune on paper. This RFC
+tests that by building it.
+
+## Design
+
+```
+ tuna-compositor ── control socket ──► session thread ── Arc<Session> ──► surfaces (Rune)
+        ▲                             (GLib main loop)                        │
+        └──────────── commands ◄──────────── Cmd ◄────────────────────────────┘
+```
+
+Rune owns the main thread. A second thread runs a GLib main loop with everything that isn't
+drawing: the socket, GSettings, the notification service and the installed apps. It reuses
+`tuna-shell-host` and `tuna-shell-control`, the crates the GTK shell uses. Whenever something
+changes it publishes a new immutable `Session`; surfaces draw it and send back `Cmd`s.
+[architecture.md](../spec/runa/architecture.md) has the details.
+
+Looks don't live in this repository. If a part of the shell looks wrong, `adw::shell` in
+rune-adwaita is changed and this repository pins the new revision.
+
+## How we know it looks right
+
+The GTK shell was brought to GNOME 51's look by measuring: both run through the same states, each
+element is cut out of both screenshots, and the share of visibly different pixels is brought down
+([gnome-parity.md](../gnome-parity.md)). Runa uses the same method, states and comparison script,
+with the GTK shell as the reference. Results are in [parity.md](../spec/runa/parity.md).
+
+## What was found
+
+Works better than ADR 0018 expected:
+
+- **Looks.** Of the 18 elements measured, 14 differ from the GTK shell in under 2.5% of pixels, and
+  the worst in 6.3%. What's left is mostly the edges of letters.
+- **Menus from the bar.** Rune can't open them, but a patch to it does. It is kept in rune-adwaita.
+- **Accessibility tree.** `tuna-agent` finds and presses the bar's, overview's and dash's controls
+  by role and name.
+
+Still in the way:
+
+- **Vulkan is required.** There is no fallback for layer surfaces on Linux. Everything here was
+  drawn by Mesa's software Vulkan; no real GPU was tried.
+- **Open menus are missing from the accessibility tree**, so a screen reader can't use them.
+- **Rune has no releases and takes no pull requests.** The popup patch has to be carried.
+- **Icons with text in them are drawn without it**, so XTerm's, which is only text, is blank.
+- **No lock screen**, so it can't be a real session yet. That work needs its own review.
+
+Not measured: memory, start-up time, frame times, HiDPI, more than one monitor, Orca, IBus.
+
+## Alternatives
+
+- **Keep only the GTK shell.** Still what `main` does, and what ADR 0018 recommends.
+- **Use Rune for some surfaces of the GTK shell.** Two event loops, text stacks and accessibility
+  bridges in one process.
+- **Draw with Rune's own components.** Less work, but it wouldn't look like GNOME.
+
+## Open questions
+
+1. Is this worth taking past a proof of concept? Suggested bar: it unlocks a session, open menus
+   can be read by Orca, it runs without a Vulkan driver, and its memory and frame times on real
+   hardware are no worse than the GTK shell's.
+2. Who carries the popup patch if Rune doesn't take it?
+3. If it does go on, does it live here, or in a repository of its own?
