@@ -21,6 +21,7 @@ struct Remote {
     offline: bool,
     failure: Option<String>,
     during_fetch: Option<Hook>,
+    during_revision: Option<Hook>,
     before_upload: Option<Hook>,
 }
 
@@ -78,6 +79,11 @@ impl MockRemote {
         self.lock().during_fetch = Some(Box::new(hook));
     }
 
+    /// Runs once while the next revision query is in progress.
+    pub fn during_next_revision(&self, hook: impl FnOnce() + Send + 'static) {
+        self.lock().during_revision = Some(Box::new(hook));
+    }
+
     /// Runs once as the next upload arrives, before its revision check.
     pub fn before_next_upload(&self, hook: impl FnOnce() + Send + 'static) {
         self.lock().before_upload = Some(Box::new(hook));
@@ -126,6 +132,10 @@ impl Engine for MockRemote {
     }
 
     fn revision(&self, path: &str) -> Result<Revision, EngineError> {
+        let hook = self.up()?.during_revision.take();
+        if let Some(hook) = hook {
+            hook();
+        }
         let remote = self.up()?;
         let (_, number) = remote.files.get(path).ok_or(EngineError::NotFound)?;
         Ok(revision(*number))

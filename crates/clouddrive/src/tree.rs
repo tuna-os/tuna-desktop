@@ -8,8 +8,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{
-    mkdirat, open, openat, renameat_with, statat, unlinkat, AtFlags, FileType, Mode, OFlags,
-    RenameFlags,
+    fchmod, mkdirat, open, openat, renameat_with, statat, unlinkat, AtFlags, FileType, Mode,
+    OFlags, RenameFlags,
 };
 use rustix::io::Errno;
 use sha2::{Digest as _, Sha256};
@@ -142,6 +142,17 @@ impl Drop for Temporary {
     }
 }
 
+/// What [`Tree::remove`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// Nothing is left at the path.
+    Removed,
+    /// The path holds a file with other content.
+    Kept,
+    /// The same, and a second version is now at this conflict copy.
+    KeptBoth(RelPath),
+}
+
 pub struct Tree {
     root: OwnedFd,
 }
@@ -160,7 +171,7 @@ impl Tree {
         let mut folder = self.root.try_clone()?;
         for name in path.split().0.into_iter().flat_map(|f| f.split('/')) {
             if create {
-                match mkdirat(&folder, name, Mode::RWXU) {
+                match mkdirat(&folder, name, permission_bits()) {
                     Ok(()) | Err(Errno::EXIST) => {}
                     Err(error) => return Err(error.into()),
                 }
@@ -187,14 +198,18 @@ impl Tree {
         self.read(path)?.map(digest_of).transpose()
     }
 
-    /// A new private file in the folder of `path`, created if needed.
+    /// A new file in the folder of `path`, created if needed. It is no more
+    /// readable than the file at `path`, or has the usual permissions of a
+    /// new file if there is none.
     pub fn temporary(&self, path: &RelPath) -> io::Result<Temporary> {
         let folder = self.folder(path, true)?;
+        let usual = permission_bits() - (Mode::XUSR | Mode::XGRP | Mode::XOTH);
+        let mode = permissions_in(&folder, path.split().1)?.unwrap_or(usual);
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         loop {
             let name = unused_name();
-            match openat(&folder, name.as_str(), flags, Mode::RUSR | Mode::WUSR) {
+            match openat(&folder, name.as_str(), flags, mode) {
                 Ok(file) => {
                     return Ok(Temporary {
                         folder,
@@ -212,7 +227,8 @@ impl Tree {
     /// Puts a download (`content`) at `path`. Whatever was there is deleted
     /// only if it is `replaces` or the same content; anything else, such as
     /// a save made during the download, moves to a conflict copy whose path
-    /// is returned. `taken` names paths not to use although they are not on
+    /// is returned. The download takes over the permissions of the file it
+    /// replaces. `taken` names paths not to use although they are not on
     /// disk.
     pub fn install(
         &self,
@@ -235,6 +251,9 @@ impl Tree {
                 Err(Errno::EXIST) => {}
                 Err(error) => return Err(error.into()),
             }
+            if let Some(mode) = permissions_in(folder, name)? {
+                fchmod(&download.file, mode)?;
+            }
             // Swap rather than replace, then look at what came out: a check
             // made before the rename could miss a save in between.
             match rename(RenameFlags::EXCHANGE) {
@@ -255,21 +274,23 @@ impl Tree {
             Err(error) => {
                 // Put the user's file back; the download is what goes.
                 rename(RenameFlags::EXCHANGE)?;
-                download.armed = true;
+                // Unless it was saved again, and that is what came out.
+                let out = read_in(folder, temporary).and_then(digest_of);
+                download.armed = out.is_ok_and(|out| out == *content);
                 Err(error)
             }
         }
     }
 
-    /// Deletes the file at `path` if its content is `content`, and says
-    /// whether it did. The file moves aside before the check, so a save in
-    /// between is kept.
+    /// Deletes the file at `path` if its content is `content`. The file
+    /// moves aside before the check, so a save in between is kept, and so is
+    /// one made while it is aside.
     pub fn remove(
         &self,
         path: &RelPath,
         content: &Digest,
         taken: &dyn Fn(&RelPath) -> bool,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Removal> {
         let folder = self.folder(path, false)?;
         let name = path.split().1;
         let aside = unused_name();
@@ -280,27 +301,32 @@ impl Tree {
             aside.as_str(),
             RenameFlags::NOREPLACE,
         )?;
+        #[cfg(test)]
+        tests::run_while_aside();
         let found = read_in(&folder, &aside).and_then(digest_of);
         if found.is_ok_and(|found| found == *content) {
             unlinkat(&folder, aside.as_str(), AtFlags::empty())?;
-            return Ok(true);
+            return match statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Err(Errno::NOENT) => Ok(Removal::Removed),
+                // Saved again meanwhile.
+                Ok(_) => Ok(Removal::Kept),
+                Err(error) => Err(error.into()),
+            };
         }
-        let back = renameat_with(
+        match renameat_with(
             &folder,
             aside.as_str(),
             &folder,
             name,
             RenameFlags::NOREPLACE,
-        );
-        match back {
-            Ok(()) => {}
+        ) {
+            Ok(()) => Ok(Removal::Kept),
             // Saved again meanwhile: keep both.
             Err(Errno::EXIST) => {
-                keep_as_conflict(&folder, &aside, path, taken)?;
+                keep_as_conflict(&folder, &aside, path, taken).map(Removal::KeptBoth)
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => Err(error.into()),
         }
-        Ok(false)
     }
 }
 
@@ -324,6 +350,23 @@ fn keep_as_conflict(
         }
     }
     unreachable!("a folder cannot hold every number")
+}
+
+/// Read, write and execute for everyone; the umask narrows it on creation.
+fn permission_bits() -> Mode {
+    Mode::RWXU | Mode::RWXG | Mode::RWXO
+}
+
+/// The permissions of a regular file, without set-user-ID and the like: they
+/// must not pass to content from the remote. `None` for anything else.
+fn permissions_in(folder: &OwnedFd, name: &str) -> io::Result<Option<Mode>> {
+    match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
+            Ok(Some(Mode::from_raw_mode(stat.st_mode) & permission_bits()))
+        }
+        Ok(_) | Err(Errno::NOENT) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn read_in(folder: &OwnedFd, name: &str) -> io::Result<File> {
@@ -356,8 +399,28 @@ fn unused_name() -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+
+    type Hook = Box<dyn FnOnce()>;
+
+    thread_local! {
+        static WHILE_ASIDE: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `hook` once, when the next [`Tree::remove`] on this thread has
+    /// moved the file aside and not yet looked at it.
+    pub fn while_next_aside(hook: impl FnOnce() + 'static) {
+        WHILE_ASIDE.set(Some(Box::new(hook)));
+    }
+
+    pub fn run_while_aside() {
+        if let Some(hook) = WHILE_ASIDE.take() {
+            hook();
+        }
+    }
 
     #[test]
     fn conflict_names_keep_the_extension_and_fit() {
@@ -389,11 +452,32 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "synced").unwrap();
         let synced = tree.digest(&path).unwrap().unwrap();
         std::fs::write(dir.path().join("a.txt"), "changed").unwrap();
-        assert!(!tree.remove(&path, &synced, &|_| false).unwrap());
+        let removal = tree.remove(&path, &synced, &|_| false).unwrap();
+        assert_eq!(removal, Removal::Kept);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "changed"
         );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_file_saved_again_during_its_removal_is_kept_beside_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::open(dir.path()).unwrap();
+        let path = RelPath::new("a.txt").unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "synced").unwrap();
+        let synced = tree.digest(&path).unwrap().unwrap();
+        std::fs::write(&file, "first save").unwrap();
+        let again = file.clone();
+        while_next_aside(move || std::fs::write(again, "second save").unwrap());
+        let removal = tree.remove(&path, &synced, &|_| false).unwrap();
+        let copy = RelPath::new("a (conflicted copy).txt").unwrap();
+        assert_eq!(removal, Removal::KeptBoth(copy.clone()));
+        let read = |name| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(read("a.txt"), "second save");
+        assert_eq!(read(copy.as_str()), "first save");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }

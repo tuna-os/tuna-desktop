@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::engine::{Engine, EngineError, ItemKind, Revision};
-use crate::tree::{Digest, Hashing, RelPath, Tree};
+use crate::tree::{Digest, Hashing, RelPath, Removal, Tree};
 
 /// How often one sync starts over because the remote changed under it.
 const ATTEMPTS: usize = 4;
@@ -36,7 +36,9 @@ pub enum Event {
         path: String,
         state: ItemState,
     },
-    /// Both sides changed: `path` has the remote version, `copy` the local.
+    /// Two versions are kept. Both sides changed, and `path` has the remote
+    /// version and `copy` the local; or the file was saved again while its
+    /// local content was being dropped, and `path` has the later save.
     Conflict {
         path: String,
         copy: String,
@@ -244,7 +246,8 @@ impl Drive {
                 Ok(_) | Err(EngineError::NotFound) => return Err(DriveError::Unsynced),
                 Err(error) => return Err(error.into()),
             }
-            if !self.tree.remove(&path, &local, &|copy| self.knows(copy))? {
+            if !self.remove(&path, &local, sink)? {
+                self.report(&path, sink);
                 return Err(DriveError::Unsynced);
             }
         }
@@ -384,10 +387,12 @@ impl Drive {
                 Ok(())
             }
             (Some(digest), None) if clean => {
-                if self.tree.remove(path, &digest, &|copy| self.knows(copy))? {
+                if self.remove(path, &digest, sink)? {
                     lock(&self.records).remove(path);
+                } else {
+                    // Saved meanwhile: the next sync uploads it.
+                    self.agree(path, None, None);
                 }
-                // Otherwise it was saved meanwhile; the next sync uploads it.
                 Ok(())
             }
             (Some(_), None) => self.upload(path, None, sink),
@@ -444,15 +449,30 @@ impl Drive {
             })?;
         self.agree(path, Some(digest), Some(revision));
         if let Some(copy) = copy {
-            // A new local file, which the next sync uploads.
-            lock(&self.records).entry(copy.clone()).or_default();
-            sink(Event::Conflict {
-                path: path.as_str().to_owned(),
-                copy: copy.as_str().to_owned(),
-            });
-            self.report(&copy, sink);
+            self.conflict(path, &copy, sink);
         }
         Ok(())
+    }
+
+    /// Drops the local file if its content is `content`, and says whether
+    /// nothing is left at `path`.
+    fn remove(&self, path: &RelPath, content: &Digest, sink: Sink) -> Result<bool, DriveError> {
+        let removal = self.tree.remove(path, content, &|copy| self.knows(copy))?;
+        if let Removal::KeptBoth(copy) = &removal {
+            self.conflict(path, copy, sink);
+        }
+        Ok(removal == Removal::Removed)
+    }
+
+    /// Records a conflict copy, a new local file which the next sync
+    /// uploads, and tells about it.
+    fn conflict(&self, path: &RelPath, copy: &RelPath, sink: Sink) {
+        lock(&self.records).entry(copy.clone()).or_default();
+        sink(Event::Conflict {
+            path: path.as_str().to_owned(),
+            copy: copy.as_str().to_owned(),
+        });
+        self.report(copy, sink);
     }
 
     fn upload(
@@ -471,5 +491,120 @@ impl Drive {
             .upload(path.as_str(), &mut content, replaces.as_ref())?;
         self.agree(path, Some(content.digest()), Some(revision));
         Ok(())
+    }
+}
+
+/// Saves that race with a removal. The other tests of the drive are in
+/// `tests/sync.rs`; these need the hook in [`crate::tree`].
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::fs;
+
+    use super::*;
+    use crate::support::MockRemote;
+    use crate::tree::tests::while_next_aside;
+
+    const COPY: &str = "a (conflicted copy).txt";
+
+    /// A drive with `a.txt` pinned at "one".
+    fn pinned() -> (tempfile::TempDir, Arc<MockRemote>, Drive) {
+        let dir = tempfile::tempdir().unwrap();
+        let remote = MockRemote::with(&[("a.txt", "one")]);
+        let drive = Drive::new(dir.path(), remote.clone()).unwrap();
+        drive.pin("a.txt", &|_| {}).unwrap();
+        (dir, remote, drive)
+    }
+
+    /// Saves twice during the next removal: before the file moves aside and
+    /// after.
+    fn save_twice(dir: &tempfile::TempDir, remote: &MockRemote) {
+        let file = dir.path().join("a.txt");
+        let again = file.clone();
+        remote.during_next_revision(move || fs::write(file, "first save").unwrap());
+        while_next_aside(move || fs::write(again, "second save").unwrap());
+    }
+
+    fn assert_both_kept(
+        dir: &tempfile::TempDir,
+        remote: &MockRemote,
+        drive: &Drive,
+        events: &[Event],
+    ) {
+        let read = |name| fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(read("a.txt"), "second save");
+        assert_eq!(read(COPY), "first save");
+        assert!(
+            events.contains(&Event::Conflict {
+                path: "a.txt".into(),
+                copy: COPY.into()
+            }),
+            "{events:?}"
+        );
+        for path in ["a.txt", COPY] {
+            assert!(
+                events.contains(&Event::StateChanged {
+                    path: path.into(),
+                    state: ItemState::Syncing
+                }),
+                "{path}: {events:?}"
+            );
+        }
+        let report = drive.sync(&|_| {}).unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(remote.read("a.txt").unwrap(), "second save");
+        assert_eq!(remote.read(COPY).unwrap(), "first save");
+        for path in ["a.txt", COPY] {
+            assert_eq!(drive.state(path).unwrap(), ItemState::Synced);
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn saves_during_a_remote_deletion_are_both_kept_signalled_and_uploaded() {
+        let (dir, remote, drive) = pinned();
+        remote.remove("a.txt");
+        save_twice(&dir, &remote);
+        let events = RefCell::default();
+        let sink = |event| RefCell::<Vec<_>>::borrow_mut(&events).push(event);
+        assert!(drive.sync(&sink).unwrap().failed.is_empty());
+        assert_both_kept(&dir, &remote, &drive, &events.borrow());
+    }
+
+    #[test]
+    fn saves_during_free_up_space_are_both_kept_signalled_and_uploaded() {
+        let (dir, remote, drive) = pinned();
+        save_twice(&dir, &remote);
+        let events = RefCell::default();
+        let sink = |event| RefCell::<Vec<_>>::borrow_mut(&events).push(event);
+        assert!(matches!(
+            drive.free_up_space("a.txt", &sink),
+            Err(DriveError::Unsynced)
+        ));
+        assert_both_kept(&dir, &remote, &drive, &events.borrow());
+    }
+
+    /// The version moved aside is the synced one, so it goes, but the file
+    /// saved in its place must still be uploaded.
+    #[test]
+    fn a_save_while_the_synced_version_is_removed_is_uploaded() {
+        for deleted_remotely in [true, false] {
+            let (dir, remote, drive) = pinned();
+            let file = dir.path().join("a.txt");
+            while_next_aside(move || fs::write(file, "saved meanwhile").unwrap());
+            if deleted_remotely {
+                remote.remove("a.txt");
+                assert!(drive.sync(&|_| {}).unwrap().failed.is_empty());
+            } else {
+                assert!(matches!(
+                    drive.free_up_space("a.txt", &|_| {}),
+                    Err(DriveError::Unsynced)
+                ));
+            }
+            assert_eq!(drive.state("a.txt").unwrap(), ItemState::Syncing);
+            drive.sync(&|_| {}).unwrap();
+            assert_eq!(remote.read("a.txt").unwrap(), "saved meanwhile");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
     }
 }

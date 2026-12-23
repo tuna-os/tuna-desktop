@@ -8,6 +8,14 @@
 //!
 //! This is a library only: nothing installs or starts it.
 
+// The mock remote in `tests/support` names this crate as the integration
+// tests do.
+#[cfg(test)]
+extern crate self as tuna_clouddrive;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
 pub mod drive;
 pub mod engine;
 pub mod service;

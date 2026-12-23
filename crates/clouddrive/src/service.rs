@@ -157,7 +157,8 @@ impl CloudDrive {
         state: &str,
     ) -> zbus::Result<()>;
 
-    /// Both sides changed: `path` has the remote version, `copy` the local.
+    /// Two versions are kept: `path` has the remote version, or the later of
+    /// two local saves, and `copy` the other.
     #[zbus(signal)]
     async fn conflict_created(
         emitter: &SignalEmitter<'_>,

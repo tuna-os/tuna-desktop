@@ -30,7 +30,9 @@ talks to a storage service sits behind a Rust trait and can be replaced.
   details, so it does not leave the process either.
 - A conflict always keeps both versions. The remote version has the original
   name, the local one `name (conflicted copy).ext`, with a number if that name
-  is taken.
+  is taken. If a file is saved twice while its local content is being dropped,
+  the later save has the original name and the earlier one is the copy. Every
+  conflict copy is signalled and uploaded by the next sync.
 - Disabling an account must never discard unsynced local changes without
   asking. The slice that adds accounts must implement this.
 - Remote names are untrusted. Absolute paths, `..`, empty components and NUL
@@ -46,7 +48,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
-| `ConflictCreated` (signal) | `ss` | Path of the remote version, path of the local copy |
+| `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
 `UnsyncedChanges`, `Offline` or `Failed`. `Pin` and `FreeUpSpace` take files,
@@ -58,6 +60,11 @@ not folders. A file changed on one side and waiting for a sync is `syncing`.
   one rename. The core then checks the file that came out: anything that is
   not the last synced content becomes a conflict copy, even if it was saved
   during the download.
+- A download takes over the permission bits (read, write, execute) of the file
+  it replaces, and is no more readable than that file while it is written. A
+  new file or folder gets the usual permissions under the umask. Other
+  metadata, such as extended attributes and ACLs, is not carried over, and
+  `FreeUpSpace` forgets the permissions with the content.
 - An upload names the revision it replaces, and the engine refuses it if the
   remote has another.
 - `FreeUpSpace` needs the local content to equal the last synced content and

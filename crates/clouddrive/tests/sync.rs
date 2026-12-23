@@ -4,6 +4,7 @@ mod support;
 
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -56,6 +57,14 @@ impl Fixture {
 
     fn read(&self, path: &str) -> String {
         fs::read_to_string(self.local(path)).unwrap()
+    }
+
+    fn mode(&self, path: &str) -> u32 {
+        fs::metadata(self.local(path)).unwrap().permissions().mode() & 0o7777
+    }
+
+    fn set_mode(&self, path: &str, mode: u32) {
+        fs::set_permissions(self.local(path), fs::Permissions::from_mode(mode)).unwrap();
     }
 
     fn state(&self, path: &str) -> ItemState {
@@ -307,6 +316,69 @@ fn a_remote_change_during_an_upload_becomes_a_conflict() {
     assert_eq!(f.remote.read("a.txt").unwrap(), "theirs");
     assert_eq!(f.read("a.txt"), "theirs");
     assert_eq!(f.read("a (conflicted copy).txt"), "mine");
+}
+
+#[test]
+fn a_remote_update_keeps_the_permissions_of_the_local_file() {
+    let f = Fixture::new(&[("run.sh", "one"), ("private.txt", "one")]);
+    for (path, mode) in [("run.sh", 0o755), ("private.txt", 0o600)] {
+        f.pin(path).unwrap();
+        f.set_mode(path, mode);
+        f.remote.write(path, "two");
+        f.sync();
+        assert_eq!(f.read(path), "two");
+        assert_eq!(f.mode(path), mode, "{path}");
+    }
+
+    // In a conflict both versions have the permissions the file had.
+    f.write("run.sh", "mine");
+    f.remote.write("run.sh", "theirs");
+    f.sync();
+    assert_eq!(f.read("run.sh"), "theirs");
+    assert_eq!(f.mode("run.sh"), 0o755);
+    assert_eq!(f.mode("run (conflicted copy).sh"), 0o755);
+}
+
+#[test]
+fn permissions_changed_during_a_download_are_kept() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    f.pin("a.txt").unwrap();
+    f.set_mode("a.txt", 0o644);
+    f.remote.write("a.txt", "two");
+    let file = f.local("a.txt");
+    f.remote.during_next_fetch(move || {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+    });
+    f.sync();
+    assert_eq!(f.read("a.txt"), "two");
+    assert_eq!(f.mode("a.txt"), 0o700);
+}
+
+#[test]
+fn an_update_of_a_private_file_is_private_while_it_downloads() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    f.pin("a.txt").unwrap();
+    f.set_mode("a.txt", 0o600);
+    f.remote.write("a.txt", "two");
+    let root = f.local("");
+    f.remote.during_next_fetch(move || {
+        let modes: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().metadata().unwrap().permissions().mode() & 0o777)
+            .collect();
+        assert_eq!(modes, [0o600, 0o600]);
+    });
+    f.sync();
+}
+
+#[test]
+fn new_files_and_folders_have_the_usual_permissions() {
+    let f = Fixture::new(&[("dir/a.txt", "one")]);
+    f.pin("dir/a.txt").unwrap();
+    f.write("usual.txt", "");
+    fs::create_dir(f.local("usual")).unwrap();
+    assert_eq!(f.mode("dir/a.txt"), f.mode("usual.txt"));
+    assert_eq!(f.mode("dir"), f.mode("usual"));
 }
 
 #[test]
