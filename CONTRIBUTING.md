@@ -42,13 +42,13 @@ A pull request that adds or changes a feature includes:
    feature end to end, with
    [scripts/ci-select-lanes](scripts/ci-select-lanes) routing the changed
    files to that lane
-   ([how lanes are selected](docs/testing.md#which-lanes-a-pull-request-runs)).
+   ([how lanes are selected](docs/testing/ci-lanes.md#which-lanes-a-pull-request-runs)).
 3. **Ledger wiring**: the assertion's lane output reaches the
    `parity-ledger` job's `scripts/tuna-ledger check` step, and the matching
    row file `docs/parity/<ID>.md`
    ([the parity ledger](docs/parity-ledger.md)) cites the tests
    and assertions that prove it
-   ([parity ledger check](docs/testing.md#parity-ledger-check)).
+   ([parity ledger check](docs/testing/ci-lanes.md#parity-ledger-check)).
 
 Run the fast checks before pushing:
 
@@ -58,7 +58,7 @@ just check   # cargo fmt --check, clippy -D warnings, cargo test --workspace
 
 `just proof <name>` runs `scripts/tuna-<name>` the way CI does, for
 example `just proof gtk-shell-proof`; the
-[nested proofs table](docs/testing.md#nested-proofs) lists each proof and
+[nested proofs table](docs/testing/nested-proofs.md#nested-proofs) lists each proof and
 its system packages.
 
 ## Pull requests

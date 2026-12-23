@@ -152,7 +152,7 @@ drawn frame (`FrameCost` in `crates/compositor/src/occlusion.rs`):
 `throttled_windows` sits next to it. It lists windows whose frame callbacks
 run at the hidden rate (about 1 Hz), or not at all once `suspended_windows`
 lists them and their client was told ([protocols](protocols.md#suspended-windows)).
-[docs/testing.md](testing.md#frame-cost) covers both fields and the
+[docs/testing/parity-and-performance.md](testing/parity-and-performance.md#frame-cost) covers both fields and the
 `G-OCCLUSION-CULL` proof that checks them.
 
 ```bash

@@ -264,7 +264,7 @@ GTK and St differ in a few ways that matter when matching numbers:
   rounded blur region holds; at 125% and 150%, GNOME 51.1 fills them from
   the wrong part of the frame. The `blur-parity` lane compares the pixels
   at every scale and the blur itself at scale 1
-  ([testing](testing.md#rounded-background-blur-parity)).
+  ([testing](testing/parity-and-performance.md#rounded-background-blur-parity)).
 
 ## Accessibility baseline
 

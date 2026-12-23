@@ -491,7 +491,7 @@ for every output, by name.
   on, under Reduced Motion, and with `enable-animations` off, and records
   `G-MOSAIC-ANIMATE` and `G-MOSAIC-MOTION-OFF`. It freezes animation time
   for each close (`TUNA_ANIMATION_CLOCK`, see the
-  [animation clock](testing.md#animation-clock-and-motion-policy)), so a slow
+  [animation clock](testing/parity-and-performance.md#animation-clock-and-motion-policy)), so a slow
   machine cannot miss the spring.
 
 ### Limits of the first slice

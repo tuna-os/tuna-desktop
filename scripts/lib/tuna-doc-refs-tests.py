@@ -4,6 +4,7 @@ one that must pass, the allowlist, the changed-file scope and the CI wiring."""
 import importlib.machinery
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -187,6 +188,47 @@ class ChangedFiles(unittest.TestCase):
         (self.root / "target").mkdir()
         self.assertNotIn("target", D.top_level(self.root))
         self.assertIn("docs", D.top_level(self.root))
+
+
+class TestingGuide(unittest.TestCase):
+    """docs/testing.md indexes the topic files its sections moved to (#1303)."""
+    INDEX = ROOT / "docs/testing.md"
+    TOPICS = [ROOT / "docs/testing" / name for name in
+              ("ci-lanes.md", "nested-proofs.md", "vm-proofs.md", "parity-and-performance.md")]
+
+    @staticmethod
+    def anchors(page):
+        """GitHub's anchors for a page's headings, plus its explicit `<a id>`s."""
+        lines = [line for _, line in D.prose_lines(page.read_text(encoding="utf-8"))]
+        titles = [line.lstrip("#").strip().lower() for line in lines if re.match(r"#{2,6} ", line)]
+        slugs = [re.sub(r"[^\w\- ]", "", title).replace(" ", "-") for title in titles]
+        return slugs + re.findall(r'<a id="([^"]+)"></a>', "\n".join(lines))
+
+    def test_the_index_anchors_and_links_every_topic_section(self):
+        index = self.INDEX.read_text(encoding="utf-8")
+        listed = re.findall(r'<a id="([^"]+)"></a>\[[^\]]+\]\(([^)]+)\)', index)
+        expected = [(anchor, f"testing/{topic.name}#{anchor}")
+                    for topic in self.TOPICS for anchor in self.anchors(topic)]
+        self.assertCountEqual(listed, expected)
+        self.assertEqual(len(set(self.anchors(self.INDEX))), len(self.anchors(self.INDEX)))
+
+    def test_links_into_the_guide_name_an_existing_anchor(self):
+        guide = {page: self.anchors(page) for page in [self.INDEX, *self.TOPICS]}
+        pages = [ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "CONTRIBUTING.md",
+                 *(ROOT / "docs").rglob("*.md"), *(ROOT / "crates").glob("*/README.md")]
+        broken = []
+        for page in pages:
+            if not D.living(page.relative_to(ROOT).as_posix()):
+                continue
+            for number, line in D.prose_lines(page.read_text(encoding="utf-8")):
+                for target in D.link_targets(line):
+                    path, _, anchor = target.partition("#")
+                    if not anchor or D.SCHEME.match(target):
+                        continue
+                    linked = (page.parent / path).resolve() if path else page
+                    if linked in guide and anchor not in guide[linked]:
+                        broken.append(f"{page.relative_to(ROOT)}:{number}: {target}")
+        self.assertEqual(broken, [])
 
 
 class Wiring(unittest.TestCase):

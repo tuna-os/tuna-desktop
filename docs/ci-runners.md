@@ -382,7 +382,7 @@ where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
 `pr-gate` is skipped. The exception is a dispatch with `core_apps_only`, a
 measurement of the native Core consumer alone: it reports as
 `core-apps-gate` and has no `ci-gate`, so it never passes for a full run
-([testing.md](testing.md#which-lanes-a-pull-request-runs)). Each job's
+([testing/ci-lanes.md](testing/ci-lanes.md#which-lanes-a-pull-request-runs)). Each job's
 `name:` expression picks its name for the event. `FastRequiredGate` in
 `scripts/lib/ci-select-lanes-tests.py` checks that every other run reports
 exactly one `ci-gate`, and that a `core_apps_only` run reports none. A new
@@ -424,7 +424,7 @@ lane (a shared CI input) or edits its job.
 ## Queue supersession and closed pull requests
 
 `ci` is the only workflow a pull request triggers; it calls the other
-PR-time workflows as jobs (see [testing.md](testing.md#workflows-ci-calls-on-a-pull-request)).
+PR-time workflows as jobs (see [testing/ci-lanes.md](testing/ci-lanes.md#workflows-ci-calls-on-a-pull-request)).
 Each workflow has native workflow/ref (or PR-number) `concurrency`: a new
 push supersedes the older run for that PR without requiring an Actions write
 token in PR jobs. Keep those groups separate between workflows; a called
@@ -542,7 +542,7 @@ GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
 To see what past reruns recovered, run the workflow with its `report` input
 (or the script with `--report`) set to a range of UTC dates, such as
 `2026-12-13..2026-12-20`. That run only reads and reruns nothing; see
-[Why ci-gate looked flaky](testing.md#why-ci-gate-looked-flaky).
+[Why ci-gate looked flaky](testing/ci-lanes.md#why-ci-gate-looked-flaky).
 
 ## Measuring evidence uploads
 
