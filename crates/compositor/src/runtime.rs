@@ -3987,7 +3987,8 @@ impl Runtime {
                 .map(|p| p.alpha)
                 .collect::<Vec<_>>(),
             // GNOME's tile preview while a dragged window is over a
-            // snap edge: the window and the area it would fill.
+            // snap edge or a Mosaic slot: the window and the area it
+            // would fill.
             "tile_preview": self.manager.tile_preview(&self.state).map(|(id, r)| {
                 serde_json::json!({
                     "window": id,
@@ -11439,8 +11440,7 @@ fn niri_ring_elements(
     use smithay::backend::renderer::element::Id;
     const WIDTH: i32 = 4;
     let Some(rect) = manager
-        .model()
-        .focused()
+        .strip_selected()
         .and_then(|id| manager.render_geometry(id))
     else {
         return Vec::new();

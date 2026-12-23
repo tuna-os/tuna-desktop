@@ -42,10 +42,12 @@
 //!   form. GNOME's float counts can render "1 minutes" for 90 s; that quirk is
 //!   not reproduced.
 //! - The parental session-limit source is polled by the GTK wellbeing runtime
-//!   and posts its separate 60 s warning and reached notice. The Malcontent
-//!   D-Bus feed, parent-extension flow, lock-screen authentication refusal,
-//!   compositor logind `Unlock` guard and run-dialog command restrictions are
-//!   pending.
+//!   and posts its separate 60 s warning and reached notice. `malcontent.rs`
+//!   feeds it from AccountsService and malcontent-timerd on the system bus.
+//!   Usage recording (`RecordUsage`), the screen lock at the limit,
+//!   lock-screen authentication refusal, the parent-extension flow and the
+//!   compositor logind `Unlock` guard are pending. Without usage recording, a
+//!   daily limit's estimate depends on what timerd already knows.
 //! - Grayscale and break fade-screen expose *desired* state
 //!   ([`ScreenTimeEvent::GrayscaleChanged`], [`BreakUiEvent::FadeScreen`]);
 //!   tuna-compositor has no desaturate/brightness effect hook yet, so applying
@@ -667,9 +669,9 @@ enum ParentalNotice {
     Released,
 }
 
-/// Pure state for Malcontent's `login-session` estimate. The GTK shell can
-/// feed the initial method result and subsequent `EstimatedTimesChanged`
-/// signals without coupling this model to D-Bus or authentication paths.
+/// Pure state for Malcontent's `login-session` estimate. The GTK shell feeds
+/// it from `malcontent.rs`; this model knows neither D-Bus nor the
+/// authentication paths.
 #[derive(Debug)]
 pub struct ParentalLimitSource {
     snapshot: MalcontentTimerSnapshot,
@@ -2281,8 +2283,6 @@ pub fn wall_now() -> i64 {
 const WELLBEING_CLOCK_ENV: &str = "TUNA_WELLBEING_CLOCK";
 #[cfg(not(test))]
 const COMPOSITOR_STATE_ENV: &str = "TUNA_COMPOSITOR_STATE";
-#[cfg(not(test))]
-const MALCONTENT_TIMER_STUB_ENV: &str = "TUNA_MALCONTENT_TIMER_STUB";
 const WELLBEING_CLOCK_MAX_BYTES: u64 = 64;
 
 /// Controlled wall clock for instrumented nested proofs (`TUNA_WELLBEING_CLOCK`).
@@ -2389,76 +2389,6 @@ impl WellbeingClock {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-    }
-}
-
-/// Proof-only stand-in for Malcontent's initial estimate and
-/// `EstimatedTimesChanged` updates. The production D-Bus feed is a deliberate
-/// follow-up; without it the source stays disabled and wellbeing limits keep
-/// working as before.
-#[cfg(not(test))]
-#[derive(Debug)]
-struct MalcontentTimerFeed {
-    path: Option<PathBuf>,
-    last_payload: Option<String>,
-}
-
-#[cfg(not(test))]
-impl MalcontentTimerFeed {
-    fn from_env() -> Self {
-        let instrumented =
-            std::env::var_os(COMPOSITOR_STATE_ENV).is_some_and(|s| Path::new(&s).is_absolute());
-        let path = std::env::var_os(MALCONTENT_TIMER_STUB_ENV)
-            .map(PathBuf::from)
-            .filter(|p| instrumented && p.is_absolute());
-        Self {
-            path,
-            last_payload: None,
-        }
-    }
-
-    fn refresh(&mut self, source: &mut ParentalLimitSource, now_secs: i64) {
-        use std::io::Read;
-        let Some(path) = self.path.as_ref() else {
-            return;
-        };
-        let file = match std::fs::File::open(path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
-            Err(e) => {
-                eprintln!("tuna-shell-gtk: wellbeing: Malcontent timer stub read failed: {e}");
-                return;
-            }
-        };
-        let mut raw = String::new();
-        if file
-            .take(WELLBEING_CLOCK_MAX_BYTES)
-            .read_to_string(&mut raw)
-            .is_err()
-        {
-            eprintln!("tuna-shell-gtk: wellbeing: Malcontent timer stub could not be decoded");
-            return;
-        }
-        if self.last_payload.as_deref() == Some(raw.as_str()) {
-            return;
-        }
-        self.last_payload = Some(raw.clone());
-        let snapshot = match raw.trim().parse::<i64>() {
-            Ok(limit_at_secs) => MalcontentTimerSnapshot {
-                timerd_available: true,
-                session_limits_enabled: true,
-                limit_at_secs: Some(limit_at_secs),
-            },
-            Err(e) => {
-                eprintln!("tuna-shell-gtk: wellbeing: invalid Malcontent timer stub: {e}");
-                MalcontentTimerSnapshot {
-                    timerd_available: false,
-                    session_limits_enabled: true,
-                    limit_at_secs: None,
-                }
-            }
-        };
-        source.estimated_times_changed(snapshot, now_secs);
     }
 }
 
@@ -2817,7 +2747,10 @@ struct Runtime {
     hooks: ShellHooks,
     tracker: ScreenTimeTracker,
     parental: ParentalLimitSource,
-    parental_feed: MalcontentTimerFeed,
+    /// The parental state last logged: a D-Bus reply can change it between
+    /// ticks.
+    parental_logged: ParentalLimitState,
+    parental_feed: Option<Rc<crate::malcontent::MalcontentFeed>>,
     breaks: BreakService,
     clock: WellbeingClock,
     last_controlled: bool,
@@ -2865,18 +2798,13 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
         if let Some(Err(e)) = &poll.loaded {
             eprintln!("tuna-shell-gtk: wellbeing: {e}");
         }
-        let previous_parental_state = r.parental.state();
-        {
-            let Runtime {
-                parental_feed,
-                parental,
-                ..
-            } = &mut *r;
-            parental_feed.refresh(parental, now.wall_secs());
+        if let Some(feed) = &r.parental_feed {
+            feed.clock_reached(now.wall_secs());
         }
         let parental_events = r.parental.poll(now.wall_secs());
         let parental_state = r.parental.state();
-        if parental_state != previous_parental_state {
+        if parental_state != r.parental_logged {
+            r.parental_logged = parental_state;
             eprintln!(
                 "tuna-shell-gtk: wellbeing: parental state {parental_state:?} unlock_allowed={}",
                 r.parental.unlock_allowed()
@@ -2902,6 +2830,19 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
     schedule_screen_tick(rt);
 }
 
+/// Apply a Malcontent snapshot and tick at once, so the notices and the next
+/// wakeup follow it.
+#[cfg(not(test))]
+fn parental_estimate_changed(rt: &Rc<RefCell<Runtime>>, snapshot: MalcontentTimerSnapshot) {
+    {
+        let mut r = rt.borrow_mut();
+        let _ = r.clock.refresh();
+        let now_secs = r.clock.sample().wall_secs();
+        r.parental.estimated_times_changed(snapshot, now_secs);
+    }
+    screen_tick(rt);
+}
+
 /// A single replaceable source preserves background sampling while waking at
 /// exact wellbeing and parental-limit boundaries. Settings changes invoke
 /// screen_tick and replace this source; stale deadlines cannot fire after a
@@ -2917,7 +2858,14 @@ fn schedule_screen_tick(rt: &Rc<RefCell<Runtime>>) {
         let whole = if r.clock.is_controlled() {
             Duration::from_secs(1)
         } else {
-            r.tracker.next_check_delay(now.as_secs() as i64)
+            let now_secs = now.as_secs() as i64;
+            let next_session = r
+                .parental_feed
+                .as_ref()
+                .and_then(|feed| feed.next_wakeup_secs())
+                .map(|start| Duration::from_secs(start.saturating_sub(now_secs).max(0) as u64));
+            let check = r.tracker.next_check_delay(now_secs);
+            next_session.map_or(check, |delay| delay.min(check))
         };
         (
             parental_screen_tick_delay(now, whole, &r.parental),
@@ -3033,15 +2981,15 @@ pub fn start(
     );
     let breaks = BreakService::new();
     let parental = ParentalLimitSource::new(NO_MALCONTENT_FEED);
-    let parental_feed = MalcontentTimerFeed::from_env();
     let mut clock = WellbeingClock::from_env();
     let _ = clock.refresh();
     let last_controlled = clock.is_controlled();
     let rt = Rc::new(RefCell::new(Runtime {
         hooks,
         tracker,
+        parental_logged: parental.state(),
         parental,
-        parental_feed,
+        parental_feed: None,
         breaks,
         clock,
         last_controlled,
@@ -3133,6 +3081,16 @@ pub fn start(
             .manager
             .set_selected(&read_selected_breaks(), wall_now());
     }
+    // The feed answers from the main loop, never before the first poll.
+    let parental_feed = {
+        let weak = Rc::downgrade(&rt);
+        crate::malcontent::MalcontentFeed::start(move |snapshot| {
+            if let Some(rt) = weak.upgrade() {
+                parental_estimate_changed(&rt, snapshot);
+            }
+        })
+    };
+    rt.borrow_mut().parental_feed = Some(parental_feed);
     // The first polls run now so the startup edge, the limit state and any
     // due break apply immediately instead of a tick late.
     screen_tick(&rt);

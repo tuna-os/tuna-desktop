@@ -44,6 +44,40 @@ def load_plugin():
 P = load_plugin()
 
 
+class NotifyTest(unittest.TestCase):
+    """notify() against a stand-in session bus (no PyGObject needed)."""
+
+    BODY = "<b>R&amp;D</b> \"it's\".pdf sent over Tailscale."
+
+    def sent_body(self, capabilities):
+        calls = {}
+
+        def call_sync(_name, _path, _interface, method, params, *_rest):
+            calls[method] = params
+            if method == "GetCapabilities":
+                if isinstance(capabilities, Exception):
+                    raise capabilities
+                return mock.Mock(unpack=lambda: (capabilities,))
+            return None
+
+        gio, glib = mock.Mock(), mock.Mock()
+        gio.bus_get_sync.return_value.call_sync = call_sync
+        glib.Variant = lambda _signature, value: value
+        with mock.patch.object(P, "Gio", gio), mock.patch.object(P, "GLib", glib):
+            P.notify("Sent to <Ada>", self.BODY)
+        summary, body = calls["Notify"][3:5]
+        self.assertEqual(summary, "Sent to <Ada>")
+        return body
+
+    def test_a_server_that_reads_markup_gets_the_body_escaped(self):
+        self.assertEqual(self.sent_body(["actions", "body-markup"]),
+                         "&lt;b&gt;R&amp;amp;D&lt;/b&gt; \"it's\".pdf sent over Tailscale.")
+
+    def test_any_other_server_gets_the_body_as_it_is(self):
+        self.assertEqual(self.sent_body(["actions", "body"]), self.BODY)
+        self.assertEqual(self.sent_body(RuntimeError("no answer")), self.BODY)
+
+
 class PluginTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="tuna-nts-"))

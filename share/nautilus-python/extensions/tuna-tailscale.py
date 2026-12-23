@@ -22,6 +22,7 @@ https://tailscale.com/cap/file-sharing or any file target for sending).
 TUNA_TAILSCALE_SOCKET overrides the socket path (the tests' fake daemon).
 """
 
+import html
 import http.client
 import json
 import os
@@ -258,8 +259,21 @@ STATE = State()
 # --- actions ----------------------------------------------------------------
 
 
+def wire_body(bus, body):
+    """The plain text body as a Notify body: escaped for a server that reads
+    markup (a file name may hold a tag), else as it is."""
+    try:
+        capabilities, = bus.call_sync(
+            "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications", "GetCapabilities",
+            None, None, Gio.DBusCallFlags.NONE, 2000, None).unpack()
+    except Exception:  # no answer: Notify reports a missing server
+        return body
+    return html.escape(body, quote=False) if "body-markup" in capabilities else body
+
+
 def notify(summary, body):
-    """A desktop notification through org.freedesktop.Notifications."""
+    """A plain-text notification through org.freedesktop.Notifications."""
     if Gio is None:
         print(f"tuna-tailscale: {summary}: {body}", file=sys.stderr)
         return
@@ -270,7 +284,7 @@ def notify(summary, body):
             "org.freedesktop.Notifications", "Notify",
             GLib.Variant("(susssasa{sv}i)", (
                 "Files", 0, LOGO if os.path.exists(LOGO) else "network-vpn-symbolic",
-                summary, body, [],
+                summary, wire_body(bus, body), [],
                 {"desktop-entry": GLib.Variant("s", "org.gnome.Nautilus")}, -1)),
             None, Gio.DBusCallFlags.NONE, 2000, None)
     except Exception as err:  # no notification server: keep it in the log

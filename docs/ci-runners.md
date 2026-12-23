@@ -365,9 +365,15 @@ check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes` and
 The job `ci-gate`, which aggregates every lane, reports as `proof-lanes` on
 those events. On push, schedule and dispatch it reports as `ci-gate`,
 where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
-`pr-gate` is skipped. Each job's `name:` expression picks its name for the
-event. `FastRequiredGate` in `scripts/lib/ci-select-lanes-tests.py` checks
-that each event reports exactly one `ci-gate`.
+`pr-gate` is skipped. The exception is a dispatch with `core_apps_only`, a
+measurement of the native Core consumer alone: it reports as
+`core-apps-gate` and has no `ci-gate`, so it never passes for a full run
+([testing.md](testing.md#which-lanes-a-pull-request-runs)). Each job's
+`name:` expression picks its name for the event. `FastRequiredGate` in
+`scripts/lib/ci-select-lanes-tests.py` checks that every other run reports
+exactly one `ci-gate`, and that a `core_apps_only` run reports none. A new
+name also goes in `GATES` in `scripts/tuna-ci-rerun`
+(`scripts/tests/test_ci_rerun.py` checks it).
 
 The proof lanes (gtk-shell, journey, the package lanes, marlin-vm and the
 other KVM/DRM lanes) still run on GitHub for every selected pull request

@@ -185,6 +185,24 @@ class Aggregates(unittest.TestCase):
         self.assertEqual(one(job("journey-shard (2)"), join, GATE).sweep(), [1])
 
 
+class GateNames(unittest.TestCase):
+    def test_every_name_a_gate_takes_in_ci_is_known(self):
+        # The names come from ci.yml, so a gate cannot take a new one unseen.
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text().split("\njobs:\n", 1)[1]
+        names = set()
+        for block in re.split(r"^(?=  [\w-]+:$)", workflow, flags=re.M):
+            found = re.match(r"  ([\w-]+-gate):\n", block)
+            if not found:
+                continue
+            name = re.search(r"^    name: (.+)$", block, re.M)
+            expression = name[1] if name else repr(found[1])
+            # The quoted operands an event is not compared with.
+            taken = re.findall(r"'([^']+)'", re.sub(r"[!=]= *'[^']*'", "", expression))
+            self.assertTrue(taken, expression)
+            names.update(taken)
+        self.assertEqual(names, set(rerun.GATES))
+
+
 class Admission(unittest.TestCase):
     """A rerun joins its ref's concurrency group, so a stale one would cancel
     the run of a newer push."""
@@ -342,6 +360,15 @@ class Report(unittest.TestCase):
         self.assertIn("  'colour-native': recovered 1, failed again 0\n", out)
         self.assertIn("  'ci-gate': recovered 1 (1 as a consequence), failed again 0\n", out)
         self.assertTrue(out.endswith("Recovered ci-gate: 1\n  run 1 attempt 1: 'colour-native' failure\n"), out)
+
+    def test_a_core_apps_only_gate_is_a_consequence(self):
+        # A core_apps_only dispatch reports its gate as "core-apps-gate".
+        out = self.report([job("native-core-apps-data", "failure"), job("core-apps-gate", "failure")],
+                          [job("native-core-apps-data"), job("core-apps-gate")], event="workflow_dispatch")
+        self.assertIn("'core-apps-gate' failure in 'Run the proof': recovered (consequence)\n", out)
+        # A job's own recoveries come before the gate's.
+        self.assertIn("  'native-core-apps-data': recovered 1, failed again 0\n"
+                      "  'core-apps-gate': recovered 1 (1 as a consequence), failed again 0\n", out)
 
     def test_a_cancelled_sibling_neither_recovers_nor_causes(self):
         shards = [job("gtk-shell-shard (1)", "cancelled"), job("gtk-shell-shard (3)", "failure")]

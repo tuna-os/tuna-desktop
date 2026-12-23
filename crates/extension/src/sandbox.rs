@@ -10,8 +10,9 @@
 //!
 //! Unix-socket connects (the session bus, a daemon's local socket) are
 //! not filtered by Landlock, and there is no D-Bus filter yet. The cgroup
-//! scope is the shell's part (`app_scope::place_extension` in
-//! `crates/shell-host`).
+//! scope is the part of whichever process launches the extension: the
+//! shell (`app_scope::place_extension` in `crates/shell-host`) or
+//! `tuna-extension-broker` ([`crate::scope`]).
 
 use std::ffi::{CString, OsString};
 use std::io;

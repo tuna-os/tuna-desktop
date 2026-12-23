@@ -158,6 +158,7 @@ mod lock_wiggle;
 mod lockdown;
 mod logic;
 mod magnifier_sync;
+mod malcontent;
 mod media_keys;
 mod monitor_labels;
 mod monitor_switch;
@@ -3524,6 +3525,7 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    lock_ui.set_power_ui(power_ui.clone());
     // gsd-smartcard's tokens: a card that comes or goes restarts a
     // smart-card prompt (authServicesLegacy.js `_onSmartcardChanged`).
     {

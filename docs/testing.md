@@ -31,8 +31,9 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)). `select-lanes` and `check` always run, except
-that the nightly (05:07 UTC) skips `check` and every proof lane when a push,
+[Merge queue](#merge-queue)); a `core_apps_only` dispatch (below) does not.
+`select-lanes` and `check` always run, except that the nightly
+(05:07 UTC) skips `check` and every proof lane when a push,
 nightly or dispatch already passed the full battery on the same commit; only
 `gate`, `select-lanes` and `ci-gate` run then. The `gate` job
 (tuna-os/ci's shared schedule gate) looks for a successful `ci` run, and
@@ -44,6 +45,17 @@ implicit `success()` would also require `gate`. A new job there must do the
 same (`scripts/lib/ci-select-lanes-tests.py` checks it). Such a skipped
 nightly also misses drift in the base images and the native Core consumer,
 which pushes do not run; dispatch `ci` to check those.
+
+To measure only the native Core consumer, dispatch `ci` with its one input:
+`gh workflow run ci.yml --ref main -f core_apps_only=true`. That runs the
+Core image, its legs and their join, plus `check` and the packages they need
+(`scripts/ci-select-lanes --core-apps-only`), and skips the VM lifecycle
+matrix. It is a measurement, not a full run: its gate reports as
+`core-apps-gate`, never `ci-gate`, and its `parity-ledger` is skipped, so
+neither the beta plan nor the nightly counts it as a passed battery. While it
+runs, or if it fails, `scripts/tuna-beta-plan` does hold back a beta of that
+commit, as for any `ci` run. A dispatch without the input runs every lane.
+
 `check` is three jobs side by side: `check` (the Rust tests), `check-scripts`
 (the scripts' own tests) and `check-lint` (formatting, clippy, the vendored
 crates and the dependency audit). The required gate needs all three; elsewhere
@@ -104,9 +116,10 @@ when any selected job fails or is cancelled. Only unselected proof lanes may
 be skipped, and `check` only on a [skipped nightly](#which-lanes-a-pull-request-runs);
 the `native-core-apps` join in particular must succeed whenever
 its consumer was selected, so a skipped join fails the gate too. To run
-every lane on a branch, dispatch `ci` on it.
+every lane on a branch, dispatch `ci` on it without `core_apps_only`.
 
-On push, schedule and dispatch that job reports as the check `ci-gate`. On a
+On push, schedule and dispatch that job reports as the check `ci-gate`, except
+that a `core_apps_only` dispatch reports it as `core-apps-gate`. On a
 pull request or merge group it reports as `proof-lanes`, and the check named
 `ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
 only for `select-lanes` and `check`. A pull request therefore merges on
@@ -2474,7 +2487,8 @@ from `check` and the `assertions.txt` files from the proofs, including all
 five marlin-vm legs it cites: `marlin-vm` (its lifecycle carries the
 V-ORCA-* gates on the image's own Arch Orca 51), `marlin-vm-integration`
 (`app-integration/assertions.txt`, the app-integration gates),
-`marlin-vm-autotz` (V-AUTOTZ), `native-colour` (the P-DS-03 native colour
+`marlin-vm-autotz` (V-AUTOTZ, and V-NIGHT-LIGHT-GEOCLUE: the packaged GeoClue
+daemon's fix reaching Night Light's coordinates), `native-colour` (the P-DS-03 native colour
 capture gates) and `native-explicit-sync` (V-SYNCOBJ on the second
 virtio-bound compositor). A pull request that runs `parity-ledger` adds no VM leg
 (`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`

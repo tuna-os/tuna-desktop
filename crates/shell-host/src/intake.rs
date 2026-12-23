@@ -153,6 +153,7 @@ impl Notifications {
             icon: app_icon,
             title: summary,
             body,
+            markup: true,
             actions: pair_actions(&actions),
             urgency: urgency_hint(&hints),
             replaces_id: (replaces_id != 0).then_some(replaces_id as u64),
@@ -203,11 +204,13 @@ impl Notifications {
     }
 
     /// Server capabilities: banner actions, queue persistence and, as
-    /// notificationDaemon.js 51 lists it, `sound` (banners play their
+    /// notificationDaemon.js 51 lists them, `body-markup`
+    /// ([`crate::body_markup`]) and `sound` (banners play their
     /// `sound-name` or `sound-file`).
     fn get_capabilities(&self) -> Vec<String> {
         vec![
             "actions".to_owned(),
+            "body-markup".to_owned(),
             "persistence".to_owned(),
             "sound".to_owned(),
         ]
@@ -522,6 +525,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn body_markup_is_advertised_and_read() {
+        let center = Arc::new(Mutex::new(NotificationCenter::new()));
+        let daemon = Notifications {
+            center: center.clone(),
+            on_change: None,
+            deliver_in: None,
+        };
+        assert!(daemon.get_capabilities().iter().any(|c| c == "body-markup"));
+        zbus::block_on(daemon.notify(
+            "Chat".to_owned(),
+            0,
+            String::new(),
+            "Hello".to_owned(),
+            "<b>Ada</b> <blink>".to_owned(),
+            Vec::new(),
+            HashMap::new(),
+            -1,
+        ));
+        let center = center.lock().unwrap();
+        let n = &center.history()[0];
+        assert_eq!(n.body_pango(), "<b>Ada</b> &lt;blink&gt;");
+        assert_eq!(n.body_text(), "Ada <blink>");
+    }
+
+    #[test]
     fn actions_pair_id_with_label_and_drop_a_trailing_odd_entry() {
         let paired = pair_actions(&[
             "default".to_owned(),
@@ -789,6 +817,7 @@ mod tests {
                 caps,
                 vec![
                     "actions".to_owned(),
+                    "body-markup".to_owned(),
                     "persistence".to_owned(),
                     "sound".to_owned()
                 ]
