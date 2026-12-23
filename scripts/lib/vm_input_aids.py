@@ -228,23 +228,58 @@ class Sequence:
         if not points or abs(points[-1][0] - START[0]) > 2 or abs(points[-1][1] - START[1]) > 2:
             raise AidError(f"the pointer did not reach the client at {START}: {points[-1:]}")
         origin = points[-1]
-        events = self.after("kp_6", hold=1)
-        seen["off"] = {"keys": [e["press"] for e in events if "press" in e],
-                       "moved": any("motion" in e for e in events)}
-        self.switch("mousekeys", True)
-        events = self.after("kp_6", hold=1)
-        path = [origin, *(e["motion"] for e in events if "motion" in e)]
-        mark = len(self.events)
-        time.sleep(0.7)
-        later = self.settled()["fixture"]["events"][mark:]
-        seen["hold"] = {"keys": [e["press"] for e in events if "press" in e],
-                        "right": path[-1][0] - origin[0] >= 60,
-                        "level": all(abs(y - origin[1]) <= 1 for _, y in path),
-                        "accelerates": accelerates([x for x, _ in path]),
-                        "stops": not any("motion" in e for e in later)}
-        self.measured["mousekeys"] = {"distance_px": round(path[-1][0] - origin[0], 2), "path": path}
-        seen["buttons"] = [e["button"] for e in self.after("kp_5", "kp_subtract", "kp_5", "kp_divide", "kp_add")
-                           if "button" in e]
+        # Mouse Keys leaves the keypad alone while Num Lock is on. The client's
+        # keys say which it is, as GNOME Shell publishes no state.
+        keys = self.typed("kp_6")
+        was_on = keys == ["KP_6"]
+        if not was_on and keys != ["KP_Right"]:
+            raise AidError(f"Num Lock is unknown: keypad 6 gave the client {keys}, not KP_Right or KP_6")
+        self.measured["mousekeys"] = {"num_lock_was_on": was_on}
+        confirmed_off = False
+        try:
+            if was_on:
+                self.after("num_lock")
+                keys = self.typed("kp_6")
+                if keys != ["KP_Right"]:
+                    raise AidError(f"Num Lock did not turn off: keypad 6 gave the client {keys}, not KP_Right")
+                confirmed_off = True
+            events = self.after("kp_6", hold=1)
+            seen["off"] = {"keys": [e["press"] for e in events if "press" in e],
+                           "moved": any("motion" in e for e in events)}
+            self.switch("mousekeys", True)
+            events = self.after("kp_6", hold=1)
+            path = [origin, *(e["motion"] for e in events if "motion" in e)]
+            mark = len(self.events)
+            time.sleep(0.7)
+            later = self.settled()["fixture"]["events"][mark:]
+            seen["hold"] = {"keys": [e["press"] for e in events if "press" in e],
+                            "right": path[-1][0] - origin[0] >= 60,
+                            "level": all(abs(y - origin[1]) <= 1 for _, y in path),
+                            "accelerates": accelerates([x for x, _ in path]),
+                            "stops": not any("motion" in e for e in later)}
+            self.measured["mousekeys"].update(distance_px=round(path[-1][0] - origin[0], 2), path=path)
+            seen["buttons"] = [e["button"] for e in self.after("kp_5", "kp_subtract", "kp_5", "kp_divide", "kp_add")
+                               if "button" in e]
+        finally:
+            if was_on:
+                self.num_lock_on(confirmed_off)
+
+    def num_lock_on(self, confirmed_off):
+        """Turn Num Lock on again, whatever stopped Mouse Keys. A failure here
+        is the aid's error unless `collect` has an earlier one to record."""
+        still_on = False
+        try:
+            self.release()
+            # The aid is still off if Num Lock was never seen off, so keypad 6
+            # tells whether the tap that should have turned it off arrived.
+            still_on = not confirmed_off and self.typed("kp_6") == ["KP_6"]
+        except ERRORS as error:
+            self.errors["mousekeys"] = f"{type(error).__name__}: {error}"
+        try:
+            if not still_on:
+                self.tap("num_lock")
+        except ERRORS as error:
+            self.errors["mousekeys"] = f"Num Lock not restored: {type(error).__name__}: {error}"
 
     # ---- the whole run --------------------------------------------------------
     def prepare(self):

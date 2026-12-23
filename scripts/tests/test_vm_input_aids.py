@@ -28,16 +28,19 @@ import vm_input_aids as aids  # noqa: E402
 GUEST = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-input-aids"
 KEYPAD = {"kp_6": "KP_Right", "kp_5": "KP_Begin", "kp_subtract": "KP_Subtract",
           "kp_divide": "KP_Divide", "kp_add": "KP_Add"}
+NUM_LOCKED = {"kp_6": "KP_6", "kp_5": "KP_5"}
 PROVENANCE = {"commit": "c" * 40, "base_image": "ghcr.io/tuna-os/marlin@sha256:1"}
 
 
 class Session:
     """A desktop session with a focused recording client: the QMP device, the
     guest probe and the clock in one. `broken` names one aid that does
-    nothing; `compositor` is whether it publishes Tuna's state file."""
+    nothing; `compositor` is whether it publishes Tuna's state file;
+    `num_lock` is whether Num Lock starts on."""
 
-    def __init__(self, broken=None, compositor=True, stuck=False):
+    def __init__(self, broken=None, compositor=True, stuck=False, num_lock=False):
         self.broken, self.compositor, self.stuck = broken, compositor, stuck
+        self.num_lock, self.pressed = num_lock, []
         self.now = 0.0
         self.settings = {key: "false" if key.endswith("enable") else "300" for key in aids.SETTINGS}
         self.settings["slowkeys-delay"] = "123"
@@ -59,6 +62,10 @@ class Session:
     def on(self, aid):
         return self.settings[f"{aid}-enable"] == "true" and self.broken != aid
 
+    def mouse_keys(self):
+        """Mouse Keys leaves the keypad alone while Num Lock is on."""
+        return self.on("mousekeys") and not self.num_lock
+
     # QMP.
     def cmd(self, command, events):
         assert command == "input-send-event"
@@ -74,7 +81,11 @@ class Session:
 
     def press(self, key):
         self.down[key] = self.now
-        if key in KEYPAD and self.on("mousekeys"):
+        self.pressed.append(key)
+        if key == "num_lock":
+            self.num_lock = not self.num_lock
+            self.events.append({"press": "other", "shift": False, "caps": self.caps})
+        elif key in KEYPAD and self.mouse_keys():
             if key == "kp_subtract":
                 self.button = 3
             elif key == "kp_divide":
@@ -103,7 +114,7 @@ class Session:
         elif key == "caps_lock":
             self.caps = not self.caps
             self.count["bells"] += self.on("togglekeys")
-        elif key == "kp_6" and self.on("mousekeys"):
+        elif key == "kp_6" and self.mouse_keys():
             for step in range(1, 10):
                 self.pointer[0] += step * 4
                 self.count["mouse_moves"] += 1
@@ -118,7 +129,8 @@ class Session:
     def deliver(self, key):
         shift = self.latched or self.locked
         self.latched = False
-        name = KEYPAD.get(key, key.upper() if shift != self.caps else key)
+        keypad = {**KEYPAD, **NUM_LOCKED} if self.num_lock else KEYPAD
+        name = keypad.get(key, key.upper() if shift != self.caps else key)
         self.events.append({"press": name, "shift": shift, "caps": self.caps})
 
     # The guest agent.
@@ -220,6 +232,92 @@ class Gates(unittest.TestCase):
         self.assertFalse(session.caps or session.down)
         self.assertEqual(session.settings, session.original)
 
+    def test_num_lock_on_is_turned_off_for_mouse_keys_and_back_on(self):
+        session = Session(num_lock=True)
+        records, evidence, error = lifecycle(session)
+        self.assertIsNone(error)
+        self.assertEqual(self.failed(records), set(), records)
+        self.assertEqual(evidence["observed"], aids.EXPECTED)
+        self.assertIs(evidence["measured"]["mousekeys"]["num_lock_was_on"], True)
+        self.assertGreater(evidence["measured"]["mousekeys"]["distance_px"], 0)
+        self.assertTrue(session.num_lock)
+        self.assertEqual(session.pressed.count("num_lock"), 2)
+
+    def test_num_lock_off_is_left_alone(self):
+        session = Session()
+        records, evidence, error = lifecycle(session)
+        self.assertIsNone(error)
+        self.assertEqual(self.failed(records), set(), records)
+        self.assertIs(evidence["measured"]["mousekeys"]["num_lock_was_on"], False)
+        self.assertFalse(session.num_lock)
+        self.assertNotIn("num_lock", session.pressed)
+
+    def test_num_lock_that_stays_on_fails_mouse_keys_by_name(self):
+        session = Session(num_lock=True)
+        press = session.press
+
+        def stuck(key):
+            press(key)
+            session.num_lock = True
+        session.press = stuck
+        records, _, error = lifecycle(session)
+        self.assertIsNone(error)
+        self.assertEqual(self.failed(records), {"V-A11Y-MOUSEKEYS"})
+        self.assertIn("Num Lock", records["V-A11Y-MOUSEKEYS"][1])
+        self.assertIn("KP_6", records["V-A11Y-MOUSEKEYS"][1])
+        self.assertTrue(session.num_lock)
+
+    def test_an_unexpected_keypad_key_fails_mouse_keys_by_name(self):
+        session = Session()
+        with mock.patch.dict(KEYPAD, {"kp_6": "other"}):
+            records, _, _ = lifecycle(session)
+        self.assertEqual(self.failed(records), {"V-A11Y-MOUSEKEYS"})
+        self.assertRegex(records["V-A11Y-MOUSEKEYS"][1], r"Num Lock.*\['other'\]")
+        self.assertNotIn("num_lock", session.pressed)
+
+    def test_a_failure_during_mouse_keys_turns_num_lock_back_on(self):
+        # The key whose press fails, and whether the guest still got it.
+        for failing, delivered in (("kp_5", True), ("num_lock", True), ("num_lock", False)):
+            with self.subTest(failing=failing, delivered=delivered):
+                session = Session(num_lock=True)
+                press, release, seen = session.press, session.release, []
+
+                def hiccup(key, press=press, seen=seen, failing=failing, delivered=delivered):
+                    first = key == failing and not seen
+                    if delivered or not first:
+                        press(key)
+                    if first:
+                        seen.append(key)
+                        raise RuntimeError("QMP hiccup")
+                session.press = hiccup
+                session.release = lambda key, session=session, release=release: key in session.down and release(key)
+                records, _, error = lifecycle(session)
+                self.assertIsNone(error)
+                self.assertEqual(self.failed(records), {"V-A11Y-MOUSEKEYS"})
+                self.assertIn("QMP hiccup", records["V-A11Y-MOUSEKEYS"][1])
+                self.assertTrue(session.num_lock)
+                self.assertFalse(session.down)
+                self.assertEqual(session.settings, session.original)
+
+    def test_a_failed_num_lock_restore_is_reported_but_hides_no_earlier_failure(self):
+        for earlier in (False, True):
+            with self.subTest(earlier=earlier):
+                session = Session(num_lock=True)
+                press = session.press
+
+                def failing(key, session=session, press=press, earlier=earlier):
+                    if key == "num_lock" and "num_lock" in session.pressed:
+                        raise RuntimeError("restore failed")
+                    press(key)
+                    if earlier and key == "kp_5":
+                        raise RuntimeError("first failure")
+                session.press = failing
+                release = session.release
+                session.release = lambda key, session=session, release=release: key in session.down and release(key)
+                records, _, _ = lifecycle(session)
+                self.assertEqual(self.failed(records), {"V-A11Y-MOUSEKEYS"})
+                self.assertIn("first failure" if earlier else "restore failed", records["V-A11Y-MOUSEKEYS"][1])
+
 
 class Pair(unittest.TestCase):
     def compare(self, gnome, tuna, **tuna_provenance):
@@ -235,6 +333,15 @@ class Pair(unittest.TestCase):
         self.assertTrue(result["match"], result)
         self.assertEqual(result["differences"], [])
         self.assertGreater(result["measured"]["gnome"]["mousekeys"]["distance_px"], 0)
+
+    def test_members_starting_with_different_num_lock_states_match(self):
+        for gnome, tuna in ((True, False), (False, True)):
+            with self.subTest(gnome=gnome):
+                result = self.compare(Session(compositor=False, num_lock=gnome),
+                                      Session(compositor=False, num_lock=tuna))
+                self.assertTrue(result["match"], result)
+                self.assertEqual([result["measured"][name]["mousekeys"]["num_lock_was_on"]
+                                  for name in ("gnome", "tuna")], [gnome, tuna])
 
     def test_each_differing_aid_is_named(self):
         for aid in ("stickykeys", "slowkeys", "bouncekeys", "mousekeys"):
