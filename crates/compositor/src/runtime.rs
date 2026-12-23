@@ -9039,6 +9039,10 @@ impl Runtime {
                 if self.manager.set_kept_workspaces(raw.kept_workspaces()) {
                     self.active_at = now;
                 }
+                self.manager.set_open_on_workspace(
+                    strip.open_on_workspace.clone().unwrap_or_default(),
+                    raw.workspace_names.clone().unwrap_or_default(),
+                );
                 self.manager.set_strip_drift_speed(
                     strip
                         .drift_speed

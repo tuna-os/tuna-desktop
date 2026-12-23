@@ -2827,6 +2827,55 @@ cstate '.session_mode == "gnome"' "floating after keeping workspaces" ||
 pass G-SCROLL-WS-KEEP "keep-named-workspaces keeps every workspace up to the last name, plus an empty one, live in scroll mode"
 sleep 1
 
+# Apps that open on a named workspace (#2006): open-on-workspace sends the
+# window's app id to the kept named workspace, right of the current one,
+# leaving the active workspace and its focus alone.
+ws_open_app="tuna-test-gate open"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-open.json"
+ws_open_home="$(jq .active_workspace "$ARTIFACTS/scroll-ws-open.json")"
+ws_open_before="$(jq '.workspaces | length' "$ARTIFACTS/scroll-ws-open.json")"
+ws_open_list="$(jq -r '. as $s | (.workspaces | index($s.active_workspace)) as $at |
+    [range($at + 1) | "\u0027\u0027"] + ["\u0027Gate Open\u0027"] | "[" + join(", ") + "]"' "$ARTIFACTS/scroll-ws-open.json")"
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_open_list"
+tuna_gsettings_set org.tuna.shell.strip keep-named-workspaces true
+tuna_gsettings_set org.tuna.shell.strip open-on-workspace "{'$ws_open_app': 'Gate Open'}"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and .active_workspace == $ws_open_home" "scroll before opening on a workspace" ||
+    fail G-SCROLL-WS-OPEN "layout-mode scrolling did not enter scroll mode"
+# The layout was set last, so the other keys are read too; let the kept
+# workspaces settle before the window opens.
+sleep 1
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-open-scroll.json"
+ws_open_focus="$(jq .focused "$ARTIFACTS/scroll-ws-open-scroll.json")"
+WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" \
+    "Gate Open" '#26a269' >"$ARTIFACTS/window-gate-open.log" 2>&1 &
+ws_open_pid=$!
+cstate "any(.windows[]; .app_id == \"$ws_open_app\" and .workspace != $ws_open_home)" "window on the named workspace" ||
+    fail G-SCROLL-WS-OPEN "the window did not open on the named workspace"
+sleep 1
+cstate ".active_workspace == $ws_open_home and .focused == $ws_open_focus" "active workspace kept" ||
+    fail G-SCROLL-WS-OPEN "opening on the named workspace switched workspace or moved focus"
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_open_home and .focused_app_id == \"$ws_open_app\" and
+    (. as \$s | any(.windows[]; .app_id == \"$ws_open_app\" and .workspace == \$s.active_workspace))" "window there after the switch" ||
+    fail G-SCROLL-WS-OPEN "the window is not on the named workspace after switching to it"
+scrot "$ARTIFACTS/24o-scroll-workspace-open.png" >/dev/null
+kill "$ws_open_pid" 2>/dev/null || true
+wait "$ws_open_pid" 2>/dev/null || true
+cstate "any(.windows[]; .app_id == \"$ws_open_app\") | not" "window on the named workspace closed" ||
+    fail G-SCROLL-WS-OPEN "the window did not close"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_open_home" "back from the named workspace" ||
+    fail G-SCROLL-WS-OPEN "Ctrl+Alt+Left did not return to the first workspace"
+tuna_gsettings_reset org.tuna.shell.strip open-on-workspace
+tuna_gsettings_reset org.tuna.shell.strip keep-named-workspaces
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and (.workspaces | length) == $ws_open_before" "floating after opening on a workspace" ||
+    fail G-SCROLL-WS-OPEN "leaving scroll mode did not restore the $ws_open_before workspaces"
+pass G-SCROLL-WS-OPEN "open-on-workspace opens an app on its named workspace without switching to it or taking focus"
+sleep 1
+
 # Scroll mode's workspaces go up and down (#2004): GNOME's up and down
 # workspace keys act there and only there, the switcher popup is a column,
 # and a layout switch re-arranges an open overview.

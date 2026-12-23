@@ -481,13 +481,41 @@ default and applies only in scroll mode with dynamic workspaces:
 - Names still belong to positions: dropping a window between two workspaces in
   the overview inserts one there and shifts the windows after it, not the names.
 
-Deferred in [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006):
+`gsettings set org.tuna.shell.strip open-on-workspace "{'org.gnome.Geary': 'Mail'}"`
+opens an app on a named workspace, as niri's `open-on-workspace` does
+(`G-SCROLL-WS-OPEN`). It maps app ids to names, is empty by default and applies
+only in scroll mode:
 
-- `empty-workspace-above-first`: an empty first workspace would shift every
-  name, since names go by position;
-- `open-on-workspace` by name: [window rules](#window-rules) do not choose a
-  workspace yet ([#2007](https://github.com/tuna-os/tuna-desktop/issues/2007));
-- PaperWM's per-workspace colour, background, directory and top-bar visibility.
+- The app id (for an X11 window, the one Tuna derives from its `WM_CLASS`) must
+  match exactly. Names are compared without surrounding spaces and are
+  case-sensitive; the first workspace with the name wins.
+- The window becomes the last column of that workspace, without focus. The
+  active workspace, its focus and its columns stay as they are, whatever
+  `open-window-position` says.
+- The activation an app asks for as it starts does not take focus while the
+  window is out of sight: the window demands attention instead, so GNOME's
+  "is ready" notification leads to it. On Wayland that is an activation whose
+  token was made before the window was sent there or within a second after; on
+  X11, where a request has no token, one made within that second. A later one,
+  such as from a notification you click, switches to the workspace and focuses
+  the window.
+- No workspace is created: when the name's position does not exist, the window
+  opens as usual. `keep-named-workspaces` guarantees that the names exist.
+- It applies once, when a window first has an app id. If that is after the
+  window opened, the window moves then, becoming the last column there with the
+  width of a new one, and focus returns to the window focused before. A later
+  app id, name or setting never moves an open window, and a window you moved
+  yourself stays where you put it.
+- Dialogs stay with their parent, and launchers and windows on all workspaces
+  are exempt. A workspace restored by the app's window session wins.
+- [Window rules](#window-rules) do not choose a workspace yet
+  ([#2007](https://github.com/tuna-os/tuna-desktop/issues/2007)); this key does.
+
+Not planned: `empty-workspace-above-first`. Names go by position, so an empty
+first workspace would shift every name.
+
+Deferred in [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006):
+PaperWM's per-workspace colour, background, directory and top-bar visibility.
 
 ## Window rules
 
@@ -562,7 +590,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down or a click on the indicator switch tabs; no `default-column-display` or `tab-indicator` options | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
-| Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel, kept while empty with `keep-named-workspaces` (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
+| Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel, kept while empty with `keep-named-workspaces`, and apps opened on them with `open-on-workspace` (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
 | Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for per-output strips (#1669), whose output model [ADR 0019](adr/0019-scroll-mode-output-model.md) proposes | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
 | Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot by default; with `move-leaves-layout` on (off by default) leaves the layout after 8px rather than at niri's start distance; 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag scrolls sideways or moves; floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
 | Overview | zoomed-out workspaces, stacked vertically | GNOME's overview, with the workspace cards and thumbnails in a column (see [Overview](#overview)), a vertical switcher popup and working up/down workspace keys; its workspace swipe is still sideways | [#2004](https://github.com/tuna-os/tuna-desktop/issues/2004) |

@@ -31,6 +31,8 @@ mod unmanaged;
 mod x11;
 #[cfg(all(test, feature = "xwayland"))]
 mod x11_modal_tests;
+#[cfg(all(test, feature = "xwayland"))]
+mod x11_open_on_workspace_tests;
 
 pub use mosaic::MosaicOverflow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -191,7 +193,26 @@ struct ManagedWindow {
     /// Verified app id from the client's `wp_security_context_v1` context,
     /// read at map time; `None` for host and X11 windows (#1686).
     security_app_id: Option<String>,
+    /// What `open-on-workspace` may still do with this window.
+    open_rule: OpenRule,
 }
+
+/// A window's one chance to open on a named workspace
+/// (`org.tuna.shell.strip open-on-workspace`, #2006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenRule {
+    /// No app id yet, and nobody chose a workspace for the window.
+    Pending,
+    /// Sent to its named workspace at this time; the activation it asks
+    /// for as it starts must not take focus.
+    Sent(std::time::Instant),
+    Done,
+}
+
+/// How long after a window was sent to its named workspace the activations
+/// it asks for still belong to its launch: an app that is already running
+/// makes the token for its new window once it has opened it.
+const LAUNCH_ACTIVATION_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl ManagedWindow {
     /// Change the presentation layout. Every change goes through here, so
@@ -1274,6 +1295,11 @@ pub struct WindowManager {
     /// How many leading workspaces dynamic compaction keeps in scroll mode
     /// (`org.tuna.shell.strip keep-named-workspaces`).
     kept_workspaces: u32,
+    /// Workspace name each app id opens on in scroll mode
+    /// (`org.tuna.shell.strip open-on-workspace`).
+    open_on_workspace: HashMap<String, String>,
+    /// GNOME's `workspace-names`, by position.
+    workspace_names: Vec<String>,
     /// Width of columns opened from now on; 0 lets the window choose.
     strip_default_width: f64,
     /// Per-app rules for columns opened from now on (#2007).
@@ -1736,6 +1762,8 @@ impl WindowManager {
             move_leaves_layout: false,
             strip_keys: StripKeys::default(),
             kept_workspaces: 0,
+            open_on_workspace: HashMap::new(),
+            workspace_names: Vec::new(),
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
             window_rules: WindowRules::default(),
             uncommitted: HashSet::new(),
@@ -3640,6 +3668,7 @@ impl WindowManager {
                 preferred_output: None,
                 unconstrained: None,
                 security_app_id,
+                open_rule: OpenRule::Pending,
             },
         );
         self.place_transient(surface, id);
@@ -3684,6 +3713,9 @@ impl WindowManager {
 
     fn finish_map(&mut self, state: &mut State, id: u64) {
         let launcher = self.is_launcher(id);
+        // A window sent to its named workspace is a new column at the end
+        // there, whatever has focus here.
+        let sent = self.open_on_named_workspace(id);
         // niri opens a new column right of the focused one; floating
         // windows (and launchers) go on top.
         let after_focused = (!launcher && self.mode == SessionMode::Scroll)
@@ -3694,6 +3726,7 @@ impl WindowManager {
         if !self.stacking.contains(&id) {
             // Below/above join the focused window's column.
             if !launcher
+                && !sent
                 && self.mode == SessionMode::Scroll
                 && matches!(
                     self.open_position,
@@ -3710,7 +3743,7 @@ impl WindowManager {
                     window.strip_column = column;
                 }
             }
-            let slot = if launcher || self.mode != SessionMode::Scroll {
+            let slot = if launcher || sent || self.mode != SessionMode::Scroll {
                 None
             } else {
                 self.open_slot(after_focused)
@@ -3750,6 +3783,122 @@ impl WindowManager {
             self.focus_parked(Some(id));
         }
         self.focus_raise_keeping_grab(state, Some(id), true);
+    }
+
+    /// Where `open-on-workspace` puts `id`, asked once its app id is known;
+    /// every later call answers `None`. Never a workspace that does not
+    /// exist, nor the one the window is on.
+    fn take_named_workspace(&mut self, id: u64) -> Option<u32> {
+        let entry = self.model.window(id)?;
+        let app_id = entry.app_id.as_ref()?;
+        let current = entry.workspace;
+        let name = self.open_on_workspace.get(app_id).map(|name| name.trim());
+        let target = name
+            .filter(|name| !name.is_empty())
+            .and_then(|name| self.workspace_names.iter().position(|n| n.trim() == name))
+            .and_then(|position| self.model.workspaces().get(position).copied())
+            .filter(|target| *target != current);
+        let window = self.windows.get_mut(&id)?;
+        if std::mem::replace(&mut window.open_rule, OpenRule::Done) != OpenRule::Pending {
+            return None;
+        }
+        target.filter(|_| {
+            self.mode == SessionMode::Scroll
+                && !self.is_launcher(id)
+                && !self.on_all_workspaces(id)
+                && self.transient_parent(id).is_none()
+        })
+    }
+
+    /// Put a window being mapped on its named workspace. Returns whether
+    /// it went to another one.
+    fn open_on_named_workspace(&mut self, id: u64) -> bool {
+        let Some(workspace) = self.take_named_workspace(id) else {
+            return false;
+        };
+        self.model.update(
+            id,
+            WindowUpdate {
+                workspace: Some(workspace),
+                ..Default::default()
+            },
+        );
+        self.set_open_rule(id, OpenRule::Sent(std::time::Instant::now()));
+        true
+    }
+
+    /// Move a mapped window whose app id has only now arrived to its named
+    /// workspace. Focus it took by opening goes back to the window that had
+    /// it.
+    fn move_to_named_workspace(&mut self, state: &mut State, id: u64) {
+        let Some(workspace) = self.take_named_workspace(id) else {
+            return;
+        };
+        let visible: HashSet<_> = self
+            .visible_entries()
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        let previous = self
+            .focus_history
+            .iter()
+            .copied()
+            .find(|other| *other != id && visible.contains(other));
+        if self.overview_held.is_some() {
+            if self.pre_overview_focus == Some(id) {
+                self.focus_parked(previous);
+            }
+        } else if self.model.focused() == Some(id) {
+            self.apply_focus(state, previous);
+        }
+        let opened_in = self.windows.get(&id).map(|window| window.strip_column);
+        self.move_to_workspace(state, id, workspace);
+        // As when it is sent while mapping, it is the last column there,
+        // its dialogs above it. If it leaves a column it shared here, it
+        // takes a new column's width, not that column's.
+        let own = self.windows.get(&id).map(|window| window.strip_column);
+        if let Some(own) = own.filter(|_| own != opened_in) {
+            self.strip_widths.insert(own, self.new_column_width());
+        }
+        let parents = self.transient_parents();
+        crate::transient_family::raise_family(&mut self.stacking, id, &parents);
+        if workspace != self.model.active_workspace() {
+            self.set_open_rule(id, OpenRule::Sent(std::time::Instant::now()));
+        }
+        self.follow_focus(state);
+        self.relayout_strip(state);
+    }
+
+    fn set_open_rule(&mut self, id: u64, rule: OpenRule) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.open_rule = rule;
+        }
+    }
+
+    /// Whether an activation asked for at `asked` (when its token was made)
+    /// belongs to the launch of a window sent to its named workspace, out
+    /// of sight. The launcher's token is older than the window; one from a
+    /// later click is not, and activates.
+    fn is_sent_launch_activation(&self, id: u64, asked: std::time::Instant) -> bool {
+        self.windows.get(&id).is_some_and(|window| {
+            matches!(window.open_rule, OpenRule::Sent(at) if asked < at + LAUNCH_ACTIVATION_GRACE)
+        }) && !self.on_active_workspace(id)
+    }
+
+    /// Activate `id` as its client asked. A window sent to its named
+    /// workspace opened where the user was not looking, so this goes there:
+    /// focus on a hidden workspace would not hold.
+    fn activate_for_client(&mut self, state: &mut State, id: u64) {
+        let sent = self
+            .windows
+            .get(&id)
+            .is_some_and(|window| matches!(window.open_rule, OpenRule::Sent(_)));
+        if sent && !self.on_active_workspace(id) {
+            if let Some(workspace) = self.model.window(id).map(|entry| entry.workspace) {
+                self.switch_to_workspace(state, workspace);
+            }
+        }
+        self.activate(state, Some(id), self.focus_policy.raise_on_click);
     }
 
     /// Where a new floating window goes. With a real output this follows
@@ -4104,6 +4253,7 @@ impl WindowManager {
         if self.is_launcher(id) {
             return;
         }
+        self.set_open_rule(id, OpenRule::Done);
         if let Ok(workspace) = u32::try_from(saved.workspace) {
             self.model.update(
                 id,
@@ -4269,6 +4419,7 @@ impl WindowManager {
                 preferred_output: None,
                 unconstrained: None,
                 security_app_id: None,
+                open_rule: OpenRule::Pending,
             },
         );
         if let Some(parent) = surface
@@ -4614,6 +4765,7 @@ impl WindowManager {
                                 ..Default::default()
                             },
                         );
+                        self.move_to_named_workspace(state, model);
                     }
                     // reload_wm_hints → meta_window_set_urgent.
                     if let Some(model) = self.x11.id_of(id) {
@@ -4962,7 +5114,7 @@ impl WindowManager {
                     }
                 }
                 WindowRequest::Move(..) | WindowRequest::Resize(..) => {}
-                WindowRequest::Activate => {
+                WindowRequest::Activate(asked) => {
                     if self.is_launcher(id) {
                         let active = self.model.active_workspace();
                         if self.model.window(id).is_some_and(|w| w.workspace != active) {
@@ -4978,10 +5130,12 @@ impl WindowManager {
                             self.center_launcher(state, id);
                         }
                         self.activate(state, Some(id), true);
+                    } else if self.is_sent_launch_activation(id, asked) {
+                        self.set_demands_attention(id);
                     } else {
                         // xdg-activation is META_CLIENT_TYPE_APPLICATION:
                         // Mutter raises it only with raise-on-click.
-                        self.activate(state, Some(id), self.focus_policy.raise_on_click);
+                        self.activate_for_client(state, id);
                     }
                 }
                 WindowRequest::DemandAttention => {
@@ -5005,10 +5159,12 @@ impl WindowManager {
     }
 
     /// Copy the client's current title into the model entry. An app id
-    /// first set after the window mapped ends that app's launch (#1193).
+    /// first set after the window mapped ends that app's launch (#1193)
+    /// and may still choose its workspace (`open-on-workspace`).
     fn sync_title(&mut self, state: &mut State, id: u64, surface: &ToplevelSurface) {
         let title = read_title(surface);
         let app_id = Some(read_app_id(surface));
+        let mut named = false;
         if let Some(Some(new)) = &app_id {
             if self
                 .model
@@ -5016,6 +5172,7 @@ impl WindowManager {
                 .is_some_and(|entry| entry.app_id.is_none())
             {
                 state.startup.window_mapped([new.as_str()]);
+                named = true;
             }
         }
         if title.is_some() || app_id != Some(None) {
@@ -5027,6 +5184,9 @@ impl WindowManager {
                     ..Default::default()
                 },
             );
+        }
+        if named {
+            self.move_to_named_workspace(state, id);
         }
     }
 
@@ -10397,6 +10557,14 @@ impl WindowManager {
         std::mem::replace(&mut self.kept_workspaces, count) != count
     }
 
+    /// Apply `org.tuna.shell.strip open-on-workspace` (app id to workspace
+    /// name) with GNOME's `workspace-names`. Only windows opened from now
+    /// on follow it.
+    pub fn set_open_on_workspace(&mut self, rules: HashMap<String, String>, names: Vec<String>) {
+        self.open_on_workspace = rules;
+        self.workspace_names = names;
+    }
+
     /// Apply `org.tuna.shell.strip default-column-width`: the work-area
     /// fraction columns opened from now on take, or 0 for the width their
     /// window chooses. Columns already in the strip keep theirs.
@@ -11939,6 +12107,7 @@ impl WindowManager {
             ) {
                 return false;
             }
+            self.set_open_rule(id, OpenRule::Done);
         }
         if !self.activate_workspace(target) {
             return false;
@@ -12681,6 +12850,7 @@ impl WindowManager {
         ) {
             return false;
         }
+        self.set_open_rule(id, OpenRule::Done);
         if from != Some(workspace) {
             self.detach_strip_column(id);
         }
@@ -12733,6 +12903,7 @@ impl WindowManager {
         self.remap_strip_offsets(&indices);
         self.remap_mosaic(&indices);
         self.remap_mosaic_homes(&indices);
+        self.set_open_rule(id, OpenRule::Done);
         self.detach_strip_column(id);
         true
     }
