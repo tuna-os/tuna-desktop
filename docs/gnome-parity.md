@@ -93,7 +93,8 @@ side failed. The second (51257921188) also failed on the Tuna Desktop side,
 with no close dialog for the stopped window. The suspected cause, not
 confirmed, is the first-login welcome dialog: its layer covers the output and
 would take the pointer motion that pings the window. The capture now marks it
-as already shown, as GNOME's reference does, and fails at once if it opens.
+as already shown, as GNOME's reference does, and fails if the dialog is still
+open just before it opens the test window.
 
 ### Hover-click pie timer and click-type chooser (P-A11Y-07)
 

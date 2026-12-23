@@ -770,8 +770,7 @@ capture_line() {
 # Every mode marks the welcome dialog as shown before the session starts, and
 # the check comes between the overview's close and the Hung window.
 welcome_line="$(capture_line "^tuna_gsettings_set org.gnome.shell welcome-dialog-last-shown-version \"'99999'\"\$")"
-# shellcheck disable=SC2016 # the script's own text
-compositor_line="$(capture_line '^"$BIN_DIR/tuna-compositor" ')"
+compositor_line="$(capture_line "^\"\$BIN_DIR/tuna-compositor\" ")"
 [ "$welcome_line" -lt "$compositor_line" ]
 closed_line="$(capture_line '"the startup overview did not close"$')"
 check_line="$(capture_line '^    close_dialog_check_welcome$')"
