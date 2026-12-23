@@ -55,6 +55,22 @@
 - cargo:web_logins_are_appended_round_trip_and_never_debug_their_texts
 - cargo:web_logins_out_of_bounds_are_refused_on_decode
 - cargo:web_login_requires_minor92
+- proof:G-LOCK-AUTH-PASSKEY
+- cargo:a_passkey_unlocks_only_with_the_right_pin
+- cargo:a_cancelled_empty_stale_or_keyless_passkey_stays_locked
+- cargo:a_passkey_and_a_web_login_share_one_request_and_one_answer
+- cargo:a_passkey_takes_only_a_pin_for_its_own_offer
+- cargo:passkey_requires_minor96_and_is_never_begun
+- cargo:a_passkey_is_found_beside_web_login_and_never_debugs_its_challenge
+- cargo:requests_without_a_usable_passkey_offer_none
+- cargo:passkeys_are_appended_and_round_trip
+- cargo:passkeys_out_of_bounds_are_refused_on_decode
+- cargo:a_passkey_pin_and_the_typed_password_never_mix
+- cargo:without_its_key_the_passkey_asks_for_it_and_back_starts_over
+- cargo:a_passkey_warns_of_its_last_three_attempts
+- cargo:a_failed_passkey_says_so_and_asks_again
+- cargo:a_passkey_and_a_web_login_are_both_choices_until_one_is_answered
+- cargo:actual_gtk_passkey_asks_for_the_key_the_pin_and_the_touch
 - cargo:a_certificate_is_chosen_from_gdms_list_before_the_pin
 - cargo:an_open_choice_list_stays_locked_without_an_offered_key
 - cargo:an_empty_choice_list_fails_the_conversation
@@ -92,4 +108,6 @@ In a session GDM started, a list a PAM module offers through GDM's ChoiceList ex
 proven emulated (ADR 0008) with the greeter proof's GDM mock and a card of two certificates, not with a real GDM, sssd or card, and the private helper has no such list.
 In a session GDM started, with `org.gnome.login-screen enable-switchable-authentication` on, SSSD's web login (`eidp` on GDM's `gdm-switchable-auth`) runs beside the password (shell protocol 0.92): Login Options lists it once it is offered, its dialog shows the message, QR code, URL and code, and only GDM's completion after Done unlocks.
 That is proven emulated (ADR 0008) with the same GDM mock, not with a real GDM, sssd or identity provider.
-SSSD's passkey, smart card and password mechanisms have no code on the lock screen ([#366](https://github.com/tuna-os/tuna-desktop/issues/366))
+SSSD's passkey is offered by the same `gdm-switchable-auth` conversation (shell protocol 0.96): Login Options lists it beside the pending password; without the key the prompt shows SSSD's instruction to insert it, and Back returns to the password with a fresh request (no udev watch); with the key it asks the PIN, warns of the last three attempts, sends the PIN back once with SSSD's kerberos value and challenge echoed, shows the touch instruction, and only GDM's completion unlocks.
+That is proven emulated (ADR 0008) with the same GDM mock and an emulated key, not with a real GDM, sssd or FIDO2 key.
+SSSD's smart card and password mechanisms have no code on the lock screen ([#366](https://github.com/tuna-os/tuna-desktop/issues/366))

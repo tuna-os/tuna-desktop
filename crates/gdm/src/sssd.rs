@@ -2,7 +2,7 @@
 //! and the replies to them (gnome-shell 51
 //! `js/gdm/authServicesSSSDSwitchable.js`), shared by the login screen, which
 //! handles every mechanism, and the lock screen, which handles web login
-//! alone ([`web_login`]).
+//! ([`web_login`]) and the passkey ([`passkey`]).
 
 use serde_json::{json, Value};
 
@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 pub const SERVICE: &str = "gdm-switchable-auth";
 /// The `protocol` of SSSD's requests.
 pub const PROTOCOL: &str = "auth-mechanisms";
-/// Longest request [`web_login`] reads, bytes.
+/// Longest request [`web_login`] and [`passkey`] read, bytes.
 pub const MAX_REQUEST_LEN: usize = 64 * 1024;
 
 /// authServices.js `Role`.
@@ -246,6 +246,72 @@ pub fn web_login(json: &str) -> Option<WebLogin> {
         })
 }
 
+/// The reply that carries a passkey's PIN, with the request's `kerberos` and
+/// `cryptoChallenge` echoed.
+pub fn passkey_reply(id: &str, pin: &str, kerberos: &Value, crypto_challenge: &Value) -> String {
+    reply(
+        id,
+        json!({ "pin": pin, "kerberos": kerberos, "cryptoChallenge": crypto_challenge }),
+    )
+}
+
+/// SSSD's passkey, ready to show.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Passkey {
+    /// The mechanism's id, for [`passkey_reply`].
+    pub id: String,
+    pub key_connected: bool,
+    pub init_instruction: String,
+    pub pin_prompt: String,
+    /// PIN tries left; 0 when SSSD did not say.
+    pub pin_attempts: u32,
+    pub touch_instruction: String,
+    /// For [`passkey_reply`] alone, as is the challenge.
+    pub kerberos: Value,
+    pub crypto_challenge: Value,
+}
+
+/// Never the challenge or kerberos data.
+impl std::fmt::Debug for Passkey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Passkey")
+            .field("key_connected", &self.key_connected)
+            .field("pin_attempts", &self.pin_attempts)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The first passkey of SSSD's request that can be shown: with the key in it
+/// has a PIN prompt, without it an instruction to insert it. `None` for
+/// anything else, an oversized or malformed request too.
+pub fn passkey(json: &str) -> Option<Passkey> {
+    if json.len() > MAX_REQUEST_LEN {
+        return None;
+    }
+    let (mechanisms, _) = parse_selection(json)?;
+    mechanisms
+        .into_iter()
+        .filter(|m| m.role == Role::Passkey)
+        .find(|m| {
+            let first = if m.key_connected {
+                &m.pin_prompt
+            } else {
+                &m.init_instruction
+            };
+            !first.is_empty()
+        })
+        .map(|m| Passkey {
+            id: m.id,
+            key_connected: m.key_connected,
+            init_instruction: m.init_instruction,
+            pin_prompt: m.pin_prompt,
+            pin_attempts: u32::try_from(m.pin_attempts).unwrap_or(0),
+            touch_instruction: m.touch_instruction,
+            kerberos: m.kerberos,
+            crypto_challenge: m.crypto_challenge,
+        })
+}
+
 /// An http or https URL with something after the scheme, and no space or
 /// control character that could disguise it.
 pub fn is_web_url(url: &str) -> bool {
@@ -356,5 +422,72 @@ mod tests {
             reply,
             json!({"authSelection": {"status": "Ok", "idp1": {}}})
         );
+    }
+
+    fn fido(connected: bool) -> Value {
+        json!({
+            "name": "Passkey", "role": "passkey",
+            "initInstruction": "Insert your passkey device, then press ENTER.",
+            "keyConnected": connected, "pinRequest": true, "pinPrompt": "Security key PIN",
+            "pinAttempts": 8, "touchInstruction": "Touch security key",
+            "kerberos": false, "cryptoChallenge": "challenge-1",
+        })
+    }
+
+    #[test]
+    fn a_passkey_is_found_beside_web_login_and_never_debugs_its_challenge() {
+        let json = request(json!({ "eidp": eidp(), "key1": fido(true) }));
+        assert!(web_login(&json).is_some());
+        let found = passkey(&json).unwrap();
+        assert_eq!(found.id, "key1");
+        assert!(found.key_connected);
+        assert_eq!(
+            found.init_instruction,
+            "Insert your passkey device, then press ENTER."
+        );
+        assert_eq!(found.pin_prompt, "Security key PIN");
+        assert_eq!(found.pin_attempts, 8);
+        assert_eq!(found.touch_instruction, "Touch security key");
+        let debug = format!("{found:?}");
+        assert!(!debug.contains("challenge-1") && !debug.contains("kerberos"));
+        // The reply echoes what came with the request.
+        let reply: Value = serde_json::from_str(&passkey_reply(
+            &found.id,
+            "4711",
+            &found.kerberos,
+            &found.crypto_challenge,
+        ))
+        .unwrap();
+        assert_eq!(
+            reply,
+            json!({"authSelection": {"status": "Ok", "key1": {
+                "pin": "4711", "kerberos": false, "cryptoChallenge": "challenge-1",
+            }}})
+        );
+    }
+
+    #[test]
+    fn requests_without_a_usable_passkey_offer_none() {
+        let with = |connected: bool, key: &str, value: Value| {
+            let mut m = fido(connected);
+            m[key] = value;
+            request(json!({ "passkey": m }))
+        };
+        for (what, json) in [
+            ("not JSON", "{".to_owned()),
+            ("no passkey", request(json!({ "eidp": eidp() }))),
+            ("no PIN prompt", with(true, "pinPrompt", json!(null))),
+            ("no instruction", with(false, "initInstruction", json!(""))),
+            (
+                "oversized",
+                with(true, "cryptoChallenge", json!("x".repeat(MAX_REQUEST_LEN))),
+            ),
+        ] {
+            assert_eq!(passkey(&json), None, "{what}");
+        }
+        for attempts in [json!(-1), json!("2"), json!(null), json!(u64::MAX)] {
+            let found = passkey(&with(true, "pinAttempts", attempts)).unwrap();
+            assert_eq!(found.pin_attempts, 0, "unreadable: no warning");
+        }
     }
 }

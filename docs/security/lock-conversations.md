@@ -92,11 +92,12 @@ helper for it, and nothing in `share/pam.d` changes.
 - **Beside the password.** `AuthService::WebLogin` has its own Slot, owed
   result and backend, as fingerprint has, and shares the winner and grant path.
 - **What is relayed.** An `auth-mechanisms` request of at most 64 KiB with an
-  `eidp` mechanism that has a link prompt and an http or https URI. SSSD's
-  other mechanisms are not offered here. The parser is the greeter's
+  `eidp` mechanism that has a link prompt and an http or https URI, and its
+  `passkey` mechanism (below). SSSD's smart card and password mechanisms are
+  not offered here. The parser is the greeter's
   (`crates/gdm/src/sssd.rs`).
 - **Unavailable is quiet.** A missing service, a plain PAM prompt, malformed
-  JSON or no `eidp` ends the begin as `Unavailable`. GDM's `Cancel` stops every
+  JSON or neither mechanism ends the begin as `Unavailable`. GDM's `Cancel` stops every
   conversation of the channel, so the backend does not call it: it stops reading
   the service, and does not begin it again on that channel until a `Reset`.
   Only a cancel of the lock's own (`CancelVerification`, a new lock epoch, a
@@ -112,11 +113,39 @@ helper for it, and nothing in `share/pam.d` changes.
   begin. Only an absent, null or zero `timeout` means no limit of SSSD's (the
   relay's own inactivity and total bounds still hold). One that is no whole
   number of seconds, or that the clock cannot hold, makes the web login
-  `Unavailable`; it is never read as no limit.
+  `Unavailable`; it is never read as no limit. A passkey of the same request
+  has no such time and stays.
 - **Privacy.** The URL, code and JSON never reach a log or `TUNA_LOCK_TRACE`:
   the types that carry them have no or a redacted `Debug`, and the shell does
   not trace the text of web login's messages. The lock screen shows the URL as
   text and a QR code and never opens it.
+
+### Passkey
+
+GDM has one conversation on `gdm-switchable-auth`, so the passkey is offered by
+the one web login begins; there is no second begin, Slot or backend, and
+`BeginVerification` of `AuthService::Passkey` is refused. A request may offer a
+web login, a passkey or both, as `authServicesSSSDSwitchable.js` reads it.
+
+- **One request, one answer.** Both offers carry the same sequence, and an
+  answer to one uses up both. The runtime takes a PIN only for the live
+  connection, epoch and sequence, only when SSSD said the key is connected, and
+  never an empty one; the backend checks the last two again.
+- **The PIN.** It goes back once as `{"pin", "kerberos", "cryptoChallenge"}`
+  for the mechanism's id, the last two echoed from the request. Those two and
+  the id stay in the compositor: they are not on the wire, in `Debug` or in a
+  trace. The PIN travels in the same wiped types as every answer.
+- **Never mixed.** Login Options lists the passkey beside the pending password
+  and it never takes the prompt by itself. Going to it or back from it empties
+  the entry, so a typed password is never a PIN, nor a PIN the password.
+- **Without the key** the prompt shows SSSD's instruction to insert it and
+  nothing is answered. Back starts verification over and returns to the
+  password; the fresh request says whether the key is in. As on the login
+  screen, a key plugged in does not restart the prompt by itself (gnome-shell
+  watches udev for it): press Back and choose Passkey again.
+- **The touch.** After the PIN the prompt shows SSSD's touch instruction and
+  waits. Back then starts verification over. Only `VerificationComplete` for the
+  service unlocks; a failure shows GDM's generic message and stays locked.
 
 A JSON request on any other service has no handler: that conversation is
 cancelled and fails, locked.
@@ -199,6 +228,15 @@ sequence, button, message, url, code }`, answered by `AnswerQuery` with an
 empty answer. `web_login_valid` bounds it to 256 bytes for the button and the
 code, 2048 for an http or https URL and 4096 for the message; decoding refuses
 anything else. A shell older than 0.92 cannot begin it and is sent neither.
+
+Protocol 0.96 appends the service `Passkey` and the step `Passkey { sequence,
+key_connected, init_instruction, pin_prompt, pin_attempts, touch_instruction }`
+on web login's request, answered by `AnswerQuery` of `Passkey` with the PIN. It
+is sent before the request's `WebLogin`, or before `Unavailable` of `WebLogin`
+when the request has none. `passkey_valid` bounds each text to 4096 bytes and
+wants the one shown first (the PIN's prompt, or the instruction to insert the
+key) not empty; decoding refuses anything else. A shell older than 0.96 is sent
+nothing of it and still gets web login.
 
 ## Password conversation
 
@@ -446,8 +484,20 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   locked, Done after it unlocks. G-LOCK-AUTH-HYGIENE checks that the URL and
   code are not in the session's log. An expired offer and the setting changed
   while a session runs are not driven there.
+- The passkey: `crates/compositor/tests/gdm_reauth.rs`
+  `a_passkey_unlocks_only_with_the_right_pin`,
+  `a_cancelled_empty_stale_or_keyless_passkey_stays_locked` and
+  `a_passkey_and_a_web_login_share_one_request_and_one_answer`; the runtime's
+  own check `a_passkey_takes_only_a_pin_for_its_own_offer`;
+  `passkey_requires_minor96_and_is_never_begun` in `control.rs`; the prompt's
+  tests in `crates/auth-prompt/src/lib.rs`, among them
+  `a_passkey_pin_and_the_typed_password_never_mix`; on real GTK widgets
+  `actual_gtk_passkey_asks_for_the_key_the_pin_and_the_touch`; and
+  `scripts/tuna-lock-auth-proof` G-LOCK-AUTH-PASSKEY (emulated GDM, SSSD and
+  key, ADR 0008): the instruction without the key, Back, the PIN sent once, the
+  touch instruction still locked, the touch unlocks.
 
 Not covered: real readers and the installed `pam_fprintd`, real smart cards,
 sssd and PIN pads, a choice list from a real GDM, web login through a real
-GDM, sssd or identity provider, SSSD's passkey, smart card and password
-mechanisms on the lock, and installed PAM stacks on the published image.
+GDM, sssd or identity provider, a passkey through a real GDM and sssd or with a
+real FIDO2 key, SSSD's smart card and password mechanisms on the lock, and installed PAM stacks on the published image.

@@ -265,6 +265,7 @@ impl AuthMenu {
         let items: Vec<_> = [
             (AuthService::Password, "Password"),
             (AuthService::Smartcard, tuna_auth_prompt::SMARTCARD_NAME),
+            (AuthService::Passkey, tuna_auth_prompt::PASSKEY_NAME),
             (AuthService::WebLogin, tuna_auth_prompt::WEB_LOGIN_NAME),
         ]
         .into_iter()
@@ -2906,6 +2907,115 @@ mod auth_transport_ui_tests {
         assert!(entry.current().is_sensitive(), "the question still waits");
         assert_eq!(calls.begins.borrow().len(), begins, "nothing restarted");
         assert_eq!(calls.cancels.get(), 0);
+        window.destroy();
+    }
+
+    /// The passkey chosen in Login Options (#366): the instruction to insert
+    /// the key in the entry's place, then with the key in the PIN on the same
+    /// entry, which never carries the typed password over, and the touch
+    /// instruction once it was sent.
+    ///
+    /// Admitted like the Login Options test above.
+    #[test]
+    fn actual_gtk_passkey_asks_for_the_key_the_pin_and_the_touch() {
+        if std::env::var_os("TUNA_REQUIRE_AUTH_PROMPT_GTK").is_none() {
+            eprintln!("passkey GTK test: not admitted, skipped");
+            return;
+        }
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+            false, false, 1.0,
+        ));
+        let calls = Rc::new(Calls::default());
+        calls.web_login.set(true);
+        let (ui, window) = lock_ui(&calls);
+        let (curtain, input) = {
+            let s = &ui.screens.borrow()[0];
+            (s.curtain.clone(), s.input.clone())
+        };
+        ui.lift(&curtain, &input, None);
+        let begun = |service| {
+            let begins = calls.begins.borrow();
+            begins.iter().rev().find(|(s, _)| *s == service).unwrap().1
+        };
+        let ask_password = || {
+            ui.auth_event(
+                begun(AuthService::Password),
+                AuthService::Password,
+                &AuthEvent::Query {
+                    sequence: 1,
+                    question: "Password: ".into(),
+                    secret: true,
+                },
+            );
+        };
+        let offer = |key_connected| {
+            ui.auth_event(
+                begun(AuthService::WebLogin),
+                AuthService::Passkey,
+                &AuthEvent::Passkey {
+                    sequence: 1,
+                    key_connected,
+                    init_instruction: "Insert your passkey".into(),
+                    pin_prompt: "Security key PIN".into(),
+                    pin_attempts: 2,
+                    touch_instruction: "Touch security key".into(),
+                },
+            );
+        };
+        let (menu, entry, message) = {
+            let s = &ui.screens.borrow()[0];
+            (s.auth_menu.clone(), s.entry.clone(), s.message.clone())
+        };
+        let title = || {
+            let title = by_class(
+                input.choices.root.upcast_ref(),
+                "login-dialog-auth-list-title-label",
+            );
+            title.unwrap().downcast::<gtk::Label>().unwrap().label()
+        };
+        ask_password();
+        offer(false);
+        assert!(menu.button.is_visible() && !input.choices.is_shown());
+        entry.password.set_text("typed-password");
+        ui.select_mechanism(AuthService::Passkey);
+        assert_eq!(entry.password.text(), "", "typed text went");
+        assert!(input.choices.is_shown() && !entry.current().is_sensitive());
+        assert_eq!(title(), "Insert your passkey");
+        // Back starts over, with the password; the key is in by now.
+        let ended = [
+            AuthService::Password,
+            AuthService::Fingerprint,
+            AuthService::WebLogin,
+        ]
+        .map(begun);
+        ui.cancel_prompt();
+        assert_eq!(calls.cancels.get(), 1);
+        for request in ended {
+            ui.command_result(request, false);
+        }
+        assert!(!input.choices.is_shown());
+        ask_password();
+        offer(true);
+        ui.select_mechanism(AuthService::Passkey);
+        assert!(!input.choices.is_shown() && entry.current().is_sensitive());
+        assert_eq!(
+            entry.password.placeholder_text().unwrap(),
+            "Security key PIN"
+        );
+        assert!(message.label().starts_with("You have 2 attempts left."));
+        assert!(calls.answers.borrow().is_empty());
+        entry.password.set_text("4711");
+        entry.password.emit_activate();
+        assert_eq!(*calls.answers.borrow(), [(1, "4711".to_owned())]);
+        assert_eq!(entry.password.text(), "", "the PIN went");
+        assert!(input.choices.is_shown());
+        assert_eq!(title(), "Touch security key");
+        // The password's question is still there, and has nothing of the PIN.
+        ui.select_mechanism(AuthService::Password);
+        assert!(!input.choices.is_shown() && entry.current().is_sensitive());
+        assert_eq!(entry.password.text(), "");
+        assert_eq!(calls.cancels.get(), 1, "leaving restarts nothing");
         window.destroy();
     }
 
