@@ -614,6 +614,9 @@ OWNED = [
     # The cloud drive library (#1977): its contract test records
     # G-CLOUDDRIVE-* there, and nothing installs it.
     ("crates/clouddrive/*", ["desktop-proofs"]),
+    # The attended-help invitation library (#1825): its contract test records
+    # G-ASSIST-* there, and nothing installs it.
+    ("crates/assist/*", ["desktop-proofs"]),
     # The Accounts portal (#1548): arch-package starts it from its packaged
     # activation file, and desktop-proofs calls it as a sandboxed app
     # (G-ACCOUNTS-*) and as an installed Flatpak (G-ACCOUNTS-FLATPAK-*, #2457).

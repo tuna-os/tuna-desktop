@@ -320,6 +320,9 @@ format. Architecture decisions are recorded there, not in other documents.
   record store and new local files slices.
 - [0021](adr/0021-dynamic-screencast-target.md) — switching what a running
   screencast shows needs its own consent. Declined for now.
+- [0022](adr/0022-attended-remote-assistance.md) — attended remote help over
+  p2panda: attended only, no default relay, and consent stays with the
+  portal. Accepted for the invitation slice.
 
 Design proposals, not yet decisions:
 
@@ -358,9 +361,9 @@ Design proposals, not yet decisions:
   surfaces, enrolment, compliance reporting and candidate servers.
   Research.
 - [design/remote-assist.md](design/remote-assist.md) — Quick Assist-style
-  attended help over p2panda: invitations, verified identity, consent on
-  the existing portal path, and the relay and unattended-access decisions
-  it leaves open (#1825). Proposed.
+  attended help over p2panda: invitations, verified identity and consent on
+  the existing portal path (#1825). Only the invitation library exists;
+  [ADR 0022](adr/0022-attended-remote-assistance.md) has the decisions.
 - [design/extensions-marketplace.md](design/extensions-marketplace.md) —
   finding, installing and updating Tuna extensions from a signed
   catalogue: verification, permission prompts, revocation and the
