@@ -385,6 +385,9 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-motion-pairing-proof", "scripts/tuna-x11-icon-geometry-proof",
                      "scripts/tuna-modal-dim-proof", "scripts/lib/tuna-x11-modal-client.py",
                      "scripts/lib/motion_pairing.py",
+                     # G-SCREENSHOT-FLASH-* (#492).
+                     "scripts/tuna-screenshot-flash-proof",
+                     "scripts/lib/tuna-screenshot-flash-client.py",
                      "tests/gnome-reference/motion-reference.json",
                      # G-WORKSPACE-SLIDE-GNOME51 reads it.
                      "tests/gnome-reference/workspace-motion-reference.json"):
