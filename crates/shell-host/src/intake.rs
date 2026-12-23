@@ -1110,6 +1110,7 @@ mod tests {
                 vec![
                     "actions".to_owned(),
                     "body-markup".to_owned(),
+                    "inline-reply".to_owned(),
                     "persistence".to_owned(),
                     "sound".to_owned(),
                     "x-tuna-thread".to_owned()
