@@ -25,6 +25,10 @@ pub(super) enum StripAction {
     MoveColumn(i32),
     MoveColumnEnd(i32),
     MoveColumnToWorkspace(i32),
+    MoveColumnToPreviousWorkspace,
+    /// The workspace at this index, from 0; past the end, the last one.
+    MoveColumnToNthWorkspace(usize),
+    FocusPreviousWorkspace,
     MoveWorkspace(i32),
     MoveWindow(i32),
     Drift(i32),
@@ -78,7 +82,7 @@ impl StripAction {
 
 /// Every key of `org.tuna.shell.strip.keybindings`, with the schema's
 /// default for a session without it.
-const KEYS: [(&str, StripAction, &[&str]); 63] = {
+const KEYS: [(&str, StripAction, &[&str]); 74] = {
     use StripAction as A;
     [
         (
@@ -323,6 +327,57 @@ const KEYS: [(&str, StripAction, &[&str]); 63] = {
         ("focus-column-ninth", A::FocusNthColumn(8), &[]),
         ("focus-column-tenth", A::FocusNthColumn(9), &[]),
         ("focus-column-eleventh", A::FocusNthColumn(10), &[]),
+        ("focus-workspace-previous", A::FocusPreviousWorkspace, &[]),
+        (
+            "move-column-to-workspace-previous",
+            A::MoveColumnToPreviousWorkspace,
+            &[],
+        ),
+        (
+            "move-column-to-workspace-1",
+            A::MoveColumnToNthWorkspace(0),
+            &[],
+        ),
+        (
+            "move-column-to-workspace-2",
+            A::MoveColumnToNthWorkspace(1),
+            &[],
+        ),
+        (
+            "move-column-to-workspace-3",
+            A::MoveColumnToNthWorkspace(2),
+            &[],
+        ),
+        (
+            "move-column-to-workspace-4",
+            A::MoveColumnToNthWorkspace(3),
+            &[],
+        ),
+        (
+            "move-column-to-workspace-5",
+            A::MoveColumnToNthWorkspace(4),
+            &[],
+        ),
+        (
+            "move-column-to-workspace-6",
+            A::MoveColumnToNthWorkspace(5),
+            &[],
+        ),
+        (
+            "move-column-to-workspace-7",
+            A::MoveColumnToNthWorkspace(6),
+            &[],
+        ),
+        (
+            "move-column-to-workspace-8",
+            A::MoveColumnToNthWorkspace(7),
+            &[],
+        ),
+        (
+            "move-column-to-workspace-9",
+            A::MoveColumnToNthWorkspace(8),
+            &[],
+        ),
     ]
 };
 
@@ -561,6 +616,21 @@ mod tests {
         for (i, ordinal) in ordinals.into_iter().enumerate() {
             assert_eq!(nth[i], (format!("focus-column-{ordinal}").as_str(), i + 1));
         }
+    }
+
+    #[test]
+    fn the_numbered_workspace_keys_count_from_one() {
+        let numbered: Vec<_> = KEYS
+            .into_iter()
+            .filter_map(|(name, action, _)| match action {
+                StripAction::MoveColumnToNthWorkspace(index) => Some((name.to_owned(), index)),
+                _ => None,
+            })
+            .collect();
+        let want: Vec<_> = (0..9)
+            .map(|index| (format!("move-column-to-workspace-{}", index + 1), index))
+            .collect();
+        assert_eq!(numbered, want);
     }
 
     #[test]

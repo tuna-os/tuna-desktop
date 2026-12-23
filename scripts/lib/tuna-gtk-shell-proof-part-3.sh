@@ -2574,6 +2574,27 @@ xdotool key Escape
 cstate '.overview_open == false' "scroll thumbnails closed" || fail G-SCROLL-WORKSPACES "overview did not close"
 xdotool key ctrl+alt+Left
 cstate ".active_workspace == $scroll_workspace" "scroll workspace restored" || fail G-SCROLL-WORKSPACES "workspace not restored"
+# niri's focus-workspace-previous (#2003), without a chord by default: twice
+# returns to the start. Then back to the gate's workspace.
+other_workspace=$((scroll_workspace + 1))
+tuna_gsettings_set org.tuna.shell.strip.keybindings focus-workspace-previous "['<Super>y']"
+cstate '.strip_keybindings_changed == {"focus-workspace-previous": ["<Super>y"]}' "bound focus-workspace-previous" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow focus-workspace-previous"
+xdotool key ctrl+alt+Right
+cstate ".active_workspace == $other_workspace" "next workspace before Super+Y" ||
+    fail G-SCROLL-WORKSPACES "Ctrl+Alt+Right did not reach workspace $other_workspace"
+xdotool key super+y
+cstate ".active_workspace == $scroll_workspace" "previous workspace" ||
+    fail G-SCROLL-WORKSPACES "focus-workspace-previous did not return to workspace $scroll_workspace"
+xdotool key super+y
+cstate ".active_workspace == $other_workspace" "previous workspace again" ||
+    fail G-SCROLL-WORKSPACES "a second focus-workspace-previous did not go back to workspace $other_workspace"
+tuna_gsettings_reset org.tuna.shell.strip.keybindings focus-workspace-previous
+cstate '.strip_keybindings_changed == {}' "focus-workspace-previous reset" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow the reset of focus-workspace-previous"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $scroll_workspace and .focused != null" "scroll workspace after focus-workspace-previous" ||
+    fail G-SCROLL-WORKSPACES "workspace not restored after focus-workspace-previous"
 # niri's move-column-to-workspace-down and -up (#2003). Back up, the column
 # lands right of the one focused last there, so take it back to its place.
 order_before="$(column_order)"
@@ -2589,6 +2610,26 @@ cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "retu
     fail G-SCROLL-WORKSPACES "the returned column did not move to the first place"
 restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before (now $(column_order))"
+# niri's move-column-to-workspace with a number, counted from 1 and without
+# a chord by default: the next workspace's, 2 from the first workspace.
+numbered_key="move-column-to-workspace-$((other_workspace + 1))"
+tuna_gsettings_set org.tuna.shell.strip.keybindings "$numbered_key" "['<Super>y']"
+cstate ".strip_keybindings_changed == {\"$numbered_key\": [\"<Super>y\"]}" "bound $numbered_key" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow $numbered_key"
+xdotool key super+y
+cstate ".focused == $moved_column and .active_workspace == $other_workspace and any(.windows[]; .id == $moved_column and .workspace == $other_workspace)" "column on the numbered workspace" ||
+    fail G-SCROLL-WORKSPACES "$numbered_key did not move the focused column to workspace $other_workspace"
+tuna_gsettings_reset org.tuna.shell.strip.keybindings "$numbered_key"
+cstate '.strip_keybindings_changed == {}' "$numbered_key reset" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow the reset of $numbered_key"
+xdotool key super+ctrl+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and any(.windows[]; .id == $moved_column and .workspace == $scroll_workspace)" "column back from the numbered workspace" ||
+    fail G-SCROLL-WORKSPACES "the column did not return from the numbered workspace"
+xdotool key super+ctrl+Home
+cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "column first after the numbered workspace" ||
+    fail G-SCROLL-WORKSPACES "the column back from the numbered workspace did not move to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the numbered workspace (now $(column_order))"
 # niri's move-workspace-up and -down (#2003), with the shell's keys grabbed.
 # GNOME's Super+Shift+Alt+Right still moves one window, which puts windows on
 # two workspaces; the swap then trades every window's workspace.
@@ -2614,7 +2655,7 @@ cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "retu
     fail G-SCROLL-WORKSPACES "the returned window's column did not move to the first place"
 restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the swaps (now $(column_order))"
-pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, and Super+Shift+Alt+Right moves one window"
+pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, Super+Shift+Alt+Right moves one window, and once bound focus-workspace-previous toggles between two workspaces and a numbered move-column-to-workspace takes the focused column there"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"

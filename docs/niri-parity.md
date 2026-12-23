@@ -110,6 +110,21 @@ give them one ([#2002](https://github.com/tuna-os/tuna-desktop/issues/2002)):
 | `focus-column-left-or-last`, `focus-column-right-or-first` | Focus the column to the left or right, going round at the strip's ends | niri, same names; PaperWM `switch-left-loop`, `switch-right-loop` |
 | `focus-window-up-or-bottom`, `focus-window-down-or-top` | Focus the window above or below, going round inside the column | niri, same names; PaperWM `switch-up-loop`, `switch-down-loop` |
 | `focus-column-second` to `focus-column-eleventh` | Focus that column of the workspace, if there is one | PaperWM `switch-second` to `switch-eleventh`; niri `focus-column 2` to `11` |
+| `focus-workspace-previous` | Focus the workspace used before this one, so twice returns; nothing once that workspace is gone ([#2003](https://github.com/tuna-os/tuna-desktop/issues/2003)) | niri, same name |
+| `move-column-to-workspace-previous` | Move the focused column, all its windows with it, to that workspace and follow it | PaperWM's move to the previous workspace, which takes one window |
+| `move-column-to-workspace-1` to `move-column-to-workspace-9` | Move the focused column to that workspace and follow it; past the last workspace, to the last | niri `move-column-to-workspace 1` to `9` |
+
+niri has the numbers on Mod+digit and PaperWM the previous workspace on
+Super+Above_Tab. Here both chords stay GNOME's: Super+digit opens the dash's
+apps and Super+Above_Tab is `switch-group`. To bind an action yourself:
+
+```sh
+gsettings set org.tuna.shell.strip.keybindings focus-workspace-previous "['<Super>y']"
+```
+
+There is no `focus-workspace-1` to `-9` here: GNOME's
+`switch-to-workspace-1` to `-12` in `org.gnome.desktop.wm.keybindings` do
+that, and can be bound the same way.
 
 niri's H/J/K/L keys are opt-in too:
 [keymap.md](keymap.md#compositor-windows-and-session) has the commands.

@@ -21257,6 +21257,17 @@ fn further_strip_actions_have_no_chord_by_default() {
         "focus-column-ninth",
         "focus-column-tenth",
         "focus-column-eleventh",
+        "focus-workspace-previous",
+        "move-column-to-workspace-previous",
+        "move-column-to-workspace-1",
+        "move-column-to-workspace-2",
+        "move-column-to-workspace-3",
+        "move-column-to-workspace-4",
+        "move-column-to-workspace-5",
+        "move-column-to-workspace-6",
+        "move-column-to-workspace-7",
+        "move-column-to-workspace-8",
+        "move-column-to-workspace-9",
     ] {
         bind_strip_keys(&mut f, &[(key, &["<Super>j"])]);
         assert!(
@@ -21420,6 +21431,164 @@ fn strip_focus_window_or_workspace_leaves_the_column_at_its_end() {
     super_tap(&mut f, ARROW_DOWN_KEYCODE);
     assert_eq!(f.manager.model().active_workspace(), home + 1);
     assert_eq!(f.manager.geometry(c), before);
+}
+
+/// [`two_strips`] with `focus-workspace-previous` on Super+J.
+fn previous_workspace_fixture() -> ThreeFixture {
+    let mut f = two_strips();
+    bind_strip_keys(&mut f, &[("focus-workspace-previous", &["<Super>j"])]);
+    f
+}
+
+/// niri's `focus-workspace-previous` (#2003): twice returns to the start.
+#[test]
+fn previous_workspace_toggles_between_two_workspaces() {
+    let mut f = previous_workspace_fixture();
+    clear_three(&mut f);
+    f.manager.take_workspace_popups();
+    // Nothing was left yet: only the popup shows.
+    let revision = f.manager.model().revision();
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(f.manager.model().revision(), revision);
+    assert_eq!(f.manager.take_workspace_popups(), [(0, 3)]);
+
+    super_tap(&mut f, PAGE_DOWN_KEYCODE);
+    f.manager.take_workspace_popups();
+    for active in [0, 1, 0] {
+        super_tap(&mut f, STRIP_J_KEYCODE);
+        tick_compaction(&mut f.manager);
+        assert_eq!(workspaces3(&f), ([0, 0, 1], active));
+        assert_eq!(f.manager.take_workspace_popups(), [(active, 3)]);
+        let focused = f.manager.model().focused().unwrap();
+        assert_eq!(focused == f.id_c, active == 1);
+    }
+    sync_three(&mut f);
+    for client in [&f.client_a, &f.client_b, &f.client_c] {
+        assert!(!client.keys.contains(&(STRIP_J_KEYCODE, true)), "consumed");
+    }
+}
+
+/// A switch the shell made in the model counts too.
+#[test]
+fn previous_workspace_follows_a_shell_switch() {
+    let mut f = previous_workspace_fixture();
+    assert!(f.manager.model_mut().set_active_workspace(1));
+    f.manager.keep_departed_workspace_alive(0);
+    tick_compaction(&mut f.manager);
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(f.manager.model().active_workspace(), 0);
+}
+
+/// The previous workspace is a workspace, not an index: it stays the one
+/// with C through a swap, a compaction and an insertion.
+#[test]
+fn previous_workspace_survives_renumbering() {
+    // Leave C's workspace, `on`, for the first one.
+    let left = |on: u32| {
+        let mut f = previous_workspace_fixture();
+        let c = f.id_c;
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, c, on));
+        assert!(f.manager.switch_workspace(&mut f.comp.state, on));
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+        f
+    };
+
+    let mut f = left(1);
+    chord3(&mut f, &WORKSPACE_DOWN_CHORD);
+    assert_eq!(workspaces3(&f), ([1, 1, 0], 1));
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(workspaces3(&f), ([1, 1, 0], 0), "after a swap");
+
+    // The empty workspace between them goes away.
+    let mut f = left(2);
+    tick_compaction(&mut f.manager);
+    assert_eq!(workspaces3(&f), ([0, 0, 1], 0));
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(workspaces3(&f), ([0, 0, 1], 1), "after a compaction");
+
+    let mut f = left(1);
+    let b = f.id_b;
+    assert!(f.manager.insert_workspace_and_move(&mut f.comp.state, b, 0));
+    assert_eq!(workspaces3(&f), ([1, 0, 2], 1));
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(workspaces3(&f), ([1, 0, 2], 2), "after an insertion");
+}
+
+/// A previous workspace that was compacted away is none: the one that took
+/// its index is not it.
+#[test]
+fn previous_workspace_is_forgotten_with_its_workspace() {
+    let mut f = previous_workspace_fixture();
+    let c = f.id_c;
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, c, 2));
+    // The workspace just left is kept for a second.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    tick_compaction(&mut f.manager);
+    assert_eq!(workspaces3(&f), ([0, 0, 1], 0));
+    let revision = f.manager.model().revision();
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(f.manager.model().revision(), revision);
+}
+
+/// niri's `move-column-to-workspace` with a number or the previous
+/// workspace (#2003): the shared column goes whole and focus follows.
+#[test]
+fn strip_column_moves_whole_to_the_previous_and_a_numbered_workspace() {
+    const Y_KEYCODE: u32 = 21;
+    let mut f = shared_strip_key_fixture();
+    f.manager.model_mut().set_fixed_workspace_count(Some(4));
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("move-column-to-workspace-previous", &["<Super>j"]),
+            ("move-column-to-workspace-1", &["<Super>k"]),
+            ("move-column-to-workspace-3", &["<Super>y"]),
+            ("move-column-to-workspace-9", &["<Super>u"]),
+        ],
+    );
+    const U_KEYCODE: u32 = 22;
+    let a = f.id_a;
+    super_tap(&mut f, R_KEYCODE);
+    let shape = rects3(&f);
+    let unchanged = |f: &mut ThreeFixture, key: u32, why: &str| {
+        let revision = f.manager.model().revision();
+        super_tap(f, key);
+        assert_eq!(f.manager.model().revision(), revision, "{why}");
+        assert_eq!(rects3(f), shape, "{why}");
+    };
+    clear_three(&mut f);
+    unchanged(&mut f, STRIP_J_KEYCODE, "no previous workspace");
+    unchanged(&mut f, STRIP_K_KEYCODE, "its own number");
+
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    for (key, on) in [
+        (STRIP_J_KEYCODE, 1),
+        // The workspace it came from is now the previous one.
+        (STRIP_J_KEYCODE, 0),
+        (Y_KEYCODE, 2),
+        (STRIP_K_KEYCODE, 0),
+        // Past the end is the last one, as in niri.
+        (U_KEYCODE, 3),
+        (U_KEYCODE, 3),
+    ] {
+        super_tap(&mut f, key);
+        assert_eq!(workspaces3(&f), ([on, on, 0], on));
+        assert_eq!(f.manager.model().focused(), Some(a));
+        let sizes =
+            |rects: &[smithay::utils::Rectangle<i32, Logical>; 3]| [rects[0].size, rects[1].size];
+        let now = rects3(&f);
+        assert_eq!(sizes(&now), sizes(&shape), "the column keeps its shape");
+        assert_eq!(now[0].loc.x, now[1].loc.x);
+        assert!(now[0].loc.y < now[1].loc.y);
+    }
+    sync_three(&mut f);
+    for key in [STRIP_J_KEYCODE, STRIP_K_KEYCODE, Y_KEYCODE, U_KEYCODE] {
+        assert!(!f.client_a.keys.contains(&(key, true)), "consumed");
+    }
 }
 
 #[test]

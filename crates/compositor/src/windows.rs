@@ -1237,6 +1237,10 @@ pub struct WindowManager {
     menu_requests: Vec<(u64, i32, i32)>,
     /// The active workspace at the last reconcile.
     last_active_workspace: Option<u32>,
+    /// The workspace last switched away from (niri
+    /// `focus-workspace-previous`), renumbered with it; `None` once it is
+    /// removed.
+    departed_workspace: Option<u32>,
     /// The Alt-Tab switcher: its chords, session and drive events.
     switcher: switcher::Switcher,
     /// Shift, Ctrl, Alt and Super holds (see [`modifiers`]).
@@ -1749,6 +1753,7 @@ impl WindowManager {
             tablet: tablet_input::TabletFocus::default(),
             menu_requests: Vec::new(),
             last_active_workspace: None,
+            departed_workspace: None,
             switcher: switcher::Switcher::default(),
             modifiers: modifiers::HeldModifiers::default(),
             workspace_popups: Vec::new(),
@@ -2823,6 +2828,7 @@ impl WindowManager {
             .reconcile_dynamic_workspaces_with_remap(&keep_alive, &retained)
         {
             self.remap_strip_offsets(&indices);
+            self.remap_departed_workspace(&indices);
             self.remap_mosaic(&indices);
             self.remap_mosaic_homes(&indices);
             self.workspace_tracker.remap(&indices);
@@ -10405,6 +10411,14 @@ impl WindowManager {
             .collect();
     }
 
+    fn remap_departed_workspace(&mut self, indices: &[(u32, u32)]) {
+        self.departed_workspace = self.departed_workspace.and_then(|departed| {
+            indices
+                .iter()
+                .find_map(|(old, new)| (*old == departed).then_some(*new))
+        });
+    }
+
     fn set_strip_offset(&mut self, offset: f64) {
         self.strip_offsets
             .insert(self.model.active_workspace(), offset);
@@ -11477,7 +11491,7 @@ impl WindowManager {
                     self.strip_wheel_workspace_at = Some(time);
                     self.commit_strip_preview(state);
                     if action == W::MoveColumnToWorkspace {
-                        self.move_column_to_workspace(state, step.signum());
+                        self.move_column_by_workspaces(state, step.signum());
                     } else {
                         self.switch_relative_key(state, step.signum());
                     }
@@ -12215,17 +12229,25 @@ impl WindowManager {
     /// it (niri `move-column-to-workspace-up/down`). It lands right of the
     /// column focused last there, itself or through a dialog. False with
     /// no column, or no workspace that way.
-    fn move_column_to_workspace(&mut self, state: &mut State, delta: i32) -> bool {
+    fn move_column_by_workspaces(&mut self, state: &mut State, delta: i32) -> bool {
+        // Above the first is the first itself, where nothing moves.
+        let target = self.model.active_workspace().saturating_add_signed(delta);
+        self.move_column_to_workspace(state, target)
+    }
+
+    /// [`move_column_by_workspaces`](Self::move_column_by_workspaces) to
+    /// the workspace `target`. False when it is the active one.
+    fn move_column_to_workspace(&mut self, state: &mut State, target: u32) -> bool {
         self.cancel_strip_pointer(state);
+        let current = self.model.active_workspace();
+        if target == current {
+            return false;
+        }
         let Some(focused) = self.model.focused() else {
             return false;
         };
-        let current = self.model.active_workspace();
         let mut columns = self.strip_columns_on(current);
         let Some((index, _)) = Self::strip_locate(&columns, self.strip_anchor(focused)) else {
-            return false;
-        };
-        let Some(target) = current.checked_add_signed(delta) else {
             return false;
         };
         let (column, mut moved) = columns.remove(index);
@@ -12325,6 +12347,7 @@ impl WindowManager {
             .chain(self.workspace_tracker.retained_workspaces(now))
             .chain(self.strip_offsets.keys().copied())
             .chain(self.showing_desktop.keys().copied())
+            .chain(self.departed_workspace)
             .chain([active, target])
             .collect();
         if !self.model.swap_active_workspace(target) {
@@ -12337,6 +12360,7 @@ impl WindowManager {
         };
         let indices: Vec<_> = known.into_iter().map(|w| (w, swapped(w))).collect();
         self.remap_strip_offsets(&indices);
+        self.remap_departed_workspace(&indices);
         self.remap_mosaic(&indices);
         self.remap_mosaic_homes(&indices);
         self.workspace_tracker.remap(&indices);
@@ -13049,6 +13073,7 @@ impl WindowManager {
             .filter(|(_, workspace)| self.model.workspaces().contains(workspace))
             .collect();
         self.remap_strip_offsets(&indices);
+        self.remap_departed_workspace(&indices);
         self.remap_mosaic(&indices);
         self.remap_mosaic_homes(&indices);
         self.set_open_rule(id, OpenRule::Done);
@@ -13144,13 +13169,24 @@ impl WindowManager {
     }
 
     /// Preserve a workspace which a model-level shell command just left.
-    /// This shares the transition policy with keyboard and move/follow paths.
+    /// This shares the transition policy with keyboard and move/follow paths,
+    /// so it also records the previous workspace.
     pub fn keep_departed_workspace_alive(&mut self, workspace: u32) {
+        self.departed_workspace = Some(workspace);
         self.workspace_tracker.keep_alive(
             workspace,
             Self::DEPARTED_WORKSPACE_GRACE,
             std::time::Instant::now(),
         );
+    }
+
+    /// The workspace last switched away from, while it is there and not the
+    /// active one.
+    fn previous_workspace(&self) -> Option<u32> {
+        self.departed_workspace.filter(|workspace| {
+            *workspace != self.model.active_workspace()
+                && self.model.workspaces().contains(workspace)
+        })
     }
 
     /// Switch the active workspace, focusing its topmost window (or
@@ -15302,7 +15338,28 @@ impl WindowManager {
             }
             // niri `move-column-to-workspace-up` / `-down`.
             A::MoveColumnToWorkspace(step) => {
-                self.move_column_to_workspace(state, step);
+                self.move_column_by_workspaces(state, step);
+            }
+            A::MoveColumnToPreviousWorkspace => {
+                if let Some(previous) = self.previous_workspace() {
+                    self.move_column_to_workspace(state, previous);
+                }
+            }
+            // niri `move-column-to-workspace` with an index.
+            A::MoveColumnToNthWorkspace(index) => {
+                let listed = self.model.workspaces();
+                if let Some(target) = listed.get(index).or(listed.last()).copied() {
+                    self.move_column_to_workspace(state, target);
+                }
+            }
+            // The popup shows with nowhere to go too, as below.
+            A::FocusPreviousWorkspace => {
+                if let Some(previous) = self.previous_workspace() {
+                    self.switch_workspace(state, previous);
+                }
+                if !self.overview_open {
+                    self.workspace_popups.push(self.workspace_popup());
+                }
             }
             // niri `move-workspace-up` / `-down`. The popup shows at an end
             // too, as for the keys that switch workspace.
