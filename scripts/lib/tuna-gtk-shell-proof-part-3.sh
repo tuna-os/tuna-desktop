@@ -237,6 +237,236 @@ gsd_once() {
     [ "$(gsd_bus activations "$GSD_DIR/bus.jsonl" "$3" "$4")" = 1 ] ||
         fail "$1" "the key did not fire gsd's grab $3 exactly once"
 }
+# Start gsd-media-keys on the nested session and wait until the shell has
+# yielded the media keys to it ($1 gate). Sets GSD_OWNER (its bus name) and
+# gsd_off (the log offset before the start).
+gsd_start() {
+    gsd_off="$(log_mark)"
+    env -u DISPLAY GDK_BACKEND=wayland WAYLAND_DISPLAY="$SOCKET_NAME" PULSE_SERVER="$gsd_pulse" \
+        "$GSD_BIN" --verbose >>"$GSD_DIR/gsd-media-keys.log" 2>&1 &
+    GSD_MEDIA_KEYS_PID=$!
+    GSD_OWNER=""
+    gsd_end=$(($(date +%s) + 20))
+    while [ -z "$GSD_OWNER" ]; do
+        kill -0 "$GSD_MEDIA_KEYS_PID" 2>/dev/null || fail "$1" "gsd-media-keys exited during startup"
+        [ "$(date +%s)" -le "$gsd_end" ] ||
+            fail "$1" "gsd-media-keys never owned org.gnome.SettingsDaemon.MediaKeys"
+        sleep 0.3
+        GSD_OWNER="$(gsd_owner)"
+    done
+    gsd_owner_pid="$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.GetConnectionUnixProcessID "$GSD_OWNER" | sed -n 's/^(uint32 \([0-9]*\),)$/\1/p')"
+    [ "$gsd_owner_pid" = "$GSD_MEDIA_KEYS_PID" ] ||
+        fail "$1" "org.gnome.SettingsDaemon.MediaKeys is owned by pid $gsd_owner_pid, not gsd-media-keys"
+    log_wait "$gsd_off" "tuna-shell-gtk: media keys: gsd-media-keys owns the media-keys bindings" 10 ||
+        fail "$1" "the shell did not hand the media keys to gsd-media-keys"
+}
+# End gsd-media-keys and wait until the shell has the media keys back
+# ($1 gate). Sets gsd_off (the log offset before the end).
+gsd_stop() {
+    gsd_off="$(log_mark)"
+    kill "$GSD_MEDIA_KEYS_PID"
+    (sleep 10; kill -9 "$GSD_MEDIA_KEYS_PID" 2>/dev/null) &
+    gsd_watchdog=$!
+    gsd_status=0
+    wait "$GSD_MEDIA_KEYS_PID" || gsd_status=$?
+    kill "$gsd_watchdog" 2>/dev/null || true
+    echo "gsd-media-keys exit status after SIGTERM: $gsd_status" >>"$GSD_DIR/version.txt"
+    GSD_MEDIA_KEYS_PID=""
+    gsd_until 10 gsd_released || fail "$1" "org.gnome.SettingsDaemon.MediaKeys outlived gsd-media-keys"
+    log_wait "$gsd_off" "tuna-shell-gtk: media keys: no gsd-media-keys, native volume and lock bindings" 10 ||
+        fail "$1" "the shell did not take the media keys back"
+}
+
+# Custom shortcuts as GNOME Settings 51.0 edits them (#346). These make the
+# same GSettings writes in the same order as its keyboard panel
+# (panels/keyboard/cc-keyboard-manager.c, cc-keyboard-item.c and
+# cc-keyboard-shortcut-editor.c at tag 51.0); the panel's own window is not
+# driven. $1 is always the shortcut's number N in .../custom-keybindings/customN/.
+GSD_KEYS=org.gnome.settings-daemon.plugins.media-keys
+gsd_custom_path() { echo "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom$1/"; }
+gsd_custom_schema() { echo "$GSD_KEYS.custom-keybinding:$(gsd_custom_path "$1")"; }
+# The custom-keybindings list with shortcut $1 appended (add) or dropped.
+gsd_custom_list() {
+    gsettings get "$GSD_KEYS" custom-keybindings | "$PY" -c '
+import ast, sys
+op, path = sys.argv[1:]
+paths = ast.literal_eval(sys.stdin.read().replace("@as ", ""))
+print([p for p in paths if p != path] + [path] * (op == "add"))' "$2" "$(gsd_custom_path "$1")"
+}
+# Edit: N NAME COMMAND BINDING. The old binding is cleared before the new.
+gsd_settings_edit() {
+    tuna_gsettings_set "$(gsd_custom_schema "$1")" binding ""
+    tuna_gsettings_set "$(gsd_custom_schema "$1")" binding "$4"
+    tuna_gsettings_set "$(gsd_custom_schema "$1")" name "$2"
+    tuna_gsettings_set "$(gsd_custom_schema "$1")" command "$3"
+}
+# Add: N NAME COMMAND BINDING. The path is listed once its keys are written.
+gsd_settings_add() {
+    for gsd_key in name command binding; do
+        tuna_gsettings_reset "$(gsd_custom_schema "$1")" "$gsd_key"
+    done
+    gsd_settings_edit "$@"
+    tuna_gsettings_set "$GSD_KEYS" custom-keybindings "$(gsd_custom_list "$1" add)"
+}
+# Remove: N.
+gsd_settings_remove() {
+    for gsd_key in name command binding; do
+        tuna_gsettings_reset "$(gsd_custom_schema "$1")" "$gsd_key"
+    done
+    tuna_gsettings_set "$GSD_KEYS" custom-keybindings "$(gsd_custom_list "$1" drop)"
+}
+# The row's Reset button: N. Only the binding returns to its default, none.
+gsd_settings_reset() { tuna_gsettings_reset "$(gsd_custom_schema "$1")" binding; }
+
+# Wait until gsd holds chord $2 ($1 gate). Any live grab passes, so where
+# another shortcut held the chord, wait for gsd_custom_gone first. gsd rereads
+# a changed command without a new grab, and the compositor gets a grab after
+# the shell answers it: neither shows on the bus, so leave them a moment.
+gsd_custom_holds() {
+    gsd_bus grabs "$GSD_DIR/bus.jsonl" "$GSD_OWNER" "$2" --timeout 10 >/dev/null ||
+        fail "$1" "gsd-media-keys never held $2"
+    sleep 1
+}
+gsd_custom_gone() {
+    gsd_bus released "$GSD_DIR/bus.jsonl" "$GSD_OWNER" "$2" --timeout 10 ||
+        fail "$1" "gsd-media-keys kept its grab of $2"
+}
+gsd_custom_ran() { wc -l <"$gsd_custom_runs"; }
+gsd_custom_ran_past() { [ "$(gsd_custom_ran)" -gt "$1" ]; }
+# Press chord $2 with real keys: the commands that ran must be exactly $3
+# (one probe name, or empty for none). $1 gate, $4 what is tested.
+gsd_custom_press() {
+    gsd_ran="$(gsd_custom_ran)"
+    xdotool key "$2"
+    if [ -n "$3" ]; then
+        gsd_until 10 gsd_custom_ran_past "$gsd_ran" || fail "$1" "$4: $2 ran no command, not $3"
+    fi
+    # A second or a wrong command would have run by now.
+    sleep 1.5
+    gsd_got="$(tail -n +"$((gsd_ran + 1))" "$gsd_custom_runs" | tr '\n' ' ')"
+    [ "$gsd_got" = "${3:+$3 }" ] || fail "$1" "$4: $2 ran '$gsd_got', not '$3'"
+}
+gsd_custom_quick_settings() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$GSD_DIR/a11y-custom-$2.json" 20 ||
+        fail "$1" "accessibility dump failed"
+    "$3" "$GSD_DIR/a11y-custom-$2.json" "Dark Style"
+}
+gsd_custom_journey() {
+    gsd_custom_runs="$GSD_DIR/custom-runs.txt"
+    : >"$gsd_custom_runs"
+    gsd_probe="$ARTIFACTS/bin/tuna-gsd-custom-probe"
+    cat >"$gsd_probe" <<CUSTOM_PROBE
+#!/bin/sh
+echo "\$1" >>"$gsd_custom_runs"
+CUSTOM_PROBE
+    chmod +x "$gsd_probe"
+
+    # Add, Edit (chord, then command alone), Reset, Remove.
+    gsd_gate=G-GSD-CUSTOM-SETTINGS
+    gsd_custom_press "$gsd_gate" ctrl+alt+y "" "before Add"
+    gsd_settings_add 0 "Proof One" "$gsd_probe one" '<Control><Alt>y'
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_press "$gsd_gate" ctrl+alt+y one "after Add"
+    gsd_settings_edit 0 "Proof Edited" "$gsd_probe edited" '<Control><Alt>u'
+    gsd_custom_gone "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>u'
+    gsd_custom_press "$gsd_gate" ctrl+alt+y "" "the chord Edit replaced"
+    gsd_custom_press "$gsd_gate" ctrl+alt+u edited "the chord Edit set"
+    gsd_settings_reset 0
+    gsd_custom_gone "$gsd_gate" '<Control><Alt>u'
+    gsd_custom_press "$gsd_gate" ctrl+alt+u "" "after Reset"
+    gsd_settings_edit 0 "Proof One" "$gsd_probe one" '<Control><Alt>y'
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_press "$gsd_gate" ctrl+alt+y one "set again after Reset"
+    gsd_settings_remove 0
+    gsd_custom_gone "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_press "$gsd_gate" ctrl+alt+y "" "after Remove"
+    pass "$gsd_gate" "the writes of GNOME Settings' Add, Edit, Reset and Remove each take effect at once: only the current chord runs only the current command, once a press"
+
+    # Two shortcuts on one chord: the first keeps it. Settings' Replace
+    # blanks the holder before it sets the new one.
+    gsd_gate=G-GSD-CUSTOM-CONFLICT
+    gsd_settings_add 0 "Proof One" "$gsd_probe one" '<Control><Alt>y'
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>y'
+    gsd_since="$(gsd_now)"
+    gsd_settings_add 1 "Proof Two" "$gsd_probe two" '<Control><Alt>y'
+    gsd_bus refused "$GSD_DIR/bus.jsonl" "$GSD_OWNER" "$gsd_since" '<Control><Alt>y' --timeout 10 ||
+        fail "$gsd_gate" "org.gnome.Shell did not refuse a second grab of a held chord"
+    gsd_custom_press "$gsd_gate" ctrl+alt+y one "two shortcuts on one chord"
+    tuna_gsettings_set "$(gsd_custom_schema 0)" binding ""
+    gsd_custom_gone "$gsd_gate" '<Control><Alt>y'
+    gsd_settings_edit 1 "Proof Two" "$gsd_probe two" '<Control><Alt>y'
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_press "$gsd_gate" ctrl+alt+y two "after Replace"
+    # The shell's own Super+S wins over a custom shortcut until Replace
+    # takes it out of the shell's keybindings.
+    gsd_since="$(gsd_now)"
+    gsd_settings_edit 0 "Proof One" "$gsd_probe one" '<Super>s'
+    gsd_bus refused "$GSD_DIR/bus.jsonl" "$GSD_OWNER" "$gsd_since" '<Super>s' --timeout 10 ||
+        fail "$gsd_gate" "org.gnome.Shell did not refuse a grab of its own Super+S"
+    gsd_custom_press "$gsd_gate" super+s "" "the shell's own chord"
+    gsd_custom_quick_settings "$gsd_gate" own-chord showing ||
+        fail "$gsd_gate" "a refused custom shortcut took Super+S from quick settings"
+    xdotool key Escape
+    sleep 1
+    tuna_gsettings_set org.gnome.shell.keybindings toggle-quick-settings "[]"
+    gsd_settings_edit 0 "Proof One" "$gsd_probe one" '<Super>s'
+    gsd_custom_holds "$gsd_gate" '<Super>s'
+    gsd_custom_press "$gsd_gate" super+s one "after Replace of the shell's chord"
+    gsd_custom_quick_settings "$gsd_gate" replaced hidden ||
+        fail "$gsd_gate" "quick settings still opened on the replaced Super+S"
+    gsd_settings_remove 0
+    gsd_custom_gone "$gsd_gate" '<Super>s'
+    tuna_gsettings_reset org.gnome.shell.keybindings toggle-quick-settings
+    pass "$gsd_gate" "a chord already held by a custom shortcut or the shell stays with its holder, and moves when Settings' Replace unbinds that"
+
+    # gsd grabs custom shortcuts for the desktop and the overview only.
+    # The media diagnostics marker never exists on a locked session.
+    gsd_gate=G-GSD-CUSTOM-LOCK
+    if [ -n "$PAM_ON" ]; then
+        rm -f "$TUNA_MEDIA_DIAGNOSTICS"
+        gsd_custom_press "$gsd_gate" ctrl+alt+y two "before locking"
+        xdotool key super+l
+        cstate '.locked' "locked with a custom shortcut" 10 || fail "$gsd_gate" "Super+L did not lock"
+        sleep 1
+        gsd_custom_press "$gsd_gate" ctrl+alt+y "" "on the lock screen"
+        cstate '.locked' "still locked after the custom shortcut" 5 ||
+            fail "$gsd_gate" "the custom shortcut unlocked the session"
+        xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
+        sleep 1
+        xdotool type --delay 30 "$UNLOCK_PASSWORD"
+        xdotool key Return
+        cstate '(.locked | not)' "unlocked after the custom shortcut" 15 ||
+            fail "$gsd_gate" "the password did not unlock the session"
+        sleep 1
+        gsd_custom_press "$gsd_gate" ctrl+alt+y two "after unlocking"
+        touch "$TUNA_MEDIA_DIAGNOSTICS"
+        pass "$gsd_gate" "a custom shortcut runs nothing on the lock screen and runs again once unlocked"
+    else
+        echo "tuna-gtk-shell-proof: $gsd_gate not run, missing: pam_wrapper" >&2
+    fi
+
+    # The shell has no custom shortcuts of its own, as GNOME Shell has none:
+    # without gsd the chord runs nothing. The next gsd, as at the next login,
+    # reads the saved shortcuts, one added while it was away included.
+    gsd_gate=G-GSD-CUSTOM-RESTART
+    gsd_stop "$gsd_gate"
+    gsd_custom_press "$gsd_gate" ctrl+alt+y "" "without gsd-media-keys"
+    gsd_settings_add 0 "Proof Three" "$gsd_probe three" '<Control><Alt>u'
+    gsd_custom_press "$gsd_gate" ctrl+alt+u "" "added without gsd-media-keys"
+    gsd_start "$gsd_gate"
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>u'
+    gsd_custom_press "$gsd_gate" ctrl+alt+y two "saved before the restart"
+    gsd_custom_press "$gsd_gate" ctrl+alt+u three "saved while gsd-media-keys was away"
+    gsd_settings_remove 0
+    gsd_settings_remove 1
+    gsd_custom_gone "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_gone "$gsd_gate" '<Control><Alt>u'
+    tuna_gsettings_reset "$GSD_KEYS" custom-keybindings
+    pass "$gsd_gate" "without gsd-media-keys a custom shortcut runs nothing; a new gsd-media-keys runs every saved one"
+}
 gsd_media_keys_proof() {
     mkdir -p "$GSD_DIR"
     {
@@ -309,25 +539,7 @@ WWW_DESKTOP
     gsd_fixture_before="$(gsd_fixture)"
     touch "$TUNA_MEDIA_DIAGNOSTICS"
 
-    gsd_off="$(log_mark)"
-    env -u DISPLAY GDK_BACKEND=wayland WAYLAND_DISPLAY="$SOCKET_NAME" PULSE_SERVER="$gsd_pulse" \
-        "$GSD_BIN" --verbose >"$GSD_DIR/gsd-media-keys.log" 2>&1 &
-    GSD_MEDIA_KEYS_PID=$!
-    GSD_OWNER=""
-    gsd_end=$(($(date +%s) + 20))
-    while [ -z "$GSD_OWNER" ]; do
-        kill -0 "$GSD_MEDIA_KEYS_PID" 2>/dev/null || fail G-GSD-MEDIA-OWNER "gsd-media-keys exited during startup"
-        [ "$(date +%s)" -le "$gsd_end" ] ||
-            fail G-GSD-MEDIA-OWNER "gsd-media-keys never owned org.gnome.SettingsDaemon.MediaKeys"
-        sleep 0.3
-        GSD_OWNER="$(gsd_owner)"
-    done
-    gsd_owner_pid="$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
-        --method org.freedesktop.DBus.GetConnectionUnixProcessID "$GSD_OWNER" | sed -n 's/^(uint32 \([0-9]*\),)$/\1/p')"
-    [ "$gsd_owner_pid" = "$GSD_MEDIA_KEYS_PID" ] ||
-        fail G-GSD-MEDIA-OWNER "org.gnome.SettingsDaemon.MediaKeys is owned by pid $gsd_owner_pid, not gsd-media-keys"
-    log_wait "$gsd_off" "tuna-shell-gtk: media keys: gsd-media-keys owns the media-keys bindings" 10 ||
-        fail G-GSD-MEDIA-OWNER "the shell did not hand the media keys to gsd-media-keys"
+    gsd_start G-GSD-MEDIA-OWNER
     gsd_grabs="$(gsd_bus grabs "$GSD_DIR/bus.jsonl" "$GSD_OWNER" \
         XF86AudioMicMute XF86AudioRaiseVolume XF86AudioPlay XF86WWW --timeout 20)" ||
         fail G-GSD-MEDIA-OWNER "org.gnome.Shell refused gsd-media-keys' grabs"
@@ -435,19 +647,10 @@ WWW_DESKTOP
     fi
     pass G-GSD-CUSTOM "Bluefin's Ctrl+Alt+T custom shortcut runs its command through gsd-media-keys' grab"
 
+    gsd_custom_journey
+
     gsd_sink_held="$(real_volume @DEFAULT_AUDIO_SINK@)"
-    gsd_off="$(log_mark)"
-    kill "$GSD_MEDIA_KEYS_PID"
-    (sleep 10; kill -9 "$GSD_MEDIA_KEYS_PID" 2>/dev/null) &
-    gsd_watchdog=$!
-    gsd_status=0
-    wait "$GSD_MEDIA_KEYS_PID" || gsd_status=$?
-    kill "$gsd_watchdog" 2>/dev/null || true
-    echo "gsd-media-keys exit status after SIGTERM: $gsd_status" >>"$GSD_DIR/version.txt"
-    GSD_MEDIA_KEYS_PID=""
-    gsd_until 10 gsd_released || fail G-GSD-NATIVE-RESUME "org.gnome.SettingsDaemon.MediaKeys outlived gsd-media-keys"
-    log_wait "$gsd_off" "tuna-shell-gtk: media keys: no gsd-media-keys, native volume and lock bindings" 10 ||
-        fail G-GSD-NATIVE-RESUME "the shell did not take the media keys back"
+    gsd_stop G-GSD-NATIVE-RESUME
     sleep 0.7
     [ "$(cat "$VOLUME_FILE")" = 0.4200 ] || fail G-GSD-NATIVE-RESUME "unexpected stand-in baseline $(cat "$VOLUME_FILE")"
     MEDIA_SINCE="$(gsd_now)"

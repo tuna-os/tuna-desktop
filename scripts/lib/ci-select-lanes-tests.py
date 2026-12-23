@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import parity_ledger
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1459,6 +1460,30 @@ class WorkflowSync(unittest.TestCase):
         for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
             built = {leg["artifact"] for leg in m.vm_matrix(event)["include"]}
             self.assertLessEqual(read, built, event)
+
+    def test_parity_ledger_reads_every_sharded_proof_gate_it_cites(self):
+        # A gate the ledger cites may run in one lane only: G-LOCK-POWER-MENU
+        # needs a schema key the gtk-shell host lacks, so the installed
+        # journey alone records it. Some file the job reads must hold it.
+        job = self.jobs["parity-ledger"]
+        paths = {step["with"].get("name", "gtk-shell"): step["with"]["path"] for step in job["steps"]
+                 if "actions/download-artifact" in str(step.get("uses", ""))}
+        command = next(step["run"] for step in job["steps"] if "tuna-ledger check" in str(step.get("run", "")))
+        inputs = set(re.findall(r"--assertions (\S+)", command))
+        recorded, read = set(), set()
+        for line in (ROOT / "scripts/lib/tuna-proof-shards.manifest").read_text().splitlines():
+            if line.startswith("#"):
+                continue
+            artifact, file, gate = line.split("\t")
+            recorded.add(gate)
+            if f"{paths.get(artifact)}/{file}" in inputs:
+                read.add(gate)
+        rows, errors = parity_ledger.load(ROOT / "docs/parity")
+        self.assertEqual(errors, [])
+        cited = {ref.split(":", 1)[1] for row in rows for ref in row["tests"]
+                 if ref.startswith(("proof:", "journey:"))}
+        self.assertIn("G-LOCK-POWER-MENU", cited)
+        self.assertEqual((cited & recorded) - read, set())
 
     def test_lifecycle_and_integration_legs_run_each_vm_workload_exactly_once(self):
         # No coverage dropped by the split (#2057): the five-boot lifecycle,
