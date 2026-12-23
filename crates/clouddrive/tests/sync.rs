@@ -543,3 +543,177 @@ fn a_web_address_does_not_wait_for_a_transfer() {
     drive.pin("a.txt", &|_| {}).unwrap();
     assert_eq!(answer.recv().unwrap().unwrap(), "https://drive.example/a");
 }
+
+/// Asserts that `a.gdoc` is web-only and that nothing is on disk, not even a
+/// temporary file.
+fn assert_only_on_the_web(f: &Fixture) {
+    assert_eq!(f.state("a.gdoc"), ItemState::WebOnly);
+    assert!(f.names().is_empty(), "{:?}", f.names());
+}
+
+#[test]
+fn a_web_only_item_is_never_downloaded() {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.events();
+    f.remote.set_web_only("a.gdoc");
+    f.remote.set_web_url("a.gdoc", "https://drive.example/a");
+    f.refresh();
+    assert_eq!(f.events(), [changed("a.gdoc", ItemState::WebOnly)]);
+    f.sync();
+    assert_only_on_the_web(&f);
+
+    assert!(matches!(f.pin("a.gdoc"), Err(DriveError::WebOnly)));
+    assert_only_on_the_web(&f);
+    let opened = f.drive.open("a.gdoc", &|event| f.record(event));
+    assert!(matches!(opened, Err(DriveError::WebOnly)));
+    assert_only_on_the_web(&f);
+    assert_eq!(f.events(), []);
+    assert_eq!(
+        f.drive.web_url("a.gdoc").unwrap(),
+        "https://drive.example/a"
+    );
+
+    // The refused pin was not set: as an ordinary file it is a placeholder.
+    f.remote.write("a.gdoc", "bytes");
+    f.sync();
+    assert_eq!(f.state("a.gdoc"), ItemState::OnlineOnly);
+    assert!(f.names().is_empty());
+}
+
+#[test]
+fn an_item_that_becomes_web_only_after_the_listing_leaves_no_file() {
+    // Noticed by the revision query, then by the fetch.
+    for by_fetch in [false, true] {
+        for open in [false, true] {
+            let f = Fixture::new(&[("a.gdoc", "bytes")]);
+            let remote = f.remote.clone();
+            let change = move || remote.set_web_only("a.gdoc");
+            if by_fetch {
+                f.remote.during_next_fetch(change);
+            } else {
+                f.remote.during_next_revision(change);
+            }
+            let result = if open {
+                f.drive.open("a.gdoc", &|_| {}).map(drop)
+            } else {
+                f.pin("a.gdoc")
+            };
+            assert!(matches!(result, Err(DriveError::WebOnly)), "{result:?}");
+            assert_only_on_the_web(&f);
+        }
+    }
+}
+
+#[test]
+fn a_pinned_item_that_becomes_web_only_during_a_sync_is_not_a_failure() {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.pin("a.gdoc").unwrap();
+    fs::remove_file(f.local("a.gdoc")).unwrap();
+    let remote = f.remote.clone();
+    f.remote
+        .during_next_fetch(move || remote.set_web_only("a.gdoc"));
+    f.sync();
+    assert_only_on_the_web(&f);
+    f.sync();
+    assert_only_on_the_web(&f);
+
+    // Its old pin still holds once there is something to download.
+    f.remote.write("a.gdoc", "new");
+    f.sync();
+    assert_eq!(f.state("a.gdoc"), ItemState::Synced);
+    assert_eq!(f.read("a.gdoc"), "new");
+}
+
+#[test]
+fn free_up_space_drops_the_old_pin_of_a_web_only_item() {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.pin("a.gdoc").unwrap();
+    fs::remove_file(f.local("a.gdoc")).unwrap();
+    f.remote.set_web_only("a.gdoc");
+    f.sync();
+    f.free("a.gdoc").unwrap();
+    assert_only_on_the_web(&f);
+    f.remote.write("a.gdoc", "new");
+    f.sync();
+    assert_eq!(f.state("a.gdoc"), ItemState::OnlineOnly);
+    assert!(f.names().is_empty());
+}
+
+#[test]
+fn a_local_file_in_the_place_of_a_web_only_item_is_kept() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Before {
+        Untracked,
+        Opened,
+        Pinned,
+    }
+    for before in [Before::Untracked, Before::Opened, Before::Pinned] {
+        for content in ["bytes", "edited"] {
+            let case = format!("{before:?}, {content}");
+            let f = Fixture::new(&[("a.gdoc", "bytes")]);
+            match before {
+                Before::Untracked => {}
+                Before::Opened => drop(f.drive.open("a.gdoc", &|_| {}).unwrap()),
+                Before::Pinned => f.pin("a.gdoc").unwrap(),
+            }
+            f.write("a.gdoc", content);
+            f.remote.set_web_only("a.gdoc");
+            for _ in 0..2 {
+                let report = f.drive.sync(&|_| {}).unwrap();
+                assert!(
+                    matches!(report.failed.as_slice(), [(path, DriveError::WebOnly)] if path == "a.gdoc"),
+                    "{case}: {:?}",
+                    report.failed
+                );
+                assert!(matches!(f.pin("a.gdoc"), Err(DriveError::WebOnly)));
+                assert!(f.free("a.gdoc").is_err(), "{case}");
+                assert_eq!(f.state("a.gdoc"), ItemState::Error, "{case}");
+                assert_eq!(f.names(), ["a.gdoc"], "{case}");
+                assert_eq!(f.read("a.gdoc"), content, "{case}");
+                assert_eq!(f.remote.read("a.gdoc").unwrap(), "bytes", "{case}");
+            }
+
+            // An ordinary file again: syncs, and keeps a local edit.
+            f.remote.write("a.gdoc", "new");
+            f.refresh();
+            assert_eq!(f.state("a.gdoc"), ItemState::Syncing, "{case}");
+            f.sync();
+            assert_eq!(f.state("a.gdoc"), ItemState::Synced, "{case}");
+            assert_eq!(f.read("a.gdoc"), "new", "{case}");
+            if content == "edited" {
+                assert_eq!(f.read("a (conflicted copy).gdoc"), "edited", "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn free_up_space_notices_that_a_file_became_web_only() {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.pin("a.gdoc").unwrap();
+    f.remote.set_web_only("a.gdoc");
+    f.events();
+    assert!(matches!(f.free("a.gdoc"), Err(DriveError::WebOnly)));
+    assert_eq!(f.events(), [changed("a.gdoc", ItemState::Error)]);
+    assert_eq!(f.read("a.gdoc"), "bytes");
+}
+
+#[test]
+fn an_upload_to_an_item_that_became_web_only_keeps_the_local_file() {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.pin("a.gdoc").unwrap();
+    f.write("a.gdoc", "edited");
+    let remote = f.remote.clone();
+    f.remote
+        .before_next_upload(move || remote.set_web_only("a.gdoc"));
+    let report = f.drive.sync(&|_| {}).unwrap();
+    assert!(
+        matches!(report.failed.as_slice(), [(_, DriveError::WebOnly)]),
+        "{:?}",
+        report.failed
+    );
+    assert_eq!(f.state("a.gdoc"), ItemState::Error);
+    assert_eq!(f.names(), ["a.gdoc"]);
+    assert_eq!(f.read("a.gdoc"), "edited");
+    assert_eq!(f.remote.read("a.gdoc").unwrap(), "bytes");
+}

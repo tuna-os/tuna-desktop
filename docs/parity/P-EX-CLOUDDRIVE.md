@@ -13,6 +13,7 @@
 - proof:G-CLOUDDRIVE-CONFLICT
 - proof:G-CLOUDDRIVE-RESTART
 - proof:G-CLOUDDRIVE-WEB-URL
+- proof:G-CLOUDDRIVE-WEB-ONLY
 - cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
 - cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
 - cargo:free_up_space_drops_only_synced_content
@@ -41,10 +42,21 @@
 - cargo:a_file_without_a_web_address_and_a_folder_are_told_apart
 - cargo:an_unsafe_web_address_is_refused_and_not_repeated
 - cargo:a_web_address_does_not_wait_for_a_transfer
+- cargo:a_web_only_item_is_never_downloaded
+- cargo:an_item_that_becomes_web_only_after_the_listing_leaves_no_file
+- cargo:a_pinned_item_that_becomes_web_only_during_a_sync_is_not_a_failure
+- cargo:free_up_space_drops_the_old_pin_of_a_web_only_item
+- cargo:a_local_file_in_the_place_of_a_web_only_item_is_kept
+- cargo:free_up_space_notices_that_a_file_became_web_only
+- cargo:an_upload_to_an_item_that_became_web_only_keeps_the_local_file
+- cargo:a_web_only_item_is_not_stored_as_a_file_to_upload
+- cargo:a_local_file_in_the_place_of_a_web_only_item_survives_a_restart
+- cargo:a_failed_download_of_a_former_web_only_item_is_not_stored
 
 **Evidence:**
 
 Only the `org.tuna.CloudDrive1` D-Bus contract and the sync core exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart), tested against a mock remote on a private bus.
 The contract can give a file's web address, the base for Open in browser and Copy link ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)); nothing calls it yet.
+Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs the Files integration.
 Nothing is installed or user-visible yet: no real engine, GOA accounts, FUSE placeholders, Files menu or emblems, notifications or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

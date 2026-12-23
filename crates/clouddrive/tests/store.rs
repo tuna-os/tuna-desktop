@@ -496,3 +496,61 @@ fn a_later_operation_retries_a_failed_save() {
     let conflicts = |event: &Event| matches!(event, Event::Conflict { .. });
     assert!(!events.borrow().iter().any(conflicts));
 }
+
+#[test]
+fn a_web_only_item_is_not_stored_as_a_file_to_upload() {
+    let mut f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.remote.set_web_only("a.gdoc");
+    f.sync();
+    assert!(f.pin("a.gdoc").is_err());
+    assert!(!f.store().exists() || !f.stored().contains("a.gdoc"));
+
+    f.restart();
+    assert!(matches!(
+        f.drive().state("a.gdoc"),
+        Err(DriveError::NotFound)
+    ));
+    f.sync();
+    assert_eq!(f.state("a.gdoc"), ItemState::WebOnly);
+    assert!(f.names().is_empty());
+}
+
+#[test]
+fn a_local_file_in_the_place_of_a_web_only_item_survives_a_restart() {
+    for content in ["bytes", "edited"] {
+        let mut f = Fixture::new(&[("a.gdoc", "bytes")]);
+        f.pin("a.gdoc").unwrap();
+        f.write("a.gdoc", content);
+        f.remote.set_web_only("a.gdoc");
+        for _ in 0..2 {
+            let report = f.drive().sync(&|_| {}).unwrap();
+            assert!(
+                matches!(report.failed.as_slice(), [(_, DriveError::WebOnly)]),
+                "{:?}",
+                report.failed
+            );
+            assert_eq!(f.state("a.gdoc"), ItemState::Error);
+            assert_eq!(f.names(), ["a.gdoc"]);
+            assert_eq!(f.read("a.gdoc"), content);
+            assert_eq!(f.remote.read("a.gdoc").unwrap(), "bytes");
+            f.restart();
+        }
+    }
+}
+
+/// The listing says web-only, but the item is an ordinary file again when it is
+/// pinned, and the download fails: the record is a placeholder, not a new
+/// local file.
+#[test]
+fn a_failed_download_of_a_former_web_only_item_is_not_stored() {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.remote.set_web_only("a.gdoc");
+    f.sync();
+    f.remote.write("a.gdoc", "new");
+    let remote = f.remote.clone();
+    f.remote
+        .during_next_fetch(move || remote.set_failure(Some("broken")));
+    assert!(f.pin("a.gdoc").is_err());
+    assert_eq!(f.state("a.gdoc"), ItemState::Error);
+    assert!(!f.store().exists() || !f.stored().contains("a.gdoc"));
+}

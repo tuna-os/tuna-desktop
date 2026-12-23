@@ -45,7 +45,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | Member | Signature | Meaning |
 | --- | --- | --- |
 | `ListFolders` | `() → a(ss)` | Each drive's name and local root |
-| `GetState` | `s → s` | `online-only`, `syncing`, `synced` or `error` |
+| `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` |
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
@@ -53,7 +53,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
-`UnsyncedChanges`, `NoWebUrl`, `Offline` or `Failed`. `Pin`, `FreeUpSpace` and
+`UnsyncedChanges`, `NoWebUrl`, `WebOnly`, `Offline` or `Failed`. `Pin`, `FreeUpSpace` and
 `GetWebUrl` take files, not folders. A file changed on one side and waiting for a sync is `syncing`.
 
 **Data safety in the sync core.**
@@ -123,12 +123,27 @@ link.
 - GVFS locations are not covered yet: the method takes local paths below a
   cloud folder.
 
+**Web-only items (#1979).** Native Google Docs, Sheets and Slides have no bytes.
+The engine says which items are like that; the core knows no provider's types.
+
+- Such an item is `web-only`. It is never downloaded, so there is never an empty
+  or partial file for it. `Pin` and open fail with `WebOnly`, set no pin and
+  leave the state as it is. A sync skips it without a failure, and `GetWebUrl`
+  works.
+- The engine also refuses to give a revision or content, or to take an upload,
+  so an item that changes kind after the listing is just as safe.
+- A local file already at that path is never overwritten, deleted, renamed or
+  uploaded. Its state is `error`, each sync reports it, and `FreeUpSpace` is
+  refused.
+- If the item becomes an ordinary file, it syncs again by the usual rules, with
+  the pin it had before. `FreeUpSpace` drops such an old pin.
+- The store does not hold the kind: the next listing tells it again.
+
 Later slices:
 
-1. Mark native Google Docs, Sheets and Slides as web-only items without bytes,
-   so that they are never downloaded as an empty file and open in the browser
-   by default.
-2. Files menu entries for Open in browser and Copy link, only on cloud items.
+1. Files menu entries for Open in browser and Copy link, only on cloud items.
+2. Opening a web-only item in the browser by default. This also needs the Files
+   integration: so far the core only refuses to download it.
 3. Version history: list revisions, then restore one.
 4. Share: people, link scope, and view or edit access. This changes who can
    see a file, so it needs its own design and security review.
@@ -203,13 +218,13 @@ For the service itself:
 ## Evidence
 
 - `crates/clouddrive/tests/sync.rs`: states, pinning, free up space,
-  conflicts, races, hostile names, symlinks and web addresses.
+  conflicts, races, hostile names, symlinks, web addresses and web-only items.
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
   stores, and failed saves.
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
-  `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART` and `G-CLOUDDRIVE-WEB-URL`
-  for ledger row
+  `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-WEB-URL` and
+  `G-CLOUDDRIVE-WEB-ONLY` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
 - Open: a real engine, accounts, Files integration, notifications and the
   Flatpak portal journey.

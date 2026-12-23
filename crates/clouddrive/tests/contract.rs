@@ -1,6 +1,6 @@
 //! `org.tuna.CloudDrive1` on a private bus, over the mock remote
 //! (G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
-//! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-WEB-URL).
+//! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-WEB-URL, G-CLOUDDRIVE-WEB-ONLY).
 
 mod support;
 
@@ -297,6 +297,32 @@ fn a_web_address_is_returned_without_a_download_over_the_bus() {
     refused("/etc/passwd".to_owned(), "InvalidPath");
     session.remote.set_offline(true);
     refused(session.path("docs/a.txt"), "Offline");
+}
+
+#[test]
+fn a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus() {
+    let mut session = Session::start(&[("docs/a.gdoc", "bytes")]);
+    let url = "https://drive.example/document/d/1/edit";
+    session.remote.set_web_url("docs/a.gdoc", url);
+    session.remote.set_web_only("docs/a.gdoc");
+    // The interface has no refresh.
+    session.stop();
+    let drive = session.open_drive();
+    drive.refresh(&|_| {}).unwrap();
+    session.serve(drive);
+
+    let path = session.path("docs/a.gdoc");
+    assert_eq!(session.state("docs/a.gdoc"), "web-only");
+    let web_url: String = session.call("GetWebUrl", &(path.as_str(),)).unwrap();
+    assert_eq!(web_url, url);
+    let refused = session.pin("docs/a.gdoc").unwrap_err();
+    assert!(
+        refused.starts_with("org.tuna.CloudDrive.Error.WebOnly: "),
+        "{refused}"
+    );
+    assert_eq!(session.state("docs/a.gdoc"), "web-only");
+    // Not even the folder a download would create.
+    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
 }
 
 #[test]
