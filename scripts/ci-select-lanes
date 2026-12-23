@@ -384,6 +384,8 @@ OWNED = [
     # What it measured: G-A11Y-DWELL-CHOOSER compares the chooser with it.
     ("tests/gnome-reference/pointer-a11y-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
+    # What it measured: G-CLOSE-DIALOG compares the dialog's sizes with it.
+    ("tests/gnome-reference/close-dialog-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
     # Tuna Desktop's side of the pair: no lane runs the capture itself; the
     # same tests run its close-dialog helpers.
