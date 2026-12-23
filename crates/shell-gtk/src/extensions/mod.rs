@@ -695,8 +695,7 @@ impl Host {
             let mut remote = remote.borrow_mut();
             remote.note_running(registry.entries().keys());
             let before = states(&registry);
-            let why = remote.unavailable().then_some(remote::UNAVAILABLE);
-            let actions = registry.follow_broker(|id| remote.running(id), why);
+            let actions = registry.follow_broker(|id| remote.reported(id));
             (actions, before != states(&registry))
         };
         self.run(actions);
@@ -1181,15 +1180,30 @@ impl Host {
 
     /// Restart in the Extensions window or a notice: a fresh budget.
     fn manual_restart(self: &Rc<Self>, id: &str) {
-        if self.remote.is_some() {
-            eprintln!(
-                "tuna-shell-gtk: extension {id}: restarting one extension is not supported with \
-                 the extension broker"
-            );
-            return;
+        // The broker has every extension but those held back, which it
+        // starts once they are listed.
+        let listed = self.remote.as_ref().is_some_and(|remote| {
+            let remote = remote.borrow();
+            remote.allows(id)
+        });
+        if let Some(remote) = self.remote.as_ref().filter(|_| listed) {
+            let request = FromShell::Restart {
+                extension: id.to_owned(),
+            };
+            if !remote.borrow_mut().send(&request) {
+                eprintln!(
+                    "tuna-shell-gtk: extension {id}: not restarted: no link to the extension \
+                     broker"
+                );
+                return;
+            }
         }
         let actions = self.registry.borrow_mut().manual_restart(id);
         self.run(actions);
+        if let Some(remote) = self.remote.as_ref().filter(|_| !listed) {
+            remote.borrow_mut().send_settings(&self.registry.borrow());
+            self.follow_broker();
+        }
         self.changed();
     }
 
@@ -1978,9 +1992,7 @@ impl Host {
                             }
                             "Restart" => {
                                 let id = params.child_value(0).str().unwrap_or("").to_owned();
-                                if host.remote.is_none() {
-                                    crash_guard::release(host.guard_dir.as_deref(), &id);
-                                }
+                                crash_guard::release(host.guard_dir.as_deref(), &id);
                                 host.manual_restart(&id);
                                 invocation.return_value(None);
                             }
@@ -2925,6 +2937,7 @@ mod tests {
         a_subscribed_extension_is_sent_restart_pending_on_change();
         a_search_reaches_only_the_addressed_extension_and_its_rows_go_with_it();
         broker_mode_draws_presses_dims_and_gives_up();
+        broker_mode_restarts_a_quarantined_extension();
     }
 
     /// The extension broker's link end to end in the host, bar the socket.
@@ -2956,17 +2969,14 @@ mod tests {
         let next = || serde_json::from_slice::<FromShell>(&sent.try_recv().unwrap()[4..]).unwrap();
         host.link_event(LinkEvent::Connected(out));
         assert!(matches!(next(), FromShell::SetRevoked { .. }));
-        assert_eq!(
-            next(),
-            FromShell::SetExtensions {
-                manifests: vec![path]
-            }
-        );
+        let listed = FromShell::SetExtensions {
+            manifests: vec![path],
+        };
+        assert_eq!(next(), listed);
         let frame = |frame: ToShell| {
             host.link_event(LinkEvent::Frame(serde_json::to_vec(&frame).unwrap()));
         };
-        frame(ToShell::SnapshotBegin);
-        frame(ToShell::Upsert {
+        let cell = || ToShell::Upsert {
             extension: id.into(),
             key: "cell".into(),
             contribution: Contribution::Indicator {
@@ -2976,7 +2986,9 @@ mod tests {
                 area: IndicatorArea::Panel,
                 tone: Default::default(),
             },
-        });
+        };
+        frame(ToShell::SnapshotBegin);
+        frame(cell());
         frame(ToShell::SnapshotEnd);
         let state = || {
             let list: serde_json::Value = serde_json::from_str(&host.list_json()).unwrap();
@@ -2996,6 +3008,42 @@ mod tests {
             }
         );
 
+        // Restart asks the broker, whose reports then say how it went.
+        let restart = FromShell::Restart {
+            extension: id.into(),
+        };
+        host.manual_restart(id);
+        assert_eq!(next(), restart);
+        assert_eq!(state().0, "starting");
+        frame(ToShell::Unavailable {
+            extension: id.into(),
+        });
+        frame(ToShell::Failed {
+            extension: id.into(),
+            reason: "stopped responding".into(),
+        });
+        assert_eq!(state(), ("failed".into(), "stopped responding".into()));
+        assert_eq!(children(&host.panel()), 0);
+        // A failed extension stays the broker's to keep off or restart.
+        host.remote
+            .as_ref()
+            .unwrap()
+            .borrow_mut()
+            .send_settings(&host.registry.borrow());
+        assert!(matches!(next(), FromShell::SetRevoked { .. }));
+        assert_eq!(next(), listed);
+        host.manual_restart(id);
+        assert_eq!(next(), restart);
+        frame(ToShell::Unavailable {
+            extension: id.into(),
+        });
+        frame(ToShell::Available {
+            extension: id.into(),
+        });
+        frame(cell());
+        assert_eq!(state(), ("running".into(), serde_json::Value::Null));
+        let button = all::<gtk::Button>(&host.panel()).remove(0);
+
         host.link_event(LinkEvent::Lost("gone".into()));
         assert!(!button.is_sensitive(), "last known, dimmed");
         assert_eq!(state().0, "restarting");
@@ -3006,6 +3054,67 @@ mod tests {
         }
         assert_eq!(children(&host.panel()), 0);
         assert_eq!(state(), ("failed".into(), remote::UNAVAILABLE.into()));
+    }
+
+    /// Restart lists an extension held back after a shell crash, which is
+    /// all the broker needs to start it: once, not twice.
+    fn broker_mode_restarts_a_quarantined_extension() {
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless_with(Some(Remote::new("/nonexistent/shell.sock")));
+        let id = "org.tuna.extensions.Held";
+        let path = PathBuf::from(format!("/x/{id}.toml"));
+        let installed = Installed {
+            manifest: test_manifest(id, &[Capability::AddIndicator]),
+            path: path.clone(),
+            origin: Origin::User,
+        };
+        host.registry.borrow_mut().recover(&crash_guard::Recovery {
+            quarantined: [id.to_owned()].into(),
+            ..Default::default()
+        });
+        host.registry.borrow_mut().reconcile(
+            Found {
+                extensions: [(id.to_owned(), installed)].into(),
+                problems: Vec::new(),
+            },
+            Settings {
+                enabled: [id.to_owned()].into(),
+                ..Settings::default()
+            },
+        );
+        let (out, sent) = std::sync::mpsc::sync_channel::<Vec<u8>>(8);
+        let next = || serde_json::from_slice::<FromShell>(&sent.try_recv().unwrap()[4..]).unwrap();
+        host.link_event(LinkEvent::Connected(out));
+        next();
+        assert_eq!(
+            next(),
+            FromShell::SetExtensions {
+                manifests: Vec::new()
+            }
+        );
+        let state = || host.registry.borrow().entry(id).unwrap().state.clone();
+        assert!(matches!(state(), State::Quarantined(_)));
+
+        host.manual_restart(id);
+        assert!(matches!(next(), FromShell::SetRevoked { .. }));
+        assert_eq!(
+            next(),
+            FromShell::SetExtensions {
+                manifests: vec![path]
+            }
+        );
+        assert!(sent.try_recv().is_err(), "no second start");
+        assert_eq!(state(), State::Starting);
+        for frame in [
+            ToShell::SnapshotBegin,
+            ToShell::Available {
+                extension: id.into(),
+            },
+            ToShell::SnapshotEnd,
+        ] {
+            host.link_event(LinkEvent::Frame(serde_json::to_vec(&frame).unwrap()));
+        }
+        assert_eq!(state(), State::Running);
     }
 
     /// Whether `widget`'s accessible description is `text`, or unset for

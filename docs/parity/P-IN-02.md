@@ -2,9 +2,9 @@
 
 **Behavior:** Touchpad gestures (three-finger overview, workspace swipe)
 
-**Status:** partial
+**Status:** pass (nested)
 
-**Owner:** Remains: genuine physical touchpad hardware (the emulated clickpad is libinput-real but not a physical sensor); the paired GNOME 51 swipe capture compares synthetic events' held progress, release target and duration, not pixels or a physical touchpad's events; pinch and hold are proven on the emulated clickpad only, their GTK 4 toolkit effects (a hold stopping a kinetic scroll, GtkGestureZoom's scale) included, and pinch and hold in a shipped application such as Image Viewer or a browser are unmeasured; owner #593
+**Owner:** The implementation is complete on emulated input; installed-image evidence ([#1072](https://github.com/tuna-os/tuna-desktop/issues/1072)) and a physical touchpad ([#1049](https://github.com/tuna-os/tuna-desktop/issues/1049)) remain missing, so the row is nested only; the GNOME 51 pairing compares held progress, release target and duration, not pixels
 
 **Tests:**
 
@@ -70,6 +70,7 @@ two-finger scrolling and pointer motion reach a GTK 4 client, no three- or four-
 natural-scroll off reverses scrolling and both gestures;
 reduced motion keeps following and the eased release;
 animations off follow and land at once.
+Interrupted (the same gate): the emulated clickpad unplugged under a held vertical or sideways swipe leaves the overview and the workspaces settled where they began (libinput ends the gesture before it reports the removal) and works again once replugged, and locking under a held swipe closes the overview, which the same fingers moving on and lifting do not reopen.
 Two resting fingers reach the GTK 4 client as a hold (begin, then end on lifting), and two- and three-finger pinches reach it with their finger count and a growing scale, while the shell stays at rest (proof:D-TOUCHPAD-PINCH-HOLD).
 The same gate measures their effect in GTK 4 widgets: a hold stops a GtkScrolledWindow's kinetic scroll within 50 ms of its begin, at a time after the lift when the same fling without a hold is still coasting, and a GtkGestureZoom's scale passes 1.2 as two fingers spread and falls below 0.8 as they close.
 GNOME 51's shell takes no pinch or hold: its swipe trackers read only TOUCHPAD_SWIPE (swipeTracker.js:120-204), and Mutter forwards TOUCHPAD_PINCH and TOUCHPAD_HOLD at every finger count to the client under the pointer through pointer-gestures (meta-wayland-pointer.c:999-1005 at 51.0).
