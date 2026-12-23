@@ -63,14 +63,21 @@ def regular(path, limit):
         os.close(fd)
 
 
-MAX_RUN_CANDIDATES = 20
+# Light push batteries build no package, and every run on a short page may be
+# one, so the page is long. Its JSON can exceed the 1 MiB metadata cap; this
+# bound equals MAX_BYTES in github_api.py, which fetches it.
+MAX_RUN_CANDIDATES = 60
+MAX_RUNS_PAGE = 4 * 1024 * 1024
 
 
-def latest_run(response, repository):
+def latest_run(response, repository, skipped=()):
     """Choose newest creation time from one retained, bounded API page.
 
-    Do not silently fall back to an older package if the chosen payload later
-    fails validation. This selection is provenance only, not merge qualification.
+    A run that never built a package (a light push battery) may be passed over
+    through `skipped`, and the receipt records it. Do not fall back to an older
+    package if a run's package exists and later fails validation: that must
+    fail. The whole page is validated, skipped runs included. This selection is
+    provenance only, not merge qualification.
     """
     require(isinstance(repository, str)
             and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository),
@@ -109,8 +116,13 @@ def latest_run(response, repository):
                 "candidate is not completed successful original repository MAIN ci push")
         ids.add(run_id)
         candidates.append({"run_id": run_id, "head_sha": head, "created_at": created})
-    newest = max(candidates, key=lambda candidate: (candidate["created_at"], candidate["run_id"]))
+    skipped = list(skipped)
+    require(ids.issuperset(skipped), "skipped workflow run is not on the candidate page")
+    remaining = [candidate for candidate in candidates if candidate["run_id"] not in skipped]
+    require(remaining, "no workflow run candidate on the page is left to select")
+    newest = max(remaining, key=lambda candidate: (candidate["created_at"], candidate["run_id"]))
     return {**newest, "candidate_count": len(candidates), "candidates": candidates,
+            "skipped_without_package": skipped,
             "scope": "newest creation time in original bounded workflow API page"}
 
 
@@ -377,6 +389,8 @@ def main():
     parser.add_argument("action", choices=("latest-run", "select", "select-candidate", "archive", "copy", "installed", "runtime"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--runs", type=Path)
+    parser.add_argument("--skip-run", type=int, action="append", default=[],
+                        help="latest-run: pass over a run that built no package (repeatable)")
     parser.add_argument("--repository")
     parser.add_argument("--expected-sha")
     parser.add_argument("--run", type=Path)
@@ -392,9 +406,9 @@ def main():
     args = parser.parse_args()
     result = {"qualified": False, "action": args.action}
     try:
-        load = lambda path: json.loads(regular(path, 1024 * 1024)[0])
+        load = lambda path, limit=1024 * 1024: json.loads(regular(path, limit)[0])
         if args.action == "latest-run":
-            result.update(latest_run(load(args.runs), args.repository))
+            result.update(latest_run(load(args.runs, MAX_RUNS_PAGE), args.repository, args.skip_run))
         elif args.action == "select":
             result.update(metadata(load(args.run), load(args.artifact), args.run_id))
         elif args.action == "select-candidate":

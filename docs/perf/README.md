@@ -61,7 +61,7 @@ Tuna Desktop's target is to match or beat GNOME 51 on every metric below, and ne
 
 ### When it runs
 
-- **Nightly** (03:23 UTC), on the latest trusted main package. Any enforced budget that regresses fails the run.
+- **Nightly** (03:23 UTC), on the latest trusted main package: the one from the newest successful main push run that built a package. Pushes that ran only the light CI battery build none, so the lane passes over them and records them in `package-candidate-selection.json`. Any enforced budget that regresses fails the run.
 - **On dispatch**, from any branch. Run `gh workflow run performance-baseline.yml --ref <branch>`, optionally with `-f package_run=<ci run id>`. The run measures main's package with the branch's measurement code. It enforces budgets unless you pass `-f enforce=false`.
 - **On a pull request that changes the measurement code**, the existing path trigger runs it in report-only mode.
 

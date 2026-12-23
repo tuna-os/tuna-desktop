@@ -140,6 +140,44 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(result.stderr.strip(), "payload provenance refused")
         self.assertFalse(json.loads(output.read_text())["qualified"])
 
+    def test_skipping_the_newest_run_selects_and_records_the_next_newest(self):
+        page = self.candidates(self.candidate(11, "2026-10-03T14:01:27Z"),
+                               self.candidate(13, "2026-10-07T06:13:11Z"),
+                               self.candidate(12, "2026-10-06T22:26:47Z"))
+        self.assertEqual(payload.latest_run(page, "tuna-os/tuna-desktop")["skipped_without_package"], [])
+        selected = payload.latest_run(page, "tuna-os/tuna-desktop", [13])
+        self.assertEqual(selected["run_id"], 12)
+        self.assertEqual(selected["skipped_without_package"], [13])
+        self.assertEqual(selected["candidate_count"], 3)
+        self.assertEqual(payload.latest_run(page, "tuna-os/tuna-desktop", [13, 12])["run_id"], 11)
+
+    def test_skipping_every_run_or_an_unknown_run_refused(self):
+        page = self.candidates(self.candidate(11), self.candidate(12))
+        for skipped, message in (([11, 12], "no workflow run candidate"), ([99], "not on the candidate page"),
+                                 ([12, 99], "not on the candidate page")):
+            with self.subTest(skipped=skipped), self.assertRaisesRegex(payload.Refusal, message):
+                payload.latest_run(page, "tuna-os/tuna-desktop", skipped)
+
+    def test_untrusted_candidate_refuses_the_page_even_when_skipped(self):
+        page = self.candidates(self.candidate(11), self.candidate(12, event="pull_request"))
+        with self.assertRaisesRegex(payload.Refusal, "MAIN ci push"):
+            payload.latest_run(page, "tuna-os/tuna-desktop", [12])
+
+    def test_latest_run_cli_accepts_repeated_skips_and_a_full_page_over_one_mebibyte(self):
+        import sys
+        original = self.root / "runs.json"
+        output = self.root / "selection.json"
+        runs = [self.candidate(i + 1, padding="x" * 20000) for i in range(60)]
+        original.write_text(json.dumps(self.candidates(*runs)))
+        self.assertGreater(original.stat().st_size, 1024 * 1024)
+        command = [sys.executable, str(Path(payload.__file__)), "latest-run", "--runs", str(original),
+                   "--repository", "tuna-os/tuna-desktop", "--out", str(output),
+                   "--skip-run", "60", "--skip-run", "59"]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "58\n")
+        self.assertEqual(json.loads(output.read_text())["skipped_without_package"], [60, 59])
+
     def test_original_run_and_artifact_metadata(self):
         self.assertEqual(payload.metadata(self.run, self.artifact, 12)["head_sha"], "a" * 40)
 
