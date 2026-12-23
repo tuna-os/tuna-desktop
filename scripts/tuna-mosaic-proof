@@ -43,6 +43,10 @@ Gates (assertions.txt):
                      in the order, and again when it is relaunched
   G-MOSAIC-DROP-PREVIEW  while that window is held over the slot, the tile
                      preview is the rectangle it lands at (#2033)
+  G-MOSAIC-SWAP      the front transient dropped on the tiled window's slot
+                     swaps with it, and a tiled window dropped on a miniature
+                     swaps with that one; each lands at its preview, and the
+                     tiled one becomes the transient in front (#2033)
   G-MOSAIC-SHRINK    the evaluation's eight windows (one fixed-size): all
                      tile, shrunk toward their minimum (at least
                      360x240, never below the client's), the fixed one at
@@ -545,6 +549,62 @@ try:
     valid_arrangement(again, "relaunched")
     results.append(f"G-MOSAIC-REORDER pass alpha dropped on charlie's slot: order {reordered}, "
                    "kept when alpha is relaunched")
+
+    # Drop to swap (#2033): three fixed-size windows of which one fits.
+    for title in list(clients):
+        stop(clients.pop(title))
+    wait(lambda d: not d["windows"], "empty-swap")
+    trio = {"Golf": (700, 600), "Hotel": (720, 600), "India": (740, 620)}
+
+    def open_trio(title, color):
+        clients[title] = open_window(title, trio[title], color, fixed=True)
+        opened = wait(settled(len(clients)), f"swap-{title.lower()}")
+        return next(w["id"] for w in opened["windows"] if w["app_id"] == f"tuna-test-{title.lower()}")
+
+    def swap_state(tiled, front, stash):
+        """These windows are tiled, in front and stashed, and nothing is held."""
+        def check(d):
+            m = d["mosaic"]
+            return (d["interactive_move_window"] is None and d["tile_preview"] is None
+                    and m["tiled"] == [tiled] and m["front"] == front
+                    and set(m["overflow"]) == {front, *stash} and [s["id"] for s in m["stash"]] == stash)
+        return check
+
+    def drop_at(d, wid, x, y, label, after):
+        """Drag `wid` to the point: it lands at its preview, and `after` holds."""
+        rect = rects(d)[wid]
+        held = drag(wid, rect, x - (rect[0] + rect[2] // 2), y - (rect[1] + 20), preview=True)["tile_preview"]
+        assert held["window"] == wid, f"the preview is of another window than {wid}: {held}"
+        landed = lambda d: after(d) and rects(d)[wid] == held["rect"]
+        wait(landed, label, timeout=10)
+        time.sleep(.5)
+        screenshot(f"03c-{label}")
+        return wait(landed, f"{label}-stays", timeout=5)
+
+    golf = open_trio("Golf", colors[0])
+    hotel = open_trio("Hotel", colors[1])
+    two = wait(swap_state(golf, hotel, []), "swap-two")
+    _, _, ww, wh = two["mosaic"]["work_area"]
+    assert all(w + 16 <= ww < 2 * w and h + 16 <= wh < 2 * h for w, h in trio.values()), \
+        f"not exactly one of {trio} fits the work area {ww}x{wh}"
+    x, y, w, h = rects(two)[golf]
+    onto_tile = drop_at(two, hotel, x + w // 2, y + h // 2, "swap-onto-tile", swap_state(hotel, golf, []))
+
+    india = open_trio("India", colors[2])
+    three = wait(swap_state(hotel, india, [golf]), "swap-three")
+    # Uncover Hotel's header bar: India goes aside, its pointer over no slot.
+    aside, tile = rects(three)[india], rects(three)[hotel]
+    right = tile[0] + tile[2] + 120
+    assert right < ww - 50, f"no room beside the tiled window {tile}"
+    drag(india, aside, right - (aside[0] + aside[2] // 2), 60)
+    three = wait(lambda d: swap_state(hotel, india, [golf])(d) and rects(d)[india][0] > tile[0] + tile[2] // 2 + 40,
+                 "swap-aside", timeout=10)
+    x, y, w, h = three["mosaic"]["stash"][0]["rect"]
+    onto_miniature = drop_at(three, hotel, x + w // 2, y + h // 2, "swap-onto-miniature",
+                             swap_state(golf, hotel, [india]))
+    results.append(f"G-MOSAIC-SWAP pass transient {hotel} dropped on tiled {golf} took its place at "
+                   f"{rects(onto_tile)[hotel]}; tiled again, dropped on the miniature of {golf}, it is the "
+                   f"transient in front at {rects(onto_miniature)[hotel]}; both as previewed")
 
     # With no tiled windows, the only overlap possible is between two
     # transients. The older one must be scaled to its bottom-edge slot.

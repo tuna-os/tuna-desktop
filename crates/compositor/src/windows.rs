@@ -6187,7 +6187,7 @@ impl WindowManager {
 
     /// End the grab on button release. A move dropped at the top edge
     /// maximizes; at a side edge it tiles that half (GNOME snapping); on a
-    /// Mosaic slot it takes that slot, unless the grab was `cancelled`
+    /// Mosaic slot it takes that slot or swaps with its window, unless the grab was `cancelled`
     /// rather than let go.
     fn end_grab(&mut self, state: &mut State, cancelled: bool) {
         let point = self.grab_point();
@@ -6222,7 +6222,13 @@ impl WindowManager {
             }
             return;
         }
-        if let PointerGrab::Move { id, keyboard, .. } = grab {
+        if let PointerGrab::Move {
+            id,
+            pointer_start,
+            keyboard,
+            ..
+        } = grab
+        {
             self.move_edges = None;
             // A user move picks the output the window returns to.
             self.note_preferred_output(state, id);
@@ -6242,7 +6248,7 @@ impl WindowManager {
                 // Not a drop: a click that ends a keyboard move, wherever
                 // the pointer is, or a touch the device cancelled.
                 None if keyboard || cancelled => {}
-                None => self.mosaic_drop(state, id, point),
+                None => self.mosaic_drop(state, id, pointer_start, point),
             }
         }
     }
@@ -6280,7 +6286,13 @@ impl WindowManager {
         if self.move_snapping {
             return None;
         }
-        let Some(PointerGrab::Move { id, keyboard, .. }) = self.grab else {
+        let Some(PointerGrab::Move {
+            id,
+            pointer_start,
+            keyboard,
+            ..
+        }) = self.grab
+        else {
             return None;
         };
         if self.is_launcher(id) {
@@ -6293,7 +6305,7 @@ impl WindowManager {
                 return None;
             }
             return self
-                .mosaic_drop_preview(state, id, point)
+                .mosaic_drop_preview(state, id, pointer_start, point)
                 .map(|rect| (id, rect));
         };
         let work = self

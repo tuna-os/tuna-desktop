@@ -313,10 +313,31 @@ the gap (#2033). Dropped anywhere else, it goes back into its place. So it
 does when the new order would make a tiled window overflow. A drop on a
 screen edge still tiles or maximizes the window.
 
-While the window is held over such a slot, the tile preview, the one screen
-edges use, shows the rectangle it will land at in the new layout. That can
-differ from the slot, as sizes differ and the layout is centred again. A
-drop that would leave the order alone shows no preview.
+A drop can also swap a tiled window with a transient one, as in the 2026-12
+mockup. The tiled window becomes the transient in front, centred over the
+work area:
+
+- drop the transient in front with the pointer over a tiled window's slot;
+- or drop a tiled window with the pointer over a miniature. The miniature is
+  painted on top, so it counts rather than any slot under it, the window's
+  own included.
+
+A swap is refused, and shows no preview, when:
+
+- the transient would not fit, or another tiled window would overflow;
+- the pointer moved 8 px or less from where the drag began: the transient
+  lies over the tiled windows, so a click or a nudge must not swap;
+- the overflow policy is `new-workspace`, where the transient is about to
+  leave.
+
+A transient whose drop swaps nothing, on a miniature for example, stays where
+it is dropped. A tiled window dropped over the full-size transient in front
+is not a swap: the slot under the pointer decides.
+
+While the window is held where a drop would change the order, the tile
+preview, the one screen edges use, shows the rectangle it will land at in the
+new layout. That can differ from the slot, as sizes differ and the layout is
+centred again. A drop that would leave the order alone shows no preview.
 
 Only letting go of a pointer or touch move over a slot in sight counts as a
 drop. These leave the order alone:
@@ -337,7 +358,7 @@ window of a remembered app opens, in this session or a later one, it takes
 a free place of that app in the order: one whose window closed, or that has
 not reopened yet. A minimized or maximized window keeps its place. Windows on
 other workspaces and outputs do not use up the places here. Every other window
-joins at the end. Nothing is stored until the user drops a window on a slot.
+joins at the end. Nothing is stored until a drop changes the order.
 
 #### Logs and state
 
@@ -367,7 +388,8 @@ output's; `outputs` has the same ones for every output, by name.
     and renumbered workspaces. Stashed windows keep their normal geometry
     and take input only in their slot. A tiled window dropped on another's
     slot takes it, lands where the preview showed, and the order survives a
-    relaunch. The overview glides
+    relaunch. So do swaps with the transient in front and with a miniature;
+    refused ones change nothing. The overview glides
     miniatures between their slot and preview.
   - `cargo test -p tuna-compositor --lib mosaic_`: drawn frames, where
     surfaceless EGL is available: a miniature minimizes, restores, opens,
@@ -384,7 +406,9 @@ output's; `outputs` has the same ones for every output, by name.
   overflowing one, floats a window with the key, clicks a tiled window under
   it and tiles it again from the window menu, and closes two on the way. It
   drops a tiled window on another's slot, where the preview showed it would
-  land, and relaunches it. Then it opens the evaluation's eight
+  land, and relaunches it. With three windows of which one fits, it drops the
+  transient on the tiled one, then the tiled one on a miniature. Then it opens
+  the evaluation's eight
   windows (one fixed-size), which all tile shrunk, and closes five so the
   rest grow back, then opens the four windows of #1721 forward and in
   reverse, and turns Mosaic off with a shrunk window open. Last, it
@@ -393,7 +417,7 @@ output's; `outputs` has the same ones for every output, by name.
   workspace and come back. It starts from a profile with both old
   `enabled` keys on. It records `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
   `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-FLOAT`, `G-MOSAIC-RELAYOUT`,
-  `G-MOSAIC-REORDER`, `G-MOSAIC-DROP-PREVIEW`,
+  `G-MOSAIC-REORDER`, `G-MOSAIC-DROP-PREVIEW`, `G-MOSAIC-SWAP`,
   `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
   `G-MOSAIC-NEW-WORKSPACE`, `G-MOSAIC-OFF` and `G-MOSAIC-COVER-WORKSPACE` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
@@ -403,8 +427,9 @@ output's; `outputs` has the same ones for every output, by name.
 
 ### Limits of the first slice
 
-- Dropping a tiled window on a transient window, or into free space, does
-  not rearrange anything.
+- Dropping a window into free space does not rearrange anything.
+- Under `new-workspace`, dropping does not swap a window that does not fit
+  with a tiled one.
 - When the windows tile only in an order other than theirs (step 7 above),
   the slots do not follow the order, so a drop may not land where it was
   aimed.
@@ -424,8 +449,7 @@ output's; `outputs` has the same ones for every output, by name.
 
 ### Next slices
 
-1. **More drops.** Dropping a window on a transient window swaps them, as
-   in the 2026-12 mockup. Dropping it into free space tiles it there.
+1. **More drops.** Dropping a window into free space tiles it there.
 2. **Spring animations.** Reuse scroll mode's springs (`crate::animation`)
    for the moves.
 3. **Lone oversized windows.** Maximize a window that is too large for a
