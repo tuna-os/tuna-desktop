@@ -319,6 +319,12 @@ OWNED = [
     # its gate, G-EXTENSION-BROKER.
     ("crates/extension/src/bin/broker.rs", ["gtk-shell"]),
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
+    # The dbus-talk filter and the sandbox it is part of: gtk-shell runs
+    # their process tests (#1903).
+    ("crates/extension/src/bus_proxy.rs", ["gtk-shell"]),
+    ("crates/extension/src/sandbox.rs", ["gtk-shell"]),
+    ("crates/extension/src/supervisor.rs", ["gtk-shell"]),
+    ("crates/extension/tests/dbus_proxy.rs", ["gtk-shell"]),
     ("crates/extension/src/link.rs", ["gtk-shell"]),
     ("crates/extension/src/scope.rs", ["gtk-shell"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
