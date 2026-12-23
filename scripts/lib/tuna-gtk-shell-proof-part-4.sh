@@ -1092,6 +1092,82 @@ manual_fade_pixel() {
         sleep 0.2
     done
 }
+# Wait until the lock screen's upper-left, bottom-left and bottom-right
+# pixels, left and right of the clock and prompt, below the top bar and
+# inside the bottom buttons' 32 px margin, are each within 26 of the given
+# "r g b". The background is multiplied by LOCK_BRIGHTNESS (0.65), so a full
+# channel reads 166. The tolerance covers a sample's distance from its
+# gradient stop and the blur. lock_seen keeps the last read.
+lock_colors_near() { # label upper-left bottom-left bottom-right
+    lock_shot="$ARTIFACTS/23b-lock-colors-$1.png"
+    lock_end=$(($(date +%s) + 20))
+    while :; do
+        scrot -o "$lock_shot" >/dev/null
+        lock_ul=$(px "$lock_shot" 10 80)
+        lock_bl=$(px "$lock_shot" 10 $((HEIGHT - 10)))
+        lock_br=$(px "$lock_shot" $((WIDTH - 10)) $((HEIGHT - 10)))
+        lock_seen="upper-left $lock_ul, bottom-left $lock_bl, bottom-right $lock_br"
+        if echo "$lock_ul $lock_bl $lock_br $2 $3 $4" | awk '
+            NF != 18 { exit 1 }
+            { for (i = 1; i <= 9; i++) { d = $i - $(i + 9); if (d > 26 || d < -26) exit 1 } }'; then
+            return 0
+        fi
+        [ "$(date +%s)" -ge "$lock_end" ] && return 1
+        sleep 0.5
+    done
+}
+# G-LOCK-BACKGROUND-COLORS, on the landed lock screen over G-LOCK-BACKGROUND's
+# opaque green picture. The desktop's colours are magenta meanwhile: the lock
+# screen clears to that, dimmed, until its own background is ready, and it
+# must never pass for the lock's colours.
+lock_background_colors_gate() {
+    wallpaper_colors_save
+    lock_colors_save
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type solid
+    tuna_gsettings_set org.gnome.desktop.background primary-color '#ff00ff'
+    tuna_gsettings_set org.gnome.desktop.background secondary-color '#ff00ff'
+    # Negative control: an opaque picture hides every colour.
+    tuna_gsettings_set org.gnome.desktop.screensaver picture-options zoom
+    lock_colors_near picture "0 166 0" "0 166 0" "0 166 0" ||
+        fail G-LOCK-BACKGROUND-COLORS "the opaque green lock picture did not paint: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver color-shading-type horizontal
+    tuna_gsettings_set org.gnome.desktop.screensaver primary-color '#ff0000'
+    tuna_gsettings_set org.gnome.desktop.screensaver secondary-color '#0000ff'
+    # Nothing should change here or below for secondary-color under solid:
+    # leave a wrong repaint time to show.
+    sleep 2
+    lock_colors_near picture-over-colors "0 166 0" "0 166 0" "0 166 0" ||
+        fail G-LOCK-BACKGROUND-COLORS "the lock colours showed over an opaque picture: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver color-shading-type solid
+    tuna_gsettings_set org.gnome.desktop.screensaver picture-options none
+    lock_colors_near solid "166 0 0" "166 0 0" "166 0 0" ||
+        fail G-LOCK-BACKGROUND-COLORS "picture-options none with solid shading did not paint the dimmed primary-color red: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver secondary-color '#00ffff'
+    sleep 2
+    lock_colors_near solid-secondary "166 0 0" "166 0 0" "166 0 0" ||
+        fail G-LOCK-BACKGROUND-COLORS "secondary-color changed a solid lock background: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver primary-color '#ffff00'
+    lock_colors_near solid-primary "166 166 0" "166 166 0" "166 166 0" ||
+        fail G-LOCK-BACKGROUND-COLORS "a live primary-color change did not repaint yellow: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver primary-color '#ff0000'
+    tuna_gsettings_set org.gnome.desktop.screensaver secondary-color '#0000ff'
+    tuna_gsettings_set org.gnome.desktop.screensaver color-shading-type horizontal
+    lock_colors_near horizontal "166 0 0" "166 0 0" "0 0 166" ||
+        fail G-LOCK-BACKGROUND-COLORS "horizontal shading did not run from red on the left to blue on the right: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver color-shading-type vertical
+    lock_colors_near vertical "166 0 0" "0 0 166" "0 0 166" ||
+        fail G-LOCK-BACKGROUND-COLORS "vertical shading did not run from red at the top to blue at the bottom: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver secondary-color '#00ffff'
+    lock_colors_near vertical-secondary "166 0 0" "0 166 166" "0 166 166" ||
+        fail G-LOCK-BACKGROUND-COLORS "a live secondary-color change did not repaint the gradient's end cyan: $lock_seen"
+    lock_colors_restore
+    wallpaper_colors_restore
+    lock_colors_near restored "0 166 0" "0 166 0" "0 166 0" ||
+        fail G-LOCK-BACKGROUND-COLORS "the lock picture did not return with its settings: $lock_seen"
+    cstate '.locked' "still locked after the lock background changes" 5 ||
+        fail G-LOCK-BACKGROUND-COLORS "the session did not stay locked"
+    pass G-LOCK-BACKGROUND-COLORS "org.gnome.desktop.screensaver picture-options none, primary-color, secondary-color and color-shading-type paint dimmed solid, horizontal and vertical lock backgrounds and repaint live, never in the desktop's colours; an opaque picture hides them"
+}
 screen_active | grep -q false || fail G-SCREENSAVER "screen saver started active"
 
 # A distinct solid background makes the screen-saver URI observable.
@@ -1168,6 +1244,7 @@ while :; do
     sleep 0.3
 done
 pass G-LOCK-BACKGROUND "picture-uri supplies the blurred, dimmed lock background"
+lock_background_colors_gate
 pass G-SUSPEND-LOCK "Suspend asks logind, and PrepareForSleep locks the session"
 screen_active | grep -q true || fail G-SCREENSAVER "GetActive did not reflect the lock"
 xdotool key XF86AudioRaiseVolume

@@ -352,7 +352,10 @@ Design proposals, not yet decisions:
 - [design/accounts-sso.md](design/accounts-sso.md) — single sign-on:
   one sign-in at an identity provider, one "Add account" from an address
   that creates a linked group of GOA accounts, and the self-hosted stack.
-  Proposed; Stalwart as the identity provider decided 2026-12-10.
+  Proposed; Stalwart as the identity provider decided 2026-12-10. Decided
+  2026-12-23: no Google or GitHub sign-in for every family service, a
+  static Tuna accounts file (or manual entry) to name a Nextcloud, and a
+  documented "disable in both places".
 - [design/accounts-cloud-login.md](design/accounts-cloud-login.md) —
   signing in to the computer with Google or a server account. Decided
   2026-12-10: our own stack (tuna-os/tuna-auth); the authd, SSSD and
