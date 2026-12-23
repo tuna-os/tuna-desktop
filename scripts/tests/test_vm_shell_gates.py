@@ -1,7 +1,7 @@
 """Harness logic of the installed shell gates (scripts/lib/vm_shell_gates.py):
 V-OVERVIEW-PICKER, V-APP-GRID, V-OVERVIEW-FOCUS, V-NOTIFY, V-NOTIFY-DND,
-V-CAPTIVE-PORTAL, V-SOUND-FEEDBACK, V-SOUND-PROFILE, V-TILING-KEYS, V-WORKSPACE-KEYS,
-V-WINDOW-MOVE-RESIZE, V-ACCENT-COLOR and V-A11Y-TREE.
+V-CAPTIVE-PORTAL, V-SOUND-FEEDBACK, V-SOUND-PROFILE, V-SOUND-BALANCE, V-TILING-KEYS,
+V-WORKSPACE-KEYS, V-WINDOW-MOVE-RESIZE, V-ACCENT-COLOR and V-A11Y-TREE.
 
 The observations are checked on data shaped like the first real marlin-vm
 run's (run 43788586136: GNOME_SHELL_SLOWDOWN_FACTOR 0.8, GTK's nested double
@@ -440,6 +440,37 @@ class SoundProfile(unittest.TestCase):
         self.assertEqual(shell.labels_under(nodes, 2), ["y"])
 
 
+def balance_reading(route=(0.0429, 0.125), node=None, driver="snd_hda_intel", **changes):
+    sink = {"id": 44, "node.name": SINK, "factory.name": "api.alsa.pcm.sink", "kernel_driver": driver}
+    return {"sink": {"defaults": [SINK], "sinks": [sink]}, "node": list(route if node is None else node),
+            "muted": False, "route": {"device": 40, "index": 3, "port": 0, "volumes": list(route)}, **changes}
+
+
+class SoundBalance(unittest.TestCase):
+    def test_only_a_stereo_hda_sink_with_an_active_route_is_usable(self):
+        self.assertEqual(shell.balance_sink_problems(balance_reading()), [])
+        for name, reading, message in (
+                ("usb", balance_reading(driver="snd-usb-audio"), "not the ALSA HDA device"),
+                ("no route", balance_reading(route=(0.1, 0.1), **{"node": [0.1, 0.1]}) | {"route": None}, "active output Route"),
+                ("mono", balance_reading(route=(0.1,)), "two channels")):
+            with self.subTest(name):
+                self.assertIn(message, "; ".join(shell.balance_sink_problems(reading)))
+
+    def test_the_slider_must_scale_both_channels_and_each_miss_is_named(self):
+        before = balance_reading()
+        self.assertEqual(shell.balance_problems(before, balance_reading((0.02197, 0.064))), [])
+        self.assertEqual(shell.balance_problems(before, balance_reading((0.0225, 0.064))), [], "rounding is tolerated")
+        for name, after, message in (
+                ("flattened", balance_reading((0.064, 0.064)), "ratio"),
+                ("swapped", balance_reading((0.064, 0.02197)), "ratio"),
+                ("silenced", balance_reading((0.0, 0.064)), "ratio"),
+                ("unmoved", before, "loudest channel"),
+                ("node disagrees", balance_reading((0.02197, 0.064), node=(0.064, 0.064)), "sink node"),
+                ("route gone", balance_reading() | {"route": None}, "active output Route")):
+            with self.subTest(name):
+                self.assertIn(message, "; ".join(shell.balance_problems(before, after)))
+
+
 # ---- a fake session the gates drive ----------------------------------------
 
 class Clock:
@@ -493,6 +524,8 @@ class World:
         self.portal_conn, self.portal_stopped = "Wired connection 1", False
         self.scale = 1.0
         self.sound_plays, self.sound_stopped = [], False
+        # The HDA card's linear channel volumes, at a level a gate must put back.
+        self.volumes, self.muted, self.balance_saved = [0.512, 0.512], True, None
         self.accent, self.accents = "purple", []
 
     def appearance(self, sub, key=None, value=None):
@@ -527,7 +560,8 @@ class World:
         if "profile-one-choice" not in self.quirks:
             nodes += [{"role": "combo box", "name": "Configuration", "depth": 4,
                        "focused": self.settings_focus == 2 and self.profile_item is None},
-                      {"role": "label", "name": self.card["description"], "depth": 5, "focused": False}]
+                      {"role": "label", "name": (self.card or STEREO)["description"], "depth": 5, "focused": False}]
+        nodes.append({"role": "slider", "name": "Balance", "depth": 4, "focused": self.settings_focus == 3})
         if self.profile_item is not None:
             for index, profile in enumerate((STEREO, SURROUND)):
                 nodes += [{"role": "list item", "name": "", "depth": 6, "focused": index == self.profile_item},
@@ -537,6 +571,10 @@ class World:
     def settings_key(self, names):
         if names == ("tab",):
             self.settings_focus = (self.settings_focus + 1) % 4
+        elif names in (("left",), ("right",)) and self.settings_focus == 3:
+            if "balance-settings-dead" not in self.quirks:
+                quiet = self.volumes[0] ** (1 / 3) + (-0.05 if names == ("right",) else 0.05)
+                self.volumes[0] = max(0.0, min(quiet, self.volumes[1] ** (1 / 3))) ** 3
         elif names == ("ret",) and self.profile_item is not None:
             self.card = self.card if "profile-ignored" in self.quirks else (STEREO, SURROUND)[self.profile_item]
             self.stored, self.profile_item = self.card["name"], None
@@ -544,6 +582,37 @@ class World:
             self.profile_item = (STEREO, SURROUND).index(self.card)
         elif names in (("down",), ("up",)) and self.profile_item is not None:
             self.profile_item = max(0, min(1, self.profile_item + (1 if names == ("down",) else -1)))
+
+    def close_settings(self):
+        if self.windows.pop(90, None):
+            self.stack.remove(90)
+            self.mru.remove(90)
+            self.focus(self.mru[0])
+        self.settings_focus = self.profile_item = None
+
+    def balance(self, sub):
+        if sub == "start":
+            self.balance_saved = (max(self.volumes), self.muted)
+            self.volumes, self.muted = [0.125, 0.125], False
+        elif sub == "close":
+            self.close_settings()
+            return {"closed": True}
+        elif sub == "release":
+            if self.balance_saved:
+                self.close_settings()
+                self.volumes, self.muted = [self.balance_saved[0]] * 2, self.balance_saved[1]
+            return {"released": True}
+        else:
+            assert sub == "read", sub
+        return balance_reading(self.volumes, driver="snd_dummy" if "balance-not-hda" in self.quirks else "snd_hda_intel",
+                               node=[0.125, 0.125] if "balance-node-stale" in self.quirks else None)
+
+    def shell_volume_key(self, names):
+        """audio_state.rs balanced_volume_write: one factor for every channel."""
+        loudest = max(self.volumes)
+        level = max(0.0, loudest ** (1 / 3) + (-0.01 if names == ("left",) else 0.01)) ** 3
+        self.volumes = ([level, level] if "balance-flattened" in self.quirks
+                        else [volume * level / loudest for volume in self.volumes])
 
     def shell_outputs(self):
         card = STEREO if "profile-shell-stale" in self.quirks else self.card
@@ -561,11 +630,7 @@ class World:
             return {"nodes": self.settings_nodes()}
         if sub == "release":
             assert self.card is None, "the card is unplugged first"
-            if self.windows.pop(90, None):
-                self.stack.remove(90)
-                self.mru.remove(90)
-                self.focus(self.mru[0])
-            self.settings_focus = self.profile_item = None
+            self.close_settings()
             return {"released": True}
         assert sub in ("read", "attach", "await")
         if self.card is None:
@@ -1008,6 +1073,8 @@ class World:
             self.ui_focus = (self.ui_focus + 1) % len(items)
         elif names == ("shift", "tab"):
             self.ui_focus = (self.ui_focus - 1) % len(items)
+        elif names in (("left",), ("right",)) and items[self.ui_focus] == "Volume":
+            self.shell_volume_key(names)
         elif names == ("ret",):
             item = items[self.ui_focus]
             if item == "Do Not Disturb":
@@ -1226,6 +1293,9 @@ class FakeAgent:
         if action == "gates-profile":
             assert args[1] and timeout >= 60
             return w.profile(args[0])
+        if action == "gates-balance":
+            assert args[1] and timeout >= 60
+            return w.balance(args[0])
         if action == "gates-stop":
             return {"confirmed": True}
         raise AssertionError(f"unexpected guest action {action}")
@@ -1401,6 +1471,50 @@ class EndToEnd(unittest.TestCase):
                 results = outcome(quirk)
                 self.assertEqual(tuple(r["passed"] for r in results), passed, results)
                 self.assertIn(message, next(r["detail"] for r in results if not r["passed"]))
+
+    def test_sound_balance_is_report_only_and_restores_the_sink(self):
+        def outcome(quirk=None):
+            world, clock, records = World({quirk} if quirk else ()), Clock(), {}
+            initial = (list(world.volumes), world.muted)
+            with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                    mock.patch("time.monotonic", clock.monotonic):
+                shell.run(FakeQmp(world), FakeAgent(world), out,
+                          lambda name, ok, detail: records.__setitem__(name, ok), lambda _path: accent(world))
+                result, evidence = (json.loads(Path(out, "shell-gates", name).read_text())
+                                    for name in ("sound-balance-result.json", "sound-balance.json"))
+            self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+            self.assertEqual((world.volumes, world.muted), initial, "the level and mute state are back, balanced")
+            self.assertFalse(world.qs, "quick settings is closed")
+            self.assertNotIn(90, world.windows, "Settings is closed")
+            self.assertEqual((result["gate"], result["report_only"]), ("V-SOUND-BALANCE", True))
+            return result, evidence
+        self.assertIn("V-SOUND-BALANCE", shell.REPORT_ONLY_GATES)
+        self.assertNotIn("V-SOUND-BALANCE", shell.GATES)
+        result, evidence = outcome()
+        self.assertIs(result["passed"], True, result)
+        self.assertLess(evidence["balanced"]["route"]["volumes"][0], evidence["balanced"]["route"]["volumes"][1])
+        self.assertLess(max(evidence["final"]["route"]["volumes"]), max(evidence["balanced"]["route"]["volumes"]))
+        for quirk, message in (("balance-flattened", "ratio"), ("balance-settings-dead", "Balance slider"),
+                               ("balance-not-hda", "not the ALSA HDA device"), ("balance-node-stale", "sink node")):
+            with self.subTest(quirk):
+                result, evidence = outcome(quirk)
+                self.assertIs(result["passed"], False)
+                self.assertIn(message, result["detail"])
+                self.assertEqual(evidence["released"], {"released": True})
+
+    def test_every_report_only_verdict_is_kept_for_the_end_of_the_lane(self):
+        shell.VERDICTS.clear()
+        self.addCleanup(shell.VERDICTS.clear)
+        self.assertEqual(shell.report_only_verdicts(),
+                         [(gate, False, "not reached") for gate in shell.REPORT_ONLY_GATES])
+        run_world({"balance-flattened"})
+        verdicts = {gate: (passed, detail) for gate, passed, detail in shell.report_only_verdicts()}
+        self.assertEqual(tuple(verdicts), shell.REPORT_ONLY_GATES)
+        self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
+                         {"V-SOUND-FEEDBACK": True, "V-SOUND-PROFILE": True, "V-SOUND-BALANCE": False,
+                          "V-SOUND-PROFILE-RESTART": False})
+        self.assertIn("ratio", verdicts["V-SOUND-BALANCE"][1])
+        self.assertEqual(verdicts["V-SOUND-PROFILE-RESTART"][1], "not reached")
 
     def test_the_restart_half_never_raises(self):
         with tempfile.TemporaryDirectory() as out:
@@ -1610,6 +1724,68 @@ class SoundGuest(unittest.TestCase):
             with self.subTest(name):
                 self.assertIn(name, enabled)
                 self.assertLess(enabled[name], dialog)
+
+
+class BalanceGuest(unittest.TestCase):
+    """The guest's gates-balance action, on a stand-in PipeWire."""
+    NAMES = ("default_sinks", "one_sink", "sink_receipt", "balance_reading", "balance")
+
+    def setUp(self):
+        self.volumes, self.muted, self.closed = [0.027, 0.216], True, []
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.saved = Path(tmp.name, "saved.json")
+
+        def set_sink_volume(level, muted):
+            self.volumes, self.muted = [level ** 3] * 2, muted
+
+        def wait_for(predicate, _timeout, message):
+            value = predicate()
+            if not value:
+                raise RuntimeError(message)
+            return value
+        self.scope = guest_scope(
+            *self.NAMES, pathlib=__import__("pathlib"), pw_objects=self.objects, set_sink_volume=set_sink_volume,
+            wait_for=wait_for, balance_saved=lambda _key: self.saved, owned_processes=lambda _name: [900],
+            terminate=lambda pids, _what: self.closed.append(pids) or pids)
+
+    def objects(self, routes=None):
+        props = {"channelVolumes": self.volumes, "mute": self.muted}
+        node = SoundGuest.node(44, SINK, "Audio/Sink", **{"device.id": 40, "card.profile.device": 3})
+        node["info"]["params"]["Props"] = [props]
+        routes = [{"index": 1, "device": 9, "direction": "Input", "props": {"channelVolumes": [1.0, 1.0]}},
+                  {"index": 2, "device": 3, "direction": "Output", "props": props}] if routes is None else routes
+        return [SoundGuest.default(SINK), node, {"id": 40, "info": {"props": {}, "params": {"Route": routes}}}]
+
+    def test_the_reading_takes_the_sinks_own_active_route(self):
+        reading = self.scope["balance_reading"](self.objects())
+        self.assertEqual(reading["route"], {"device": 40, "index": 2, "port": 3, "volumes": [0.027, 0.216]})
+        self.assertEqual((reading["node"], reading["muted"], reading["sink"]["defaults"]), ([0.027, 0.216], True, [SINK]))
+        self.assertIsNone(self.scope["balance_reading"](self.objects(routes=[]))["route"])
+
+    def test_release_restores_the_saved_level_and_mute_balanced_once(self):
+        balance = self.scope["balance"]
+        self.assertEqual(balance("start", "k")["node"], [0.125, 0.125])
+        self.assertFalse(self.muted)
+        self.volumes = [0.01, 0.1]
+        self.assertTrue(balance("release", "k")["released"])
+        for volume in self.volumes:
+            self.assertAlmostEqual(volume, 0.216)
+        self.assertTrue(self.muted)
+        self.assertEqual(self.closed, [[900]])
+        self.volumes = [0.3, 0.3]
+        balance("release", "k")
+        self.assertEqual((self.volumes, self.closed), ([0.3, 0.3], [[900]]), "nothing saved, nothing touched")
+
+    def test_a_settings_that_will_not_exit_does_not_stop_the_restore(self):
+        def stuck(_pids, _what):
+            raise RuntimeError("Settings did not exit")
+        self.scope["balance"]("start", "k")
+        self.scope["terminate"] = stuck
+        with self.assertRaisesRegex(RuntimeError, "did not exit"):
+            self.scope["balance"]("release", "k")
+        self.assertAlmostEqual(self.volumes[0], 0.216)
+        self.assertTrue(self.muted)
 
 
 class ProfileGuest(unittest.TestCase):

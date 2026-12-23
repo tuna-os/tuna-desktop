@@ -242,9 +242,14 @@ before decoding.
   says whether the parental session limit is reached. While it is, the
   compositor refuses to unlock, after a successful authentication and on
   logind's `Unlock`; only an explicit `locked: false` clears it (#1637).
-- Lock-screen passkey (0.96): `AuthService::Passkey` and `AuthEvent::Passkey
+- Input source by index (0.96): `CommandKind::SetInputSource { index }` locks
+  the keymap's layout `index` (one outside the keymap changes nothing), and
+  `Message::InputSourceChanged { index }` (both appended, peers >=96) reports
+  a layout an XKB group toggle locked, never the shell's own commands or a
+  keymap reload. `SwitchInputSource` keeps its bytes for the greeter (#346).
+- Lock-screen passkey (0.97): `AuthService::Passkey` and `AuthEvent::Passkey
   { sequence, key_connected, init_instruction, pin_prompt, pin_attempts,
-  touch_instruction }` (both appended, peers >=96) offer SSSD's passkey on the
+  touch_instruction }` (both appended, peers >=97) offer SSSD's passkey on the
   conversation `WebLogin` begins; `BeginVerification` of `Passkey` is refused.
   `AnswerQuery` of `Passkey` carries the PIN once, only when `key_connected`;
   an answer to the passkey or to the web login of the same request uses up

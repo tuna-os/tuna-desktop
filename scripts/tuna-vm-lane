@@ -1067,13 +1067,17 @@ def failure_report(results):
     return [f"tuna-vm-lane: {test_id} FAIL: {reason}" for test_id, reason in failed_reasons(results)]
 
 
-def failure_annotations(results):
-    """The same lines as GitHub error annotations, readable without the job log."""
+def annotation(level, title, message):
+    """One GitHub Actions workflow command, whatever its text holds."""
     def escape(text):
         return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
-    return [f"::error title={escape(test_id).replace(':', '%3A').replace(',', '%2C')}::{escape(reason)}"
-            for test_id, reason in failed_reasons(results)]
+    return f"::{level} title={escape(title).replace(':', '%3A').replace(',', '%2C')}::{escape(message)}"
+
+
+def failure_annotations(results):
+    """The same lines as GitHub error annotations, readable without the job log."""
+    return [annotation("error", test_id, reason) for test_id, reason in failed_reasons(results)]
 
 
 def report_failures(results):
@@ -1082,6 +1086,39 @@ def report_failures(results):
         for line in failure_annotations(results):
             print(line, flush=True)
     print("\n".join(failure_report(results)), file=sys.stderr)
+
+
+def report_only_lines(verdicts, limit):
+    """One bounded line per report-only gate."""
+    return [f"{gate} (report-only): {'PASS' if passed else 'FAIL'} {core_apps_legs.one_line(detail, limit)}"
+            for gate, passed, detail in verdicts]
+
+
+def report_verdicts():
+    """Print the report-only gates' verdicts, and annotate them in a GitHub
+    Actions job. They are never assertions: the lane's status ignores them."""
+    from vm_shell_gates import report_only_verdicts
+    verdicts = report_only_verdicts()
+    print("\n".join(report_only_lines(verdicts, 900)), flush=True)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        level = "notice" if all(passed for _, passed, _ in verdicts) else "error"
+        print(annotation(level, "Report-only sound gates", "\n".join(report_only_lines(verdicts, 400))), flush=True)
+
+
+def finish(results, *, tour, video, serial, reached, ok, timeout):
+    """The lane's last lines and its exit status."""
+    failed = [k for k, (passed, _) in results.items() if not passed]
+    if failed:
+        print(excerpt(serial), file=sys.stderr)
+        # The reasons go last, where the job log is read (#2140).
+        report_failures(results)
+    if tour:
+        report_verdicts()
+    if failed:
+        sys.exit(f"tuna-vm-lane: FAILED {', '.join(sorted(failed))} ({reached}; boot limit {timeout}s)")
+    if tour and not video:
+        sys.exit("tuna-vm-lane: assertions passed but the tour video was not produced")
+    log(f"OK: {ok}")
 
 
 def read_ppm(path):
@@ -4330,6 +4367,43 @@ def log_in_again(qmp, agent, out, serial_path, label):
     time.sleep(2)
 
 
+def log_out_and_in(qmp, agent, out, serial_path, label):
+    """End the session through its own manager and log in to a new one. The
+    user manager and its bus end in between, so the new session reads its
+    environment and D-Bus service directories afresh."""
+    agent.run("logout")
+    deadline = time.monotonic() + 90
+    while not tuna_greeter_ready(agent.run("greeter")):
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"the {label} logout never returned to the login screen")
+        time.sleep(1)
+    deadline = time.monotonic() + 60
+    while (manager := agent.run("suite-logged-out")["manager"]) not in ("inactive", "failed"):
+        if time.monotonic() >= deadline:
+            log(f"{label}: the user manager is still {manager}; the new session shares it")
+            break
+        time.sleep(1)
+    time.sleep(3)
+    log_in_again(qmp, agent, out, serial_path, label)
+
+
+def run_suite_search(qmp, agent_path, out, serial_path, record):
+    """V-SUITE-SEARCH-* (#1756). A failure outside the journey's own gates is
+    left to the defaults, which fail every assertion that was not recorded."""
+    from vm_suite_search import run
+    agent = None
+    try:
+        agent = guest_agent.GuestAgent(agent_path)
+        run_with_tablet(qmp, os.path.join(out, "suite-search-input-mouse.json"),
+                        lambda: run(qmp, agent, out, record, read_ppm,
+                                    lambda: log_out_and_in(qmp, agent, out, serial_path, "suite-search")))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        log(f"suite search: {type(error).__name__}: {error}")
+    finally:
+        if agent is not None:
+            agent.close()
+
+
 def logind_request_logged(trace, method):
     """Whether the compositor's session manager logged that logind took
     `method`. Sheared records are reassembled first; journald drops the
@@ -5226,9 +5300,9 @@ def native_gpu_devices(profile="lifecycle", outputs=1):
             raise ValueError("explicit-sync profile has one virtio render device beside std VGA")
         return ["-device", "pcie-root-port,id=tuna-gpu-port,chassis=1,slot=1",
                 "-device", f"virtio-gpu-gl-pci,bus=tuna-gpu-port,xres={WIDTH},yres={HEIGHT}"]
-    # The native automatic-timezone and Core consumers keep the ordinary GPU
-    # topology.
-    if profile not in ("lifecycle", "autotz", "core-apps"):
+    # The native automatic-timezone, suite-search and Core consumers keep the
+    # ordinary GPU topology.
+    if profile not in ("lifecycle", "autotz", "suite-search", "core-apps"):
         raise ValueError("unknown native VM profile")
     return baseline.gpu_devices(outputs=outputs)
 
@@ -5641,10 +5715,11 @@ def repeat_boots(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--profile", choices=("lifecycle", "autotz", "core-apps", "colour", "explicit-sync",
+    ap.add_argument("--profile", choices=("lifecycle", "autotz", "suite-search", "core-apps", "colour", "explicit-sync",
                                           "gnome-reference", "tuna-reference"),
                     default="lifecycle",
                     help="ordinary lifecycle (default), required independent native automatic-timezone consumer, "
+                         "report-only FlatPark suite search journey, "
                          "one leg of the required native Core consumer, additional required DEV colour consumer, "
                          "explicit-sync dual-GPU virgl consumer, or explicit paired DEV member")
     ap.add_argument("--core-leg", choices=tuple(core_apps_legs.LEGS),
@@ -5697,6 +5772,10 @@ def main():
         if (not a.require_kvm or not a.strip_image or a.tour or a.boots != 1
                 or a.soak or a.fresh_accounts or a.published or a.strip_edge):
             ap.error("native autotz requires KVM, exact installed image admission and one pristine boot")
+    if a.profile == "suite-search":
+        if (not a.require_kvm or not a.strip_image or a.tour or a.boots != 1 or a.soak
+                or a.fresh_accounts or a.published or a.strip_edge or a.app_integration):
+            ap.error("suite search requires KVM, exact installed image admission and one pristine boot")
     if a.profile == "colour":
         if (not a.require_kvm or not a.strip_image or a.tour or a.boots != 1
                 or a.soak or a.fresh_accounts or a.published or a.strip_edge):
@@ -5737,8 +5816,8 @@ def main():
     if a.strip_edge and not a.strip_image:
         ap.error("--strip-edge requires exact installed image admission")
     if a.strip_image:
-        if not a.tour and a.profile not in ("autotz", "core-apps", "colour", "explicit-sync"):
-            ap.error("--strip-image requires --tour lifecycle or explicit native autotz, Core, colour "
+        if not a.tour and a.profile not in ("autotz", "suite-search", "core-apps", "colour", "explicit-sync"):
+            ap.error("--strip-image requires --tour lifecycle or explicit native autotz, suite search, Core, colour "
                      "or explicit-sync consumer")
         with open(a.strip_image, "rb") as stream:
             raw = stream.read(1048577)
@@ -5935,6 +6014,8 @@ def main():
                            f"native automatic-timezone consumer failed: {type(error).__name__}: {error}")
                 record("V-NIGHT-LIGHT-GEOCLUE", night_light.get("qualified") is True,
                        night_light.get("detail") or "the Night Light GeoClue stage never ran")
+            if a.profile == "suite-search" and manager_ready:
+                run_suite_search(qmp, agent_path, out, serial_path, record)
             if a.soak and manager_ready:
                 run_soak(qmp, vm, agent_path, out, record, a.soak, a.soak_warmup, a.soak_interval,
                          a.soak_revision)
@@ -6064,6 +6145,10 @@ def main():
     if a.profile == "autotz":
         results.setdefault("V-AUTOTZ", (False, "native session never admitted; required consumer did not run"))
         results.setdefault("V-NIGHT-LIGHT-GEOCLUE", (False, "native session never admitted; required consumer did not run"))
+    if a.profile == "suite-search":
+        from vm_suite_search import GATES as SUITE_SEARCH_GATES
+        for gate in SUITE_SEARCH_GATES:
+            results.setdefault(gate, (False, "not reached: the native session never admitted the suite search"))
     if a.soak:
         results.setdefault("V-SOAK", (False, "the session never became ready, so the soak did not run"))
     if a.profile == "core-apps":
@@ -6148,17 +6233,10 @@ def main():
         os.remove(os.path.join(scratch, name))
     os.rmdir(scratch)
 
-    failed = [k for k, (ok, _) in results.items() if not ok]
-    if a.tour and not failed and not (tour_info and tour_info["video"]):
-        sys.exit("tuna-vm-lane: assertions passed but the tour video was not produced")
-    if failed:
-        print(excerpt(text), file=sys.stderr)
-        # The reasons go last, where the job log is read; `elapsed` is when
-        # the session came up, not when an assertion failed (#2140).
-        report_failures(results)
-        reached = f"session up after {elapsed:.0f}s" if drm and shell else "session not up"
-        sys.exit(f"tuna-vm-lane: FAILED {', '.join(sorted(failed))} ({reached}; boot limit {a.timeout}s)")
-    log(f"OK: Tuna Desktop hardware session up on Marlin in {elapsed:.0f}s; artifacts in {out}")
+    # `elapsed` is when the session came up, not when an assertion failed (#2140).
+    finish(results, tour=a.tour, video=tour_info and tour_info["video"], serial=text, timeout=a.timeout,
+           reached=f"session up after {elapsed:.0f}s" if drm and shell else "session not up",
+           ok=f"Tuna Desktop hardware session up on Marlin in {elapsed:.0f}s; artifacts in {out}")
 
 
 if __name__ == "__main__":

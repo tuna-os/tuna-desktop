@@ -95,13 +95,34 @@ suspected cause was the first-login welcome dialog: its layer covers the output
 and would take the pointer motion that pings the window. The capture now marks
 it as already shown, as GNOME's reference does, and fails if the dialog is
 still open just before it opens the test window. With that change, run
-51293513225 (main 1dd8d5630) captured and compared both sides. Its figures have
-not been reviewed or recorded here yet.
+51293513225 (main 1dd8d5630) captured and compared both sides; run 51348356945
+is the one reviewed below.
 
 In GitHub Actions the comparison also prints three job notices, so a run can be
 read without its artifact: the comparison table with the window rectangles,
 GNOME's dialog (rectangles, text, fonts and colours of the card, its labels and
 its buttons), and Tuna Desktop's dialog layer with the hung window's rectangle.
+
+### "Not responding" dialog (P-WM-11)
+
+The committed reference, `tests/gnome-reference/close-dialog-reference.json`, is
+GNOME 51 at 1280x800 (run 51348356945, main 8569804ee). Both sides had the hung
+window at 320,206,640,420. Before the layout fix the whole frames differed by a
+mean of 4.80 (3.0% of pixels off by more than 24 levels) and the window crops by
+a mean of 11.23 (11.6% off). A repeat capture after the fix is still to be taken:
+
+| Measured on GNOME 51 | Tuna Desktop before | Now |
+| --- | --- | --- |
+| Card 459 px wide: 411 px of content in 24 px of padding | a width that followed the font (40 characters) | same as GNOME |
+| The title 36 px below the card's top | 24 px | same as GNOME |
+| 18 px between the title and the description | 12 px | same as GNOME |
+| 24 px above the buttons, 12 px between them | same | same |
+| Two equal buttons, 200x43 and 199x43 | 43 px high, as wide as the font made the card | same as GNOME |
+| The default button's background `#d7e8fc24` | a blue tint, `rgba(121, 160, 208, 0.12)` | same as GNOME while it has focus |
+| Stacks and takes the keyboard with its window, 150 ms scale-in | above other windows, keyboard when clicked, no scale-in | unchanged |
+
+Unit tests in `crates/shell-gtk/src/close_dialog.rs` hold the layout to the
+reference, and `G-CLOSE-DIALOG` compares the running dialog's sizes with it.
 
 ### Hover-click pie timer and click-type chooser (P-A11Y-07)
 
