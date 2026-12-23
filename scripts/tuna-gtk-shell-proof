@@ -4338,6 +4338,11 @@ EXT
             ext_fail "dev did not stream the first executable's raw stderr"
         ext_retry ext_field "$EXT_DEV_ID" state running &&
             ext_retry ext_shows showing "Developer v1" || ext_fail "dev did not run the manifest's contribution"
+        # What the shell answered hello with, in the same stream (#1968).
+        grep -Fxq "tuna-shell-gtk: $EXT_DEV_ID started with extension API 1" "$EXT_DEV_STDERR" &&
+            grep -Fxq "tuna-shell-gtk: capabilities: add-indicator" "$EXT_DEV_STDERR" &&
+            grep -Eq '^tuna-shell-gtk: features: (.*, )?notification-actions(, .*)?$' "$EXT_DEV_STDERR" ||
+            ext_fail "dev did not print the API version, capabilities and features"
         ext_build_dev v2
         ext_retry grep -Fxq "$EXT_DEV_LINE v2" "$EXT_DEV_STDERR" &&
             ext_retry ext_shows showing "Developer v2" &&
@@ -4349,7 +4354,7 @@ EXT
         EXT_DEV_PID=
         [ "$(gsettings list-recursively org.tuna.shell.extensions)" = "$EXT_SETTINGS_BEFORE" ] ||
             ext_fail "dev changed extension settings"
-        EXT_DEV_EVIDENCE="; dev streamed raw stderr across a rebuild and removed its extension on exit"
+        EXT_DEV_EVIDENCE="; dev printed the API version, capabilities and features, streamed raw stderr across a rebuild and removed its extension on exit"
     fi
     pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
 }
