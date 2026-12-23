@@ -16,6 +16,9 @@
 //!   (clutter-paint-nodes.c): saturation 1.25 and 0.015 grain, Mutter's
 //!   `DEFAULT_BACKGROUND_BLUR_*` (compositor.c), radius 24 logical pixels
 //!   times the surface's scale on the output.
+//! - Beyond Mutter, a shell part's or application window's style may add
+//!   Blur my Shell's effects ([`EffectParams`]): a colour, and a
+//!   refraction, Tuna's own lens along the region's edge ([`Refraction`]).
 //! - Damage follows `meta_background_blur_expand_redraw_clip`: a repaint
 //!   touching a blur's sample area repaints all of it
 //!   ([`expand_damage`]), so the blur only ever samples this frame's
@@ -57,6 +60,30 @@ pub struct EffectParams {
     pub color: [f32; 4],
     /// Index into the blend modes; unsupported ones draw as Normal.
     pub blend_mode: u32,
+    /// The lens along the shape's edge and its tint; none by default.
+    pub refraction: Refraction,
+}
+
+/// Blur my Shell's refraction effect as Tuna draws it: the backdrop bends
+/// inward along the inner edge of the blurred shape ([`Glass`]), as
+/// through the rounded rim of a sheet of glass, and a tint covers the
+/// shape. The lens is Tuna's own, not a copy of the extension's.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Refraction {
+    /// How far the lens bends, 0 to 1; 0 draws none.
+    pub strength: f32,
+    /// How far the lens reaches inward from the edge: logical pixels from
+    /// the shell, frame pixels in [`Behind`] ([`EffectParams::scaled`]).
+    pub edge_size: f32,
+    /// Straight RGBA tint; alpha 0 draws nothing.
+    pub tint: [f32; 4],
+}
+
+impl Refraction {
+    /// Whether the lens moves anything.
+    fn bends(&self) -> bool {
+        self.strength > 0.0 && self.edge_size > 0.0
+    }
 }
 
 impl Default for EffectParams {
@@ -66,6 +93,7 @@ impl Default for EffectParams {
             noise: BLUR_NOISE,
             color: [0.0; 4],
             blend_mode: 0,
+            refraction: Refraction::default(),
         }
     }
 }
@@ -87,7 +115,23 @@ impl EffectParams {
             },
             color: [r, g, b, a],
             blend_mode: effects.blend_mode,
+            refraction: Refraction {
+                strength: unit(effects.refraction.strength_milli),
+                edge_size: effects
+                    .refraction
+                    .edge_size
+                    .min(tuna_shell_control::BlurRefraction::MAX_EDGE_SIZE)
+                    as f32,
+                tint: effects.refraction.tint_rgba_milli.map(unit),
+            },
         }
+    }
+
+    /// These effects on a surface drawn at `scale` frame pixels per
+    /// logical pixel.
+    pub(crate) fn scaled(mut self, scale: f32) -> Self {
+        self.refraction.edge_size *= scale;
+        self
     }
 }
 
@@ -232,6 +276,68 @@ fn sample_area(rects: &[PhysicalRect], radius: f32) -> Option<PhysicalRect> {
         (extents.loc.x - padding, extents.loc.y - padding).into(),
         (extents.size.w + 2 * padding, extents.size.h + 2 * padding).into(),
     ))
+}
+
+/// The shape the lens follows: a rectangle with one radius for all of its
+/// corners.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Glass {
+    pub rect: PhysicalRect,
+    pub corner: i32,
+}
+
+/// The glass of a whole blur region: its extents, with the corner radius
+/// read off its rows. A rounded region has a rectangle per corner row
+/// (GTK's, and `background_effect::frame_region`), so the rounding ends at
+/// the first rectangle as wide as the extents; a region without one counts
+/// as square. `None` for an empty region.
+pub(crate) fn glass(region: &[PhysicalRect]) -> Option<Glass> {
+    let rect = region.iter().copied().reduce(Rectangle::merge)?;
+    let top = region
+        .iter()
+        .filter(|r| r.loc.x == rect.loc.x && r.size.w == rect.size.w)
+        .map(|r| r.loc.y - rect.loc.y)
+        .min()
+        .unwrap_or(0);
+    Some(Glass {
+        rect,
+        corner: top.min(rect.size.w.min(rect.size.h) / 2),
+    })
+}
+
+/// How far the lens moves the lookup of a pixel at `p` from the centre of
+/// a shape of half size `half` with `corner` rounding; mirrors `lens` in
+/// [`COMPOSITE`]. Always inward, most at the edge, and nothing from
+/// `band` (`edge_size`, at most half the shorter side) inward.
+#[cfg(test)]
+pub(crate) fn lens(
+    p: [f32; 2],
+    half: [f32; 2],
+    corner: f32,
+    edge_size: f32,
+    strength: f32,
+) -> [f32; 2] {
+    let band = edge_size.min(half[0].min(half[1]));
+    let q = [p[0].abs() - half[0] + corner, p[1].abs() - half[1] + corner];
+    let outside = [q[0].max(0.0), q[1].max(0.0)];
+    let reach = outside[0].hypot(outside[1]);
+    let depth = corner - q[0].max(q[1]).min(0.0) - reach;
+    if band <= 0.0 || depth >= band {
+        return [0.0; 2];
+    }
+    let normal = if q[0] > 0.0 && q[1] > 0.0 {
+        [outside[0] / reach, outside[1] / reach]
+    } else if q[0] > q[1] {
+        [1.0, 0.0]
+    } else {
+        [0.0, 1.0]
+    };
+    let slope = 1.0 - (depth / band).clamp(0.0, 1.0);
+    let bend = strength * band * slope * slope;
+    [
+        -normal[0] * p[0].signum() * bend,
+        -normal[1] * p[1].signum() * bend,
+    ]
 }
 
 /// `calculate_blur_sample_padding`: how far past the region the blur reads.
@@ -470,6 +576,12 @@ struct Programs {
     tint: ffi::types::GLint,
     blend_mode: ffi::types::GLint,
     extended_range: ffi::types::GLint,
+    glass_center: ffi::types::GLint,
+    glass_half: ffi::types::GLint,
+    glass_corner: ffi::types::GLint,
+    glass_band: ffi::types::GLint,
+    glass_strength: ffi::types::GLint,
+    glass_tint: ffi::types::GLint,
 }
 
 struct CacheData(Arc<Mutex<Cache>>);
@@ -498,6 +610,7 @@ precision mediump float;
 
 /// clutter-blur.c's `gaussian_blur_glsl`, with GLSL ES 1.00's constant
 /// loop bound (enough for sigma 85: the kernel never truncates in use).
+/// Sigma 0, a pipeline without blur, copies: the kernel divides by it.
 const BLUR: &str = r#"
 uniform sampler2D tex;
 uniform float sigma;
@@ -506,6 +619,10 @@ uniform vec2 direction;
 varying vec2 v_uv;
 const int MAX_STEPS = 256;
 void main() {
+    if (sigma <= 0.0) {
+        gl_FragColor = texture2D(tex, v_uv);
+        return;
+    }
     vec3 gauss_coefficient;
     gauss_coefficient.x = 1.0 / (sqrt(2.0 * 3.14159265) * sigma);
     gauss_coefficient.y = exp(-0.5 / (sigma * sigma));
@@ -534,7 +651,9 @@ void main() {
 "#;
 
 /// The blur node's pipeline: opacity as a premultiplied colour, then
-/// clutter-paint-nodes.c's `blur_framebuffer_effect` snippet.
+/// clutter-paint-nodes.c's `blur_framebuffer_effect` snippet, looked up
+/// through the lens of [`Refraction`]. The `glass_*` lengths are in pixels
+/// of the sampled area, whose size is `noise_size`.
 const COMPOSITE: &str = r#"
 uniform sampler2D tex;
 uniform float alpha;
@@ -545,6 +664,12 @@ uniform vec2 noise_size;
 uniform bool extended_range;
 uniform vec4 tint;
 uniform int blend_mode;
+uniform vec2 glass_center;
+uniform vec2 glass_half;
+uniform float glass_corner;
+uniform float glass_band;
+uniform float glass_strength;
+uniform vec4 glass_tint;
 varying vec2 v_uv;
 float overlay_channel(float b, float s) {
     return b < 0.5 ? 2.0 * b * s : 1.0 - 2.0 * (1.0 - b) * (1.0 - s);
@@ -575,12 +700,38 @@ float blend_channel(int mode, float b, float s) {
 float random_noise(vec2 position) {
     return fract(52.9829189 * fract(dot(position, vec2(0.06711056, 0.00583715))));
 }
+// Where to look up the pixel at v_uv: nearer the middle within glass_band
+// of the edge of the rounded glass, exactly v_uv further in.
+vec2 lens() {
+    vec2 p = v_uv * noise_size - glass_center;
+    vec2 q = abs(p) - glass_half + glass_corner;
+    vec2 outside = max(q, 0.0);
+    float reach = length(outside);
+    float depth = glass_corner - min(max(q.x, q.y), 0.0) - reach;
+    if (depth >= glass_band) {
+        return v_uv;
+    }
+    vec2 normal = q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+    if (q.x > 0.0 && q.y > 0.0) {
+        normal = outside / reach;
+    }
+    float slope = 1.0 - clamp(depth / glass_band, 0.0, 1.0);
+    vec2 bend = normal * sign(p) * glass_strength * glass_band * slope * slope;
+    return clamp(v_uv - bend / noise_size, 0.0, 1.0);
+}
 void main() {
-    vec4 color_out = texture2D(tex, v_uv) * alpha;
+    vec2 uv = v_uv;
+    if (glass_strength > 0.0 && glass_band > 0.0) {
+        uv = lens();
+    }
+    vec4 color_out = texture2D(tex, uv) * alpha;
     if (color_out.a > 0.0) {
         vec3 color = color_out.rgb / color_out.a;
         float luma = dot(color, vec3(0.299, 0.587, 0.114));
         color = mix(vec3(luma), color, saturation) * brightness;
+        if (glass_tint.a > 0.0) {
+            color = mix(color, glass_tint.rgb, glass_tint.a);
+        }
         if (noise > 0.0) {
             vec2 grain_coord = floor(v_uv * noise_size);
             float uniform_noise = 2.0 * random_noise(grain_coord) - 1.0;
@@ -685,6 +836,12 @@ unsafe fn programs(gl: &ffi::Gles2) -> Option<Programs> {
         tint: uniform(&composite, c"tint"),
         blend_mode: uniform(&composite, c"blend_mode"),
         extended_range: uniform(&composite, c"extended_range"),
+        glass_center: uniform(&composite, c"glass_center"),
+        glass_half: uniform(&composite, c"glass_half"),
+        glass_corner: uniform(&composite, c"glass_corner"),
+        glass_band: uniform(&composite, c"glass_band"),
+        glass_strength: uniform(&composite, c"glass_strength"),
+        glass_tint: uniform(&composite, c"glass_tint"),
         blur,
         composite,
     })
@@ -845,21 +1002,33 @@ pub(crate) fn supported(frame: &mut GlesFrame<'_, '_>) -> Result<bool, GlesError
 const UNIT_QUAD: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
 
 /// Paint, under the surface about to be drawn, what the frame holds so
-/// far blurred, within `rects` (frame pixels: the blur region, less what
-/// is not repainted). `output` bounds the sample.
+/// far blurred as `blur` says, within `visible` (frame pixels: its blur
+/// region, less what is not repainted). `output` bounds the sample.
 pub(crate) fn draw_behind(
     frame: &mut GlesFrame<'_, '_>,
-    rects: &[PhysicalRect],
-    radius: f32,
-    alpha: f32,
-    brightness: f32,
-    effects: &EffectParams,
+    blur: &Behind,
+    visible: &[PhysicalRect],
     output: PhysicalRect,
 ) -> Result<(), GlesError> {
-    if alpha <= 0.0 || rects.is_empty() {
+    let Behind {
+        radius,
+        alpha,
+        brightness,
+        ref effects,
+        ..
+    } = *blur;
+    if alpha <= 0.0 || visible.is_empty() {
         return Ok(());
     }
-    let Some(sample) = sample_area(rects, radius).and_then(|sample| sample.intersection(output))
+    // The lens looks up pixels further inside the region than those it
+    // draws, so it needs all of the region in the copy.
+    let glass = glass(&blur.rects).filter(|_| effects.refraction.bends());
+    let sampled = if glass.is_some() {
+        &blur.rects
+    } else {
+        visible
+    };
+    let Some(sample) = sample_area(sampled, radius).and_then(|sample| sample.intersection(output))
     else {
         return Ok(());
     };
@@ -1010,8 +1179,28 @@ pub(crate) fn draw_behind(
             source.size.w as f32,
             source.size.h as f32,
         );
+        let [r, g, b, a] = effects.refraction.tint;
+        gl.Uniform4f(programs.glass_tint, r, g, b, a.clamp(0.0, 1.0));
+        let strength = glass.map_or(0.0, |_| effects.refraction.strength.min(1.0));
+        gl.Uniform1f(programs.glass_strength, strength);
+        if let Some(glass) = glass {
+            // In window pixels, as the quads' texture coordinates are.
+            let shape = to_window(&projection, viewport, glass.rect);
+            let half = (shape.size.w as f32 / 2.0, shape.size.h as f32 / 2.0);
+            gl.Uniform2f(
+                programs.glass_center,
+                (shape.loc.x - source.loc.x) as f32 + half.0,
+                (shape.loc.y - source.loc.y) as f32 + half.1,
+            );
+            gl.Uniform2f(programs.glass_half, half.0, half.1);
+            gl.Uniform1f(programs.glass_corner, glass.corner as f32);
+            gl.Uniform1f(
+                programs.glass_band,
+                effects.refraction.edge_size.min(half.0.min(half.1)),
+            );
+        }
         gl.BindTexture(ffi::TEXTURE_2D, horizontal.texture);
-        for rect in rects {
+        for rect in visible {
             let Some(rect) = rect.intersection(sample) else {
                 continue;
             };
@@ -1112,7 +1301,7 @@ mod tests {
 
     #[test]
     fn the_neutral_wire_effects_are_the_default_and_a_colour_reaches_the_params() {
-        use tuna_shell_control::BlurEffects;
+        use tuna_shell_control::{BlurEffects, BlurRefraction};
         assert_eq!(
             EffectParams::from_wire(&BlurEffects::NEUTRAL),
             EffectParams::default()
@@ -1122,7 +1311,17 @@ mod tests {
             blend_mode: 3,
             noise_milli: 100,
             saturation_milli: 2000,
+            refraction: BlurRefraction {
+                strength_milli: 500,
+                edge_size: 32,
+                tint_rgba_milli: [0, 1000, 500, 100],
+            },
         });
+        let glass = p.refraction;
+        assert_eq!((glass.strength, glass.edge_size), (0.5, 32.0));
+        assert_eq!(glass.tint, [0.0, 1.0, 0.5, 0.1]);
+        assert_eq!(p.scaled(1.5).refraction.edge_size, 48.0);
+        assert_eq!(p.scaled(1.0), p);
         assert_eq!(p.color, [1.0, 0.5, 0.0, 0.35]);
         assert_eq!(p.blend_mode, 3);
         assert_eq!(p.noise, 0.1);
@@ -1133,7 +1332,15 @@ mod tests {
             blend_mode: 99,
             noise_milli: u32::MAX,
             saturation_milli: u32::MAX,
+            refraction: BlurRefraction {
+                strength_milli: u32::MAX,
+                edge_size: u32::MAX,
+                tint_rgba_milli: [u32::MAX; 4],
+            },
         });
+        let glass = p.refraction;
+        assert_eq!((glass.strength, glass.edge_size), (1.0, 500.0));
+        assert_eq!(glass.tint, [1.0; 4]);
         assert_eq!(p.color, [1.0; 4]);
         assert_eq!(p.noise, 1.0);
         assert_eq!(p.saturation, BLUR_SATURATION * 4.0);
@@ -1237,6 +1444,86 @@ mod tests {
     }
 
     #[test]
+    fn the_glass_is_the_regions_extents_with_the_corners_its_rows_round() {
+        let shape = |rect, corner| Some(Glass { rect, corner });
+        assert_eq!(glass(&[]), None);
+        assert_eq!(
+            glass(&[rect(10, 20, 100, 60)]),
+            shape(rect(10, 20, 100, 60), 0)
+        );
+        // Rows that widen to the full width at row 6, in any order.
+        let rows = [
+            rect(14, 20, 92, 2),
+            rect(12, 22, 96, 4),
+            rect(10, 26, 100, 48),
+            rect(12, 74, 96, 4),
+            rect(14, 78, 92, 2),
+        ];
+        assert_eq!(glass(&rows), shape(rect(10, 20, 100, 60), 6));
+        let mut backwards = rows;
+        backwards.reverse();
+        assert_eq!(glass(&backwards), glass(&rows));
+        // No row spans the extents: square.
+        assert_eq!(
+            glass(&[rect(0, 0, 50, 50), rect(60, 60, 50, 50)]),
+            shape(rect(0, 0, 110, 110), 0)
+        );
+        // Never more than half the shorter side.
+        assert_eq!(
+            glass(&[rect(5, 0, 90, 30), rect(0, 30, 100, 10)]),
+            shape(rect(0, 0, 100, 40), 20)
+        );
+        // A window blurred as a whole: its corner radius.
+        let radius = crate::background_effect::WINDOW_CORNER_RADIUS;
+        let frame = Rectangle::<i32, Logical>::from_size((480, 320).into());
+        let region = frame_rects(
+            &crate::background_effect::frame_region(frame, radius),
+            rect(0, 0, 480, 320),
+            1.0,
+            1.0,
+        );
+        assert_eq!(glass(&region), shape(rect(0, 0, 480, 320), radius));
+    }
+
+    #[test]
+    fn the_lens_bends_inward_most_at_the_edge_and_nothing_past_its_band() {
+        let (half, corner, edge) = ([100.0, 60.0], 15.0, 32.0);
+        let at = |x: f32, y: f32| lens([x, y], half, corner, edge, 1.0);
+        // The whole band at the very edge, on every side; a quarter of it
+        // halfway in; nothing from the band inward.
+        assert_eq!(at(100.0, 0.0), [-32.0, 0.0]);
+        assert_eq!(at(-100.0, 0.0), [32.0, 0.0]);
+        assert_eq!(at(0.0, 60.0)[1], -32.0);
+        assert_eq!(at(0.0, -60.0)[1], 32.0);
+        assert_eq!(at(84.0, 0.0), [-8.0, 0.0]);
+        assert_eq!(lens([84.0, 0.0], half, corner, edge, 0.5), [-4.0, 0.0]);
+        for p in [[68.0, 0.0], [0.0, 28.0], [0.0, 0.0], [60.0, -20.0]] {
+            assert_eq!(at(p[0], p[1]), [0.0; 2], "{p:?}");
+        }
+        assert_eq!(lens([100.0, 0.0], half, corner, edge, 0.0), [0.0; 2]);
+        // On a corner's arc it points at the arc's centre.
+        let diagonal = 15.0 * std::f32::consts::FRAC_1_SQRT_2;
+        let [dx, dy] = at(85.0 + diagonal, 45.0 + diagonal);
+        assert!((dx - dy).abs() < 1e-3 && (dx.hypot(dy) - 32.0).abs() < 1e-3);
+        // A lens wider than the shape stops at its middle.
+        assert_eq!(lens([0.0, 60.0], half, corner, 500.0, 1.0)[1], -60.0);
+        // Everywhere: toward the middle, and never across it.
+        for x in -100..=100 {
+            for y in -60..=60 {
+                let (x, y) = (x as f32, y as f32);
+                for edge in [1.0, 32.0, 500.0] {
+                    let [dx, dy] = lens([x, y], half, corner, edge, 1.0);
+                    assert!(dx * x <= 0.0 && dy * y <= 0.0, "{x},{y}: {dx},{dy}");
+                    assert!(
+                        dx.abs() <= x.abs() + 0.01 && dy.abs() <= y.abs() + 0.01,
+                        "{x},{y} edge {edge}: {dx},{dy}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn downscaling_follows_clutter_blur() {
         // sigma 12 > 6: halve while both sides stay over 256.
         assert_eq!(downscale_factor(1000.0, 800.0, 24.0), 2.0);
@@ -1299,6 +1586,27 @@ mod tests {
         alpha: f32,
         mark: Option<PhysicalRect>,
     ) -> Vec<u8> {
+        let effects = EffectParams::default();
+        draw_effects(
+            renderer, size, transform, blur, None, radius, alpha, effects, mark,
+        )
+    }
+
+    /// [`draw`] with `effects`, repainting only `visible` of the region
+    /// (`None`: all of it).
+    #[cfg(feature = "drm")]
+    #[allow(clippy::too_many_arguments)]
+    fn draw_effects(
+        renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+        size: (i32, i32),
+        transform: smithay::utils::Transform,
+        blur: &[PhysicalRect],
+        visible: Option<&[PhysicalRect]>,
+        radius: f32,
+        alpha: f32,
+        effects: EffectParams,
+        mark: Option<PhysicalRect>,
+    ) -> Vec<u8> {
         use smithay::backend::allocator::Fourcc;
         use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Offscreen, Renderer};
         use smithay::utils::{Buffer, Size};
@@ -1318,16 +1626,12 @@ mod tests {
             frame
                 .clear(Color32F::new(1.0, 1.0, 1.0, 1.0), &stripes)
                 .unwrap();
-            draw_behind(
-                &mut frame,
-                blur,
-                radius,
+            let behind = Behind {
                 alpha,
-                1.0,
-                &EffectParams::default(),
-                full,
-            )
-            .unwrap();
+                effects,
+                ..behind(blur.to_vec(), radius)
+            };
+            draw_behind(&mut frame, &behind, visible.unwrap_or(blur), full).unwrap();
             if let Some(mark) = mark {
                 Frame::draw_solid(&mut frame, full, &[mark], Color32F::new(1.0, 0.0, 0.0, 1.0))
                     .unwrap();
@@ -1426,6 +1730,126 @@ mod tests {
         drop(renderer);
     }
 
+    /// Radius 0 (a pipeline with no blur) is a plain copy: the gaussian
+    /// divides by sigma. The stripes stay sharp, but for the grain.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn a_radius_of_zero_copies_what_is_behind_unblurred() {
+        use smithay::utils::Transform;
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("background blur GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let size = (160, 120);
+        let region = rect(40, 30, 64, 48);
+        let mut frame = |blur: &[PhysicalRect]| {
+            draw(&mut renderer, size, Transform::Normal, blur, 0.0, 1.0, None)
+        };
+        let (sharp, copied) = (frame(&[]), frame(&[region]));
+        for (i, (a, b)) in sharp.iter().zip(&copied).enumerate() {
+            assert!(a.abs_diff(*b) <= 3, "byte {i}: {a} became {b}");
+        }
+        // Release the GL context before the surfaceless display drops.
+        drop(renderer);
+    }
+
+    /// The lens on the GPU over sharp stripes: it changes the edge band as
+    /// [`lens`] says, leaves the middle and everything outside the region
+    /// bit-identical, draws the same when only a part is repainted, and
+    /// follows the frame on rotated and flipped targets.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn refraction_bends_the_edge_band_and_nothing_else() {
+        use smithay::utils::Transform;
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("background blur GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let region = rect(40, 30, 81, 60);
+        let (edge, middle) = (16, rect(56, 46, 49, 28));
+        let effects = |strength, tint| EffectParams {
+            noise: 0.0,
+            refraction: Refraction {
+                strength,
+                edge_size: edge as f32,
+                tint,
+            },
+            ..EffectParams::default()
+        };
+        for transform in [
+            Transform::Normal,
+            Transform::_90,
+            Transform::Flipped180,
+            Transform::Flipped270,
+        ] {
+            let label = format!("{transform:?}");
+            let frame_size = (160, 120);
+            let size =
+                transform.transform_size(smithay::utils::Size::<i32, Physical>::from(frame_size));
+            let mut frame = |visible: Option<&[PhysicalRect]>, effects, mark| {
+                draw_effects(
+                    &mut renderer,
+                    (size.w, size.h),
+                    transform,
+                    &[region],
+                    visible,
+                    0.0,
+                    1.0,
+                    effects,
+                    mark,
+                )
+            };
+            let none = EffectParams {
+                noise: 0.0,
+                ..EffectParams::default()
+            };
+            let plain = frame(None, none, None);
+            // Strength 0 without a tint draws as no refraction does.
+            assert_eq!(frame(None, effects(0.0, [1.0, 0.0, 0.0, 0.0]), None), plain);
+            let bent = frame(None, effects(1.0, [0.0; 4]), None);
+            // Where a frame rectangle lands in the buffer: the pixels a
+            // mark of a colour the stripes lack changes.
+            let mut pixels = |area| changed(&plain, &frame(None, none, Some(area)));
+            let (inside, middle) = (pixels(region), pixels(middle));
+            // The pixels at mid-height from the left edge inward.
+            let row: Vec<usize> = (0..edge)
+                .map(|x| pixels(rect(region.loc.x + x, 60, 1, 1))[0])
+                .collect();
+            let moved = changed(&plain, &bent);
+            assert!(moved.iter().all(|i| inside.contains(i)), "{label}: outside");
+            assert!(!moved.iter().any(|i| middle.contains(i)), "{label}: middle");
+            assert!(moved.len() > inside.len() / 5, "{label}: {}", moved.len());
+            // Each pixel shows the stripes (4 px white, 4 px black) where
+            // the Rust mirror looks, interpolated.
+            let half = [region.size.w as f32 / 2.0, region.size.h as f32 / 2.0];
+            for (x, i) in row.iter().enumerate() {
+                let p = [x as f32 + 0.5 - half[0], 60.5 - 30.0 - half[1]];
+                let [dx, _] = lens(p, half, 0.0, edge as f32, 1.0);
+                let at = region.loc.x as f32 + x as f32 + dx;
+                let stripe = |x: f32| if x.rem_euclid(8.0) < 4.0 { 255.0 } else { 0.0 };
+                let (low, part) = (at.floor(), at.fract());
+                let want = stripe(low) * (1.0 - part) + stripe(low + 1.0) * part;
+                let got = f32::from(bent[i * 4]);
+                assert!((got - want).abs() <= 6.0, "{label} x {x}: {got} for {want}");
+            }
+            // A repaint of a corner alone draws what the whole did.
+            let corner = rect(40, 30, 10, 60);
+            let part = frame(Some(&[corner]), effects(1.0, [0.0; 4]), None);
+            let mut pixels = |area| changed(&plain, &frame(None, none, Some(area)));
+            for i in pixels(corner) {
+                assert_eq!(part[i * 4..i * 4 + 4], bent[i * 4..i * 4 + 4], "{label}");
+            }
+            // The tint covers the shape, lens or not.
+            let tinted = frame(None, effects(0.0, [0.0, 1.0, 0.0, 1.0]), None);
+            for &i in &inside {
+                assert_eq!(tinted[i * 4..i * 4 + 4], [0, 255, 0, 255], "{label}");
+            }
+            assert_eq!(changed(&plain, &tinted).len(), inside.len(), "{label}");
+        }
+        // Release the GL context before the surfaceless display drops.
+        drop(renderer);
+    }
+
     /// A grey 64x64 frame through `draw_behind` with `effects`: the centre
     /// pixel (RGBA in memory).
     #[cfg(feature = "drm")]
@@ -1449,7 +1873,11 @@ mod tests {
             frame
                 .clear(Color32F::new(grey, grey, grey, 1.0), &[full])
                 .unwrap();
-            draw_behind(&mut frame, &[full], 8.0, 1.0, 1.0, effects, full).unwrap();
+            let behind = Behind {
+                effects: *effects,
+                ..behind(vec![full], 8.0)
+            };
+            draw_behind(&mut frame, &behind, &[full], full).unwrap();
             let _ = frame.finish().unwrap();
         }
         let mapping = renderer
@@ -1597,16 +2025,7 @@ mod tests {
                 Color32F::new(source[0], source[1], source[2], 1.0),
             )
             .unwrap();
-        draw_behind(
-            &mut frame,
-            &[full],
-            8.0,
-            1.0,
-            1.0,
-            &EffectParams::default(),
-            full,
-        )
-        .unwrap();
+        draw_behind(&mut frame, &behind(vec![full], 8.0), &[full], full).unwrap();
         let mut pixel = [0.0f32; 4];
         frame
             .with_context(|gl| unsafe {

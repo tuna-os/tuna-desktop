@@ -21,8 +21,15 @@ use crate::limits::MAX_FRAME;
 #[cfg(doc)]
 use crate::API_VERSION;
 
+/// [`Event::Welcome`]'s name for [`MenuItem::subtitle`],
+/// [`MenuItemKind::Switch`] and [`MenuItemKind::Progress`].
+pub const FEATURE_MENU_ITEM_KINDS: &str = "menu-item-kinds";
+
+/// Every API 1 addition this shell names in [`Event::Welcome`].
+pub const FEATURES: [&str; 1] = [FEATURE_MENU_ITEM_KINDS];
+
 /// One row of a declarative menu.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MenuItem {
     /// Reported back in [`Event::MenuItem`]. Empty for separators and
     /// headers.
@@ -63,6 +70,15 @@ pub struct MenuItem {
     /// Choosing this row opens the app grid. Added within v1.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_applications: bool,
+    /// A second, smaller line under `label`, on every row that shows its
+    /// label as a line of text (action, check, radio, submenu, switch and
+    /// progress). Added within v1 ([`FEATURE_MENU_ITEM_KINDS`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subtitle: String,
+    /// How far a [`MenuItemKind::Progress`] row is, 0 to 1; without one it
+    /// is indeterminate. Added within v1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fraction: Option<f64>,
 }
 
 fn is_zero(value: &u8) -> bool {
@@ -97,6 +113,8 @@ impl MenuItem {
             value: 0,
             copy: String::new(),
             show_applications: false,
+            subtitle: String::new(),
+            fraction: None,
         }
     }
 
@@ -122,6 +140,26 @@ impl MenuItem {
         }
     }
 
+    /// An on/off row. Choosing it reports the item; send the menu again
+    /// with the new state.
+    pub fn switch(id: &str, label: &str, on: bool) -> Self {
+        Self {
+            kind: MenuItemKind::Switch,
+            checked: on,
+            ..Self::action(id, label)
+        }
+    }
+
+    /// A progress bar at `fraction` (0 to 1), or an indeterminate one.
+    /// It reports nothing.
+    pub fn progress(id: &str, label: &str, fraction: Option<f64>) -> Self {
+        Self {
+            kind: MenuItemKind::Progress,
+            fraction,
+            ..Self::action(id, label)
+        }
+    }
+
     pub fn header(label: &str) -> Self {
         Self {
             kind: MenuItemKind::Header,
@@ -141,6 +179,12 @@ impl MenuItem {
         self
     }
 
+    /// A second line under the label.
+    pub fn with_subtitle(mut self, subtitle: &str) -> Self {
+        self.subtitle = subtitle.to_owned();
+        self
+    }
+
     /// Trailing detail text and icon.
     pub fn with_detail(mut self, detail: &str, icon: &str) -> Self {
         self.detail = detail.to_owned();
@@ -157,8 +201,6 @@ impl MenuItem {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MenuItemKind {
-    #[default]
-    Action,
     Check,
     Radio,
     Header,
@@ -172,6 +214,15 @@ pub enum MenuItemKind {
     Segment,
     /// A ring showing `value`; consecutive gauges share a row.
     Gauge,
+    /// An on/off row; `checked` is on.
+    Switch,
+    /// A progress bar at [`MenuItem::fraction`]; it reports nothing.
+    Progress,
+    /// A row to choose. Also what a kind this shell does not know
+    /// becomes, so its label is never lost.
+    #[default]
+    #[serde(other)]
+    Action,
 }
 
 /// One of the top bar's three boxes (GNOME's `Main.panel._leftBox`,
@@ -333,7 +384,14 @@ impl Request {
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Event {
     /// The answer to hello: the capabilities granted right now.
-    Welcome { api: u32, granted: Vec<Capability> },
+    /// `features` names the API 1 additions this shell draws
+    /// ([`FEATURES`]); a shell that predates the list sends none.
+    Welcome {
+        api: u32,
+        granted: Vec<Capability>,
+        #[serde(default)]
+        features: Vec<String>,
+    },
     /// An indicator or panel menu button was pressed, or a toggle's
     /// main button clicked (`active` is the state the user asked for).
     Activate {
@@ -692,6 +750,31 @@ mod tests {
             ),
             Err(DecodeError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn menu_item_kinds_round_trip_and_say_nothing_when_unused() {
+        let rows = [
+            MenuItem::switch("s", "Share", true).with_subtitle("3 devices"),
+            MenuItem::progress("p", "Copying", Some(0.25)),
+            MenuItem::progress("b", "Waiting", None),
+        ];
+        for row in rows {
+            let json = serde_json::to_string(&row).unwrap();
+            assert_eq!(serde_json::from_str::<MenuItem>(&json).unwrap(), row);
+        }
+        // An older shell sees exactly the row it always did.
+        let plain = serde_json::to_string(&MenuItem::action("a", "A")).unwrap();
+        assert!(!plain.contains("subtitle") && !plain.contains("fraction"));
+        // An older shell's welcome lists no features.
+        assert_eq!(
+            decode_event(br#"{"type":"welcome","api":1,"granted":[]}"#).unwrap(),
+            Event::Welcome {
+                api: 1,
+                granted: vec![],
+                features: vec![],
+            }
+        );
     }
 
     #[test]

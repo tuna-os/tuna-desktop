@@ -85,7 +85,11 @@ scripts/lib/tuna-close-dialog-compare target/gnome-reference target/tuna-parity 
 The last command compares the whole frame and the window's rectangle, and says
 so when the two sides placed the window differently. The
 `gnome-reference-capture` workflow runs all three with mode `close-dialog` and
-uploads the pair as `gnome51-close-dialog`. The pair has not been measured yet.
+uploads the pair as `gnome51-close-dialog`. When the Tuna Desktop
+side fails, its job annotation names the cause and the artifact holds
+`close-dialog-failure.png`. The pair has not been measured yet: in the first
+dispatched run (51186239284) the GNOME side was captured and the Tuna Desktop
+side failed.
 
 ### Hover-click pie timer and click-type chooser (P-A11Y-07)
 
@@ -102,10 +106,13 @@ scripts/tuna-gnome-reference --pointer-a11y
 scripts/tuna-pointer-a11y-reference
 ```
 
+When GNOME Shell exits non-zero after the capture's done marker, the first
+command keeps a complete record and prints a warning with the exit status.
 The second command rejects a partial or unanimated capture, writes
 `pointer-a11y-reference.json` to `tests/gnome-reference/` and prints it. The
-`gnome-reference-capture` workflow runs both with mode `pointer-a11y` and
-uploads the frames and the reference as `gnome51-pointer-a11y`. No capture has
+`gnome-reference-capture` workflow runs both with mode `pointer-a11y`,
+prints the reference as notices and in the step summary, and uploads it with
+the frames as `gnome51-pointer-a11y`. No capture has
 been committed or compared with Tuna Desktop yet.
 
 ### Shared capture conditions

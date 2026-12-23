@@ -11,9 +11,10 @@
 //!   and `EstimatedTimesChanged`. It is asked only while limits are enabled,
 //!   so a session without them never activates it.
 //!
-//! Everything is asynchronous and read only. Usage is not recorded here
-//! (`RecordUsage`), so what a daily limit's estimate says depends on what
-//! timerd already knows.
+//! While limits are on, the session's active time goes to timerd
+//! (`RecordUsage`), which a daily limit's estimate is computed from:
+//! [`crate::malcontent_usage`] decides what to report. Everything is
+//! asynchronous, except that shutdown flushes the last report to the bus.
 
 #[cfg(not(test))]
 use std::cell::RefCell;
@@ -25,6 +26,13 @@ use std::time::Duration;
 #[cfg(not(test))]
 use gio::prelude::*;
 
+#[cfg(not(test))]
+use crate::malcontent_usage::{
+    record_usage_args, EstimateTrigger, RecordNext, RecordReply, UsageRecorder, UsageSpan,
+    RECORD_TYPE,
+};
+#[cfg(not(test))]
+use crate::wellbeing::ClockSample;
 use crate::wellbeing::MalcontentTimerSnapshot;
 
 #[cfg(not(test))]
@@ -39,8 +47,6 @@ const TIMER: &str = "org.freedesktop.MalcontentTimer1";
 const TIMER_PATH: &str = "/org/freedesktop/MalcontentTimer1";
 #[cfg(not(test))]
 const TIMER_CHILD: &str = "org.freedesktop.MalcontentTimer1.Child";
-#[cfg(not(test))]
-const RECORD_TYPE: &str = "login-session";
 /// GDBus's own default: both services may have to be started first.
 #[cfg(not(test))]
 const TIMEOUT_MS: i32 = -1;
@@ -169,7 +175,7 @@ struct EstimateChange {
 
 /// The delay before the next try, given the failures in a row so far; counts
 /// this one.
-fn next_retry(failures: &mut u32) -> Duration {
+pub(crate) fn next_retry(failures: &mut u32) -> Duration {
     let delay = RETRY_FIRST.saturating_mul(2u32.saturating_pow(*failures));
     *failures = failures.saturating_add(1);
     delay.min(RETRY_MAX)
@@ -306,6 +312,9 @@ impl FeedState {
 #[cfg(not(test))]
 pub struct MalcontentFeed {
     state: RefCell<FeedState>,
+    usage: RefCell<UsageRecorder>,
+    /// Counts `RecordUsage` calls, so a retry can tell it is outdated.
+    record_calls: std::cell::Cell<u64>,
     bus: RefCell<Option<gio::DBusConnection>>,
     user_path: String,
     failure_logged: std::cell::Cell<bool>,
@@ -317,6 +326,8 @@ impl MalcontentFeed {
     pub fn start(apply: impl Fn(MalcontentTimerSnapshot) + 'static) -> Rc<Self> {
         let me = Rc::new(Self {
             state: RefCell::default(),
+            usage: RefCell::default(),
+            record_calls: std::cell::Cell::default(),
             bus: RefCell::default(),
             user_path: format!(
                 "/org/freedesktop/Accounts/User{}",
@@ -378,7 +389,7 @@ impl MalcontentFeed {
             "EstimatedTimesChanged",
             TIMER_PATH,
             None,
-            Self::read_estimate,
+            |me| me.read_estimate_for(EstimateTrigger::Announced),
         );
         let weak = Rc::downgrade(self);
         crate::services::watch_name(bus, ACCOUNTS, move |owned| {
@@ -436,6 +447,8 @@ impl MalcontentFeed {
                 }
             };
             let change = me.state.borrow_mut().finish_limits(request, reply);
+            let enabled = me.state.borrow().enabled();
+            me.usage.borrow_mut().set_limits(enabled);
             match change {
                 Some(LimitsChange::FetchEstimate) => me.read_estimate(),
                 Some(LimitsChange::Apply(snapshot)) => (me.apply)(snapshot),
@@ -454,12 +467,22 @@ impl MalcontentFeed {
     }
 
     fn read_estimate(self: &Rc<Self>) {
+        self.read_estimate_for(EstimateTrigger::Other);
+    }
+
+    fn read_estimate_for(self: &Rc<Self>, trigger: EstimateTrigger) {
         let Some(bus) = self.bus.borrow().clone() else {
             return;
         };
         let Some(request) = self.state.borrow_mut().begin_estimate() else {
             return;
         };
+        // Sent first, so timerd has it before the question. The answer is
+        // not waited for: a failed record must not hold up the estimate.
+        let batch = self.usage.borrow_mut().begin_record_for_estimate(trigger);
+        if let Some(batch) = batch {
+            self.record_usage(&bus, &batch);
+        }
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let reply = bus
@@ -515,6 +538,110 @@ impl MalcontentFeed {
         let current = |me: &Rc<Self>| me.state.borrow().estimate_request == request;
         if let Some(me) = weak.upgrade().filter(current) {
             me.read_estimate();
+        }
+    }
+
+    /// Take the wellbeing runtime's poll: report usage that is due, and ask
+    /// for the estimate again when the user is back.
+    pub fn usage_polled(self: &Rc<Self>, now: ClockSample, active: bool) {
+        let poll = self.usage.borrow_mut().poll(now, active);
+        if poll.resumed {
+            // Reports what is due first.
+            self.read_estimate();
+        } else if poll.send {
+            self.send_usage();
+        }
+    }
+
+    pub fn clock_switched(&self, now: ClockSample) {
+        self.usage.borrow_mut().clock_switched(now);
+    }
+
+    /// Queue the last report and flush it to the bus. timerd's answer is not
+    /// waited for.
+    pub fn shutdown(&self, now: ClockSample) {
+        let batch = self.usage.borrow_mut().shutdown(now);
+        let (Some(bus), Some(batch)) = (self.bus.borrow().clone(), batch) else {
+            return;
+        };
+        Self::call_record_usage(&bus, &batch, |_| {});
+        if let Err(e) = bus.flush_sync(gio::Cancellable::NONE) {
+            eprintln!("tuna-shell-gtk: wellbeing: the last usage record was not sent: {e}");
+        }
+    }
+
+    fn send_usage(self: &Rc<Self>) {
+        let Some(bus) = self.bus.borrow().clone() else {
+            return;
+        };
+        let batch = self.usage.borrow_mut().begin_record();
+        if let Some(batch) = batch {
+            self.record_usage(&bus, &batch);
+        }
+    }
+
+    /// Send a batch the recorder has just begun.
+    fn record_usage(self: &Rc<Self>, bus: &gio::DBusConnection, batch: &[UsageSpan]) {
+        let call = self.record_calls.get() + 1;
+        self.record_calls.set(call);
+        let weak = Rc::downgrade(self);
+        Self::call_record_usage(bus, batch, move |reply| {
+            if let Some(me) = weak.upgrade() {
+                me.usage_recorded(call, reply);
+            }
+        });
+    }
+
+    /// `call` rather than `call_future`: the message is queued at once, ahead
+    /// of whatever is sent next.
+    fn call_record_usage(
+        bus: &gio::DBusConnection,
+        batch: &[UsageSpan],
+        done: impl FnOnce(Result<glib::Variant, glib::Error>) + 'static,
+    ) {
+        bus.call(
+            Some(TIMER),
+            TIMER_PATH,
+            TIMER_CHILD,
+            "RecordUsage",
+            Some(&record_usage_args(batch)),
+            None,
+            gio::DBusCallFlags::NONE,
+            TIMEOUT_MS,
+            gio::Cancellable::NONE,
+            done,
+        );
+    }
+
+    fn usage_recorded(self: &Rc<Self>, call: u64, reply: Result<glib::Variant, glib::Error>) {
+        let outcome = match &reply {
+            Ok(_) => RecordReply::Accepted,
+            Err(e) => RecordReply::from_error(e),
+        };
+        let next = self.usage.borrow_mut().finish_record(outcome);
+        if let (Err(e), RecordReply::Invalid) = (&reply, outcome) {
+            eprintln!(
+                "tuna-shell-gtk: wellbeing: malcontent-timerd refused a usage record; dropping it: {e}"
+            );
+        }
+        match next {
+            RecordNext::Nothing => {}
+            RecordNext::SendMore => self.send_usage(),
+            RecordNext::Retry { delay, first } => {
+                if let (Err(e), true) = (&reply, first) {
+                    eprintln!(
+                        "tuna-shell-gtk: wellbeing: malcontent-timerd did not record usage; keeping it and trying again: {e}"
+                    );
+                }
+                let weak = Rc::downgrade(self);
+                glib::timeout_add_local_once(delay, move || {
+                    // A call made meanwhile has taken over.
+                    let current = |me: &Rc<Self>| me.record_calls.get() == call;
+                    if let Some(me) = weak.upgrade().filter(current) {
+                        me.send_usage();
+                    }
+                });
+            }
         }
     }
 

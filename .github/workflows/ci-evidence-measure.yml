@@ -1,6 +1,6 @@
 name: Measure CI evidence uploads
 
-# Read-only comparison of ci before and after a change (#2103, #2144). Run by hand:
+# Read-only comparison of ci before and after a change (#2103, #2144, #2057). Run by hand:
 # docs/ci-runners.md, "Measuring evidence uploads".
 on:
   workflow_dispatch:
@@ -24,6 +24,7 @@ on:
         options:
           - '2103'
           - '2144'
+          - '2057'
 
 # Two passes at once would share one hourly API request budget.
 concurrency:

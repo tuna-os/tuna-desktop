@@ -102,7 +102,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 
 | Shell to extension | When |
 |---|---|
-| `welcome {api, granted}` | after hello |
+| `welcome {api, granted, features}` | after hello; `features` names the API 1 additions this shell draws (`menu-item-kinds`), and an older shell sends none |
 | `activate {key, active}` | an indicator or menu button was pressed, or a toggle switched (`active` is the requested state) |
 | `menu-item {key, item, value}` | a menu row was chosen; only rows the extension drew are ever reported. `value` comes only from a slider |
 | `notification-action {id, action}` | a button on a notification the extension sent was pressed; only actions it sent on that `id` are reported, and a dismissal reports nothing |
@@ -119,12 +119,16 @@ starts with Activities and the center box with the clock). Without it the
 menu sits with the other extension items left of the tray. A changed
 placement moves the menu.
 Menu rows have `id`, `label`, `icon` and `kind`, plus `checked` and
-`sensitive`. The kinds:
+`sensitive`. A row's optional `subtitle` is a second, smaller line under
+its label, on action, check, radio, submenu, switch and progress rows. The
+kinds:
 
 | `kind` | Row |
 |---|---|
 | `action`, `check`, `radio` | A row to choose |
 | `header`, `separator` | A section label, a line |
+| `switch` | An on/off row, on when `checked`. Choosing it reports the item like any row and changes nothing by itself: send the menu again with the new state |
+| `progress` | The label over a progress bar at `fraction` (0 to 1); without a `fraction` the bar is indeterminate. It needs an `id` and reports nothing |
 | `submenu` | Opens in place onto the rows whose `parent` is its `id`, which must come after it. A submenu may hold one more level of submenus. It reports nothing |
 | `slider` | A slider at `value` (0 to 100); where it comes to rest is reported |
 | `segment` | Neighbouring segments are one row of linked toggle buttons; choosing one leaves the menu open |
@@ -132,8 +136,18 @@ Menu rows have `id`, `label`, `icon` and `kind`, plus `checked` and
 
 A row may also carry `copy` (needs `set-clipboard`) and
 `show_applications`, which opens the app grid when the user chooses the
-row. These kinds and fields were added within API 1: a shell that
-predates them rejects a menu that uses them.
+row. These kinds and fields were added within API 1. A shell draws a kind
+it does not know as an `action` row, so give every row but a header or
+separator an `id`. The first shell to do that is the one whose `welcome`
+lists the feature `menu-item-kinds`, which covers `subtitle`, `switch` and
+`progress`. A shell without the feature closes the connection on a kind it
+does not know and ignores `subtitle`, so send the new kinds only when the
+feature is there.
+
+A menu sent again with only the text, state or `sensitive` of its switch
+and progress rows changed is updated in place, so an open menu keeps its
+keyboard focus. Any other change, and a menu with a slider or segment,
+redraws its rows.
 Icons are themed icon names only, never paths or URIs. Text is plain
 (never markup), bounded, and free of control characters, line and paragraph separators and bidi controls. It holds on every path: the Extensions window shows manifest and fault text as plain text, and a fault never repeats bytes the process sent.
 
@@ -192,6 +206,23 @@ from. An extension that stops reading its events misses the heartbeat
 and is restarted. The sample, `crates/extension/src/bin/hello.rs`
 (`tuna-extension-hello`), shows an indicator, a toggle with a menu and a
 notification.
+
+#### Switch and progress rows
+
+`MenuItem::switch(id, label, on)`, `MenuItem::progress(id, label, fraction)`
+and `with_subtitle(text)` build the `menu-item-kinds` rows, and
+`Extension::has_feature` says whether the shell draws them:
+
+```rust
+use tuna_extension::protocol::{MenuItem, FEATURE_MENU_ITEM_KINDS};
+
+let mut items = vec![MenuItem::action("open", "Open").with_subtitle("In a window")];
+if ext.has_feature(FEATURE_MENU_ITEM_KINDS) {
+    items.push(MenuItem::switch("share", "Share", sharing));
+    // `None` while the size is unknown.
+    items.push(MenuItem::progress("copy", "Copying", Some(0.4)).with_subtitle("2 of 5"));
+}
+```
 
 #### Notification actions
 
@@ -648,7 +679,9 @@ Each page lists only keys the port reads.
   path.
 - Proof `G-EXTENSIONS` (`scripts/tuna-gtk-shell-proof`): in a nested
   session the sample is enabled through gsettings and draws its
-  indicator, which reacts to a press. It hides a tray item while it runs.
+  indicator, which reacts to a press. The switch row in its toggle's menu
+  is pressed: it turns on, and the progress row below it follows on the
+  same accessible objects. It hides a tray item while it runs.
   The sample is then killed (SIGKILL) and made to fail on every relaunch.
   The item comes back at once and stays while the restart budget runs
   out and the extension is turned off. After Restart from
