@@ -57,7 +57,8 @@ takes about a minute and needs `tuna-shell-gtk` built too. See
 | `src/panel.rs`, `overview.rs`, `popups.rs` | What is in them |
 | `adw::shell` in rune-adwaita | How it looks: sizes, colours and parts. Fix looks there |
 
-To work on both repositories at once, put this in `runa/.cargo/config.toml` (ignored by git):
+To work on both repositories at once, put this in a `config.toml` in a new folder
+`.cargo` inside `runa/` (ignored by git):
 
 ```toml
 [patch."https://github.com/hanthor/rune-adwaita"]
