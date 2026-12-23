@@ -1477,17 +1477,9 @@ grid_shown() {
 }
 # A grid drag starts once GTK sees the held pointer pass its threshold,
 # and pages and hints slide on GTK's clock: poll the shell's tree for
-# the state instead of sleeping. a11y_until dumps into $1 until the jq
-# filter $2 holds; a11y_settled until the jq expression $2 is non-empty
-# and unchanged across two dumps in a row. Both give up after ${3:-10} s.
-a11y_until() {
-    a11y_end=$(($(date +%s) + ${3:-10}))
-    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$1" 20 >/dev/null &&
-        jq -e "$2" "$1" >/dev/null 2>&1; do
-        [ "$(date +%s)" -lt "$a11y_end" ] || return 1
-        sleep 0.1
-    done
-}
+# the state instead of sleeping, with a11y_until or a11y_settled, which
+# dumps into $1 until the jq expression $2 is non-empty and unchanged
+# across two dumps in a row, or gives up after ${3:-10} s.
 a11y_settled() {
     a11y_end=$(($(date +%s) + ${3:-10}))
     a11y_last=""
