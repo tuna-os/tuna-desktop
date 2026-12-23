@@ -13442,10 +13442,7 @@ impl WindowManager {
         let keyboard = self.keyboard.clone()?;
         keyboard.with_xkb_state(state, |context| {
             let xkb = context.xkb().lock().ok()?;
-            // SAFETY: the borrowed state does not outlive the lock.
-            let locked = unsafe { xkb.state() }
-                .serialize_layout(smithay::input::keyboard::xkb::STATE_LAYOUT_LOCKED);
-            Some((locked, xkb.layouts().count() as u32))
+            Some((xkb.locked_layout().0, xkb.layouts().count() as u32))
         })
     }
 
