@@ -660,13 +660,23 @@ class Selection(unittest.TestCase):
 
     def test_accounts_portal_runs_the_lane_that_activates_it(self):
         # #1548: arch-package installs the package and starts the portal
-        # from its activation file; no other lane runs it.
+        # from its activation file.
         for path in ("crates/portal-accounts/src/service.rs",
                      "share/dbus-1/services/org.tunaos.portal.Accounts.service",
                      "share/systemd/user/tuna-portal-accounts.service"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn('arch-package', pr(path, run=run))
+
+    def test_accounts_portal_runs_its_sandboxed_app_proof(self):
+        # #1548: G-ACCOUNTS-* run the built portal in desktop-proofs.
+        for path in ("crates/portal-accounts/src/service.rs", "crates/portal-accounts/Cargo.toml"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    lanes = pr(path, run=run)
+                    self.assertIn('arch-package', lanes)
+                    self.assertIn('desktop-proofs', lanes)
+        self.assertEqual(pr("scripts/tuna-accounts-portal-proof"), ["desktop-proofs"])
 
     def test_package_suites_the_journey_job_runs_select_journey(self):
         for path in ("scripts/lib/installed-deb-proof-tests.py",
@@ -1560,6 +1570,16 @@ class WorkflowSync(unittest.TestCase):
                                  "${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}")
                 self.assertEqual(step["env"]["CARGO_TARGET_DIR"], steps[build]["env"]["CARGO_TARGET_DIR"])
         self.assertLessEqual({"app-content-shots", "scroll-proof-shots"}, set(m._upload_names(job)))
+
+    def test_the_accounts_portal_proof_reaches_the_ledger(self):
+        job = self.jobs["desktop-proofs"]
+        step = next(s for s in job["steps"] if "tuna-accounts-portal-proof" in str(s.get("run", "")))
+        self.assertIn("cargo build --locked -p tuna-portal-accounts", step["run"])
+        self.assertIn("accounts-portal", m._upload_names(job))
+        ledger = self.jobs["parity-ledger"]["steps"]
+        self.assertIn("accounts-portal", [s.get("with", {}).get("name") for s in ledger])
+        self.assertTrue(any("--assertions ledger-in/accounts-portal/assertions.txt" in str(s.get("run", ""))
+                            for s in ledger))
 
     def test_the_grid_cancel_comparison_starts_after_check(self):
         # Its admission requires this run attempt's check to have succeeded
