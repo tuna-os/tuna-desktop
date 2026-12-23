@@ -76,7 +76,7 @@ selects all five. The selection:
   `scripts/tuna-crate-boundaries`, which `check` runs): no
   proof lanes. The selector-owned documentation exceptions are
   `docs/nested-session.md` (`arch-package`), `docs/walkthrough*`
-  (`gtk-shell`) and `docs/parity-ledger.md` (`parity-ledger`), each plus the
+  (`gtk-shell`) and `docs/parity/*` (`parity-ledger`), each plus the
   lanes whose artifacts it needs. `scripts/ci-select-lanes` (`OWNED` and
   `NO_LANE`) is the authoritative, ordered mapping.
 - a lane's own proof script, reference fixtures or packaging: that lane
@@ -210,8 +210,9 @@ into `orca-speech-artifacts/greeter`; the gtk-shell job's Orca 46 cannot run it.
 The separate `gnome-orca-reference` workflow records GNOME 51's own Orca with
 `scripts/tuna-gnome-reference --orca`. What it said at each step, with the
 package versions, is in its `record` job log and check summary. The dash gate
-(`G-ORCA-SPEECH-DASH`) takes its string from there, and the calendar gate is
-to. The recording is a reference and qualifies nothing by itself.
+(`G-ORCA-SPEECH-DASH`) takes its string from there, and the calendar gate
+(`G-ORCA-SPEECH-CALENDAR`) is compared with it. The recording is a reference
+and qualifies nothing by itself.
 
 This factory revision includes the executable-mode fix from
 [`tunaos-packages#960`](https://github.com/tuna-os/tunaos-packages/pull/960).
@@ -984,7 +985,10 @@ Each proof job builds the workspace, runs the nested compositor on a
 private Xvfb (unless `DISPLAY` already works), drives it with real X input,
 and writes frames, logs, and usually an `assertions.txt` into the
 artifacts directory. A nonzero exit is a failure; the frames are for human
-review. CI shellchecks each script before running it.
+review. CI shellchecks each script before running it. The `scripts/lib/*.sh`
+libraries they source run in dash, so `scripts/tests/test_sh_syntax.py`
+(`check-scripts`) shellchecks each one as `sh` unless it has a bash shebang;
+`.shellcheckrc` allows `local`.
 
 Every nested proof that starts a private bus, AT-SPI bus, IBus, PipeWire,
 Xvfb or other helper daemons runs as one owned session in
@@ -2531,16 +2535,16 @@ scripts/tuna-ledger check --tests test-list.txt \
   --assertions vm-lane-artifacts/assertions.txt
 ```
 
-`scripts/tuna-ledger summary` prints status counts only.
+`scripts/tuna-ledger summary` prints status counts only, and
+`scripts/tuna-ledger table` prints every row as one table.
 
 The rule, from [the parity ledger](parity-ledger.md): a row is `pass` only
 when a test or recorded review compares Tuna Desktop against GNOME 51 baseline
 evidence, and `untested` is not a pass. The check fails when a row whose
 status starts with `pass` cites no test, when a cited `cargo:` test does
 not exist in the test list, when a cited `journey:` or `proof:` assertion
-is not recorded as passing, or when the table is malformed or repeats an
-ID. If your change renames or removes a test, update every ledger row that
-cites it in the same PR.
+is not recorded as passing, or when a row file is malformed. If your change
+renames or removes a test, update every ledger row that cites it in the same PR.
 
 ## Release screenshots
 
@@ -2578,9 +2582,9 @@ said, one `=== <step>` mark per step, and `image.txt` the package versions. The
 script prints both, keeps the speech as `spoken-report.txt`, and fails when a
 step is missing or Orca said nothing; it asserts no utterance. The
 `gnome-orca-reference` workflow runs it on demand and on pull requests that
-touch the recorder. The recording is the reference for `G-ORCA-SPEECH-DASH` in
-`scripts/tuna-orca-speech-proof` and for a future `G-ORCA-SPEECH-CALENDAR`
-gate there.
+touch the recorder. The recording is the reference for `G-ORCA-SPEECH-DASH` and
+`G-ORCA-SPEECH-CALENDAR` in `scripts/tuna-orca-speech-proof`; where the
+calendar differs from it, the gate's comment says so.
 
 `scripts/tuna-gnome-reference --swipe-motion` records GNOME 51's three-finger
 touchpad swipes on a host with podman (`tests/gnome-reference/swipe-motion.js`).
@@ -2595,9 +2599,10 @@ release's duration and target, and the settled state, with a frame per hold and
 per settled state. `scripts/tuna-swipe-motion-reference` distils it to
 `swipe-motion-reference.json` and rejects a failed or incomplete capture, a hold
 that never moved and a swipe that ended in the wrong place. The manual
-`gnome-motion-reference` workflow runs both and prints the distilled JSON in its
-log. No reference has been recorded yet and no gate compares Tuna Desktop with
-one.
+`gnome-motion-reference` workflow runs both, prints the distilled JSON in its
+log and also publishes it as a job notice (one per swipe if it is too long for a
+single notice) and in the step summary. No reference has been recorded yet and
+no gate compares Tuna Desktop with one.
 
 ## Rounded background blur parity
 
@@ -2667,8 +2672,9 @@ its own GTK shell (the frost runs above start none, `no-shell.sh`) at
 columns, changes the key live through dconf, and
 `scripts/lib/tuna-shell-blur.py` appends to `assertions.txt`
 (`shell-report.json`, `shell-<step>.png` for off, off-overview, on,
-overview, near, on-again, parts, parts-menu, dialog, dialog-off, osk,
-osk-off, osk-disabled, off-again, lock, lock-pipeline and lock-off):
+overview, near, on-again, parts, parts-menu, dialog, dialog-off,
+screenshot, screenshot-off, osk, osk-off, osk-disabled, off-again, lock,
+lock-pipeline and lock-off):
 
 - G-SHELL-BLUR-OFF: with the key unset, GNOME 51's default, no shell
   surface commits a blur region with the overview open or closed, the
@@ -2691,6 +2697,16 @@ osk-off, osk-disabled, off-again, lock, lock-pipeline and lock-off):
   with `popup blur-behind-dialogs false`, and the card keeps 4.5:1 for
   white text. The switch leaves the dialog showing with only its card's
   region (`blur-dialogs` is still on). Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-SCREENSHOT: Print opens the screenshot UI, which paints the
+  frozen screen in its own window, so GTK blurs it there and the gate
+  reads pixels alone (a `blur_region` is only recorded). In frame
+  `screenshot` the stripes in the panel's side padding, which holds no
+  glyph, are smooth (mean step under 16) and lighter than the opaque
+  panel, with 4.5:1 for white text, while the stripes beside the panel
+  stay sharp (over 64: the selection's shade halves them). In
+  `screenshot-off`, reopened with `popup blur-screenshot false`, the
+  panel is flat and opaque. Its judge is unit-tested by
   `scripts/lib/tuna-shell-blur-tests.py`.
 - G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a tap into a GTK
   entry (`GTK_DEBUG=touch-ui`: GTK 4.24 does not ask for the keyboard on a
