@@ -35,6 +35,12 @@ The installed-image proof of rows the nested session already passes:
                                 true, in step with the compositor's own state
   V-NIGHT-LIGHT        P-DS-01 an installed framebuffer's 2700 K Night Light
                                 pixels against GNOME 51's colord reference
+  V-BACKGROUND-COLORS  P-ST-11 the desktop background's primary-color,
+                                secondary-color and color-shading-type on
+                                framebuffer pixels of an empty workspace:
+                                hidden by the image's own opaque picture, then
+                                solid, horizontal and vertical without one,
+                                repainted live; every original is restored
   V-CLOSE-DIALOG       P-WM-11 a Wayland window that answers its pings gets no
                                 "not responding" dialog; held with SIGSTOP it
                                 does, Wait hides it and leaves the app, it
@@ -52,6 +58,7 @@ import importlib.machinery
 import importlib.util
 import os
 import secrets
+import sys
 import threading
 import time
 
@@ -66,7 +73,7 @@ _PIXELS = importlib.util.module_from_spec(_PIXELS_SPEC)
 _PIXELS_LOADER.exec_module(_PIXELS)
 
 GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-MOTION-POLICY",
-         "V-TRAY", "V-A11Y-CLIENT", "V-NIGHT-LIGHT", "V-CLOSE-DIALOG")
+         "V-TRAY", "V-A11Y-CLIENT", "V-NIGHT-LIGHT", "V-BACKGROUND-COLORS", "V-CLOSE-DIALOG")
 WIDTH, HEIGHT = 1280, 800
 # GNOME Shell 51 windowManager.js MINIMIZE_WINDOW_ANIMATION_TIME.
 MINIMIZE_MS = 400
@@ -79,6 +86,16 @@ INSTANT_WATCH_SECONDS = 3
 CHECK_ALIVE_SECONDS = 5
 CLOSE_DIALOG_LAYER = "tuna-close-dialog"
 FORCE_QUIT, WAIT = "Force Quit", "Wait"
+WORKSPACE_POPUP_LAYER = "tuna-workspace-popup"
+# V-BACKGROUND-COLORS: where it samples, and the nested G-WALLPAPER-COLORS'
+# tolerance, which covers a sample's distance from its gradient stop.
+CORNERS = ("upper-left", "bottom-left", "bottom-right")
+COLOR_TOLERANCE, SAME_TOLERANCE = 40, 6
+# A wallpaper change repaints asynchronously, over a 1 s crossfade.
+REPAINT_SECONDS, CROSSFADE_SECONDS = 20, 2
+RED, BLUE, YELLOW = (255, 0, 0), (0, 0, 255), (255, 255, 0)
+BACKGROUND_KEYS = ("primary-color", "secondary-color", "color-shading-type", "picture-uri", "picture-uri-dark",
+                   "picture-options")
 TRAY_TITLE, TRAY_ROW = "Tuna Desktop Tray Probe", "Open Probe"
 
 
@@ -379,6 +396,44 @@ class _PixelFrame:
         return tuple(self.pixels[offset:offset + 3])
 
 
+def near_color(pixel, want, tolerance):
+    return all(abs(a - b) <= tolerance for a, b in zip(pixel, want))
+
+
+def background_problems(seen, want, tolerance):
+    """Each sampled point's pixel against the colour it should show."""
+    return [f"{name} is {seen[name]}, not within {tolerance} of {want[name]}"
+            for name in want if not near_color(seen[name], want[name], tolerance)]
+
+
+def clear_point(scene, columns, rows):
+    """The first point of `columns` x `rows` where only the desktop is drawn:
+    40 px clear of every window of the active workspace (its shadow), and
+    clear of the pointer and of every layer surface but one that covers the
+    whole output, which draws nothing on an idle desktop."""
+    output = primary_output(scene)["rect"]
+    covers = [(window["rect"], 40) for window in scene.get("windows") or []
+              if window.get("workspace") in (None, scene.get("active_workspace"))]
+    covers += [(layer["rect"], 8) for layer in scene.get("layers") or [] if not contains(layer["rect"], output)]
+    if scene.get("pointer_position"):
+        covers.append(([*scene["pointer_position"], 1, 1], 40))
+    grown = [(x - pad, y - pad, w + 2 * pad, h + 2 * pad) for (x, y, w, h), pad in covers]
+    for x in columns:
+        for y in rows:
+            if inside((x, y), output) and not any(inside((x, y), rect) for rect in grown):
+                return (x, y)
+    raise GateError(f"no desktop point is clear of {[rect for rect, _ in covers]}")
+
+
+def corner_points(scene):
+    """A desktop point in three corners, each within a tenth of the output of
+    its edges: enough to tell a horizontal gradient from a vertical one."""
+    left, right = range(10, 120, 10), range(WIDTH - 10, WIDTH - 120, -10)
+    top, bottom = range(42, 112, 10), range(HEIGHT - 10, HEIGHT - 80, -10)
+    return {"upper-left": clear_point(scene, left, top), "bottom-left": clear_point(scene, left, bottom),
+            "bottom-right": clear_point(scene, right, bottom)}
+
+
 def night_light_pixel_problems(neutral, warm, regions, *, kelvin=2700, tolerance=3):
     """Compare installed window and cursor pixels with GNOME 51's reference."""
     if neutral[:2] != warm[:2]:
@@ -631,6 +686,48 @@ class Gates:
             {"type": "abs", "data": {"axis": "x", "value": int(x * 32767 / WIDTH)}},
             {"type": "abs", "data": {"axis": "y", "value": int(y * 32767 / HEIGHT)}}])
         time.sleep(0.15)
+
+    def pixels(self, label, points):
+        """A fresh frame's pixel at each named point."""
+        image = self.frame(label)
+        if tuple(image[:2]) != (WIDTH, HEIGHT):
+            raise GateError(f"the framebuffer is {image[:2]}, not {(WIDTH, HEIGHT)}")
+        frame = _PixelFrame(image)
+        return {name: frame.getpixel(point) for name, point in points.items()}
+
+    def set_appearance(self, **values):
+        """Background or interface keys, `_` for `-`, one after another."""
+        for key, value in values.items():
+            self.guest("gates-appearance", "set", key.replace("_", "-"), value)
+
+    def to_workspace(self, target):
+        """Super+Page keys, one workspace at a time, until `target` is active
+        and the switcher popup has gone."""
+        while (active := self.state()["scene"]["active_workspace"]) != target:
+            step = active + (1 if target > active else -1)
+            self.qmp.keys("meta_l", "pgdn" if target > active else "pgup")
+            self.wait(lambda v, step=step: v["scene"]["active_workspace"] == step, 10,
+                      f"Super+Page keys did not reach workspace {step}")
+        return self.popup_gone()
+
+    def popup_gone(self):
+        return self.wait(lambda v: not any(layer.get("namespace") == WORKSPACE_POPUP_LAYER
+                                           for layer in v["scene"].get("layers") or []), 10,
+                         "the workspace switcher popup stayed")
+
+    def unwind(self, *steps):
+        """Every cleanup step, whatever the ones before it did. For `finally`:
+        a failed step fails the gate, but never hides the gate's own failure."""
+        primary, errors = sys.exc_info()[1], []
+        for step in steps:
+            try:
+                step()
+            except Exception as error:  # noqa: BLE001 - the steps after it still run
+                errors.append(f"{type(error).__name__}: {error}")
+        if errors:
+            self.log.append({"action": "unwind", "errors": errors, "t": time.time()})
+            if primary is None:
+                raise GateError("cleanup failed: " + "; ".join(errors))
 
     def gate(self, name, body, *args):
         try:
@@ -1074,6 +1171,72 @@ class Gates:
                 if cursor_moved:
                     self.move(1200, 780)
 
+    # ---- V-BACKGROUND-COLORS --------------------------------------------
+    def background_colors(self):
+        """The nested G-WALLPAPER-COLORS on the installed session. Windows
+        cover the first workspace (the maximized bystander, the lifecycle's
+        own), so it samples on the first empty one."""
+        original = self.guest("gates-appearance", "get")
+        scene = self.state()["scene"]
+        home = scene["active_workspace"]
+        used = {window.get("workspace") for window in scene["windows"]}
+        empty = next(n for n in range(home, home + len(used) + 1) if n not in used)
+        evidence = {"original": original}
+
+        def painted(label, want, message, tolerance=COLOR_TOLERANCE):
+            deadline = time.monotonic() + REPAINT_SECONDS
+            while True:
+                seen = evidence[label] = self.pixels(f"background-{label}", points)
+                problems = background_problems(seen, want, tolerance)
+                if not problems:
+                    return seen
+                if time.monotonic() >= deadline:
+                    raise GateError(f"{message}: " + "; ".join(problems))
+                time.sleep(0.5)
+
+        def unchanged(label, before, message):
+            # Nothing should repaint: leave a wrong one its crossfade to show.
+            time.sleep(CROSSFADE_SECONDS)
+            seen = evidence[label] = self.pixels(f"background-{label}", points)
+            problems = background_problems(seen, before, SAME_TOLERANCE)
+            if problems:
+                raise GateError(f"{message}: " + "; ".join(problems))
+
+        def corners(upper_left, bottom_left, bottom_right):
+            return dict(zip(CORNERS, (upper_left, bottom_left, bottom_right)))
+        try:
+            points = evidence["points"] = corner_points(self.to_workspace(empty)["scene"])
+            time.sleep(1)  # the switch's slide and the popup's fade
+            first = evidence["picture"] = self.pixels("background-picture", points)
+            try:
+                self.set_appearance(primary_color="#ff00ff")
+                unchanged("picture-over-primary", first, "primary-color showed over the image's opaque picture")
+                self.set_appearance(color_shading_type="solid", primary_color="#ff0000", picture_options="none")
+                solid = painted("solid", corners(RED, RED, RED), "solid shading did not paint primary-color red")
+                self.set_appearance(secondary_color="#00ff00")
+                unchanged("solid-secondary", solid, "secondary-color changed a solid background")
+                self.set_appearance(primary_color="#ffff00")
+                painted("solid-primary", corners(YELLOW, YELLOW, YELLOW),
+                        "a live primary-color change did not repaint yellow")
+                self.set_appearance(primary_color="#ff0000", secondary_color="#0000ff",
+                                    color_shading_type="horizontal")
+                painted("horizontal", corners(RED, RED, BLUE),
+                        "horizontal shading did not run red to blue from left to right")
+                self.set_appearance(color_shading_type="vertical")
+                painted("vertical", corners(RED, BLUE, BLUE),
+                        "vertical shading did not run red to blue from top to bottom")
+            finally:
+                self.unwind(*[lambda key=key: self.guest("gates-appearance", "set", key, original[key])
+                              for key in BACKGROUND_KEYS])
+            painted("restored", first, "restoring the settings did not bring the first picture back", SAME_TOLERANCE)
+        finally:
+            self.save("background-colors.json", evidence)
+            self.unwind(lambda: self.to_workspace(home))
+        return ("on the installed framebuffer the image's opaque picture hides primary-color; without a picture, solid "
+                "shading paints primary-color and ignores secondary-color, a live primary-color change repaints, "
+                "horizontal and vertical shading run between the two colours on their own axis, and restoring the "
+                "settings brings the first picture back (desktop-gates/background-*.png, background-colors.json)")
+
     # ---- V-CLOSE-DIALOG -------------------------------------------------
     def close_dialog(self):
         """G-CLOSE-DIALOG on the installed session. GTK answers pings from its
@@ -1232,6 +1395,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-TRAY", gates.tray)
         gates.gate("V-A11Y-CLIENT", gates.a11y_client)
         gates.gate("V-NIGHT-LIGHT", gates.night_light)
+        gates.gate("V-BACKGROUND-COLORS", gates.background_colors)
         gates.gate("V-CLOSE-DIALOG", gates.close_dialog)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
