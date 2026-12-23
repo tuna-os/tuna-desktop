@@ -52,22 +52,23 @@ with the GTK shell as the reference. Results are in [parity.md](../spec/runa/par
 
 Works better than ADR 0018 expected:
 
-- **Looks.** Of the 18 elements measured, 14 differ from the GTK shell in under 2.5% of pixels, and
-  the worst in 6.3%. What's left is mostly the edges of letters.
+- **Looks.** Of the 23 elements measured, 18 differ from the GTK shell in under 2.5% of pixels, and
+  the worst in 5.7%. What's left is mostly the edges of letters.
 - **Menus from the bar.** Rune can't open them, but a patch to it does. It is kept in rune-adwaita.
-- **Accessibility tree.** `tuna-agent` finds and presses the bar's, overview's and dash's controls
-  by role and name.
+- **Accessibility tree.** Everything, open menus included, can be found and pressed by role and
+  name (`runa/accessible`). Orca itself wasn't tried.
+- **Lock screen.** Rune has a client for it. A crash leaves the session locked (`runa/locks`).
 
 Still in the way:
 
 - **Vulkan is required.** There is no fallback for layer surfaces on Linux. Everything here was
-  drawn by Mesa's software Vulkan; no real GPU was tried.
-- **Open menus are missing from the accessibility tree**, so a screen reader can't use them.
+  drawn by Mesa's software Vulkan; no real GPU was tried yet
+  ([how to](../spec/runa/gpu.md)).
 - **Rune has no releases and takes no pull requests.** The popup patch has to be carried.
 - **Icons with text in them are drawn without it**, so XTerm's, which is only text, is blank.
-- **No lock screen**, so it can't be a real session yet. That work needs its own review.
+- **The lock screen needs a security review** before Runa can be a real session.
 
-Not measured: memory, start-up time, frame times, HiDPI, more than one monitor, Orca, IBus.
+Not measured: frame times, Orca, IBus, and memory and start-up time on a real GPU.
 
 ## Alternatives
 
@@ -78,8 +79,8 @@ Not measured: memory, start-up time, frame times, HiDPI, more than one monitor, 
 
 ## Open questions
 
-1. Is this worth taking past a proof of concept? Suggested bar: it unlocks a session, open menus
-   can be read by Orca, it runs without a Vulkan driver, and its memory and frame times on real
+1. Is this worth taking past a proof of concept? Suggested bar: its lock screen passes a review, Orca
+   can read its menus, it runs without a Vulkan driver, and its memory and frame times on real
    hardware are no worse than the GTK shell's.
 2. Who carries the popup patch if Rune doesn't take it?
 3. If it does go on, does it live here, or in a repository of its own?

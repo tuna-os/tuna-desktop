@@ -182,6 +182,16 @@ class Capture:
         time.sleep(6)
         self.click(CLOCK)
         self.shot("09-calendar-with-notification")
+        self.key("Escape")
+        self.key("super+l")
+        self.until("locked", lambda s: s["locked"])
+        time.sleep(1.5)
+        # The first one after locking only lights the screen.
+        self.park()
+        self.run("xdotool", "mousemove_relative", "--", "-3", "0")
+        self.shot("23-lock", 1)
+        self.key("o")
+        self.shot("24-lock-question", 1)
 
     def layer_right_end(self, namespace):
         """The middle of a dash's last item, Show Apps."""

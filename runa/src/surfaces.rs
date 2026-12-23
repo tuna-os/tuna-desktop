@@ -15,6 +15,7 @@ use tuna_shell_control::{
 
 use crate::core;
 use crate::dialogs::{self, Run};
+use crate::lock::Locker;
 use crate::overview::{self, Dash, Grid, Search};
 use crate::panel::{self, Panel};
 use crate::popups::{self, Popup};
@@ -203,6 +204,7 @@ pub fn run() {
     });
     bar.show();
 
+    let locker = Locker::new(&mut app, &cmds);
     let keys = || OverlayOptions {
         keys: KeyPolicy::Exclusive,
         ..regions()
@@ -392,6 +394,7 @@ pub fn run() {
         grid.handle.resize((s.screen.0, height.max(140.0)));
         grid.set(open && s.app_grid && !s.searching);
 
+        locker.set(&s);
         let next = s.clone();
         dash.handle.update(move |v: &mut Dash, _| v.session = next);
         dash.handle.resize(overview::dash_size(&s));

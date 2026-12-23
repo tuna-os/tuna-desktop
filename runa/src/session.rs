@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use rune::Pixels;
-use tuna_shell_control::{PreviewInfo, WindowAction};
+use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
+use tuna_shell_control::{PreviewInfo, Secret, WindowAction};
 
 use crate::services::Ask;
 
@@ -122,11 +123,60 @@ pub struct Toggles {
     pub do_not_disturb: Option<bool>,
 }
 
+/// What the lock screen shows. Never what is typed there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LockView {
+    /// The question is up, in place of the clock.
+    pub prompt: bool,
+    pub time: String,
+    pub date: String,
+    /// The user's.
+    pub name: String,
+    /// Says how to go on, once nobody has done anything for a while.
+    pub hint: bool,
+    /// What is asked for, such as "Password".
+    pub question: String,
+    /// The answer isn't to be seen.
+    pub secret: bool,
+    /// It takes an answer now.
+    pub open: bool,
+    /// There is an earlier question to go back to.
+    pub back: bool,
+    /// Something to read, and whether it is a problem.
+    pub message: Option<(String, bool)>,
+    /// Asked by other means than typing.
+    pub ask: Option<Pick>,
+    /// Counts how often what was typed had to go, and answers were wrong.
+    pub clears: u32,
+    pub wiggles: u32,
+}
+
+impl Default for LockView {
+    fn default() -> Self {
+        Self {
+            prompt: false,
+            time: String::new(),
+            date: String::new(),
+            name: String::new(),
+            hint: false,
+            question: DEFAULT_QUESTION.into(),
+            secret: true,
+            open: true,
+            back: false,
+            message: None,
+            ask: None,
+            clears: 0,
+            wiggles: 0,
+        }
+    }
+}
+
 /// One consistent view of the session.
 #[derive(Clone, Default)]
 pub struct Session {
     pub connected: bool,
     pub locked: bool,
+    pub lock: LockView,
     pub clock: String,
     pub windows: Vec<Window>,
     pub workspaces: Vec<u32>,
@@ -353,6 +403,18 @@ pub enum OpenMenu {
 /// What a surface asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
+    /// Asks for the password, or what else unlocks the session. True when something was typed to
+    /// get there.
+    ShowPrompt(bool),
+    /// Whether there is anything in the field of the lock screen.
+    PromptTyped(bool),
+    /// Prints as redacted.
+    Answer(Secret),
+    /// Picks something the lock screen offers.
+    Choose(String),
+    ClosePrompt,
+    /// The lock screen was refused or taken away while the session is still locked.
+    LockAgain,
     /// Monitors came or went, and took the surfaces on them along.
     Displays,
     ToggleOverview,

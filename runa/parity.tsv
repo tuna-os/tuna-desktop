@@ -20,3 +20,5 @@ message-in-menu	09-calendar-with-notification	265,40,430,120	=	8.7
 window-menu	20-window-menu	0,0,1280,800	=	1.8
 run-a-command	21-run	380,280,520,240	=	1.6
 log-out	22-log-out	380,280,520,240	=	3.6
+lock	23-lock	0,0,1280,800	=	0.9
+lock-question	24-lock-question	380,190,520,360	=	1.2

@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Measure Runa and Tuna Desktop's GTK shell on a real GPU.
+
+Usage: runa/gpu GTK_BIN_DIR RUNA_BINARY [--out DIR] [--scales 1,2] [--allow-software]
+
+The other checks draw with the CPU, under Xvfb. Here tuna-agent's X server is an
+Xwayland inside a headless sway on the GPU, so the compositor and both shells use
+the graphics driver, while the input and the states stay the same. No monitor is
+needed. Without a GPU this fails, unless --allow-software is given (to try the
+script itself: its numbers then say nothing).
+
+For each shell and scale: the time until it is ready, its memory, the CPU and GPU
+time it and the compositor take while idle and for ten openings and closings of
+the overview, and screenshots. DIR gets report.md and report.json. Use release
+builds. Needs sway, Xwayland, vulkan-tools and what tuna-agent needs.
+"""
+import argparse
+import contextlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from tuna_agent.session import Session  # noqa: E402
+
+SIZE = (1920, 1080)
+IDLE = 10
+ROUNDS = 10
+TICK = os.sysconf("SC_CLK_TCK")
+
+# tuna-agent takes its programs from one directory, and asks Mesa for software
+# rendering, which this takes back.
+XSERVER = """#!/bin/bash
+# Stands in for Xvfb: Xwayland as a window that fills a headless sway.
+fd= size=1920x1080 display=
+while [ $# -gt 0 ]; do
+    case $1 in
+        -displayfd) fd=$2; shift ;;
+        -screen) size=${3%x*}; shift 2 ;;
+        :*) display=$1 ;;
+    esac
+    shift
+done
+unset LIBGL_ALWAYS_SOFTWARE DISPLAY
+export XDG_RUNTIME_DIR=$(mktemp -d)
+printf 'output HEADLESS-1 resolution %s position 0,0\\ndefault_border none\\n' "$size" >"$XDG_RUNTIME_DIR/config"
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$XDG_RUNTIME_DIR/config" &
+trap 'kill $(jobs -p) 2>/dev/null; wait; rm -rf "$XDG_RUNTIME_DIR"' EXIT TERM INT
+for _ in {1..100}; do
+    socket=$(cd "$XDG_RUNTIME_DIR" && ls wayland-* 2>/dev/null | grep -v lock | head -1)
+    [ -n "$socket" ] && break
+    sleep 0.1
+done
+WAYLAND_DISPLAY=$socket Xwayland $display -geometry "$size" -displayfd "$fd" -nolisten tcp &
+wait -n
+"""
+PROGRAM = """#!/bin/bash
+unset LIBGL_ALWAYS_SOFTWARE
+exec {} "$@"
+"""
+
+
+def vulkan_devices():
+    """(name, driver, is a real GPU) of each."""
+    text = subprocess.run(["vulkaninfo", "--summary"], capture_output=True, text=True).stdout
+    for part in text.split("GPU")[1:]:
+        found = dict(re.findall(r"(\w+)\s+= (.+)", part))
+        if "deviceName" in found:
+            driver = f"{found.get('driverName', '?')} {found.get('driverInfo', '')}".strip()
+            yield found["deviceName"], driver, "CPU" not in found.get("deviceType", "")
+
+
+class Process:
+    def __init__(self, session, program):
+        self.dir = next(
+            p for p in Path("/proc").iterdir()
+            if p.name.isdigit() and self.runs(p, program, str(session.dir).encode()))
+
+    @staticmethod
+    def runs(proc, program, session):
+        with contextlib.suppress(OSError):
+            return Path(os.readlink(proc / "exe")) == program and session in (proc / "environ").read_bytes()
+        return False
+
+    def pss(self):
+        """MiB, with a fair share of what it has in common with others."""
+        found = re.search(r"^Pss:\s+(\d+)", (self.dir / "smaps_rollup").read_text(), re.M)
+        return int(found[1]) / 1024
+
+    def cpu(self):
+        """Seconds so far."""
+        fields = (self.dir / "stat").read_text().rpartition(")")[2].split()
+        return (int(fields[11]) + int(fields[12])) / TICK
+
+    def gpu(self):
+        """Seconds so far on the graphics engine, for drivers that tell (amdgpu, i915, xe)."""
+        clients = {}
+        for path in (self.dir / "fdinfo").iterdir():
+            with contextlib.suppress(OSError):
+                info = dict(re.findall(r"^(drm-[\w-]+):\s+(\S+)", path.read_text(), re.M))
+                busy = info.get("drm-engine-gfx") or info.get("drm-engine-render")
+                if busy:
+                    clients[info.get("drm-client-id")] = int(busy)
+        return sum(clients.values()) / 1e9 if clients else None
+
+    def driver(self):
+        """What it draws with, by the libraries it has loaded."""
+        maps = (self.dir / "maps").read_text()
+        names = {"libvulkan_radeon": "radv", "libGLX_nvidia": "nvidia", "libEGL_nvidia": "nvidia",
+                 "libnvidia-glcore": "nvidia", "libnvidia-eglcore": "nvidia",
+                 "libvulkan_intel": "anv", "libvulkan_lvp": "lavapipe"}
+        found = {name for library, name in names.items() if library in maps}
+        nodes = {os.readlink(fd) for fd in self.fds() if "/dev/dri/" in os.readlink(fd)}
+        return ", ".join(sorted(found | nodes)) or "software"
+
+    def fds(self):
+        for fd in (self.dir / "fd").iterdir():
+            with contextlib.suppress(OSError):
+                os.readlink(fd)
+                yield fd
+
+
+def used(processes, work):
+    """What `work` costs each process, in seconds."""
+    before = {name: (p.cpu(), p.gpu()) for name, p in processes.items()}
+    start = time.monotonic()
+    work()
+    cost = {"seconds": round(time.monotonic() - start, 2)}
+    for name, process in processes.items():
+        cpu, gpu = before[name]
+        cost[f"{name}_cpu"] = round(process.cpu() - cpu, 2)
+        cost[f"{name}_gpu"] = None if gpu is None else round((process.gpu() or 0) - gpu, 3)
+    return cost
+
+
+def measure(name, compositor, shell, scale, out):
+    with tempfile.TemporaryDirectory() as bins:
+        bins = Path(bins)
+        for program, text in (("Xvfb", XSERVER), ("tuna-compositor", PROGRAM.format(compositor)),
+                              ("tuna-shell-gtk", PROGRAM.format(shell))):
+            (bins / program).write_text(text)
+            (bins / program).chmod(0o755)
+        with contextlib.suppress(Exception):
+            Session.attach(f"gpu-{name}").stop()
+        start = time.monotonic()
+        session = Session.start(f"gpu-{name}", SIZE, bins, scale=scale)
+        try:
+            result = {"shell": name, "scale": scale, "ready": round(time.monotonic() - start, 2)}
+            processes = {"shell": Process(session, shell), "compositor": Process(session, compositor)}
+
+            def key(*keys):
+                session.run(["xdotool", "key", *keys], check=True)
+
+            def shot(state):
+                time.sleep(1.5)
+                session.run(["scrot", "-o", str(out / f"{name}-{scale}x-{state}.png")], check=True)
+
+            session.run(["xdotool", "mousemove", str(SIZE[0] - 4), str(SIZE[1] - 4)], check=True)
+            shot("desktop")
+            key("super")
+            shot("overview")
+            key("super")
+            session.run(["xdotool", "mousemove", str(SIZE[0] - 30), "16", "click", "1"], check=True)
+            shot("quick-settings")
+            key("Escape")
+            time.sleep(3)
+            result["idle"] = used(processes, lambda: time.sleep(IDLE))
+
+            def overview():
+                for _ in range(2 * ROUNDS):
+                    key("super")
+                    time.sleep(0.6)
+
+            result["overview"] = used(processes, overview)
+            for part, process in processes.items():
+                result[f"{part}_mib"] = round(process.pss(), 1)
+                result[f"{part}_driver"] = process.driver()
+            return result
+        finally:
+            log = session.dir / "session.log"
+            with contextlib.suppress(OSError):
+                shutil.copy(log, out / f"{name}-{scale}x.log")
+            session.stop()
+
+
+def table(devices, results):
+    lines = ["# Runa on a GPU", ""]
+    lines += [f"- {device} ({driver}){'' if real else ': draws with the CPU'}"
+              for device, driver, real in devices]
+    lines += ["", f"{SIZE[0]}x{SIZE[1]}. Idle is {IDLE} s, the overview {ROUNDS} openings and closings. "
+              "Seconds of CPU / GPU; a dash where the driver doesn't tell.", "",
+              "| Shell | Scale | Ready | Shell memory | Shell, idle | Compositor, idle "
+              "| Shell, overview | Compositor, overview | Shell draws with |",
+              "|---|---|---|---|---|---|---|---|---|"]
+
+    def cost(result, when, part):
+        gpu = result[when][f"{part}_gpu"]
+        return f"{result[when][f'{part}_cpu']} / {'–' if gpu is None else gpu}"
+
+    for r in results:
+        costs = " | ".join(cost(r, when, part) for when in ("idle", "overview")
+                           for part in ("shell", "compositor"))
+        lines.append(f"| {r['shell']} | {r['scale']} | {r['ready']} s | {r['shell_mib']} MiB "
+                     f"| {costs} | {r['shell_driver']} |")
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("gtk", type=Path)
+    parser.add_argument("runa", type=Path)
+    parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parent / "target/gpu")
+    parser.add_argument("--scales", default="1,2")
+    parser.add_argument("--allow-software", action="store_true")
+    args = parser.parse_args()
+    devices = list(vulkan_devices())
+    if not args.allow_software and not any(real for _, _, real in devices):
+        sys.exit(f"gpu: no Vulkan driver for a GPU here, only {devices}")
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    compositor = (args.gtk / "tuna-compositor").resolve(strict=True)
+    shells = {"gtk": (args.gtk / "tuna-shell-gtk").resolve(strict=True),
+              "runa": args.runa.resolve(strict=True)}
+    results, failures = [], []
+    for scale in map(float, args.scales.split(",")):
+        for name, shell in shells.items():
+            try:
+                result = measure(name, compositor, shell, scale, out)
+            except Exception as error:  # the others still say something
+                failures.append(f"{name} at {scale}: {error!r}")
+                continue
+            results.append(result)
+            if not args.allow_software and result["shell_driver"] in ("software", "lavapipe"):
+                if name == "runa":
+                    failures.append(f"runa at {scale} drew with the CPU")
+    (out / "report.json").write_text(json.dumps({"devices": devices, "results": results}, indent=1))
+    (out / "report.md").write_text(table(devices, results))
+    print(table(devices, results))
+    for failure in failures:
+        print(f"gpu: {failure}", file=sys.stderr)
+    return bool(failures)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

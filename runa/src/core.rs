@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 use tuna_shell_control::gsettings::{self, settings};
-use tuna_shell_control::{CloseDialogResponse, WindowAction};
+use tuna_shell_control::{CloseDialogResponse, CommandStatus, WindowAction};
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
     CloseDialogRequest, ControlClient, ControlError, Handled, WindowMenuRequest,
@@ -19,13 +19,15 @@ use tuna_shell_host::intake::NotificationBus;
 use tuna_shell_host::notification_policy::GioPolicyStore;
 use tuna_shell_host::notifications::{Notification, NotificationCenter, Urgency};
 
+use crate::auth::{Auth, Timers};
 use crate::clock::{self, ClockSettings};
 use crate::commands;
+use crate::logic::{self, ClockFormat};
 use crate::power::{self, EndSession, Wanted};
 use crate::services::Services;
 use crate::session::{
-    App, Battery, Cmd, Dialog, Level, Notice, Osd, PowerAction, RunCommand, Session, Stuck,
-    Toggles, Window, WindowMenu, WindowRow, match_app,
+    App, Battery, Cmd, Dialog, Level, LockView, Notice, Osd, PowerAction, RunCommand, Session,
+    Stuck, Toggles, Window, WindowMenu, WindowRow, match_app,
 };
 use crate::shortcuts::{self, Does, Shortcuts};
 
@@ -34,6 +36,10 @@ use crate::shortcuts::{self, Does, Shortcuts};
 const BANNER_TIMEOUT: Duration = Duration::from_millis(4000);
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
 const WORKSPACE_TIMEOUT: Duration = Duration::from_millis(600);
+
+/// How long the lock screen's clock is alone, and until a refused lock is asked for again.
+const HINT: Duration = Duration::from_secs(4);
+const LOCK_AGAIN: Duration = Duration::from_millis(500);
 
 /// `NotificationClosed` reasons.
 const EXPIRED: u32 = 1;
@@ -111,6 +117,8 @@ struct Core {
     /// Windows that don't answer, the last one on top.
     stuck: Vec<CloseDialogRequest>,
     keys: Shortcuts,
+    auth: Auth,
+    hint_timer: Option<glib::SourceId>,
 }
 
 type Shared = Rc<RefCell<Core>>;
@@ -166,6 +174,8 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         display_timer: None,
         stuck: Vec::new(),
         keys: Shortcuts::default(),
+        auth: Auth::default(),
+        hint_timer: None,
     }));
     let services = {
         let core = core.clone();
@@ -205,6 +215,11 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
                     show_again(&core);
                     continue;
                 }
+                if cmd == Cmd::LockAgain {
+                    let core = core.clone();
+                    glib::timeout_add_local_once(LOCK_AGAIN, move || refresh(&core));
+                    continue;
+                }
                 execute(&core, cmd);
                 // Commands can leave frames in the client's buffer, which the
                 // socket's watch would not see.
@@ -237,12 +252,74 @@ fn boolean(s: &Option<gio::Settings>, key: &str) -> Option<bool> {
     s.as_ref().filter(|s| has(s, key)).map(|s| s.boolean(key))
 }
 
-/// Rebuilds what is read rather than pushed, and hands it to the surfaces.
-fn refresh(core: &Shared) {
+/// Reads whether the session is locked along with the rest the compositor says, and what the lock
+/// screen shows then.
+fn follow_lock(core: &Shared) {
     let c = &mut *core.borrow_mut();
     if let Some(control) = &c.control {
         read_control(control, &mut c.session);
     }
+    if !c.session.locked {
+        if *c.auth.view() != LockView::default() {
+            c.auth.forget();
+        }
+        c.session.lock = LockView::default();
+        c.hint_timer.take().into_iter().for_each(|t| t.remove());
+        return;
+    }
+    let now = jiff::ZonedDateTime::now().datetime();
+    let twelve_hour = c
+        .clock
+        .as_ref()
+        .map(clock_settings)
+        .is_some_and(|s| s.twelve_hour);
+    let format = match twelve_hour {
+        true => ClockFormat::TwelveHour,
+        false => ClockFormat::TwentyFourHour,
+    };
+    let mut lock = LockView {
+        time: logic::lock_clock_text(&now, format),
+        date: logic::lock_date_text(now.date()),
+        name: logic::real_name(),
+        hint: c.session.lock.hint,
+        ..c.auth.view().clone()
+    };
+    if lock.prompt {
+        lock.hint = false;
+        c.hint_timer.take().into_iter().for_each(|t| t.remove());
+    } else if !lock.hint && c.hint_timer.is_none() {
+        rearm(core, &mut c.hint_timer, HINT, |c| {
+            c.hint_timer = None;
+            c.session.lock.hint = true;
+        });
+    }
+    c.session.lock = lock;
+}
+
+/// Lets something happen to the lock screen's questions, and starts the timers that come of it.
+fn authenticate(core: &Shared, step: impl FnOnce(&mut Auth, &mut ControlClient) -> Timers) {
+    let timers = {
+        let c = &mut *core.borrow_mut();
+        match c.control.as_mut() {
+            Some(control) => step(&mut c.auth, control),
+            None => return,
+        }
+    };
+    timers.into_iter().for_each(|t| wait_for(core, t));
+}
+
+fn wait_for(core: &Shared, (token, ms): (u64, u64)) {
+    let core = core.clone();
+    glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+        authenticate(&core, |auth, control| auth.timeout(control, token));
+        refresh(&core);
+    });
+}
+
+/// Rebuilds what is read rather than pushed, and hands it to the surfaces.
+fn refresh(core: &Shared) {
+    follow_lock(core);
+    let c = &mut *core.borrow_mut();
     c.session.clock = clock::text(
         &jiff::ZonedDateTime::now().datetime(),
         c.clock.as_ref().map(clock_settings).unwrap_or_default(),
@@ -444,6 +521,7 @@ fn watch_control(core: &Shared) {
                 .as_ref()
                 .map(|c| c.connection_generation());
             if now != Some(generation) {
+                authenticate(&source, Auth::reconnected);
                 watch_control(&source);
                 return glib::ControlFlow::Break;
             }
@@ -486,6 +564,18 @@ fn handle(core: &Shared, message: Handled) {
             if let Some(control) = core.borrow_mut().control.as_mut() {
                 let _ = control.request_snapshot();
             }
+        }
+        Handled::Snapshot { .. } => authenticate(core, Auth::resume),
+        Handled::AuthEvent {
+            request,
+            service,
+            event,
+        } => authenticate(core, |auth, control| {
+            auth.event(control, request, service, &event)
+        }),
+        Handled::CommandResult { id, status } => {
+            let applied = status == CommandStatus::Applied;
+            authenticate(core, |auth, control| auth.result(control, id, applied));
         }
         Handled::Environment { .. } => {
             if let Some(control) = &core.borrow().control {
@@ -556,6 +646,9 @@ fn set_app_grid(c: &mut Core, active: bool) {
 }
 
 fn execute(core: &Shared, cmd: Cmd) {
+    if Auth::takes(&cmd) {
+        return authenticate(core, |auth, control| auth.execute(control, cmd));
+    }
     let c = &mut *core.borrow_mut();
     let open = c.session.overview;
     let result = match (cmd, c.control.as_mut()) {

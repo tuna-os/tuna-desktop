@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Tries to get past Runa's lock screen, in a headless session with a password of its own.
+#
+# Usage: runa/locks GTK_BIN_DIR RUNA_BINARY
+#
+# The compositor checks the password with PAM; libpam-wrapper gives it a private
+# password file, so this needs no root and leaves the machine's accounts alone.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+first() { local f; for f; do [ -e "$f" ] && { echo "$f"; return; }; done; }
+wrapper=$(first /usr/lib/*/libpam_wrapper.so /usr/lib64/libpam_wrapper.so) || true
+matrix=$(first /usr/lib/*/pam_wrapper/pam_matrix.so /usr/lib64/pam_wrapper/pam_matrix.so) || true
+[ -n "$wrapper" ] && [ -n "$matrix" ] || { echo "runa/locks needs libpam-wrapper" >&2; exit 2; }
+work=$(mktemp -d)
+mkdir "$work/bin" "$work/services"
+ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
+right=correct-horse-$$ wrong=battery-staple-$$
+echo "$(id -un):$right:tuna-lock" >"$work/passdb"
+printf 'auth required %s passdb=%s\naccount required %s passdb=%s\n' \
+    "$matrix" "$work/passdb" "$matrix" "$work/passdb" >"$work/services/tuna-lock"
+name=runa-lock-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+trap 'agent stop >/dev/null 2>&1 || true; rm -r "$work"' EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+locked() { agent status | grep -qF '"locked": true'; }
+unlocked() { agent status | grep -qF '"locked": false'; }
+# still_locked WHAT: for two seconds.
+still_locked() {
+    local i
+    for i in $(seq 10); do locked || fail "$1"; sleep 0.2; done
+    echo "ok: $1"
+}
+# The compositor's child that is the shell.
+shell() { pgrep -f "^$work/bin/tuna-shell-gtk" | head -1; }
+restarted() { local now; now=$(shell) && [ -n "$now" ] && [ "$now" != "$old" ]; }
+
+export TUNA_AGENT_HOME=${TUNA_AGENT_HOME:-$work/agent}
+LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$work/services \
+    agent start --bin-dir "$work/bin" >/dev/null 2>&1
+
+agent key super+l >/dev/null
+check "the shortcut locks the session" locked
+check "the clock is there" shows 'Click or press a key'
+agent type "$wrong" >/dev/null
+check "typing brings up the question" shows 'password text "Password"'
+! shows "$wrong" || fail "what is typed isn't read out"
+echo "ok: what is typed isn't read out"
+agent key Return >/dev/null
+check "a wrong password is refused" shows 'password authentication didn’t work'
+still_locked "and leaves the session locked"
+agent key Return >/dev/null
+still_locked "so does no password"
+agent key Escape >/dev/null
+check "Escape brings the clock back" shows 'Click or press a key'
+agent key super >/dev/null; agent key Escape >/dev/null; agent key alt+F2 >/dev/null
+! shows 'Run a Command' || fail "shortcuts don't open anything"
+still_locked "shortcuts don't open anything"
+agent key Escape >/dev/null
+
+old=$(shell); kill -KILL "$old"
+still_locked "the session stays locked when the shell crashes"
+check "the shell comes back" restarted
+sleep 2
+agent type "$right" >/dev/null
+check "and asks again" shows 'password text "Password"'
+agent key Return >/dev/null
+check "the password unlocks" unlocked
+check "the bar is back" shows 'button "Activities"'
+agent key super+l >/dev/null
+check "it locks again" locked
+sleep 1
+agent type "$right" >/dev/null; sleep 1; agent key Return >/dev/null
+check "and unlocks again" unlocked
+! grep -rqaF -e "$right" -e "$wrong" "$TUNA_AGENT_HOME/$name/session.log" || fail "no password in the log"
+echo "ok: no password in the log"

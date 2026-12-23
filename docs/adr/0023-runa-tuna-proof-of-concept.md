@@ -25,14 +25,16 @@ it. Tuna Desktop has no users whom a branch could break.
 4. **Looks go into rune-adwaita,** as `adw::shell`. `runa/` has state and behaviour.
 5. **Measure against the GTK shell** with the method of [gnome-parity.md](../gnome-parity.md).
    `runa/parity.tsv` holds the limit for each element, and limits only go down.
-6. **Leave security surfaces out:** lock screen, polkit, keyring and consent dialogs are not built
-   until a maintainer has decided how ([lock-screen.md](../spec/runa/lock-screen.md)).
+6. **Leave security surfaces out:** polkit, keyring and consent dialogs are not built until a
+   maintainer has decided how. The lock screen was left out too, until the owner asked for it on
+   this branch. It draws only: the compositor keeps the lock and checks the password. It needs a
+   security review before it goes further ([lock-screen.md](../spec/runa/lock-screen.md)).
 
 ## Consequences
 
-- Runa can't unlock a session, so it is only for nested and headless use.
+- Until that review Runa is only for nested and headless use.
 - Rune and rune-adwaita are pinned by revision, and one patch to Rune is carried.
-- `runa/` depends on two crates of this repository. When the control protocol changes, the branch
+- `runa/` depends on several crates of this repository, and on three files of the GTK shell. When the control protocol changes, the branch
   must follow.
 - Dropping it costs nothing: delete the branch.
 - This decision doesn't settle ADR 0018. Replacing the GTK shell would need a new ADR.

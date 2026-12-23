@@ -8,8 +8,11 @@ What must stay true, and where it is in `runa/src`.
   `TUNA_SHELL_BIN` or `--shell-bin`. Runa needs no change in the compositor.
 - It is one process with two threads that matter: Rune's on the main thread, and the session
   thread (`core.rs`), which runs a GLib main loop.
-- Bluetooth, networks, sound and other services aren't connected yet. When they are, they belong
-  on the session thread, asynchronous and with timeouts.
+- Bluetooth, networks, sound and power are on the session thread too (`services.rs`),
+  asynchronous and with timeouts.
+- What the GTK shell has without GTK is shared, not copied: `audio_state.rs`, `keybindings.rs` and
+  `logic.rs` are included by path (`main.rs`), and the lock screen's questions are the crate
+  `tuna-auth-prompt`.
 
 ## State
 
@@ -27,8 +30,8 @@ What must stay true, and where it is in `runa/src`.
 
 ## Surfaces
 
-- `surfaces.rs` lists every layer-shell surface, its place, and when it is shown. Nothing else
-  creates one.
+- `surfaces.rs` lists every layer-shell surface, its place, and when it is shown. The lock
+  screen's are in `lock.rs`. Nothing else creates one.
 - Namespaces come from `tuna_shell_control`, as in the GTK shell, because the compositor's rules
   for stacking, input and blur go by them.
 - Menus of the bar are `xdg_popup`s of its surface, so that the compositor closes them on a click

@@ -6,7 +6,7 @@ on-screen display. "Missing" is against `tuna-shell-gtk`.
 | Surface | Done | Missing |
 |---|---|---|
 | Top bar | Activities with workspace dots, clock in GNOME's formats, system button | Input source, tray, extensions, privacy and battery indicators, fading over maximised windows |
-| Quick settings | Dark Style, Night Light, Do Not Disturb | Sound, brightness, Wi-Fi, Bluetooth, power mode, Caffeine, screenshot, settings, power menu |
+| Quick settings | Sound with its outputs, microphone, brightness, networks, Bluetooth, power mode, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, lock, power menu | Passwords for new networks, mobile networks, privacy switches, printers, window layouts, the sound when the volume changes; brightness of one screen only |
 | Calendar | Month, change month, notifications with actions, Clear, Add World Clocks | Events, world clocks, weather, media controls, first day of the week from the locale |
 | Banners | Text, icon, actions, close; critical ones stay | Stacks per app, images, markup, replies |
 | Search | Installed apps, ranked as the GTK shell does | Search providers, calculator, settings, windows |
@@ -15,12 +15,20 @@ on-screen display. "Missing" is against `tuna-shell-gtk`.
 | Window previews | Icon, title, close button | Keyboard navigation, fading in |
 | Alt+Tab | Windows with icon and title | Previews, several windows of an app as one |
 | Workspace popup, on-screen display | Both | Per-monitor display |
-| Dialogs, consent, screenshots, window menu, on-screen keyboard, input methods, shortcuts overlay, display settings | | Everything |
-| Lock screen, polkit, keyring | | Everything, on purpose: [lock-screen.md](lock-screen.md) |
+| Window menu | All of its rows | |
+| Dialogs | Log out, restart and power off, Run a Command, a window that doesn't answer, keep display changes | Tab completion in Run a Command; only the newest window that doesn't answer |
+| Shortcuts | GNOME's for windows, workspaces, volume, brightness and screenshots | Those of other programs |
+| Screenshots | The whole screen, by key or button | Choosing a part, recording |
+| On-screen keyboard, input methods, shortcuts overlay | | Everything |
+| Lock screen | Clock, password, messages, one per monitor | [Security review](lock-screen.md), power menu, login options, notifications |
+| polkit, keyring, consent | | Everything, on purpose: [lock-screen.md](lock-screen.md) |
 
-Also missing across all surfaces: animations, blur, more than one monitor, high contrast and large
-text, translations, and the `org.gnome.Shell` D-Bus service (which programs use to show the
-on-screen display and to reserve shortcuts).
+The bar, menus and dialogs follow when a monitor is unplugged. Banners, menus, dialogs, the
+on-screen display and the lock screen move as GNOME's do when they come; menus go without.
+
+Also missing across all surfaces: blur, high contrast and large text, translations, and the
+`org.gnome.Shell` D-Bus service (which programs use to show the on-screen display and to reserve
+shortcuts).
 
 ## Rules for new surfaces
 

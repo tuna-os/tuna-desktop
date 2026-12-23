@@ -4,15 +4,17 @@ use std::sync::Arc;
 
 use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
+use tuna_shell_control::Secret;
 
 use crate::dialogs::{self, Run};
+use crate::lock::{self, LockScreen};
 use crate::overview::{self, Dash, Grid, Search};
 use crate::panel::{self, MenuState, Panel};
 use crate::popups::{self, Popup};
 use crate::services::Ask;
 use crate::session::{
-    App, BusyApp, Cmd, Cmds, Dialog, Level, Notice, PowerAction, Quick, QuickMenu, QuickRow,
-    RunCommand, Session, Toggles, Window, WindowMenu, WindowRow,
+    App, BusyApp, Cmd, Cmds, Dialog, Level, LockView, Notice, PowerAction, Quick, QuickMenu,
+    QuickRow, RunCommand, Session, Toggles, Window, WindowMenu, WindowRow,
 };
 
 type Sent = async_channel::Receiver<Cmd>;
@@ -516,4 +518,125 @@ fn the_window_menu_leaves_out_what_a_window_cannot_do() {
     assert_eq!(menu.click("row-0"), []);
     assert_eq!(menu.click("row-2"), [Cmd::CloseWindow(1)]);
     assert_eq!(menu.press(Key::Escape), [Cmd::CloseWindowMenu(None)]);
+}
+
+fn locked(lock: LockView) -> Session {
+    Session {
+        locked: true,
+        lock: LockView {
+            time: "13:37".into(),
+            date: "Wednesday December 23".into(),
+            name: "Ada".into(),
+            ..lock
+        },
+        ..Default::default()
+    }
+}
+
+fn asked() -> LockView {
+    LockView {
+        prompt: true,
+        ..Default::default()
+    }
+}
+
+fn lock_screen(view: LockView) -> Surface<LockScreen> {
+    let make = |session, cmds| {
+        let mut screen = LockScreen::new(cmds);
+        screen.set(session);
+        screen
+    };
+    Surface::new(make, lock::view, (1280.0, 800.0), locked(view))
+}
+
+impl Surface<LockScreen> {
+    /// Types where nothing has the keys.
+    fn early(&mut self, text: &str) {
+        for c in text.chars() {
+            let key = KeyEvent {
+                key: Key::Text(c.to_string().into()),
+                mods: Default::default(),
+            };
+            assert!(self.runtime.state.key(&key, true));
+        }
+        self.redraw();
+    }
+
+    /// Draws what changed behind the runtime's back.
+    fn redraw(&mut self) {
+        self.runtime.update(|_, _| ());
+        self.settle();
+    }
+
+    fn follow(&mut self, view: LockView) -> bool {
+        let focus = self.runtime.state.set(Arc::new(locked(view)));
+        self.redraw();
+        focus
+    }
+}
+
+fn answer(text: &str) -> Vec<Cmd> {
+    vec![Cmd::Answer(Secret(text.into()))]
+}
+
+#[test]
+fn the_lock_screen_asks_after_a_key_or_a_click() {
+    let mut s = lock_screen(LockView::default());
+    let read = s.read();
+    assert!(read.contains("13:37") && !read.contains("Ada"), "{read}");
+    assert_eq!(s.click("anywhere"), [Cmd::ShowPrompt(false)]);
+
+    // What was typed before the question was there is the start of the answer, whatever else
+    // changes meanwhile.
+    s.early("pa");
+    assert!(!s.follow(LockView::default()));
+    assert!(s.follow(asked()), "the field gets the keys");
+    s.early("ss");
+    s.commands();
+    assert_eq!(s.click("submit"), answer("pass"));
+}
+
+#[test]
+fn what_is_typed_on_the_lock_screen_stays_there() {
+    let mut s = lock_screen(asked());
+    s.early("hunter2");
+    s.settle();
+    let read = s.read();
+    assert!(read.contains("Password") && read.contains("Ada"), "{read}");
+    assert!(!read.contains("hunter2"), "{read}");
+    let sent = format!("{:?}", (s.commands(), s.click("submit")));
+    assert!(
+        sent.contains("Answer") && !sent.contains("hunter2"),
+        "{sent}"
+    );
+
+    // The machine says when it has to go; closing the question does it too.
+    let wrong = LockView {
+        clears: 1,
+        ..asked()
+    };
+    assert!(s.follow(wrong.clone()));
+    assert_eq!(s.click("submit"), answer(""));
+    s.early("again");
+    s.follow(LockView {
+        clears: 1,
+        ..Default::default()
+    });
+    s.follow(wrong);
+    s.commands();
+    assert_eq!(s.click("submit"), answer(""));
+}
+
+#[test]
+fn a_closed_question_takes_no_answer() {
+    let mut s = lock_screen(LockView {
+        open: false,
+        ..asked()
+    });
+    let key = KeyEvent {
+        key: Key::Text("x".into()),
+        mods: Default::default(),
+    };
+    assert!(!s.runtime.state.key(&key, true));
+    assert_eq!(s.click("submit"), []);
 }

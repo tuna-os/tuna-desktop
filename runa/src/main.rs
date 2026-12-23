@@ -10,6 +10,7 @@
 #[path = "../../crates/shell-gtk/src/audio_state.rs"]
 #[allow(dead_code, clippy::collapsible_if)]
 mod audio_state;
+mod auth;
 mod background;
 mod clock;
 mod commands;
@@ -23,6 +24,7 @@ mod keybindings;
 #[path = "../../crates/shell-gtk/src/logic.rs"]
 #[allow(dead_code)]
 mod logic;
+mod lock;
 mod overview;
 mod panel;
 mod popups;
