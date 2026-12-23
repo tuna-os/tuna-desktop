@@ -34,6 +34,8 @@ pub mod choice_list;
 pub mod entry;
 #[cfg(feature = "gtk")]
 pub mod smartcard;
+#[cfg(feature = "gtk")]
+pub mod web_login;
 
 use tuna_shell_control::{AuthEvent, AuthService};
 
@@ -54,6 +56,9 @@ pub const DEFAULT_QUESTION: &str = "Password";
 /// asked yet (authServicesLegacy.js' mechanism name): never "Password",
 /// which is a different secret.
 pub const SMARTCARD_NAME: &str = "Smartcard";
+/// Web login's name in Login Options and, while its offer is on the way, on
+/// the shut entry.
+pub const WEB_LOGIN_NAME: &str = "Web Login";
 /// GDM 51's `get_generic_error_message` for `gdm-smartcard`: shown when the
 /// service is unavailable and the prompt goes back to the password.
 pub const SMARTCARD_FAILED: &str =
@@ -154,6 +159,13 @@ pub trait Host {
     /// (`org.gnome.login-screen enable-smartcard-authentication`). The
     /// login screen chooses among GDM's services itself and leaves it off.
     fn smartcard_enabled(&self) -> bool {
+        false
+    }
+    /// Whether web login may run beside the password (`org.gnome.login-screen
+    /// enable-switchable-authentication`). It is a choice only once the
+    /// compositor offers it. The login screen runs SSSD's mechanisms
+    /// itself and leaves it off.
+    fn web_login_enabled(&self) -> bool {
         false
     }
     /// How long a wiggle runs now (0 with animations off).
@@ -306,7 +318,17 @@ fn service_name(service: AuthService) -> &'static str {
         AuthService::Password => "password",
         AuthService::Fingerprint => "fingerprint",
         AuthService::Smartcard => "smartcard",
+        AuthService::WebLogin => "web-login",
     }
+}
+
+/// A web login the compositor offered ([`AuthEvent::WebLogin`]).
+struct WebOffer {
+    sequence: u32,
+    button: Option<String>,
+    message: String,
+    url: String,
+    code: Option<String>,
 }
 
 /// The lock prompt's authentication state, shared by every monitor.
@@ -326,6 +348,17 @@ pub struct AuthMachine {
     /// request id.
     password: Option<u64>,
     fingerprint: Option<u64>,
+    /// The current begin of web login, beside the selected mechanism's.
+    web: Option<u64>,
+    web_problem: bool,
+    web_offer: Option<WebOffer>,
+    /// Web login is the chosen mechanism: the prompt shows it in place of
+    /// `selected`'s, whose conversation (and question) waits behind it.
+    web_shown: bool,
+    /// The dialog is up, not the button before it.
+    web_dialog: bool,
+    /// Done was pressed: the dialog waits for the outcome.
+    web_waiting: bool,
     /// A Problem arrived for the current request (its Denied is a
     /// failure, not a cancellation).
     password_problem: bool,
@@ -398,6 +431,12 @@ impl AuthMachine {
             smartcard_unavailable: false,
             password: None,
             fingerprint: None,
+            web: None,
+            web_problem: false,
+            web_offer: None,
+            web_shown: false,
+            web_dialog: false,
+            web_waiting: false,
             password_problem: false,
             fingerprint_problem: false,
             fingerprint_unavailable: false,
@@ -438,6 +477,9 @@ impl AuthMachine {
     }
 
     pub fn view(&self) -> View {
+        if self.web_shown {
+            return self.web_view();
+        }
         View {
             secret: self.secret,
             hint: self.hint.clone(),
@@ -446,6 +488,34 @@ impl AuthMachine {
             message: self.message.clone(),
             ask: self.ask.clone(),
             loading: self.loading,
+            entry: self.entry,
+            hinted: self.hinted,
+            background_fingerprint: self.fingerprint_ready,
+        }
+    }
+
+    /// The prompt with web login chosen: its button or dialog, or a shut
+    /// entry while no offer is there.
+    fn web_view(&self) -> View {
+        let ask = self.web_offer.as_ref().map(|offer| match &offer.button {
+            Some(label) if !self.web_dialog => Ask::Button {
+                label: label.clone(),
+            },
+            _ => Ask::WebLogin {
+                message: offer.message.clone(),
+                url: offer.url.clone(),
+                code: offer.code.clone(),
+            },
+        });
+        View {
+            secret: true,
+            hint: WEB_LOGIN_NAME.to_owned(),
+            sensitive: ask.is_some() && self.status != Status::Succeeded,
+            // The dialog has its own Cancel.
+            back: !matches!(ask, Some(Ask::WebLogin { .. })),
+            message: self.message.clone(),
+            ask,
+            loading: self.web_waiting,
             entry: self.entry,
             hinted: self.hinted,
             background_fingerprint: self.fingerprint_ready,
@@ -484,7 +554,7 @@ impl AuthMachine {
             // failed begin keeps the entry for the retry.
             self.set_sensitive(true);
         }
-        if preemptive && self.selected == AuthService::Password {
+        if preemptive && self.selected() == AuthService::Password {
             self.preemptive_input = true;
             self.set_sensitive(true);
         }
@@ -493,7 +563,11 @@ impl AuthMachine {
 
     /// Enter or Submit (authPrompt.js `_activateNext`).
     pub fn submit(&mut self, host: &dyn Host, text: String) {
-        if !self.sensitive || self.status == Status::Succeeded || self.ask.is_some() {
+        if !self.sensitive
+            || self.status == Status::Succeeded
+            || self.ask.is_some()
+            || self.web_shown
+        {
             return;
         }
         if self.legacy {
@@ -520,6 +594,11 @@ impl AuthMachine {
     /// Back or Escape (authPrompt.js `cancel`): from a later step, back to
     /// the first; otherwise stop. Returns whether the clock comes back.
     pub fn cancel(&mut self, host: &dyn Host) -> bool {
+        if self.web_shown && self.status != Status::Succeeded {
+            self.cancel_web_login(host);
+            self.flush(host);
+            return false;
+        }
         // `_handleCancel`: the conversation may take the step back itself
         // (two steps off: its next prompt counts one again).
         if self.status != Status::Succeeded && host.cancel_requested() {
@@ -561,35 +640,116 @@ impl AuthMachine {
         if !self.legacy && host.smartcard_enabled() {
             mechanisms.push(AuthService::Smartcard);
         }
+        // Only an offer makes it a choice: most users have none.
+        if self.web_offer.is_some() || self.web_shown {
+            mechanisms.push(AuthService::WebLogin);
+        }
         mechanisms
     }
 
-    /// The mechanism the entry answers.
+    /// The mechanism the prompt shows.
     pub fn selected(&self) -> AuthService {
-        self.selected
+        if self.web_shown {
+            AuthService::WebLogin
+        } else {
+            self.selected
+        }
     }
 
     /// The user chose `service` (unlockDialog.js `_selectAuthMechanism`):
     /// verification starts over with it. What was typed for the other
     /// mechanism goes: a password is never offered as a PIN, nor a PIN as
-    /// a password. Returns whether the mechanism changed.
+    /// a password. Web login runs beside the others, so going to it and back
+    /// starts nothing over. Returns whether the mechanism changed.
     pub fn select(&mut self, host: &dyn Host, service: AuthService) -> bool {
         if !self.can_select()
-            || service == self.selected
+            || service == self.selected()
             || !self.mechanisms(host).contains(&service)
         {
             return false;
         }
-        self.use_mechanism(service);
+        let restart = if service == AuthService::WebLogin {
+            self.show_web_login();
+            false
+        } else {
+            self.leave_web_login();
+            let changed = service != self.selected;
+            if changed {
+                self.use_mechanism(service);
+            }
+            changed
+        };
         self.effects.push(Effect::Trace(format!(
             "lock auth select service={}",
             service_name(service)
         )));
-        if self.verifying() {
+        if restart && self.verifying() {
             self.soft_restart(host);
         }
         self.flush(host);
         true
+    }
+
+    /// Web login takes the prompt: nothing typed for the password stays,
+    /// while its question waits.
+    fn show_web_login(&mut self) {
+        self.web_shown = true;
+        self.web_dialog = false;
+        self.preemptive_answer = None;
+        self.preemptive_input = false;
+        self.clear_entry();
+    }
+
+    /// Back to the mechanism behind web login, whose question is still
+    /// there. The reset a failed web login waits for would only take what is
+    /// typed now, so it goes with it.
+    fn leave_web_login(&mut self) {
+        if !std::mem::take(&mut self.web_shown) {
+            return;
+        }
+        self.web_dialog = false;
+        if self.web.is_none() && self.password.is_some() {
+            self.reset_wait = None;
+            self.ready_reset = false;
+        }
+        if self.sensitive {
+            self.effects.push(Effect::Focus);
+        }
+    }
+
+    /// Back, Escape or the dialog's Cancel while web login shows
+    /// (authServicesSSSDSwitchable.js `cancelRequested`): waiting for the
+    /// outcome, start over; from the dialog, back to its button; else back
+    /// to the password.
+    fn cancel_web_login(&mut self, host: &dyn Host) {
+        if self.web_waiting {
+            self.soft_restart(host);
+        } else if self.web_dialog && self.web_offer.as_ref().is_some_and(|o| o.button.is_some()) {
+            self.web_dialog = false;
+        } else {
+            let behind = self.selected;
+            self.select(host, behind);
+        }
+    }
+
+    /// The button opens the dialog; Done asks the compositor to look.
+    fn press_web_login(&mut self, host: &dyn Host) {
+        let Some(offer) = self.web_offer.as_ref().filter(|_| !self.web_waiting) else {
+            return;
+        };
+        if offer.button.is_some() && !self.web_dialog {
+            self.web_dialog = true;
+            return;
+        }
+        if host
+            .answer(AuthService::WebLogin, offer.sequence, String::new())
+            .is_some()
+        {
+            self.web_waiting = true;
+            self.effects.push(Effect::Trace(
+                "lock auth answer service=web-login".to_owned(),
+            ));
+        }
     }
 
     /// A smart card came or went (authServicesLegacy.js
@@ -664,6 +824,13 @@ impl AuthMachine {
     /// (`_completePendingCallback(key)`): it answers the step once the
     /// queued messages are read.
     pub fn choose(&mut self, host: &dyn Host, answer: String) {
+        if self.web_shown {
+            if self.status != Status::Succeeded {
+                self.press_web_login(host);
+            }
+            self.flush(host);
+            return;
+        }
         if !self.sensitive || self.status == Status::Succeeded || self.loading {
             return;
         }
@@ -692,6 +859,7 @@ impl AuthMachine {
         self.cancel_conversations(host);
         // The next prompt is a new one: the first mechanism again.
         self.selected = AuthService::Password;
+        self.web_shown = false;
         self.status = Status::NotVerifying;
         self.step = 0;
         self.query = None;
@@ -725,6 +893,7 @@ impl AuthMachine {
     ) {
         let current = match service {
             AuthService::Fingerprint => self.fingerprint,
+            AuthService::WebLogin => self.web,
             _ if service == self.selected => self.password,
             _ => None,
         };
@@ -732,6 +901,7 @@ impl AuthMachine {
             return;
         }
         match (service, event) {
+            (AuthService::WebLogin, event) => self.web_login_event(host, event),
             // authServicesLegacy.js `_handleOnInfo` / `_handleOnProblem`.
             (AuthService::Password | AuthService::Smartcard, AuthEvent::Info { text }) => {
                 self.queue_message(host, service, Some(text.clone()), MessageKind::Info, false);
@@ -815,6 +985,75 @@ impl AuthMachine {
         self.flush(host);
     }
 
+    /// A step of web login's conversation.
+    fn web_login_event(&mut self, host: &dyn Host, event: &AuthEvent) {
+        const SERVICE: AuthService = AuthService::WebLogin;
+        match event {
+            AuthEvent::WebLogin {
+                sequence,
+                button,
+                message,
+                url,
+                code,
+            } => {
+                self.web_offer = Some(WebOffer {
+                    sequence: *sequence,
+                    button: button.clone(),
+                    message: message.clone(),
+                    url: url.clone(),
+                    code: code.clone(),
+                });
+                self.web_dialog = false;
+                self.web_waiting = false;
+                self.effects.push(Effect::Trace(
+                    "lock auth offer service=web-login".to_owned(),
+                ));
+            }
+            // Nothing of it reaches a user who did not choose it.
+            AuthEvent::Info { text } if self.web_shown => {
+                self.queue_message(host, SERVICE, Some(text.clone()), MessageKind::Info, false);
+            }
+            AuthEvent::Problem { text } => {
+                self.web_problem = true;
+                self.queue_priority_message(
+                    host,
+                    SERVICE,
+                    Some(text.clone()),
+                    MessageKind::Error,
+                    false,
+                );
+            }
+            // There is none, or the offer's time passed
+            // (authServicesSSSDSwitchable.js resets softly for a new one,
+            // if it is the mechanism in use).
+            AuthEvent::Unavailable => {
+                let expired = self.web_offer.take().is_some();
+                self.web_waiting = false;
+                if expired && self.web_shown {
+                    self.soft_restart(host);
+                } else {
+                    self.leave_web_login();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Web login ended without unlocking. A failure the user waits on
+    /// starts verification over once its message is read; otherwise the
+    /// prompt goes on without it until the next begin.
+    fn web_login_denied(&mut self, host: &dyn Host) {
+        self.web = None;
+        self.web_offer = None;
+        self.web_waiting = false;
+        if std::mem::take(&mut self.web_problem) && self.web_shown {
+            self.reset_after_messages();
+        } else if !self.ready_reset && self.reset_wait.is_none() {
+            self.leave_web_login();
+        }
+        self.flush(host);
+    }
+
     /// A command result. Returns whether it was one of this machine's
     /// requests (answers' own "queued" results are not).
     pub fn result(&mut self, host: &dyn Host, id: u64, applied: bool) -> bool {
@@ -835,6 +1074,8 @@ impl AuthMachine {
             self.selected
         } else if self.fingerprint == Some(id) {
             AuthService::Fingerprint
+        } else if self.web == Some(id) {
+            AuthService::WebLogin
         } else {
             return false;
         };
@@ -845,24 +1086,28 @@ impl AuthMachine {
         if applied {
             // `_onVerificationComplete`: wait for the unlocked snapshot.
             self.status = Status::Succeeded;
-            let other = match service {
-                AuthService::Password | AuthService::Smartcard => self.fingerprint.take(),
-                AuthService::Fingerprint => self.password.take(),
-            };
-            self.retiring.extend(other);
-            self.password = None;
-            self.fingerprint = None;
+            let others = [
+                self.password.take(),
+                self.fingerprint.take(),
+                self.web.take(),
+            ];
+            self.retiring
+                .extend(others.into_iter().flatten().filter(|other| *other != id));
             self.query = None;
             self.drop_waiters();
             self.sensitive = false;
             self.flush(host);
             return true;
         }
+        if service == AuthService::WebLogin {
+            self.web_login_denied(host);
+            return true;
+        }
         // A Denied after a Problem is a failure; without one it was a
         // cancellation (ours, the lock's, the other service winning, or a
         // busy refusal), and after Unavailable the service is simply gone.
         let (problem, unavailable) = match service {
-            AuthService::Password | AuthService::Smartcard => {
+            AuthService::Password | AuthService::Smartcard | AuthService::WebLogin => {
                 self.password = None;
                 self.query = None;
                 self.deferred = None;
@@ -1035,7 +1280,8 @@ impl AuthMachine {
             return;
         }
         self.sensitive = sensitive;
-        if sensitive {
+        // Behind web login the entry is not there to take it.
+        if sensitive && !self.web_shown {
             self.effects.push(Effect::Focus);
         }
     }
@@ -1104,16 +1350,24 @@ impl AuthMachine {
     }
 
     fn cancel_conversations(&mut self, host: &dyn Host) {
-        let ids: Vec<u64> = [self.password.take(), self.fingerprint.take()]
-            .into_iter()
-            .flatten()
-            .collect();
+        let ids: Vec<u64> = [
+            self.password.take(),
+            self.fingerprint.take(),
+            self.web.take(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         if !ids.is_empty() {
             let _ = host.cancel();
             self.retiring.extend(ids);
         }
         self.password_problem = false;
         self.fingerprint_problem = false;
+        self.web_problem = false;
+        self.web_offer = None;
+        self.web_dialog = false;
+        self.web_waiting = false;
         self.fingerprint_ready_wait = None;
         self.smartcard_in_progress = false;
         self.smartcard_unavailable = false;
@@ -1187,6 +1441,15 @@ impl AuthMachine {
             }
         } else {
             self.set_fingerprint_ready(false);
+        }
+        if host.web_login_enabled() {
+            self.web = host.begin(AuthService::WebLogin);
+            if let Some(id) = self.web {
+                self.trace_begin(AuthService::WebLogin, id);
+            }
+        }
+        if self.web.is_none() {
+            self.leave_web_login();
         }
     }
 
@@ -1368,6 +1631,11 @@ impl AuthMachine {
         if was_querying {
             self.effects.push(Effect::WiggleEntry);
         }
+        self.reset_after_messages();
+    }
+
+    /// Reset once the queued messages are read.
+    fn reset_after_messages(&mut self) {
         // `_waitPendingMessages`: at once with nothing queued, else when
         // the queue runs out, at most 10 s.
         if self.reset_wait.is_none() && !self.ready_reset {
@@ -1507,8 +1775,14 @@ impl AuthMachine {
                 }
                 self.shown = Some((message.service, message.kind));
                 self.effects.push(Effect::Announce(text.to_owned()));
+                // What an identity provider says may name the URL or code.
+                let traced = if message.service == AuthService::WebLogin {
+                    "(web login)"
+                } else {
+                    text
+                };
                 self.effects.push(Effect::Trace(format!(
-                    "lock auth message type={} text={text}",
+                    "lock auth message type={} text={traced}",
                     message.kind.trace_name()
                 )));
             }
@@ -1605,6 +1879,7 @@ mod tests {
         next: Cell<u64>,
         fingerprint: Cell<bool>,
         smartcard: Cell<bool>,
+        web_login: Cell<bool>,
         sendable: Cell<bool>,
         retry: Cell<bool>,
         stall: Cell<Option<u64>>,
@@ -1617,6 +1892,7 @@ mod tests {
                 next: Cell::new(100),
                 fingerprint: Cell::new(true),
                 smartcard: Cell::new(false),
+                web_login: Cell::new(false),
                 sendable: Cell::new(true),
                 retry: Cell::new(true),
                 stall: Cell::new(None),
@@ -1671,6 +1947,9 @@ mod tests {
         fn smartcard_enabled(&self) -> bool {
             self.smartcard.get()
         }
+        fn web_login_enabled(&self) -> bool {
+            self.web_login.get()
+        }
         fn wiggle_ms(&self) -> u64 {
             390
         }
@@ -1685,6 +1964,178 @@ mod tests {
     const PW: AuthService = AuthService::Password;
     const FP: AuthService = AuthService::Fingerprint;
     const SC: AuthService = AuthService::Smartcard;
+
+    const WEB: AuthService = AuthService::WebLogin;
+
+    fn offer(sequence: u32, button: Option<&str>) -> AuthEvent {
+        AuthEvent::WebLogin {
+            sequence,
+            button: button.map(str::to_owned),
+            message: "Log in online".into(),
+            url: "https://idp.example/device".into(),
+            code: Some("1234-5678".into()),
+        }
+    }
+
+    /// A prompt asking for the password with web login offered beside it:
+    /// (password id, web id).
+    fn started_web(m: &mut AuthMachine, host: &Fake, button: Option<&str>) -> (u64, u64) {
+        host.fingerprint.set(false);
+        host.web_login.set(true);
+        m.show_prompt(host, false);
+        let begins = host.begins();
+        assert_eq!((begins.len(), begins[0].0, begins[1].0), (2, PW, WEB));
+        let (pw, web) = (begins[0].1, begins[1].1);
+        m.event(host, pw, PW, &query(1, "Password: ", true));
+        assert_eq!(m.mechanisms(host), [PW], "no choice before the offer");
+        m.event(host, web, WEB, &offer(1, button));
+        assert_eq!(m.mechanisms(host), [PW, WEB]);
+        assert_eq!(m.selected(), PW);
+        assert_eq!(m.view().ask, None, "an offer alone changes nothing");
+        host.take();
+        m.take_effects();
+        (pw, web)
+    }
+
+    fn is_dialog(m: &AuthMachine) -> bool {
+        matches!(m.view().ask, Some(Ask::WebLogin { .. }))
+    }
+
+    #[test]
+    fn web_login_shows_beside_the_pending_password_and_unlocks() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (pw, web) = started_web(&mut m, &host, Some("Log In"));
+        m.text_changed(true);
+        assert!(m.select(&host, WEB));
+        assert!(m.take_effects().contains(&Effect::ClearEntry));
+        assert!(host.take().is_empty(), "nothing restarts");
+        let button = Ask::Button {
+            label: "Log In".into(),
+        };
+        assert_eq!(m.view().ask, Some(button.clone()));
+        m.choose(&host, String::new());
+        assert!(
+            is_dialog(&m) && host.take().is_empty(),
+            "the button is local"
+        );
+        // Cancel: the button, then the password's own question.
+        assert!(!m.cancel(&host));
+        assert_eq!(m.view().ask, Some(button));
+        assert!(!m.cancel(&host));
+        assert_eq!((m.selected(), m.view().ask), (PW, None));
+        assert!(m.view().sensitive);
+        m.submit(&host, "pw".into());
+        assert_eq!(host.take(), [Call::Answer(1, "pw".into())]);
+        assert!(!m.select(&host, WEB), "an answer is being checked");
+        m.event(&host, pw, PW, &query(2, "Code: ", false));
+        // A question that comes while web login shows waits behind it.
+        m.status = Status::Verifying;
+        assert!(m.select(&host, WEB));
+        m.choose(&host, String::new());
+        m.choose(&host, String::new());
+        assert_eq!(host.take(), [Call::Answer(1, String::new())]);
+        assert!(m.view().loading && is_dialog(&m) && !m.succeeded());
+        m.choose(&host, String::new());
+        m.submit(&host, "typed".into());
+        assert!(host.take().is_empty(), "Done answers once");
+        assert!(m.result(&host, web, true));
+        assert!(m.succeeded());
+        for trace in traces(&m.take_effects()) {
+            assert!(!trace.contains("idp.example") && !trace.contains("1234"));
+        }
+    }
+
+    #[test]
+    fn a_failed_web_login_stays_locked_says_so_and_starts_over() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (pw, web) = started_web(&mut m, &host, None);
+        m.select(&host, WEB);
+        assert!(is_dialog(&m), "no button: the dialog at once");
+        m.choose(&host, String::new());
+        host.take();
+        m.event(
+            &host,
+            web,
+            WEB,
+            &problem("It failed at https://idp.example"),
+        );
+        m.result(&host, web, false);
+        assert!(!m.succeeded());
+        assert!(m.view().message.is_some() && !m.view().sensitive);
+        let effects = m.take_effects();
+        assert!(!traces(&effects).iter().any(|t| t.contains("idp.example")));
+        for (token, _) in timers(&effects) {
+            m.timeout(&host, token);
+        }
+        assert_eq!(host.take(), [Call::Cancel], "the password's retires first");
+        m.result(&host, pw, false);
+        let begins = host.begins();
+        assert_eq!((begins[0].0, begins[1].0), (PW, WEB));
+        // Web login is still the choice, and its new offer shows.
+        assert_eq!(m.selected(), WEB);
+        m.event(&host, web, WEB, &offer(2, None));
+        assert_eq!(m.view().ask, None, "the old conversation's offer");
+        m.event(&host, begins[1].1, WEB, &offer(1, None));
+        assert!(is_dialog(&m) && !m.view().loading);
+        // Without a button Cancel goes straight back to the password.
+        assert!(!m.cancel(&host));
+        assert_eq!(m.selected(), PW);
+    }
+
+    #[test]
+    fn an_unavailable_web_login_never_shows_nor_disturbs_the_password() {
+        let host = Fake::new();
+        host.fingerprint.set(false);
+        host.web_login.set(true);
+        let mut m = AuthMachine::new(1.0);
+        m.show_prompt(&host, false);
+        let begins = host.begins();
+        host.take();
+        m.event(&host, begins[0].1, PW, &query(1, "Password: ", true));
+        m.event(&host, begins[1].1, WEB, &AuthEvent::Unavailable);
+        m.result(&host, begins[1].1, false);
+        assert_eq!(m.mechanisms(&host), [PW]);
+        assert!(!m.select(&host, WEB));
+        assert_eq!(m.view().message, None);
+        assert!(host.take().is_empty(), "no Cancel, no begin");
+        m.submit(&host, "pw".into());
+        assert_eq!(host.take(), [Call::Answer(1, "pw".into())]);
+    }
+
+    #[test]
+    fn an_expired_offer_is_withdrawn_or_replaced_when_in_use() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (_, web) = started_web(&mut m, &host, Some("Log In"));
+        m.event(&host, web, WEB, &AuthEvent::Unavailable);
+        assert_eq!(m.mechanisms(&host), [PW]);
+        assert!(host.take().is_empty(), "the password goes on");
+
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (pw, web) = started_web(&mut m, &host, Some("Log In"));
+        m.select(&host, WEB);
+        m.event(&host, web, WEB, &AuthEvent::Unavailable);
+        assert_eq!(host.take(), [Call::Cancel]);
+        m.choose(&host, String::new());
+        assert!(host.take().is_empty(), "nothing to answer");
+        m.result(&host, pw, false);
+        m.result(&host, web, false);
+        let begins = host.begins();
+        m.event(&host, begins[1].1, WEB, &offer(1, Some("Log In")));
+        assert!(matches!(m.view().ask, Some(Ask::Button { .. })));
+        // Escape while Done waits starts over; the clock ends the choice.
+        m.choose(&host, String::new());
+        m.choose(&host, String::new());
+        host.take();
+        assert!(!m.cancel(&host));
+        assert_eq!(host.take(), [Call::Cancel]);
+        assert_eq!(m.selected(), WEB);
+        m.stop(&host);
+        assert_eq!(m.selected(), PW);
+    }
 
     fn query(sequence: u32, question: &str, secret: bool) -> AuthEvent {
         AuthEvent::Query {

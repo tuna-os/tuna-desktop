@@ -1627,6 +1627,42 @@ window.tuna-lock list.login-dialog-auth-list > row:focus {
   background-color: rgba(250, 250, 251, 0.2);
   outline: none;
 }
+/* Web login (authPrompt.js `_authButton`, webLogin.js) in the entry's
+   place: its button, then the message, QR code, URL, code and buttons. */
+window.tuna-lock button.login-button,
+window.tuna-lock button.web-login-prompt-button {
+  padding: 9px 24px;
+  border-radius: 12px;
+  background-color: rgba(250, 250, 251, 0.1);
+  color: #fafafb;
+  box-shadow: none;
+  filter: none;
+}
+window.tuna-lock button.login-button:hover,
+window.tuna-lock button.web-login-prompt-button:hover {
+  background-color: rgba(250, 250, 251, 0.15);
+}
+window.tuna-lock button.login-button:focus,
+window.tuna-lock button.web-login-prompt-button:focus {
+  background-color: rgba(250, 250, 251, 0.2);
+  box-shadow: inset 0 0 0 2px rgba(250, 250, 251, 0.2);
+  outline: none;
+}
+window.tuna-lock .web-login-prompt {
+  margin: 7px 20px;
+  color: #fafafb;
+}
+window.tuna-lock .web-login-title-label,
+window.tuna-lock .web-login-code-label {
+  font-weight: bold;
+}
+window.tuna-lock .web-login-url-label-long {
+  font-size: 0.8em;
+}
+window.tuna-lock .web-login-url-label:focus,
+window.tuna-lock .web-login-code-label:focus {
+  outline: 2px solid rgba(250, 250, 251, 0.4);
+}
 window.tuna-lock .button-box-spacer {
   min-width: 40px;
 }

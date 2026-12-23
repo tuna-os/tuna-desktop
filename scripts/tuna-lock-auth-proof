@@ -86,9 +86,17 @@
 #                   stays locked and selects nothing; Down, Return select
 #                   the second, once, through SelectChoice; the PIN is then
 #                   asked and unlocks. The channel enables ChoiceList alone
+#   G-LOCK-AUTH-WEB-LOGIN
+#     W-WEB-LOGIN   (emulated GDM and SSSD, a third nested session with
+#                   enable-switchable-authentication on) Login Options
+#                   offers Web Login beside the pending password; its
+#                   button opens the dialog (message, URL, code), Cancel
+#                   goes back; Done before the login was approved stays
+#                   locked, Done after it unlocks
 #   G-LOCK-AUTH-HYGIENE
-#     Z-HYGIENE     no secret in any log; no panic; the compositor's
-#                   `lock conversation` trace is one JSON object per line
+#     Z-HYGIENE     no secret in any log, nor web login's URL and code in the
+#                   session's; no panic; the compositor's `lock
+#                   conversation` trace is one JSON object per line
 # GDM is scripts/lib/tuna-gdm-mock.py, the greeter proof's (ADR 0008).
 # Each case keeps screenshots (x11grab of the nested window) and AT-SPI
 # dumps. Writes assertions.txt and receipt.json (source revision, binary
@@ -111,7 +119,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,96p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,104p' "$0"; exit 0 ;;
         *) echo "tuna-lock-auth-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -163,6 +171,10 @@ WRONG_CODE="${CODE}0"
 PIN="pin$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"
 GDM_PASSWORD="gdm-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 GDM_PIN="gpin$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"
+# Web login's address and code: on screen and in the mock's own log, never
+# in the session's.
+WEB_ADDRESS="idp-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n').example.org/device"
+WEB_CODE="web$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 WRONG_PASSWORD="nope-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
 XVFB_PID=""
@@ -188,6 +200,7 @@ ledger_id() {
         S-*) echo G-LOCK-AUTH-SMARTCARD ;;
         T-*) echo G-LOCK-AUTH-SMARTCARD-REMOVED ;;
         L-*) echo G-LOCK-AUTH-CHOICE-LIST ;;
+        W-*) echo G-LOCK-AUTH-WEB-LOGIN ;;
         M-*) echo G-LOCK-AUTH-METHOD ;;
         U-*) echo G-LOCK-OTHER-USER ;;
         Z-*) echo G-LOCK-AUTH-HYGIENE ;;
@@ -299,7 +312,7 @@ receipt = {
     'pam_smartcard_so_sha256': ((out / 'pam-smartcard-sha256.txt').read_text().strip()
                                 if (out / 'pam-smartcard-sha256.txt').exists() else None),
     'emulated': ['pam_sss and the smart card (tuna-pam-smartcard)', 'gsd-smartcard', 'fprintd', 'pam_fprintd',
-                 'GDM, its choice list and card (tuna-gdm-mock)'],
+                 'GDM, its choice list and card, SSSD\'s web login (tuna-gdm-mock)'],
     'fixtures': {name: sha(root / name) for name in (
         'scripts/tuna-lock-auth-proof', 'scripts/lib/tuna-fprintd-mock.py',
         'scripts/lib/tuna-seat-mock.py',
@@ -314,7 +327,7 @@ receipt = {
     'scope': 'nested winit session on Xvfb; PAM via pam_wrapper (tuna-lock: pam_matrix + '
              'tuna-pam-otp; tuna-lock-fingerprint: tuna-pam-fprint + an expirable account '
              'stack; tuna-lock-smartcard: tuna-pam-smartcard, an emulated pam_sss; '
-             'the choice list: a second session on an emulated GDM), fprintd, '
+             'the choice list and web login: further sessions on an emulated GDM), fprintd, '
              'logind\'s seat and AccountsService via D-Bus mocks on a private bus; real '
              'compositor, private '
              'PAM helpers, shell, GTK widgets, X11 input and AT-SPI',
@@ -322,7 +335,7 @@ receipt = {
                     'real fprintd/libfprint hardware and polkit',
                     'installed PAM stacks (pam_unix, pam_fprintd itself, OTP modules)',
                     'real pam_sss, sssd, smart cards and readers; the real GDM (gdm-smartcard)',
-                    'web login',
+                    'web login through a real GDM, sssd or identity provider',
                     'a real seat switch to GDM (ActivateSessionOnSeat is recorded, not run)'],
 }
 (out / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
@@ -553,7 +566,7 @@ choose_smartcard() {
 }
 
 # --- environment ------------------------------------------------------
-for tool in Xvfb xdotool ffmpeg jq gdbus dbus-daemon cc glib-compile-schemas; do
+for tool in Xvfb xdotool ffmpeg jq gdbus gsettings dbus-daemon cc glib-compile-schemas; do
     command -v "$tool" >/dev/null 2>&1 || fail SETUP "$tool is required"
 done
 if [ ! -e "$PAM_WRAPPER_LIB" ] || [ ! -e "$PAM_MATRIX" ]; then
@@ -693,6 +706,10 @@ mkdir -p "$RUN_PRIV/schemas"
 cp "$ROOT/scripts/lib/org.gnome.login-screen.gschema.xml" "$RUN_PRIV/schemas/"
 glib-compile-schemas "$RUN_PRIV/schemas" || fail SETUP "GDM's login-screen schema did not compile"
 export GSETTINGS_SCHEMA_DIR="$RUN_PRIV/schemas"
+# SSSD's mechanisms (on by default) are W's own; until then the lock's
+# channel to GDM must not offer them.
+gsettings set org.gnome.login-screen enable-switchable-authentication false ||
+    fail SETUP "switchable authentication was not turned off"
 
 {
     echo "source $(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -1168,23 +1185,46 @@ to_code_step
 unlock_with_code
 pass U-OTHER-USER "'$OTHER_USER' appears bottom right beside the prompt with the second user, and is absent without a seat and on the clock; a click calls logind ActivateSessionOnSeat(c5, seat0) for GDM's login session, cancels the prompt and stays locked; password and code then unlock"
 
+# The running session's compositor ends, and its shell with it.
+stop_session() {
+    stop_pid "$COMPOSITOR_PID"
+    COMPOSITOR_PID=""
+    # The old session's shell goes with its compositor: one lock window.
+    for _ in $(seq 1 50); do
+        owned_pids
+        old_shell=""
+        while read -r pid; do
+            [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = tuna-shell-gtk ] && old_shell="$pid"
+        done <"$ARTIFACTS/owned-pids.txt"
+        [ -z "$old_shell" ] && break
+        sleep 0.2
+    done
+    [ -z "$old_shell" ] || fail "$CURRENT_CASE" "the old session's shell outlived its compositor"
+}
+# A nested session on the emulated GDM, named by $1.
+start_gdm_session() {
+    rm -f "$CSTATE"
+    env DBUS_SYSTEM_BUS_ADDRESS="$SYS_ADDR" TUNA_LOCK_TRACE=1 TUNA_PROOF_BIN_DIR="$BIN_DIR" RUST_BACKTRACE=1 \
+        "$ROOT/scripts/lib/tuna-proof-session-launch" 0 "$ROOT" "tuna-lock-$1-$$" >>"$LOG" 2>&1 &
+    COMPOSITOR_PID=$!
+    WID=""
+    for _ in $(seq 1 90); do
+        kill -0 "$COMPOSITOR_PID" 2>/dev/null || fail "$CURRENT_CASE" "the $1 session exited during startup"
+        WID="$(xdotool search --name Smithay 2>/dev/null | head -1 || true)"
+        [ -n "$WID" ] && break
+        sleep 1
+    done
+    [ -n "$WID" ] || fail "$CURRENT_CASE" "no nested window for the $1 session"
+    xdotool windowfocus --sync "$WID"
+    cstate '.layers | any(.namespace == "tuna-panel")' 180 || fail "$CURRENT_CASE" "the $1 session's top bar never mapped"
+    sleep 2
+}
+
 # --- L: GDM's choice list (emulated GDM and card) -------------------------
 # A second nested session, as GDM's: its reauthentication channel is on the
 # private system bus, and without pam_wrapper no private helper could unlock.
 CURRENT_CASE=L-CHOICE-LIST
-stop_pid "$COMPOSITOR_PID"
-COMPOSITOR_PID=""
-# The first session's shell goes with its compositor: one lock window.
-for _ in $(seq 1 50); do
-    owned_pids
-    old_shell=""
-    while read -r pid; do
-        [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = tuna-shell-gtk ] && old_shell="$pid"
-    done <"$ARTIFACTS/owned-pids.txt"
-    [ -z "$old_shell" ] && break
-    sleep 0.2
-done
-[ -z "$old_shell" ] || fail L-CHOICE-LIST "the first session's shell outlived its compositor"
+stop_session
 # The GDM mock serves gsd-smartcard's, logind's and AccountsService's names
 # itself; M left prints enrolled, which this case does not use.
 stop_pid "$CARD_PID"
@@ -1194,7 +1234,13 @@ SEAT_PID=""
 fp SetEnrolled false >/dev/null
 LOCK_USER="$(id -un)"
 jq -n --arg n "$LOCK_USER" --argjson uid "$(id -u)" \
-    '[{name: $n, real_name: "Ada", uid: $uid, logged_in: {id: "c7"}}]' >"$RUN_PRIV/gdm-users.json"
+    --arg uri "https://$WEB_ADDRESS/" --arg code "$WEB_CODE" \
+    '[{name: $n, real_name: "Ada", uid: $uid, logged_in: {id: "c7"},
+       switchable: {authSelection: {mechanisms: {
+           password: {name: "Password", role: "password", selectable: true, prompt: "Password"},
+           eidp: {name: "Web Login", role: "eidp", selectable: true, initPrompt: "Log In",
+                  linkPrompt: "Log in online with another device", uri: $uri, code: $code, timeout: 300}},
+           priority: ["eidp", "password"]}}}]' >"$RUN_PRIV/gdm-users.json"
 printf '%s:%s\nsmartcard@pin:%s\n' "$LOCK_USER" "$GDM_PASSWORD" "$GDM_PIN" >"$RUN_PRIV/gdm-secrets"
 chmod 600 "$RUN_PRIV/gdm-secrets"
 mkdir -p "$RUN_PRIV/gdm"
@@ -1205,27 +1251,17 @@ mkdir -p "$RUN_PRIV/gdm"
 GDM_PID=$!
 for _ in $(seq 1 50); do grep -q '^tuna-gdm-mock: ready ' "$ARTIFACTS/gdm-mock.out" && break; sleep 0.1; done
 grep -q '^tuna-gdm-mock: ready ' "$ARTIFACTS/gdm-mock.out" || fail L-CHOICE-LIST "the GDM mock did not start"
-gdbus call --address "$SYS_ADDR" --dest org.gnome.DisplayManager --object-path /org/tuna/Proof/GdmMock \
-    --method org.tuna.Proof.GdmMock.SetSmartcard true >/dev/null ||
+# gdm METHOD ARG: the mock's test interface.
+gdm() {
+    gdbus call --address "$SYS_ADDR" --dest org.gnome.DisplayManager --object-path /org/tuna/Proof/GdmMock \
+        --method "org.tuna.Proof.GdmMock.$1" "$2" >/dev/null
+}
+gdm SetSmartcard true ||
     fail L-CHOICE-LIST "the emulated card was not inserted"
 # gdm_calls JQ: how many of GDM's logged records satisfy the jq predicate.
 gdm_calls() { jq -s "[.[] | select($1)] | length" "$GDM_LOG"; }
 
-rm -f "$CSTATE"
-env DBUS_SYSTEM_BUS_ADDRESS="$SYS_ADDR" TUNA_LOCK_TRACE=1 TUNA_PROOF_BIN_DIR="$BIN_DIR" RUST_BACKTRACE=1 \
-    "$ROOT/scripts/lib/tuna-proof-session-launch" 0 "$ROOT" "tuna-lock-gdm-$$" >>"$LOG" 2>&1 &
-COMPOSITOR_PID=$!
-WID=""
-for _ in $(seq 1 90); do
-    kill -0 "$COMPOSITOR_PID" 2>/dev/null || fail L-CHOICE-LIST "the second session exited during startup"
-    WID="$(xdotool search --name Smithay 2>/dev/null | head -1 || true)"
-    [ -n "$WID" ] && break
-    sleep 1
-done
-[ -n "$WID" ] || fail L-CHOICE-LIST "no nested window for the second session"
-xdotool windowfocus --sync "$WID"
-cstate '.layers | any(.namespace == "tuna-panel")' 180 || fail L-CHOICE-LIST "the second session's top bar never mapped"
-sleep 2
+start_gdm_session gdm
 
 # Choose Smartcard, up to GDM's list of its certificates (dump $1-list).
 to_choice_list() {
@@ -1286,11 +1322,106 @@ fi
 grep -qE '^tuna-(shell-gtk|compositor): .*cert-[12]' "$LOG" && fail L-CHOICE-LIST "a certificate's key was logged"
 pass L-CHOICE-LIST "emulated GDM and card: the channel enabled ChoiceList alone; 'Select a certificate' showed both certificates on the lock prompt; Escape stayed locked and selected nothing; Down, Return sent SelectChoice(gdm-smartcard, cert-2) once; the PIN was asked next and unlocked"
 
+# --- W: web login (emulated GDM and SSSD) ----------------------------------
+# authServicesSSSDSwitchable.js's `eidp` on the lock: gdm-switchable-auth
+# runs beside the password. A new session, which reads the setting as a login
+# would, and the card out.
+CURRENT_CASE=W-WEB-LOGIN
+stop_session
+gdm SetSmartcard false || fail W-WEB-LOGIN "the emulated card was not removed"
+gdm SetSwitchable true || fail W-WEB-LOGIN "the GDM mock has no switchable service"
+gdm ApproveWebLogin false || fail W-WEB-LOGIN "the web login's approval was not cleared"
+gsettings set org.gnome.login-screen enable-switchable-authentication true ||
+    fail W-WEB-LOGIN "switchable authentication was not turned on"
+start_gdm_session web
+WEB_FAILURE="Sorry, that didn’t work. Please try again."
+web_replies() { gdm_calls ".member == \"Reply\" and .args[0] == \"gdm-switchable-auth\" and .detail.mechanism == \"eidp\" and .detail.status == \"Ok\" and .detail.matches == $1"; }
+m="$(mark)"
+lock_session
+lift
+await_step1 20 || fail W-WEB-LOGIN "the prompt is not asking for the Password"
+twait "$m" "offer service=web-login" 20 >/dev/null || fail W-WEB-LOGIN "SSSD's web login did not reach the lock prompt"
+[ "$(gdm_calls '.member == "EnableExtensions" and .args == [["org.gnome.DisplayManager.UserVerifier.ChoiceList", "org.gnome.DisplayManager.UserVerifier.CustomJSON"]]')" -ge 1 ] ||
+    fail W-WEB-LOGIN "the lock's channel did not enable CustomJSON with the setting on"
+xdotool type --delay 40 "$WRONG_PASSWORD"
+sleep 0.5
+dump W-1-prompt
+shot W-1-prompt
+showing W-1-prompt "Password" || fail W-WEB-LOGIN "the offer took the Password entry's place by itself"
+hidden W-1-prompt "Log In" || fail W-WEB-LOGIN "web login shows before it was chosen"
+click_node W-1-prompt "Login Options" || fail W-WEB-LOGIN "Login Options is not on screen"
+sleep 0.5
+dump W-2-options
+shot W-2-options
+showing W-2-options "Web Login" || fail W-WEB-LOGIN "Login Options does not offer Web Login"
+c="$(gdm_calls '.member == "Cancel"')"
+mw="$(mark)"
+click_node W-2-options "Web Login" || fail W-WEB-LOGIN "Web Login has no on-screen bounds"
+twait "$mw" "select service=web-login" 10 >/dev/null || fail W-WEB-LOGIN "Web Login was not chosen"
+sleep 0.5
+dump W-3-button
+shot W-3-button
+showing W-3-button "Log In" || fail W-WEB-LOGIN "web login's button is not on screen"
+hidden W-3-button "Password" || fail W-WEB-LOGIN "the Password entry shows with web login"
+hidden W-3-button "$WEB_CODE" || fail W-WEB-LOGIN "the code shows before the button was pressed"
+# The button has the focus, then the dialog's Done.
+xdotool key Return
+sleep 0.7
+dump W-4-dialog
+shot W-4-dialog
+for text in "Log in online with another device" "https://$WEB_ADDRESS/" "$WEB_ADDRESS" "$WEB_CODE" "Cancel" "Done"; do
+    showing W-4-dialog "$text" || fail W-WEB-LOGIN "'$text' is not showing in the dialog"
+done
+click_node W-4-dialog "Cancel" || fail W-WEB-LOGIN "Cancel has no on-screen bounds"
+sleep 0.7
+dump W-5-cancelled
+showing W-5-cancelled "Log In" || fail W-WEB-LOGIN "Cancel did not go back to the button"
+hidden W-5-cancelled "$WEB_CODE" || fail W-WEB-LOGIN "the dialog outlived Cancel"
+[ "$(web_replies false)" = 0 ] || fail W-WEB-LOGIN "a reply went out before Done"
+if [ "$(gdm_calls '.member == "Cancel"')" != "$c" ] || ! tnone_re "$mw" "begin service="; then
+    fail W-WEB-LOGIN "choosing or leaving web login restarted a conversation"
+fi
+# Done before the user logged in: refused, still locked, offered again.
+xdotool key Return
+sleep 0.7
+md="$(mark)"
+xdotool key Return
+twait "$md" "answer service=web-login" 10 >/dev/null || fail W-WEB-LOGIN "Done was not sent"
+twaitre "$md" "result service=web-login request=[0-9]+ applied=false$" 20 >/dev/null ||
+    fail W-WEB-LOGIN "an unapproved web login was not refused"
+dump W-6-unapproved
+shot W-6-unapproved
+showing W-6-unapproved "$WEB_FAILURE" || fail W-WEB-LOGIN "the failure message is not on screen"
+still_locked 0.5 || fail W-WEB-LOGIN "an unapproved web login unlocked the session"
+[ "$(web_replies false)" = 1 ] || fail W-WEB-LOGIN "GDM did not get {\"eidp\": {}} exactly once"
+twait "$md" "offer service=web-login" 25 >/dev/null || fail W-WEB-LOGIN "web login was not offered again"
+sleep 0.7
+dump W-7-again
+showing W-7-again "Log In" || fail W-WEB-LOGIN "the new offer's button is not on screen"
+# Approved: only GDM's completion after Done unlocks.
+gdm ApproveWebLogin true || fail W-WEB-LOGIN "the web login was not approved"
+still_locked 1 || fail W-WEB-LOGIN "the approval alone unlocked the session"
+ma="$(mark)"
+xdotool key Return
+sleep 0.7
+xdotool key Return
+twaitre "$ma" "result service=web-login request=[0-9]+ applied=true$" 20 >/dev/null ||
+    fail W-WEB-LOGIN "the approved web login did not verify"
+cstate '.locked == false' 20 || fail W-WEB-LOGIN "the session did not unlock"
+[ "$(web_replies true)" = 1 ] || fail W-WEB-LOGIN "GDM did not accept Done exactly once"
+if tail -n "+$((m + 1))" "$LOG" | grep -q '^tuna-compositor: lock verification backend .*"helper"'; then
+    fail W-WEB-LOGIN "the private helper ran in a session GDM started"
+fi
+pass W-WEB-LOGIN "emulated GDM and SSSD: with enable-switchable-authentication on the channel enabled CustomJSON; Login Options offered Web Login beside the pending password; 'Log In' opened the dialog with its message, URL and code; Cancel went back without restarting a conversation; Done before the approval showed '$WEB_FAILURE' and stayed locked; after it Done unlocked"
+
 # --- Z: hygiene ---------------------------------------------------------
 CURRENT_CASE=Z-HYGIENE
 if grep -rlF -e "$PASSWORD" -e "$CODE" -e "$PIN" \
     -e "$GDM_PASSWORD" -e "$GDM_PIN" "$ARTIFACTS" >"$ARTIFACTS/secret-hits.txt" 2>/dev/null; then
     fail Z-HYGIENE "a secret reached the artifacts: $(tr '\n' ' ' <"$ARTIFACTS/secret-hits.txt")"
+fi
+if grep -qF -e "$WEB_ADDRESS" -e "$WEB_CODE" "$LOG"; then
+    fail Z-HYGIENE "web login's URL or code reached the session's log"
 fi
 grep -qi panicked "$LOG" && fail Z-HYGIENE "panic in the nested log"
 # The prompt's stall watchdog only catches a conversation that went
@@ -1301,21 +1432,22 @@ grep -qF "lock auth stalled" "$LOG" && fail Z-HYGIENE "the lock prompt's stall w
 trace_summary="$("$PY" - "$LOG" <<'TRACE'
 import json, sys
 prefix = 'tuna-compositor: lock conversation '
-events = {'begin', 'query', 'choices', 'info', 'problem', 'scan', 'unavailable', 'answer', 'retired', 'granted'}
+events = {'begin', 'query', 'choices', 'info', 'problem', 'scan', 'unavailable', 'answer', 'retired', 'granted', 'offer'}
 seen = {}
 for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
     if not line.startswith(prefix):
         continue
     doc = json.loads(line[len(prefix):])
     assert doc.get('event') in events, doc
-    assert doc.get('service') in ('password', 'fingerprint', 'smartcard'), doc
+    assert doc.get('service') in ('password', 'fingerprint', 'smartcard', 'web-login'), doc
     key = f"{doc['service']}:{doc['event']}"
     seen[key] = seen.get(key, 0) + 1
 assert seen.get('fingerprint:granted', 0) >= 1 and seen.get('password:granted', 0) >= 3 \
     and seen.get('smartcard:granted', 0) == 2 \
-    and seen.get('smartcard:choices', 0) == 2, seen
+    and seen.get('smartcard:choices', 0) == 2 \
+    and seen.get('web-login:granted', 0) == 1 and seen.get('web-login:offer', 0) >= 2, seen
 print(' '.join(f'{k}={v}' for k, v in sorted(seen.items())))
 TRACE
 )" || fail Z-HYGIENE "the compositor's lock conversation trace broke its contract"
 echo "$trace_summary" >"$ARTIFACTS/compositor-trace-summary.txt"
-pass Z-HYGIENE "no password, code or PIN in any artifact; no panic; no prompt stall reset; compositor trace events: $trace_summary"
+pass Z-HYGIENE "no password, code or PIN in any artifact; no web login URL or code in the session log; no panic; no prompt stall reset; compositor trace events: $trace_summary"
