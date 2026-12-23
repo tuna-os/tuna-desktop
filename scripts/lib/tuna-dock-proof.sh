@@ -23,6 +23,13 @@
 #                     cycle-windows moves the focus to the other window and
 #                     back; minimize minimizes both, and a click then raises
 #                     one
+#   G-DOCK-PREVIEWS   click-action previews with two windows opens the
+#                     window-preview menu above the dock: a live image in
+#                     each frame, named items and close buttons; Escape, a
+#                     click outside and a second click on the icon close it,
+#                     a click on an item focuses its window, dock-position
+#                     LEFT opens it to the right, and a close button closes
+#                     its window and leaves the other listed
 #   G-DOCK-SCROLL     scroll-action switch-workspace: scrolling over the
 #                     dock moves one workspace down and back up
 #   G-DOCK-INDICATOR  running-indicator-style DOTS draws one mark per window
@@ -89,6 +96,25 @@ dock_click() {
     xdotool mousemove --window "$WID" "$dock_x" "$dock_y"
     sleep 0.3
     xdotool click "${2:-1}"
+}
+
+# dock_menu_frame N: the Nth window-preview frame's [x, y, w, h].
+dock_menu_frame() { jq -c ".switcher_thumbnail_frames[$1]" "$CSTATE"; }
+
+# dock_menu_click N PLACE: click the Nth preview's item (its image) or its
+# close button: 24 px, beside the title under the frame, at the frame's end.
+dock_menu_click() {
+    dock_at="$(dock_menu_frame "$1" | jq -r --arg place "$2" '
+        if $place == "close" then "\(.[0] + .[2] - 12) \(.[1] + .[3] + 18)"
+        else "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)" end')"
+    xdotool mousemove --window "$WID" "${dock_at% *}" "${dock_at#* }"
+    sleep 0.3
+    xdotool click 1
+}
+
+# dock_menu_wait N WHAT: until the compositor draws N window previews.
+dock_menu_wait() {
+    cstate ".switcher_thumbnails == $1" "$2"
 }
 
 # dock_rect: the dock surface's [x, y, width, height] now.
@@ -255,6 +281,94 @@ dock_gates() {
         fail G-DOCK-CLICK "a click on the minimized app did not raise a window"
     tuna_gsettings_reset org.tuna.shell.dock click-action
     pass G-DOCK-CLICK "cycle-windows moves the focus from window $dock_first to $dock_other and back; minimize minimizes both and the next click raises one"
+
+    # previews: the menu of the app's two windows.
+    tuna_gsettings_set org.tuna.shell.dock click-action previews
+    dock_click "Tuna Dock Delta" || fail G-DOCK-PREVIEWS "the app's dock item has no bounds"
+    dock_menu_wait 2 "two window previews" ||
+        fail G-DOCK-PREVIEWS "click-action previews drew no two window images"
+    cstate "($DOCK_LAYER | .rect[1]) as \$top | all(.switcher_thumbnail_frames[]; .[2] == 250 and .[3] == 150 and .[1] + .[3] < \$top) and all(.switcher_thumbnail_alphas[]; . == 1)" "previews above the dock" ||
+        fail G-DOCK-PREVIEWS "the previews are not opaque 250x150 frames above the dock: $(jq -c .switcher_thumbnail_frames "$CSTATE")"
+    dock_frame previews
+    # The windows' own colours, drawn live in the frames.
+    "$PY" - "$ARTIFACTS/dock-previews.png" "$ARTIFACTS/dock-previews.json" <<'PY' ||
+import json, sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+frames = json.load(open(sys.argv[2]))["switcher_thumbnail_windows"]
+wanted = [(0xC0, 0x61, 0xCB), (0x35, 0x84, 0xE4)]
+def shows(frame, color):
+    x, y, w, h = frame
+    near = sum(all(abs(a - b) <= 24 for a, b in zip(image.getpixel((px, py)), color))
+               for px in range(x, x + w, 2) for py in range(y, y + h, 2))
+    return near >= 40
+sys.exit(0 if all(shows(f, c) for f, c in zip(frames, wanted)) and len(frames) == 2 else 1)
+PY
+        fail G-DOCK-PREVIEWS "the frames do not show the two windows' colours"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dock-previews.json" 20 ||
+        fail G-DOCK-PREVIEWS "accessibility dump failed"
+    jq -e '([.[] | select(.showing and .role == "menu item" and .name == "Delta")] | length == 2)
+        and ([.[] | select(.showing and .name == "Close Delta")] | length == 2)' "$ARTIFACTS/a11y-dock-previews.json" >/dev/null ||
+        fail G-DOCK-PREVIEWS "the menu does not name two windows and their close buttons to screen readers"
+    xdotool key Escape
+    dock_menu_wait 0 "Escape closed the previews" || fail G-DOCK-PREVIEWS "Escape did not close the menu"
+    { dock_click "Tuna Dock Delta" && dock_menu_wait 2 "previews again"; } ||
+        fail G-DOCK-PREVIEWS "the menu did not open again after Escape"
+    xdotool mousemove --window "$WID" 20 $((HEIGHT / 3))
+    xdotool click 1
+    dock_menu_wait 0 "a click outside closed the previews" ||
+        fail G-DOCK-PREVIEWS "a click outside did not close the menu"
+    { dock_click "Tuna Dock Delta" && dock_menu_wait 2 "previews to toggle"; } ||
+        fail G-DOCK-PREVIEWS "the menu did not open to toggle"
+    xdotool click 1
+    dock_menu_wait 0 "a second click on the icon closed the previews" ||
+        fail G-DOCK-PREVIEWS "a second click on the icon did not close the menu"
+    sleep 1
+    # Items run in creation order: pick the window without the focus.
+    dock_first="$(jq '.focused' "$CSTATE")"
+    dock_index="$(jq -n --argjson f "$dock_first" "$dock_ids | map(. != \$f) | index(true)")"
+    dock_other="$(jq -n --argjson i "$dock_index" "${dock_ids}[\$i]")"
+    { dock_click "Tuna Dock Delta" && dock_menu_wait 2 "previews to pick from"; } ||
+        fail G-DOCK-PREVIEWS "the menu did not open to pick a window"
+    dock_menu_click "$dock_index" item
+    cstate ".focused == $dock_other and .switcher_thumbnails == 0" "picked the other window" ||
+        fail G-DOCK-PREVIEWS "clicking window $dock_other's preview did not focus it and close the menu"
+    # On the left the menu opens to the right, one item under the other.
+    tuna_gsettings_set org.tuna.shell.dock dock-position LEFT
+    cstate "($DOCK_LAYER | .rect[0]) == 0 and ($DOCK_LAYER | .rect[3] > .rect[2])" "dock on the left" ||
+        fail G-DOCK-PREVIEWS "the dock did not move left"
+    sleep 1
+    { dock_click "Tuna Dock Delta" && dock_menu_wait 2 "previews beside a left dock"; } ||
+        fail G-DOCK-PREVIEWS "the menu did not open on a left dock"
+    cstate "($DOCK_LAYER | .rect[2]) as \$right | all(.switcher_thumbnail_frames[]; .[0] > \$right) and .switcher_thumbnail_frames[0][1] < .switcher_thumbnail_frames[1][1]" "previews right of the dock" ||
+        fail G-DOCK-PREVIEWS "the previews are not in a column right of the left dock: $(jq -c .switcher_thumbnail_frames "$CSTATE")"
+    dock_frame previews-left
+    xdotool key Escape
+    dock_menu_wait 0 "closed on the left" || fail G-DOCK-PREVIEWS "Escape did not close the left dock's menu"
+    tuna_gsettings_reset org.tuna.shell.dock dock-position
+    cstate "($DOCK_LAYER | .rect[1] + .rect[3]) == $HEIGHT" "back at the bottom" ||
+        fail G-DOCK-PREVIEWS "the dock did not come back to the bottom"
+    sleep 1
+    # The close button closes its window; the menu keeps the other. A third
+    # window, so the gates after this one still have two; dock-fixed, as it
+    # may map over the dock.
+    tuna_gsettings_set org.tuna.shell.dock dock-fixed true
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Delta '#e5a50a' \
+        >"$ARTIFACTS/window-dock-delta-3.log" 2>&1 &
+    dock_pid3=$!
+    cstate '[.windows[] | select(.app_id == "tuna-test-delta")] | length == 3' "three windows of the app" ||
+        fail G-DOCK-PREVIEWS "the third window never mapped"
+    { dock_click "Tuna Dock Delta" && dock_menu_wait 3 "three previews"; } ||
+        fail G-DOCK-PREVIEWS "the menu did not list the third window"
+    dock_menu_click 2 close
+    cstate "([.windows[] | select(.app_id == \"tuna-test-delta\") | .id] | sort) == $dock_ids and .switcher_thumbnails == 2" "closed the third window" ||
+        fail G-DOCK-PREVIEWS "the third preview's close button did not close its window and leave the other two listed"
+    xdotool key Escape
+    dock_menu_wait 0 "previews closed" || fail G-DOCK-PREVIEWS "Escape did not close the menu at last"
+    kill "$dock_pid3" 2>/dev/null || true
+    tuna_gsettings_reset org.tuna.shell.dock dock-fixed
+    tuna_gsettings_reset org.tuna.shell.dock click-action
+    pass G-DOCK-PREVIEWS "click-action previews opens a menu above the dock with a live image, title and close button for each window; Escape, a click outside and a second click close it, a click on a preview focuses window $dock_other, a left dock opens it to the right, and a close button closes its window"
 
     tuna_gsettings_set org.tuna.shell.dock scroll-action switch-workspace
     dock_workspace="$(jq .active_workspace "$CSTATE")"

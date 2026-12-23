@@ -651,7 +651,10 @@ maximized window ends at the dock's top), G-DOCK-POSITION (left, right and
 panel mode), G-DOCK-ICON-SIZE (32 and 64 px icons differ by 32 px of
 thickness), G-DOCK-CLICK (with two windows of one app, `cycle-windows`
 moves the focus between them and `minimize` minimizes both, the next click
-raising one), G-DOCK-SCROLL (`switch-workspace` over the dock),
+raising one), G-DOCK-PREVIEWS (`previews` opens a menu of live window
+images above the dock, or right of a left one, that activates and closes
+windows and dismisses on Escape, an outside click or a second click),
+G-DOCK-SCROLL (`switch-workspace` over the dock),
 G-DOCK-INDICATOR (`DOTS` marks two windows), G-DOCK-BADGE (an app's Unity
 LauncherEntry count and progress on its icon, named to screen readers, and
 gone once the app leaves the bus) and G-DOCK-PLACES (Trash, and

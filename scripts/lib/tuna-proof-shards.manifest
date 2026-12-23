@@ -500,6 +500,7 @@ gtk-shell	dock/assertions.txt	G-DOCK-INTELLIHIDE
 gtk-shell	dock/assertions.txt	G-DOCK-OFF
 gtk-shell	dock/assertions.txt	G-DOCK-PLACES
 gtk-shell	dock/assertions.txt	G-DOCK-POSITION
+gtk-shell	dock/assertions.txt	G-DOCK-PREVIEWS
 gtk-shell	dock/assertions.txt	G-DOCK-SCROLL
 gtk-shell	dock/assertions.txt	G-DOCK-STRUT
 gtk-shell	dock/assertions.txt	G-DOCK-VISIBLE
@@ -591,6 +592,7 @@ gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-METHOD
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-MULTISTEP
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-NO-PRINTS
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD
+gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-HINT
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-REMOVED
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WEB-LOGIN
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WRONG-CODE

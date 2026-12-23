@@ -36,6 +36,11 @@
 - cargo:audio_state::tests::amplified_backend_level_is_not_silently_truncated
 - cargo:audio_state::tests::an_unbalanced_sink_reads_at_its_loudest_channel
 - cargo:audio_state::tests::a_volume_write_keeps_the_balance_of_an_unbalanced_sink
+- cargo:audio_state::tests::a_volume_write_after_zero_restores_the_balance
+- cargo:audio_state::tests::steps_through_rounded_levels_keep_the_balance
+- cargo:audio_state::tests::a_balanced_node_has_no_balance_after_zero
+- cargo:audio_state::tests::a_newer_balance_replaces_the_remembered_one
+- cargo:audio_state::tests::a_remembered_balance_stays_with_its_device
 - cargo:audio_state::tests::balanced_mono_and_silent_nodes_have_no_balance_to_keep
 - cargo:audio_state::tests::a_balanced_write_targets_the_active_route_else_the_node
 - cargo:audio_state::tests::a_microphone_write_targets_the_default_source
@@ -74,6 +79,7 @@ one known difference is that Shell 51.0 plays slider feedback from its own `audi
 G-SOUND-ALERT-THEME writes the `__custom` sound theme stock Settings writes for a chosen alert and sees the next bell and the shell's own player ask for it live, after a shell restart (focused run only) and not after a reset, with nothing played while `audible-bell` is off.
 V-STOCK-SOUND-MIXER drives the unmodified GNOME 51 Settings Sound panel with real keys in the portal-security container ([stock sound](../../tests/portal-reference/stock-sound.md)): choosing an output or input and moving Balance change the private PipeWire's defaults and channel volumes, the shell slider follows, a playing application's slider on the Volume Levels page changes only that stream and neither a device nor a second playing stream, an untouched panel or Volume Levels page changes nothing, the choices and volumes survive a restart of the desktop and audio daemons, and a removed output falls back in Settings and the shell.
 V-STOCK-SOUND-BALANCE then moves the shell's own volume slider with real keys: like libgvc it scales every channel together, so the balance set in Settings stays, and the level and balance survive the same restart (a device with an active route is written through that route, which only unit tests cover).
+The same gate takes the slider to zero and back up, and the balance returns, unlike in GNOME 51, where `_sliderChanged` (`js/ui/status/volume.js`) sets the stream to 0 and libgvc's `pa_cvolume_scale` then gives the silent channels one level (read from the Shell 51.0, libgnome-volume-control and PulseAudio sources, not measured in a GNOME session): the shell remembers each node's last audible channel ratio until its route or another client's volumes replace it (`audio_state.rs`), while the native media keys, which read the graph anew for each key, still lose it at zero.
 V-STOCK-SOUND-ALERT-VOLUME moves the System Sounds slider on that Volume Levels page with real keys: Settings stores it as PulseAudio's `sink-input-by-media-role:event` stream-restore entry, WirePlumber applies it to the next compositor bell and the next notification sound, which `canberra-gtk-play` really plays there, no device or playing application changes, an untouched page changes nothing, and the level survives the same restart.
 V-STOCK-SOUND-ALERT chooses an alert on that panel's Alert Sound page with real keys: Settings writes its `__custom` sound theme, the next bell from a Wayland client asks for that theme exactly once, reopening the page untouched changes nothing, and the choice survives the same restart.
 Their scope is null devices in a nested session, not hardware.
