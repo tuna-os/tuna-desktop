@@ -23,6 +23,7 @@
 - proof:G-ACCENT-COLOR-RESTART
 - proof:G-ICON-THEME
 - proof:G-ICON-THEME-RESTART
+- proof:G-SEARCH-PROVIDER-SETTINGS
 
 **Evidence:**
 
@@ -38,4 +39,6 @@ matched-image capture for both is unmeasured: V-ACCENT-COLOR (`scripts/lib/vm_sh
 Neither written gate restarts the shell or compares with a paired GNOME 51 capture.
 The lock screen's own `picture-options`, `primary-color`, `secondary-color` and `color-shading-type` are shown on dimmed lock-screen pixels, apart from the desktop's colours (`proof:G-LOCK-BACKGROUND-COLORS`; of the placements only `none` and `zoom`), and `proof:G-LOCK-BACKGROUND-COLORS-RESTART` proves that a restarted shell publishes them again, not new lock pixels;
 their matched-image capture is unmeasured, and no installed-image gate is written.
-Key-count coverage is not behaviour coverage: 14 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#365](https://github.com/tuna-os/tuna-desktop/issues/365))
+The search-provider keys `disable-external`, `enabled` and `sort-order` change the running overview's results live (`proof:G-SEARCH-PROVIDER-SETTINGS`, nested only, with two fixture providers);
+their matched-image capture is unmeasured.
+Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#365](https://github.com/tuna-os/tuna-desktop/issues/365))
