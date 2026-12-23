@@ -1093,7 +1093,7 @@ COMPARISON = [
     ("Colour",
      "colord ICC profiles, the Wayland colour-management protocol, HDR",
      "colord device profiles and calibration as Mutter does them; wp_color_manager_v1 and HDR not yet (#867)",
-     "docs/parity-ledger.md"),
+     "docs/parity/P-DS-03.md"),
     ("Hardware",
      "Production on physical GPUs",
      "DRM/KMS tested on virtual KMS and Marlin VMs; physical-GPU qualification still open",

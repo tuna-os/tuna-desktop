@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Ledger validation cannot declare an empty or partially qualified v1."""
+import re
 import subprocess
 import sys
 import tempfile
@@ -247,6 +248,27 @@ class CommittedLedger(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertGreater(len(rows), 100)
         self.assertEqual(parity_ledger.parse_table((ROOT / "docs/parity-ledger.md").read_text()), [])
+
+    def test_living_docs_link_row_files_not_the_page(self):
+        """A reference that names a row must lead to its file: the page holds no row."""
+        listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.md", "*.rs"],
+                                check=True, capture_output=True, text=True).stdout
+        history = (".spektacular/", "docs/releases/", "docs/reviews/", "docs/parity-ledger.md")
+        # "P-ST-05 in [the ledger](parity-ledger.md)", "`docs/parity-ledger.md`: row P-DS-01",
+        # "[ledger P-SY-05](parity-ledger.md)": the row and the page a few words apart.
+        ident = r"\bP-[A-Z]+-[A-Z0-9]+"
+        page = r"(?:\[[^\]]*\]\([^)\s]*parity-ledger\.md\)|parity-ledger\.md)"
+        words = r"[^.;|]{0,40}?"
+        named = re.compile(rf"{ident}{words}{page}|{page}\W{{0,4}}(?:rows?\s+)?`?{ident}")
+        stale = []
+        for name in filter(None, listed.split("\0")):
+            path = ROOT / name
+            if name.startswith(history) or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            stale += [f"{name}:{text.count(chr(10), 0, match.start()) + 1}: {' '.join(match[0].split())}"
+                      for match in named.finditer(text)]
+        self.assertEqual(stale, [], "link docs/parity/<ID>.md instead")
 
 
 if __name__ == "__main__":
