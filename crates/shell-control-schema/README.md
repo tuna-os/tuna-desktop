@@ -232,9 +232,19 @@ before decoding.
 - Power off monitors (0.93): `CommandKind::PowerOffMonitors` (peers >=93)
   turns the displays off until the next input
   (`org.tuna.shell.keybindings power-off-monitors`, #2031).
-- Input source by index (0.94): `CommandKind::SetInputSource { index }` locks
+- Strip position (0.94): `Message::StripView { view: Option<StripView> }`
+  (compositor to shell, peers >=94) tells the top bar's position bar how many
+  columns the active workspace's scroll-mode strip has, which one is focused
+  and which part of the strip is in view, in thousandths
+  (`STRIP_VIEW_SCALE`). `None` outside scroll mode, on an empty strip and
+  while locked (#2010).
+- Parental lock (0.95): `CommandKind::SetParentalLock { locked }` (peers >=95)
+  says whether the parental session limit is reached. While it is, the
+  compositor refuses to unlock, after a successful authentication and on
+  logind's `Unlock`; only an explicit `locked: false` clears it (#1637).
+- Input source by index (0.96): `CommandKind::SetInputSource { index }` locks
   the keymap's layout `index` (one outside the keymap changes nothing), and
-  `Message::InputSourceChanged { index }` (both appended, peers >=94) reports
+  `Message::InputSourceChanged { index }` (both appended, peers >=96) reports
   a layout an XKB group toggle locked, never the shell's own commands or a
   keymap reload. `SwitchInputSource` keeps its bytes for the greeter (#346).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,

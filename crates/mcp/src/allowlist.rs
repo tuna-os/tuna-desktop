@@ -25,6 +25,7 @@ pub const SETTINGS_SCHEMAS: &[&str] = &[
     "org.tuna.shell.pointer",
     "org.tuna.shell.quick-settings",
     "org.tuna.shell.strip",
+    "org.tuna.shell.strip.keybindings",
     "org.tuna.shell.updates",
     "org.tuna.shell.workspaces",
     "org.tuna.shell.wm",

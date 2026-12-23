@@ -16,10 +16,12 @@ mod accelerators;
 mod alive;
 mod attention;
 mod edge_preview;
+pub use edge_preview::EdgePreviewSettings;
 mod modifiers;
 mod mosaic;
 pub(crate) mod mosaic_order;
 pub use mosaic::stash_buffer;
+mod strip_keys;
 mod switcher;
 mod tablet_input;
 mod toplevel_drag;
@@ -31,7 +33,7 @@ mod x11;
 mod x11_modal_tests;
 
 pub use mosaic::MosaicOverflow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Fixed audio-key observations only; no arbitrary key or application data.
 pub(crate) fn trace_media(stage: &str, details: serde_json::Value, locked: bool) {
@@ -78,7 +80,7 @@ use smithay::{
     },
     desktop::{Window, WindowSurface},
     input::{
-        keyboard::{xkb, FilterResult, KeyboardHandle, Keycode, XkbConfig},
+        keyboard::{xkb, FilterResult, KeyboardHandle, Keycode, SerializedMods, XkbConfig},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -101,6 +103,8 @@ use crate::{
 };
 use accelerators::{accelerator_matches, accelerator_mods, AdmittedGrab};
 use modifiers::{builtin_opener, is_modifier};
+pub(crate) use strip_keys::strip_keybinding_defaults;
+use strip_keys::{PressedKey, StripAction, StripKeys};
 use tuna_shell_control::{SwitcherAction, PANEL_HEIGHT};
 
 /// Default floating size for a newly mapped window.
@@ -672,6 +676,9 @@ pub enum CenterFocusedColumn {
     Always,
     /// Center only when the column and its gaps exceed the work area.
     OnOverflow,
+    /// Keep the column at the nearer edge of the work area, within the
+    /// strip's ends (PaperWM's edge focus mode).
+    Edge,
 }
 
 impl CenterFocusedColumn {
@@ -681,14 +688,17 @@ impl CenterFocusedColumn {
             Self::Never => "never",
             Self::Always => "always",
             Self::OnOverflow => "on-overflow",
+            Self::Edge => "edge",
         }
     }
 
-    /// The next value in the Super+Shift+C cycle.
+    /// The next value in the Super+Shift+C cycle: PaperWM's order, then
+    /// niri's extra mode.
     pub fn next(self) -> Self {
         match self {
             Self::Never => Self::Always,
-            Self::Always => Self::OnOverflow,
+            Self::Always => Self::Edge,
+            Self::Edge => Self::OnOverflow,
             Self::OnOverflow => Self::Never,
         }
     }
@@ -698,6 +708,7 @@ impl CenterFocusedColumn {
         match nick {
             "always" => Self::Always,
             "on-overflow" => Self::OnOverflow,
+            "edge" => Self::Edge,
             _ => Self::Never,
         }
     }
@@ -1134,6 +1145,10 @@ pub struct WindowManager {
     /// The screen edge whose preview the pointer brought up
     /// ([`Self::edge_preview`]).
     edge_hover: Option<edge_preview::EdgeHover>,
+    /// The pointer's stay at a screen edge, for the dwell activation.
+    edge_visit: Option<edge_preview::EdgeVisit>,
+    /// `org.tuna.shell.strip edge-preview-*`.
+    edge_previews: EdgePreviewSettings,
     cascade: i32,
     keyboard: Option<KeyboardHandle<State>>,
     pointer: Option<PointerHandle<State>>,
@@ -1234,6 +1249,8 @@ pub struct WindowManager {
     /// Whether a strip move shows where it would drop
     /// (`org.tuna.shell.strip insert-hint`).
     insert_hint: bool,
+    /// Scroll mode's shortcuts (`org.tuna.shell.strip.keybindings`).
+    strip_keys: StripKeys,
     /// How many leading workspaces dynamic compaction keeps in scroll mode
     /// (`org.tuna.shell.strip keep-named-workspaces`).
     kept_workspaces: u32,
@@ -1620,6 +1637,8 @@ impl WindowManager {
             focus_history: Vec::new(),
             strip_preview: Vec::new(),
             edge_hover: None,
+            edge_visit: None,
+            edge_previews: EdgePreviewSettings::default(),
             cascade: 0,
             keyboard,
             pointer,
@@ -1671,6 +1690,7 @@ impl WindowManager {
             strip_struts: StripStruts::default(),
             strip_presets: Self::STRIP_PRESETS.to_vec(),
             insert_hint: true,
+            strip_keys: StripKeys::default(),
             kept_workspaces: 0,
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
             strip_hover_max_scroll: 0.0,
@@ -2791,6 +2811,16 @@ impl WindowManager {
         &self.workspace_slide
     }
 
+    /// The strip's animation settings in Scroll mode; every other mode
+    /// keeps the defaults.
+    pub fn mode_animation_settings(&self) -> crate::animation_settings::AnimationSettings {
+        if self.mode == SessionMode::Scroll {
+            self.animation_settings
+        } else {
+            Default::default()
+        }
+    }
+
     /// Follow the active workspace once a frame
     /// ([`WorkspaceSlide::observe`](crate::workspace_slide::WorkspaceSlide::observe)).
     pub fn observe_workspace_slide(
@@ -2800,11 +2830,7 @@ impl WindowManager {
         suspended: bool,
         now: std::time::Duration,
     ) {
-        let settings = if self.mode == SessionMode::Scroll {
-            self.animation_settings
-        } else {
-            Default::default()
-        };
+        let settings = self.mode_animation_settings();
         self.workspace_slide
             .set_switch_animation(settings.workspace_switch, settings.time);
         self.workspace_slide.observe(
@@ -4807,7 +4833,11 @@ impl WindowManager {
                     .copied()
                     .find(|id| visible.contains(id))
             });
-        self.apply_focus(state, fallback);
+        if state.shell_menu_open() {
+            self.focus_raise_keeping_grab(state, fallback, true);
+        } else {
+            self.apply_focus(state, fallback);
+        }
         if self.mode == SessionMode::Scroll {
             if was_selected {
                 self.follow_focus(state);
@@ -5169,8 +5199,10 @@ impl WindowManager {
             }
         }
         // The lock owns the seat: keep the choice in the model and let
-        // `unlock_input` hand the keyboard over.
-        let locked = self.session_locked;
+        // `unlock_input` hand the keyboard over. So does an open shell
+        // menu, as gnome-shell's modal grab does: its surface losing the
+        // keyboard would close it. The grab's end hands it over.
+        let locked = self.session_locked || state.shell_menu_open();
         if let Some(id) = id {
             self.configure(id, true);
             self.activated = Some(id);
@@ -6507,8 +6539,8 @@ impl WindowManager {
 
     /// GNOME's tile preview while a moved window is over a snap edge:
     /// the dragged window and the area it would fill on release (the
-    /// work area, or one half of it). Over a Mosaic slot or miniature, it is
-    /// where the window lands in the new order. A strip move shows niri's insert
+    /// work area, or one half of it). Over a Mosaic slot, a miniature or free
+    /// space, it is where the window lands in the new order. A strip move shows niri's insert
     /// hint instead ([`strip_insert_hint`](Self::strip_insert_hint)),
     /// unless `org.tuna.shell.strip insert-hint` is off.
     pub fn tile_preview(&self, state: &State) -> Option<(u64, Rectangle<i32, Logical>)> {
@@ -6737,7 +6769,7 @@ impl WindowManager {
             return;
         }
         self.sticky_motion(state, travelled);
-        self.track_edge_hover(state);
+        self.track_edge_hover(state, travelled > 0.0);
         let (target, crossing) = self.pointer_pick(state, pos);
         // A held button keeps its surface, wherever that is by now.
         let held = self
@@ -6827,8 +6859,9 @@ impl WindowManager {
         if self.overview_open {
             return (None, None);
         }
-        // An edge preview is the compositor's, over the window beneath.
-        if self.on_edge_preview(state, pos) {
+        // An edge preview is the compositor's, over the window beneath,
+        // unless it takes no clicks.
+        if self.edge_preview_takes_press(state, pos) {
             return (None, None);
         }
         // Pointer focus is the window under the pointer, or nothing over
@@ -6988,8 +7021,13 @@ impl WindowManager {
     /// or popup holding input. In the scrollable strip, focus scrolls the
     /// view, so [`Self::hover_scroll_allowed`] limits it further.
     fn pointer_focus_active(&self, state: &State) -> bool {
-        self.focus_policy.mode.follows_pointer()
-            && self.grab.is_none()
+        self.focus_policy.mode.follows_pointer() && self.pointer_input_free(state)
+    }
+
+    /// Whether resting the pointer somewhere may act: no grab, strip swipe,
+    /// overview, modal shell surface or popup holds input.
+    fn pointer_input_free(&self, state: &State) -> bool {
+        self.grab.is_none()
             && !self.strip_swiping()
             && !self.overview_open
             && self.overview_held.is_none()
@@ -7157,18 +7195,21 @@ impl WindowManager {
         self.pointer_crossing(state, under);
     }
 
-    /// The next pointer-rest check or auto-raise.
+    /// The next pointer-rest check, auto-raise or edge-preview dwell.
     pub fn focus_deadline(&self) -> Option<std::time::Instant> {
         self.pointer_rest
             .map(|rest| rest.due)
             .into_iter()
             .chain(self.auto_raise.map(|(_, due)| due))
+            .chain(self.edge_dwell_deadline())
             .min()
     }
 
     /// Run the due pointer-rest check (focus_on_pointer_rest_callback) and
-    /// auto-raise (window_raise_with_delay_callback).
-    pub fn run_focus_timers(&mut self, state: &mut State, now: std::time::Instant) {
+    /// auto-raise (window_raise_with_delay_callback), and the edge preview's
+    /// dwell. Returns whether the dwell activated its preview, which needs a
+    /// frame.
+    pub fn run_focus_timers(&mut self, state: &mut State, now: std::time::Instant) -> bool {
         if let Some(mut rest) = self.pointer_rest.filter(|rest| now >= rest.due) {
             self.pointer_rest = None;
             let live = rest.window.is_none_or(|id| self.windows.contains_key(&id));
@@ -7198,6 +7239,7 @@ impl WindowManager {
                 self.raise_family(id);
             }
         }
+        self.run_edge_dwell(state, now)
     }
 
     /// Pointer button: deliver to the focused window and focus the
@@ -7207,6 +7249,9 @@ impl WindowManager {
     /// IBus's candidate window does) so panel menus take keys; the
     /// button itself follows pointer focus from the last motion.
     pub fn pointer_button(&mut self, state: &mut State, button: u32, pressed: bool, time: u32) {
+        if pressed {
+            self.cancel_edge_dwell();
+        }
         let trace = std::env::var_os("TUNA_POINTER_TRACE").is_some();
         if trace {
             // Everything that decides where a press lands, before it acts:
@@ -9805,7 +9850,7 @@ impl WindowManager {
 
     fn should_center_strip_column(&self, width: i32, work_w: i32) -> bool {
         match self.center_focused_column {
-            CenterFocusedColumn::Never => false,
+            CenterFocusedColumn::Never | CenterFocusedColumn::Edge => false,
             CenterFocusedColumn::Always => true,
             CenterFocusedColumn::OnOverflow => width.saturating_add(2 * self.strip_gap) > work_w,
         }
@@ -9865,7 +9910,14 @@ impl WindowManager {
             let left = f64::from(start);
             let right = f64::from(start + width + 2 * self.strip_gap - work.size.w);
             let mut offset = self.strip_offset();
-            if offset > left {
+            if self.center_focused_column == CenterFocusedColumn::Edge {
+                // PaperWM's `ensuredX`: the nearer edge; a tie goes right.
+                offset = if (offset - left).abs() < (offset - right).abs() {
+                    left
+                } else {
+                    right
+                };
+            } else if offset > left {
                 offset = left;
             } else if offset < right {
                 offset = right;
@@ -9910,6 +9962,28 @@ impl WindowManager {
     /// [`strip_offset`](Self::strip_offset) once its animation settles.
     pub fn strip_view(&self) -> f64 {
         self.strip_shown
+    }
+
+    /// Where the view is going in the active workspace's strip, for the top
+    /// bar's position bar (#2010); `None` outside scroll mode and on an
+    /// empty strip.
+    pub fn strip_view_position(&self, state: &State) -> Option<tuna_shell_control::StripView> {
+        if self.mode != SessionMode::Scroll {
+            return None;
+        }
+        let columns = self.strip_active_columns();
+        let focused = self
+            .strip_selected()
+            .and_then(|id| Self::strip_locate(&columns, self.strip_anchor(id)))
+            .map(|(column, _)| column);
+        let view_w = self.strip_work_area(state).size.w;
+        crate::strip_view::strip_view(
+            columns.len(),
+            focused,
+            f64::from(self.strip_total(&columns, view_w) + 2 * self.strip_gap),
+            f64::from(view_w),
+            self.strip_offset(),
+        )
     }
 
     /// Where each visible strip window's column animation heads, in strip
@@ -10080,6 +10154,19 @@ impl WindowManager {
     /// `off`). Returns whether it changed.
     pub fn set_insert_hint(&mut self, on: bool) -> bool {
         std::mem::replace(&mut self.insert_hint, on) != on
+    }
+
+    /// Apply `org.tuna.shell.strip.keybindings`: the accelerators read for
+    /// each key, the others keeping their defaults. Returns whether they
+    /// changed.
+    pub fn set_strip_keybindings(&mut self, read: &[(String, Vec<String>)]) -> bool {
+        self.strip_keys.set(read)
+    }
+
+    /// The `org.tuna.shell.strip.keybindings` keys not at their defaults,
+    /// with their accelerators.
+    pub fn changed_strip_keybindings(&self) -> BTreeMap<String, Vec<String>> {
+        self.strip_keys.changed()
     }
 
     /// Keep the first `count` workspaces while in scroll mode with dynamic
@@ -10700,6 +10787,10 @@ impl WindowManager {
         source: ScrollSource,
         time: u32,
     ) -> bool {
+        use tuna_shell_control::scroll_chords::{
+            scroll_wheel_action, ScrollWheelAction as W, WheelAxis,
+        };
+        use tuna_shell_control::{MOD_CTRL, MOD_SHIFT};
         if self.mode != SessionMode::Scroll
             || !self.modifiers.super_held()
             || source != ScrollSource::Wheel
@@ -10716,35 +10807,45 @@ impl WindowManager {
         };
         let right = detents(&mut self.strip_wheel.0, horizontal);
         let down = detents(&mut self.strip_wheel.1, vertical);
-        let mut columns = right;
-        if self.modifiers.shift_held() {
+        let shift = self.modifiers.shift_held();
+        let ctrl = self.modifiers.ctrl_held();
+        let mods = if shift { MOD_SHIFT } else { 0 } | if ctrl { MOD_CTRL } else { 0 };
+        for (axis, step) in [(WheelAxis::Vertical, down), (WheelAxis::Horizontal, right)] {
             // One wheel click is one column. A backend that reports a
             // Shift+wheel click on both axes (the nested X11 one does) must
             // not move two, so the vertical detent wins and the horizontal
             // one stands in only when the vertical is absent (a toolkit or
             // device that turns Shift+wheel into horizontal scrolling).
-            columns = if down != 0 { down } else { right };
-        } else if down != 0 {
-            let cooling = self
-                .strip_wheel_workspace_at
-                .is_some_and(|at| time.wrapping_sub(at) < Self::STRIP_WHEEL_COOLDOWN_MS);
-            if !cooling {
-                self.strip_wheel_workspace_at = Some(time);
-                self.commit_strip_preview(state);
-                if self.modifiers.ctrl_held() {
-                    self.move_column_to_workspace(state, down.signum());
-                } else {
-                    self.switch_relative_key(state, down.signum());
-                }
+            if step == 0 || (shift && axis == WheelAxis::Horizontal && down != 0) {
+                continue;
             }
-        }
-        if columns != 0 {
-            if self.modifiers.ctrl_held() {
-                self.commit_strip_preview(state);
-                self.move_focused_in_strip(state, columns);
-            } else {
-                self.cancel_strip_pointer(state);
-                self.focus_neighbor_in_strip(state, columns);
+            let Some(action) = scroll_wheel_action(mods, axis) else {
+                continue;
+            };
+            match action {
+                W::FocusWorkspace | W::MoveColumnToWorkspace => {
+                    let cooling = self
+                        .strip_wheel_workspace_at
+                        .is_some_and(|at| time.wrapping_sub(at) < Self::STRIP_WHEEL_COOLDOWN_MS);
+                    if cooling {
+                        continue;
+                    }
+                    self.strip_wheel_workspace_at = Some(time);
+                    self.commit_strip_preview(state);
+                    if action == W::MoveColumnToWorkspace {
+                        self.move_column_to_workspace(state, step.signum());
+                    } else {
+                        self.switch_relative_key(state, step.signum());
+                    }
+                }
+                W::MoveColumn => {
+                    self.commit_strip_preview(state);
+                    self.move_focused_in_strip(state, step);
+                }
+                W::FocusColumn => {
+                    self.cancel_strip_pointer(state);
+                    self.focus_neighbor_in_strip(state, step);
+                }
             }
         }
         true
@@ -11268,21 +11369,15 @@ impl WindowManager {
         true
     }
 
-    /// Whether a press of `keycode` with Super held only moves the strip
-    /// selection.
-    fn is_strip_navigation(&self, keycode: u32) -> bool {
-        if !self.modifiers.super_held()
-            || self.modifiers.shift_held()
-            || self.modifiers.ctrl_held()
-            || self.modifiers.alt_held()
-        {
+    /// Whether a press of `keycode` with Super alone held only moves the
+    /// strip selection.
+    fn is_strip_navigation(&self, state: &mut State, keycode: u32) -> bool {
+        if self.held_mods() != tuna_shell_control::MOD_LOGO {
             return false;
         }
-        match keycode {
-            ARROW_LEFT_KEYCODE | ARROW_RIGHT_KEYCODE | COMMA_KEYCODE | DOT_KEYCODE
-            | HOME_KEYCODE | END_KEYCODE => true,
-            ARROW_UP_KEYCODE | ARROW_DOWN_KEYCODE => self.strip_column_shared(),
-            _ => false,
+        match self.strip_action(state, keycode) {
+            Some(StripAction::FocusWindow(_)) => self.strip_column_shared(),
+            action => action.is_some_and(StripAction::navigates),
         }
     }
 
@@ -11317,7 +11412,7 @@ impl WindowManager {
             self.commit_strip_preview(state);
             return true;
         }
-        if pressed && !is_modifier(keycode) && !self.is_strip_navigation(keycode) {
+        if pressed && !is_modifier(keycode) && !self.is_strip_navigation(state, keycode) {
             self.commit_strip_preview(state);
         }
         false
@@ -12767,9 +12862,10 @@ pub const CTRL_LEFT_KEYCODE: u32 = 29;
 pub const CTRL_RIGHT_KEYCODE: u32 = 97;
 
 /// Strip preset-cycle key (evdev): Super+R steps the focused column
-/// forward through the width presets, Super+Shift+R backward. Only
-/// consumed in scroll mode; in gnome mode the press reaches clients
-/// exactly as before (no R binding exists today).
+/// forward through the width presets, Super+Alt+R backward; with Shift
+/// the focused window through the height presets. Only consumed in scroll
+/// mode; in gnome mode the press reaches clients exactly as before (no R
+/// binding exists today).
 pub const R_KEYCODE: u32 = 19;
 /// evdev KEY_H: Super+H hides the focused window (GNOME's minimize).
 pub const H_KEYCODE: u32 = 35;
@@ -12852,6 +12948,29 @@ impl<'a> KeymapView<'a> {
 
     fn num_levels(&self, key: Keycode, layout: u32) -> u32 {
         self.0.num_levels_for_key(key, layout)
+    }
+
+    /// The keysym `key` gives on `layout` under `mods`, as the seat's own
+    /// state would: asked of a state that lives for this query only, so
+    /// its ref-count of the keymap does not escape the view either.
+    fn modified_sym(&self, key: Keycode, layout: u32, mods: &SerializedMods) -> xkb::Keysym {
+        let mut state = xkb::State::new(self.0);
+        state.update_mask(mods.depressed, mods.latched, mods.locked, 0, 0, layout);
+        state.key_get_one_sym(key)
+    }
+
+    /// Whether `layout` types every letter from a to z unmodified.
+    fn has_latin_letters(&self, layout: u32) -> bool {
+        let (min, max) = self.keycode_range();
+        let mut letters = 0u32;
+        for key in min..=max {
+            for sym in self.syms_by_level(key.into(), layout, 0) {
+                if let Some(c @ 'a'..='z') = sym.key_char() {
+                    letters |= 1 << (c as u32 - 'a' as u32);
+                }
+            }
+        }
+        letters.count_ones() == 26
     }
 }
 
@@ -14110,6 +14229,7 @@ impl WindowManager {
             && self.modifiers.super_held()
             && !self.modifiers.shift_held()
             && keycode == H_KEYCODE
+            && !self.is_strip_chord(state, keycode)
         {
             // GNOME's minimize binding: Super+H hides the focused window.
             if let Some(id) = self.model.focused() {
@@ -14128,11 +14248,7 @@ impl WindowManager {
             let mode = self.toggle_scrolling(state);
             // Persist the choice (`layout-mode`, #1492, #2039).
             self.mode_writes.push(mode);
-        } else if pressed
-            && self.modifiers.super_held()
-            && self.mode == SessionMode::Scroll
-            && self.strip_chord(state, keycode)
-        {
+        } else if pressed && self.mode == SessionMode::Scroll && self.strip_chord(state, keycode) {
             // Consumed by a scroll-mode chord.
         } else if pressed && self.modifiers.super_held() && self.mosaic_key(state, keycode) {
             // Consumed by Mosaic's Super+Ctrl+arrows.
@@ -14165,33 +14281,9 @@ impl WindowManager {
         } else if pressed
             && self.modifiers.super_held()
             && Self::is_arrow(keycode)
-            && (builtin || self.mode == SessionMode::Scroll)
+            && (builtin || self.strip_leaves_arrow(keycode))
         {
-            if self.mode == SessionMode::Scroll
-                && (keycode == ARROW_LEFT_KEYCODE || keycode == ARROW_RIGHT_KEYCODE)
-            {
-                // Scroll-mode strip motion (niri shape): arrows move
-                // focus along the strip, Shift+arrows move the focused
-                // column one slot. Consumed in all cases, like the gnome
-                // chords.
-                let delta = if keycode == ARROW_LEFT_KEYCODE { -1 } else { 1 };
-                if self.modifiers.shift_held() {
-                    self.move_focused_in_strip(state, delta);
-                } else {
-                    self.focus_neighbor_in_strip(state, delta);
-                }
-            } else if self.mode == SessionMode::Scroll && self.strip_column_shared() {
-                // Up/Down inside a shared column (niri `focus-window-up/down`,
-                // Shift: `move-window-up/down`). A lone window keeps their
-                // gnome meaning below, which forced membership turns back
-                // into its column.
-                let delta = if keycode == ARROW_UP_KEYCODE { -1 } else { 1 };
-                if self.modifiers.shift_held() {
-                    self.move_in_column(state, delta);
-                } else {
-                    self.focus_in_column(state, delta);
-                }
-            } else if let Some(id) = self.model.focused() {
+            if let Some(id) = self.model.focused() {
                 match keycode {
                     ARROW_UP_KEYCODE => {
                         self.set_maximized(state, id, true);
@@ -14245,32 +14337,115 @@ impl WindowManager {
         self.mosaic_chord(state, direction, mods & MOD_SHIFT != 0)
     }
 
-    /// Scroll mode's Super chords, PaperWM's defaults plus niri's
-    /// Super+[ ] neighbours. They win over the shell's grabs; outside
-    /// scroll mode none of these is taken. False when the chord is not
-    /// one of them, so it goes on as usual.
+    /// Whether scroll mode leaves an arrow with Super to its GNOME meaning,
+    /// maximize or restore: Up or Down, unless with Ctrl alone or Ctrl and
+    /// Shift, which GNOME does not bind.
+    fn strip_leaves_arrow(&self, keycode: u32) -> bool {
+        self.mode == SessionMode::Scroll
+            && matches!(keycode, ARROW_UP_KEYCODE | ARROW_DOWN_KEYCODE)
+            && (!self.modifiers.ctrl_held() || self.modifiers.alt_held())
+    }
+
+    /// The keysyms `keycode` gives in the live keymap, for the strip's
+    /// bindings.
+    fn pressed_key(&self, state: &mut State, keycode: u32) -> Option<PressedKey> {
+        let keyboard = self.keyboard.clone()?;
+        let mods = keyboard.modifier_state().serialized;
+        keyboard.with_xkb_state(state, |context| {
+            let xkb = context.xkb().lock().ok()?;
+            let code = keycode.saturating_add(XKB_X11_OFFSET).into();
+            let active = xkb.active_layout();
+            let keymap = KeymapView::of(&xkb);
+            let raw = keymap.syms_by_level(code, active.0, 0);
+            let modified = keymap.modified_sym(code, active.0, &mods).raw();
+            let ascii = raw
+                .iter()
+                .all(|sym| sym.key_char().is_none_or(|c| c.is_ascii()));
+            let latin = if ascii || keymap.has_latin_letters(active.0) {
+                None
+            } else {
+                xkb.layouts()
+                    .find(|layout| keymap.has_latin_letters(layout.0))
+                    .and_then(|layout| keymap.syms_by_level(code, layout.0, 0).first())
+                    .map(|sym| sym.raw())
+                    .or_else(|| strip_keys::us_keysym(keycode))
+            };
+            Some(PressedKey {
+                raw: raw.iter().map(|sym| sym.raw()).collect(),
+                modified,
+                latin,
+            })
+        })
+    }
+
+    /// The strip action a press of `keycode` makes with the seat's
+    /// modifiers, which the shell's grabs match too: they follow a keymap
+    /// that swaps Alt and Super.
+    fn strip_action(&self, state: &mut State, keycode: u32) -> Option<StripAction> {
+        if is_modifier(keycode) {
+            return None;
+        }
+        let key = self.pressed_key(state, keycode)?;
+        let mods = accelerator_mods(&self.keyboard.as_ref()?.modifier_state());
+        self.strip_keys.action(&key, mods)
+    }
+
+    /// Whether a press of `keycode` is one of scroll mode's bindings now.
+    fn is_strip_chord(&self, state: &mut State, keycode: u32) -> bool {
+        self.mode == SessionMode::Scroll && self.strip_action(state, keycode).is_some()
+    }
+
+    /// Scroll mode's bindings (`org.tuna.shell.strip.keybindings`), by
+    /// default PaperWM's plus niri's Super+Shift+[ ] neighbours. They win
+    /// over the shell's grabs; outside scroll mode none of these is taken.
+    /// False when the chord is not one of them, so it goes on as usual.
     fn strip_chord(&mut self, state: &mut State, keycode: u32) -> bool {
-        let (shift, ctrl, alt) = (
-            self.modifiers.shift_held(),
-            self.modifiers.ctrl_held(),
-            self.modifiers.alt_held(),
-        );
-        let step = match keycode {
-            MINUS_KEYCODE | LEFT_BRACE_KEYCODE | COMMA_KEYCODE | ARROW_LEFT_KEYCODE
-            | ARROW_UP_KEYCODE | HOME_KEYCODE | PAGE_UP_KEYCODE => -1,
-            _ => 1,
+        use StripAction as A;
+        let Some(action) = self.strip_action(state, keycode) else {
+            return false;
         };
-        match keycode {
-            // Grow or shrink: width, or with Shift height in a column.
-            MINUS_KEYCODE | EQUAL_KEYCODE if !ctrl && !alt => {
-                if shift {
-                    self.resize_tile_height(state, step);
-                } else {
-                    self.resize_column_width(state, step);
-                }
+        match action {
+            // A lone window leaves the arrows their GNOME meaning, which
+            // forced membership turns back into its column.
+            A::FocusWindow(_) | A::MoveWindow(_)
+                if self.modifiers.super_held()
+                    && self.strip_leaves_arrow(keycode)
+                    && !self.strip_column_shared() =>
+            {
+                return false;
+            }
+            A::FocusWindow(step) => {
+                self.focus_in_column(state, step);
+            }
+            A::MoveWindow(step) => {
+                self.move_in_column(state, step);
+            }
+            A::FocusColumn(step) => {
+                self.focus_neighbor_in_strip(state, step);
+            }
+            // The focus step clamps.
+            A::FocusColumnEnd(step) => {
+                self.focus_neighbor_in_strip(state, step * i32::from(u16::MAX));
+            }
+            A::MoveColumn(step) => {
+                self.move_focused_in_strip(state, step);
+            }
+            // niri `move-column-to-first` / `move-column-to-last`.
+            A::MoveColumnEnd(step) => {
+                self.move_focused_in_strip(state, step * i32::from(u16::MAX));
+            }
+            // niri `move-column-to-workspace-up` / `-down`.
+            A::MoveColumnToWorkspace(step) => {
+                self.move_column_to_workspace(state, step);
+            }
+            A::ResizeColumn(step) => {
+                self.resize_column_width(state, step);
+            }
+            A::ResizeWindow(step) => {
+                self.resize_tile_height(state, step);
             }
             // PaperWM's `switch-open-window-position`.
-            W_KEYCODE if shift && !ctrl && !alt => {
+            A::SwitchOpenPosition => {
                 self.open_position = self.open_position.next();
                 self.position_writes.push(self.open_position);
                 // Greppable end-to-end signal for the CI proof.
@@ -14279,66 +14454,58 @@ impl WindowManager {
                     self.open_position
                 );
             }
-            W_KEYCODE if !shift && !ctrl && !alt => {
+            A::ToggleTabbed => {
                 self.toggle_column_tabbed(state);
             }
             // PaperWM's `toggle-top-and-position-bar`: the bar only, its
             // place in the work area stays so nothing moves.
-            B_KEYCODE if ctrl && !shift && !alt => {
-                self.top_bar_off = !self.top_bar_off;
+            A::ToggleTopBar => self.top_bar_off = !self.top_bar_off,
+            // PaperWM's take mode: take-window picks the focused window up,
+            // take-another-window adds one, and take-window again drops
+            // them all as columns right of the focused column.
+            A::TakeWindow => {
+                self.take_or_drop(state, false);
             }
-            // PaperWM's take mode: Super+T picks the focused window up,
-            // Super+Ctrl+T adds another, and Super+T again drops them all
-            // as columns right of the focused column.
-            T_KEYCODE if !shift && !alt => {
-                self.take_or_drop(state, ctrl);
+            A::TakeAnotherWindow => {
+                self.take_or_drop(state, true);
             }
-            // niri `reset-window-height`; with Shift
-            // `switch-preset-window-height` (Alt: backwards).
-            R_KEYCODE if ctrl && (shift || !alt) => {
-                if shift {
-                    self.cycle_tile_height(state, if alt { -1 } else { 1 });
-                } else {
-                    self.reset_tile_height(state);
-                }
+            // niri `switch-preset-window-height`.
+            A::CycleWindowHeight(step) => {
+                self.cycle_tile_height(state, step);
             }
-            // Cycle width presets (Alt: backwards), Shift for heights.
-            R_KEYCODE if !ctrl => {
-                let direction = if alt { -1 } else { 1 };
-                if shift {
-                    self.cycle_tile_height(state, direction);
-                } else {
-                    self.cycle_preset(state, direction);
-                }
+            A::ResetWindowHeight => {
+                self.reset_tile_height(state);
             }
-            // niri `expand-column-to-available-width`.
-            F_KEYCODE if ctrl && !shift && !alt => {
+            A::CycleColumnWidth(step) => {
+                self.cycle_preset(state, step);
+            }
+            A::ExpandColumn => {
                 self.expand_column_to_available_width(state);
             }
-            F_KEYCODE if !ctrl && !alt => {
-                if !shift {
-                    self.toggle_full_width(state);
-                } else if let Some(id) = self.model.focused() {
+            A::ToggleFullWidth => {
+                self.toggle_full_width(state);
+            }
+            A::ToggleFullscreen => {
+                if let Some(id) = self.model.focused() {
                     let fullscreen = self.is_fullscreen(id);
                     self.set_fullscreen(state, id, !fullscreen);
                 }
             }
             // niri's `toggle-windowed-fullscreen`.
-            F_KEYCODE if shift && ctrl && !alt => {
+            A::ToggleWindowedFullscreen => {
                 if let Some(id) = self.model.focused() {
                     let on = !self.is_windowed_fullscreen(id);
                     self.set_windowed_fullscreen(state, id, on);
                 }
             }
-            C_KEYCODE if !shift && !alt => {
-                if ctrl {
-                    self.center_visible_columns(state);
-                } else {
-                    self.center_focused_column(state);
-                }
+            A::CenterVisibleColumns => {
+                self.center_visible_columns(state);
+            }
+            A::CenterColumn => {
+                self.center_focused_column(state);
             }
             // PaperWM's `switch-focus-mode`, over niri's centering modes.
-            C_KEYCODE if shift && !ctrl && !alt => {
+            A::SwitchFocusMode => {
                 self.center_focused_column = self.center_focused_column.next();
                 self.centering_writes.push(self.center_focused_column);
                 self.apply_strip_setting(state);
@@ -14348,57 +14515,31 @@ impl WindowManager {
                     self.center_focused_column
                 );
             }
-            BACKSPACE_KEYCODE if !shift && !ctrl && !alt => {
+            A::CloseWindow => {
                 self.close_focused();
             }
-            // First and last column; the focus step clamps.
-            HOME_KEYCODE | END_KEYCODE if !shift && !ctrl && !alt => {
-                self.focus_neighbor_in_strip(state, step * i32::from(u16::MAX));
-            }
-            // niri `move-column-to-first` / `move-column-to-last`.
-            HOME_KEYCODE | END_KEYCODE if ctrl && !shift && !alt => {
-                self.move_focused_in_strip(state, step * i32::from(u16::MAX));
-            }
-            // niri `move-column-to-workspace-up` / `-down`.
-            PAGE_UP_KEYCODE | PAGE_DOWN_KEYCODE if ctrl && !shift && !alt => {
-                self.move_column_to_workspace(state, step);
-            }
-            I_KEYCODE if !shift && !ctrl && !alt => {
+            A::ConsumeIntoColumn => {
                 self.consume_into_column(state);
             }
-            O_KEYCODE if !ctrl && !alt => {
-                if shift {
-                    self.expel_focused(state);
-                } else {
-                    self.expel_from_column(state);
-                }
+            A::ExpelFromColumn => {
+                self.expel_from_column(state);
             }
-            // PaperWM's drift; with Shift, niri's consume-or-expel.
-            LEFT_BRACE_KEYCODE | RIGHT_BRACE_KEYCODE if !ctrl && !alt => {
-                if shift {
-                    self.consume_or_expel(state, step > 0);
-                } else {
-                    self.drift_strip(state, step);
-                }
+            A::ExpelFocused => {
+                self.expel_focused(state);
             }
-            COMMA_KEYCODE | DOT_KEYCODE if !alt => {
-                if shift || ctrl {
-                    self.move_focused_in_strip(state, step);
-                } else {
-                    self.focus_neighbor_in_strip(state, step);
-                }
+            // PaperWM's drift.
+            A::Drift(step) => {
+                self.drift_strip(state, step);
             }
-            ARROW_LEFT_KEYCODE | ARROW_RIGHT_KEYCODE if !alt => {
-                if shift || ctrl {
-                    self.move_focused_in_strip(state, step);
-                } else {
-                    self.focus_neighbor_in_strip(state, step);
-                }
+            // niri's consume-or-expel.
+            A::ConsumeOrExpel(step) => {
+                self.consume_or_expel(state, step > 0);
             }
-            ARROW_UP_KEYCODE | ARROW_DOWN_KEYCODE if ctrl && !alt => {
-                self.move_in_column(state, step);
-            }
-            _ => return false,
+        }
+        // Only Super's release commits a selection: without it held there
+        // is none to wait for.
+        if action.navigates() && !self.modifiers.super_held() {
+            self.commit_strip_preview(state);
         }
         true
     }

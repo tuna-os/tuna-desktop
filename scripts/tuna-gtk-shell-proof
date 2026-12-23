@@ -115,7 +115,7 @@
 #   --expect-grid-cancel-old-negative is permitted only in that admitted slice.
 #   --dock-only runs panel readiness, Tuna's built-in Dash to Dock gates
 #   (G-DOCK-OFF, G-DOCK-VISIBLE, G-DOCK-INTELLIHIDE, G-DOCK-STRUT, G-DOCK-CLICK,
-#   G-DOCK-SCROLL, G-DOCK-INDICATOR, G-DOCK-BADGE, G-DOCK-PLACES, G-DOCK-ANIMATION,
+#   G-DOCK-PREVIEWS, G-DOCK-SCROLL, G-DOCK-INDICATOR, G-DOCK-BADGE, G-DOCK-PLACES, G-DOCK-ANIMATION,
 #   --shake-only runs panel readiness, Tuna's shake to find the pointer
 #   gates (G-SHAKE-OFF, G-SHAKE-GROW, G-SHAKE-DRAG, G-SHAKE-REDUCED;
 #   scripts/lib/tuna-shake-proof.sh) and G-SHELL-STABLE only.
@@ -250,6 +250,7 @@
 #   G-NOTIFY-MARKUP  a body-markup body is drawn sanitized (#1982)
 #   G-NOTIFY-BLOCKED the banner hides while the date menu is open
 #   G-NOTIFY-IMAGE   image-data and image-path pictures are drawn (#1982)
+#   G-NOTIFY-REPLY   a reply typed into a banner reaches the sender (#1981)
 #   G-NOTIFY-DND     with Do Not Disturb on, no banner, but listed
 #   G-NOTIFY-GROUP   two from one app group, collapsed; pressing expands
 #   G-NOTIFY-THREAD  two of one conversation group apart from their app's
@@ -465,12 +466,12 @@
 #   G-WELLBEING-PARENTAL the live shell follows AccountsService's session
 #                  limits and malcontent-timerd's estimate on the system bus
 #                  (stubs): timerd is asked only while limits are on, crossing
-#                  60 s warns, the deadline locks the screen, losing timerd
-#                  or a failed call keeps the limit, and an extension, a
-#                  policy edit with limits still on or the retry after a
-#                  failed call clears it; the session then stays locked until
-#                  the password is typed (lock assertions need pam_wrapper;
-#                  refusing the password is pending). Active time is
+#                  60 s warns, the deadline locks the screen and the right
+#                  password is refused, losing timerd or a failed call keeps
+#                  the limit, and an extension, a policy edit with limits
+#                  still on or the retry after a failed call clears it; the
+#                  session then stays locked until the password is typed
+#                  (lock assertions need pam_wrapper). Active time is
 #                  recorded with timerd only while limits are on, also with
 #                  the screen-time history off, and never in a loop (#1637)
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
@@ -862,6 +863,12 @@
 #   G-DECORATE-SHELL the Decorate sample marks the power button, names
 #                   itself in its accessible description and is cleared on
 #                   crash and disable
+#   G-SYSTEM-STATUS a fixture restart marker appears and the SystemStatus
+#               sample, subscribed to `restart-pending`, receives it with
+#               `since`; a revoked grant ends it (docs/extensions.md)
+#   G-EXT-POWER-STATUS an update staged just now turns the power button
+#                   yellow, one staged 8 days ago red (checked in pixels),
+#                   and a top-bar menu says why
 #   G-TAILSCALE-INDICATOR the Tailscale extension against a stand-in
 #               LocalAPI: the Tailscale logo among the system indicators
 #               while connected, the exit-node icon after it while one
@@ -920,6 +927,12 @@
 #   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
 #                    last workspace-names entry, plus an empty one, live
 #                    in scroll mode (#2006)
+#   G-SCROLL-WS-VERTICAL Ctrl+Alt+Down and Up switch workspace in scroll
+#                    mode only, with the switcher popup a column, and a
+#                    layout switch re-arranges an open overview (#2004)
+#   G-SCROLL-POSITION the top bar's position bar names the focused column
+#                    and the visible range of the strip, and draws it, at
+#                    both ends of the strip (PaperWM, #2010)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still
@@ -933,6 +946,8 @@
 #                    none, and the overview keeps the rest, live (#2028)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-KEYBINDINGS org.tuna.shell.strip.keybindings rebinds and
+#                    clears scroll mode's shortcuts live (#2002)
 #   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
 #                    column's client it is fullscreen, in place (#2029)
 #   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
@@ -2135,6 +2150,15 @@ CUSTOM_SCHEMA
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
+# accent-color (GNOME 47) on hosts with older schemas, such as the CI runners:
+# the host's own interface schema plus that key (G-ACCENT-COLOR).
+if ! gsettings range org.gnome.desktop.interface accent-color >/dev/null 2>&1; then
+    mkdir -p "$ARTIFACTS/schemas"
+    "$PY" "$ROOT/scripts/lib/tuna-accent-schema.py" "$ARTIFACTS/schemas/org.tuna.fixture-interface.gschema.xml"
+    glib-compile-schemas "$ARTIFACTS/schemas"
+    GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
+    export GSETTINGS_SCHEMA_DIR
+fi
 # Exercise the GNOME 51 enum contract and focus timeout on older CI hosts
 # too. This overlay preserves all four upstream a11y.interface keys and is
 # test-only.
@@ -2240,6 +2264,11 @@ echo 1000 >"$BACKLIGHT/max_brightness"
 echo 500 >"$BACKLIGHT/brightness"
 TUNA_BACKLIGHT_ROOT="$ARTIFACTS/backlight"
 export TUNA_BACKLIGHT_ROOT
+# Where the shell looks for restart markers (G-SYSTEM-STATUS).
+TUNA_SYSTEM_STATUS_ROOT="$ARTIFACTS/system-status"
+export TUNA_SYSTEM_STATUS_ROOT
+rm -rf "$TUNA_SYSTEM_STATUS_ROOT"
+mkdir -p "$TUNA_SYSTEM_STATUS_ROOT/run"
 TUNA_BACKLIGHT_TEST_CONNECTORS="$ARTIFACTS/controlled-brightness-connectors.json"
 export TUNA_BACKLIGHT_TEST_CONNECTORS
 printf '[]\n' >"$TUNA_BACKLIGHT_TEST_CONNECTORS"
@@ -5018,6 +5047,69 @@ EXT
     pass G-DECORATE-SHELL "an extension with decorate-shell marks the Quick Settings power control; the shell names the extension and its count in the accessible description, and a crash or disabling takes the mark off at once"
 }
 
+# System status topics (docs/extensions.md, "System status"): the
+# SystemStatus sample (tuna-extension-hello under that id) subscribes to
+# `restart-pending` and shows what it receives. The shell finds the marker
+# under TUNA_SYSTEM_STATUS_ROOT; the extension never looks.
+system_status_gate() {
+    STATUS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
+    if [ "$GRID_CANCEL_ONLY" = 1 ] || { [ ! -x "$STATUS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; }; then
+        echo "tuna-gtk-shell-proof: G-SYSTEM-STATUS skipped: no sample extension in this slice"
+        return 0
+    fi
+    [ -x "$STATUS_BIN" ] || fail G-SYSTEM-STATUS "no sample extension at $STATUS_BIN"
+    STATUS_ID=org.tuna.extensions.SystemStatus
+    STATUS_DUMP="$ARTIFACTS/a11y-system-status.json"
+    STATUS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/$STATUS_ID.toml"
+    STATUS_MARKER="$TUNA_SYSTEM_STATUS_ROOT/run/reboot-required"
+    rm -f "$STATUS_MARKER"
+    mkdir -p "$XDG_DATA_HOME/tuna/extensions"
+    cat >"$STATUS_MANIFEST" <<EXT
+id = "$STATUS_ID"
+name = "System status"
+description = "Proof sample"
+exec = "$STATUS_BIN"
+api = 1
+capabilities = ["add-indicator", "read-system-status"]
+EXT
+    status_cleanup() {
+        tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
+        tuna_gsettings_set org.tuna.shell.extensions revoked-capabilities "{}" || true
+        rm -f "$STATUS_MANIFEST" "$STATUS_MARKER"
+    }
+    status_fail() {
+        scrot "$ARTIFACTS/03j-system-status-fail.png" >/dev/null 2>&1 || true
+        status_cleanup
+        fail G-SYSTEM-STATUS "$1"
+    }
+    # status_wait showing|hidden LABEL
+    status_wait() {
+        for _ in $(seq 1 40); do
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$STATUS_DUMP" 20 >/dev/null 2>&1 &&
+                "$1" "$STATUS_DUMP" "$2" && return 0
+            sleep 0.5
+        done
+        return 1
+    }
+    status_none="restart pending=false refused=1"
+    status_due="restart pending=true since=1700000000 source=reboot-required refused=1"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$STATUS_ID']"
+    status_wait showing "$status_none" ||
+        status_fail "the extension never received restart-pending on subscribing, or its unknown topic was not refused"
+    touch -d @1700000000 "$STATUS_MARKER"
+    status_wait showing "$status_due" ||
+        status_fail "the extension never received restart-pending with since once the marker appeared"
+    scrot "$ARTIFACTS/03j-system-status.png" >/dev/null
+    rm -f "$STATUS_MARKER"
+    status_wait showing "$status_none" || status_fail "the extension was not told that the marker went"
+    # Without the grant it is refused, and shows nothing.
+    tuna_gsettings_set org.tuna.shell.extensions revoked-capabilities \
+        "{'$STATUS_ID': ['read-system-status']}"
+    status_wait hidden "$status_none" || status_fail "the extension still received the status after the grant was revoked"
+    status_cleanup
+    pass G-SYSTEM-STATUS "an extension subscribed to restart-pending is sent it at once, again with since when a restart marker appears and when it goes, and nothing once read-system-status is revoked; an unknown topic is refused"
+}
+
 if [ "$EXTENSIONS_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "extensions desktop ready" ||
         fail G-EXTENSIONS "desktop never became ready"
@@ -5031,6 +5123,7 @@ if [ "$EXTENSIONS_ONLY" = 1 ]; then
     budslink_gate
     power_status_gate
     decoration_gate
+    system_status_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

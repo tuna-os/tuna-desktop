@@ -768,6 +768,7 @@ pub fn builtins() -> Vec<Builtin> {
                             ("never", "Never"),
                             ("on-overflow", "When Too Wide"),
                             ("always", "Always"),
+                            ("edge", "Nearest Edge"),
                         ],
                     ),
                 ),

@@ -2,6 +2,8 @@
 """The stock Sound panel proof reads PipeWire graphs correctly."""
 import copy
 import json
+from pathlib import Path
+import tempfile
 import unittest
 
 import tuna_stock_sound as sound
@@ -84,6 +86,50 @@ class GraphTests(unittest.TestCase):
         self.assertIsNone(sound.node_state([playing], 'radio'))
 
 
+def alert(identifier, event, volumes=None, state='suspended', role='Notification'):
+    return {'id': identifier, 'type': 'PipeWire:Interface:Node',
+            'info': {'state': state, 'props': {'node.name': 'player', 'media.role': role, 'event.id': event},
+                     'params': {'Props': [{'channelVolumes': volumes}] if volumes else []}}}
+
+
+def monitored(*updates):
+    return '\n'.join(json.dumps(update, indent=2) for update in updates)
+
+
+class PlayedAlertTests(unittest.TestCase):
+    def test_updates_are_consecutive_arrays_without_a_partial_last_one(self):
+        text = monitored(GRAPH, [alert(50, 'bell')])
+        self.assertEqual(sound.monitor_updates(text), [GRAPH, [alert(50, 'bell')]])
+        self.assertEqual(sound.monitor_updates(text[:-4]), [GRAPH])
+        self.assertEqual(sound.monitor_updates(''), [])
+
+    def test_an_alert_is_its_last_level_once_it_has_played_and_gone(self):
+        gone = {'id': 50, 'info': None}
+        updates = [GRAPH, [alert(50, 'bell')], [alert(50, 'bell', [1.0])], [alert(50, 'bell', [.064])],
+                   [alert(50, 'bell', [.064], 'running')]]
+        self.assertEqual(sound.played_alerts(updates, 'bell'), [])
+        self.assertEqual(sound.played_alerts(updates + [[gone]], 'bell'), [[.064]])
+        self.assertEqual(sound.played_alerts(updates + [[gone]], 'message'), [])
+        # The identifier is free again: a later stream is another alert.
+        again = [[alert(50, 'bell', [.5], 'running')], [gone]]
+        self.assertEqual(sound.played_alerts(updates + [[gone]] + again, 'bell'), [[.064], [.5]])
+
+    def test_an_alert_that_never_ran_or_has_another_role_does_not_count(self):
+        gone = {'id': 50, 'info': None}
+        self.assertEqual(sound.played_alerts([[alert(50, 'bell', [1.0])], [gone]], 'bell'), [])
+        self.assertEqual(sound.played_alerts([[alert(50, 'bell', [1.0], 'running', 'Music')], [gone]], 'bell'), [])
+        with self.assertRaisesRegex(ValueError, 'no channel volumes'):
+            sound.played_alerts([[alert(50, 'bell', None, 'running')], [gone]], 'bell')
+
+    def test_the_stored_level_is_the_system_sounds_entry(self):
+        stored = {'mute': False, 'volumes': [.421875], 'channels': ['MONO']}
+        for value in (stored, json.dumps(stored)):
+            graph = [metadata('default', [entry(sound.SYSTEM_SOUNDS, {'volumes': [1.0]})]),
+                     metadata('route-settings', [entry(sound.SYSTEM_SOUNDS, value)])]
+            self.assertEqual(sound.system_sounds(graph), stored)
+        self.assertIsNone(sound.system_sounds(GRAPH))
+
+
 def record(role, name, ancestors, showing=True):
     return {'role': role, 'name': name, 'ancestors': ancestors, 'showing': showing}
 
@@ -114,6 +160,74 @@ class RowTests(unittest.TestCase):
                         record('slider', 'Output Volume', [0, 7])]
         with self.assertRaisesRegex(ValueError, '2 showing slider controls'):
             sound.row_control(twice, 'Music', 'slider')
+
+
+def option(name, row, focused=False, checked=False, showing=True):
+    return {**record('radio button', name, [0, row], showing), 'focused': focused, 'checked': checked}
+
+
+def chooser(focused=None, checked='Click'):
+    """An alert chooser page: each list item holds a radio button."""
+    records = [{**record('list', '', []), 'focused': False, 'checked': False}]
+    for name in ('None', 'Click', 'Hum'):
+        row = len(records)
+        records += [{**record('list item', name, [0]), 'focused': focused == row, 'checked': False},
+                    option(name, row, focused == row + 1, checked == name),
+                    {**record('label', name, [0, row]), 'focused': False, 'checked': False}]
+    return records
+
+
+class AlertTests(unittest.TestCase):
+    NAMES = ('None', 'Click', 'Hum')
+
+    def test_options_are_the_showing_radio_buttons(self):
+        records = chooser()
+        self.assertEqual(sound.options(records, self.NAMES), {'None': 2, 'Click': 5, 'Hum': 8})
+        records[8]['showing'] = False
+        self.assertEqual(sound.options(records, self.NAMES), {'None': 2, 'Click': 5})
+        with self.assertRaisesRegex(ValueError, '2 showing options are named Hum'):
+            sound.options(records + [option('Hum', 7), option('Hum', 7)], self.NAMES)
+
+    def test_checked_option(self):
+        self.assertEqual(sound.checked_option(chooser(), self.NAMES), 'Click')
+        self.assertIsNone(sound.checked_option(chooser(checked=None), self.NAMES))
+
+    def test_focus_is_on_the_option_or_its_row(self):
+        self.assertEqual(sound.focused_option(chooser(focused=7), self.NAMES), 'Hum')
+        self.assertEqual(sound.focused_option(chooser(focused=8), self.NAMES), 'Hum')
+        self.assertIsNone(sound.focused_option(chooser(), self.NAMES))
+        whole_list = chooser()
+        whole_list[0]['focused'] = True
+        self.assertIsNone(sound.focused_option(whole_list, self.NAMES))
+
+    def test_bell_themes_reads_only_bells(self):
+        bell = ('--id', 'bell-window-system', '--description', 'Bell event',
+                '--property', 'canberra.xdg-theme.name=')
+        calls = ['\t'.join(bell) + 'freedesktop',
+                 '--id\taudio-volume-change\t--property\tcanberra.xdg-theme.name=__custom',
+                 '\t'.join(bell) + '__custom', '\t'.join(bell[:4])]
+        self.assertEqual(sound.bell_themes('\n'.join(calls) + '\n'), ['freedesktop', '__custom', None])
+        self.assertEqual(sound.bell_themes(''), [])
+
+    def test_sound_files_and_the_alert_they_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'sounds'
+            self.assertEqual(sound.sound_files(root), {})
+            theme = root / '__custom'
+            theme.mkdir(parents=True)
+            (theme / 'index.theme').write_text('[Sound Theme]\n')
+            for name in ('bell-terminal', 'bell-window-system'):
+                (theme / f'{name}.ogg').symlink_to('/nowhere/hum.ogg')
+            files = sound.sound_files(root)
+            self.assertEqual(sorted(files), ['__custom/bell-terminal.ogg', '__custom/bell-window-system.ogg',
+                                             '__custom/index.theme'])
+            self.assertEqual(files['__custom/index.theme']['text'], '[Sound Theme]\n')
+            self.assertEqual(sound.alert_target(files, '__custom'), '/nowhere/hum.ogg')
+            self.assertIsNone(sound.alert_target(files, 'freedesktop'))
+            # One link left behind is not a chosen alert.
+            (theme / 'bell-terminal.ogg').unlink()
+            (theme / 'bell-terminal.ogg').symlink_to('/nowhere/click.ogg')
+            self.assertIsNone(sound.alert_target(sound.sound_files(root), '__custom'))
 
 
 if __name__ == '__main__':

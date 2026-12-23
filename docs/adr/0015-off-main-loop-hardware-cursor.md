@@ -73,11 +73,15 @@ the thread's boundary runs.
     - Done: every event leaves the input source as an owned, `Send` record
       (`InputRecord`, and `ToolRecord` and `PadRecord` for tablets), naming
       its device by a `DeviceId`
-      (`crates/compositor/src/drm/input_event.rs`).
-    - Left: the device handles that arrivals and removals still carry, the
-      tool handle beside a proximity-in record (pressure range and eraser
-      button settings are applied to it), and device settings and keyboard
-      LEDs as commands.
+      (`crates/compositor/src/drm/input_event.rs`). An arrival describes its
+      device in an owned `DeviceInfo`, and a removal names it. Pointer and
+      touchpad settings and keyboard LEDs go to the device table as owned
+      `DeviceCommand`s (`crates/compositor/src/drm/devices.rs`).
+    - Left: the tablet and pad handles that `drm/tablet.rs` holds and their
+      arrivals carry, the tool handle beside a proximity-in record (pressure
+      range and eraser button settings are applied to it), the settings
+      applied to all of these as commands, and the live-state readback
+      (`input_device_states`), which reads the table directly.
   - (b2) Move the libinput context to the thread behind `TUNA_HW_CURSOR=1`.
     The thread moves the plane through `SharedPointer` and leaves motion to
     the main loop while that is constrained. `D-CURSOR-STALL` replaces the
@@ -151,9 +155,13 @@ Decision, revisable as evidence arrives:
   3 s the kernel's plane does not follow injected motion, and it reaches the
   exact position afterwards. It is the control, not the stall proof.
 - Unit tests in `crates/compositor/src/drm/input_event.rs` and `touch.rs`:
-  records give the same manager inputs as the libinput events did, and device
-  ids are stable and never reused. The drm-smoke input gates run the
-  conversion on real libinput events.
+  records give the same manager inputs as the libinput events did. The
+  drm-smoke input gates run the conversion on real libinput events.
+- Unit tests in `crates/compositor/src/drm/devices.rs`: device ids are stable
+  and never reused, a command for a device that left does nothing, and
+  arrivals and removals give the LED and settings commands Mutter's rules ask
+  for. `D-POINTER-SETTINGS` and `D-KEYBOARD-LEDS` in `scripts/tuna-drm-smoke`
+  read the results back from libinput and the kernel.
 - Unit tests in `crates/compositor/src/drm/tablet.rs`: a tool record's raw
   axes, absolute position and relative motion give what the libinput events
   did. `D-TABLET` in `scripts/tuna-drm-smoke` runs tool and pad records from

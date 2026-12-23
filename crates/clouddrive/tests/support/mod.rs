@@ -62,6 +62,11 @@ impl MockRemote {
         Some(String::from_utf8(content.clone()).unwrap())
     }
 
+    /// Every file on the remote, sorted.
+    pub fn paths(&self) -> Vec<String> {
+        self.lock().files.keys().cloned().collect()
+    }
+
     /// The address the remote gives for a file's page, whatever it contains.
     pub fn set_web_url(&self, path: &str, url: &str) {
         self.lock().web_urls.insert(path.to_owned(), url.to_owned());

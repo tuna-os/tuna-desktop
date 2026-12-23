@@ -19,6 +19,7 @@ use smithay::backend::input::InputEvent;
 use smithay::backend::libinput::{LibinputInputBackend, PointerScrollAxis};
 use smithay::reexports::input::{self as libinput, event, Libinput};
 
+use super::devices::SharedDeviceTable;
 use super::input_event::{Converter, SourceEvent};
 
 /// An event source whose queued events can be taken without fd readiness.
@@ -44,6 +45,11 @@ impl LibinputSource {
             context,
             converter: Converter::default(),
         }
+    }
+
+    /// The table that carries out commands for this source's devices.
+    pub fn devices(&self) -> SharedDeviceTable {
+        self.converter.devices()
     }
 }
 

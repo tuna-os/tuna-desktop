@@ -327,6 +327,8 @@ pub struct Session<'a> {
     closed: Vec<u64>,
     /// Latest `SetIdleTimeout` from the shell, drained by the hub.
     idle_timeout: Option<u64>,
+    /// Latest `SetParentalLock` from the shell, drained by the hub.
+    parental_lock: Option<bool>,
     /// The latest accelerator grabs the shell sent, until drained.
     accelerators: Option<Vec<tuna_shell_control::AcceleratorGrab>>,
     /// Window-menu actions the shell asked for, until drained.
@@ -500,6 +502,7 @@ impl<'a> Session<'a> {
             peer_minor: 0,
             closed: Vec::new(),
             idle_timeout: None,
+            parental_lock: None,
             accelerators: None,
             window_actions: Vec::new(),
             shortcut_consent: Vec::new(),
@@ -649,6 +652,11 @@ impl<'a> Session<'a> {
     /// The latest `SetIdleTimeout` the shell sent, once (#63).
     pub fn take_idle_timeout(&mut self) -> Option<u64> {
         self.idle_timeout.take()
+    }
+
+    /// The latest `SetParentalLock` the shell sent, once (#1637).
+    pub fn take_parental_lock(&mut self) -> Option<bool> {
+        self.parental_lock.take()
     }
 
     /// The edge (`-1` or `1`) a shell-owned workspace key ran into since
@@ -854,6 +862,18 @@ impl<'a> Session<'a> {
         self.conn.write_frame(&Message::WindowNearPanel { near })
     }
 
+    /// Send where scroll mode's view is in the strip. Peers older than
+    /// 0.94 cannot decode it and receive nothing.
+    pub fn send_strip_view(
+        &mut self,
+        view: Option<tuna_shell_control::StripView>,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 94 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::StripView { view })
+    }
+
     /// Send a window's attention flags (gnome-shell's "is ready"
     /// notification). Peers older than 0.64 cannot decode it and receive
     /// nothing.
@@ -940,9 +960,9 @@ impl<'a> Session<'a> {
     }
 
     /// Send the layout an XKB group toggle locked (#346). Peers older than
-    /// 0.94 cannot decode it and receive nothing.
+    /// 0.96 cannot decode it and receive nothing.
     pub fn send_input_source_changed(&mut self, index: u32) -> Result<(), ControlError> {
-        if self.peer_minor < 94 {
+        if self.peer_minor < 96 {
             return Ok(());
         }
         self.conn
@@ -1969,6 +1989,28 @@ impl<'a> Session<'a> {
             }
             Message::Command {
                 id,
+                kind: CommandKind::SetParentalLock { locked },
+            } => {
+                if self.peer_minor < 95 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "the parental lock requires negotiated minor 95".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                // The runtime keeps it (drained by the hub): it refuses
+                // unlocks and never changes the lock flag itself.
+                self.parental_lock = Some(locked);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
                 kind: CommandKind::Lock,
             } => {
                 // Administrative lockdown (#357): a disabled lock
@@ -2038,6 +2080,7 @@ impl<'a> Session<'a> {
             | Message::ClipboardHistory { .. }
             | Message::ClipboardRevealed { .. }
             | Message::ClipboardConsent { .. }
+            | Message::StripView { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -2120,6 +2163,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
+        Message::StripView { .. } => "StripView",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
@@ -2316,6 +2360,7 @@ fn apply_command(
         }
         // Intercepted by the session before it gets here.
         CommandKind::SetIdleTimeout { .. }
+        | CommandKind::SetParentalLock { .. }
         | CommandKind::SetOverviewSearch { .. }
         | CommandKind::SetOverviewAppGrid { .. }
         | CommandKind::Unlock { .. }
@@ -2393,6 +2438,8 @@ pub struct PollOutcome {
     pub departed_workspaces: Vec<u32>,
     /// Idle-lock timeout the shell asked for (`0` never), if any.
     pub idle_timeout: Option<u64>,
+    /// Whether the parental session limit is reached, if the shell said.
+    pub parental_lock: Option<bool>,
     /// Whether overview search is showing results, if the shell said.
     pub overview_search: Option<bool>,
     /// Whether the overview shows the app grid, if the shell said.
@@ -2692,6 +2739,10 @@ pub struct ControlHub {
     /// runtime, and the value every live session holds.
     panel_near: bool,
     panel_near_sent: Option<bool>,
+    /// Where scroll mode's view is in the strip (0.94), as last set by the
+    /// runtime, and the value every live session holds.
+    strip_view: Option<tuna_shell_control::StripView>,
+    strip_view_sent: Option<tuna_shell_control::StripView>,
     /// A window preview is being dragged in the overview (0.67).
     window_drag: bool,
     window_drag_sent: bool,
@@ -2832,6 +2883,8 @@ impl ControlHub {
             // message.
             panel_near: false,
             panel_near_sent: Some(false),
+            strip_view: None,
+            strip_view_sent: None,
             window_drag: false,
             window_drag_sent: false,
             attention: Default::default(),
@@ -3026,6 +3079,7 @@ impl ControlHub {
             || self.osk_shift != self.osk_shift_sent
             || self.touch_mode_sent != Some(self.touch_mode)
             || self.panel_near_sent != Some(self.panel_near)
+            || self.strip_view_sent != self.strip_view
             || self.window_drag_sent != self.window_drag
             || self.attention != self.attention_sent
             || self.docks != self.docks_sent
@@ -3126,6 +3180,12 @@ impl ControlHub {
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_window_near_panel(&mut self, near: bool) {
         self.panel_near = near;
+    }
+
+    /// Refresh where scroll mode's view is in the strip; the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_strip_view(&mut self, view: Option<tuna_shell_control::StripView>) {
+        self.strip_view = view;
     }
 
     /// Refresh whether an overview window drag is running; the next
@@ -3378,7 +3438,7 @@ impl ControlHub {
         }
     }
 
-    /// Tell the shell the layout an XKB group toggle locked (wire 0.94;
+    /// Tell the shell the layout an XKB group toggle locked (wire 0.96;
     /// older peers receive nothing). Written at once, not queued: the next
     /// poll answers commands before it flushes the queue, and a report
     /// written after the result of a `SetInputSource` it predates would
@@ -3519,6 +3579,9 @@ impl ControlHub {
                     outcome.closed.extend(Self::take_closed(session));
                     if let Some(ms) = session.take_idle_timeout() {
                         outcome.idle_timeout = Some(ms);
+                    }
+                    if let Some(locked) = session.take_parental_lock() {
+                        outcome.parental_lock = Some(locked);
                     }
                     if let Some(list) = session.take_accelerators() {
                         outcome.accelerators = Some(list);
@@ -3827,6 +3890,17 @@ impl ControlHub {
                 self.panel_near_sent = Some(self.panel_near);
             }
         }
+        if self.strip_view_sent != self.strip_view {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_strip_view(self.strip_view).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.strip_view_sent = self.strip_view;
+            }
+        }
         if self.window_drag_sent != self.window_drag {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -4065,6 +4139,9 @@ impl ControlHub {
                 }
                 if self.panel_near {
                     let _ = session.send_window_near_panel(true);
+                }
+                if self.strip_view.is_some() {
+                    let _ = session.send_strip_view(self.strip_view);
                 }
                 if self.window_drag {
                     let _ = session.send_overview_window_drag(true);
@@ -4415,11 +4492,11 @@ mod auth_origin_tests {
             })
             .unwrap();
     }
-    /// A group toggle's report is new in 0.94 and is on the wire before the
+    /// A group toggle's report is new in 0.96 and is on the wire before the
     /// result of any command the hub reads later.
     #[test]
-    fn input_source_changes_reach_only_minor94_ahead_of_later_results() {
-        for minor in [93, 94] {
+    fn input_source_changes_reach_only_minor96_ahead_of_later_results() {
+        for minor in [95, 96] {
             let (_dir, mut hub, mut model) = setup();
             let mut client = connect_as(&mut hub, &mut model, ProtocolVersion::new(0, minor));
             client
@@ -4430,13 +4507,20 @@ mod auth_origin_tests {
                 .unwrap();
             hub.send_input_source_changed(1);
             assert_eq!(hub.poll(&mut model).input_sources, [2]);
-            if minor >= 94 {
+            if minor >= 96 {
                 assert_eq!(
                     client.read_frame().unwrap(),
                     Message::InputSourceChanged { index: 1 }
                 );
             }
-            assert_eq!(drain(&mut client), [(5, CommandStatus::Applied)]);
+            // `drain` would skip a report an older peer must not be sent.
+            assert_eq!(
+                client.read_frame().unwrap(),
+                Message::CommandResult {
+                    id: 5,
+                    status: CommandStatus::Applied
+                }
+            );
         }
     }
 

@@ -127,6 +127,7 @@ mod dash_motion;
 mod default_agent;
 mod display_change;
 mod dock;
+mod dock_previews;
 mod events;
 mod extension_restore;
 mod extensions;
@@ -208,6 +209,7 @@ mod sound_feedback;
 mod startup_animation;
 mod strip_focus_mode;
 mod strip_position;
+mod strip_view;
 mod switcher;
 mod switcheroo;
 #[cfg(test)]
@@ -300,7 +302,7 @@ struct Drained {
     menus: Vec<tuna_shell_host::control::WindowMenuRequest>,
     consent: Option<Option<(u64, String)>>,
     clipboard_consent: Option<Option<(u64, String)>>,
-    /// Layouts XKB group toggles made active, in order (wire 0.94, #346).
+    /// Layouts XKB group toggles made active, in order (wire 0.96, #346).
     input_sources: Vec<u32>,
     /// The latest display-change confirmation countdown, in seconds.
     display_change: Option<u32>,
@@ -329,6 +331,9 @@ struct Drained {
     /// Whether a window reaches the bar, when the compositor changed it
     /// (wire 0.63; the opt-in shell blur follows it).
     window_near_panel: Option<bool>,
+    /// Where scroll mode's view is in the strip, when it changed (wire
+    /// 0.93): the top bar's position bar.
+    strip_view: Option<Option<tuna_shell_control::StripView>>,
     /// An overview window drag started or ended (wire 0.67).
     overview_window_drag: Option<bool>,
     /// Windows' attention flags `(window, demands_attention, urgent)`, in
@@ -522,6 +527,7 @@ fn drain(
             Handled::ClosePadOsd { pad } => out.tablet.push(TabletUi::Close(pad)),
             Handled::SeatTouchMode(touch_mode) => out.touch_mode = Some(touch_mode),
             Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
+            Handled::StripView(view) => out.strip_view = Some(view),
             Handled::DockPressure { output } => out.dock_pressures.push(output),
             Handled::ClipboardHistory { current, items } => out.clipboard = Some((current, items)),
             Handled::ClipboardRevealed { id, text } => out.clipboard_reveals.push((id, text)),
@@ -3797,6 +3803,9 @@ fn build(app: &adw::Application) {
         move |text| workspace_names::show(&workspace_label, text),
     );
     workspace_names.set_active(active_workspace_position(&shell.borrow()));
+    // Scroll mode's position bar (#2010).
+    let strip_view_bar = strip_view::Bar::new();
+    panel_left.append(strip_view_bar.widget());
     bar.set_start_widget(Some(&panel_left));
     let panel_center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     panel_center.append(&clock);
@@ -4453,6 +4462,7 @@ fn build(app: &adw::Application) {
         let (show_countdown, hide_countdown) = osd_ui.countdown_hooks();
         let lock_shell = shell.clone();
         let effect_shell = shell.clone();
+        let parental_shell = shell.clone();
         let action_notices = notify.clone();
         let register_notices = notify.clone();
         let drop_notices = notify.clone();
@@ -4527,6 +4537,22 @@ fn build(app: &adw::Application) {
                         false
                     }
                 }),
+                // Reconciled like the effects. Before the compositor's Hello
+                // there is nobody to send it to; the next tick tries again.
+                parental_lock: Rc::new(move |locked: bool| {
+                    let mut shell = parental_shell.borrow_mut();
+                    let Some(control) = shell.control.as_mut() else {
+                        return false;
+                    };
+                    match control.reconcile_parental_lock(locked) {
+                        Ok(applied) => applied,
+                        Err(e) if is_would_block(&e) => false,
+                        Err(e) => {
+                            eprintln!("tuna-shell-gtk: wellbeing: parental lock send failed: {e}");
+                            false
+                        }
+                    }
+                }),
                 show_countdown,
                 hide_countdown,
                 lock: Rc::new(move || {
@@ -4593,7 +4619,7 @@ fn build(app: &adw::Application) {
     ibus_panel::start(app.upcast_ref(), ibus_properties.clone());
 
     // GNOME's workspace switcher popup.
-    let workspace_popup = ws_popup::WorkspacePopup::new(app.upcast_ref());
+    let workspace_popup = ws_popup::WorkspacePopup::new(app.upcast_ref(), layout_mode::settings());
     // GNOME's Run a Command dialog (Alt+F2, #357 lockdown gate inside).
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref());
     // Tuna's Super+? keyboard shortcuts overlay.
@@ -4927,7 +4953,10 @@ fn build(app: &adw::Application) {
                             }
                         }
                     }
-                    Action::Swallow => {}
+                    // `resolve_layout_actions` leaves no InColumn action.
+                    Action::Swallow
+                    | Action::WorkspaceInColumn(_)
+                    | Action::MoveToWorkspaceInColumn(_) => {}
                     Action::Window(what) => {
                         let mut shell = shell.borrow_mut();
                         if let Some(control) = shell.control.as_mut() {
@@ -5176,10 +5205,9 @@ fn build(app: &adw::Application) {
                 );
                 let mut list = list;
                 list.extend(shortcuts_overlay::own_bindings(shortcuts_settings.as_ref()));
-                keybindings::add_scroll_bindings(
-                    &mut list,
-                    layout_settings.as_ref().is_some_and(layout_mode::scrolling),
-                );
+                let scrolling = layout_settings.as_ref().is_some_and(layout_mode::scrolling);
+                keybindings::add_scroll_bindings(&mut list, scrolling);
+                keybindings::resolve_layout_actions(&mut list, scrolling);
                 let accels: Vec<(String, u32, u32)> = list
                     .iter()
                     .map(|b| (b.accelerator.clone(), b.modes, b.flags))
@@ -5257,7 +5285,8 @@ fn build(app: &adw::Application) {
             settings.connect_changed(None, move |_, _| apply());
             std::mem::forget(settings);
         }
-        // Scroll mode's own bindings come and go with it.
+        // Scroll mode's own bindings come and go with it, and the up and
+        // down workspace keys act only there.
         if let Some(layout) = layout_settings {
             layout.connect_changed(Some(layout_mode::KEY), move |_, _| apply());
             std::mem::forget(layout);
@@ -5662,6 +5691,13 @@ fn build(app: &adw::Application) {
                 .borrow()
                 .watch_dock_prefs(Rc::new(move || resync_after(Duration::ZERO)));
         }
+        // The dock's window previews move with their menu, not with the
+        // compositor's model (#1950).
+        let dock_previews = overview_ui.borrow().dock_previews();
+        {
+            let resync_after = resync_after.clone();
+            dock_previews.on_frames(Rc::new(move || resync_after(Duration::ZERO)));
+        }
         // So do the blur's styles, pipelines and windows (#1945).
         {
             let resync_after = resync_after.clone();
@@ -5690,6 +5726,7 @@ fn build(app: &adw::Application) {
         }
         let sync: Rc<dyn Fn(Drained)> = {
             let workspace_names = workspace_names.clone();
+            let strip_view_bar = strip_view_bar.clone();
             let (chrome, notify, switcher_ui) =
                 (chrome.clone(), notify.clone(), switcher_ui.clone());
             let switcher_was_open = Rc::new(Cell::new(false));
@@ -5728,6 +5765,7 @@ fn build(app: &adw::Application) {
                     osk: osk_updates,
                     touch_mode,
                     window_near_panel,
+                    strip_view,
                     overview_window_drag,
                     window_attention: attention_updates,
                     dock_overlaps,
@@ -5757,6 +5795,9 @@ fn build(app: &adw::Application) {
                     .map(|c| c.locked());
                 render_pills(&mut shell);
                 workspace_names.set_active(active_workspace_position(&shell));
+                if let Some(view) = strip_view {
+                    strip_view_bar.set(view);
+                }
                 // After the model: a swipe's release retimes the switch
                 // the model just reported.
                 if let Some((position, duration_us)) = workspace_progress {
@@ -5778,8 +5819,17 @@ fn build(app: &adw::Application) {
                     }
                 }
                 // The switcher's window thumbnails: the compositor draws the
-                // windows into the frames, sent whenever they move.
-                let frames = switcher_ui.thumbnail_frames();
+                // windows into the frames, sent whenever they move. The
+                // dock's window previews share the list while the switcher
+                // has no use for it; they close as it opens.
+                let switcher_open = shell
+                    .control
+                    .as_ref()
+                    .is_some_and(|c| c.model().is_switcher_open());
+                let mut frames = switcher_ui.thumbnail_frames();
+                if frames.is_empty() && !switcher_open && !locked {
+                    frames = dock_previews.frames();
+                }
                 if *last_frames.borrow() != frames {
                     if let Some(control) = shell.control.as_mut() {
                         match control.set_switcher_thumbnails(frames.clone()) {
@@ -5830,8 +5880,11 @@ fn build(app: &adw::Application) {
                     input_sources.adopt(index);
                 }
                 input_sources.sync_connection(auth_generation);
+                dock_previews.sync(locked, switcher_open, open);
+                dock_previews.refresh();
                 input_sources.focus(holder);
                 for (window, demands_attention, urgent) in attention_updates {
+                    dock_previews.set_attention(window, demands_attention || urgent);
                     window_attention.update(window, demands_attention, urgent);
                 }
                 {

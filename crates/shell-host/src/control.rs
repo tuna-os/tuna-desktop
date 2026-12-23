@@ -200,6 +200,9 @@ pub enum Handled {
     /// Whether a window reaches the GTK top bar (0.63): the opt-in shell
     /// blur turns the bar opaque while it holds.
     WindowNearPanel(bool),
+    /// Where scroll mode's view is in the strip (0.93), for the top bar's
+    /// position bar; `None` while there is no strip to show.
+    StripView(Option<tuna_shell_control::StripView>),
     /// An overview window drag started or ended (0.67): the dash fades.
     OverviewWindowDrag(bool),
     /// A window's attention flags changed (0.64): mutter's
@@ -386,6 +389,8 @@ pub struct ControlClient {
     input_method_admission: InputMethodAdmission,
     wellbeing_applied: Option<(bool, bool)>,
     wellbeing_pending: Option<(u64, (bool, bool), Instant)>,
+    parental_applied: Option<bool>,
+    parental_pending: Option<(u64, bool, Instant)>,
     /// The read half reached end-of-file or failed: nothing more will
     /// arrive on this connection.
     closed: bool,
@@ -444,6 +449,8 @@ impl ControlClient {
             input_method_admission: InputMethodAdmission::AwaitHello,
             wellbeing_applied: None,
             wellbeing_pending: None,
+            parental_applied: None,
+            parental_pending: None,
             closed: false,
             bus_name: None,
             input_source_pending: None,
@@ -971,6 +978,43 @@ impl ControlClient {
         Ok(false)
     }
 
+    /// Tell the compositor whether the parental session limit is reached:
+    /// while it is, nothing unlocks the session (#1637). Returns the request
+    /// id.
+    pub fn set_parental_lock(&mut self, locked: bool) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetParentalLock { locked },
+        })?;
+        Ok(id)
+    }
+
+    /// Reconcile the parental lock as
+    /// [`reconcile_wellbeing_effects`](Self::reconcile_wellbeing_effects)
+    /// does the effects: `true` once this connection's compositor applied
+    /// `locked`. `WouldBlock` until its `Hello`: send again after it. One
+    /// older than 0.95 cannot decode the command and is sent nothing; there
+    /// is nothing left to do for it, so that is `true` too.
+    pub fn reconcile_parental_lock(&mut self, locked: bool) -> Result<bool, ControlError> {
+        if self.peer_minor.ok_or(ControlError::WouldBlock)? < 95 {
+            return Ok(true);
+        }
+        if let Some((_, pending, deadline)) = self.parental_pending {
+            if pending == locked && Instant::now() < deadline {
+                return Ok(false);
+            }
+            self.parental_pending = None;
+        }
+        if self.parental_applied == Some(locked) {
+            return Ok(true);
+        }
+        let id = self.set_parental_lock(locked)?;
+        self.parental_applied = None;
+        self.parental_pending = Some((id, locked, Instant::now() + Duration::from_secs(5)));
+        Ok(false)
+    }
+
     /// Local connection identity, advanced when a fresh socket replaces a peer.
     pub fn connection_generation(&self) -> u64 {
         self.connection_generation
@@ -1459,6 +1503,8 @@ impl ControlClient {
                 self.native_outputs.clear();
                 self.wellbeing_applied = None;
                 self.wellbeing_pending = None;
+                self.parental_applied = None;
+                self.parental_pending = None;
                 self.read_buf.clear();
                 self.revision = None;
                 self.needs_snapshot = true;
@@ -1569,6 +1615,14 @@ impl ControlClient {
                         self.wellbeing_pending = None;
                         if matches!(status, tuna_shell_control::CommandStatus::Applied) {
                             self.wellbeing_applied = Some(pair);
+                        }
+                    }
+                }
+                if let Some((pending_id, locked, _)) = self.parental_pending {
+                    if pending_id == id {
+                        self.parental_pending = None;
+                        if matches!(status, tuna_shell_control::CommandStatus::Applied) {
+                            self.parental_applied = Some(locked);
                         }
                     }
                 }
@@ -1718,6 +1772,7 @@ impl ControlClient {
             Message::HideInputPanel => Ok(Handled::HideInputPanel),
             Message::OskAutoShift { shift } => Ok(Handled::OskAutoShift(shift)),
             Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
+            Message::StripView { view } => Ok(Handled::StripView(view)),
             Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
             Message::DockPressure { output } => Ok(Handled::DockPressure { output }),
             Message::ClipboardHistory { current, items } => {
@@ -1921,6 +1976,8 @@ impl ControlClient {
         self.input_source_pending = None;
         self.wellbeing_applied = None;
         self.wellbeing_pending = None;
+        self.parental_applied = None;
+        self.parental_pending = None;
         self.read_buf.clear();
         self.revision = None;
         self.needs_snapshot = true;
@@ -2074,6 +2131,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
+        Message::StripView { .. } => "StripView",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
@@ -2713,6 +2771,24 @@ mod tests {
             client.poll().expect("clear"),
             Handled::WindowNearPanel(false)
         );
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
+    fn strip_view_reaches_the_shell_without_moving_the_revision() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        let shown = tuna_shell_control::StripView {
+            columns: 3,
+            focused: Some(1),
+            start: 165,
+            end: 835,
+        };
+        for view in [Some(shown), None] {
+            server_write(&mut peer, &Message::StripView { view });
+            assert_eq!(client.poll().expect("view"), Handled::StripView(view));
+        }
         assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
     }
 
@@ -3722,6 +3798,109 @@ mod tests {
         assert!(client.wellbeing_applied.is_none());
         assert!(client.reconcile_wellbeing_effects(false, false).is_err());
         assert!(client.wellbeing_pending.is_none());
+    }
+
+    fn parental_command_id(peer: &mut UnixStream, expected: bool) -> u64 {
+        match server_read(peer) {
+            Message::Command {
+                id,
+                kind: CommandKind::SetParentalLock { locked },
+            } => {
+                assert_eq!(locked, expected);
+                id
+            }
+            other => panic!("unexpected parental frame {other:?}"),
+        }
+    }
+
+    fn hello_from(peer: &mut UnixStream, client: &mut ControlClient, minor: u16) {
+        server_write(
+            peer,
+            &Message::Hello {
+                version: ProtocolVersion::new(CURRENT_VERSION.major, minor),
+            },
+        );
+        assert!(matches!(client.poll(), Ok(Handled::Hello)));
+    }
+
+    fn command_applied(peer: &mut UnixStream, client: &mut ControlClient, id: u64) {
+        server_write(
+            peer,
+            &Message::CommandResult {
+                id,
+                status: CommandStatus::Applied,
+            },
+        );
+        client.poll().unwrap();
+    }
+
+    #[test]
+    fn parental_lock_has_one_correlated_request_and_retries_a_lost_reply() {
+        let (mut client, mut peer) = handshook();
+        hello_from(&mut peer, &mut client, CURRENT_VERSION.minor);
+        assert!(!client.reconcile_parental_lock(true).unwrap());
+        let first = parental_command_id(&mut peer, true);
+        let next = client.next_request_id;
+        assert!(!client.reconcile_parental_lock(true).unwrap());
+        assert_eq!(client.next_request_id, next, "one request at a time");
+
+        // No reply for five seconds: the value is sent again, and the late
+        // reply does not count for it.
+        client.parental_pending.as_mut().unwrap().2 = Instant::now();
+        assert!(!client.reconcile_parental_lock(true).unwrap());
+        let second = parental_command_id(&mut peer, true);
+        command_applied(&mut peer, &mut client, first);
+        assert!(!client.reconcile_parental_lock(true).unwrap());
+        command_applied(&mut peer, &mut client, second);
+        let next = client.next_request_id;
+        assert!(client.reconcile_parental_lock(true).unwrap());
+        assert_eq!(client.next_request_id, next, "an applied value is quiet");
+
+        // A release does not wait for anything.
+        assert!(!client.reconcile_parental_lock(false).unwrap());
+        let release = parental_command_id(&mut peer, false);
+        command_applied(&mut peer, &mut client, release);
+        assert!(client.reconcile_parental_lock(false).unwrap());
+    }
+
+    #[test]
+    fn parental_lock_is_sent_again_after_a_reconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, listener) = listener_at(&dir);
+        let mut client = ControlClient::connect(&path).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        assert!(matches!(
+            client.reconcile_parental_lock(true),
+            Err(ControlError::WouldBlock)
+        ));
+        hello_from(&mut peer, &mut client, CURRENT_VERSION.minor);
+        assert!(!client.reconcile_parental_lock(true).unwrap());
+        let id = parental_command_id(&mut peer, true);
+        command_applied(&mut peer, &mut client, id);
+        assert!(client.reconcile_parental_lock(true).unwrap());
+
+        peer.shutdown(std::net::Shutdown::Both)
+            .expect("peer shutdown");
+        drop(peer);
+        assert!(client.poll().is_err());
+        let (mut peer, _) = listener.accept().unwrap();
+        assert!(matches!(server_read(&mut peer), Message::Hello { .. }));
+        assert!(matches!(
+            client.reconcile_parental_lock(true),
+            Err(ControlError::WouldBlock)
+        ));
+        hello_from(&mut peer, &mut client, CURRENT_VERSION.minor);
+        assert!(!client.reconcile_parental_lock(true).unwrap());
+        parental_command_id(&mut peer, true);
+    }
+
+    #[test]
+    fn parental_lock_is_not_sent_to_a_compositor_without_it() {
+        let (mut client, mut peer) = handshook();
+        hello_from(&mut peer, &mut client, 94);
+        let next = client.next_request_id;
+        assert!(client.reconcile_parental_lock(true).unwrap());
+        assert_eq!(client.next_request_id, next, "nothing was sent");
     }
 
     #[test]
