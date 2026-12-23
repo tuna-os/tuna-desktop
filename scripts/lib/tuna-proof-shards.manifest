@@ -357,6 +357,7 @@ gtk-shell	assertions.txt	G-SWITCHER-FADE
 gtk-shell	assertions.txt	G-SWITCHER-GROUP
 gtk-shell	assertions.txt	G-SWITCHER-REBIND
 gtk-shell	assertions.txt	G-SWITCHER-WORKSPACE
+gtk-shell	assertions.txt	G-SYSTEM-STATUS
 gtk-shell	assertions.txt	G-TAILSCALE-DROP
 gtk-shell	assertions.txt	G-TAILSCALE-FILES
 gtk-shell	assertions.txt	G-TAILSCALE-INDICATOR

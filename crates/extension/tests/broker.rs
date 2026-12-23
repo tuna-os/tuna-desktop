@@ -341,6 +341,57 @@ fn read_until(
     }
 }
 
+/// The broker finds a fixture marker and tells a subscribed extension,
+/// which looks at no file itself.
+#[test]
+fn a_restart_marker_reaches_a_subscribed_extension_with_since() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(root.join("run")).unwrap();
+    let id = "org.tuna.extensions.SystemStatus";
+    let manifest = manifest_for(dir.path(), id, HELLO);
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
+    let child = Command::new(BROKER)
+        .arg(manifest)
+        .env(
+            "TUNA_EXTENSION_BROKER_SOCKET",
+            dir.path().join("broker.sock"),
+        )
+        .env(tuna_extension::system_status::ROOT_ENV, &root)
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _broker = Broker(child);
+    revoke_nothing(&mut shell_end);
+    let mut reader = link_reader();
+    let mut view = connect_shell(&mut shell_end, &mut reader);
+    let shows = |view: &ShellView, wanted: &str| {
+        view.shown().iter().any(|(_, _, shown)| {
+            matches!(shown.contribution, Contribution::Indicator { label, .. } if label == wanted)
+        })
+    };
+    let none = "restart pending=false refused=1";
+    if !shows(&view, none) {
+        read_until(&mut shell_end, &mut reader, &mut view, |_, view| {
+            shows(view, none)
+        });
+    }
+
+    let marker = std::fs::File::create(root.join("run/reboot-required")).unwrap();
+    marker
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        .unwrap();
+    // A poll between the two calls above sends the marker's first mtime.
+    read_until(&mut shell_end, &mut reader, &mut view, |_, view| {
+        shows(
+            view,
+            "restart pending=true since=1700000000 source=reboot-required refused=1",
+        )
+    });
+}
+
 #[test]
 fn a_burst_from_one_extension_keeps_the_shell_link_open() {
     let dir = tempdir().unwrap();
