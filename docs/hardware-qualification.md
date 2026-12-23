@@ -75,6 +75,27 @@ this runbook is posted on #1049 and a dated table is added under
 6. **Post** the row and the `DIR` contents (record.json, step logs) as a
    comment on #1049. Do not edit the artifacts.
 
+## Touchpad gestures (optional)
+
+For a machine with a touchpad, in the installed Tuna Desktop session with
+default settings. CI proves these gestures through libinput on an emulated
+clickpad only (`D-TOUCHPAD-SWIPE` and `D-TOUCHPAD-PINCH-HOLD`); a physical
+one is what ledger row [P-IN-02](parity/P-IN-02.md) lacks.
+
+| Do | Pass when |
+|---|---|
+| Three fingers up, then down | The overview follows the fingers and opens, then closes |
+| Three fingers left, then right | The workspaces follow the fingers to the next one, then back |
+| Three fingers up slowly, stop short of half way, rest, lift | The overview settles back closed |
+| A short, quick three-finger flick up | The overview opens |
+| Two-finger pinch in an application that zooms, such as Image Viewer | The content zooms with the fingers |
+| Two-finger scroll in a long page, lift, then rest two fingers while it coasts | The scroll stops |
+
+Post each result, failures included, on
+[#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) with the
+touchpad's name from `libinput list-devices` and the image version.
+`scripts/tuna-hw-qualify` has no step for this, and `report` does not need it.
+
 ## GPU reset recovery (amdgpu)
 
 An optional, attended run for

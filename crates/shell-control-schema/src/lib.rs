@@ -429,13 +429,20 @@ impl ProtocolVersion {
     /// `ToggleCaptureExclusion` to `WindowAction` and `capture_excluded` to
     /// `WindowMenu`: Hide from Screen Sharing (#1725). Positional postcard
     /// peers must ship together.
-    /// `0.101` appends `AuthService::SssdSmartcard` and
+    /// `0.101` appends `ToggleStripFloat` to `WindowAction` and
+    /// `strip_floated` to `WindowMenu` (scroll mode's floating layer,
+    /// #1668). Positional postcard peers must ship together.
+    /// `0.102` appends compositor-to-shell `WindowSandboxes`: the Flatpak or
+    /// Snap each sandboxed window comes from, so the shell can tell which
+    /// app a window belongs to. Positional postcard peers must ship
+    /// together.
+    /// `0.103` appends `AuthService::SssdSmartcard` and
     /// `AuthEvent::SssdSmartcard`: SSSD's smart card on the lock screen
     /// through GDM, on web login's conversation (#366). Positional postcard
     /// peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 101,
+        minor: 103,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1473,7 +1480,7 @@ pub enum AuthService {
     /// It names the offer, its answer and the choice in Login Options; a
     /// [`CommandKind::BeginVerification`] of it is refused.
     Passkey,
-    /// Since 0.101: SSSD's smart card, offered by the conversation that
+    /// Since 0.103: SSSD's smart card, offered by the conversation that
     /// [`Self::WebLogin`] begins, as [`Self::Passkey`] is; not GDM's own
     /// `gdm-smartcard`, which is [`Self::Smartcard`]. A
     /// [`CommandKind::BeginVerification`] of it is refused.
@@ -1650,7 +1657,7 @@ pub enum AuthEvent {
         pin_attempts: u32,
         touch_instruction: String,
     },
-    /// Since 0.101: SSSD's smart card is offered, on web login's request.
+    /// Since 0.103: SSSD's smart card is offered, on web login's request.
     /// Without a certificate there is no card to use and nothing to answer.
     /// Else one certificate is answered, once, with
     /// [`CommandKind::AnswerQuery`] of [`AuthService::SssdSmartcard`] naming
@@ -1973,6 +1980,10 @@ pub enum WindowAction {
     /// or put them back; on a dialog, the window it belongs to. Does nothing while
     /// `org.tuna.shell.privacy capture-exclusion` is off. Since 0.100.
     ToggleCaptureExclusion,
+    /// Move the window from scroll mode's strip to the floating layer above
+    /// it, or back. Does nothing outside scroll mode and for a dialog.
+    /// Since 0.101.
+    ToggleStripFloat,
 }
 
 /// A direction on screen.
@@ -2235,6 +2246,9 @@ pub enum Message {
         /// while `org.tuna.shell.privacy capture-exclusion` is off.
         /// Since 0.100.
         capture_excluded: Option<bool>,
+        /// Whether the user floated it above scroll mode's strip; `None`
+        /// when it has no choice (another mode, a dialog). Since 0.101.
+        strip_floated: Option<bool>,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
     /// the overview; the shell shows GNOME's switcher popup. Sits last.
@@ -2515,7 +2529,16 @@ pub enum Message {
     /// scroll mode, while locked, and past [`MAX_STRIP_WINDOWS`]. Sent only
     /// to peers advertising minor >= 99.
     StripLayout { layout: Option<StripLayout> },
+    /// Since 0.102: every window whose client runs in a Flatpak or Snap, with
+    /// the sandbox's app id: the start of its desktop files' names, whatever
+    /// app id the client claims. Replaces the previous list. Sent on change
+    /// and in each handshake while not empty, only to peers advertising
+    /// minor >= 102.
+    WindowSandboxes { windows: Vec<(WindowId, String)> },
 }
+
+/// Windows one [`Message::WindowSandboxes`] names at most.
+pub const MAX_SANDBOXED_WINDOWS: usize = 1024;
 
 /// [`StripView`] positions are fractions of the strip times this.
 pub const STRIP_VIEW_SCALE: u32 = 1000;
@@ -4140,6 +4163,17 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             }
         }
         Message::InputSourceChanged { .. } => {}
+        Message::WindowSandboxes { windows } => {
+            if windows.len() > MAX_SANDBOXED_WINDOWS {
+                return Err(DecodeError::CollectionTooLong {
+                    len: windows.len(),
+                    max: MAX_SANDBOXED_WINDOWS,
+                });
+            }
+            for (_, app_id) in windows {
+                check_title(app_id)?;
+            }
+        }
     }
     Ok(())
 }
@@ -4444,11 +4478,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_101() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 101));
-        // A 0.100 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 100).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 102).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_103() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 103));
+        // A 0.102 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 102).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 104).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5820,7 +5854,7 @@ mod auth_conversation_wire_tests {
         assert_eq!(index(AuthService::WebLogin), 3);
         // 0.98 appends the passkey.
         assert_eq!(index(AuthService::Passkey), 4);
-        // 0.101 appends SSSD's smart card.
+        // 0.103 appends SSSD's smart card.
         assert_eq!(index(AuthService::SssdSmartcard), 5);
     }
 
@@ -6132,7 +6166,7 @@ mod auth_conversation_wire_tests {
             let mut buffer = [0_u8; 256];
             postcard::to_slice(event, &mut buffer).unwrap()[0]
         };
-        // 0.101 sits after 0.98's passkey.
+        // 0.103 sits after 0.98's passkey.
         let key = passkey(true, ["i", "PIN", "t"]);
         for certificates in [
             vec![],
@@ -7485,11 +7519,13 @@ mod mosaic_float_wire_tests {
     use super::*;
 
     #[test]
-    fn window_menu_ends_with_the_0_89_mosaic_fields_and_round_trips() {
-        for (mosaic_floated, mosaic_can_toggle, capture_excluded, tail) in [
-            (None, false, None, &[0, 0, 0][..]),
-            (Some(false), true, Some(false), &[1, 0, 1, 1, 0]),
-            (Some(true), false, Some(true), &[1, 1, 0, 1, 1]),
+    fn window_menu_ends_with_the_mosaic_capture_and_strip_fields_and_round_trips() {
+        for (mosaic_floated, mosaic_can_toggle, capture_excluded, strip_floated, tail) in [
+            (None, false, None, None, &[0, 0, 0, 0][..]),
+            (Some(false), true, Some(false), None, &[1, 0, 1, 1, 0, 0]),
+            (Some(true), false, Some(true), None, &[1, 1, 0, 1, 1, 0]),
+            (None, false, None, Some(false), &[0, 0, 0, 1, 0]),
+            (None, false, Some(false), Some(true), &[0, 0, 1, 0, 1, 1]),
         ] {
             let message = Message::WindowMenu {
                 window: 300,
@@ -7503,10 +7539,11 @@ mod mosaic_float_wire_tests {
                 mosaic_floated,
                 mosaic_can_toggle,
                 capture_excluded,
+                strip_floated,
             };
             let frame = encode_frame(&message);
             // After the variant tag: the varint window id, the zigzag
-            // position and the older flags, then what 0.89 and 0.100 appended.
+            // position and the older flags, then what 0.89, 0.100 and 0.101 appended.
             assert_eq!(&frame[5..15], &[0xac, 0x02, 2, 1, 1, 0, 1, 0, 1, tail[0]]);
             assert_eq!(&frame[14..], tail);
             assert_eq!(decode_frame(&frame).unwrap(), message);
@@ -7523,6 +7560,8 @@ mod mosaic_float_wire_tests {
         assert_eq!(tag(WindowAction::ToggleMosaicFloat), [quarter + 1]);
         // 0.100 follows it (#1725).
         assert_eq!(tag(WindowAction::ToggleCaptureExclusion), [quarter + 2]);
+        // 0.101 follows that (#1668).
+        assert_eq!(tag(WindowAction::ToggleStripFloat), [quarter + 3]);
         let command = Message::Command {
             id: 1,
             kind: CommandKind::WindowAction {
@@ -7663,6 +7702,33 @@ mod strip_view_wire_tests {
         ] {
             let frame = encode_frame(&Message::StripView { view: Some(view) });
             assert!(decode_frame(&frame).is_err(), "{view:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod window_sandboxes_wire_tests {
+    use super::*;
+
+    #[test]
+    fn window_sandboxes_follow_strip_layout_and_round_trip() {
+        let previous = encode_frame(&Message::StripLayout { layout: None })[4];
+        for windows in [Vec::new(), vec![(7, "com.rioterm.Rio".to_owned())]] {
+            let message = Message::WindowSandboxes { windows };
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], previous + 1);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn oversized_window_sandboxes_are_rejected() {
+        for windows in [
+            vec![(1, "a".to_owned()); MAX_SANDBOXED_WINDOWS + 1],
+            vec![(1, "a".repeat(MAX_TITLE_LEN + 1))],
+        ] {
+            let frame = encode_frame(&Message::WindowSandboxes { windows });
+            assert!(decode_frame(&frame).is_err());
         }
     }
 }

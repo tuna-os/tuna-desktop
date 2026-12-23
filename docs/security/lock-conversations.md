@@ -276,14 +276,14 @@ wants the one shown first (the PIN's prompt, or the instruction to insert the
 key) not empty; decoding refuses anything else. A shell older than 0.98 is sent
 nothing of it and still gets web login.
 
-Protocol 0.101 appends the service `SssdSmartcard` and the step `SssdSmartcard {
+Protocol 0.103 appends the service `SssdSmartcard` and the step `SssdSmartcard {
 certificates }`, each a `SmartcardCertificate { sequence, title, subtitle,
 pin_prompt, uses_keypad }`, on web login's request and before its `Passkey`.
 `AnswerQuery` of `SssdSmartcard` names one certificate's sequence and carries
 the PIN, or nothing when it `uses_keypad`. `sssd_smartcard_valid` bounds it to
 64 certificates, 1024 bytes for a title or subtitle and 4096 for a prompt, which
 is not empty, with no sequence twice; decoding refuses anything else. A shell
-older than 0.101 is sent nothing of it and still gets the others.
+older than 0.103 is sent nothing of it and still gets the others.
 
 ## Password conversation
 
@@ -549,7 +549,7 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   `a_smart_card_shares_one_request_and_one_answer_with_the_others` and
   `the_smart_card_setting_drops_only_the_smart_card`; the runtime's own check
   `an_answer_is_only_for_the_mechanism_and_certificate_it_names`;
-  `sssd_smartcard_requires_minor101_and_is_never_begun` in `control.rs`; the
+  `sssd_smartcard_requires_minor103_and_is_never_begun` in `control.rs`; the
   prompt's tests in `crates/auth-prompt/src/lib.rs`, among them
   `a_smart_card_pin_and_the_typed_password_never_mix` and
   `a_keypad_answers_once_and_does_not_loop`; on real GTK widgets

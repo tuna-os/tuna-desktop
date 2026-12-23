@@ -396,6 +396,13 @@ in the real dialog and checks what the client receives and that the screen is
 dimmed. G-KEYRING-ISOLATION has a second client try to perform, stop and take
 over the first one's prompt while `dbus-monitor` watches the bus.
 `keyring-password.png` and `keyring-new.png` in DIR show the dialog.
+Then the real clients use the same dialog (#2572). G-KEYRING-GNOME-KEYRING:
+gnome-keyring-daemon unlocks a locked login keyring for `secret-tool`, after a
+wrong password, and creates a new keyring and opens it again.
+G-KEYRING-SSH-AGENT: gcr-ssh-agent signs with a passphrase-protected key.
+G-KEYRING-PINENTRY: pinentry-gnome3 returns the typed passphrase. They need
+`gnome-keyring`, `secret-tool`, gcr 4's `/usr/libexec/gcr-ssh-agent` (`gcr4` on
+Ubuntu) and `pinentry-gnome3`; `keyring-real-*.png` in DIR show their prompts.
 
 `scripts/tuna-gtk-shell-proof --clipboard-only --artifacts DIR` runs the
 clipboard history gates (#1556, `docs/design/clipboard-history.md`) with a
@@ -504,7 +511,18 @@ G-TOPLEVEL-DRAG: a real button press in the probe's window starts a drag-and-dro
 attached through `xdg_toplevel_drag_v1` at offset (30, 15); as xdotool
 moves the pointer the window's origin is the pointer less that offset,
 and releasing over nothing sends `dnd_drop_performed` then `cancelled`
-and leaves the window where it fell. CI runs the slice in the `gtk-shell`
+and leaves the window where it fell.
+G-VIEWPORTER: the green right half of a red and green buffer fills a window
+of the viewport's size, and `viewport_exists`, `bad_value` and
+`out_of_buffer` are raised. G-FRAME-PACING: five updates committed at once
+behind `wp_fifo_v1` barriers are each presented in turn, while without
+barriers only the last is. G-IDLE-INHIBITOR: with a one second
+`ext_idle_notifier_v1` timeout, a shown window's inhibitor holds idleness off,
+and lapses while the window is minimized. G-XDG-DIALOG: a modal dialog dims
+its parent and keeps the focus the parent asks for until `unset_modal`.
+G-XDG-ACTIVATION: a focused client's token focuses another client's window
+once; one without a serial or focus only demands attention.
+CI runs the slice in the `gtk-shell`
 job; its `protocols/assertions.txt` feeds the ledger.
 
 `scripts/tuna-toplevel-drag-proof` (#1742) is the real-client counterpart:
@@ -656,7 +674,8 @@ G-SHAKE-REDUCED (animations off: 72 px at once).
 runs a session with `TUNA_EXTENSION_BROKER=1`
 (`scripts/lib/tuna-extension-broker-proof.sh`) and kills its shell:
 G-EXTENSION-BROKER-SHELL (the broker and the sample extension keep their
-PIDs, and the restarted shell shows and drives the extension again).
+PIDs, the restarted shell shows and drives the extension again, and
+Restart then replaces only the extension).
 `scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts DIR` proves
 GNOME 51's Airplane Mode and Keyboard tiles (P-PN-05) against emulated
 daemons: `scripts/lib/tuna-gsd-rfkill-kbd-stub.py` stands in for gsd-rfkill
@@ -1416,7 +1435,13 @@ compiled in when the host lacks it), a sideways swipe scrolls the
 workspaces under the fingers and a fast flick settles two or more on;
 four fingers are the shell's too; scrolling, and no swipe, reaches a GTK
 4 client; turning natural-scroll off reverses the gestures; and the
-swipe follows under reduced motion and with animations off.
+swipe follows under reduced motion and with animations off. At the end of
+the session it interrupts held swipes. Unplugging the clickpad under a
+vertical and then a sideways swipe held short of half way settles the
+overview and the workspaces back where they began, and the replugged
+clickpad opens and closes the overview again. Locking under a held swipe
+closes the overview, and the same fingers moving on and lifting start
+nothing.
 `D-TOUCHPAD-PINCH-HOLD` uses the same session: two resting fingers reach
 the GTK 4 client as a hold, and two- and three-finger pinches reach it
 with their finger count and a growing scale. The shell takes neither, as
@@ -1563,6 +1588,17 @@ stall is kept as `cursor-stall-kernel-during.txt` and
 `cursor-stall-kernel-after.txt`. Once the input thread also moves the plane
 (the rest of ADR 0015 slice (b2)), `D-CURSOR-STALL` replaces this gate and
 requires the plane to follow during the stall.
+
+`D-DIRECT-SCANOUT` (P-SY-09, #1045) runs in the same session, which also sets
+`TUNA_DIRECT_SCANOUT=1`. A fullscreen client
+(`crates/compositor/examples/tuna-scanout-client.rs`) hides the pointer and
+draws into dumb buffers of the card, passed through linux-dmabuf, whose rows
+are longer than they show. `scripts/lib/drm_primary_plane.py` reads the pitch
+of the framebuffer on the card's primary plane from debugfs, so the kernel
+says whose buffer is on screen: the client's while it is fullscreen, for at
+least 60 frames, and the compositor's before and after. The client draws only
+into released buffers, so it also proves that it gets them back. vkms shows
+no GPU saving; that needs a measurement on hardware.
 
 `D-OVERVIEW-EXIT` starts a session in the overview, as a GDM login does,
 and presses Escape once on an emulated USB keyboard
@@ -2162,8 +2198,9 @@ display (`-display dbus`) on a private bus, so the lane can plug, resize and
 unplug the second head with `org.qemu.Display1.Console.SetUIInfo`, which is
 real DRM connector hotplug in the guest. Guest fixtures
 (`packaging/marlin/vm-lane/tuna-vm-picker`, `tuna-vm-introspect-watch`,
-`tuna-vm-sandbox-client` and `tuna-vm-shortcuts-client` packaged as the
-Flatpaks `org.tuna.VmSandbox`, `org.tuna.VmSandboxHost` and `org.tuna.VmShortcuts` in a local
+`tuna-vm-sandbox-client`, `tuna-vm-shortcuts-client` and
+`tuna-vm-documents-client` packaged as the Flatpaks `org.tuna.VmSandbox`,
+`org.tuna.VmSandboxHost`, `org.tuna.VmShortcuts` and `org.tuna.VmDocuments` in a local
 repository, and the root probe `tuna-vm-app-integration`, reached
 through `tuna-vm-lifecycle app-*`) only launch clients and read state; every
 click and key is QEMU input.
@@ -2176,12 +2213,13 @@ click and key is QEMU input.
 | `V-X11-CLIPBOARD` | Real `c`, Alt+Tab and `v`: the text the X11 app copies pastes in the Wayland app, and the Wayland app's in the X11 app |
 | `V-X11-CAPTURE` | Real Alt+Print saves one picture in `Pictures/Screenshots`, of exactly the X11 window's size and showing its colour at the centre and near all four corners |
 | `V-PICKER` | For an X11 (`GDK_BACKEND=x11`) and a native Wayland GTK 4 caller, each opening the installed GNOME FileChooser portal (Nautilus) through its own parent handle: the caller is allocated its requested 1100x700 (the X11 caller, with no title bar of its own, is framed by `tuna-x11-frames` and its managed rectangle is that size grown by the frame's `_NET_FRAME_EXTENTS`); for OpenFile and SaveFile, cancel (Escape) and accept (type-ahead and Enter), the dialog maps as the focused transient child of the caller, horizontally centred on it; a click on the exposed parent is blocked; the portal answers 1 with no URI or 0 with the chosen file (SaveFile's file is then written by the caller); focus returns to the caller and a real key and click reach it; an unrelated bystander app receives nothing |
-| `V-PICKER-LOCKED` | For the same X11 and native Wayland callers, with the Nautilus OpenFile and then SaveFile dialog open as the focused modal child, the owner's `loginctl lock-session` locks the session; a real pointer click on the exposed parent and a real key reach neither the caller nor answer the picker; the framebuffer shows the caller's solid colour before the lock and nowhere in its rectangle while locked; a real Alt+Print saves no picture; after `loginctl unlock-session` the same dialog is still the only focused modal child of the caller, Escape answers 1 with no URI, focus returns to the caller and a real key and click reach it (`app-integration/picker-locked-*.json`). Flatpak document-grant and published-image journeys remain under #404 |
+| `V-PICKER-LOCKED` | For the same X11 and native Wayland callers, with the Nautilus OpenFile and then SaveFile dialog open as the focused modal child, the owner's `loginctl lock-session` locks the session; a real pointer click on the exposed parent and a real key reach neither the caller nor answer the picker; the framebuffer shows the caller's solid colour before the lock and nowhere in its rectangle while locked; a real Alt+Print saves no picture; after `loginctl unlock-session` the same dialog is still the only focused modal child of the caller, Escape answers 1 with no URI, focus returns to the caller and a real key and click reach it (`app-integration/picker-locked-*.json`). The published-image journey remains under #404 |
 | `V-INTROSPECT-SCREEN` | A session-bus client subscribed to Introspect `PropertiesChanged` sees `ScreenSize` equal the union of Mutter `GetCurrentState` logical monitors initially (1280x800), after hotplugging a 1024x768 second head, after rotating it 90° through `ApplyMonitorsConfig`, and after unplugging it, with no notification that repeats an unchanged size |
 | `V-MULTI-OUTPUT` | During V-INTROSPECT-SCREEN's hotplug: with two outputs the compositor's snapshot shows GNOME 51's one top bar across the primary output and none on the new one (GNOME's `layout.js` keeps `panelBox` on the primary monitor); a GTK window fullscreened on the new output's connector (`tuna-vm-desktop-gates --window placed`) fills it; after the unplug it survives on the remaining output, still fullscreen as in Mutter, so the top bar is hidden while it covers that output (`layout.js` hides `panelBox` while its monitor is in fullscreen) (`app-integration/multi-output.json`) |
 | `V-INTROSPECT-SANDBOX` | After installing the local Flatpak, xdg-desktop-portal-gnome's `Background.GetAppState` omits an unsandboxed client claiming the app ID `org.tuna.VmSandbox`, reports the Flatpak-sandboxed one as running or active, and drops it after it exits |
 | `V-INTROSPECT-TRANSIENT` | Two local Flatpaks: `org.tuna.VmSandboxHost` exports its window through xdg-foreign and `org.tuna.VmSandbox` maps only a dialog on it. xdg-desktop-portal-gnome's `Background.GetAppState` lists the host and not the dialog's app; it adds the app while that also has a standalone window, drops it again when that window closes, and lists it alone once the host exits and the dialog has no parent. Closing the standalone window happens inside `loginctl lock-session`, because the backend asks Introspect again only when the running apps change: `GetAppState` must then fail with `org.freedesktop.portal.Error.Failed`, and answer again after unlocking. Unlocked and locked, the session user's ordinary `gdbus` must get `AccessDenied` for `GetRunningApplications` and `GetWindows` on both `org.gnome.Shell` and `org.gnome.Shell.Introspect` (`app-integration/introspect-transient.json`). Source-built image only; Snap confinement and picking a window in the portal's dialog are not covered |
 | `V-SERVICE-BOUNDARY` | On the installed Marlin image, the session user's ordinary app (`tuna-vm-service-boundary`, never the compositor or a portal) must be denied eight controls with `AccessDenied`: `ServiceChannel.OpenWaylandServiceConnection` roles 1-3, Introspect `GetWindows`, ScreenCast and RemoteDesktop `CreateSession`, Screenshot and Screencast. Service types 0 and 4 and a 1025-byte `window-tag` must return `InvalidArgs`; two ordinary tagged displays, a 1024-byte tag and a tag of the wrong type must complete a real `wl_display.sync`. It then opens ordinary connections until `LimitsExceeded` (the bound of 32 is shared by the session, so it records how many opened), closes one and must get a working connection in its place within 10 s. It requests the forged names `org.freedesktop.impl.portal.desktop.gnome`, `org.gnome.Settings.GlobalShortcutsProvider` and `org.gnome.Nautilus`, records each as acquired/queued/already-owned/refused, and re-runs all eight controls while holding any name it did get; a name it did not get is reported as unmeasured, not as a pass. Finally the lane locks the session with `loginctl lock-session`, re-runs the eight controls, checks the session is still locked and unlocks it. The caller is untrusted throughout, so the locked pass shows that a lock opens no way in, not that a lock revokes anything. Source-built image only. Not covered: the published image, provider restart, document grants, and revocation on lock of a capture session that was already granted (#776 stays open); no result generalises to other variants (ADR 0008) |
+| `V-PICKER-FLATPAK` | `org.tuna.VmDocuments` (`tuna-vm-documents-client`), an installed Flatpak whose only permission is the Wayland socket, exports its window through xdg-foreign v2 and calls the FileChooser portal with that handle, for OpenFile and SaveFile, each cancelled (Escape) and accepted (type-ahead and Enter, or Enter). The caller runs with `/.flatpak-info` and cannot read the target or a sibling file at its host path before the request; the Nautilus dialog is the focused child of its window, horizontally centred on it. Cancel answers 1 with no URI, adds no document-portal permission and creates no SaveFile destination. Accept answers 0 with one URI under the document portal's mount: OpenFile's app reads the file's exact random content through it and still cannot read the ungranted sibling, at its host path or beside the granted file in the mount; SaveFile's text is at the chosen host path as root reads it. `org.freedesktop.portal.Documents` lists that one new document for the app, with the chosen host path, granted to no other app. Focus returns to the caller, which is then ended, its grants revoked and its files removed (`app-integration/picker-flatpak.json`). Source-built image only |
 | `V-GLOBAL-SHORTCUTS` | One binary (`tuna-vm-shortcuts-client`, which states no app ID) calls the installed `org.freedesktop.portal.GlobalShortcuts` as a host process outside any app unit, as a native app (desktop entry and `app-` systemd user unit) and as a Flatpak. The first is refused with `NotAllowed`. Each app gets GNOME Settings' own dialog: a real Escape binds and saves nothing and the chord stays dead; Add, reached by real Tab and Enter, saves the chord under that app's ID in `org.gnome.settings-daemon.global-shortcuts`, and the held and released chord delivers Activated then one Deactivated to that session. `ConfigureShortcuts` opens the dialog again, a second chord typed in GNOME's shortcut editor (after the shell's shortcut-inhibit question) arrives as ShortcutsChanged and is saved, and the first chord goes dead. The rebound chord comes back with no dialog, although the app still prefers the first, after the app restarts and after the portal, its GNOME backend and the provider all restart under a live session. The portal, backend and provider are recorded by PID, start time, root-owned executable, SHA-256 and pacman package. `app-integration/global-shortcuts.json` lists every case as passed, failed or unmeasured (never reached). Source-built image only; the Settings app page is not used, and the rest of #776 stays open |
 | `V-SWITCH-MONITOR` | With the 1024x768 second head hotplugged, a real Super+P (QEMU key events, Super held) maps the shell's switch-monitor popup (layer namespace `tuna-monitor-switch` in the compositor's state); P pressed until Mirror is selected (switchMonitor.js `_initialSelection`: the hotplug layout is no switch choice, so it opens on Join Displays) and Super released leaves Mutter `GetCurrentState` with one primary logical monitor at 0,0 showing both heads at the largest mode both offer; Super+P again opens on Join Displays and its release leaves one logical monitor per head at its preferred mode, the primary first at 0,0 and the other beside it; neither choice awaits a Keep Changes confirmation. Evidence: `switch-monitor.json` and `switch-monitor-*.png` |
 | `V-SCALE-MIXED` | On the installed Marlin image with QEMU virtio-gpu hotplug (`scripts/lib/vm_app_integration.py`), exercises denied/unsupported `ApplyMonitorsConfig` scales (1.3, 2.0 on 1280x800, stale serial) and Revert Settings without writing `tuna/monitors.xml`; saves persistent 125% (single head) and mixed-DPI 150%+200% (two heads) to `tuna/monitors.xml` via `Keep Changes`; verifies `1280x720`+`960x540` logical geometry, `tuna-panel` at 150% (48 physical px tall in head-0 `screendump`), a GTK 4 Wayland client switching `wp_fractional_scale_v1` (1.5 -> 2.0 -> 1.5) when `Super+drag`ged across the 150%/200% boundary with matching logical pointer events and physical scanout pixels on both heads, a genuine X11 GTK 4 client painting and receiving clicks at 150%, and per-topology scale restoration across unplug/replug (`app-integration/scale-mixed.json`) |

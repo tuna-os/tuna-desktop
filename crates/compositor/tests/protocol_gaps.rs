@@ -50,6 +50,10 @@ use wayland_protocols::wp::presentation_time::client::{
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
 };
+use wayland_protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport,
+    wp_viewporter::{self, WpViewporter},
+};
 use wayland_protocols::xdg::dialog::v1::client::{
     xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1,
 };
@@ -333,6 +337,8 @@ impl Dispatch<ExtBackgroundEffectManagerV1, ()> for Client {
     }
 }
 
+wayland_client::delegate_noop!(Client: WpViewporter);
+wayland_client::delegate_noop!(Client: WpViewport);
 wayland_client::delegate_noop!(Client: ignore WlCompositor);
 wayland_client::delegate_noop!(Client: ignore WlSurface);
 wayland_client::delegate_noop!(Client: ignore WlSeat);
@@ -1458,6 +1464,33 @@ fn background_blur_regions_apply_on_commit_like_mutter() {
     assert_eq!(
         error.code,
         ext_background_effect_manager_v1::Error::BackgroundEffectExists as u32
+    );
+}
+
+#[test]
+fn a_second_viewport_is_the_viewporters_viewport_exists_error() {
+    // viewporter.xml defines viewport_exists on wp_viewporter, and Mutter
+    // (meta-wayland-viewporter.c) raises it there; the same code on
+    // wl_surface reads as invalid_scale.
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    let viewporter: WpViewporter = peer.bind(1);
+    let (surface, _toplevel) = window(&mut peer, "viewport");
+    let first = viewporter.get_viewport(&surface, &peer.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    // A destroyed viewport frees the surface for another.
+    first.destroy();
+    let _second = viewporter.get_viewport(&surface, &peer.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let _third = viewporter.get_viewport(&surface, &peer.qh(), ());
+    let error = pump_to_error(&mut comp, &mut manager, &mut peer);
+    assert_eq!(
+        (error.code, error.object_id, error.object_interface.as_str()),
+        (
+            wp_viewporter::Error::ViewportExists.into(),
+            protocol_error_target(&viewporter).0,
+            "wp_viewporter"
+        )
     );
 }
 

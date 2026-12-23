@@ -112,20 +112,32 @@ fn main() -> io::Result<()> {
             drain(ext)
         }
         "Tone" => {
-            // Each press asks for more attention (G-EXTENSIONS), then
-            // starts over.
+            // An indicator, a panel menu and a toggle in one tone. Each
+            // press of the indicator asks for more attention
+            // (G-EXTENSIONS), then starts over; the toggle just toggles.
             let mut ext = Extension::connect(&id)?;
-            let tones = [IconTone::Normal, IconTone::Warning, IconTone::Error];
+            let tones = [
+                IconTone::Normal,
+                IconTone::Accent,
+                IconTone::Warning,
+                IconTone::Error,
+            ];
             let mut tones = tones.into_iter().cycle();
-            let mut next =
-                || labelled_cell("Tone".into()).with_tone(tones.next().unwrap_or_default());
-            ext.send(&next())?;
-            while let Some(event) = ext.next_event()? {
-                if matches!(event, Event::Activate { .. }) {
-                    ext.send(&next())?;
+            let (mut tone, mut on) = (tones.next().unwrap_or_default(), false);
+            loop {
+                for request in [labelled_cell("Tone".into()), tone_menu(), tone_toggle(on)] {
+                    ext.send(&request.with_tone(tone))?;
+                }
+                loop {
+                    match ext.next_event()? {
+                        None => return Ok(()),
+                        Some(Event::Activate { key, active }) if key == "toggle" => on = active,
+                        Some(Event::Activate { .. }) => tone = tones.next().unwrap_or_default(),
+                        Some(_) => continue,
+                    }
+                    break;
                 }
             }
-            Ok(())
         }
         "SystemStatus" => {
             // Shows the restart-pending topic (G-SYSTEM-STATUS). The
@@ -318,6 +330,31 @@ fn labelled_cell(label: String) -> Request {
         label,
         tooltip: "Tuna extension sample".into(),
         area: Default::default(),
+        tone: Default::default(),
+    }
+}
+
+fn tone_menu() -> Request {
+    Request::SetPanelMenu {
+        key: "menu".into(),
+        icon: "face-smile-symbolic".into(),
+        label: "Tone menu".into(),
+        tooltip: String::new(),
+        items: vec![MenuItem::action("row", "Tone row")],
+        placement: None,
+        tone: Default::default(),
+    }
+}
+
+fn tone_toggle(on: bool) -> Request {
+    Request::SetToggle {
+        key: "toggle".into(),
+        title: "Tone toggle".into(),
+        subtitle: String::new(),
+        icon: "face-smile-symbolic".into(),
+        active: on,
+        menu_title: String::new(),
+        items: Vec::new(),
         tone: Default::default(),
     }
 }

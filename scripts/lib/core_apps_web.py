@@ -132,9 +132,16 @@ def alarm_dialog_button(desktop, actor, name):
     desktop.click_path(actor, (cancel if name == "Cancel" else add)[0]["path"])
 
 
-def _alarm_row_summary(observation):
-    """The alarm row's nodes on one line, its labels first. Nameless and
-    non-showing nodes count: whether the title is one of them is the question."""
+def _alarm_row_summary(observation, name):
+    """The alarm row on one line: why a label holding `name` was not counted
+    as visible, the row's and its window's bounds, then its nodes, labels first.
+    Nameless and non-showing nodes count: whether the title is one of them is
+    the question.
+
+    The switch and the Delete button share an inner box; the title and time
+    labels sit in a sibling box (Clocks 51.0 alarm-row.ui), so the row is the
+    list item around both.
+    """
     tree = (observation or {}).get("nodes", [])
     switches, deletes = ([node["path"] for node in tree if node.get("name") == name]
                          for name in ("Enable Alarm", "Delete"))
@@ -142,14 +149,30 @@ def _alarm_row_summary(observation):
               for switch in switches for delete in deletes]
     if not shared:
         return "not found"
-    row = max(shared, key=len)
+    controls = max(shared, key=len)
+    above = [node for node in tree if node["path"] == controls[:len(node["path"])]]
+    items = [node for node in above if node.get("role") in ("list item", "row")]
+    row = max(items, key=lambda node: len(node["path"]))["path"] if items else controls[:-1] or controls
     members = sorted((node for node in tree if node["path"][:len(row)] == row),
                      key=lambda node: node.get("role") != "label")
-    return ", ".join('{} "{}" {} {} {}'.format(
+
+    def bounds(node):
+        return "[" + ",".join(map(str, node["bounds"])) + "]" if node and node.get("bounds") else "no-bounds"
+    window = max((node for node in above if node.get("role") in ("frame", "dialog", "window")),
+                 key=lambda node: len(node["path"]), default=None)
+    visible = nodes(observation)
+    summary = "" if items else "no list item found, using the parent of the controls' box; "
+    for node in members:
+        if node.get("role") == "label" and any(name in str(node.get(key) or "") for key in ("name", "text")) \
+                and not any(node is other for other in visible):
+            summary += "the label with the expected name is in the row but filtered out: {} {}; ".format(
+                "outside the window" if node.get("showing") else "not showing", bounds(node))
+    summary += "row {}, {} {}; ".format(bounds(next((node for node in above if node["path"] == row), None)),
+                                        window.get("role") if window else "window", bounds(window))
+    return summary + ", ".join('{} "{}" {} {} {}'.format(
         node.get("role"), (node.get("name") or "")[:40], "text" if node.get("text") else "no-text",
         "shown" if node.get("showing") else "hidden",
-        "[" + ",".join(map(str, node["bounds"])) + "]" if node.get("bounds") else "no-bounds")
-        for node in members)
+        bounds(node)) for node in members)
 
 
 def alarm_config_content(desktop, actor, name, hour, minute):
@@ -170,7 +193,7 @@ def alarm_config_content(desktop, actor, name, hour, minute):
             persisted = any((alarm.get("name"), alarm.get("hour"), alarm.get("minute")) == (name, hour, minute)
                             for alarm in alarms)
             detail = (f"; alarm persisted: {'yes' if persisted else 'no'}; alarm row: "
-                      + _alarm_row_summary(observation))
+                      + _alarm_row_summary(observation, name))
         except Exception:
             detail = None
         if detail is None:

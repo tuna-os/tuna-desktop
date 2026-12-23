@@ -106,7 +106,7 @@ state records its state observation next to its stills and clips.
 | P-A11Y-01 | Screen reader sees shell surfaces | `nonvisual` | No adequate capture | AT-SPI dumps ship in every stage artifact; spoken Orca is P-A11Y-06's speech proof |
 | P-A11Y-02 | Keyboard equivalent for every pointer action | `nonvisual` | No adequate capture | keymap/journey behavior; no dedicated visual |
 | P-IN-01 | IME composition in GTK apps | stage:input `nested` | No adequate capture | preedit + candidates stills; surrounding-text/cursor-move visuals open |
-| P-IN-02 | Touchpad gestures | `unsupported-in-nested` | No adequate capture | physical touchpad/libinput run needs Corral |
+| P-IN-02 | Touchpad gestures | `unsupported-in-nested` | No adequate capture | emulated libinput runs in drm-smoke (`D-TOUCHPAD-SWIPE`), without captures; captures and a physical touchpad need Corral |
 | P-ST-01 | GNOME Settings take effect | stage:settings-a11y `nested` + stage:quick-settings `nested` | Observed subset | dark/clock/wallpaper/OSD stills; fonts, input, idle journeys in CI proofs |
 | P-TR-01 | AppIndicator tray items | stage:panel `nested` | Observed subset | tray-menu still; icon-only and error variants open |
 | P-WM-08 | Multitasking preferences | `missing-product` | No adequate capture | no consumer for fixed count/primary-only/tiling preference; nothing truthful to capture |
@@ -230,13 +230,13 @@ state records its state observation next to its stills and clips.
 | P-EX-BROKER | Extension broker process | `nonvisual` | No adequate capture | processes, contributions and notifications kept across a shell reconnect are proof-gated (G-EXTENSION-BROKER, G-EXTENSION-BROKER-SHELL) |
 | P-ST-15 | Parental-controls session limits | `unproven` | No adequate capture | the warning, the lock at the limit and the refused password are proof-gated in the nested session (G-WELLBEING-PARENTAL); no visual-capture stage collects them yet |
 | P-SY-18 | GPU reset recovery | `unsupported-in-nested` | No adequate capture | needs the DRM backend; D-GPU-RESET injects the reset under vkms and checks the recovery |
-| P-SY-19 | Keyring system prompter | `unproven` | No adequate capture | the dialog, its dimmed backdrop and its answers are proof-gated in the nested session (G-KEYRING-PROMPTER, G-KEYRING-ISOLATION); no visual-capture stage collects it yet |
+| P-SY-19 | Keyring system prompter | `unproven` | No adequate capture | the dialog, its dimmed backdrop and its answers are proof-gated in the nested session (G-KEYRING-PROMPTER, G-KEYRING-ISOLATION, G-KEYRING-GNOME-KEYRING, G-KEYRING-SSH-AGENT, G-KEYRING-PINENTRY); no visual-capture stage collects it yet |
 | P-EX-15 | Editable Quick Settings (opt-in) | `unproven` | No adequate capture | the editor and its restart persistence are proof-gated in the nested session (G-QS-EDIT, G-QS-EDIT-RESTART); no visual-capture stage collects it yet |
 | P-EX-16 | Key to turn off the displays (opt-in) | `nonvisual` | No adequate capture | a blank display has nothing to capture; the key, the release and the wake are proof-gated in the nested session (G-POWER-OFF-KEY) |
 | P-EX-17 | Extension API `read-system-status`: restart pending and uptime | `nonvisual` | No adequate capture | the topics are protocol events with no pixels of their own; G-SYSTEM-STATUS shows them through a sample extension in the nested GTK proof |
 | P-EX-18 | Inline reply in notification banners | `unproven` | No adequate capture | the typed reply is proof-gated in the nested session (G-NOTIFY-REPLY, and G-GTK-NOTIFY-REPLY for an `org.gtk.Notifications` reply button); no visual-capture stage collects the open field yet |
 | P-EX-19 | Extension API `add-search-provider`: results behind a declared prefix | `unproven` | No adequate capture | what is sent, the listed row and its removal are proof-gated in the nested session (G-EXTENSION-SEARCH); no visual-capture stage collects them yet |
-| P-EX-20 | Extension API `tone`: accent, warning and error icons | `unproven` | No adequate capture | the warning and error tones are proof-gated in the nested session (G-EXTENSIONS); no visual-capture stage collects a toned icon yet |
+| P-EX-20 | Extension API `tone`: accent, warning and error icons | `unproven` | No adequate capture | the tones are proof-gated in the nested session (G-EXTENSIONS); no visual-capture stage collects a toned icon yet |
 | P-EX-21 | Hide a window from screen sharing (opt-in) | `unproven` | No adequate capture | the menu item and the hidden window's absence from streams, screenshots and the screenshot UI are proof-gated in the nested session (G-CAPEXCL-OFF, G-CAPEXCL-MENU, G-CAPEXCL-CAST, G-CAPEXCL-SCREENSHOT, G-CAPEXCL-UI, G-CAPEXCL-UNDO); no visual-capture stage collects the menu yet |
 
 ## Walkthrough states

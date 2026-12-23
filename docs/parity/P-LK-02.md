@@ -77,7 +77,7 @@
 - cargo:a_smart_card_shares_one_request_and_one_answer_with_the_others
 - cargo:the_smart_card_setting_drops_only_the_smart_card
 - cargo:an_answer_is_only_for_the_mechanism_and_certificate_it_names
-- cargo:sssd_smartcard_requires_minor101_and_is_never_begun
+- cargo:sssd_smartcard_requires_minor103_and_is_never_begun
 - cargo:a_smart_card_is_found_beside_the_others_and_never_debugs_its_certificates
 - cargo:the_smart_card_reply_names_its_certificate_and_a_keypad_only_when_it_has_one
 - cargo:requests_without_a_usable_smart_card_offer_none
@@ -131,6 +131,6 @@ In a session GDM started, with `org.gnome.login-screen enable-switchable-authent
 That is proven emulated (ADR 0008) with the same GDM mock, not with a real GDM, sssd or identity provider.
 SSSD's passkey is offered by the same `gdm-switchable-auth` conversation (shell protocol 0.98): Login Options lists it beside the pending password; without the key the prompt shows SSSD's instruction to insert it, and Back returns to the password with a fresh request (no udev watch); with the key it asks the PIN, warns of the last three attempts, sends the PIN back once with SSSD's kerberos value and challenge echoed, shows the touch instruction, and only GDM's completion unlocks.
 That is proven emulated (ADR 0008) with the same GDM mock and an emulated key, not with a real GDM, sssd or FIDO2 key.
-SSSD's smart card is offered by the same conversation (shell protocol 0.101), while `org.gnome.login-screen enable-smartcard-authentication` is on: Login Options lists one Smartcard, SSSD's in place of `gdm-smartcard`, unless that one is in use; choosing it asks the only certificate's PIN, lists several under "Select Identity" or says "Insert Smartcard"; the PIN goes back once for the chosen certificate, a reader with its own keypad is answered empty at once and never again by itself, and only GDM's completion unlocks.
+SSSD's smart card is offered by the same conversation (shell protocol 0.103), while `org.gnome.login-screen enable-smartcard-authentication` is on: Login Options lists one Smartcard, SSSD's in place of `gdm-smartcard`, unless that one is in use; choosing it asks the only certificate's PIN, lists several under "Select Identity" or says "Insert Smartcard"; the PIN goes back once for the chosen certificate, a reader with its own keypad is answered empty at once and never again by itself, and only GDM's completion unlocks.
 That is proven emulated (ADR 0008) with the same GDM mock and two emulated certificates (the keypad in unit tests alone), not with a real GDM, sssd, card, reader or keypad, nor on an installed image.
 SSSD's password mechanism is not relayed on the lock screen, whose password runs on `gdm-password` ([#366](https://github.com/tuna-os/tuna-desktop/issues/366))

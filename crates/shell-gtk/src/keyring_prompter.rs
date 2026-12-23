@@ -639,15 +639,19 @@ fn parse_properties(dict: &glib::Variant) -> Vec<(String, PropValue)> {
         .collect()
 }
 
-/// The `a{sv}` of `PromptReady`.
+/// The `a{sv}` of `PromptReady`. Each value is in a variant of its own
+/// inside the dictionary's, as gcr's `prompt_build_properties` sends it;
+/// libgcr's clients lose one that is not (gnome-keyring then takes every new
+/// password for a blank one). `PerformPrompt`'s are not doubled.
 fn properties_variant(changed: &[(&'static str, PropValue)]) -> glib::Variant {
     let dict = glib::VariantDict::new(None);
     for (name, value) in changed {
-        match value {
-            PropValue::Str(v) => dict.insert_value(name, &v.to_variant()),
-            PropValue::Bool(v) => dict.insert_value(name, &v.to_variant()),
-            PropValue::Int(v) => dict.insert_value(name, &v.to_variant()),
-        }
+        let value = match value {
+            PropValue::Str(v) => v.to_variant(),
+            PropValue::Bool(v) => v.to_variant(),
+            PropValue::Int(v) => v.to_variant(),
+        };
+        dict.insert_value(name, &glib::Variant::from_variant(&value));
     }
     dict.end()
 }
@@ -1459,6 +1463,24 @@ mod tests {
     }
 
     #[test]
+    fn replies_put_each_property_in_two_variants_as_gcr_does() {
+        // `update_properties_from_iter` (gcr-system-prompt.c) drops a value
+        // that is not a variant inside the dictionary's own variant.
+        for (name, value, expected) in [
+            ("password-strength", PropValue::Int(8), 8.to_variant()),
+            ("choice-chosen", PropValue::Bool(true), true.to_variant()),
+            ("message", PropValue::Str("Hi".into()), "Hi".to_variant()),
+        ] {
+            let dict = properties_variant(&[(name, value)]);
+            assert_eq!(dict.type_().as_str(), "a{sv}");
+            let entry = dict.child_value(0);
+            assert_eq!(entry.child_value(0).str(), Some(name));
+            let boxed = entry.child_value(1).as_variant().unwrap();
+            assert_eq!(boxed.as_variant(), Some(expected), "{name}");
+        }
+    }
+
+    #[test]
     fn password_strength_follows_shell_keyring_prompt() {
         // (length - 2) + digits + 1.5 * other + uppercase, each count capped
         // (length at 5, the others at 3), clamped to 1..=10.
@@ -1713,7 +1735,14 @@ mod bus_tests {
                 .receive(&exchange)
                 .expect("the prompter's exchange is valid")
                 .map(|s| String::from_utf8(s.to_vec()).unwrap());
-            (reply, glib::VariantDict::new(Some(&props)), secret)
+            // libgcr unwraps each value once more than `a{sv}` needs.
+            let unwrapped = glib::VariantDict::new(None);
+            for entry in props.iter() {
+                let boxed = entry.child_value(1).as_variant().unwrap();
+                let value = boxed.as_variant().expect("a value in two variants");
+                unwrapped.insert_value(entry.child_value(0).str().unwrap(), &value);
+            }
+            (reply, unwrapped, secret)
         }
 
         fn perform(&self, kind: &str, props: &[(&str, glib::Variant)]) -> Result<(), glib::Error> {
