@@ -548,13 +548,17 @@ pub fn exclusive_keyboard_layer(state: &State) -> Option<WlSurface> {
         .find(wants_exclusive_keyboard)
 }
 
-/// Exclusive popups use their own accelerator mode. The shell's overview
+/// Exclusive popups use their own accelerator mode. A focused notification
+/// banner is no popup: GNOME's tray moves the key focus without a modal
+/// grab (messageTray.js FocusGrabber), so every shortcut still works. The
+/// shell's overview
 /// surfaces also own the keyboard exclusively (the search entry, and the
 /// app grid or window picker under keyboard navigation), but retain
 /// overview navigation/accelerators.
 pub fn exclusive_popup_keyboard_layer(state: &State) -> Option<WlSurface> {
     let surface = exclusive_keyboard_layer(state)?;
     (state.overview_surface().as_ref() != Some(&surface)
+        && !state.is_banner_surface(&surface)
         && !state.is_overview_keynav_surface(&surface))
     .then_some(surface)
 }
@@ -807,6 +811,14 @@ impl State {
         self.panel_surfaces.iter().any(|record| {
             &record.surface == surface
                 && OVERVIEW_KEYNAV_NAMESPACES.contains(&record.namespace.as_str())
+        })
+    }
+
+    /// Whether `surface` is the shell's notification banners.
+    pub fn is_banner_surface(&self, surface: &WlSurface) -> bool {
+        self.panel_surfaces.iter().any(|record| {
+            &record.surface == surface
+                && record.namespace == tuna_shell_control::GTK_BANNERS_NAMESPACE
         })
     }
 

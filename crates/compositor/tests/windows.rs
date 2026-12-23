@@ -8518,6 +8518,53 @@ fn panel_dynamic_exclusive_hold_suppresses_normal_accelerators() {
     );
 }
 
+/// A focused notification banner holds the keyboard without being modal:
+/// GNOME's tray only moves the stage's key focus (messageTray.js
+/// FocusGrabber), so the session's shortcuts still work.
+#[test]
+fn a_focused_banner_keeps_normal_accelerators() {
+    use tuna_shell_control::{Accelerator, GTK_BANNERS_NAMESPACE, MODE_NORMAL, MOD_LOGO};
+    // Evdev `v` (KEY_V): the Super+V message-tray chord.
+    const V_KEYCODE: u32 = 47;
+    let mut f = two_windows();
+    let (conn, mut queue, mut client) = connect_shell(&mut f.comp);
+    let qh = queue.handle();
+    let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let layer = client.layer_shell.as_ref().unwrap().get_layer_surface(
+        &surface,
+        None,
+        Layer::Overlay,
+        GTK_BANNERS_NAMESPACE.into(),
+        &qh,
+        (),
+    );
+    layer.set_size(400, 80);
+    layer.set_anchor(Anchor::Top);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    for _ in 0..2 {
+        surface.commit();
+        client.synced = false;
+        conn.display().sync(&qh, ());
+        pump(&mut f.comp, &mut queue, &mut client, |c| c.synced);
+    }
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(tuna_compositor::layer::exclusive_keyboard_layer(&f.comp.state).is_some());
+    f.manager.set_accelerators(vec![Accelerator {
+        action: 9,
+        keysym: u32::from(b'v'),
+        mods: MOD_LOGO,
+        modes: MODE_NORMAL,
+    }]);
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, V_KEYCODE);
+    release(&mut f.manager, &mut f.comp, V_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(
+        f.manager.take_accelerators_fired(),
+        [(9, 5000, MODE_NORMAL)]
+    );
+}
+
 #[test]
 fn exclusive_overview_keeps_overview_accelerators() {
     use tuna_shell_control::{Accelerator, MODE_OVERVIEW, MOD_LOGO, OVERVIEW_NAMESPACE};

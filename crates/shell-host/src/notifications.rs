@@ -238,8 +238,8 @@ pub struct Notification {
     /// on the lock screen.
     system_scope: bool,
     /// Filed by the shell itself, not over the bus: its action keys run
-    /// the shell's own callbacks. Not kept across restarts, since those
-    /// callbacks are not either.
+    /// the shell's own callbacks. Kept across restarts, where those
+    /// callbacks are not: its card then still offers no button.
     shell_owned: bool,
     /// The notification's own icon (GNOME's `Notification.gicon`, drawn
     /// as the message's icon beside its text): an icon name, path or
@@ -326,6 +326,12 @@ impl Notification {
     /// Every action with its label, in sender order.
     pub fn actions(&self) -> &[NotificationAction] {
         &self.actions
+    }
+
+    /// Whether the shell filed it itself, so its action keys run the
+    /// shell's own callbacks.
+    pub fn shell_owned(&self) -> bool {
+        self.shell_owned
     }
 
     /// Action keys still available (never the consumed ones).
@@ -561,7 +567,10 @@ fn decode_notification(item: &serde_json::Value) -> Option<Notification> {
             .get("privacy_scope")
             .and_then(serde_json::Value::as_str)
             == Some("system"),
-        shell_owned: false,
+        shell_owned: item
+            .get("shell_owned")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
         image: text("image"),
         gtk: item.get("gtk").and_then(decode_gtk),
         thread: item.get("thread").and_then(decode_thread),
@@ -868,6 +877,7 @@ impl NotificationCenter {
                     "id": a.id,
                     "label": a.label,
                 })).collect::<Vec<_>>(),
+                "shell_owned": n.shell_owned,
                 "urgency": n.urgency.as_str(),
                 "expanded": n.expanded,
                 "consumed": n.consumed.iter().collect::<Vec<_>>(),
@@ -2780,6 +2790,36 @@ mod tests {
         assert_eq!(updated, own);
         assert_eq!(c.replacements(), 2);
         assert_eq!(c.history().len(), 2);
+    }
+
+    /// The shell's callbacks end with it: after a restart its notices are
+    /// still known as its own, so no card offers a button that does nothing.
+    #[test]
+    fn a_restart_remembers_which_notices_are_the_shells() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.json");
+        let mut c = center();
+        let own = c.notify(
+            "Shell",
+            "Own",
+            "",
+            vec![action("undo")],
+            Urgency::Normal,
+            None,
+        );
+        let sent = c.deliver(Incoming {
+            app: "Sender".to_owned(),
+            title: "Sent".to_owned(),
+            actions: vec![action("open")],
+            ..Incoming::default()
+        });
+        c.save(&path).expect("saved");
+        let back = NotificationCenter::load(&path);
+        let owned = |id: u64| {
+            let n = back.history().iter().find(|n| n.id == id);
+            n.expect("kept").shell_owned()
+        };
+        assert_eq!((owned(own), owned(sent)), (true, false));
     }
 
     #[test]

@@ -296,6 +296,10 @@
 #                    disabled back to the list, with no banner
 #   G-NOTIFY-EXPANDED banners open collapsed unless critical or
 #                    force-expanded; the pointer expands and holds them
+#   G-NOTIFY-HOVER-FOCUS the pointer on a banner gives it the keyboard,
+#                    and the session's shortcuts still work
+#   G-NOTIFY-LIST-EXPANDED a date-menu card's expand button shows the
+#                    whole body and the actions, which reach the sender
 #   G-NOTIFY-CALENDAR-MEDIA an MPRIS player lists in the date menu above
 #                    the notifications, its controls reach it, by its
 #                    app's enable, gone when it leaves the bus (#1037)

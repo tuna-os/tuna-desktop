@@ -3786,8 +3786,22 @@ impl WindowManager {
                 state.sync_selection_focus(Some(&surface));
             }
             None => {
-                let focused = self.model.focused();
-                self.apply_focus(state, focused);
+                // A menu open elsewhere (the date menu, over a notification
+                // banner that had the keyboard) keeps it: losing it to the
+                // window would close the menu. Its closing hands it over.
+                let menu = state
+                    .popup_grab_root()
+                    .filter(|root| self.exclusive_held.as_ref() != Some(root))
+                    .and_then(|_| state.popup_grab_surface().cloned());
+                if let Some(menu) = menu {
+                    if let Some(keyboard) = self.keyboard.clone() {
+                        keyboard.set_focus(state, Some(menu.clone()), serial);
+                    }
+                    state.sync_selection_focus(Some(&menu));
+                } else {
+                    let focused = self.model.focused();
+                    self.apply_focus(state, focused);
+                }
             }
         }
         self.exclusive_held = wanted;

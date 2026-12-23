@@ -34,6 +34,17 @@ Tailscale extension.
 Bodies from `org.gtk.Notifications` and the notices the shell files itself
 are plain text: a tag in them is always shown as typed.
 
+## Collapsed and expanded
+
+A banner or a date menu card opens on one line of title and one of body, line
+breaks drawn as spaces. Expanded, by the arrow in its header, it shows up to
+six lines of body and the action buttons. The pointer coming onto a banner
+expands it and gives it the keyboard until the pointer leaves; the session's
+shortcuts keep working meanwhile. An action pressed on a date menu card emits
+`ActionInvoked` (or activates the `org.gtk.Notifications` app) and removes the
+card. Notices the shell files itself have no buttons in the date menu: their
+actions end with the banner.
+
 ## Images
 
 A picture sent with a `Notify` (an avatar, a preview) is drawn beside the
@@ -78,7 +89,8 @@ banner. A `Notify` sender uses the extension KDE Plasma introduced:
   on the session bus, not addressed to the sender alone.
 
 The lock screen never offers the field, and locking the session discards an
-unsent reply. Date menu cards draw no actions, so they take no reply either.
+unsent reply. Date menu cards draw the other actions once expanded, but no
+reply button.
 KDE's `x-kde-reply-*` hints are not read.
 
 An `org.gtk.Notifications` sender gives a button the `purpose`

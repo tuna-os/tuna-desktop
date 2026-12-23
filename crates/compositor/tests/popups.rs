@@ -1135,6 +1135,34 @@ fn the_panels_leave_waits_while_another_shell_surface_has_the_keyboard() {
 }
 
 #[test]
+fn a_banner_letting_go_of_the_keyboard_leaves_it_to_the_open_panel_menu() {
+    // Super+V while the pointer rests on a notification banner: the date
+    // menu opens and the banner, now hidden, gives the keyboard up. Were
+    // it handed to the window, the menu would close.
+    let mut f = shell_fixture();
+    let (surface, banner) = map_layer(&mut f, ClientKeyboard::Exclusive);
+    let (_panel, panel) = map_layer(&mut f, ClientKeyboard::OnDemand);
+    let (menu, popup) = open_popup_on(&mut f, Some(&panel), true);
+    let menu = menu.id().protocol_id();
+    assert_eq!(f.client.keyboard_focus.last(), Some(&(true, menu)));
+    f.client.keyboard_focus.clear();
+    banner.set_keyboard_interactivity(ClientKeyboard::None);
+    surface.commit();
+    for _ in 0..3 {
+        sync(&mut f);
+    }
+    assert!(f.comp.state.popup_grab_active());
+    assert_eq!(f.client.keyboard_focus, [], "the menu keeps the keyboard");
+    // Its closing hands the keyboard to the window.
+    popup.destroy();
+    for _ in 0..3 {
+        sync(&mut f);
+    }
+    let window = f.toplevel_surface.id().protocol_id();
+    assert_eq!(f.client.keyboard_focus, [(false, menu), (true, window)]);
+}
+
+#[test]
 fn an_application_menu_hands_the_keyboard_straight_to_its_window() {
     let mut f = fixture();
     let (menu, popup) = open_popup(&mut f, true);

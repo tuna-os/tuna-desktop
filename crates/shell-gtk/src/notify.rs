@@ -113,6 +113,20 @@ impl BannerTimer {
     }
 }
 
+/// Whether another window of the shell (a dialog, the overview's search)
+/// has asked for the keyboard for itself.
+fn another_window_holds_the_keyboard(banners: &gtk::ApplicationWindow) -> bool {
+    gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+        .any(|window| {
+            &window != banners.upcast_ref::<gtk::Window>()
+                && window.is_visible()
+                && window.is_layer_window()
+                && window.keyboard_mode() == KeyboardMode::Exclusive
+        })
+}
+
 /// Hold the banner on screen when an explicit interaction (such as clicking
 /// Expand) occurs while the pointer is already inside the card.
 fn hold_banner_if_hovered(contains_pointer: bool, pointer_in: &Cell<bool>) -> bool {
@@ -469,6 +483,9 @@ struct Shown {
     history: Vec<u64>,
     /// The store's in-place replacements: an id kept, its text changed.
     replacements: u64,
+    /// Actions not yet used: a card's button goes once its action is spent
+    /// from the banner.
+    pending: usize,
     expanded: Vec<GroupKey>,
     dnd: bool,
 }
@@ -591,16 +608,26 @@ pub struct NotifyUi {
     /// GNOME updates the banner in place.
     banner_expanded: Cell<Option<u64>>,
     /// Expands (or collapses) the banner on screen, animated or not.
-    banner_expander: RefCell<Option<BannerExpander>>,
+    banner_expander: RefCell<Option<Expander>>,
     /// The pointer is on the banner (`_pointerInNotification`): it holds
     /// the banner on screen.
     pointer_in: Cell<bool>,
+    /// The keyboard is the banner's because the pointer came onto it: it
+    /// goes back once the pointer has left (Super+N's does not).
+    hover_focus: Cell<bool>,
     /// The banner's reply field, when it offers one (a Tuna addition).
     reply: RefCell<Option<ReplyField>>,
     /// The reply field is open: it holds the keyboard and the banner.
     replying: Cell<bool>,
     /// The groups the user expanded.
     expanded: RefCell<HashSet<GroupKey>>,
+    /// The list's cards the user expanded: they stay so as the list is
+    /// rebuilt around them, as GNOME keeps each message's widget.
+    cards_expanded: RefCell<HashSet<u64>>,
+    /// Expands (or collapses) each card in the list, with its group. A
+    /// collapsed group's top card is not here: its twin in the expanded
+    /// group is.
+    card_expanders: RefCell<HashMap<u64, (GroupKey, Expander)>>,
     group_widgets: RefCell<HashMap<GroupKey, Rc<crate::group_animation::Group>>>,
     /// The history list's widgets lag the store: they are built only while
     /// the list is on screen, and when it next maps.
@@ -663,6 +690,23 @@ fn hides_reply(n: &Notification, action: &str, locked: bool) -> bool {
     locked && n.gtk().is_some_and(|origin| origin.takes_reply(action))
 }
 
+/// The action buttons a date-menu card shows expanded: those still to be
+/// used, but for the default (the card itself) and a typed reply, which
+/// only the banner takes. None for the shell's own notices, whose actions
+/// are spent with their banner ([`ActionDispatch`]).
+fn list_buttons(n: &Notification) -> Vec<&NotificationAction> {
+    if n.shell_owned() {
+        return Vec::new();
+    }
+    let pending = n.pending_actions();
+    n.actions()
+        .iter()
+        .filter(|a| {
+            a.id != "default" && pending.contains(&a.id.as_str()) && !takes_reply(n, &a.id, false)
+        })
+        .collect()
+}
+
 /// Told when Do Not Disturb turns on or off.
 type DndListener = Box<dyn Fn(bool)>;
 
@@ -671,13 +715,12 @@ type DndListener = Box<dyn Fn(bool)>;
 /// hides the overview and closes the calendar, as GNOME does.
 type GtkActivated = Rc<dyn Fn(&str, bool)>;
 
-/// Sets the banner on screen expanded or not; the second argument
-/// animates it.
-type BannerExpander = Rc<dyn Fn(bool, bool)>;
+/// Sets a card expanded or not; the second argument animates it.
+type Expander = Rc<dyn Fn(bool, bool)>;
 
 /// How many body lines an expanded message shows (messageList.js
 /// `DEFAULT_EXPAND_LINES`).
-const BANNER_EXPANDED_LINES: i32 = 6;
+const EXPANDED_LINES: i32 = 6;
 
 /// A notification card's widgets.
 struct Card {
@@ -761,7 +804,9 @@ fn card(n: &Notification) -> Card {
     let text = n.body_text();
     let body = (!text.is_empty()).then(|| {
         let body = gtk::Label::new(None);
-        body.set_markup(&n.body_pango());
+        // One paragraph, as messageList.js's `set body` makes it: a
+        // collapsed body is one line whatever breaks it was sent with.
+        body.set_markup(&n.body_pango().replace('\n', " "));
         // Make the links' accessibles as the card enters a window. Left to
         // GTK (4.22.5), they are made while an assistive tool's first read
         // registers the label, and register it a second time; that entry
@@ -815,6 +860,93 @@ fn card(n: &Notification) -> Card {
         summary,
         body,
     }
+}
+
+/// Make `card` GNOME's collapsible `Message`: a one-line title and body,
+/// no `actions`, until expanded (the body up to six lines, the actions
+/// below). Returns the header's expand button, for the caller to connect,
+/// and what sets the card expanded or not; `changed` hears each change.
+///
+/// An St.Button takes no keyboard focus (messageList.js builds the expand
+/// button without `can_focus`): Super+N expands a banner, and Tab from it
+/// reaches Close. A list card has no such key, so with `keyboard` its
+/// button takes the focus while there is more to see.
+fn collapsible(
+    card: &Card,
+    actions: Option<&gtk::Box>,
+    keyboard: bool,
+    changed: impl Fn(bool) + 'static,
+) -> (gtk::Button, Expander) {
+    card.summary.set_wrap(false);
+    card.summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    if let Some(body) = &card.body {
+        body.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    }
+    let expand = gtk::Button::from_icon_name("notification-expand-symbolic");
+    expand.add_css_class("message-expand-button");
+    expand.set_valign(gtk::Align::Center);
+    expand.update_property(&[gtk::accessible::Property::Label("Expand")]);
+    expand.set_focusable(false);
+    if let Some(header) = card.close.parent() {
+        expand.insert_before(&header, Some(&card.close));
+    }
+    // GNOME's action bin scales in under the body as it expands.
+    let revealer = actions.map(|area| {
+        let revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .child(area)
+            .build();
+        card.widget.append(&revealer);
+        revealer.downgrade()
+    });
+    let (widget, button, body) = (
+        card.widget.downgrade(),
+        expand.downgrade(),
+        card.body.as_ref().map(|b| b.downgrade()),
+    );
+    let set_expanded: Expander = Rc::new(move |on, animate| {
+        let (Some(widget), Some(expand)) = (widget.upgrade(), button.upgrade()) else {
+            return;
+        };
+        if on {
+            widget.add_css_class("expanded");
+        } else {
+            widget.remove_css_class("expanded");
+        }
+        let body = body.as_ref().and_then(|b| b.upgrade());
+        if let Some(body) = &body {
+            // LabelExpanderLayout: one line, or up to six.
+            body.set_lines(if on { EXPANDED_LINES } else { 1 });
+        }
+        let actions = revealer.as_ref().and_then(|r| r.upgrade());
+        if let Some(actions) = &actions {
+            let ms = if animate && crate::transient::motion_allowed() {
+                crate::transient::BANNER_MS as u32
+            } else {
+                0
+            };
+            actions.set_transition_duration(ms);
+            actions.set_reveal_child(on);
+        }
+        expand.update_state(&[gtk::accessible::State::Expanded(Some(on))]);
+        // `_updateExpandButton`: shown while there is more to see (an
+        // ellipsized body or actions) or it is expanded; it keeps its
+        // place either way. The body's layout is known once laid out, on
+        // the next frame.
+        let has_actions = actions.is_some();
+        expand.add_tick_callback(move |expand, _| {
+            if body.as_ref().is_some_and(|b| b.width() == 0) {
+                return glib::ControlFlow::Continue;
+            }
+            let ellipsized = body.as_ref().is_some_and(|b| b.layout().is_ellipsized());
+            let can = has_actions || on || ellipsized;
+            expand.set_opacity(if can { 1.0 } else { 0.0 });
+            expand.set_focusable(keyboard && can);
+            glib::ControlFlow::Break
+        });
+        changed(on);
+    });
+    (expand, set_expanded)
 }
 
 /// What a screen reader says when a banner arrives. GNOME's banner is an
@@ -1046,9 +1178,12 @@ impl NotifyUi {
             banner_expanded: Cell::new(None),
             banner_expander: RefCell::new(None),
             pointer_in: Cell::new(false),
+            hover_focus: Cell::new(false),
             reply: RefCell::new(None),
             replying: Cell::new(false),
             expanded: RefCell::new(HashSet::new()),
+            cards_expanded: RefCell::new(HashSet::new()),
+            card_expanders: RefCell::new(HashMap::new()),
             group_widgets: RefCell::new(HashMap::new()),
             history_stale: Cell::new(false),
             shown: RefCell::new(None),
@@ -1362,6 +1497,7 @@ impl NotifyUi {
         if let Some(expand) = expander {
             expand(true, true);
         }
+        self.hover_focus.set(false);
         self.banner_window
             .set_keyboard_mode(KeyboardMode::Exclusive);
         self.banner_window.present();
@@ -1371,9 +1507,43 @@ impl NotifyUi {
         }
     }
 
+    /// The pointer on the shown banner gives it the keyboard (messageTray.js
+    /// `_ensureBannerFocused`), until the pointer has left it. Focus already
+    /// inside the banner stays where it is, and a dialog of the shell's that
+    /// holds the keyboard keeps it, as GNOME's modal grab does.
+    fn focus_hovered(&self) {
+        let Some(banner) = self.banner_box.first_child() else {
+            return;
+        };
+        let window = &self.banner_window;
+        let layered = window.is_layer_window();
+        let held = if layered {
+            window.keyboard_mode() == KeyboardMode::Exclusive
+        } else {
+            self.hover_focus.get()
+        };
+        if self.replying.get() || (!held && another_window_holds_the_keyboard(window)) {
+            return;
+        }
+        if !held {
+            self.hover_focus.set(true);
+            if layered {
+                window.set_keyboard_mode(KeyboardMode::Exclusive);
+            }
+        }
+        let inside = gtk::prelude::GtkWindowExt::focus(window)
+            .is_some_and(|focus| focus == banner || focus.is_ancestor(&banner));
+        if !held || !inside {
+            banner.grab_focus();
+        }
+    }
+
     /// A locked session must not keep the banner's exclusive keyboard grab.
     pub fn release_focus(&self) {
-        self.banner_window.set_keyboard_mode(KeyboardMode::None);
+        self.hover_focus.set(false);
+        if self.banner_window.is_layer_window() {
+            self.banner_window.set_keyboard_mode(KeyboardMode::None);
+        }
         self.banner_window.set_focus_visible(false);
     }
 
@@ -1859,11 +2029,19 @@ impl NotifyUi {
         self.expanded
             .borrow_mut()
             .retain(|k| groups.iter().any(|(g, ids)| g == k && ids.len() > 1));
+        self.cards_expanded
+            .borrow_mut()
+            .retain(|id| center.history().iter().any(|n| n.id == *id));
         let mut expanded: Vec<GroupKey> = self.expanded.borrow().iter().cloned().collect();
         expanded.sort();
         let now = Shown {
             history: center.history().iter().rev().map(|n| n.id).collect(),
             replacements: center.replacements(),
+            pending: center
+                .history()
+                .iter()
+                .map(|n| n.pending_actions().len())
+                .sum(),
             expanded,
             dnd: center.dnd(),
         };
@@ -1912,6 +2090,9 @@ impl NotifyUi {
             // `bannerBlocked`: the open date menu hides the tray at once;
             // the banner keeps its place until the menu closes.
             self.banner_window.set_visible(false);
+            if self.hover_focus.get() {
+                self.release_focus();
+            }
             return;
         }
         let (step, card, sound) = {
@@ -1997,30 +2178,8 @@ impl NotifyUi {
     /// below) by its expand button, the pointer coming onto it, Super+N,
     /// or opening `expanded`.
     fn banner_card(self: &Rc<Self>, n: &Notification, expanded: bool) -> gtk::Box {
-        let Card {
-            widget: c,
-            close,
-            summary,
-            body,
-        } = card(n);
-        c.add_css_class("banner");
-        summary.set_wrap(false);
-        summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        summary.set_max_width_chars(48);
-        if let Some(body) = &body {
-            body.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        }
-        let expand = gtk::Button::from_icon_name("notification-expand-symbolic");
-        expand.add_css_class("message-expand-button");
-        expand.set_valign(gtk::Align::Center);
-        expand.update_property(&[gtk::accessible::Property::Label("Expand")]);
-        // An St.Button takes no keyboard focus (messageList.js builds the
-        // expand button without `can_focus`): Super+N then Tab still
-        // reaches Close, and Super+N itself expands.
-        expand.set_focusable(false);
-        if let Some(header) = close.parent() {
-            expand.insert_before(&header, Some(&close));
-        }
+        let card = card(n);
+        card.widget.add_css_class("banner");
         let has_default = n.actions().iter().any(|a| a.id == "default");
         let mut reply = None;
         let actions = n.actions().iter().any(|a| a.id != "default").then(|| {
@@ -2070,68 +2229,23 @@ impl NotifyUi {
                 });
                 row.append(&button);
             }
-            // GNOME's action bin scales in under the body as it expands.
-            let revealer = gtk::Revealer::builder()
-                .transition_type(gtk::RevealerTransitionType::SlideDown)
-                .child(&area)
-                .build();
-            c.append(&revealer);
-            revealer
+            area
         });
         *self.reply.borrow_mut() = reply;
-        let set_expanded: Rc<dyn Fn(bool, bool)> = {
-            let (me, id, c, expand, body, actions) = (
-                Rc::downgrade(self),
-                n.id,
-                c.downgrade(),
-                expand.downgrade(),
-                body.as_ref().map(|b| b.downgrade()),
-                actions.as_ref().map(|r| r.downgrade()),
-            );
-            Rc::new(move |on, animate| {
-                let (Some(c), Some(expand)) = (c.upgrade(), expand.upgrade()) else {
-                    return;
-                };
-                if on {
-                    c.add_css_class("expanded");
-                } else {
-                    c.remove_css_class("expanded");
-                }
-                let body = body.as_ref().and_then(|b| b.upgrade());
-                if let Some(body) = &body {
-                    // LabelExpanderLayout: one line, or up to six.
-                    body.set_lines(if on { BANNER_EXPANDED_LINES } else { 1 });
-                }
-                let actions = actions.as_ref().and_then(|r| r.upgrade());
-                if let Some(actions) = &actions {
-                    let ms = if animate && crate::transient::motion_allowed() {
-                        crate::transient::BANNER_MS as u32
-                    } else {
-                        0
-                    };
-                    actions.set_transition_duration(ms);
-                    actions.set_reveal_child(on);
-                }
-                expand.update_state(&[gtk::accessible::State::Expanded(Some(on))]);
-                // `_updateExpandButton`: shown while there is more to see
-                // (an ellipsized body or actions) or it is expanded; it
-                // keeps its place either way. The body's layout is known
-                // once laid out, on the next frame.
-                let has_actions = actions.is_some();
-                expand.add_tick_callback(move |expand, _| {
-                    if body.as_ref().is_some_and(|b| b.width() == 0) {
-                        return glib::ControlFlow::Continue;
-                    }
-                    let ellipsized = body.as_ref().is_some_and(|b| b.layout().is_ellipsized());
-                    let can = has_actions || on || ellipsized;
-                    expand.set_opacity(if can { 1.0 } else { 0.0 });
-                    glib::ControlFlow::Break
-                });
+        let (expand, set_expanded) = {
+            let (me, id) = (Rc::downgrade(self), n.id);
+            collapsible(&card, actions.as_ref(), false, move |on| {
                 if let Some(me) = me.upgrade() {
                     me.banner_expanded.set(on.then_some(id));
                 }
             })
         };
+        let Card {
+            widget: c,
+            close,
+            body,
+            ..
+        } = card;
         set_expanded(expanded, false);
         // `_onNotificationHoverChanged` and `_updateState`: the
         // pointer on a shown banner holds it and expands it. One
@@ -2162,6 +2276,7 @@ impl NotifyUi {
                     motion_weak.upgrade().is_some_and(|m| m.contains_pointer()),
                     &me.pointer_in,
                 ) {
+                    me.focus_hovered();
                     me.update();
                 }
             });
@@ -2183,6 +2298,7 @@ impl NotifyUi {
                 {
                     set_expanded(true, true);
                 }
+                me.focus_hovered();
             });
             let me = Rc::downgrade(self);
             motion.connect_leave(move |motion| {
@@ -2194,6 +2310,9 @@ impl NotifyUi {
                     let back = motion.upgrade().is_some_and(|m| m.contains_pointer());
                     if back || !me.pointer_in.replace(false) || me.replying.get() {
                         return;
+                    }
+                    if me.hover_focus.get() {
+                        me.release_focus();
                     }
                     let now = Instant::now();
                     me.timer
@@ -2311,6 +2430,7 @@ impl NotifyUi {
     ) {
         self.history_stale.set(false);
         self.group_widgets.borrow_mut().clear();
+        self.card_expanders.borrow_mut().clear();
         // Only the notification groups are rebuilt: the players' messages
         // stay on top, in place.
         let media = self.media_items();
@@ -2331,12 +2451,8 @@ impl NotifyUi {
                 // A group of one is just its card.
                 [n] => {
                     let Card {
-                        widget: c,
-                        close,
-                        body,
-                        ..
-                    } = card(n);
-                    self.open_links(body.as_ref(), Rc::default());
+                        widget: c, close, ..
+                    } = self.list_card(key, n);
                     let item = crate::transient::MotionBin::new(&c);
                     let (me, id, weak) = (self.clone(), n.id, item.downgrade());
                     close.connect_clicked(move |_| {
@@ -2367,6 +2483,61 @@ impl NotifyUi {
                 }
             }
         }
+    }
+
+    /// One card of the list, alone or in its expanded group: collapsed
+    /// until its expand button is pressed. A pressed action takes the
+    /// notification away, as GNOME's `Action.activate` destroys it.
+    fn list_card(self: &Rc<Self>, key: &GroupKey, n: &Notification) -> Card {
+        let card = card(n);
+        self.open_links(card.body.as_ref(), Rc::default());
+        let buttons = list_buttons(n);
+        let actions = (!buttons.is_empty()).then(|| {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            for action in buttons {
+                let button = gtk::Button::with_label(&action.label);
+                let (me, close) = (Rc::downgrade(self), card.close.downgrade());
+                let (id, key) = (n.id, action.id.clone());
+                button.connect_clicked(move |_| {
+                    let Some(me) = me.upgrade() else {
+                        return;
+                    };
+                    let invoked = me.bus.borrow().invoke_action(id as u32, &key);
+                    if let Ok(invoked) = invoked {
+                        me.gtk_followup(&invoked);
+                        if let Some(close) = close.upgrade() {
+                            close.emit_clicked();
+                        }
+                    }
+                });
+                row.append(&button);
+            }
+            row
+        });
+        let (me, id) = (Rc::downgrade(self), n.id);
+        let (expand, set_expanded) = collapsible(&card, actions.as_ref(), true, move |on| {
+            if let Some(me) = me.upgrade() {
+                let mut expanded = me.cards_expanded.borrow_mut();
+                if on {
+                    expanded.insert(id);
+                } else {
+                    expanded.remove(&id);
+                }
+            }
+        });
+        let on = self.cards_expanded.borrow().contains(&id);
+        set_expanded(on, false);
+        let (toggle, widget) = (set_expanded.clone(), card.widget.downgrade());
+        expand.connect_clicked(move |_| {
+            let on = widget
+                .upgrade()
+                .is_some_and(|c| c.has_css_class("expanded"));
+            toggle(!on, true);
+        });
+        self.card_expanders
+            .borrow_mut()
+            .insert(id, (key.clone(), set_expanded));
+        card
     }
 
     /// Append a list item, below every player's message, zooming it in
@@ -2617,6 +2788,10 @@ impl NotifyUi {
             move || {
                 if let Some(me) = weak.upgrade() {
                     me.tray.set(TrayState::Shown);
+                    // Updated under the pointer: the new card takes over.
+                    if me.pointer_in.get() {
+                        me.focus_hovered();
+                    }
                     me.update();
                 }
             },
@@ -2627,6 +2802,7 @@ impl NotifyUi {
     /// the next queued one drop in (`_hideNotification`).
     fn leave_banner(self: &Rc<Self>, slide: bool) {
         self.tray.set(TrayState::Hiding);
+        self.hover_focus.set(false);
         self.replying.set(false);
         self.reply.borrow_mut().take();
         self.banner_bin.set_can_target(false);
@@ -2687,6 +2863,19 @@ impl NotifyUi {
         let group = self.group_widgets.borrow().get(key).cloned();
         if let Some(group) = group {
             group.set_expanded(on);
+            if !on {
+                // `collapse()`: every message in it collapses too.
+                let cards: Vec<Expander> = self
+                    .card_expanders
+                    .borrow()
+                    .values()
+                    .filter(|(of, _)| of == key)
+                    .map(|(_, expander)| expander.clone())
+                    .collect();
+                for collapse in cards {
+                    collapse(false, false);
+                }
+            }
             // Keep the next refresh from rebuilding the group mid-animation.
             let mut expanded: Vec<_> = self.expanded.borrow().iter().cloned().collect();
             expanded.sort();
@@ -2707,12 +2896,33 @@ impl NotifyUi {
         key: &GroupKey,
         members: &[&Notification],
     ) -> (gtk::Button, gtk::Button) {
+        let card = card(members[0]);
+        // The top card's expand button expands the group and that card
+        // (NotificationMessageGroup's `expanded` handler).
+        let actions = (!list_buttons(members[0]).is_empty())
+            .then(|| gtk::Box::new(gtk::Orientation::Horizontal, 0));
+        let (expand, set_expanded) = collapsible(&card, actions.as_ref(), false, |_| {});
+        set_expanded(false, false);
+        {
+            let (me, key, id) = (Rc::downgrade(self), key.clone(), members[0].id);
+            expand.connect_clicked(move |_| {
+                let Some(me) = me.upgrade() else {
+                    return;
+                };
+                let twin = me.card_expanders.borrow().get(&id).cloned();
+                if let Some((_, expander)) = twin {
+                    // At once: the group animates to its cards' height.
+                    expander(true, false);
+                }
+                me.set_expanded(&key, true);
+            });
+        }
         let Card {
             widget: top,
             close,
             body,
             ..
-        } = card(members[0]);
+        } = card;
         // Collapsed, the whole card is one button: its links wait for it
         // to be expanded.
         if let Some(body) = &body {
@@ -2824,12 +3034,8 @@ impl NotifyUi {
         group.append(&header);
         for n in members {
             let Card {
-                widget: c,
-                close,
-                body,
-                ..
-            } = card(n);
-            self.open_links(body.as_ref(), Rc::default());
+                widget: c, close, ..
+            } = self.list_card(key, n);
             let item = crate::transient::MotionBin::new(&c);
             let (me, id, weak) = (self.clone(), n.id, item.downgrade());
             close.connect_clicked(move |_| {
@@ -3037,6 +3243,36 @@ mod group_tests {
         assert!(!hides_reply(n, "button-0", false));
         assert!(hides_reply(n, "button-0", true));
         assert!(!hides_reply(n, "button-1", true), "a plain button");
+    }
+
+    #[test]
+    fn list_cards_offer_the_actions_still_to_be_used() {
+        let action = |id: &str| NotificationAction {
+            id: id.to_owned(),
+            label: id.to_owned(),
+        };
+        let actions = vec![
+            action("default"),
+            action("open"),
+            action("mute"),
+            action(INLINE_REPLY),
+        ];
+        let buttons = |center: &NotificationCenter, id: u64| -> Vec<String> {
+            let n = center.history().iter().find(|n| n.id == id).unwrap();
+            list_buttons(n).iter().map(|a| a.id.clone()).collect()
+        };
+        let mut center = NotificationCenter::new();
+        let sent = center.deliver(Incoming {
+            actions: actions.clone(),
+            ..from("Chat")
+        });
+        assert_eq!(buttons(&center, sent), ["open", "mute"]);
+        // One used from the banner is gone from the card.
+        center.invoke_action(sent, "open").unwrap();
+        assert_eq!(buttons(&center, sent), ["mute"]);
+        // The shell's own are spent with the banner.
+        let own = center.notify("Shell", "Own", "", actions, Urgency::Normal, None);
+        assert!(buttons(&center, own).is_empty());
     }
 
     #[test]
@@ -4192,6 +4428,211 @@ mod gtk_action_lifecycle_tests {
         settle(ui);
     }
 
+    /// The first widget under `root` with the CSS class, in widget order.
+    fn with_class(root: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+        if root.has_css_class(class) {
+            return Some(root.clone());
+        }
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            if let Some(found) = with_class(&widget, class) {
+                return Some(found);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+
+    /// Run the main loop for `ms`.
+    fn run_for(ms: u64) {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            glib::MainContext::default().iteration(false);
+        }
+    }
+
+    fn sent(title: &str, body: &str, urgency: Urgency) -> tuna_shell_host::notifications::Incoming {
+        tuna_shell_host::notifications::Incoming {
+            app: "Expand fixture".to_owned(),
+            title: title.to_owned(),
+            body: body.to_owned(),
+            actions: vec![NotificationAction {
+                id: "open".to_owned(),
+                label: "Open".to_owned(),
+            }],
+            urgency,
+            ..Default::default()
+        }
+    }
+
+    /// The pointer coming onto a shown banner gives it the keyboard, and
+    /// the banner lets go once the pointer has left it, though a critical
+    /// one stays on screen (messageTray.js `_ensureBannerFocused`).
+    fn prove_hover_takes_the_keyboard(ui: &Rc<NotifyUi>, center: &Arc<Mutex<NotificationCenter>>) {
+        settle(ui);
+        let id = center
+            .lock()
+            .unwrap()
+            .deliver(sent("Hovered", "", Urgency::Critical));
+        ui.refresh();
+        settle(ui);
+        assert_eq!(ui.showing.get(), Some(id));
+        let banner = ui.banner_box.first_child().expect("a banner");
+        let controllers = banner.observe_controllers();
+        let motion = (0..controllers.n_items())
+            .find_map(|i| {
+                controllers
+                    .item(i)
+                    .and_downcast::<gtk::EventControllerMotion>()
+            })
+            .expect("the banner follows the pointer");
+        gtk::prelude::GtkWindowExt::set_focus(&ui.banner_window, gtk::Widget::NONE);
+        motion.emit_by_name::<()>("enter", &[&1f64, &1f64]);
+        assert_eq!(
+            gtk::prelude::GtkWindowExt::focus(&ui.banner_window),
+            Some(banner.clone()),
+            "the hovered banner has the keyboard focus"
+        );
+        assert!(ui.hover_focus.get());
+        // Focus the user moved inside the banner stays where it is.
+        let close = button(&ui.banner_box, "close");
+        close.grab_focus();
+        motion.emit_by_name::<()>("enter", &[&1f64, &1f64]);
+        assert_eq!(
+            gtk::prelude::GtkWindowExt::focus(&ui.banner_window),
+            Some(close.clone().upcast())
+        );
+        motion.emit_by_name::<()>("leave", &[]);
+        run_for(BANNER_HIDE_TIMEOUT.as_millis() as u64 + 100);
+        assert_eq!(ui.showing.get(), Some(id), "a critical banner stays");
+        assert!(!ui.hover_focus.get(), "the keyboard went back");
+        close.emit_clicked();
+        settle(ui);
+        ui.clear.emit_clicked();
+    }
+
+    /// Date-menu cards are messageList.js's collapsible messages: one body
+    /// line until the header's expand button shows up to six and the
+    /// actions. In a collapsed group it expands the group and the card.
+    fn prove_list_cards_expand(app: &gtk::Application) {
+        let center = Arc::new(Mutex::new(NotificationCenter::new()));
+        let ui = NotifyUi::build(app, center.clone(), false);
+        ui.set_banner_blocked(true);
+        let window = gtk::Window::builder()
+            .application(app)
+            .default_width(380)
+            .default_height(600)
+            .child(&ui.pane)
+            .build();
+        window.present();
+        let long = "A body that runs on past one line of the list. ".repeat(12);
+        let first = center
+            .lock()
+            .unwrap()
+            .deliver(sent("First", &long, Urgency::Normal));
+        ui.refresh();
+        run_for(300);
+        let list = ui.list.clone().upcast::<gtk::Widget>();
+        let line = body_label(&list).height();
+        let expand = button(&list, "expand");
+        assert!(expand.opacity() > 0.0, "there is more to see");
+        assert!(!button(&list, "Open").is_mapped(), "no actions collapsed");
+        expand.emit_clicked();
+        run_for(300);
+        let six = body_label(&list).height();
+        assert!(
+            six > line * 5 && six < line * 7,
+            "expanded, the body has six lines ({six} px, one is {line} px)"
+        );
+        assert!(button(&list, "Open").is_mapped(), "actions expanded");
+        // Another app's arrival rebuilds the list; the card stays expanded.
+        let other = center
+            .lock()
+            .unwrap()
+            .deliver(tuna_shell_host::notifications::Incoming {
+                app: "Another".to_owned(),
+                title: "Short".to_owned(),
+                body: "Short".to_owned(),
+                ..Default::default()
+            });
+        ui.refresh();
+        run_for(300);
+        assert!(button(&list, "Open").is_mapped(), "still expanded");
+        let short = with_class(&list, "message-expand-button").expect("the newest card's");
+        assert_eq!(short.opacity(), 0.0, "a short card has nothing to expand");
+        ui.remove(&[other]);
+        run_for(300);
+        button(&list, "expand").emit_clicked();
+        run_for(300);
+        assert_eq!(body_label(&list).height(), line, "collapsed again");
+        assert!(!button(&list, "Open").is_mapped());
+        assert!(
+            button(&list, "expand").opacity() > 0.0,
+            "and can expand again"
+        );
+        // A second one from the app: the collapsed group's top card expands
+        // the group and itself, and the group grows with its cards.
+        let second = center
+            .lock()
+            .unwrap()
+            .deliver(sent("Second", &long, Urgency::Normal));
+        ui.refresh();
+        run_for(300);
+        let group = with_class(&list, "collapsed").expect("a collapsed group");
+        button(&group, "expand").emit_clicked();
+        run_for(400);
+        assert_eq!(ui.expanded.borrow().len(), 1, "the group expanded");
+        assert_eq!(*ui.cards_expanded.borrow(), HashSet::from([second]));
+        let widget = ui
+            .group_widgets
+            .borrow()
+            .values()
+            .next()
+            .expect("the group")
+            .widget
+            .clone();
+        let one = widget.height();
+        let expander = ui.card_expanders.borrow()[&first].1.clone();
+        expander(true, true);
+        run_for(400);
+        assert!(
+            widget.height() >= one + line * 4,
+            "the group grows with its second card ({one} to {})",
+            widget.height()
+        );
+        // Collapsing the group collapses its cards.
+        assert!(ui.collapse_expanded());
+        assert!(ui.cards_expanded.borrow().is_empty());
+        run_for(300);
+        ui.remove(&[second]);
+        run_for(300);
+        // A pressed action reaches the sender once and the card goes.
+        let open = button(&list, "Open");
+        open.emit_clicked();
+        run_for(300);
+        assert!(center.lock().unwrap().history().is_empty());
+        open.emit_clicked();
+        // The shell's own notices are spent with their banner, so their
+        // cards draw no buttons to press after it.
+        ui.post_with_actions(
+            "Shell",
+            "",
+            "Own",
+            "",
+            &[("undo".into(), "Undo".into())],
+            Urgency::Normal,
+            None,
+        );
+        run_for(300);
+        let text = labels(&list);
+        assert!(text.iter().any(|l| l == "Own"), "{text:?}");
+        assert!(!text.iter().any(|l| l == "Undo"), "{text:?}");
+        ui.clear.emit_clicked();
+        window.close();
+        ui.banner_window.close();
+        println!("NOTIFY-LIST-EXPAND pass date-menu cards open on one body line and expand to six with their actions, alone and from a collapsed group; actual GTK under Xvfb");
+    }
+
     #[test]
     #[ignore = "requires an owned Xvfb/private D-Bus session and explicit admission"]
     fn actual_gtk_captured_actions_obey_resident_lifecycle() {
@@ -4475,7 +4916,9 @@ mod gtk_action_lifecycle_tests {
         }
         ui.clear.emit_clicked();
         prove_inline_reply(&ui, &center);
+        prove_hover_takes_the_keyboard(&ui, &center);
         ui.banner_window.close();
+        prove_list_cards_expand(&app);
         println!("G-NOTIFY-LOCAL-LIFECYCLE pass actual GTK clicked handlers and in-memory NotificationCenter; Xvfb source scope only");
     }
 }

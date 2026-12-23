@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Nested proofs only: installed-image, GNOME Settings panel writes, a paired GNOME 51 VM capture and audible hardware output are unmeasured; G-NOTIFY-WAKE runs without gnome-settings-daemon, so only the signal, not gsd's display power-on, is observed. After a wake Tuna's idle fade starts again once `idle-delay` passes; GNOME keeps its lightbox off until the next idle and leaves re-blanking to gnome-settings-daemon. The lock screen's media rows do not animate in. The lock screen shows bodies as plain text, a `body-markup` body without its tags ([limits](../notifications.md)). History cards in the date menu stay fully drawn with no expand button, and hovering a banner does not take keyboard focus as GNOME's `_ensureBannerFocused` does; owner #348
+**Owner:** Nested proofs only: installed-image, GNOME Settings panel writes, a paired GNOME 51 VM capture and audible hardware output are unmeasured; G-NOTIFY-WAKE runs without gnome-settings-daemon, so only the signal, not gsd's display power-on, is observed. After a wake Tuna's idle fade starts again once `idle-delay` passes; GNOME keeps its lightbox off until the next idle and leaves re-blanking to gnome-settings-daemon. The lock screen's media rows do not animate in. The lock screen shows bodies as plain text, a `body-markup` body without its tags ([limits](../notifications.md)). Date-menu cards of the shell's own notices draw no action buttons, since those actions end with the banner, and cards draw no typed-reply button; a card's expand button takes keyboard focus, which GNOME's does not. A hovered banner gives the keyboard back when the pointer leaves it, where GNOME's critical banner keeps it until focus moves; owner #348
 
 **Tests:**
 
@@ -42,6 +42,12 @@
 - cargo:notifications::tests::force_expanded_is_read_as_the_banner_shows
 - cargo:notify::timer_tests::a_banner_the_pointer_left_goes_at_once
 - proof:G-NOTIFY-EXPANDED
+- cargo:notify::group_tests::list_cards_offer_the_actions_still_to_be_used
+- cargo:notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle
+- cargo:notifications::tests::a_restart_remembers_which_notices_are_the_shells
+- cargo:a_focused_banner_keeps_normal_accelerators
+- proof:G-NOTIFY-HOVER-FOCUS
+- proof:G-NOTIFY-LIST-EXPANDED
 - cargo:lock_notifications::tests::a_new_or_recounted_source_wakes_the_screen_like_gnome
 - cargo:wake_up_screen_applies_only_while_locked_and_never_unlocks
 - cargo:wake_up_screen_follows_the_0_54_stop_remote_access
@@ -62,4 +68,6 @@ Each banner plays its `sound-name` (else `sound-file`) through the shell's libca
 the bus advertises `sound`.
 Banners are GNOME's collapsible `Message`: one title line and one body line with no action buttons until expanded (the body up to six lines, the actions below) by the header's expand button, the pointer coming onto the shown banner (which then holds it until the pointer leaves) or Super+N;
 critical banners and an app's `force-expanded`, read as each banner shows, open expanded (messageTray.js `_updateShowingNotification`; G-NOTIFY-EXPANDED).
+The pointer on a shown banner also gives it the keyboard (`_ensureBannerFocused`) without a modal grab, so the session's shortcuts still work (G-NOTIFY-HOVER-FOCUS).
+Date-menu cards are the same collapsible `Message`: one body line until the header's expand button shows up to six and the actions; in a collapsed group it expands the group and that card, and collapsing the group collapses its cards; a pressed action reaches the sender and takes the card away (messageList.js; G-NOTIFY-LIST-EXPANDED).
 Global show-banners and Do Not Disturb stay live (P-NT-02) ([#348](https://github.com/tuna-os/tuna-desktop/issues/348))
