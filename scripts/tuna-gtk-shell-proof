@@ -80,7 +80,10 @@
 #   it, #1185) and G-SHELL-STABLE only.
 #   --keyring-prompter-only runs panel readiness, G-KEYRING-PROMPTER and
 #   G-KEYRING-ISOLATION (a gcr client's password prompts in the shell's
-#   system-modal dialog, #1188) and G-SHELL-STABLE only.
+#   system-modal dialog, #1188), G-KEYRING-GNOME-KEYRING,
+#   G-KEYRING-SSH-AGENT and G-KEYRING-PINENTRY (the real gnome-keyring,
+#   gcr-ssh-agent and pinentry-gnome3 through it, #2572) and G-SHELL-STABLE
+#   only.
 #   --dnd-overview-only runs panel readiness, G-DND-OVERVIEW (real GTK drags
 #   open the overview from the hot corner and the Activities button, activate
 #   a window preview after 750 ms, and return to the starting workspace on
@@ -4051,6 +4054,7 @@ if [ "$KEYRING_PROMPTER_ONLY" = 1 ]; then
     # Let the startup cover settle before the first prompt.
     sleep 3
     keyring_prompter_proof
+    keyring_real_clients_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
