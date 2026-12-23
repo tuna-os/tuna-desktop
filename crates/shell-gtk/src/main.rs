@@ -206,6 +206,7 @@ mod shortcut_consent;
 mod shortcuts_overlay;
 mod sound_feedback;
 mod startup_animation;
+mod strip_focus_mode;
 mod strip_position;
 mod strip_view;
 mod switcher;
@@ -2008,6 +2009,8 @@ struct PanelIcons {
     caffeine: gtk::Image,
     /// Scroll mode's open-window-position (strip_position.rs).
     strip_position: gtk::Image,
+    /// Scroll mode's center-focused-column (strip_focus_mode.rs).
+    strip_focus_mode: gtk::Image,
     /// The update indicator (updates.rs).
     updates: gtk::Image,
     volume: gtk::Image,
@@ -2800,6 +2803,11 @@ fn quick_settings_popover(
         settings(STRIP_SCHEMA).as_ref(),
         layout.as_ref(),
     );
+    strip_focus_mode::wire(
+        &icons.strip_focus_mode,
+        settings(STRIP_SCHEMA).as_ref(),
+        layout.as_ref(),
+    );
     layout_mode::wire(
         &layout_tile,
         &layout_menu_ui.header_icon,
@@ -3436,6 +3444,8 @@ fn build(app: &adw::Application) {
     let panel_caffeine = status_icon(caffeine::ICON_ON, false);
     // Tuna's scroll-mode open-window-position indicator (#2008).
     let panel_strip_position = status_icon(strip_position::icon("right"), false);
+    // Tuna's scroll-mode focused-column indicator (#2009).
+    let panel_strip_focus_mode = status_icon(strip_focus_mode::icon("never"), false);
     // Tuna's update indicator (#1713): shown while updates wait.
     let panel_updates = status_icon(updates::ICON, false);
     let panel_volume = status_icon("audio-volume-high-symbolic", false);
@@ -3718,6 +3728,7 @@ fn build(app: &adw::Application) {
             airplane: panel_airplane,
             caffeine: panel_caffeine,
             strip_position: panel_strip_position,
+            strip_focus_mode: panel_strip_focus_mode,
             updates: panel_updates,
             volume: panel_volume,
             power_profile: panel_power_profile,
@@ -4849,6 +4860,12 @@ fn build(app: &adw::Application) {
                         let mut shell = shell.borrow_mut();
                         if let Some(control) = shell.control.as_mut() {
                             let _ = control.rotate_monitor();
+                        }
+                    }
+                    Action::PowerOffMonitors => {
+                        let mut shell = shell.borrow_mut();
+                        if let Some(control) = shell.control.as_mut() {
+                            let _ = control.power_off_monitors();
                         }
                     }
                     Action::ShowScreenshotUi => screenshot_ui.open(),

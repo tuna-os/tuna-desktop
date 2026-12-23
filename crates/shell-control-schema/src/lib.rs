@@ -21,6 +21,7 @@ pub mod gl;
 pub mod gsettings;
 pub mod introspect;
 pub mod motion;
+pub mod scroll_chords;
 pub use motion::{MotionLevel, MotionPolicy};
 
 use serde::{Deserialize, Serialize};
@@ -399,12 +400,15 @@ impl ProtocolVersion {
     /// logging in online from the lock screen through GDM (SSSD's `eidp`),
     /// answered with an empty `AnswerQuery` (#366).
     /// Positional postcard peers must ship together.
-    /// `0.93` appends compositor-to-shell `StripView`: where scroll mode's
+    /// `0.93` appends `CommandKind::PowerOffMonitors`: Tuna's optional
+    /// `power-off-monitors` key (#2031), turning the displays off until the
+    /// next input. Positional postcard peers must ship together.
+    /// `0.94` appends compositor-to-shell `StripView`: where scroll mode's
     /// view is in the active workspace's strip, for the top bar's position
     /// bar (#2010). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 93,
+        minor: 94,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -848,6 +852,11 @@ pub enum CommandKind {
     /// Since 0.91: `SetBlurPartStyle` with a [`BlurRefraction`] (#2244).
     /// Each of the two replaces what the other set for that part.
     SetRefractedBlurPartStyle { style: BlurPartStyle },
+    /// Since 0.93: Tuna's `power-off-monitors` key
+    /// (`org.tuna.shell.keybindings`, unbound by default, #2031): turn the
+    /// displays off, as niri's action does, until the next input. Denied
+    /// while locked.
+    PowerOffMonitors,
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -2267,11 +2276,11 @@ pub enum Message {
     /// `read-clipboard-history` access for `app_id`, or dismiss (`None`).
     /// Sent only to peers advertising minor >= 82 (#1651).
     ClipboardConsent { request: Option<(u64, String)> },
-    /// Since 0.93: where scroll mode's view is in the active workspace's
+    /// Since 0.94: where scroll mode's view is in the active workspace's
     /// strip (#2010), `None` outside scroll mode, on an empty strip and
     /// while the session is locked. It is where the view is going: a moving
     /// view is one message, not one per frame. Sent on change and in each
-    /// handshake while set, only to peers advertising minor >= 93.
+    /// handshake while set, only to peers advertising minor >= 94.
     StripView { view: Option<StripView> },
 }
 
@@ -4156,11 +4165,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_93() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 93));
-        // A 0.92 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 92).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 94).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_94() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 94));
+        // A 0.93 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 93).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 95).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -6936,6 +6945,12 @@ mod blur_effects_wire_tests {
             let message = Message::Command { id: 7, kind };
             assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
         }
+
+        // 0.93 appends the power-off-monitors key (#2031).
+        let off = CommandKind::PowerOffMonitors;
+        assert_eq!(tag(&off), lock + 3);
+        let message = Message::Command { id: 8, kind: off };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
 
         // The older commands carry everything but the refraction.
         let plain = BlurEffects {

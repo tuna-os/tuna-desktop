@@ -338,6 +338,8 @@ pub struct Session<'a> {
     switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
     /// Pending `rotate-monitor` presses (#1536), drained by the hub.
     rotate_monitor: usize,
+    /// A pending `power-off-monitors` press (#2031), drained by the hub.
+    power_off_monitors: bool,
     /// Latest `SetOverviewSearch` from the shell, drained by the hub.
     overview_search: Option<bool>,
     /// Latest `SetOverviewAppGrid` from the shell, drained by the hub.
@@ -502,6 +504,7 @@ impl<'a> Session<'a> {
             display_change: Vec::new(),
             switch_monitor: Vec::new(),
             rotate_monitor: 0,
+            power_off_monitors: false,
             overview_search: None,
             overview_app_grid: None,
             unlock_request: None,
@@ -849,12 +852,12 @@ impl<'a> Session<'a> {
     }
 
     /// Send where scroll mode's view is in the strip. Peers older than
-    /// 0.93 cannot decode it and receive nothing.
+    /// 0.94 cannot decode it and receive nothing.
     pub fn send_strip_view(
         &mut self,
         view: Option<tuna_shell_control::StripView>,
     ) -> Result<(), ControlError> {
-        if self.peer_minor < 93 {
+        if self.peer_minor < 94 {
             return Ok(());
         }
         self.conn.write_frame(&Message::StripView { view })
@@ -1654,6 +1657,32 @@ impl<'a> Session<'a> {
             }
             Message::Command {
                 id,
+                kind: CommandKind::PowerOffMonitors,
+            } => {
+                if self.peer_minor < 93 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "power-off-monitors requires negotiated minor 93".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                let status = if self.locked.get() {
+                    CommandStatus::Denied {
+                        reason: "locked".into(),
+                    }
+                } else {
+                    self.power_off_monitors = true;
+                    CommandStatus::Applied
+                };
+                let applied = status == CommandStatus::Applied;
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
                 kind:
                     CommandKind::RequestPadOsd {
                         target,
@@ -2285,6 +2314,7 @@ fn apply_command(
         | CommandKind::CompleteDisplayChange { .. }
         | CommandKind::SwitchMonitor { .. }
         | CommandKind::RotateMonitor
+        | CommandKind::PowerOffMonitors
         | CommandKind::BeginVerification { .. }
         | CommandKind::AnswerQuery { .. }
         | CommandKind::CancelVerification
@@ -2419,6 +2449,8 @@ pub struct PollOutcome {
     pub switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
     /// Pending `rotate-monitor` presses (#1536).
     pub rotate_monitor: usize,
+    /// The `power-off-monitors` key was pressed (#2031).
+    pub power_off_monitors: bool,
     /// Admitted pad OSD requests (pad id, edition mode), in order.
     pub pad_osd_requests: Vec<(u32, bool)>,
     /// Pad OSDs the shell closed, in order.
@@ -2645,7 +2677,7 @@ pub struct ControlHub {
     /// runtime, and the value every live session holds.
     panel_near: bool,
     panel_near_sent: Option<bool>,
-    /// Where scroll mode's view is in the strip (0.93), as last set by the
+    /// Where scroll mode's view is in the strip (0.94), as last set by the
     /// runtime, and the value every live session holds.
     strip_view: Option<tuna_shell_control::StripView>,
     strip_view_sent: Option<tuna_shell_control::StripView>,
@@ -3489,6 +3521,7 @@ impl ControlHub {
                         .switch_monitor
                         .extend(std::mem::take(&mut session.switch_monitor));
                     outcome.rotate_monitor += std::mem::take(&mut session.rotate_monitor);
+                    outcome.power_off_monitors |= std::mem::take(&mut session.power_off_monitors);
                     outcome
                         .pad_osd_requests
                         .extend(std::mem::take(&mut session.pad_osd_requests));

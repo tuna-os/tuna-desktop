@@ -135,6 +135,10 @@ pub enum Action {
     /// Mutter's `rotate-monitor` (`XF86RotateWindows`, #1536): step the
     /// built-in panel to its next transform.
     RotateMonitor,
+    /// Turn the displays off until the next input
+    /// (`org.tuna.shell.keybindings power-off-monitors`, unbound by
+    /// default; niri's action, #2031).
+    PowerOffMonitors,
 }
 
 /// A workspace a key goes to.
@@ -773,6 +777,8 @@ impl Action {
             }
             // Holding the chord opens one window.
             Action::NewWindowOfFocusedApp => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
+            // Holding the chord blanks once: input meanwhile wakes for good.
+            Action::PowerOffMonitors => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
             // META_KEY_BINDING_IGNORE_AUTOREPEAT in mutter 51's
             // keybindings.c: holding the chord acts once.
             Action::Window(

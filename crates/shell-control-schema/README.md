@@ -229,8 +229,11 @@ before decoding.
   (`MAX_WEB_LOGIN_LABEL_LEN`, `MAX_WEB_LOGIN_URL_LEN`, `MAX_AUTH_TEXT_LEN`,
   an http or https URL); decoding refuses anything else, and `Debug` never
   shows its texts (#366).
-- Strip position (0.93): `Message::StripView { view: Option<StripView> }`
-  (compositor to shell, peers >=93) tells the top bar's position bar how many
+- Power off monitors (0.93): `CommandKind::PowerOffMonitors` (peers >=93)
+  turns the displays off until the next input
+  (`org.tuna.shell.keybindings power-off-monitors`, #2031).
+- Strip position (0.94): `Message::StripView { view: Option<StripView> }`
+  (compositor to shell, peers >=94) tells the top bar's position bar how many
   columns the active workspace's scroll-mode strip has, which one is focused
   and which part of the strip is in view, in thousandths
   (`STRIP_VIEW_SCALE`). `None` outside scroll mode, on an empty strip and
