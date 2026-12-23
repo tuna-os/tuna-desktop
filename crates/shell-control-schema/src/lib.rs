@@ -2372,7 +2372,7 @@ pub enum Message {
     /// Since 0.97: the scroll-mode strip's columns, whole on every change
     /// and in each handshake while there is one (#2014). `None` outside
     /// scroll mode, while locked, and past [`MAX_STRIP_WINDOWS`]. Sent only
-    /// to peers advertising minor >= 96.
+    /// to peers advertising minor >= 97.
     StripLayout { layout: Option<StripLayout> },
 }
 
@@ -7219,7 +7219,7 @@ mod strip_wire_tests {
         // Body: the message tag, the id, then the command's tag.
         let last = encode_frame(&Message::Command {
             id: 1,
-            kind: CommandKind::SetParentalLock { locked: true },
+            kind: CommandKind::SetInputSource { index: 0 },
         })[6];
         for (tag, action) in [
             StripAction::FocusColumnLeft,
@@ -7232,20 +7232,19 @@ mod strip_wire_tests {
         .enumerate()
         {
             let frame = encode_frame(&command(action));
-            assert_eq!(frame[6..8], [last + 2, tag as u8]);
+            assert_eq!(frame[6..8], [last + 1, tag as u8]);
             assert_eq!(decode_frame(&frame).unwrap(), command(action));
         }
 
-        // StripLayout follows InputSourceChanged, so its tag is three
-        // past the clipboard-consent tag, not one.
-        let consent = encode_frame(&Message::ClipboardConsent { request: None })[4];
+        // StripLayout directly follows 0.96's InputSourceChanged.
+        let last = encode_frame(&Message::InputSourceChanged { index: 0 })[4];
         for message in [
             Message::StripLayout { layout: None },
             layout(Vec::new(), None),
             layout(vec![column(vec![3, 9]), column(vec![4])], Some(1)),
         ] {
             let frame = encode_frame(&message);
-            assert_eq!(frame[4], consent + 3);
+            assert_eq!(frame[4], last + 1);
             assert_eq!(decode_frame(&frame).unwrap(), message);
         }
     }

@@ -1804,13 +1804,13 @@ fn hub_carries_strip_actions_and_layout_and_gates_lock_and_minor() {
     hub_handshake(&mut hub, &mut model, &mut newcomer);
     assert_eq!(client_read(&mut newcomer), shown);
 
-    // An older peer is sent no layout and cannot send actions.
+    // A 0.96 peer is sent no layout and cannot send actions.
     let mut old = hub_client(&path);
     hub.poll(&mut model);
     client_write(
         &mut old,
         &Message::Hello {
-            version: ProtocolVersion::new(CURRENT_VERSION.major, 95),
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 96),
         },
     );
     hub.poll(&mut model);
