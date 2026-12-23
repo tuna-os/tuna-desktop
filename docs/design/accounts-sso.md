@@ -16,7 +16,8 @@ Status: **proposed**, 2026-12-09; **two decisions recorded 2026-12-10**:
   Stalwart and with any other standard provider.
 
 The remaining choices are listed under [Open questions](#open-questions),
-with the evidence so far. Nothing here is built yet.
+with the evidence so far. Only the portal's
+[address hint](#additions-to-phase-3-the-accounts-portal) is built yet.
 It extends [accounts-collab-office.md](accounts-collab-office.md) and
 replaces none of it: GOA stays, the Matrix provider in the
 tuna-os/gnome-online-accounts fork stays, and the accounts portal of
@@ -460,7 +461,8 @@ containers (never a production server), **Add an account by address** with
 
 ### Additions to phase 3 (the accounts portal)
 
-- `SignIn(hint)` takes the group's address as its hint. Mandelbrot's
+- **Built:** `SignIn(hint)` takes the group's address as its hint
+  (`crates/portal-accounts`, `G-ACCOUNTS-SIGNIN`). Mandelbrot's
   sign-in, and later `collabd`'s, opens prefilled and passes through on the
   IdP session.
 - **A caller filter in goa-daemon** (fork). Today any process that may talk

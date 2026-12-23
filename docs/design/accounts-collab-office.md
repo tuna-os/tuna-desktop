@@ -461,7 +461,7 @@ does in tuna-desktop. Flatpak apps reach it with
 |---|---|---|
 | `GetIdentity()` | Matrix user id, display name, avatar, homeserver URL, p2panda public key | Once per app, kept in the permission store and revocable (a Settings → Apps row is part of phase 3) |
 | `ResolveCollaborators([keys or user ids])` | for each one: user id, display name, `verified` | Same grant as `GetIdentity` |
-| `SignIn(authorization_url, hint)` | nothing; opens the app's **own** OAuth authorization request (its client id and PKCE, for its own device) in the browser, with the user prefilled as an MSC4198 `login_hint` where the server supports it. `hint` is a Matrix user id; empty means the signed-in user | Empty `hint`: same grant as `GetIdentity`. A user the app names itself: none; the browser's sign-in page is the consent |
+| `SignIn(authorization_url, hint)` | nothing; opens the app's **own** OAuth authorization request (its client id and PKCE, for its own device) in the browser, with the user prefilled as an MSC4198 `login_hint` where the server supports it. `hint` is a Matrix user id, or the account address (`alice@example.org`) that a [group of accounts](accounts-sso.md#additions-to-phase-3-the-accounts-portal) shares, sent as it is; empty means the signed-in user | Empty `hint`: same grant as `GetIdentity`. A user or address the app names itself: none; the browser's sign-in page is the consent |
 
 It never returns a token, the identity's private key, or another app's
 data. That follows the maintainer's concern in GOA #438 and ADR 0013's

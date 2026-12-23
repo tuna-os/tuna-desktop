@@ -364,6 +364,9 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
+                         ["arch-package", "marlin-image", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey
         # runs it against the installed package.
         self.assertEqual(pr("scripts/tuna-gtk-shell-proof"), ["journey", "gtk-shell"])
@@ -1534,9 +1537,9 @@ class WorkflowSync(unittest.TestCase):
             self.assertLessEqual(read, built, event)
 
     def test_parity_ledger_reads_every_sharded_proof_gate_it_cites(self):
-        # A gate the ledger cites may run in one lane only: G-LOCK-POWER-MENU
-        # needs a schema key the gtk-shell host lacks, so the installed
-        # journey alone records it. Some file the job reads must hold it.
+        # A gate the ledger cites may run in one lane or several: the gtk-shell
+        # and installed lanes both run G-LOCK-POWER-MENU, as a schema overlay
+        # supplies its key on older hosts. Some file the job reads must hold it.
         job = self.jobs["parity-ledger"]
         paths = {step["with"].get("name", "gtk-shell"): step["with"]["path"] for step in job["steps"]
                  if "actions/download-artifact" in str(step.get("uses", ""))}

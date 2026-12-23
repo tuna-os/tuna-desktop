@@ -184,8 +184,8 @@ lookup).
   protection: gnome-settings-daemon's usb-protection plugin, which needs
   USBGuard (not shipped on Marlin, see below).
 - Retention (`old-files-age`, `remove-old-temp-files`,
-  `remove-old-trash-files`): external-service responsibility
-  (GNOME: settings-daemon housekeeping); no desktop consumer.
+  `remove-old-trash-files`): gnome-settings-daemon's housekeeping
+  plugin, as in GNOME; no consumer in this repository, see below.
 - Diagnostics/reporting (`report-technical-problems`,
   `send-software-usage-stats`): external-service
   responsibilities; no desktop consumer.
@@ -281,11 +281,46 @@ logind's `LockedHint`; Tuna's session manager
 keyboard plugged in while locked therefore stays blocked until the session
 is unlocked and it is plugged in again. The gate does not cover this.
 
-Still to do: `SessionIsLocked`, the `always` level, the retention gates
-(purge ages, restart persistence, Empty Trash) and a published-image rerun
+Still to do: `SessionIsLocked`, the `always` level and a published-image rerun
 once `marlin:tuna` ships beta.4 or later. Unclassified virtual camera providers remain a
 recorded coverage gap; physical camera and privacy-screen hardware go to
 #1049.
+
+## Retention and restart persistence
+
+The Tuna session starts gnome-settings-daemon's housekeeping plugin, which
+owns the retention keys. From the
+[gsd 51.1 source](https://github.com/GNOME/gnome-settings-daemon/blob/51.1/plugins/housekeeping/gsd-disk-space.c):
+
+- The purge runs only from an hourly timer, so first an hour after the
+  plugin starts. An item goes when its trash deletion date is at least
+  `old-files-age` days ago and `remove-old-trash-files` is on.
+- The privacy keys are read when the plugin starts; a change made in Settings
+  applies from the next login.
+- `remove-old-temp-files` deletes nothing on a systemd system:
+  `gsd_ldsm_purge_temp_files` returns at once and leaves temporary files to
+  systemd-tmpfiles. This is GNOME's behaviour, not a gap here, so no gate
+  expects temporary files to be deleted.
+
+Two marlin-vm lifecycle gates cover this on the source-built image
+(`scripts/lib/vm_retention.py`, [vm-lifecycle.md](vm-lifecycle.md)):
+
+- `V-RETENTION` proves the purge age, with a control where the purge runs and
+  spares everything, and the plugin's `EmptyTrash` D-Bus call. To avoid an
+  hour's wait, a preload that exists only in the test layer
+  (`packaging/marlin/vm-lane/tuna-vm-retention-tick.c`) shortens that purge
+  timer to 4 s for the age steps and leaves the plugin's other hourly timer,
+  the donation reminder's, alone; the gsd binary and its purge code are the
+  packaged ones. EmptyTrash runs in the plugin without the preload. The
+  gate calls the service; it does not click Settings' button.
+- `V-PRIVACY-PERSIST` proves that `disable-camera`, `disable-microphone`,
+  `old-files-age` and `remove-old-trash-files` keep their values over a real
+  restart, and that the Lockdown backend reports both switches true in the
+  next session.
+
+Both gates passed on the source-built image in the `marlin-vm` leg of
+[ci.yml run 51377597370](https://github.com/tuna-os/tuna-desktop/actions/runs/51377597370)
+at `ecc26ec44`.
 
 ## Installed image (2026-10-30)
 
