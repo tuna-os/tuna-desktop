@@ -297,7 +297,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("docs/walkthrough.tsv"), ["gtk-shell"])
         # The extension broker's gate (G-EXTENSION-BROKER) needs no other lane.
         for path in ("crates/extension/src/bin/broker.rs", "crates/extension/src/bin/hello.rs",
-                     "crates/extension/src/link.rs", "crates/extension/src/scope.rs",
+                     "crates/extension/src/link.rs",
                      "crates/extension/tests/broker.rs",
                      # The dbus-talk filter's process tests run there too.
                      "crates/extension/src/bus_proxy.rs", "crates/extension/src/sandbox.rs",
@@ -305,6 +305,15 @@ class Selection(unittest.TestCase):
                      "crates/extension/tests/dbus_proxy.rs"):
             with self.subTest(path=path):
                 self.assertEqual(pr(path), ["gtk-shell"])
+        # The extension scope's limits are enforced only in drm-smoke
+        # (D-EXTENSION-MEMORY); gtk-shell proves the request for them.
+        for run in (0, 4, 19):
+            with self.subTest(run=run):
+                self.assertEqual(pr("crates/extension/src/scope.rs", run=run),
+                                 ["drm-smoke", "gtk-shell", "arch-package", "marlin-vm"])
+                for path in ("crates/extension/tests/memory_limit.rs",
+                             "scripts/tuna-extension-memory-proof"):
+                    self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"])
         # The shard manifest also lists the gates journey checks.
         self.assertEqual(pr("scripts/lib/tuna-proof-shards.manifest"), ["journey", "gtk-shell"])
         self.assertEqual(pr("scripts/tuna-greeter-proof"), ["journey", "gtk-shell", "orca-speech"])

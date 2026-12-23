@@ -334,7 +334,11 @@ OWNED = [
     ("crates/extension/src/supervisor.rs", ["gtk-shell"]),
     ("crates/extension/tests/dbus_proxy.rs", ["gtk-shell"]),
     ("crates/extension/src/link.rs", ["gtk-shell"]),
-    ("crates/extension/src/scope.rs", ["gtk-shell"]),
+    # The scope's limits: drm-smoke, on a machine with a systemd user
+    # manager, has the kernel enforce them (D-EXTENSION-MEMORY).
+    ("crates/extension/src/scope.rs", ["drm-smoke", "gtk-shell"]),
+    ("crates/extension/tests/memory_limit.rs", ["drm-smoke"]),
+    ("scripts/tuna-extension-memory-proof", ["drm-smoke"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
     # workspace-swipe, swipe-motion, pointer-a11y and close-dialog scripts and

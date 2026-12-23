@@ -41,4 +41,4 @@ after a shell restart it accepts a new connection on the `TUNA_EXTENSION_BROKER_
 it launches nothing until the shell has sent the revoked capabilities;
 the shell then sends the whole set of enabled extensions, and changes to it leave unchanged extensions running, as does a listed manifest that cannot be read, and a connected shell is told to drop an extension left out;
 the socket must be in a real 0700 directory owned by the user or the broker exits;
-the GTK shell lane proves reconnect stability, extension-set changes, the private socket directory, revoked capabilities, Hello-timeout containment, notification/action routing and the resource-scope request on every launch (the request only: CI has no systemd user manager to enforce the limits)
+the GTK shell lane proves reconnect stability, extension-set changes, the private socket directory, revoked capabilities, Hello-timeout containment, notification/action routing and the resource-scope request on every launch (the request only: `drm-smoke` proves the enforced memory limit, D-EXTENSION-MEMORY in P-EX-13)
