@@ -330,6 +330,10 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0023](adr/0023-remote-assistance-pairing-handshake.md) — pairing handshake
   for remote help: a password-authenticated key exchange over the code, then
   identity signatures. Proposed; needs a security review before any code.
+- [0024](adr/0024-runa-polkit-keyring-consent.md) — polkit, keyring, network
+  password and consent dialogs in Runa, the proof of concept on Rune: shared
+  service code, refusal where a dialog is missing, and where passwords may go.
+  Proposed; the first version on the Runa branch needs a security review.
 
 Design proposals, not yet decisions:
 
