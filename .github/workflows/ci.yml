@@ -5287,6 +5287,7 @@ jobs:
             --assertions ledger-in/gtk-shell/dictation/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-idle-frames/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-polkit/assertions.txt \
+            --assertions ledger-in/gtk-shell/mount-processes/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-power-card/assertions.txt \
             --assertions ledger-in/gtk-shell/close-dialog-scale-in/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
