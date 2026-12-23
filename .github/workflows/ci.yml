@@ -591,6 +591,7 @@ jobs:
       - run: python3 scripts/lib/ci-select-lanes-tests.py
       - run: python3 scripts/lib/ci-select-workflows-tests.py
       - run: python3 scripts/lib/tuna-aur-recipe-tests.py
+      - run: python3 scripts/lib/tuna-copr-srpm-tests.py
       - run: python3 scripts/lib/tuna-orca-speech-tests.py
       - run: python3 scripts/lib/marlin-kernel-tests.py
       - run: python3 scripts/lib/gnome-drained-tests.py
@@ -3321,10 +3322,12 @@ jobs:
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   fedora-package:
-    # The Fedora COPR spec (#1365): build the RPM from a git-archive tarball
-    # on Fedora 45 (GNOME 51), install it with dnf and drive the installed
-    # package with the nested smoke proof. `dnf builddep` surfaces missing
-    # BuildRequires; nothing is skipped or forced.
+    # The Fedora COPR package (#1365), built as COPR builds a release tag, on
+    # Fedora 45 (GNOME 51): .copr/Makefile writes the source RPM, and
+    # rebuilding that with no define gives the RPM. Install it with dnf and
+    # drive the installed package with the nested smoke proof. `dnf builddep`
+    # surfaces missing BuildRequires; nothing is skipped or forced. It
+    # publishes nothing.
     runs-on: ubuntu-latest
     needs: [select-lanes]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'fedora-package') }}
@@ -3333,28 +3336,28 @@ jobs:
       image: quay.io/fedora/fedora:45 # zizmor: ignore[unpinned-images] lane tests the current Fedora 45 updates on purpose
       options: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
     steps:
-      - run: dnf -y install git rpm-build rpmdevtools dnf5-plugins tar gzip
+      # Not rpm-build: .copr/Makefile installs what COPR's chroot lacks.
+      - run: dnf -y install git make dnf5-plugins tar gzip
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Build the RPM from the spec
+      - name: Build the source RPM as COPR does, then the RPM from it
         shell: bash
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          spec=packaging/copr/tuna-desktop.spec
-          semver=$(sed -n 's/^%global semver .*:\(.*\)}$/\1/p' "$spec")
-          test -n "$semver"
+          # Not the spec's fallback version, so a lost stamp fails below.
+          semver=1.0.0-beta.999
           echo "SEMVER=$semver" >> "$GITHUB_ENV"
-          rpmdev-setuptree
-          git archive --prefix="tuna-desktop-$semver/" -o "$HOME/rpmbuild/SOURCES/tuna-desktop-$semver.tar.gz" HEAD
-          dnf -y builddep "$spec"
-          rpmbuild -ba "$spec"
-          mkdir -p fedora-rpms
+          make -f .copr/Makefile srpm outdir="$PWD/fedora-rpms" spec=packaging/copr/tuna-desktop.spec VERSION="$semver"
+          # The Makefile trusts the checkout only for itself; the proof reads it too.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          dnf -y builddep fedora-rpms/tuna-desktop-[0-9]*.src.rpm
+          rpmbuild --rebuild fedora-rpms/tuna-desktop-[0-9]*.src.rpm
           cp "$HOME"/rpmbuild/RPMS/*/tuna-desktop-[0-9]*.rpm fedora-rpms/
       - name: Install the RPM and check its version
         shell: bash
         run: |
-          dnf -y install fedora-rpms/tuna-desktop-[0-9]*.rpm
+          # The source RPM is in there too.
+          dnf -y install fedora-rpms/tuna-desktop-[0-9]*.x86_64.rpm
           for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
             test "$("/usr/bin/$bin" --version | awk '{print $NF}')" = "$SEMVER"
           done
