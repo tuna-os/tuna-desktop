@@ -21,6 +21,9 @@ impl Revision {
 pub enum ItemKind {
     Folder,
     File(Revision),
+    /// A document without bytes, which only the service's own web page can
+    /// open. It has no revision to sync.
+    WebOnly,
 }
 
 /// One entry of a remote folder. The name is untrusted: the drive checks it.
@@ -38,6 +41,8 @@ pub enum EngineError {
     NotFound,
     /// The remote file is not at the revision the call named.
     RevisionMismatch,
+    /// The item has no bytes ([`ItemKind::WebOnly`]).
+    WebOnly,
     /// Reading or writing the local content the drive passed in failed.
     Local(io::Error),
     /// Anything else. The text may hold request details, so it never leaves
@@ -51,6 +56,7 @@ impl fmt::Display for EngineError {
             Self::Offline => f.write_str("the storage service cannot be reached"),
             Self::NotFound => f.write_str("the storage service has no such file"),
             Self::RevisionMismatch => f.write_str("the file changed on the storage service"),
+            Self::WebOnly => f.write_str("the file can only be opened in the browser"),
             Self::Local(error) => write!(f, "local file: {error}"),
             Self::Other(_) => f.write_str("the storage service reported an error"),
         }
@@ -65,13 +71,19 @@ impl std::error::Error for EngineError {}
 ///
 /// Only [`list`](Self::list) knows folders: to the other calls a folder is
 /// [`EngineError::NotFound`].
+///
+/// For an [`ItemKind::WebOnly`] item [`revision`](Self::revision),
+/// [`fetch`](Self::fetch) and [`upload`](Self::upload) return
+/// [`EngineError::WebOnly`], and [`web_url`](Self::web_url) works as for a
+/// file.
 pub trait Engine: Send + Sync {
     fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError>;
 
     /// The current revision of a file.
     fn revision(&self, path: &str) -> Result<Revision, EngineError>;
 
-    /// Writes a file's content to `into` and returns the revision it had.
+    /// Writes a file's content to `into` and returns the revision it had. A
+    /// web-only item is refused before any byte is written.
     fn fetch(&self, path: &str, into: &mut dyn Write) -> Result<Revision, EngineError>;
 
     /// Stores a file and returns its new revision. `replaces` is the

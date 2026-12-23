@@ -20,6 +20,7 @@ use std::rc::Rc;
 use rustix::net::{self, AddressFamily, SendFlags, SocketAddrUnix, SocketFlags, SocketType};
 use tuna_extension::discovery::{self, Installed, Origin};
 use tuna_extension::manifest::Manifest;
+use tuna_extension::protocol::Event;
 
 const BINARY_ID: &str = "org.tuna.extensions.Development";
 
@@ -171,7 +172,7 @@ pub(super) struct Lease {
 }
 
 impl Lease {
-    fn new(stream: UnixStream) -> Self {
+    pub(super) fn new(stream: UnixStream) -> Self {
         Self {
             stream,
             watch: None,
@@ -214,6 +215,34 @@ impl Lease {
         bytes[PREFIX.len()..end].copy_from_slice(reason);
         bytes[end] = b'\n';
         let _ = self.send(&bytes[..=end]);
+    }
+
+    /// Tell the client what the shell answered hello with. Every line is
+    /// the shell's own, so nothing here needs bounding or cleaning.
+    pub(super) fn report_welcome(&self, id: &str, welcome: &Event) {
+        let Event::Welcome {
+            api,
+            granted,
+            features,
+        } = welcome
+        else {
+            return;
+        };
+        let list = |names: Vec<&str>| match names.as_slice() {
+            [] => "none".to_owned(),
+            names => names.join(", "),
+        };
+        let granted = list(granted.iter().map(|c| c.as_str()).collect());
+        let features = list(features.iter().map(String::as_str).collect());
+        // One send, so the extension's own stderr cannot split the lines.
+        let _ = self.send(
+            format!(
+                "tuna-shell-gtk: {id} started with extension API {api}\n\
+                 tuna-shell-gtk: capabilities: {granted}\n\
+                 tuna-shell-gtk: features: {features}\n"
+            )
+            .as_bytes(),
+        );
     }
 
     pub(super) fn stderr(&self) -> io::Result<Stdio> {

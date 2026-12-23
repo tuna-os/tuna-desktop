@@ -204,15 +204,21 @@ fn run_actual_helper_cases() {
         "result accepted while group descendant was alive"
     );
     retired(&mut helper);
-    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{descendant}/stat")) {
-        assert!(
-            stat.rsplit_once(')')
-                .unwrap()
-                .1
-                .trim_start()
-                .starts_with('Z'),
-            "owned descendant still alive"
-        );
+    // The kernel ends a killed process a moment after the signal is sent. The
+    // wait stays well below the fixture child's own 3 s alarm.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while let Ok(stat) = std::fs::read_to_string(format!("/proc/{descendant}/stat")) {
+        if stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .trim_start()
+            .starts_with('Z')
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "owned descendant still alive");
+        std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!format!("{:?}", AnswerText::new("first-secret".into())).contains("first-secret"));
     // The process remains alive while the creating thread terminates. Do not

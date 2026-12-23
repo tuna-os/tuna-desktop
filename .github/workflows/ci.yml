@@ -354,11 +354,11 @@ jobs:
       # the GTK shell needs GTK4/libadwaita dev files; the Xwayland
       # keyboard grab test spawns a real Xwayland.
       - &check-apt
-        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev pkg-config libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam-wrapper libpam0g-dev zstd libglib2.0-dev libglib2.0-bin libglib2.0-dev-bin python3-yaml dbus gsettings-desktop-schemas libegl1 libgl1-mesa-dri libgbm1 libxkbcommon-x11-dev xvfb xdotool ffmpeg python3-pil xwayland shellcheck
+        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev pkg-config libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam-wrapper libpam0g-dev zstd libglib2.0-dev libglib2.0-bin libglib2.0-dev-bin python3-yaml dbus gsettings-desktop-schemas libegl1 libgl1-mesa-dri libgbm1 libxkbcommon-x11-dev xvfb xdotool ffmpeg python3-pil xwayland shellcheck
       # The GTK shell (ADR 0006) links gtk4-layer-shell, which Ubuntu
       # 24.04 does not package.
       - &check-apt-meson
-        run: sudo apt-get install -y meson ninja-build libwayland-dev wayland-protocols
+        run: scripts/ci-apt-get install -y meson ninja-build libwayland-dev wayland-protocols
       # The candidate head can predate this helper. Load tooling and its
       # paired installer from the immutable revision that owns this workflow.
       - &check-tool-checkout
@@ -512,6 +512,8 @@ jobs:
       - run: python3 scripts/tests/test_ci_closed_pr_cleanup.py
       # The one automatic rerun of ci and its quarantine list (#2112).
       - run: python3 scripts/tests/test_ci_rerun.py
+      - run: python3 scripts/tests/test_ci_apt_get.py
+      - run: shellcheck scripts/ci-apt-get
       - run: python3 scripts/tests/test_ci_prepare_artifacts.py
       # The runner of ci.yml jobs on Pipelines-as-Code (.tekton/).
       - run: python3 scripts/tests/test_ci_pac_job.py
@@ -583,7 +585,7 @@ jobs:
       - name: Use sudo's own sudoers tools
         run: |
           if ! command -v cvtsudoers >/dev/null; then
-            [ -x /usr/bin/cvtsudoers.ws ] || sudo apt-get install -y sudo
+            [ -x /usr/bin/cvtsudoers.ws ] || scripts/ci-apt-get install -y sudo
             tools="$RUNNER_TEMP/sudoers-tools"
             mkdir -p "$tools"
             ln -sf /usr/bin/cvtsudoers.ws "$tools/cvtsudoers"
@@ -816,7 +818,7 @@ jobs:
       # Genuine Ubuntu26.04 distro packages, not /usr/local source libraries.
       # gettext (msgfmt) and locales for the installed greeter proof's
       # G-GREETER-I18N.
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk libgtk4-layer-shell-dev dpkg-dev gsettings-desktop-schemas build-essential desktop-file-utils gettext locales
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk libgtk4-layer-shell-dev dpkg-dev gsettings-desktop-schemas build-essential desktop-file-utils gettext locales
 
       - run: pkg-config --atleast-version=1.1 gtk4-layer-shell-0 && pkg-config --atleast-version=4.14 gtk4 && pkg-config --atleast-version=1.4 libadwaita-1 && pkg-config --atleast-version=4.4 gweather4
       - run: shellcheck -x scripts/tuna-journey scripts/tuna-nested scripts/tuna-release scripts/check-release-package scripts/check-deb-clean-install scripts/lib/tuna-introspect.sh scripts/lib/tuna-proof-session-launch scripts/ci-prepare-artifacts
@@ -937,7 +939,7 @@ jobs:
       # Genuine Ubuntu26.04 distro packages, not /usr/local source libraries.
       # gettext (msgfmt) and locales for the installed greeter proof's
       # G-GREETER-I18N.
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk libgtk4-layer-shell-dev dpkg-dev gsettings-desktop-schemas build-essential desktop-file-utils gettext locales
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk libgtk4-layer-shell-dev dpkg-dev gsettings-desktop-schemas build-essential desktop-file-utils gettext locales
       - uses: actions/download-artifact@v8.0.2
         with:
           name: tuna-deb
@@ -948,7 +950,7 @@ jobs:
           path: journey-companions
       - name: Install exact Debian-format candidate and isolated companion fixtures
         run: |
-          sudo apt-get install -y --no-install-recommends ./package-artifacts/*.deb
+          scripts/ci-apt-get install -y --no-install-recommends ./package-artifacts/*.deb
           mkdir -p package-artifacts/installed
           cp /etc/os-release package-artifacts/installed/os-release
           dpkg-query -W > package-artifacts/installed/dpkg-versions.txt
@@ -1399,12 +1401,12 @@ jobs:
           shared-key: rust-stable-${{ steps.cache-platform.outputs.distro }}
           save-if: "false"
       # libpam-wrapper: H-LOCK-HOTPLUG unlocks through a real PAM stack.
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config libwayland-dev wayland-protocols seatd kmod libpam-wrapper dbus libglib2.0-bin libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev python3-gi gir1.2-gtk-4.0 python3-evdev fonts-cantarell meson ninja-build
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config libwayland-dev wayland-protocols seatd kmod libpam-wrapper dbus libglib2.0-bin libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev python3-gi gir1.2-gtk-4.0 python3-evdev fonts-cantarell meson ninja-build
       # H-COLORD: the real colord, started by the harness on a private
       # system bus (as drm-smoke's D-COLORD does).
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y colord
+      - run: scripts/ci-apt-get install -y colord
       - name: PipeWire and the GNOME portal backend for H-CAST-REMOVED
-        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools xdg-desktop-portal-gnome
+        run: scripts/ci-apt-get install -y pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools xdg-desktop-portal-gnome
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with: *ci-tool-checkout
@@ -1489,13 +1491,13 @@ jobs:
             fi
           done
       - &desktop-apt
-        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libsecret-tools gnome-keyring fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk
+        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libsecret-tools gnome-keyring fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk
       # The Playwright venv tuna-app-content and tuna-scroll-proof drive
       # headed Chromium from; Playwright installs the browser and its
       # system libraries itself. Both proofs run once this setup passed.
       - name: Install the Playwright venv's Python
         id: desktop-deps
-        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y python3-venv
+        run: scripts/ci-apt-get install -y python3-venv
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with: *ci-tool-checkout
@@ -1564,7 +1566,7 @@ jobs:
       - name: Install the Accounts portal proof's sandbox
         id: accounts-deps
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
-        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal openssl
+        run: scripts/ci-apt-get install -y --no-install-recommends apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal openssl
       - name: Accounts portal with a sandboxed app
         if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
         timeout-minutes: 10
@@ -1636,7 +1638,12 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows super_shift_c_centers_the_focused_column_at_once -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows edge_focus_mode_aligns_the_focused_column_to_the_nearer_edge -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --lib strip_swipe::tests::edge_snap_focuses_the_column_it_aligned -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1; then
+            && cargo test --locked -p tuna-compositor --lib strip_swipe::tests::edge_snap_focuses_the_column_it_aligned -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows -- --exact \
+              client_resize::strip_window_rule_sets_the_width_of_matching_windows_only \
+              client_resize::strip_window_rule_zero_lets_only_the_matching_window_choose \
+              client_resize::strip_window_rule_matches_an_app_id_sent_before_the_first_commit > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
+            && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log"; then
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1649,10 +1656,12 @@ jobs:
             printf '%s\n' 'G-SCROLL-ANIMATIONS pass Scroll-mode animation settings time workspace switches, view and window motion under Reduced Motion' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-ANIMATIONS pass Scroll-mode settings time window open and close, with GNOME effects as the default and Reduced Motion fades only' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-WINDOW-RULES pass A window rule matched on app id or title sets the width of new columns, and other windows keep the default' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
+            cat "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" || true
             exit 1
           fi
       - name: Verify opt-in corner tiling
@@ -1719,8 +1728,9 @@ jobs:
             a_pin_survives_a_service_restart_over_the_bus \
             a_new_local_file_is_uploaded_and_synced_over_the_bus \
             a_web_address_is_returned_without_a_download_over_the_bus \
+            a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus \
             an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -1728,6 +1738,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-RESTART pass A pin survives a service restart and follows a remote update without a conflict copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-NEWFILE pass A new file saved in the drive folder is uploaded by a sync and is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without creating a file' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
             exit 1
@@ -1833,7 +1844,7 @@ jobs:
           tool: gtk4-layer-shell
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
       - name: Install controlled GTK build and private proof dependencies
-        run: sudo apt-get install -y --no-install-recommends quilt gettext sassc libvulkan-dev glslc libtiff-dev libjpeg-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev python3-gi gir1.2-gtk-4.0 dbus-x11 xauth
+        run: scripts/ci-apt-get install -y --no-install-recommends quilt gettext sassc libvulkan-dev glslc libtiff-dev libjpeg-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev python3-gi gir1.2-gtk-4.0 dbus-x11 xauth
       - uses: $/.github/actions/ci-tool
         with:
           tool: gtk4-atspi-root
@@ -1941,7 +1952,7 @@ jobs:
       # xdg-dbus-proxy (with libglib2.0-bin's gdbus) for the extension
       # sandbox's dbus-talk step.
       - &gtk-shell-apt
-        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak dbus-daemon xdg-dbus-proxy fonts-noto-cjk ibus-libpinyin gettext locales
+        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak dbus-daemon xdg-dbus-proxy fonts-noto-cjk ibus-libpinyin gettext locales
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with: *ci-tool-checkout
@@ -2325,7 +2336,7 @@ jobs:
       - name: Prove real colour screenshot and PipeWire consumers
         if: ${{ matrix.shard == 4 && !cancelled() }}
         run: |
-          sudo apt-get install -y gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
+          scripts/ci-apt-get install -y gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
           cargo build --locked -p tuna-compositor --bin tuna-compositor --example tuna-color-pixel-client --example tuna-color-cast-client
           /usr/bin/python3 scripts/tuna-color-capture-proof --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --artifacts gtk-shell-artifacts/colour
       # D-COLOR-ICC / D-COLOR-FEEDBACK: an ICC matrix-shaper description and
@@ -2509,6 +2520,15 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --shake-only --artifacts gtk-shell-artifacts/shake
+      # The opt-in extension broker (#1902): killing the real shell leaves
+      # the broker and the extension running, and the restarted shell shows
+      # and drives the extension's contribution again.
+      - name: Extensions survive a killed shell under the extension broker
+        if: ${{ matrix.shard == 3 && !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --extension-broker-only --artifacts gtk-shell-artifacts/extension-broker
       # GNOME 51's Airplane Mode and keyboard backlight tiles (P-PN-05,
       # #1038), emulated: real clicks against a gsd-rfkill and gsd-power
       # stand-in over UPower's KbdBacklight, each write read back from the
@@ -3140,7 +3160,7 @@ jobs:
           name: tuna-arch
           path: ${{ runner.temp }}/arch-package
       # python3-pil: niri-parity and blur-parity; jq: blur-parity.
-      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck python3-pil jq
+      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends podman zstd shellcheck python3-pil jq
       # The proofs mount it read-only.
       - name: Unpack the packaged candidate
         id: candidate
@@ -3932,10 +3952,13 @@ jobs:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix: ${{ fromJSON(needs.select-lanes.outputs.vm_matrix) }}
     runs-on: ubuntu-26.04
-    needs: [select-lanes, arch-package, gdm51-native-package]
+    # On a pull request the VM jobs start only after the three check jobs
+    # pass, so a commit that fails them spends no VM runner (#2055). Other
+    # events wait for those jobs too, but run whatever their result.
+    needs: [select-lanes, arch-package, gdm51-native-package, check, check-scripts, check-lint]
     # A core_apps_only dispatch selects the lane for the Core consumer's
     # jobs and skips this matrix.
-    if: ${{ !cancelled() && !inputs.core_apps_only && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
+    if: ${{ !cancelled() && !inputs.core_apps_only && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && (github.event_name != 'pull_request' || (needs.check.result == 'success' && needs.check-scripts.result == 'success' && needs.check-lint.result == 'success')) && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     # The lifecycle leg runs five boots plus the tour and all installed gates;
     # main run 51300784687 was cancelled before finishing.
     timeout-minutes: ${{ matrix.profile == 'lifecycle' && 90 || 60 }}
@@ -3984,18 +4007,18 @@ jobs:
           df -h / /mnt
       # qemu-system-modules-opengl holds QEMU's D-Bus display (ui-dbus.so),
       # which the app-integration boot uses for virtio-gpu output hotplug.
-      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin
+      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin
       - name: Install the owned virgl DEV launcher
         if: matrix.profile == 'colour'
         # libegl-mesa0 is only the Mesa vendor ICD; QEMU's gtk,gl=on display
         # loads libglvnd's libEGL.so.1 through libepoxy, which aborts without it.
         # xdotool sizes QEMU's full-screen window to the WM-less Xvfb screen.
-        run: sudo apt-get install -y --no-install-recommends qemu-system-gui xvfb xauth libgl1-mesa-dri libegl-mesa0 libegl1 xdotool
+        run: scripts/ci-apt-get install -y --no-install-recommends qemu-system-gui xvfb xauth libgl1-mesa-dri libegl-mesa0 libegl1 xdotool
       - name: Install the owned native protocol virgl launcher
         id: virgl-launcher
         if: matrix.profile == 'explicit-sync'
         run: |
-          sudo apt-get install -y --no-install-recommends libegl-mesa0 libegl1 libgl1-mesa-dri libgbm1
+          scripts/ci-apt-get install -y --no-install-recommends libegl-mesa0 libegl1 libgl1-mesa-dri libgbm1
           # egl-headless drives virglrenderer on the second virtio-gpu-gl-pci
           # device while std VGA keeps the QMP DisplaySurface; vgem provides
           # the host render node llvmpipe uses for EGL.
@@ -4015,7 +4038,7 @@ jobs:
         id: native-base
         if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         run: &vm-native-base |
-          sudo apt-get install -y --no-install-recommends skopeo
+          scripts/ci-apt-get install -y --no-install-recommends skopeo
           mkdir -p vm-lane-artifacts/native-base
           skopeo inspect --raw docker://ghcr.io/tuna-os/marlin:gnome > vm-lane-artifacts/native-base/index.json
           python3 - <<'PY'
@@ -4070,7 +4093,7 @@ jobs:
       - name: Verify the original paired reference base before building or booting
         if: matrix.profile == 'gnome-reference' || matrix.profile == 'tuna-reference'
         run: |
-          sudo apt-get install -y --no-install-recommends skopeo
+          scripts/ci-apt-get install -y --no-install-recommends skopeo
           mkdir -p vm-lane-artifacts/reference-base
           index=ghcr.io/tuna-os/marlin@sha256:29097ba660d6f9f7c35c2063b83cf7bbe830202a497852b9b1869bb84dfd6aa5
           platform=ghcr.io/tuna-os/marlin@sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e8636e44c3f
@@ -4442,6 +4465,8 @@ jobs:
             gate: V-SOUND-FEEDBACK
           - report: sound-profile
             gate: V-SOUND-PROFILE
+          - report: sound-balance
+            gate: V-SOUND-BALANCE
           - report: sound-profile-restart
             gate: V-SOUND-PROFILE-RESTART
     steps:
@@ -4532,8 +4557,8 @@ jobs:
   core-apps-image:
     name: native-core-apps-image
     runs-on: ubuntu-26.04
-    needs: [select-lanes, arch-package, gdm51-native-package]
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true' }}
+    needs: [select-lanes, arch-package, gdm51-native-package, check, check-scripts, check-lint]
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && (github.event_name != 'pull_request' || (needs.check.result == 'success' && needs.check-scripts.result == 'success' && needs.check-lint.result == 'success')) && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true' }}
     timeout-minutes: 45
     outputs:
       image_id: ${{ steps.image.outputs.image_id }}
@@ -4553,7 +4578,7 @@ jobs:
           path: gdm51-artifacts
       - name: Free disk for the image and its archive
         run: *vm-free-disk
-      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends zstd
+      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends zstd
       - uses: sigstore/cosign-installer@v4.1.4
         with:
           cosign-release: v3.1.6
@@ -4641,7 +4666,7 @@ jobs:
       - name: Free disk for the image and the raw disk
         run: *vm-free-disk
       # tesseract: Desktop.ime() reads the rendered preedit on the host.
-      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd tesseract-ocr tesseract-ocr-chi-sim
+      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd tesseract-ocr tesseract-ocr-chi-sim
       - uses: actions/download-artifact@v8.0.2
         with:
           name: native-core-apps-image
@@ -4974,6 +4999,7 @@ jobs:
             --assertions ledger-in/gtk-shell/color-filter/assertions.txt \
             --assertions ledger-in/gtk-shell/shake/assertions.txt \
             --assertions ledger-in/gtk-shell/airplane-kbd/assertions.txt \
+            --assertions ledger-in/gtk-shell/extension-broker/assertions.txt \
             --assertions ledger-in/gtk-shell/app-menu/assertions.txt \
             --assertions ledger-in/gtk-shell/window-attention/assertions.txt \
             --assertions ledger-in/gtk-shell/clipboard/assertions.txt \

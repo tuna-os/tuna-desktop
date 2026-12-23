@@ -56,6 +56,8 @@ tuna-shell-control = { path = "../shell-control-schema", version = "0.1.0" }
 # GDM's reauthentication channel: the lock screen's PAM runs in GDM's
 # session worker when GDM started the session, as GNOME Shell's does.
 tuna-gdm = { path = "../gdm", version = "0.1.0" }
+# The opt-in extension broker (ADR 0014): its supervisor, not its policy.
+tuna-extension = { path = "../extension", version = "0.1.0" }
 tuna-output = { path = "../output", version = "0.1.0" }
 tuna-background = { path = "../background", version = "0.1.0" }
 image.workspace = true
@@ -63,6 +65,8 @@ tempfile = "3"
 tuna-wallpaper = { path = "../wallpaper" }
 tuna-magnifier = { path = "../magnifier", version = "0.1.0" }
 serde_json.workspace = true
+# Window rules (#2007): linear-time, as clients choose the text matched.
+regex = "1"
 # Source identity must distinguish same-size edits with coalesced timestamps.
 sha2 = "0.11"
 rustix.workspace = true

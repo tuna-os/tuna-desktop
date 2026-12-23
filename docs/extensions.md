@@ -91,7 +91,8 @@ that has been revoked is refused, and the extension keeps running.
 Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 64 KiB (`crates/extension/src/protocol.rs`). The first request must be
 `hello` with `api` 1 and the manifest's `id`. The shell answers
-`welcome` with the capabilities granted now.
+`welcome` with the capabilities granted now and the
+[features](#features) it implements.
 
 | Extension to shell | Needs |
 |---|---|
@@ -108,7 +109,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 
 | Shell to extension | When |
 |---|---|
-| `welcome {api, granted, features}` | after hello; `features` names the API 1 additions this shell has (`menu-item-kinds`, `system-status`, `search-provider`), and an older shell sends none |
+| `welcome {api, granted, features}` | after hello; `features` names the API 1 additions this shell implements ([Features](#features)), and an older shell sends none |
 | `activate {key, active}` | an indicator or menu button was pressed, or a toggle switched (`active` is the requested state) |
 | `menu-item {key, item, value}` | a menu row was chosen; only rows the extension drew are ever reported. `value` comes only from a slider |
 | `notification-action {id, action}` | a button on a notification the extension sent was pressed; only actions it sent on that `id` are reported, and a dismissal reports nothing |
@@ -172,6 +173,32 @@ tooltip, as in GNOME: its label, or else its tooltip, is its accessible
 name. An area the shell doesn't know becomes `panel`, and so does every
 area on a shell that predates `area`.
 
+#### Features
+
+API 1 only grows, and a shell ignores a field it does not know. So
+`welcome` lists one stable name per addition the shell implements, and an
+extension picks a fallback when a name is missing
+(`Extension::supports(name)` in the Rust SDK). Shells from before the list
+send none, even for additions they have.
+
+| Feature | Covers | Added in |
+|---|---|---|
+| `menu-item-detail` | `detail` and `detail_icon` on menu rows | #1552 |
+| `panel-menu-placement` | `placement` on `set-panel-menu` | #1678 |
+| `indicator-area` | `area` on `set-indicator` | #1780 |
+| `notification-actions` | `id` and `actions` on `notify`, and the `notification-action` event | #1951 |
+| `menu-controls` | The row kinds `submenu`, `slider`, `segment` and `gauge`, `parent` and `value` on rows, and `value` on the `menu-item` event | #2048 |
+| `menu-item-copy` | `copy` on menu rows | #2048 |
+| `menu-item-show-applications` | `show_applications` on menu rows | #2048 |
+| `decorations` | `set-decoration` | #2048 |
+| `menu-item-kinds` | The row kinds `switch` and `progress`, and `subtitle` and `fraction` on rows | #2380 |
+| `system-status` | `subscribe` and `unsubscribe`, and the `status` event ([System status](#system-status)) | #2485 |
+| `search-provider` | The `search` and `activate-result` events, and `search-results` ([Answering searches](#answering-searches)) | #1911 |
+
+A new addition appends its name to `FEATURES` in
+`crates/extension/src/protocol.rs` and its row here; a unit test compares
+the two.
+
 ### Icons
 
 Icon names resolve in the user's icon theme first. An extension can
@@ -220,13 +247,13 @@ notification.
 
 `MenuItem::switch(id, label, on)`, `MenuItem::progress(id, label, fraction)`
 and `with_subtitle(text)` build the `menu-item-kinds` rows, and
-`Extension::has_feature` says whether the shell draws them:
+`Extension::supports` says whether the shell draws them:
 
 ```rust
 use tuna_extension::protocol::{MenuItem, FEATURE_MENU_ITEM_KINDS};
 
 let mut items = vec![MenuItem::action("open", "Open").with_subtitle("In a window")];
-if ext.has_feature(FEATURE_MENU_ITEM_KINDS) {
+if ext.supports(FEATURE_MENU_ITEM_KINDS) {
     items.push(MenuItem::switch("share", "Share", sharing));
     // `None` while the size is unknown.
     items.push(MenuItem::progress("copy", "Copying", Some(0.4)).with_subtitle("2 of 5"));
@@ -258,6 +285,15 @@ tuna-extensions dev ./org.example.Hello.toml
 The shell runs it for as long as the command is open. Rebuild the executable
 in place (an atomic rename over it works too) and the shell restarts that
 extension. The command streams the extension's raw stderr to your terminal.
+Each time the extension says hello, the shell adds its API version, the
+capabilities it granted and its [features](#features) to the same stream:
+
+```text
+tuna-shell-gtk: org.example.Hello started with extension API 1
+tuna-shell-gtk: capabilities: add-indicator
+tuna-shell-gtk: features: menu-item-detail, panel-menu-placement, …
+```
+
 If the extension crashes, the shell waits for the next rebuild instead of
 retrying automatically or spending the installed extension crash budget.
 Press Ctrl+C to stop the extension and remove its contributions and its
@@ -350,6 +386,20 @@ The breadcrumb is a heuristic. An unrelated shell crash inside an
 extension's 1.5 s window quarantines that extension for the session, and
 a crash that GTK defers past the window names nothing; the second crash
 then turns on safe mode.
+
+### Extensions that outlive the shell (opt-in)
+
+By default the shell runs every extension, so a shell restart restarts
+them all. With `TUNA_EXTENSION_BROKER=1` in the session's environment the
+compositor runs `tuna-extension-broker` beside the shell and the broker
+runs them instead ([ADR 0014](adr/0014-extension-broker-process.md)):
+after a shell crash the extensions keep running and the new shell draws
+what they show. While the broker is away their items stay in place,
+insensitive; when its restart budget is spent they go, and the Extensions
+window lists them as failed. The crash guard above still applies. This is
+a prototype: Restart for one extension, `tuna-extensions dev`, the reason
+an extension failed and picking up a replaced executable do not work in
+this mode yet.
 
 ### Process environment
 

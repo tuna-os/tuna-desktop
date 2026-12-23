@@ -18,6 +18,16 @@
         "reis"
       ],
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "The gdm51-native-package job reads its Arch image from the factory manifest at the pinned tunaos-packages commit. If a digest is ever written into ci.yml again, do not move it apart from that commit: that fails the job and skips marlin-vm (#365).",
+      "matchFileNames": [
+        ".github/workflows/ci.yml"
+      ],
+      "matchPackageNames": [
+        "docker.io/library/archlinux"
+      ],
+      "enabled": false
     }
   ],
   "customManagers": [
