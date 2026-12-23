@@ -329,6 +329,16 @@
         new column would open, or part of the column it would join.
       </description>
     </key>
+    <key name="move-leaves-layout" type="b">
+      <default>false</default>
+      <summary>Take a moved window out of the scrolling layout</summary>
+      <description>
+        During a scroll-mode window move the window leaves the strip and
+        the other columns close up, as in niri. When off, the window keeps
+        its place in the strip until it is dropped. A change applies from
+        the next move.
+      </description>
+    </key>
     <key name="keep-named-workspaces" type="b">
       <default>false</default>
       <summary>Keep named workspaces in the scrolling layout</summary>

@@ -820,6 +820,7 @@ enum PointerGrab {
         owner: StripPointer,
         pointer_start: Point<f64, Logical>,
         geometry_start: Rectangle<i32, Logical>,
+        slot: StripSlot,
     },
     StripResize {
         owner: StripPointer,
@@ -861,8 +862,21 @@ struct StripPointer {
     offset: f64,
 }
 
+/// The dragged window's place in the strip during a strip move, by
+/// `move-leaves-layout` when the move started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StripSlot {
+    /// Kept until the drop.
+    Reserved,
+    /// Given up once the pointer has gone [`STRIP_TOUCH_THRESHOLD`].
+    Leaving,
+    /// Given up: the strip is laid out without the window.
+    Left,
+}
+
 /// Travel before a finger with the window-action modifier held on a strip
-/// window scrolls the view or moves the window (logical pixels).
+/// window scrolls the view or moves the window, and before a moved window
+/// leaves the layout under `move-leaves-layout` (logical pixels).
 const STRIP_TOUCH_THRESHOLD: f64 = 8.0;
 
 /// A finger put down on a strip window with the window-action modifier
@@ -1230,6 +1244,9 @@ pub struct WindowManager {
     /// Whether a strip move shows where it would drop
     /// (`org.tuna.shell.strip insert-hint`).
     insert_hint: bool,
+    /// Whether a strip move takes its window out of the layout until the
+    /// drop (`org.tuna.shell.strip move-leaves-layout`).
+    move_leaves_layout: bool,
     /// How many leading workspaces dynamic compaction keeps in scroll mode
     /// (`org.tuna.shell.strip keep-named-workspaces`).
     kept_workspaces: u32,
@@ -1663,6 +1680,7 @@ impl WindowManager {
             strip_struts: StripStruts::default(),
             strip_presets: Self::STRIP_PRESETS.to_vec(),
             insert_hint: true,
+            move_leaves_layout: false,
             kept_workspaces: 0,
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
             strip_hover_max_scroll: 0.0,
@@ -2863,6 +2881,7 @@ impl WindowManager {
             owner,
             pointer_start,
             geometry_start,
+            ..
         }) = self.grab
         {
             if id == owner.id {
@@ -2939,12 +2958,18 @@ impl WindowManager {
                 geometry = animation.value();
                 geometry.loc.x = self.strip_drawn_x(id, geometry.loc.x);
             } else {
-                geometry.loc.x = geometry
-                    .loc
-                    .x
-                    .saturating_add((self.strip_offset() - self.strip_shown).round() as i32);
+                geometry = self.strip_view_shifted(geometry);
             }
         }
+        geometry
+    }
+
+    /// `geometry` moved by how far the drawn strip view is behind.
+    fn strip_view_shifted(&self, mut geometry: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        geometry.loc.x = geometry
+            .loc
+            .x
+            .saturating_add((self.strip_offset() - self.strip_shown).round() as i32);
         geometry
     }
 
@@ -5449,24 +5474,18 @@ impl WindowManager {
     /// `insert_position`, aiming at the middle of a gap): the closest
     /// column boundary — a column's left edge, or the gap past its
     /// right edge — unless the pointer is over a column and nearer one
-    /// of its window boundaries, which inserts into that column. The
-    /// lifted slot stays reserved, so both sides of it name the slot the
-    /// window came from.
+    /// of its window boundaries, which inserts into that column. A slot
+    /// that stays reserved has two sides, which both name it; once the
+    /// window has `left` it, the columns count where they close up to.
     fn strip_insert_target(
         &self,
         root: u64,
         at: Point<f64, Logical>,
+        left: bool,
     ) -> (Vec<(u64, Vec<u64>)>, StripInsert) {
         let gap = f64::from(self.strip_gap);
-        let columns = self.strip_active_columns();
-        let remaining: Vec<(u64, Vec<u64>)> = columns
-            .into_iter()
-            .filter_map(|(column, members)| {
-                let members: Vec<u64> = members.into_iter().filter(|id| *id != root).collect();
-                (!members.is_empty()).then_some((column, members))
-            })
-            .collect();
-        let drawn = |id: u64| self.geometry(id).map(|g| self.strip_shifted(id, g));
+        let remaining = Self::strip_columns_without(self.strip_active_columns(), root);
+        let drawn = |id: u64| self.strip_drop_rect(id, left);
         let x = at.x + gap / 2.0;
         let y = at.y + gap / 2.0;
         let closest = |best: &mut Option<(f64, usize)>, edge: f64, at: f64, slot: usize| {
@@ -5514,6 +5533,18 @@ impl WindowManager {
         (remaining, into.unwrap_or(StripInsert::Column(slot)))
     }
 
+    /// Where a drop finds strip window `id`: where it is drawn, or, in a
+    /// strip that closes up behind the dragged window, where it will be
+    /// once its spring settles.
+    fn strip_drop_rect(&self, id: u64, closing_up: bool) -> Option<Rectangle<i32, Logical>> {
+        let geometry = self.geometry(id)?;
+        if closing_up {
+            Some(self.strip_view_shifted(geometry))
+        } else {
+            Some(self.strip_shifted(id, geometry))
+        }
+    }
+
     /// Where a strip move would drop, as niri draws it
     /// (`insert_hint_area`): 300px across the gap a new column would
     /// take, or beside the first or last column, at least half of it on
@@ -5527,8 +5558,9 @@ impl WindowManager {
         const SIZE: i32 = 300;
         let gap = self.strip_gap;
         let area = self.strip_area(owner.work);
-        let (columns, insert) = self.strip_insert_target(owner.id, self.grab_point());
-        let drawn = |id: &u64| self.geometry(*id).map(|g| self.shifted(*id, g));
+        let left = self.strip_left_window().is_some();
+        let (columns, insert) = self.strip_insert_target(owner.id, self.grab_point(), left);
+        let drawn = |id: &u64| self.strip_drop_rect(*id, left);
         match insert {
             StripInsert::Tile { column, tile } => {
                 let (column, members) = columns.get(column)?;
@@ -5582,20 +5614,24 @@ impl WindowManager {
     /// a new column, keeping its column (and width) unless it shared
     /// one, whose width it then takes along; or as a window of an
     /// existing column, which keeps that column's width. Its floating
-    /// dialogs follow it.
+    /// dialogs follow it. A window that `left` the layout and comes back
+    /// to its own place gets its height and the view back too.
     fn commit_strip_move(
         &mut self,
         state: &mut State,
         owner: StripPointer,
         at: Point<f64, Logical>,
+        left: bool,
     ) {
-        let (mut columns, insert) = self.strip_insert_target(owner.id, at);
+        let (mut columns, insert) = self.strip_insert_target(owner.id, at, left);
         let before = self.strip_columns_on(owner.workspace);
         match insert {
             StripInsert::Tile { column, tile } => {
                 let members = &mut columns[column].1;
                 members.insert(tile.min(members.len()), owner.id);
-                self.set_strip_height(owner.id, TileHeight::AUTO);
+                if !left || columns != before {
+                    self.set_strip_height(owner.id, TileHeight::AUTO);
+                }
             }
             StripInsert::Column(slot) => {
                 if let Some(own) = self.windows.get(&owner.id).map(|w| w.strip_column) {
@@ -5611,6 +5647,9 @@ impl WindowManager {
                     columns.insert(slot, (column, vec![owner.id]));
                 }
             }
+        }
+        if left && columns == before {
+            self.set_strip_offset(owner.offset);
         }
         if self.write_strip_columns(owner.workspace, columns) {
             self.follow_focus(state);
@@ -5774,6 +5813,11 @@ impl WindowManager {
                     owner,
                     pointer_start: pointer,
                     geometry_start,
+                    slot: if self.move_leaves_layout {
+                        StripSlot::Leaving
+                    } else {
+                        StripSlot::Reserved
+                    },
                 });
             }
             return;
@@ -6252,7 +6296,13 @@ impl WindowManager {
             }
         }
         match grab {
-            PointerGrab::StripMove { .. } => self.observe_strip_edge(),
+            PointerGrab::StripMove { pointer_start, .. } => {
+                let travel = (pos.x - pointer_start.x).hypot(pos.y - pointer_start.y);
+                if travel >= STRIP_TOUCH_THRESHOLD {
+                    self.leave_strip_slot(state);
+                }
+                self.observe_strip_edge();
+            }
             PointerGrab::StripResize {
                 owner,
                 edges,
@@ -6370,6 +6420,17 @@ impl WindowManager {
         true
     }
 
+    /// Close the strip up behind the dragged window, if its move takes it
+    /// out of the layout and has not yet.
+    fn leave_strip_slot(&mut self, state: &mut State) {
+        if let Some(PointerGrab::StripMove { slot, .. }) = self.grab.as_mut() {
+            if *slot == StripSlot::Leaving {
+                *slot = StripSlot::Left;
+                self.relayout_strip(state);
+            }
+        }
+    }
+
     /// End the grab on button release. A move dropped at the top edge
     /// maximizes; at a side edge it tiles that half (GNOME snapping); on a
     /// Mosaic slot or miniature it takes that slot or swaps with that window,
@@ -6396,8 +6457,8 @@ impl WindowManager {
                 self.cancel_strip_pointer(state);
                 return;
             }
-            if let PointerGrab::StripMove { .. } = grab {
-                self.commit_strip_move(state, owner, point);
+            if let PointerGrab::StripMove { slot, .. } = grab {
+                self.commit_strip_move(state, owner, point, slot == StripSlot::Left);
             } else {
                 // Direct resize no longer owns the viewport. Re-enter the
                 // usual minimal focus-follow and configure path on release.
@@ -9555,6 +9616,42 @@ impl WindowManager {
         self.strip_columns_on(self.model.active_workspace())
     }
 
+    /// The window a strip move has taken out of the layout
+    /// (`move-leaves-layout`). It is still a member of its column, which
+    /// a cancelled move needs back.
+    fn strip_left_window(&self) -> Option<u64> {
+        match self.grab? {
+            PointerGrab::StripMove {
+                owner,
+                slot: StripSlot::Left,
+                ..
+            } => Some(owner.id),
+            _ => None,
+        }
+    }
+
+    /// `columns` without window `id`, nor its column if it was alone.
+    fn strip_columns_without(columns: Vec<(u64, Vec<u64>)>, id: u64) -> Vec<(u64, Vec<u64>)> {
+        columns
+            .into_iter()
+            .filter_map(|(column, mut members)| {
+                members.retain(|member| *member != id);
+                (!members.is_empty()).then_some((column, members))
+            })
+            .collect()
+    }
+
+    /// `workspace`'s columns as they are laid out and shown: all of them
+    /// ([`strip_columns_on`](Self::strip_columns_on)), less a window that
+    /// has left the layout.
+    fn strip_laid_out_columns(&self, workspace: u32) -> Vec<(u64, Vec<u64>)> {
+        let columns = self.strip_columns_on(workspace);
+        match self.strip_left_window() {
+            Some(id) => Self::strip_columns_without(columns, id),
+            None => columns,
+        }
+    }
+
     /// `id`'s column index and its index inside that column.
     fn strip_locate(columns: &[(u64, Vec<u64>)], id: u64) -> Option<(usize, usize)> {
         columns
@@ -9607,7 +9704,11 @@ impl WindowManager {
     /// past the right edge overflow; the strip never squeezes.
     fn strip_layout(&self, state: &State, workspace: u32) -> Vec<StripColumnLayout> {
         let work = self.strip_work_area(state);
-        let columns = self.strip_columns_on(workspace);
+        let columns = self.strip_laid_out_columns(workspace);
+        let left_column = self
+            .strip_left_window()
+            .and_then(|id| self.windows.get(&id))
+            .map(|window| window.strip_column);
         let Some(first) = columns.first().and_then(|(_, members)| members.first()) else {
             return Vec::new();
         };
@@ -9627,7 +9728,10 @@ impl WindowManager {
                 let full = self.strip_tile_heights(&members[..1], work.size.h, true)[0];
                 vec![full; members.len()]
             } else {
-                self.strip_tile_heights(&members, work.size.h, false)
+                // The last window left in the dragged one's column fills
+                // it, whatever height it had beside it.
+                let alone = members.len() == 1 && left_column == Some(column);
+                self.strip_tile_heights(&members, work.size.h, alone)
             };
             let mut y = work.loc.y + self.strip_gap;
             let tiles = members
@@ -9717,8 +9821,8 @@ impl WindowManager {
     /// less the view.
     fn strip_max_offset(&self, state: &State) -> f64 {
         let work = self.strip_work_area(state);
-        let total =
-            self.strip_total(&self.strip_active_columns(), work.size.w) + 2 * self.strip_gap;
+        let columns = self.strip_laid_out_columns(self.model.active_workspace());
+        let total = self.strip_total(&columns, work.size.w) + 2 * self.strip_gap;
         (total - work.size.w).max(0) as f64
     }
 
@@ -10001,6 +10105,13 @@ impl WindowManager {
         std::mem::replace(&mut self.insert_hint, on) != on
     }
 
+    /// Apply `org.tuna.shell.strip move-leaves-layout`: whether the strip
+    /// closes up behind a dragged window, as in niri. A move under way
+    /// keeps the choice it started with. Returns whether it changed.
+    pub fn set_move_leaves_layout(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.move_leaves_layout, on) != on
+    }
+
     /// Keep the first `count` workspaces while in scroll mode with dynamic
     /// workspaces (`org.tuna.shell.strip keep-named-workspaces`), from the
     /// next [`Self::reconcile_dynamic_workspaces`]. Returns whether it
@@ -10213,7 +10324,7 @@ impl WindowManager {
     fn strip_edge_max(&self, work: Rectangle<i32, Logical>) -> f64 {
         let work = self.strip_area(work);
         let extent = self
-            .strip_active_columns()
+            .strip_laid_out_columns(self.model.active_workspace())
             .into_iter()
             .fold(0i64, |extent, (_, members)| {
                 extent
@@ -11775,6 +11886,13 @@ impl WindowManager {
                 Some(window) => Self::fullscreen_area(state, window.geometry),
                 None => return false,
             },
+            // Out of the layout, under the pointer: it stays as it is.
+            WindowLayout::Strip if self.strip_left_window() == Some(id) => {
+                match self.windows.get(&id) {
+                    Some(window) => window.geometry,
+                    None => return false,
+                }
+            }
             WindowLayout::Strip => self.strip_column_area(state, id),
         };
         let Some(window) = self.windows.get_mut(&id) else {
@@ -14531,7 +14649,7 @@ impl WindowManager {
             .collect();
         let mut tabs = Vec::new();
         for workspace in self.model.workspaces() {
-            for (column, members) in self.strip_columns_on(*workspace) {
+            for (column, members) in self.strip_laid_out_columns(*workspace) {
                 if members.len() < 2 || !self.strip_tabbed.contains(&column) {
                     continue;
                 }
@@ -14615,7 +14733,7 @@ impl WindowManager {
         self.model
             .workspaces()
             .iter()
-            .flat_map(|workspace| self.strip_columns_on(*workspace))
+            .flat_map(|workspace| self.strip_laid_out_columns(*workspace))
             .filter(|(column, members)| members.len() > 1 && self.strip_tabbed.contains(column))
             .flat_map(|(_, members)| {
                 let active = self.tab_active(&members);

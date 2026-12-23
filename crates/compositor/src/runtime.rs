@@ -8887,6 +8887,9 @@ impl Runtime {
                 {
                     self.active_at = now;
                 }
+                // Read when the next strip move starts: nothing to redraw.
+                self.manager
+                    .set_move_leaves_layout(strip.move_leaves_layout.unwrap_or(false));
                 // The next tick reconciles the workspaces.
                 if self.manager.set_kept_workspaces(raw.kept_workspaces()) {
                     self.active_at = now;

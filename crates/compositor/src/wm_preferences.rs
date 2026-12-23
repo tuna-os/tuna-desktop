@@ -67,6 +67,7 @@ const KEY_STRUT_TOP: &str = "strut-top";
 const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_MOVE_LEAVES_LAYOUT: &str = "move-leaves-layout";
 const KEY_KEEP_NAMED_WORKSPACES: &str = "keep-named-workspaces";
 const KEY_SELECTION_BORDER_SIZE: &str = "selection-border-size";
 const KEY_SELECTION_BORDER_RADIUS: &str = "selection-border-radius";
@@ -248,6 +249,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) preset_column_widths: Option<Vec<f64>>,
     /// `insert-hint`; `None` when the schema lacks it.
     pub(crate) insert_hint: Option<bool>,
+    /// `move-leaves-layout`; `None` when the schema lacks it.
+    pub(crate) move_leaves_layout: Option<bool>,
     /// `keep-named-workspaces`; `None` when the schema lacks it.
     pub(crate) keep_named_workspaces: Option<bool>,
     /// `default-column-width`; `None` when the schema lacks it.
@@ -729,6 +732,8 @@ struct GioReader {
     strip_presets: bool,
     /// Whether `strip` has `insert-hint` (a boolean).
     strip_insert_hint: bool,
+    /// Whether `strip` has `move-leaves-layout` (a boolean).
+    strip_move_leaves_layout: bool,
     /// Whether `strip` has `keep-named-workspaces` (a boolean).
     strip_keep_named: bool,
     /// Whether `strip` has `default-column-width` (a double).
@@ -948,6 +953,8 @@ impl GioReader {
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
         self.strip_insert_hint = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_INSERT_HINT, "b")]));
+        self.strip_move_leaves_layout = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_MOVE_LEAVES_LAYOUT, "b")]));
         self.strip_keep_named = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_KEEP_NAMED_WORKSPACES, "b")]));
@@ -1028,6 +1035,7 @@ impl GioReader {
             strip_struts: false,
             strip_presets: false,
             strip_insert_hint: false,
+            strip_move_leaves_layout: false,
             strip_keep_named: false,
             strip_default_width: false,
             strip_hover_max_scroll: false,
@@ -1061,6 +1069,11 @@ impl NativeReader for GioReader {
                 strip
                     .set_boolean(KEY_INSERT_HINT, false)
                     .expect("set the insert-hint fixture");
+            }
+            if self.strip_move_leaves_layout {
+                strip
+                    .set_boolean(KEY_MOVE_LEAVES_LAYOUT, true)
+                    .expect("set the move-leaves-layout fixture");
             }
             if self.strip_presets {
                 strip
@@ -1268,6 +1281,16 @@ impl NativeReader for GioReader {
                     Some(
                         strip
                             .value(KEY_INSERT_HINT)
+                            .get::<bool>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                move_leaves_layout: if self.strip_move_leaves_layout {
+                    Some(
+                        strip
+                            .value(KEY_MOVE_LEAVES_LAYOUT)
                             .get::<bool>()
                             .ok_or_else(error)?,
                     )
@@ -1548,6 +1571,7 @@ mod tests {
         <key name='gaps' type='i'><default>16</default></key>\
         <key name='preset-column-widths' type='ad'><default>[0.3333333333, 0.5, 0.6666666667]</default></key>\
         <key name='insert-hint' type='b'><default>true</default></key>\
+        <key name='move-leaves-layout' type='b'><default>false</default></key>\
         <key name='default-column-width' type='d'><range min='0.0' max='1.0'/><default>0.5</default></key>\
         <key name='focus-follows-mouse-max-scroll' type='d'><range min='0.0' max='1.0'/><default>0.0</default></key>\
         </schema>";
@@ -1694,6 +1718,13 @@ mod tests {
             first
                 .strip
                 .as_ref()
+                .and_then(|strip| strip.move_leaves_layout),
+            Some(false)
+        );
+        assert_eq!(
+            first
+                .strip
+                .as_ref()
                 .and_then(|strip| strip.preset_column_widths.as_deref()),
             Some([0.3333333333, 0.5, 0.6666666667].as_slice())
         );
@@ -1767,6 +1798,13 @@ mod tests {
             changed
                 .strip
                 .as_ref()
+                .and_then(|strip| strip.move_leaves_layout),
+            Some(true)
+        );
+        assert_eq!(
+            changed
+                .strip
+                .as_ref()
                 .and_then(|strip| strip.preset_column_widths.as_deref()),
             Some([0.25, 0.5, 0.75].as_slice())
         );
@@ -1793,7 +1831,7 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 31] = [
+        const CHANGES: [(&str, &str); 32] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_SELECTION_BORDER_SIZE, "14"),
             (KEY_SELECTION_BORDER_RADIUS, "0"),
@@ -1812,6 +1850,7 @@ mod tests {
             (KEY_STRUT_BOTTOM, "30"),
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
             (KEY_INSERT_HINT, "false"),
+            (KEY_MOVE_LEAVES_LAYOUT, "true"),
             (KEY_KEEP_NAMED_WORKSPACES, "true"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
             (KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "0.25"),
