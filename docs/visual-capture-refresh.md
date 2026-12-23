@@ -76,7 +76,8 @@ video or manifest outside the inventory still validates the removed source path.
 The result enters an ordinary media-refresh PR and the existing full CI,
 never a direct-main commit or a gate/publication bypass. Newer main source
 makes an older promotion stale instead of allowing it to overwrite current
-media. A subsequent successful main CI is still required before claiming
+media. A run that starts after main has moved on skips the refresh with a
+notice. A subsequent successful main CI is still required before claiming
 current merged qualification. Generated-media-only evolution does not create
 an endless refresh-commit loop and never manufactures a latest source SHA:
 the actual captured commit, run, image and package remain recorded.
