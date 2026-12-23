@@ -13493,6 +13493,40 @@ fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
         "the dialog moved with its parent"
     );
 
+    // From the keyboard the dialog stands for its parent (#2034): alpha is
+    // the first of the two, so beta's neighbour is on its left or above.
+    let place = |f: &Fixture, id| f.manager.geometry(id).unwrap().loc;
+    let (alpha, beta) = (place(&f, f.id_a), place(&f, f.id_b));
+    let arrow = if alpha.x < beta.x {
+        ARROW_LEFT_KEYCODE
+    } else {
+        ARROW_UP_KEYCODE
+    };
+    let chord = |f: &mut Fixture, keys: &[u32]| {
+        for key in keys {
+            press(&mut f.manager, &mut f.comp, *key);
+        }
+        for key in keys.iter().rev() {
+            release(&mut f.manager, &mut f.comp, *key);
+        }
+        f.manager.reconcile(&mut f.comp.state);
+    };
+    assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
+    let swap = [
+        SUPER_LEFT_KEYCODE,
+        CTRL_LEFT_KEYCODE,
+        SHIFT_LEFT_KEYCODE,
+        arrow,
+    ];
+    chord(&mut f, &swap);
+    let swapped = place(&f, f.id_b);
+    assert!(
+        swapped.x < beta.x || swapped.y < beta.y,
+        "beta did not move"
+    );
+    assert_eq!(place(&f, dialog) - dialog_after, swapped - beta);
+    assert_eq!(f.manager.model().focused(), Some(dialog));
+
     // Under `new-workspace` the dialog goes along to its parent's own
     // workspace and back, and keeps focus (#2177).
     f.manager.set_mosaic_overflow(MosaicOverflow::NewWorkspace);
@@ -15341,6 +15375,315 @@ fn take_mode_drops_in_place_and_clears_on_mode_change() {
     assert_eq!(f.manager.taken_windows().len(), 1);
     assert!(f.manager.set_scroll(&mut f.comp.state, false));
     assert!(f.manager.taken_windows().is_empty());
+}
+
+/// Mosaic (#2034): Super+Ctrl+arrows focus the neighbouring window, with
+/// Shift they swap the focused window with it.
+#[test]
+fn mosaic_arrow_chords_focus_and_swap_neighbours() {
+    let mut f = three_windows();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    for id in [a, b, c] {
+        assert!(f.manager.resize_window(id, 600, 300));
+    }
+    // A shell owns GNOME's window keys, as in a session.
+    f.manager
+        .set_accelerators(vec![tuna_shell_control::Accelerator {
+            action: 1,
+            keysym: 0xff51,
+            mods: tuna_shell_control::MOD_LOGO,
+            modes: tuna_shell_control::MODE_NORMAL,
+        }]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    let chord = |f: &mut ThreeFixture, keys: &[u32]| {
+        let keys = [&[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE], keys].concat();
+        chord3(f, &keys);
+        f.manager.reconcile(&mut f.comp.state);
+    };
+
+    // Off: nothing moves, neither focus nor windows.
+    let floating = rects3(&f);
+    for arrow in [
+        ARROW_LEFT_KEYCODE,
+        ARROW_RIGHT_KEYCODE,
+        ARROW_UP_KEYCODE,
+        ARROW_DOWN_KEYCODE,
+    ] {
+        chord(&mut f, &[arrow]);
+        chord(&mut f, &[SHIFT_LEFT_KEYCODE, arrow]);
+    }
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert_eq!(rects3(&f), floating);
+
+    // On: a alone on the top row, b and c below it.
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let [top, left, right] = rects3(&f);
+    assert!(top.loc.y < left.loc.y && left.loc.y == right.loc.y && left.loc.x < right.loc.x);
+    for (arrow, focused) in [
+        (ARROW_RIGHT_KEYCODE, c),
+        (ARROW_RIGHT_KEYCODE, c), // the edge: focus stays
+        (ARROW_LEFT_KEYCODE, b),
+        (ARROW_UP_KEYCODE, a),
+        (ARROW_DOWN_KEYCODE, b),
+    ] {
+        chord(&mut f, &[arrow]);
+        assert_eq!(f.manager.model().focused(), Some(focused), "{arrow}");
+    }
+    assert_eq!(rects3(&f), [top, left, right], "focus moves no window");
+
+    // Shift: b changes places with c, then with a, and keeps the focus.
+    chord(&mut f, &[SHIFT_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE]);
+    assert_eq!(rects3(&f), [top, right, left]);
+    chord(&mut f, &[SHIFT_LEFT_KEYCODE, ARROW_UP_KEYCODE]);
+    assert_eq!(rects3(&f), [right, top, left]);
+    chord(&mut f, &[SHIFT_LEFT_KEYCODE, ARROW_UP_KEYCODE]);
+    assert_eq!(rects3(&f), [right, top, left], "the edge: nothing moves");
+    assert_eq!(f.manager.model().focused(), Some(b));
+
+    // Under a maximized window the arrangement is held.
+    assert!(f.manager.set_maximized(&mut f.comp.state, b, true));
+    chord(&mut f, &[ARROW_DOWN_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert!(f.manager.set_maximized(&mut f.comp.state, b, false));
+    f.manager.reconcile(&mut f.comp.state);
+
+    // A chord the user bound in the shell stays the shell's.
+    f.manager
+        .set_accelerators(vec![tuna_shell_control::Accelerator {
+            action: 7,
+            keysym: 0xff54,
+            mods: tuna_shell_control::MOD_LOGO | tuna_shell_control::MOD_CTRL,
+            modes: tuna_shell_control::MODE_NORMAL,
+        }]);
+    f.manager.take_accelerators_fired();
+    chord(&mut f, &[ARROW_DOWN_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert_eq!(f.manager.take_accelerators_fired().len(), 1);
+}
+
+/// Mosaic (#2034, #2036): the arrows work on the layout of the output the
+/// focused window is on, not only the primary's.
+#[test]
+fn mosaic_arrow_chords_work_on_a_secondary_output() {
+    use tuna_shell_control::Direction;
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let (a, b) = (f.id_a, f.id_b);
+    assert!(f.manager.resize_window(a, 400, 300));
+    assert!(f.manager.resize_window(b, 300, 250));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    mosaic_move_to(&mut f, b, Direction::Right);
+    mosaic_move_to(&mut f, a, Direction::Right);
+    let tiled = |f: &Fixture| f.manager.mosaic_summary()["outputs"]["secondary"]["tiled"].clone();
+    assert_eq!(tiled(&f), serde_json::json!([b, a]));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+
+    let place = |f: &Fixture, id| f.manager.geometry(id).unwrap().loc;
+    let before = place(&f, a);
+    let arrow = if place(&f, b).x < before.x {
+        ARROW_LEFT_KEYCODE
+    } else {
+        ARROW_UP_KEYCODE
+    };
+    let chord = |f: &mut Fixture, keys: &[u32]| {
+        let keys = [&[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE], keys].concat();
+        for key in &keys {
+            press(&mut f.manager, &mut f.comp, *key);
+        }
+        for key in keys.iter().rev() {
+            release(&mut f.manager, &mut f.comp, *key);
+        }
+        f.manager.reconcile(&mut f.comp.state);
+    };
+    chord(&mut f, &[arrow]);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    chord(&mut f, &[SHIFT_LEFT_KEYCODE, arrow]);
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert_eq!(tiled(&f), serde_json::json!([a, b]));
+    let after = place(&f, a);
+    assert!(after.x < before.x || after.y < before.y, "a did not move");
+}
+
+/// Mosaic (#2034, #2037): a swap keeps the recency ranks of the layout it
+/// started from, though the focus has moved since: no window changes size.
+#[test]
+fn mosaic_arrow_chords_swap_shrunk_windows_at_their_sizes() {
+    let mut f = layout_windows();
+    let (a, b) = (f.id_a, f.id_b);
+    assert!(f.manager.resize_window(a, 800, 600));
+    assert!(f.manager.resize_window(b, 800, 600));
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let rects = |f: &Fixture| [a, b].map(|id| f.manager.geometry(id).unwrap());
+    let chord = |f: &mut Fixture, keys: &[u32]| {
+        let keys = [&[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE], keys].concat();
+        for key in &keys {
+            press(&mut f.manager, &mut f.comp, *key);
+        }
+        for key in keys.iter().rev() {
+            release(&mut f.manager, &mut f.comp, *key);
+        }
+        f.manager.reconcile(&mut f.comp.state);
+    };
+
+    // Side by side, only b, the less recently used, is shrunk.
+    let before = rects(&f);
+    assert_eq!((before[0].size.w, before[0].size.h), (800, 600));
+    assert_eq!((before[1].size.w, before[1].size.h), (448, 312));
+    assert!(before[0].loc.x < before[1].loc.x);
+    chord(&mut f, &[ARROW_RIGHT_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert_eq!(rects(&f), before, "focus moves no window");
+
+    chord(&mut f, &[SHIFT_LEFT_KEYCODE, ARROW_LEFT_KEYCODE]);
+    let after = rects(&f);
+    assert_eq!(after.map(|r| r.size), before.map(|r| r.size));
+    assert!(after[1].loc.x < before[1].loc.x, "b did not move left");
+    assert!(after[1].loc.x < after[0].loc.x, "b is not left of a");
+    assert_eq!(f.manager.model().focused(), Some(b));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], serde_json::json!([b, a]), "{summary}");
+    assert_eq!(summary["overflow"], serde_json::json!([]), "{summary}");
+}
+
+/// Mosaic (#2034): the arrows lead from an overflowing window back into
+/// the arrangement, and never swap it.
+#[test]
+fn mosaic_arrow_chords_leave_an_overflowing_window() {
+    let mut f = mosaic_overflowing(MosaicOverflow::Transient);
+    assert_eq!(
+        f.manager.mosaic_summary()["overflow"],
+        serde_json::json!([f.id_b])
+    );
+    // Moved aside, alpha lies to its left.
+    assert!(f.manager.move_window(f.id_b, 270, 60));
+    f.manager.reconcile(&mut f.comp.state);
+    let before = f.manager.geometry(f.id_b);
+    for keys in [
+        &[SHIFT_LEFT_KEYCODE, ARROW_LEFT_KEYCODE][..],
+        &[ARROW_RIGHT_KEYCODE][..],
+        &[ARROW_LEFT_KEYCODE][..],
+    ] {
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+        assert_eq!(f.manager.geometry(f.id_b), before);
+        let all = [&[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE], keys].concat();
+        for key in &all {
+            press(&mut f.manager, &mut f.comp, *key);
+        }
+        for key in all.iter().rev() {
+            release(&mut f.manager, &mut f.comp, *key);
+        }
+        f.manager.reconcile(&mut f.comp.state);
+    }
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+}
+
+/// Mosaic (#2034): where focus follows the pointer, a swap that puts the
+/// neighbour under the resting pointer leaves the focus with the window it
+/// moved, so the chord repeats on that window. The pointer takes the focus
+/// again once it moves on.
+#[test]
+fn mosaic_arrow_chords_swap_keeps_the_focus_under_a_resting_pointer() {
+    for mode in [FocusMode::Sloppy, FocusMode::Mouse] {
+        for rest in [false, true] {
+            let mut f = three_windows();
+            let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+            for id in [a, b, c] {
+                assert!(f.manager.resize_window(id, 600, 300));
+            }
+            assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+            f.manager.set_mosaic(true);
+            f.manager.reconcile(&mut f.comp.state);
+            f.manager.set_focus_policy(FocusPolicy {
+                focus_change_on_pointer_rest: rest,
+                ..policy(mode)
+            });
+            // As the runtime does every tick, each past every deadline.
+            let mut now = std::time::Instant::now();
+            let mut tick = |f: &mut ThreeFixture| {
+                now += std::time::Duration::from_secs(2);
+                f.manager.reconcile(&mut f.comp.state);
+                f.manager.repick_pointer_window(&mut f.comp.state);
+                f.manager.run_focus_timers(&mut f.comp.state, now);
+            };
+            let [top, left, right] = rects3(&f);
+            let at = left.to_f64().loc + Point::from((300.0, 150.0));
+            f.manager.pointer_motion(&mut f.comp.state, at, 1);
+            tick(&mut f);
+            assert_eq!(f.manager.model().focused(), Some(b));
+
+            let swap = |f: &mut ThreeFixture, arrow| {
+                chord3(
+                    f,
+                    &[
+                        SUPER_LEFT_KEYCODE,
+                        CTRL_LEFT_KEYCODE,
+                        SHIFT_LEFT_KEYCODE,
+                        arrow,
+                    ],
+                );
+            };
+            swap(&mut f, ARROW_RIGHT_KEYCODE);
+            tick(&mut f);
+            assert_eq!(rects3(&f), [top, right, left], "{mode:?} rest={rest}");
+            assert_eq!(f.manager.window_at(at), Some(c), "c is under the pointer");
+            assert_eq!(
+                f.manager.model().focused(),
+                Some(b),
+                "{mode:?} rest={rest}: the swap lost the focus"
+            );
+            swap(&mut f, ARROW_UP_KEYCODE);
+            tick(&mut f);
+            assert_eq!(rects3(&f), [right, top, left], "{mode:?} rest={rest}");
+            assert_eq!(f.manager.model().focused(), Some(b));
+
+            f.manager
+                .pointer_motion(&mut f.comp.state, at + Point::from((60.0, 0.0)), 2);
+            tick(&mut f);
+            assert_eq!(f.manager.model().focused(), Some(c), "{mode:?} rest={rest}");
+        }
+    }
+}
+
+/// Mosaic (#2034): where focus follows the pointer, the window an arrow
+/// focuses keeps the focus when raising it changes what is under the
+/// resting pointer: here its dialog, until then below the overflowing
+/// window the arrow leaves.
+#[test]
+fn mosaic_arrow_chords_focus_survives_the_restack_under_a_resting_pointer() {
+    for mode in [FocusMode::Sloppy, FocusMode::Mouse] {
+        let mut f = mosaic_overflowing(MosaicOverflow::Transient);
+        let owner = f.id_a;
+        let (dialog, _keep) = map_dialog_of(&mut f, owner, false);
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+        // Moved aside, alpha lies to its left.
+        assert!(f.manager.move_window(f.id_b, 270, 60));
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager.set_focus_policy(policy(mode));
+        let g = f.manager.geometry(dialog).unwrap().to_f64();
+        let at = g.loc + Point::from((g.size.w / 2.0, g.size.h / 2.0));
+        f.manager.pointer_motion(&mut f.comp.state, at, 1);
+        f.manager.repick_pointer_window(&mut f.comp.state);
+        assert_eq!(f.manager.window_at(at), Some(f.id_b));
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+
+        let keys = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, ARROW_LEFT_KEYCODE];
+        for key in keys {
+            press(&mut f.manager, &mut f.comp, key);
+        }
+        for key in keys.iter().rev() {
+            release(&mut f.manager, &mut f.comp, *key);
+        }
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager.repick_pointer_window(&mut f.comp.state);
+        assert_eq!(f.manager.window_at(at), Some(dialog), "raised with alpha");
+        assert_eq!(f.manager.model().focused(), Some(f.id_a), "{mode:?}");
+    }
 }
 
 /// `org.tuna.shell.strip`'s animation keys, over the defaults (#2025).
