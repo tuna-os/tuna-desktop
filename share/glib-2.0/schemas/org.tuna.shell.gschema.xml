@@ -332,6 +332,50 @@
         new column would open, or part of the column it would join.
       </description>
     </key>
+    <key name="edge-preview-enable" type="b">
+      <default>true</default>
+      <summary>Preview off-screen columns at the screen edges</summary>
+      <description>
+        In the scrolling layout, the pointer at a screen edge shows a
+        small preview of the column fully off screen there, as PaperWM's
+        does. Off shows none, and neither a click nor waiting at the edge
+        activates anything.
+      </description>
+    </key>
+    <key name="edge-preview-scale" type="d">
+      <range min="0.05" max="0.5"/>
+      <default>0.15</default>
+      <summary>Size of the edge previews</summary>
+      <description>
+        As a fraction of the previewed window's size.
+      </description>
+    </key>
+    <key name="edge-preview-click-enable" type="b">
+      <default>true</default>
+      <summary>Activate an edge preview by clicking it</summary>
+      <description>
+        A click or tap on the preview focuses its column and scrolls it
+        into view. Off, the preview takes no input: what is beneath it
+        gets the click.
+      </description>
+    </key>
+    <key name="edge-preview-timeout-enable" type="b">
+      <default>false</default>
+      <summary>Activate an edge preview by waiting at the edge</summary>
+      <description>
+        Keeping the pointer at the screen edge for edge-preview-timeout
+        activates the preview as a click does, once until the pointer
+        leaves the edge.
+      </description>
+    </key>
+    <key name="edge-preview-timeout" type="i">
+      <range min="0" max="10000"/>
+      <default>800</default>
+      <summary>Wait at the edge before activating, in milliseconds</summary>
+      <description>
+        Used while edge-preview-timeout-enable is on.
+      </description>
+    </key>
     <key name="keep-named-workspaces" type="b">
       <default>false</default>
       <summary>Keep named workspaces in the scrolling layout</summary>
@@ -1395,8 +1439,8 @@
       <default>'cycle-windows'</default>
       <summary>Action on clicking a running app</summary>
       <description>
-        Dash to Dock's actions. Tuna has no window-preview menu: the
-        previews actions cycle the app's windows instead, and the app
+        Dash to Dock's actions. The previews actions open a menu of
+        the app's windows with live previews, and the app
         spread opens the overview.
       </description>
     </key>

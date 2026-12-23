@@ -220,16 +220,17 @@ state records its state observation next to its stills and clips.
 | P-WM-19 | Windows return to the work area when Mosaic is turned off | `unproven` | No adequate capture | the restored sizes and places are proof-gated (G-MOSAIC-OFF); no visual-capture stage collects them yet |
 | P-WM-22 | Scroll-mode insert hint and touchscreen Mod+drag | `unproven` | No adequate capture | the hint areas and turning them off (G-SCROLL-INSERT-HINT) and the touchscreen Mod+drag (G-SCROLL-TOUCH-VIEW) are proof-gated; no visual-capture stage collects them yet |
 | P-WM-23 | Float a window above the Mosaic tiling and tile it again (opt-in experiment) | `unproven` | No adequate capture | the toggle is proof-gated (G-MOSAIC-FLOAT); no visual-capture stage collects it yet |
-| P-WM-24 | Scroll-mode edge previews | `unproven` | No adequate capture | the preview's place and its click are proof-gated (G-SCROLL-EDGE-PREVIEW); no visual-capture stage collects them yet |
+| P-WM-24 | Scroll-mode edge previews | `unproven` | No adequate capture | the preview's place and its click (G-SCROLL-EDGE-PREVIEW), and the dwell and the settings (G-SCROLL-EDGE-DWELL), are proof-gated; no visual-capture stage collects them yet |
 | P-WM-25 | Scroll-mode per-app window rules | `unproven` | No adequate capture | the width a rule gives a new column is proof-gated (G-SCROLL-WINDOW-RULES); no visual-capture stage collects it yet |
 | P-EX-13 | Extension OS sandbox | `unproven` | No adequate capture | Landlock enforcement is cargo-tested and has nothing to show; no visual-capture stage collects the settings rows that list an extension's declared needs yet |
 | P-EX-14 | Bump at the first and last workspace (opt-in) | `unproven` | No adequate capture | the bump and stretch are proof-gated in the nested session (G-WS-EDGE-OFF, G-WS-EDGE-BUMP, G-WS-EDGE-MOTION, G-WS-EDGE-STRETCH); no visual-capture stage collects them yet |
 | P-EX-BROKER | Extension broker process | `nonvisual` | No adequate capture | processes, contributions and notifications kept across a shell reconnect are proof-gated (G-EXTENSION-BROKER) |
-| P-ST-15 | Parental-controls session limits | `unproven` | No adequate capture | the warning and the lock at the limit are proof-gated in the nested session (G-WELLBEING-PARENTAL); no visual-capture stage collects them yet |
+| P-ST-15 | Parental-controls session limits | `unproven` | No adequate capture | the warning, the lock at the limit and the refused password are proof-gated in the nested session (G-WELLBEING-PARENTAL); no visual-capture stage collects them yet |
 | P-SY-18 | GPU reset recovery | `unsupported-in-nested` | No adequate capture | needs the DRM backend; D-GPU-RESET injects the reset under vkms and checks the recovery |
 | P-EX-15 | Editable Quick Settings (opt-in) | `unproven` | No adequate capture | the editor and its restart persistence are proof-gated in the nested session (G-QS-EDIT, G-QS-EDIT-RESTART); no visual-capture stage collects it yet |
 | P-EX-16 | Key to turn off the displays (opt-in) | `nonvisual` | No adequate capture | a blank display has nothing to capture; the key, the release and the wake are proof-gated in the nested session (G-POWER-OFF-KEY) |
 | P-EX-17 | Extension API `read-system-status`: restart pending and uptime | `nonvisual` | No adequate capture | the topics are protocol events with no pixels of their own; G-SYSTEM-STATUS shows them through a sample extension in the nested GTK proof |
+| P-EX-18 | Inline reply in notification banners | `unproven` | No adequate capture | the typed reply is proof-gated in the nested session (G-NOTIFY-REPLY); no visual-capture stage collects the open field yet |
 
 ## Walkthrough states
 

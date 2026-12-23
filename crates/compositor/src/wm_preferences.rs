@@ -70,6 +70,11 @@ const KEY_STRUT_TOP: &str = "strut-top";
 const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_EDGE_PREVIEW_ENABLE: &str = "edge-preview-enable";
+const KEY_EDGE_PREVIEW_SCALE: &str = "edge-preview-scale";
+const KEY_EDGE_PREVIEW_CLICK_ENABLE: &str = "edge-preview-click-enable";
+const KEY_EDGE_PREVIEW_TIMEOUT_ENABLE: &str = "edge-preview-timeout-enable";
+const KEY_EDGE_PREVIEW_TIMEOUT: &str = "edge-preview-timeout";
 const KEY_KEEP_NAMED_WORKSPACES: &str = "keep-named-workspaces";
 const KEY_SELECTION_BORDER_SIZE: &str = "selection-border-size";
 const KEY_SELECTION_BORDER_RADIUS: &str = "selection-border-radius";
@@ -261,6 +266,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) preset_column_widths: Option<Vec<f64>>,
     /// `insert-hint`; `None` when the schema lacks it.
     pub(crate) insert_hint: Option<bool>,
+    /// The `edge-preview-*` keys; `None` when the schema lacks one.
+    pub(crate) edge_previews: Option<crate::windows::EdgePreviewSettings>,
     /// `keep-named-workspaces`; `None` when the schema lacks it.
     pub(crate) keep_named_workspaces: Option<bool>,
     /// `default-column-width`; `None` when the schema lacks it.
@@ -754,6 +761,8 @@ struct GioReader {
     strip_presets: bool,
     /// Whether `strip` has `insert-hint` (a boolean).
     strip_insert_hint: bool,
+    /// Whether `strip` has every `edge-preview-*` key (added together, #2011).
+    strip_edge_previews: bool,
     /// Whether `strip` has `keep-named-workspaces` (a boolean).
     strip_keep_named: bool,
     /// Whether `strip` has `default-column-width` (a double).
@@ -1003,6 +1012,19 @@ impl GioReader {
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
         self.strip_insert_hint = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_INSERT_HINT, "b")]));
+        self.strip_edge_previews = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_EDGE_PREVIEW_ENABLE, "b"),
+                        (KEY_EDGE_PREVIEW_SCALE, "d"),
+                        (KEY_EDGE_PREVIEW_CLICK_ENABLE, "b"),
+                        (KEY_EDGE_PREVIEW_TIMEOUT_ENABLE, "b"),
+                        (KEY_EDGE_PREVIEW_TIMEOUT, "i"),
+                    ],
+                )
+            });
         self.strip_keep_named = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_KEEP_NAMED_WORKSPACES, "b")]));
@@ -1089,6 +1111,7 @@ impl GioReader {
             strip_struts: false,
             strip_presets: false,
             strip_insert_hint: false,
+            strip_edge_previews: false,
             strip_keep_named: false,
             strip_default_width: false,
             window_rules: false,
@@ -1123,6 +1146,15 @@ impl NativeReader for GioReader {
                 strip
                     .set_boolean(KEY_INSERT_HINT, false)
                     .expect("set the insert-hint fixture");
+            }
+            if self.strip_edge_previews {
+                strip
+                    .set_boolean(KEY_EDGE_PREVIEW_ENABLE, false)
+                    .and_then(|()| strip.set_double(KEY_EDGE_PREVIEW_SCALE, 0.3))
+                    .and_then(|()| strip.set_boolean(KEY_EDGE_PREVIEW_CLICK_ENABLE, false))
+                    .and_then(|()| strip.set_boolean(KEY_EDGE_PREVIEW_TIMEOUT_ENABLE, true))
+                    .and_then(|()| strip.set_int(KEY_EDGE_PREVIEW_TIMEOUT, 250))
+                    .expect("set the edge-preview fixture");
             }
             if self.strip_presets {
                 strip
@@ -1353,6 +1385,25 @@ impl NativeReader for GioReader {
                             .get::<bool>()
                             .ok_or_else(error)?,
                     )
+                } else {
+                    None
+                },
+                edge_previews: if self.strip_edge_previews {
+                    let flag = |key| strip.value(key).get::<bool>().ok_or_else(error);
+                    let ms = strip
+                        .value(KEY_EDGE_PREVIEW_TIMEOUT)
+                        .get::<i32>()
+                        .ok_or_else(error)?;
+                    Some(crate::windows::EdgePreviewSettings {
+                        enabled: flag(KEY_EDGE_PREVIEW_ENABLE)?,
+                        scale: strip
+                            .value(KEY_EDGE_PREVIEW_SCALE)
+                            .get::<f64>()
+                            .ok_or_else(error)?,
+                        click: flag(KEY_EDGE_PREVIEW_CLICK_ENABLE)?,
+                        timeout_enabled: flag(KEY_EDGE_PREVIEW_TIMEOUT_ENABLE)?,
+                        timeout: Duration::from_millis(ms.clamp(0, 10_000).unsigned_abs().into()),
+                    })
                 } else {
                     None
                 },
@@ -1651,6 +1702,11 @@ mod tests {
         <key name='gaps' type='i'><default>16</default></key>\
         <key name='preset-column-widths' type='ad'><default>[0.3333333333, 0.5, 0.6666666667]</default></key>\
         <key name='insert-hint' type='b'><default>true</default></key>\
+        <key name='edge-preview-enable' type='b'><default>true</default></key>\
+        <key name='edge-preview-scale' type='d'><range min='0.05' max='0.5'/><default>0.15</default></key>\
+        <key name='edge-preview-click-enable' type='b'><default>true</default></key>\
+        <key name='edge-preview-timeout-enable' type='b'><default>false</default></key>\
+        <key name='edge-preview-timeout' type='i'><range min='0' max='10000'/><default>800</default></key>\
         <key name='default-column-width' type='d'><range min='0.0' max='1.0'/><default>0.5</default></key>\
         <key name='focus-follows-mouse-max-scroll' type='d'><range min='0.0' max='1.0'/><default>0.0</default></key>\
         </schema>";
@@ -1800,6 +1856,10 @@ mod tests {
             Some(true)
         );
         assert_eq!(
+            first.strip.as_ref().and_then(|strip| strip.edge_previews),
+            Some(crate::windows::EdgePreviewSettings::default())
+        );
+        assert_eq!(
             first
                 .strip
                 .as_ref()
@@ -1878,6 +1938,16 @@ mod tests {
             Some(false)
         );
         assert_eq!(
+            changed.strip.as_ref().and_then(|strip| strip.edge_previews),
+            Some(crate::windows::EdgePreviewSettings {
+                enabled: false,
+                scale: 0.3,
+                click: false,
+                timeout_enabled: true,
+                timeout: Duration::from_millis(250),
+            })
+        );
+        assert_eq!(
             changed
                 .strip
                 .as_ref()
@@ -1929,6 +1999,11 @@ mod tests {
             (KEY_STRUT_BOTTOM, "30"),
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
             (KEY_INSERT_HINT, "false"),
+            (KEY_EDGE_PREVIEW_ENABLE, "false"),
+            (KEY_EDGE_PREVIEW_SCALE, "0.3"),
+            (KEY_EDGE_PREVIEW_CLICK_ENABLE, "false"),
+            (KEY_EDGE_PREVIEW_TIMEOUT_ENABLE, "true"),
+            (KEY_EDGE_PREVIEW_TIMEOUT, "250"),
             (KEY_KEEP_NAMED_WORKSPACES, "true"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
             (
@@ -2038,6 +2113,46 @@ mod tests {
                 bottom: 30,
             })
         );
+        // Each edge-preview setting reads its own key.
+        assert_eq!(
+            last.edge_previews,
+            Some(crate::windows::EdgePreviewSettings {
+                enabled: false,
+                scale: 0.3,
+                click: false,
+                timeout_enabled: true,
+                timeout: Duration::from_millis(250),
+            })
+        );
+        retire(&reader);
+    }
+
+    /// A schema from before the edge-preview keys leaves them unread, which
+    /// the runtime takes as the defaults, and the rest still reads (#2011).
+    #[test]
+    fn a_schema_without_edge_preview_keys_keeps_the_other_strip_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped
+            .split_once("<key name=\"edge-preview-enable\"")
+            .unwrap();
+        let (_, after) = rest
+            .split_once("<key name=\"keep-named-workspaces\"")
+            .unwrap();
+        let older = format!("{before}<key name=\"keep-named-workspaces\"{after}");
+        assert!(!older.contains("\"edge-preview"));
+        std::fs::write(dir.path().join("ship.gschema.xml"), older).unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let strip = completed(&reader, &mut loop_, Instant::now())
+            .strip
+            .unwrap();
+        assert_eq!(strip.edge_previews, None);
+        assert_eq!(strip.insert_hint, Some(true));
         retire(&reader);
     }
 

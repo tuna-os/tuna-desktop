@@ -26,14 +26,14 @@ use tuna_compositor::strip_swipe::SwipeTuning;
 use tuna_compositor::tablet::TabletEvent;
 use tuna_compositor::window_rules::WindowRules;
 use tuna_compositor::windows::{
-    AxisStop, CenterFocusedColumn, FocusIndicator, FocusRing, LayoutMode, ManagerInput,
-    MosaicOverflow, OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout,
-    WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE,
-    ARROW_UP_KEYCODE, B_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE, DOT_KEYCODE,
-    END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, HOME_KEYCODE,
-    I_KEYCODE, LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE,
-    RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
-    W_KEYCODE,
+    AxisStop, CenterFocusedColumn, EdgePreviewSettings, FocusIndicator, FocusRing, LayoutMode,
+    ManagerInput, MosaicOverflow, OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide,
+    WindowLayout, WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE,
+    ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, B_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE,
+    DOT_KEYCODE, END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE,
+    HOME_KEYCODE, I_KEYCODE, LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE,
+    PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE,
+    TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -11112,6 +11112,256 @@ fn strip_edge_preview_click_focuses_and_scrolls_to_its_column() {
     assert!(f.client_a.pointer_buttons.is_empty());
     assert!(f.client_b.pointer_buttons.is_empty());
     assert!(f.client_c.pointer_buttons.is_empty());
+}
+
+/// `edge-preview-scale` sizes the preview, still flush with the edge.
+#[test]
+fn strip_edge_preview_scale_changes_its_size_live() {
+    let mut f = edge_preview_strip();
+    let c = f.id_c;
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    let half = EdgePreviewSettings {
+        scale: 0.5,
+        ..Default::default()
+    };
+    assert!(f.manager.set_edge_previews(half), "what is shown changes");
+    assert!(!f.manager.set_edge_previews(half), "nothing changes");
+    // C is 616x736.
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 400.0)),
+        Some((c, (972, 216, 308, 368)))
+    );
+    let preview = f.manager.edge_preview(&f.comp.state).unwrap();
+    assert_eq!(preview.scale, 0.5);
+    // A value out of range acts as the default.
+    f.manager.set_edge_previews(EdgePreviewSettings {
+        scale: f64::NAN,
+        ..Default::default()
+    });
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 400.0)),
+        Some((c, (1188, 345, 92, 110)))
+    );
+}
+
+#[test]
+fn strip_edge_preview_off_shows_and_activates_nothing() {
+    let mut f = edge_preview_strip();
+    let a = f.id_a;
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    assert!(f.manager.set_edge_previews(EdgePreviewSettings {
+        enabled: false,
+        timeout_enabled: true,
+        ..Default::default()
+    }));
+    assert_eq!(f.manager.edge_preview(&f.comp.state), None);
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 410.0)), None);
+    assert_eq!(f.manager.focus_deadline(), None, "no dwell either");
+    // The gap beside B: a click there means nothing.
+    left_click(&mut f);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert_eq!(rects3(&f)[0].loc.x, 16, "the view stays");
+}
+
+/// `edge-preview-click-enable` off: the preview shows but takes no input,
+/// so the window beneath has the pointer and its click.
+#[test]
+fn strip_edge_preview_click_off_leaves_the_click_to_the_window_beneath() {
+    let mut f = edge_preview_strip();
+    let b = f.id_b;
+    f.manager.set_edge_previews(EdgePreviewSettings {
+        click: false,
+        ..Default::default()
+    });
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    // Over B, and on the preview.
+    assert!(edge_preview_at(&mut f, (1220.0, 400.0)).is_some());
+    left_click(&mut f);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert_eq!(rects3(&f)[1].loc.x, 648, "the view stays");
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    assert_eq!(f.client_b.pointer_buttons.len(), 2, "press and release");
+}
+
+const EDGE_DWELL: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// [`edge_preview_strip`] with the dwell on.
+fn edge_dwell_strip() -> ThreeFixture {
+    let mut f = edge_preview_strip();
+    f.manager.set_edge_previews(EdgePreviewSettings {
+        timeout_enabled: true,
+        timeout: EDGE_DWELL,
+        ..Default::default()
+    });
+    f
+}
+
+#[test]
+fn strip_edge_preview_dwell_is_off_by_default() {
+    let mut f = edge_preview_strip();
+    let a = f.id_a;
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    assert_eq!(f.manager.focus_deadline(), None);
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    assert!(!f.manager.run_focus_timers(&mut f.comp.state, later));
+    assert_eq!(f.manager.model().focused(), Some(a));
+}
+
+#[test]
+fn strip_edge_preview_dwell_activates_at_its_deadline() {
+    let mut f = edge_dwell_strip();
+    let (a, c) = (f.id_a, f.id_c);
+    let before = std::time::Instant::now();
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    let due = f.manager.focus_deadline().expect("a dwell is running");
+    assert!(due >= before + EDGE_DWELL && due <= std::time::Instant::now() + EDGE_DWELL);
+    // Moving along the edge does not restart it.
+    assert!(edge_preview_at(&mut f, (1278.5, 500.0)).is_some());
+    assert_eq!(f.manager.focus_deadline(), Some(due));
+
+    let early = due - std::time::Duration::from_millis(1);
+    assert!(!f.manager.run_focus_timers(&mut f.comp.state, early));
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert!(
+        f.manager.run_focus_timers(&mut f.comp.state, due),
+        "the caller draws the activation"
+    );
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert_eq!(rects3(&f)[2].loc.x, 648, "C is whole in view");
+    assert_eq!(f.manager.focus_deadline(), None);
+}
+
+/// Each of these ends a running dwell, for good: its old deadline passing
+/// with the pointer back at the edge activates nothing.
+#[test]
+fn strip_edge_preview_dwell_is_cancelled() {
+    const BTN_RIGHT: u32 = BTN_LEFT + 1;
+    type Step = fn(&mut ThreeFixture);
+    let cases: [(&str, Step, Step); 7] = [
+        // On the preview, but off the edge.
+        (
+            "leaving the edge",
+            |f| assert!(edge_preview_at(f, (1270.0, 400.0)).is_some()),
+            |_| (),
+        ),
+        (
+            "the preview going away",
+            |f| assert!(f.manager.scroll_strip_view(&mut f.comp.state, 100.0)),
+            |f| assert!(f.manager.scroll_strip_view(&mut f.comp.state, -100.0)),
+        ),
+        (
+            "a pressed button",
+            |f| {
+                f.manager
+                    .pointer_button(&mut f.comp.state, BTN_RIGHT, true, 7100)
+            },
+            |f| {
+                f.manager
+                    .pointer_button(&mut f.comp.state, BTN_RIGHT, false, 7101)
+            },
+        ),
+        (
+            "the overview",
+            |f| f.manager.set_overview_open(true),
+            |f| f.manager.set_overview_open(false),
+        ),
+        (
+            "leaving scroll mode",
+            |f| assert!(f.manager.set_scroll(&mut f.comp.state, false)),
+            |_| (),
+        ),
+        (
+            "turning the dwell off",
+            |f| {
+                f.manager.set_edge_previews(EdgePreviewSettings::default());
+            },
+            |f| {
+                f.manager.set_edge_previews(EdgePreviewSettings {
+                    timeout_enabled: true,
+                    timeout: EDGE_DWELL,
+                    ..Default::default()
+                });
+            },
+        ),
+        (
+            "the session locking",
+            |f| f.manager.cancel_edge_dwell(),
+            |_| (),
+        ),
+    ];
+    for (what, cancel, undo) in cases {
+        let mut f = edge_dwell_strip();
+        let a = f.id_a;
+        assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+        let due = f.manager.focus_deadline().expect("a dwell is running");
+        let early = due - std::time::Duration::from_millis(1);
+        cancel(&mut f);
+        // The runtime runs the timers every tick.
+        assert!(!f.manager.run_focus_timers(&mut f.comp.state, early));
+        assert_eq!(f.manager.focus_deadline(), None, "{what} cancels");
+        undo(&mut f);
+        assert!(!f.manager.run_focus_timers(&mut f.comp.state, due));
+        assert_eq!(f.manager.model().focused(), Some(a), "{what}");
+    }
+
+    // Back at the edge, the whole wait starts again.
+    let mut f = edge_dwell_strip();
+    edge_preview_at(&mut f, (1279.0, 400.0));
+    let first = f.manager.focus_deadline().unwrap();
+    edge_preview_at(&mut f, (1100.0, 400.0));
+    assert_eq!(f.manager.focus_deadline(), None);
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    edge_preview_at(&mut f, (1279.0, 400.0));
+    assert!(f.manager.focus_deadline().unwrap() > first);
+}
+
+/// With B and C both past the edge, a dwell brings in B; C, previewed next
+/// under the same pointer, waits until the pointer has left and come back.
+/// A click counts as the visit's activation too.
+#[test]
+fn strip_edge_preview_dwell_activates_once_per_visit() {
+    for click in [false, true] {
+        let mut f = edge_dwell_strip();
+        let (b, c) = (f.id_b, f.id_c);
+        // Full-width columns: one in view at a time.
+        for id in [f.id_c, f.id_b, f.id_a] {
+            f.manager.focus(&mut f.comp.state, Some(id));
+            chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+        }
+        f.manager.step_strip_view(0.0);
+        assert_eq!(
+            edge_preview_at(&mut f, (1279.0, 400.0)).map(|(id, _)| id),
+            Some(b)
+        );
+        let due = f.manager.focus_deadline().expect("a dwell is running");
+        if click {
+            left_click(&mut f);
+        } else {
+            assert!(f.manager.run_focus_timers(&mut f.comp.state, due));
+        }
+        f.manager.step_strip_view(0.0);
+        assert_eq!(f.manager.model().focused(), Some(b));
+
+        // C's preview is up at the same edge, and stays one.
+        assert_eq!(
+            edge_preview_at(&mut f, (1279.0, 420.0)).map(|(id, _)| id),
+            Some(c)
+        );
+        assert_eq!(f.manager.focus_deadline(), None);
+        let later = due + std::time::Duration::from_secs(60);
+        assert!(!f.manager.run_focus_timers(&mut f.comp.state, later));
+        assert_eq!(f.manager.model().focused(), Some(b));
+
+        // The next visit activates again.
+        edge_preview_at(&mut f, (1000.0, 420.0));
+        edge_preview_at(&mut f, (1279.0, 420.0));
+        let due = f.manager.focus_deadline().expect("a new dwell");
+        assert!(f.manager.run_focus_timers(&mut f.comp.state, due));
+        assert_eq!(f.manager.model().focused(), Some(c));
+    }
 }
 
 /// The insert hint shown with the pointer at `at` during a strip move.

@@ -82,13 +82,41 @@ switch is off.
 | `show-favorites`, `show-running` | Honoured |
 | `show-show-apps-button` | Honoured. Outside the overview, Show Apps opens the overview on the app grid |
 | `show-apps-at-top` | Honoured: Show Apps leads the dock |
-| `click-action`, `shift-click-action`, `middle-click-action`, `shift-middle-click-action` | Dash to Dock's actions on a running app (defaults `cycle-windows`, `minimize`, `launch`, `launch`): `skip` (GNOME's raise), `minimize`, `launch` (a new instance), `cycle-windows` (in creation order, wrapping), `minimize-or-overview`, `focus-or-appspread`, `focus-minimize-or-appspread` and `quit`. Tuna has no window-preview menu: `previews`, `minimize-or-previews`, `focus-or-previews` and `focus-minimize-or-previews` cycle where Dash to Dock would show previews, and the app spread is the overview. A stopped app always launches. Right click keeps GNOME's app menu |
+| `click-action`, `shift-click-action`, `middle-click-action`, `shift-middle-click-action` | Dash to Dock's actions on a running app (defaults `cycle-windows`, `minimize`, `launch`, `launch`): `skip` (GNOME's raise), `minimize`, `launch` (a new instance), `cycle-windows` (in creation order, wrapping), `minimize-or-overview`, `focus-or-appspread`, `focus-minimize-or-appspread` and `quit`. `previews`, `minimize-or-previews`, `focus-or-previews` and `focus-minimize-or-previews` open the [window previews](#window-previews) by Dash to Dock's rules. The app spread is the overview. A stopped app always launches. Right click keeps GNOME's app menu |
+| `show-windows-preview` | Not read: right click keeps GNOME's app menu with its Open Windows list, without Dash to Dock's "All Windows" preview submenu |
 | `scroll-action` | `do-nothing` (default), `cycle-windows` (the app under the pointer), `switch-workspace` (anywhere on the dock) |
 | `running-indicator-style` | `DEFAULT` and `DOT`: GNOME's one dot; `DOTS`, `SQUARES`, `DASHES`: one mark per window up to four; `SEGMENTED`: a bar split per window; `SOLID`: one bar. `CILIORA`, `METRO` and `BINARY` draw as `DOTS`. Marks sit on the dock's screen-edge side |
 | `show-trash` | Trash after the apps (full or empty icon, live); it opens `trash:///` in the file manager |
 | `show-mounts`, `show-mounts-network` | Mounted volumes the user can unmount or eject, live; network ones only with `show-mounts-network`. They open in the file manager |
 | `show-mounts-only-mounted` | Read; volumes that are not mounted are never shown yet |
 | `disable-overview-on-startup` | Honoured by the compositor at login: with the dock on (either way above), the session starts on the desktop instead of GNOME's startup overview (`crates/compositor/src/dock_startup.rs`) |
+
+### Window previews
+
+The `*previews` click actions open Dash to Dock's window-preview menu
+(`crates/shell-gtk/src/dock_previews.rs`) beside the app's icon, toward the
+inside of the screen, on any monitor's dock:
+
+- `previews`: a plain click on an app with one window, or with one that
+  demands attention, activates that window. Otherwise, or with Shift, Ctrl
+  or the middle button, it toggles the menu. In the overview it activates
+  the app.
+- `minimize-or-previews`: a plain click minimizes an app's only window, or
+  raises it if it is not focused. Otherwise it toggles the menu.
+- `focus-or-previews`, `focus-minimize-or-previews`: an app without the
+  focus gets it. A focused app with several windows, or a click with a
+  modifier or the middle button, toggles the menu. A plain click on a
+  focused app's only window keeps it, or minimizes it.
+
+The menu has a live image of each window (at most 250 x 150) over its
+title. A click on it activates the window. The close button shows on hover
+or keyboard focus, beside the title rather than on the image's corner: the
+compositor draws the images over the shell's surfaces. Windows join and
+leave the open menu. Escape, a click outside, another click on the icon,
+the lock screen, Alt+Tab and the overview opening or hiding close it. The
+images share the Alt+Tab switcher's `SetSwitcherThumbnails` list, which is
+why the menu closes for it. Images scrolled partly out of a long menu are
+not drawn.
 
 ### Badges and progress
 

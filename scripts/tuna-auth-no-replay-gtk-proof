@@ -26,7 +26,7 @@ rows=[json.loads(line) for line in Path(os.environ['RUNNER_TEMP'],'tuna-gtk-a11y
 rows=[r for r in rows if r.get('reason')=='compiler-artifact' and r.get('package_id')==packages[0]['id'] and r.get('target',{}).get('name')=='tuna-shell-gtk' and r['target'].get('kind')==['bin'] and r.get('profile',{}).get('test') is True and Path(r['target'].get('src_path','')).resolve()==root/'crates/shell-gtk/src/main.rs' and r.get('executable')]
 assert len(rows)==1 and rows[0]['executable']==admission['cargo_executable']
 binary=Path(admission['admitted_executable']).resolve();assert sha(binary)==sha(rows[0]['executable'])==admission['executable_sha256']
-def prove(case,gate,outdir,scope):
+def prove(case,gate,outdir,scope,screen=()):
  out=Path('gtk-shell-artifacts')/outdir;out.mkdir(parents=True,exist_ok=False)
  # API admission runs before removing token/session environment from the child.
  with tempfile.TemporaryDirectory(prefix="tuna-auth-gtk-",dir=os.environ['RUNNER_TEMP']) as temporary:
@@ -38,7 +38,7 @@ def prove(case,gate,outdir,scope):
   for variable,dirname in [('HOME','home'),('XDG_RUNTIME_DIR','runtime'),('XDG_CONFIG_HOME','config'),('XDG_DATA_HOME','data'),('XDG_CACHE_HOME','cache')]:
    directory=private/dirname;directory.mkdir(mode=0o700);env[variable]=str(directory)
   env.update(GDK_BACKEND='x11',**{gate:'1'})
-  argv=['dbus-run-session','--','xvfb-run','-a',str(binary),case,'--exact','--include-ignored','--test-threads=1','--nocapture']
+  argv=['dbus-run-session','--','xvfb-run','-a',*screen,str(binary),case,'--exact','--include-ignored','--test-threads=1','--nocapture']
   receipt={'source':source,'source_identity':source_identity,'run_identity':run_identity,'build_admission':admission,'cargo_artifact':rows[0],'argv':argv,'scope':scope}
   result=lifetime.bounded_command(argv,out/'output.txt',time.monotonic()+30,env=env)
   receipt['process']=result
@@ -58,5 +58,8 @@ prove('lock::auth_transport_ui_tests::actual_gtk_two_question_conversation_and_b
 prove('lock::auth_transport_ui_tests::actual_gtk_choice_list_sends_the_chosen_key_once','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-choice-list','real GTK choice list callbacks; compositor relay and nested session proven separately')
 # Web login on the prompt (#366).
 prove('lock::auth_transport_ui_tests::actual_gtk_web_login_replaces_the_entry_and_done_answers_once','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-web-login','real GTK web login callbacks; compositor relay and nested session proven separately')
+# Web login's dialog on small outputs: the lock surface never outgrows them
+# (#2468). GTK clamps windows to the screen, and xvfb-run's default is smaller.
+prove('lock::auth_transport_ui_tests::actual_gtk_web_login_dialog_fits_small_outputs','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-web-login-fit','real GTK lock window size and focus under private X11; the session-lock surface is proven by W-WEB-LOGIN',('-s','-screen 0 1920x1080x24'))
 # Login Options: the smart card chosen instead of the password (#366).
 prove('lock::auth_transport_ui_tests::actual_gtk_login_options_choose_the_smart_card','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-mechanisms','real GTK Login Options callbacks; compositor relay and nested session proven separately')
