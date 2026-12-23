@@ -4395,24 +4395,30 @@ impl Runtime {
         let windows = self.manager.overview_windows();
         let dynamic = model.fixed_workspace_count().is_none();
         let rtl = self.input_settings.right_to_left;
+        let arrangement = crate::overview::Arrangement::of(self.manager.session_mode(), rtl);
+        let top = crate::windows::WORK_AREA_TOP;
+        let shown = model.workspaces();
         self.overview_motion.resting(
             model.active_workspace(),
             self.overview_app_grid,
             |workspace, app_grid| {
-                let layout = if app_grid {
-                    crate::overview::app_grid_layout_directed
+                if app_grid {
+                    // The app grid leaves room for one row of cards, so
+                    // scroll mode keeps GNOME's there.
+                    crate::overview::app_grid_layout_directed(
+                        output, top, shown, workspace, &windows, dynamic, rtl,
+                    )
                 } else {
-                    crate::overview::layout_directed
-                };
-                layout(
-                    output,
-                    crate::windows::WORK_AREA_TOP,
-                    model.workspaces(),
-                    workspace,
-                    &windows,
-                    dynamic,
-                    rtl,
-                )
+                    crate::overview::layout_directed(
+                        output,
+                        top,
+                        shown,
+                        workspace,
+                        &windows,
+                        dynamic,
+                        arrangement,
+                    )
+                }
             },
         )
     }

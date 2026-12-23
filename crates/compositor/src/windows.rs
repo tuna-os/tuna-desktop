@@ -6313,8 +6313,8 @@ impl WindowManager {
 
     /// End the grab on button release. A move dropped at the top edge
     /// maximizes; at a side edge it tiles that half (GNOME snapping); on a
-    /// Mosaic slot it takes that slot, unless the grab was `cancelled`
-    /// rather than let go.
+    /// Mosaic slot or miniature it takes that slot or swaps with that window,
+    /// unless the grab was `cancelled` rather than let go.
     fn end_grab(&mut self, state: &mut State, cancelled: bool) {
         let point = self.grab_point();
         let Some(grab) = self.grab.take() else {
@@ -6348,7 +6348,13 @@ impl WindowManager {
             }
             return;
         }
-        if let PointerGrab::Move { id, keyboard, .. } = grab {
+        if let PointerGrab::Move {
+            id,
+            pointer_start,
+            keyboard,
+            ..
+        } = grab
+        {
             self.move_edges = None;
             // A user move picks the output the window returns to.
             self.note_preferred_output(state, id);
@@ -6368,7 +6374,7 @@ impl WindowManager {
                 // Not a drop: a click that ends a keyboard move, wherever
                 // the pointer is, or a touch the device cancelled.
                 None if keyboard || cancelled => {}
-                None => self.mosaic_drop(state, id, point),
+                None => self.mosaic_drop(state, id, pointer_start, point),
             }
         }
     }
@@ -6389,8 +6395,8 @@ impl WindowManager {
 
     /// GNOME's tile preview while a moved window is over a snap edge:
     /// the dragged window and the area it would fill on release (the
-    /// work area, or one half of it). Over a Mosaic slot, it is where the
-    /// window lands in the new order. A strip move shows niri's insert
+    /// work area, or one half of it). Over a Mosaic slot or miniature, it is
+    /// where the window lands in the new order. A strip move shows niri's insert
     /// hint instead ([`strip_insert_hint`](Self::strip_insert_hint)),
     /// unless `org.tuna.shell.strip insert-hint` is off.
     pub fn tile_preview(&self, state: &State) -> Option<(u64, Rectangle<i32, Logical>)> {
@@ -6406,7 +6412,13 @@ impl WindowManager {
         if self.move_snapping {
             return None;
         }
-        let Some(PointerGrab::Move { id, keyboard, .. }) = self.grab else {
+        let Some(PointerGrab::Move {
+            id,
+            pointer_start,
+            keyboard,
+            ..
+        }) = self.grab
+        else {
             return None;
         };
         if self.is_launcher(id) {
@@ -6419,7 +6431,7 @@ impl WindowManager {
                 return None;
             }
             return self
-                .mosaic_drop_preview(state, id, point)
+                .mosaic_drop_preview(state, id, pointer_start, point)
                 .map(|rect| (id, rect));
         };
         let work = self
@@ -9781,7 +9793,25 @@ impl WindowManager {
         self.strip_shown
     }
 
-    /// Whether the strip view is still moving toward its target.
+    /// Where each visible strip window's column animation heads, in strip
+    /// coordinates.
+    fn strip_column_targets(&self) -> Vec<(u64, Rectangle<i32, Logical>)> {
+        self.visible_entries()
+            .into_iter()
+            .filter(|(id, _, _)| self.window_layout(*id) == Some(WindowLayout::Strip))
+            .map(|(id, _, mut rect)| {
+                // The layout's own rounding: a view scrolled by part of a
+                // pixel must not move the target and restart an easing.
+                rect.loc.x += self.strip_column_layout_offset(id);
+                (id, rect)
+            })
+            .collect()
+    }
+
+    /// Whether the strip is still moving: its view, or a window whose
+    /// column is not drawn where the layout puts it. A new layout counts
+    /// before the first frame that heads for it, since the pointer picks
+    /// windows where they are drawn (#2307).
     pub fn strip_animating(&self) -> bool {
         self.mode == SessionMode::Scroll
             && (self.strip_pointer_edge_pressure() != 0.0
@@ -9790,7 +9820,12 @@ impl WindowManager {
                     .column_animations
                     .values()
                     .any(crate::animation::ColumnSpring::running)
-                || self.selection_moving())
+                || self.selection_moving()
+                || self.strip_column_targets().iter().any(|(id, rect)| {
+                    self.column_animations
+                        .get(id)
+                        .is_some_and(|animation| animation.to != *rect)
+                }))
     }
 
     /// How the focused column is marked.
@@ -10312,17 +10347,7 @@ impl WindowManager {
         if matches!(self.grab, Some(PointerGrab::StripResize { .. })) {
             self.snap_strip_columns();
         }
-        let columns: Vec<_> = self
-            .visible_entries()
-            .into_iter()
-            .filter(|(id, _, _)| self.window_layout(*id) == Some(WindowLayout::Strip))
-            .map(|(id, _, mut rect)| {
-                // The layout's own rounding: a view scrolled by part of a
-                // pixel must not move the target and restart an easing.
-                rect.loc.x += self.strip_column_layout_offset(id);
-                (id, rect)
-            })
-            .collect();
+        let columns = self.strip_column_targets();
         self.column_animations
             .retain(|id, _| columns.iter().any(|(other, _)| id == other));
         for (id, rect) in columns {

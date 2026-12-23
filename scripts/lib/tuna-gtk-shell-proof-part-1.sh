@@ -2706,6 +2706,69 @@ done
 showing "$ARTIFACTS/a11y-group-cleared.json" "No Notifications" ||
     fail G-NOTIFY-GROUP "Clear did not empty the grouped list"
 pass G-NOTIFY-GROUP "an app's notifications group, collapsed, and expand on press"
+
+# Conversations (#1982), a Tuna addition: two notifications sharing a
+# category and an x-tuna-thread stack as their own group with a visible
+# count; one alone in its conversation stays in the app's group with the
+# plain one. The calendar is open on an empty list.
+notify_thread() {
+    gdbus call --session --dest org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        -- "Tuna Desktop Proof" 0 "" "$1" "Sent in a conversation" "[]" \
+        "{'category': <'im.received'>, 'x-tuna-thread': <'$2'>}" -1 >>"$ARTIFACTS/notify.log" 2>&1
+}
+# In the dump $1, a showing group (not its title label) named $2 holds a
+# showing node named $3. The dump lists each node before its children.
+group_holds() {
+    jq -e --arg group "$2" --arg name "$3" '
+        . as $all
+        | any(range(length);
+            . as $at | $all[$at] as $node
+            | $node.name == $group and $node.showing and $node.role != "label"
+            and ([label $end | $all[$at + 1:][]
+                    | if .depth <= $node.depth then break $end else . end]
+                | any(.[]; .showing and .name == $name)))' "$1" >/dev/null
+}
+notify_thread "Thread One" "room-7" || fail G-NOTIFY-THREAD "Notify call failed"
+notify_thread "Other Thread" "room-8" || fail G-NOTIFY-THREAD "Notify call failed"
+notify_thread "Thread Two" "room-7" || fail G-NOTIFY-THREAD "Notify call failed"
+notify "No Thread" "A note outside any conversation" || fail G-NOTIFY-THREAD "Notify call failed"
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-thread.json" 20 ||
+    fail G-NOTIFY-THREAD "accessibility dump failed"
+scrot "$ARTIFACTS/14d-notification-thread.png" >/dev/null
+THREAD_GROUP="Tuna Desktop Proof: Thread Two"
+button_showing "$ARTIFACTS/a11y-thread.json" "$THREAD_GROUP" ||
+    fail G-NOTIFY-THREAD "no collapsed group named for the conversation"
+group_holds "$ARTIFACTS/a11y-thread.json" "$THREAD_GROUP" "2" ||
+    fail G-NOTIFY-THREAD "the collapsed conversation does not show its count"
+button_showing "$ARTIFACTS/a11y-thread.json" "Tuna Desktop Proof" ||
+    fail G-NOTIFY-THREAD "the app's other notifications have no group of their own"
+group_holds "$ARTIFACTS/a11y-thread.json" "Tuna Desktop Proof" "No Thread" ||
+    fail G-NOTIFY-THREAD "the app's group does not show its newest card"
+for name in "Thread One" "Other Thread"; do
+    if showing "$ARTIFACTS/a11y-thread.json" "$name"; then
+        fail G-NOTIFY-THREAD "\"$name\" shows in full in a collapsed group"
+    fi
+done
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-thread-open.json" 20 \
+    --press "$THREAD_GROUP" || fail G-NOTIFY-THREAD "could not press the conversation"
+scrot "$ARTIFACTS/14e-notification-thread-expanded.png" >/dev/null
+for name in "Thread Two" "Thread One" "2" "Collapse"; do
+    group_holds "$ARTIFACTS/a11y-thread-open.json" "$THREAD_GROUP" "$name" ||
+        fail G-NOTIFY-THREAD "the expanded conversation does not show \"$name\""
+done
+button_showing "$ARTIFACTS/a11y-thread-open.json" "Tuna Desktop Proof" ||
+    fail G-NOTIFY-THREAD "the app's group did not stay collapsed"
+if showing "$ARTIFACTS/a11y-thread-open.json" "Other Thread"; then
+    fail G-NOTIFY-THREAD "expanding the conversation expanded the app's group"
+fi
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-thread-cleared.json" 20 \
+    --press "Clear" || fail G-NOTIFY-THREAD "could not press Clear"
+showing "$ARTIFACTS/a11y-thread-cleared.json" "No Notifications" ||
+    fail G-NOTIFY-THREAD "Clear did not empty the list"
+pass G-NOTIFY-THREAD "a conversation groups apart from its app's others, with its count, and expands on press"
 xdotool key Escape
 # The next click belongs to the panel, after the calendar's popup grab
 # has actually closed and returned pointer focus.

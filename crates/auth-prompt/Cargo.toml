@@ -8,8 +8,10 @@ description = "GNOME 51's AuthPrompt flow as a GTK-free state machine, shared by
 [dependencies]
 tuna-shell-control = { path = "../shell-control-schema", version = "0.1.0" }
 gtk4 = { workspace = true, optional = true }
+# The web login dialog's QR code (webLogin.js `QrCode`), encoder only.
+qrcode = { version = "0.15", default-features = false, optional = true }
 
 [features]
 # GNOME's prompt entry widgets (`entry::PromptEntry`), for the GTK
 # consumers; the state machine itself never touches GTK.
-gtk = ["dep:gtk4"]
+gtk = ["dep:gtk4", "dep:qrcode"]

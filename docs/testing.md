@@ -2210,6 +2210,16 @@ Gates `G-WS-POPUP-CLOCK`, `G-WS-DOTS-CLOCK`, `G-WS-DOTS-SWIPE` and their
 `-POLICY` variants sample them; the swipe gates check the dots against the
 release time the compositor records for the strip.
 
+`G-WORKSPACE-SLIDE-GNOME51` steps the same clock through a Super+Page_Down and
+compares the strip's progress with a gnome-shell 51.2 capture
+(`tests/gnome-reference/workspace-motion-reference.json`) at 31, 62, 125 and
+188 ms, within 0.001, and requires the slide to be settled at 250 ms.
+`cargo:a_key_switch_matches_the_gnome_51_capture` also compares the drawn
+offset, within 2 px. Both pair positions and timing, not pixels, and not the
+popup's fade: the capture's popup is opaque at every sample. The
+`gnome-motion-reference` workflow records the capture and
+`scripts/tuna-workspace-motion-reference` distils it.
+
 The workspace popup's 100 ms fade starts at the display/fade request, not
 the first GTK tick. A delayed first frame therefore samples the fade's
 elapsed time rather than restarting it while the independent 600 ms hide

@@ -3486,6 +3486,11 @@ fn build(app: &adw::Application) {
             s.settings_schema()
                 .is_some_and(|schema| schema.has_key("enable-smartcard-authentication"))
         });
+        // Web login too, by GDM's switchable authentication.
+        let switchable = settings("org.gnome.login-screen").filter(|s| {
+            s.settings_schema()
+                .is_some_and(|schema| schema.has_key("enable-switchable-authentication"))
+        });
         let port = lock::AuthPort {
             unlock: {
                 let shell = shell.clone();
@@ -3536,6 +3541,11 @@ fn build(app: &adw::Application) {
                 smartcard
                     .as_ref()
                     .is_some_and(|s| s.boolean("enable-smartcard-authentication"))
+            }),
+            web_login_enabled: Rc::new(move || {
+                switchable
+                    .as_ref()
+                    .is_some_and(|s| s.boolean("enable-switchable-authentication"))
             }),
         };
         lock::LockUi::new(

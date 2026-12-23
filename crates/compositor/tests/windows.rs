@@ -10664,6 +10664,67 @@ fn strip_modifier_double_click_acts_on_the_pressed_edge() {
     assert!(f.client_a.pointer_buttons.is_empty(), "nothing leaked");
 }
 
+/// G-SCROLL-SIZES' sequence (#2307) with the strip animating: a height
+/// step, then a Super+middle double click at the bottom edge it leads to.
+/// Until the windows are drawn there, the window below still takes the
+/// first press, so the strip must count as moving from the step on.
+#[test]
+fn strip_counts_as_moving_until_a_stepped_height_is_drawn() {
+    const BTN_MIDDLE: u32 = BTN_LEFT + 2;
+    let mut f = strip3();
+    f.manager.set_motion_allowed(true);
+    let settle = |f: &mut ThreeFixture| {
+        for _ in 0..600 {
+            if !f.manager.step_strip_view(1.0 / 60.0) {
+                break;
+            }
+        }
+        assert!(!f.manager.strip_animating());
+    };
+    let double_click = |f: &mut ThreeFixture, at: (i32, i32), time: u32| {
+        let pos: Point<f64, Logical> = (f64::from(at.0), f64::from(at.1)).into();
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager.pointer_motion(&mut f.comp.state, pos, time);
+        for time in [time, time + 24] {
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_MIDDLE, true, time);
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_MIDDLE, false, time + 12);
+        }
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    };
+    let id_a = f.id_a;
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    settle(&mut f);
+    let even = rects3(&f);
+    for (time, full) in [(10_000, true), (11_200, false)] {
+        let g = f.manager.geometry(id_a).unwrap();
+        let right = (g.loc.x + g.size.w - 40, g.loc.y + g.size.h / 2);
+        double_click(&mut f, right, time);
+        assert_eq!(width_of(&f, id_a) == 1248, full);
+        settle(&mut f);
+    }
+    assert_eq!(rects3(&f), even);
+
+    // The new height is the target at once, before any frame draws it.
+    chord3(&mut f, &TALLER_CHORD);
+    let g = f.manager.geometry(id_a).unwrap();
+    assert_eq!(g.size.h, even[0].size.h + 76);
+    assert_eq!(strip_drawn_geometry(&f.manager, id_a), Some(even[0]));
+    let bottom = (g.loc.x + g.size.w / 2, g.loc.y + g.size.h - 30);
+    let at: Point<f64, Logical> = (f64::from(bottom.0), f64::from(bottom.1)).into();
+    assert_eq!(f.manager.window_at(at), Some(f.id_b));
+    assert!(f.manager.strip_animating(), "the step is still to be drawn");
+    assert!(f.manager.step_strip_view(1.0 / 60.0));
+    assert!(f.manager.strip_animating());
+
+    settle(&mut f);
+    assert_eq!(f.manager.window_at(at), Some(id_a));
+    double_click(&mut f, bottom, 20_000);
+    assert_eq!(rects3(&f), even);
+}
+
 #[test]
 fn strip_modifier_resize_button_resizes_from_window_thirds() {
     const BTN_RIGHT: u32 = BTN_LEFT + 1;
@@ -16035,12 +16096,17 @@ fn mosaic_hold(f: &mut Fixture, id: u64, to: Point<f64, Logical>) {
     // At its place, where the press aims.
     while f.manager.step_mosaic(1.0 / 60.0) {}
     let from = f.manager.geometry(id).unwrap().loc + Point::from((20, 20));
-    f.manager
-        .pointer_motion(&mut f.comp.state, from.to_f64(), 10);
+    mosaic_hold_from(f, id, from.to_f64(), to);
+}
+
+/// Super+drag `id`, which is under `from`, to `to`, and keep holding it.
+fn mosaic_hold_from(f: &mut Fixture, id: u64, from: Point<f64, Logical>, to: Point<f64, Logical>) {
+    f.manager.pointer_motion(&mut f.comp.state, from, 10);
     press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, true, 11);
     assert!(f.manager.grab_active());
+    assert_eq!(f.manager.model().focused(), Some(id));
     f.manager.pointer_motion(&mut f.comp.state, to, 12);
     f.manager.reconcile(&mut f.comp.state);
 }
@@ -16515,19 +16581,187 @@ fn mosaic_window_moved_to_another_output_joins_as_the_newest() {
     assert_mosaic_tiled(&f, &[a, b]);
 }
 
-/// Mosaic (experiment, #2033): an overflowing window dragged over a slot
-/// stays where it is dropped; swapping it in is a later slice.
-#[test]
-fn mosaic_drop_of_an_overflowing_window_keeps_the_order() {
+/// Alpha and beta as [`mosaic_with_order_store`] has them, then beta takes
+/// a fixed 1000x700, too large to fit beside alpha however small that is.
+fn mosaic_overflowing_with_order_store(store: &std::path::Path) -> Fixture {
+    let mut f = mosaic_with_order_store(store);
+    fix_beta_size(&mut f, (1000, 700));
+    f.manager.reconcile(&mut f.comp.state);
+    f
+}
+
+/// What [`mosaic_with_miniature`] opened. Alpha and `small` are tiled,
+/// `front` is the transient in front and beta a miniature.
+struct WithMiniature {
+    f: Fixture,
+    small: ExtraWindow,
+    front: ExtraWindow,
+}
+
+/// Alpha 1000x700 (it can shrink) and a fixed 200x200 window tiled, a
+/// fixed 1000x700 beta stashed over alpha's slot, and a fixed 900x700
+/// window in front.
+fn mosaic_with_miniature() -> WithMiniature {
     let mut f = mosaic_overflowing(MosaicOverflow::Transient);
+    assert!(f.manager.resize_window(f.id_a, 1000, 700));
+    let small = mosaic_open(&mut f, "small");
+    let front = mosaic_open(&mut f, "front");
+    front.top.set_min_size(900, 700);
+    front.top.set_max_size(900, 700);
+    front.surface.commit();
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    assert!(f.manager.resize_window(front.id, 900, 700));
+    assert!(f.manager.focus(&mut f.comp.state, Some(front.id)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_mosaic_tiled(&f, &[f.id_a, small.id]);
+    assert_mosaic_transients(&f, front.id, &[f.id_b]);
+    let slot = f.manager.geometry(f.id_a).unwrap().to_f64();
+    assert!(slot.contains(slot_center(&f, f.id_b)));
+    WithMiniature { f, small, front }
+}
+
+/// `front` is the transient in front, and `stashed` are the miniatures.
+#[track_caller]
+fn assert_mosaic_transients(f: &Fixture, front: u64, stashed: &[u64]) {
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["front"], front, "{summary}");
+    let stash = summary["stash"].as_array().unwrap();
+    let ids: Vec<u64> = stash.iter().map(|s| s["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, stashed, "{summary}");
+    let overflow = summary["overflow"].as_array().unwrap();
+    assert_eq!(overflow.len(), 1 + stashed.len(), "{summary}");
+    assert!(overflow.contains(&front.into()), "{summary}");
+}
+
+/// Mosaic (experiment, #2033): the transient dropped on a tiled window's
+/// slot swaps with it, landing where the preview showed, and the order
+/// outlives the compositor.
+#[test]
+fn mosaic_drop_of_the_transient_on_a_slot_swaps_and_persists_across_relaunch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("mosaic-order.json");
+    let mut f = mosaic_overflowing_with_order_store(&store);
+    let (a, b) = (f.id_a, f.id_b);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_mosaic_tiled(&f, &[a]);
+    assert_mosaic_transients(&f, b, &[]);
+    let to = mosaic_centre(&f, a) + Point::from((30.0, 0.0));
+    mosaic_hold(&mut f, b, to);
+    let (dragged, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert_eq!(dragged, b);
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b]);
+    assert_mosaic_transients(&f, a, &[]);
+    assert_eq!(f.manager.geometry(b), Some(rect));
+
+    // A new compositor, its windows opened alpha first as before.
+    drop(f);
+    let f = mosaic_overflowing_with_order_store(&store);
+    assert_mosaic_tiled(&f, &[f.id_b]);
+    assert_mosaic_transients(&f, f.id_a, &[]);
+}
+
+/// Mosaic (experiment, #2033): the tiled window a transient swaps with is
+/// the one in front, not a window that overflowed before it.
+#[test]
+fn mosaic_swapped_out_window_is_the_transient_in_front() {
+    let WithMiniature {
+        mut f,
+        small,
+        front,
+    } = mosaic_with_miniature();
+    let (a, b) = (f.id_a, f.id_b);
+    let to = mosaic_centre(&f, a);
+    mosaic_hold(&mut f, front.id, to);
+    let (_, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[front.id, small.id]);
+    assert_mosaic_transients(&f, a, &[b]);
+    assert_eq!(f.manager.geometry(front.id), Some(rect));
+}
+
+/// Mosaic (experiment, #2033): a tiled window dropped on a miniature, here
+/// over its own slot, swaps with it and lands centred, as the preview shows.
+#[test]
+fn mosaic_drop_on_a_miniature_swaps_with_it() {
+    let WithMiniature {
+        mut f,
+        small,
+        front,
+    } = mosaic_with_miniature();
+    let (a, b) = (f.id_a, f.id_b);
+    // Above the transient in front, which covers its corner.
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.reconcile(&mut f.comp.state);
+    let (tile, to) = (f.manager.geometry(a), slot_center(&f, b));
+    mosaic_hold(&mut f, a, to);
+    let (dragged, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert_eq!(dragged, a);
+    assert_eq!(rect, Rectangle::new((140, 66).into(), (1000, 700).into()));
+    assert_ne!(Some(rect), tile);
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b, small.id]);
+    assert_mosaic_transients(&f, a, &[front.id]);
+    assert_eq!(f.manager.geometry(a), Some(rect));
+}
+
+/// Mosaic (experiment, #2033): a swap that would leave another tiled window
+/// without room, and a transient dropped on a miniature, change nothing.
+#[test]
+fn mosaic_refused_swap_keeps_the_order_and_shows_no_preview() {
+    let WithMiniature {
+        mut f,
+        small,
+        front,
+    } = mosaic_with_miniature();
+    let (a, b) = (f.id_a, f.id_b);
+    let (slot, miniature) = (mosaic_centre(&f, small.id), slot_center(&f, b));
+    for (id, to) in [
+        (front.id, slot),
+        (front.id, miniature),
+        (small.id, miniature),
+    ] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        f.manager.reconcile(&mut f.comp.state);
+        mosaic_hold(&mut f, id, to);
+        let dropped = f.manager.geometry(front.id);
+        assert_eq!(f.manager.tile_preview(&f.comp.state), None, "at {to:?}");
+        mosaic_let_go(&mut f);
+        assert_mosaic_tiled(&f, &[a, small.id]);
+        assert_mosaic_transients(&f, front.id, &[b]);
+        assert_eq!(f.manager.geometry(front.id), dropped, "stays there");
+    }
+}
+
+/// Mosaic (experiment, #2033): the transient lies over the tiled windows,
+/// so a click or a nudge of up to 8 px on it is no swap.
+#[test]
+fn mosaic_nudge_of_the_transient_over_a_slot_does_not_swap() {
+    for (travel, swaps) in [(0.0, false), (8.0, false), (9.0, true)] {
+        let mut f = mosaic_overflowing(MosaicOverflow::Transient);
+        let (a, b) = (f.id_a, f.id_b);
+        let from = mosaic_centre(&f, a);
+        mosaic_hold_from(&mut f, b, from, from + Point::from((travel, 0.0)));
+        let preview = f.manager.tile_preview(&f.comp.state);
+        assert_eq!(preview.is_some(), swaps, "after {travel} px");
+        mosaic_let_go(&mut f);
+        assert_mosaic_tiled(&f, &[if swaps { b } else { a }]);
+    }
+}
+
+/// Mosaic (experiment, #2033): under `new-workspace` the overflowing window
+/// is about to leave, so dropping it on a slot swaps nothing.
+#[test]
+fn mosaic_new_workspace_policy_does_not_swap() {
+    let mut f = mosaic_overflowing(MosaicOverflow::NewWorkspace);
     let (a, b) = (f.id_a, f.id_b);
     let to = mosaic_centre(&f, a) + Point::from((30.0, 0.0));
     mosaic_hold(&mut f, b, to);
     assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     mosaic_let_go(&mut f);
-    let summary = f.manager.mosaic_summary();
-    assert_eq!(summary["tiled"], serde_json::json!([a]));
-    assert_eq!(summary["overflow"], serde_json::json!([b]));
+    assert_mosaic_tiled(&f, &[a]);
+    assert_mosaic_transients(&f, b, &[]);
 }
 
 /// Alpha is still ahead of beta, and no order was saved.

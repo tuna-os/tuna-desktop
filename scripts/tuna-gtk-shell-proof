@@ -252,6 +252,8 @@
 #   G-NOTIFY-IMAGE   image-data and image-path pictures are drawn (#1982)
 #   G-NOTIFY-DND     with Do Not Disturb on, no banner, but listed
 #   G-NOTIFY-GROUP   two from one app group, collapsed; pressing expands
+#   G-NOTIFY-THREAD  two of one conversation group apart from their app's
+#                    others, with a count, and expand (#1982)
 #   G-NOTIFY-POLICY  per-app policy (#348): first notify registers the app,
 #                    disabling it keeps banners and list entries away
 #   G-NOTIFY-LOCK    while locked, allowed apps show name and count on the
@@ -703,6 +705,9 @@
 #   G-WS-DOTS-SWIPE-POLICY a held swipe slides the strip and moves the
 #                  dots under Reduced Motion and animations off too; the
 #                  release snaps the dots
+#   G-WORKSPACE-SLIDE-GNOME51 a key switch's slide is where gnome-shell 51.2
+#                  drew it at 31/62/125/188 ms of the frozen clock and
+#                  settled at 250 ms (workspace-motion-reference.json, #596)
 #   G-WS-EDGE-STRETCH edge feedback stretches a swipe past the first
 #                  workspace and springs back; with the key off it holds
 #                  at the edge
