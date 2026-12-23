@@ -185,6 +185,8 @@ fn actual_gtk_rows_write_the_keys_the_shell_watches() {
     fixed.set_active(true);
     assert!(dock.boolean("dock-fixed"));
 
+    window_layout_page_writes_its_keys(&store, find("window-layout"), &notify);
+
     // Blur: a double spin row and an editable app list.
     let page = builtin_page(&store, find("blur"), &notify).unwrap();
     let brightness = page
@@ -294,6 +296,120 @@ fn actual_gtk_rows_write_the_keys_the_shell_watches() {
     let labels: Vec<String> = editor.commands().into_iter().map(|c| c.label).collect();
     assert_eq!(labels, ["Hello world!", "New Command", "Top"]);
     assert!(toasts.borrow().is_empty());
+}
+
+/// The Window Layout page (#2017): every row builds from the shipped
+/// schema, writes its key and follows it. Called from the one test that
+/// owns GTK, which may only be used from the thread that started it.
+fn window_layout_page_writes_its_keys(
+    store: &Store,
+    builtin: &extension_settings::Builtin,
+    notify: &Notify,
+) {
+    const WM: &str = "org.tuna.shell.wm";
+    const STRIP: &str = "org.tuna.shell.strip";
+    let wm = store.settings(WM).unwrap();
+    let strip = store.settings(STRIP).unwrap();
+    let (row, switch) = builtin_row(store, builtin, Some(Rc::new(|| ()))).unwrap();
+    assert_eq!(row.title(), "Window Layout");
+    assert!(switch.is_none(), "a choice of three, not an on/off feature");
+
+    let page = builtin_page(store, builtin, notify).unwrap();
+    assert_eq!(page.rows.len(), builtin.rows.len(), "every row is built");
+
+    // Each choice: the default comes first, every value can be picked,
+    // and an outside write moves the row.
+    for (settings, schema, key, values) in [
+        (
+            &wm,
+            WM,
+            "layout-mode",
+            &["windowed", "mosaic", "scrolling"][..],
+        ),
+        (
+            &strip,
+            STRIP,
+            "focus-indicator",
+            &["paperwm", "ring", "none"],
+        ),
+        (
+            &strip,
+            STRIP,
+            "center-focused-column",
+            &["never", "on-overflow", "always"],
+        ),
+        (&strip, STRIP, "touchpad-swipe", &["niri", "gnome"]),
+    ] {
+        let combo = page
+            .row(schema, key)
+            .unwrap_or_else(|| panic!("no {key} row"))
+            .clone()
+            .downcast::<adw::ComboRow>()
+            .unwrap();
+        assert_eq!(combo.model().unwrap().n_items() as usize, values.len());
+        assert_eq!(combo.selected(), 0, "{key}: the default comes first");
+        for (i, value) in values.iter().enumerate().rev() {
+            combo.set_selected(i as u32);
+            assert_eq!(settings.string(key), *value, "{key}");
+        }
+        settings.set_string(key, values[1]).unwrap();
+        assert_eq!(combo.selected(), 1, "{key}: the row follows the key");
+    }
+
+    let spin = |key: &str| {
+        page.row(STRIP, key)
+            .unwrap_or_else(|| panic!("no {key} row"))
+            .clone()
+            .downcast::<adw::SpinRow>()
+            .unwrap()
+    };
+    for key in [
+        "gaps",
+        "strut-left",
+        "strut-right",
+        "strut-top",
+        "strut-bottom",
+    ] {
+        spin(key).set_value(24.0);
+        assert_eq!(strip.int(key), 24, "{key}");
+    }
+    for key in ["default-column-width", "focus-follows-mouse-max-scroll"] {
+        spin(key).set_value(0.25);
+        assert!((strip.double(key) - 0.25).abs() < 1e-9, "{key}");
+    }
+
+    // The width presets, an array of numbers edited as text.
+    let widths = || {
+        strip
+            .value("preset-column-widths")
+            .get::<Vec<f64>>()
+            .unwrap()
+    };
+    let presets = page
+        .row(STRIP, "preset-column-widths")
+        .unwrap()
+        .clone()
+        .downcast::<adw::EntryRow>()
+        .unwrap();
+    assert_eq!(presets.text(), "0.3333333333, 0.5, 0.6666666667");
+    presets.set_text("0.25, 0.75");
+    presets.emit_by_name::<()>("apply", &[]);
+    assert_eq!(widths(), [0.25, 0.75]);
+    // What the compositor would refuse is marked and not written.
+    for bad in ["", "0.5, wide", "0, 0.5", "0.5, 1.5", "NaN"] {
+        presets.set_text(bad);
+        presets.emit_by_name::<()>("apply", &[]);
+        assert_eq!(widths(), [0.25, 0.75], "{bad:?} is not written");
+        assert!(presets.has_css_class("error"), "{bad:?} is marked");
+    }
+    presets.set_text("0.4 1");
+    assert!(!presets.has_css_class("error"), "editing clears the mark");
+    presets.emit_by_name::<()>("apply", &[]);
+    assert_eq!(widths(), [0.4, 1.0]);
+    strip
+        .set_value("preset-column-widths", &vec![0.5f64].to_variant())
+        .unwrap();
+    assert_eq!(presets.text(), "0.5");
 }
 
 /// Without a display: writing the command list packs it into the first
