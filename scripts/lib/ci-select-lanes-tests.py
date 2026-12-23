@@ -158,6 +158,31 @@ class Selection(unittest.TestCase):
         self.assertNotIn("--skip-unavailable", job)
         self.assertIn("fedora-package", ci.split("\n  ci-gate:", 1)[1].split("\n    steps:", 1)[0])
 
+    def test_the_aur_recipe_generator_runs_only_the_aur_package_lane(self):
+        # #1365: only aur-package builds the tuna-desktop-git recipe.
+        for run in range(len(m.ROTATION)):
+            self.assertEqual(pr("scripts/tuna-aur-recipe", run=run), ["aur-package"])
+            # The generator derives it from the Arch recipe.
+            self.assertEqual(pr("packaging/arch/PKGBUILD", run=run), [
+                "portal-security", "remote-security", "niri-parity", "arch-package", "aur-package",
+                "marlin-image", "marlin-vm"])
+        self.assertNotIn("aur-package", m.ROTATION)
+
+    def test_the_aur_package_job_proves_the_installed_package(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("\n  aur-package:\n", 1)[1].split("\n  marlin-image:\n", 1)[0]
+        self.assertIn("scripts/tuna-aur-recipe --source-url", job)
+        self.assertIn("fetch-depth: 0", job)
+        self.assertIn("su - builder", job)
+        self.assertIn("makepkg --printsrcinfo", job)
+        self.assertIn("pacman -U", job)
+        self.assertIn('TUNA_REQUIRE_PAM_WRAPPER: "1"', job)
+        self.assertIn("TUNA_PROOF_BIN_DIR: /usr/bin", job)
+        self.assertIn("scripts/tuna-gtk-shell-proof --smoke-only --artifacts aur-package-artifacts", job)
+        for skip in ("--nodeps", "--nocheck", "--skippgpcheck", "secrets.", "permissions:"):
+            self.assertNotIn(skip, job)
+        self.assertIn("aur-package", ci.split("\n  ci-gate:", 1)[1].split("\n    steps:", 1)[0])
+
     def test_docs_only_runs_no_lane(self):
         self.assertEqual(pr("README.md", "docs/perf/x.md", ".github/workflows/fuzz.yml",
                             "scripts/lib/ledger-tests.py", "fuzz/Cargo.toml"), [])
