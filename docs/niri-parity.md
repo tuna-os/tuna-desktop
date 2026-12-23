@@ -169,8 +169,14 @@ the overview, Tuna Desktop does the same
 - By default, four or more fingers keep GNOME's gestures, so four fingers up
   opens the overview, as niri's four-finger swipe does.
 
-The floating layout, the overview and the lock screen keep GNOME 51's
-gestures unchanged. `gsettings set org.tuna.shell.strip touchpad-swipe gnome`
+In the overview's window picker the same up or down swipe moves the column of
+workspaces with the fingers, 300 units for each, over as many workspaces as
+they travel (`G-SCROLL-OVERVIEW-SWIPE`). Four fingers up or down still move
+between the desktop, the window picker and the app grid.
+
+The floating layout, the app grid, the overview's search results and the lock
+screen keep GNOME 51's gestures unchanged, and so do sideways swipes in the
+overview. `gsettings set org.tuna.shell.strip touchpad-swipe gnome`
 keeps them in scroll mode too. niri itself has no option for its touchpad
 swipes.
 
@@ -197,13 +203,13 @@ stop sooner. They multiply Tuna's defaults and are not PaperWM's raw
 
 Differences: while the fingers are down the view stops at the strip's ends,
 where niri lets it run past and snaps back. A swipe that fits the
-strip on screen snaps to its start only. Workspaces still slide sideways and
-use GNOME's 400 units per workspace where niri uses 300
+strip on screen snaps to its start only. On the desktop, workspaces still
+slide sideways and use GNOME's 400 units per workspace where niri uses 300
 ([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669));
 [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md) proposes niri's
 vertical slide and 300 units, except for the sideways workspace swipes above,
 which would keep GNOME's; the owner decision is pending. In the
-overview a three-finger sideways swipe moves GNOME's workspaces, where niri
+overview a sideways swipe still switches workspaces, 400 units each, where niri
 scrolls the hovered workspace's columns.
 
 These were checked live on an Intel Arc laptop (Ohio, 1.0.0-beta.3+main)
@@ -559,7 +565,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel, kept while empty with `keep-named-workspaces` (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
 | Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for per-output strips (#1669), whose output model [ADR 0019](adr/0019-scroll-mode-output-model.md) proposes | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
 | Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot by default; with `move-leaves-layout` on (off by default) leaves the layout after 8px rather than at niri's start distance; 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag scrolls sideways or moves; floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
-| Overview | zoomed-out workspaces, stacked vertically | GNOME's overview, with the workspace cards and thumbnails in a column (see [Overview](#overview)), a vertical switcher popup and working up/down workspace keys; its workspace swipe is still sideways | [#2004](https://github.com/tuna-os/tuna-desktop/issues/2004) |
+| Overview | zoomed-out workspaces, stacked vertically | GNOME's overview, with the workspace cards and thumbnails in a column (see [Overview](#overview)), a vertical workspace swipe, a vertical switcher popup and working up/down workspace keys; a sideways swipe still switches workspaces, where niri scrolls the hovered workspace's columns | [#2004](https://github.com/tuna-os/tuna-desktop/issues/2004) |
 
 ### Overview
 
@@ -570,9 +576,12 @@ the right, or on the left in a right-to-left locale. Dropping a window on a
 thumbnail, on a neighbouring card or between two thumbnails works as in
 GNOME's row. The other layouts keep that row, with the same workspaces in
 the same order. The app grid keeps its row of small cards in every layout:
-there is only room for one row above the icons. A sideways three-finger
-swipe still changes workspace in the overview, though the cards now move up
-or down.
+there is only room for one row above the icons.
+
+A three-finger up or down swipe moves the column with the fingers
+(`workspace-swipe-fingers`; see [Touchpad swipes](#touchpad-swipes)). A
+sideways swipe still switches workspaces too, though the cards move up or
+down, where niri scrolls the hovered workspace's columns.
 
 Changing the layout while the overview is open re-arranges it at once,
 without an animation, and keeps the workspaces' order and windows

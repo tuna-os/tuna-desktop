@@ -2870,6 +2870,54 @@ cstate ".session_mode == \"gnome\" and .active_workspace == $ws_vertical_home" "
 pass G-SCROLL-WS-VERTICAL "Ctrl+Alt+Down and Up switch workspace in scroll mode only, the switcher popup is a column there, and a layout switch re-arranges an open overview between a column and a row"
 sleep 1
 
+# The open overview's workspaces follow a three-finger vertical swipe in
+# scroll mode, 300 units each (#2004); four fingers keep GNOME's gesture,
+# which closes the overview. Every release is slow, so it has no velocity.
+overview_swipe_settled='(.overview_motion.scroll | . == null or ((.held | not) and .position == .to))'
+overview_swipe_card() {
+    jq -c --argjson ws "$ws_vertical_home" '[.workspace_cards[] | select(.workspace == $ws)][0].rect' "$ARTIFACTS/$1"
+}
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate '.session_mode == "scroll" and .workspace_swipe_fingers == 3' "scroll for the overview swipe" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "layout-mode scrolling did not enter scroll mode with three-finger workspace swipes"
+sleep 1
+xdotool key Super_L
+cstate ".overview_open and .overview_progress == 1 and (.overview_app_grid | not) and .active_workspace == $ws_vertical_home and
+    $overview_swipe_settled and .overview_motion.morph == null and
+    ([.workspace_cards[].workspace] | index($ws_vertical_home) != null and length > 1)" "overview for the swipe" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "the overview did not open with at least two workspace cards"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-swipe-rest.json"
+overview_swipe_rest="$(overview_swipe_card scroll-overview-swipe-rest.json)"
+strip_swipe begin 0 0 60000
+strip_swipe update 0 -150 60010
+cstate ".touchpad_swipe.active and .touchpad_swipe.orientation == \"vertical\" and .overview_open and .overview_progress == 1 and
+    .active_workspace == $ws_vertical_home and (.overview_motion.scroll | .held and
+        ((.position - (.workspaces | index($ws_vertical_home)) - 0.5) | fabs) < 0.001) and
+    ([.workspace_cards[] | select(.workspace == $ws_vertical_home)][0].rect[1] < ($overview_swipe_rest | .[1]))" "overview held half way up" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "150 units up did not hold the overview's cards half a workspace up: $(jq -c '{overview_open, overview_progress, active_workspace, scroll: .overview_motion.scroll, workspace_cards}' "$CSTATE")"
+scrot "$ARTIFACTS/24p-overview-swipe-held.png" >/dev/null
+strip_swipe update 0 -90 60020
+strip_swipe end 0 0 60600
+cstate "(.touchpad_swipe.active | not) and .active_workspace == $ws_vertical_home + 1 and .overview_open and .overview_progress == 1 and
+    $overview_swipe_settled" "overview swiped to the workspace below" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "three fingers up did not go to the next workspace with the overview open"
+strip_swipe begin 0 0 61000
+strip_swipe update 0 240 61010
+strip_swipe end 0 0 61600
+cstate "(.touchpad_swipe.active | not) and .active_workspace == $ws_vertical_home and .overview_open and .overview_progress == 1 and
+    $overview_swipe_settled" "overview swiped back up" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "three fingers down did not return to the workspace with the overview open"
+strip_swipe begin 0 0 62000 4
+strip_swipe update 0 400 62010
+strip_swipe end 0 0 62600
+cstate "(.touchpad_swipe.active | not) and (.overview_open | not) and .overview_progress == 0 and .active_workspace == $ws_vertical_home" "four fingers closed the overview" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "four fingers down did not close the overview"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_vertical_home" "floating after the overview swipe" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "the proof did not end in the layout and workspace it started from"
+pass G-SCROLL-OVERVIEW-SWIPE "in scroll mode's open overview three fingers up hold the workspace column part way and go to the next workspace, down returns, and four fingers down close the overview"
+sleep 1
+
 # GNOME's workspace switcher popup: a dark pill above the bottom edge
 # right after a workspace key.
 xdotool key super+Page_Down

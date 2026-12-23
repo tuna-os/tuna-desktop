@@ -4,7 +4,7 @@
 
 **Status:** pass (nested)
 
-**Owner:** paired niri 26.04 frames and measured differences are in `docs/niri-parity.md` (the paired frames cover single-window columns only); plain wheel and touchpad scrolling reach the client and only Super+wheel acts on the strip, as niri's default binds (#1652); fullscreen requests and Super+Shift+F cover the output, hide the panel and restore the column width; maximize makes a full-width column and edge tiling keeps strip membership; strip geometry uses the primary output rather than independent strips per output; measured post-animation transient timing differences remain explicit; the dragged window keeps its slot until the drop instead of leaving the layout; windows with a parent float centered over it, above the strip, as in niri, but cannot be moved or resized by pointer there, and fixed-size windows without a parent still take a column (niri floats them); in-column moves use Super+Shift+Up/Down rather than niri's Mod+Ctrl; no `default-column-display` or `tab-indicator` options (Super+W tabs and their clickable indicator are asserted above), user floating (#1668), the overview's workspace cards and thumbnails stack in a column, but its workspace swipe is still sideways (#2004); vertical workspace slides (#1669, proposed in `docs/adr/0016-scroll-mode-vertical-workspaces.md`; per-workspace views are P-WM-17), layout options (#1671); the strip swipe stops at the strip's ends instead of overscrolling; owner #582
+**Owner:** paired niri 26.04 frames and measured differences are in `docs/niri-parity.md` (the paired frames cover single-window columns only); plain wheel and touchpad scrolling reach the client and only Super+wheel acts on the strip, as niri's default binds (#1652); fullscreen requests and Super+Shift+F cover the output, hide the panel and restore the column width; maximize makes a full-width column and edge tiling keeps strip membership; strip geometry uses the primary output rather than independent strips per output; measured post-animation transient timing differences remain explicit; the dragged window keeps its slot until the drop instead of leaving the layout; windows with a parent float centered over it, above the strip, as in niri, but cannot be moved or resized by pointer there, and fixed-size windows without a parent still take a column (niri floats them); in-column moves use Super+Shift+Up/Down rather than niri's Mod+Ctrl; no `default-column-display` or `tab-indicator` options (Super+W tabs and their clickable indicator are asserted above), user floating (#1668), vertical workspace slides (#1669, proposed in `docs/adr/0016-scroll-mode-vertical-workspaces.md`; per-workspace views are P-WM-17), layout options (#1671); the strip swipe stops at the strip's ends instead of overscrolling; owner #582
 
 **Tests:**
 
@@ -33,6 +33,9 @@
 - cargo:workspace_name_follows_the_names_the_layout_and_the_switch
 - proof:G-SCROLL-WS-KEEP
 - proof:G-SCROLL-WS-VERTICAL
+- proof:G-SCROLL-OVERVIEW-SWIPE
+- cargo:touchpad_swipe::tests::the_window_picker_takes_only_the_vertical_workspace_swipe
+- cargo:a_vertical_overview_swipe_takes_300_units_a_workspace
 - cargo:up_and_down_workspace_keys_act_in_scroll_mode_only
 - cargo:up_and_down_workspace_keys_use_the_users_accelerators
 - cargo:up_and_down_workspace_keys_are_listed_for_scroll_mode_only
@@ -224,6 +227,7 @@ in scroll mode a three-finger sideways swipe moves the view with the fingers and
 on a touchscreen one finger dragged sideways from the top bar scrolls the view 1:1 and settles on a column the same way, while a tap or a vertical drag stays with the bar (PaperWM, #2013; D-TOUCH-STRIP);
 the panel shows the active workspace's GNOME `workspace-names` entry after Activities, in scroll mode only, and `org.tuna.shell.strip keep-named-workspaces` (off by default) keeps every workspace up to the last name, plus an empty one, there (#2006);
 GNOME's up and down workspace keys (Ctrl+Alt+Up/Down, with Shift to move the window) go to the previous and next workspace in scroll mode only, the switcher popup stands in a column there, and a layout switch re-arranges an open overview (#2004; G-SCROLL-WS-VERTICAL, which no cited run has passed yet);
+the overview's workspace cards and thumbnails stack in a column in scroll mode, and in its window picker a vertical swipe with `workspace-swipe-fingers` fingers moves that column, 300 units a workspace, while other vertical swipes keep GNOME's overview gesture (#2004; G-SCROLL-OVERVIEW-SWIPE, which no cited run has passed yet);
 columns, widths and heights survive a Super+Shift+T round trip while floating rectangles restore exactly, and a window changing workspace leaves its column;
 the Marlin image built from source in CI run 38878636595 drives the strip with real QMP input across 10 installed frames, including a grip resize, a title-drag reorder and a VT cancel, and a stationary edge (V-STRIP-INSTALLED, V-STRIP-EDGE-STATIONARY; `scripts/lib/vm_strip_acceptance.py`), and #812's exact-head run 40811403179 passed 11 frames with a compositor-owned Super+drag;
 main marlin-vm run 43698158084 (`30e46799e`, package `1.0.0beta.3-1`) passed V-STRIP-INSTALLED's 14 installed frames, adding a real Super+] consume, a GTK grip height resize inside the shared column and a Super+] expel, and V-STRIP-EDGE-STATIONARY;
