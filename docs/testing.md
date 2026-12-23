@@ -396,6 +396,13 @@ in the real dialog and checks what the client receives and that the screen is
 dimmed. G-KEYRING-ISOLATION has a second client try to perform, stop and take
 over the first one's prompt while `dbus-monitor` watches the bus.
 `keyring-password.png` and `keyring-new.png` in DIR show the dialog.
+Then the real clients use the same dialog (#2572). G-KEYRING-GNOME-KEYRING:
+gnome-keyring-daemon unlocks a locked login keyring for `secret-tool`, after a
+wrong password, and creates a new keyring and opens it again.
+G-KEYRING-SSH-AGENT: gcr-ssh-agent signs with a passphrase-protected key.
+G-KEYRING-PINENTRY: pinentry-gnome3 returns the typed passphrase. They need
+`gnome-keyring`, `secret-tool`, gcr 4's `/usr/libexec/gcr-ssh-agent` (`gcr4` on
+Ubuntu) and `pinentry-gnome3`; `keyring-real-*.png` in DIR show their prompts.
 
 `scripts/tuna-gtk-shell-proof --clipboard-only --artifacts DIR` runs the
 clipboard history gates (#1556, `docs/design/clipboard-history.md`) with a
@@ -504,7 +511,18 @@ G-TOPLEVEL-DRAG: a real button press in the probe's window starts a drag-and-dro
 attached through `xdg_toplevel_drag_v1` at offset (30, 15); as xdotool
 moves the pointer the window's origin is the pointer less that offset,
 and releasing over nothing sends `dnd_drop_performed` then `cancelled`
-and leaves the window where it fell. CI runs the slice in the `gtk-shell`
+and leaves the window where it fell.
+G-VIEWPORTER: the green right half of a red and green buffer fills a window
+of the viewport's size, and `viewport_exists`, `bad_value` and
+`out_of_buffer` are raised. G-FRAME-PACING: five updates committed at once
+behind `wp_fifo_v1` barriers are each presented in turn, while without
+barriers only the last is. G-IDLE-INHIBITOR: with a one second
+`ext_idle_notifier_v1` timeout, a shown window's inhibitor holds idleness off,
+and lapses while the window is minimized. G-XDG-DIALOG: a modal dialog dims
+its parent and keeps the focus the parent asks for until `unset_modal`.
+G-XDG-ACTIVATION: a focused client's token focuses another client's window
+once; one without a serial or focus only demands attention.
+CI runs the slice in the `gtk-shell`
 job; its `protocols/assertions.txt` feeds the ledger.
 
 `scripts/tuna-toplevel-drag-proof` (#1742) is the real-client counterpart:

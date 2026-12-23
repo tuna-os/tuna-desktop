@@ -19,7 +19,9 @@
 #   --protocols-only runs panel readiness, G-WAYLAND-INFO and the Mutter 51
 #   protocol gates driven by a real client (G-XDG-WM-BASE-7,
 #   G-XDG-FOREIGN-V1, G-WL-FIXES, G-WL-SEAT-10, G-BACKGROUND-BLUR, G-SYNCOBJ,
-#   G-XWAYLAND-GRAB, G-OSK-INPUT-PANEL, G-TOPLEVEL-DRAG; #364, #588) only.
+#   G-XWAYLAND-GRAB, G-OSK-INPUT-PANEL, G-TOPLEVEL-DRAG, G-VIEWPORTER,
+#   G-FRAME-PACING, G-IDLE-INHIBITOR, G-XDG-DIALOG, G-XDG-ACTIVATION;
+#   #364, #588) only.
 #   --subsurface-only runs panel readiness and G-SUBSURFACE-STACKING (a
 #   window's subsurfaces stack where the client placed them) only.
 #   --grid-hover-only runs panel readiness, G-GRID-HOVER, G-GRID-REORDER,
@@ -80,7 +82,10 @@
 #   it, #1185) and G-SHELL-STABLE only.
 #   --keyring-prompter-only runs panel readiness, G-KEYRING-PROMPTER and
 #   G-KEYRING-ISOLATION (a gcr client's password prompts in the shell's
-#   system-modal dialog, #1188) and G-SHELL-STABLE only.
+#   system-modal dialog, #1188), G-KEYRING-GNOME-KEYRING,
+#   G-KEYRING-SSH-AGENT and G-KEYRING-PINENTRY (the real gnome-keyring,
+#   gcr-ssh-agent and pinentry-gnome3 through it, #2572) and G-SHELL-STABLE
+#   only.
 #   --dnd-overview-only runs panel readiness, G-DND-OVERVIEW (real GTK drags
 #   open the overview from the hot corner and the Activities button, activate
 #   a window preview after 750 ms, and return to the starting workspace on
@@ -1018,6 +1023,8 @@
 #                    (#2002)
 #   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
 #                    column's client it is fullscreen, in place (#2029)
+#   G-SCROLL-FLOAT   Super+Ctrl+V and the window menu move a window between
+#                    the strip and the floating layer above it (#1668)
 #   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
 #                    and Super+Shift+-/= by a tenth, Super+Ctrl+F expands a
 #                    column, Super+Ctrl+C centers the whole columns,
@@ -3543,6 +3550,32 @@ EOF
     wait "$DRAG_PID" || fail G-TOPLEVEL-DRAG "$(grep -m1 '^FAIL' "$drag_log")"
     pass G-TOPLEVEL-DRAG "a toplevel attached to a real pointer drag (unmapped at attach) shows at the pointer less its offset and follows it; release over nothing sends dnd_drop_performed then cancelled and leaves it where it fell"
 }
+# wp_viewporter (P-SY-06): the window shows the green right half of its red
+# and green buffer, at the viewport's size, not the buffer's.
+viewporter_gate() {
+    viewport_log="$ARTIFACTS/protocol-viewporter.log"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$COMPANIONS/protocol-probe" viewporter --state "$CSTATE" \
+        >"$viewport_log" 2>&1 &
+    VIEWPORT_PID=$!
+    probe_line "$viewport_log" ready "$VIEWPORT_PID" G-VIEWPORTER
+    # The map animation settles, with the pointer off the window.
+    xdotool mousemove --window "$WID" $((WIDTH - 2)) $((HEIGHT - 2))
+    sleep 1
+    scrot "$ARTIFACTS/viewporter.png" >/dev/null
+    read -r view_x view_y view_w view_h <<EOF
+$(jq -r '.windows[] | select(.app_id == "tuna-probe-viewport") | .rect | map(tostring) | join(" ")' "$CSTATE")
+EOF
+    kill "$VIEWPORT_PID" 2>/dev/null || true
+    # Near the left and right edges and in the middle.
+    for view_at in 12 $((view_w / 2)) $((view_w - 12)); do
+        view_rgb="$(px "$ARTIFACTS/viewporter.png" $((view_x + view_at)) $((view_y + view_h / 2)))"
+        [ "$view_rgb" = "51 209 122" ] ||
+            fail G-VIEWPORTER "the pixel $view_at px into the ${view_w}x$view_h window is $view_rgb, not the source's green 51 209 122"
+    done
+    cstate '(.windows | any(.app_id == "tuna-probe-viewport")) | not' "viewport probe gone" ||
+        fail G-VIEWPORTER "the probe's window outlived it"
+    pass G-VIEWPORTER "a 160x200 source of a 320x200 buffer fills a 480x300 window with that half alone; a second viewport, a zero destination and a source past the buffer raise viewport_exists, bad_value and out_of_buffer"
+}
 # wl_seat 10 (P-SY-09): Mutter 51 repeats a held key itself for version 10
 # keyboards, on the seat's delay and interval, and tells them rate 0. A real
 # key held for two seconds repeats until its release and not after it.
@@ -3574,6 +3607,17 @@ protocol_gaps_gates() {
     xwayland_grab_gate
     osk_input_panel_gate
     toplevel_drag_gate
+    viewporter_gate
+    protocol_probe G-FRAME-PACING frame-pacing
+    pass G-FRAME-PACING "five updates committed at once behind wp_fifo_v1 barriers are each presented in turn, timed by wp_presentation on CLOCK_MONOTONIC; without barriers the last supersedes the others, whose feedback is discarded"
+    # No input reaches the session while the probe watches it go idle.
+    protocol_probe G-IDLE-INHIBITOR idle-inhibit
+    pass G-IDLE-INHIBITOR "a shown window's zwp_idle_inhibitor_v1 keeps the session from going idle while input-only idleness passes; it lapses while the window is minimized and ends when destroyed"
+    protocol_probe G-XDG-DIALOG xdg-dialog
+    pass G-XDG-DIALOG "a modal xdg_dialog_v1 dims its parent and keeps the focus the parent asks for until unset_modal; a second one for a toplevel raises already_used"
+    # Last: a refused activation leaves GNOME's 'is ready' notification.
+    protocol_probe G-XDG-ACTIVATION activation
+    pass G-XDG-ACTIVATION "the focused client's xdg-activation token with an input serial focuses another client's window, once; a token without a serial or from an unfocused client demands attention and takes no focus"
 }
 
 # G-SUBSURFACE-STACKING: a window's subsurfaces stack where the client
@@ -4072,6 +4116,7 @@ if [ "$KEYRING_PROMPTER_ONLY" = 1 ]; then
     # Let the startup cover settle before the first prompt.
     sleep 3
     keyring_prompter_proof
+    keyring_real_clients_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

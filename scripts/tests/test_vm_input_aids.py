@@ -29,6 +29,11 @@ GUEST = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-input-aids"
 KEYPAD = {"kp_6": "KP_Right", "kp_5": "KP_Begin", "kp_subtract": "KP_Subtract",
           "kp_divide": "KP_Divide", "kp_add": "KP_Add"}
 NUM_LOCKED = {"kp_6": "KP_6", "kp_5": "KP_5"}
+# The pointer's steps while keypad 6 was held, in px, as main's run 51407449215
+# (80fab760) annotated them: GNOME 51 restarts at each key autorepeat. The
+# annotation's "about 17" and "about +103" are taken as exact.
+GNOME_STEPS = [1, 32, 66, 100] + [1] * 17
+TUNA_STEPS = [1, 1, 41, 73] + [103] * 6
 PROVENANCE = {"commit": "c" * 40, "base_image": "ghcr.io/tuna-os/marlin@sha256:1"}
 
 
@@ -36,9 +41,11 @@ class Session:
     """A desktop session with a focused recording client: the QMP device, the
     guest probe and the clock in one. `broken` names one aid that does
     nothing; `compositor` is whether it publishes Tuna's state file;
-    `num_lock` is whether Num Lock starts on."""
+    `num_lock` is whether Num Lock starts on; `steps` is how far a held
+    keypad 6 moves the pointer each time."""
 
-    def __init__(self, broken=None, compositor=True, stuck=False, num_lock=False):
+    def __init__(self, broken=None, compositor=True, stuck=False, num_lock=False, steps=range(4, 40, 4)):
+        self.steps = steps
         self.broken, self.compositor, self.stuck = broken, compositor, stuck
         self.num_lock, self.pressed = num_lock, []
         self.now = 0.0
@@ -115,8 +122,8 @@ class Session:
             self.caps = not self.caps
             self.count["bells"] += self.on("togglekeys")
         elif key == "kp_6" and self.mouse_keys():
-            for step in range(1, 10):
-                self.pointer[0] += step * 4
+            for step in self.steps:
+                self.pointer[0] += step
                 self.count["mouse_moves"] += 1
                 self.events.append({"motion": list(self.pointer)})
         elif self.on("slowkeys") and key != "shift":
@@ -334,6 +341,61 @@ class Pair(unittest.TestCase):
         self.assertEqual(result["differences"], [])
         self.assertGreater(result["measured"]["gnome"]["mousekeys"]["distance_px"], 0)
 
+    def pair(self, gnome=GNOME_STEPS, tuna=TUNA_STEPS, **tuna_session):
+        return self.compare(Session(compositor=False, steps=gnome),
+                            Session(compositor=False, steps=tuna, **tuna_session))
+
+    def test_mutters_restart_on_autorepeat_is_an_explained_match(self):
+        result = self.pair()
+        self.assertTrue(result["match"], result)
+        self.assertIsNone(result["error"])
+        self.assertEqual([(row["aid"], row["step"]) for row in result["differences"]], [("mousekeys", "hold")])
+        self.assertIn(aids.EXPLAINED, result["explained"])
+        for name in ("gnome", "tuna"):
+            self.assertIn(json.dumps(result["measured"][name]["mousekeys"]["path"], separators=(",", ":")),
+                          result["explained"])
+        self.assertEqual(aids.annotation(result, True),
+                         "::notice title=P-A11Y-04 input aids pair::PASS (explained: Mutter 51 resets "
+                         "Mouse Keys acceleration on key autorepeat)")
+
+    def test_only_that_deviation_is_explained(self):
+        cases = {
+            "GNOME without the 1 px tail": {"gnome": [100, 66, 32, 20, 10, 5, 5, 5, 5, 5]},
+            "GNOME with a ramp and a tail over 1 px": {"gnome": [1, 32, 66, 100] + [2] * 17},
+            "GNOME with a tail of 4": {"gnome": [1, 32, 66, 100] + [1] * 4},
+            "GNOME without a ramp": {"gnome": [100] + [1] * 17},
+            "Tuna not accelerating": {"tuna": GNOME_STEPS},
+            "Tuna differing in another aid": {"broken": "slowkeys"},
+        }
+        for name, case in cases.items():
+            with self.subTest(name):
+                result = self.pair(**case)
+                self.assertFalse(result["match"], result)
+                self.assertIsNone(result["explained"])
+                self.assertIn("::warning title=P-A11Y-04 input aids pair::FAIL", aids.annotation(result, True))
+
+    def test_any_other_differing_step_is_not_explained(self):
+        with tempfile.TemporaryDirectory() as out:
+            paths = [member(Session(compositor=False, steps=steps), os.path.join(out, name), name)
+                     for name, steps in (("gnome", GNOME_STEPS), ("tuna", TUNA_STEPS))]
+            for path in paths:
+                original = path.read_text()
+                changes = [(aid, step, None) for aid in aids.AIDS for step in aids.EXPECTED[aid]]
+                changes += [("mousekeys", "hold", key) for key in ("keys", "right", "level", "stops")]
+                for aid, step, key in changes:
+                    with self.subTest(member=path.parts[-3], aid=aid, step=step, key=key):
+                        value = json.loads(original)
+                        seen = value["observed"][aid]
+                        if key:
+                            seen[step][key] = ["KP_Right"] if key == "keys" else False
+                        else:
+                            seen[step] = "changed"
+                        path.write_text(json.dumps(value))
+                        result = aids.compare(*paths, os.path.join(out, "pair"))
+                        self.assertFalse(result["match"], result)
+                        self.assertIsNone(result["explained"])
+                path.write_text(original)
+
     def test_members_starting_with_different_num_lock_states_match(self):
         for gnome, tuna in ((True, False), (False, True)):
             with self.subTest(gnome=gnome):
@@ -388,7 +450,7 @@ class Pair(unittest.TestCase):
         printed = [json.loads(line) for line in lines if line.startswith("{")]
         self.assertEqual(len(printed), 1)
         self.paths = printed[0].pop("mousekeys", None)
-        self.assertEqual(printed, [{key: saved[key] for key in ("match", "differences", "error")}])
+        self.assertEqual(printed, [{key: saved[key] for key in ("match", "explained", "differences", "error")}])
         return status, saved, [line for line in lines if not line.startswith("{")]
 
     def test_report_only_annotates_a_match_as_a_notice(self):
