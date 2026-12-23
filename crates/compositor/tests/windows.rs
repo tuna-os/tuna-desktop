@@ -3701,6 +3701,351 @@ fn strip_border_colors_follow_the_focus_and_the_keyboard() {
     assert_eq!(bordered(&f), Vec::<u64>::new());
 }
 
+/// Three 600px columns with an 8px border in the 1280x768 view: at 24, 656
+/// and 1288 with the view at the start, which scrolls 632px at most.
+fn bordered_strip() -> (ThreeFixture, [u64; 3]) {
+    let (mut f, columns) = hover_strip(0.0, FocusPolicy::default());
+    assert!(f
+        .manager
+        .set_strip_border(&mut f.comp.state, strip_border(8)));
+    hover_view(&mut f, 0.0);
+    assert_eq!(
+        strip_columns(&f),
+        [
+            (24, 56, 600, 720),
+            (656, 56, 600, 720),
+            (1288, 56, 600, 720)
+        ]
+    );
+    (f, columns)
+}
+
+/// The hover limit is a fraction of the 1280px view, which the border does
+/// not widen: 532 of them is 0.4156, but only 0.4105 with two borders more.
+#[test]
+fn strip_border_leaves_the_hover_scroll_limit_alone() {
+    for (limit, focuses) in [(0.412, false), (0.416, true)] {
+        let (mut f, columns) = bordered_strip();
+        hover_view(&mut f, 100.0);
+        f.manager.set_focus_policy(policy(FocusMode::Sloppy));
+        f.manager.set_strip_hover_max_scroll(limit);
+        hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+        let expected = if focuses {
+            (Some(columns[2]), 632.0)
+        } else {
+            (Some(columns[0]), 100.0)
+        };
+        assert_eq!(hover_state(&f), expected, "limit {limit}");
+    }
+}
+
+/// A swipe's 1200 units and a finger's travel both cross the 1280px view,
+/// whatever the border.
+#[test]
+fn strip_border_leaves_the_swipe_speed_and_touch_units_alone() {
+    let (mut f, _) = bordered_strip();
+    assert_eq!(f.manager.strip_touch_units(&f.comp.state), 1200.0 / 1280.0);
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
+    f.manager.strip_swipe_update(&mut f.comp.state, 150.0, 1010);
+    assert_eq!(f.manager.strip_offset(), 160.0);
+}
+
+/// Steps and limits that are a fraction of the view do not grow with the
+/// border.
+#[test]
+fn strip_border_leaves_the_drift_height_and_width_limits_alone() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let (mut f, columns) = bordered_strip();
+    // An eighth of 1280.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 160.0);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    // A tenth of 768.
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, columns[0]), 720 - 76);
+    chord3(&mut f, &TALLER_CHORD);
+    assert_eq!(height_of(&f, columns[0]), 720);
+    // Dragging an edge widens a column to four views at most.
+    let pos = client_resize(&mut f, columns[0], (100, 300), ResizeEdge::Right);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (pos.x + 9_000.0, pos.y).into(), 9_000);
+    assert_eq!(width_of(&f, columns[0]), 4 * 1280);
+}
+
+/// Every height leaves the borders and the gaps out: presets, a drag with
+/// a neighbour's minimum, and full height, which is automatic again.
+#[test]
+fn strip_border_bounds_the_window_heights() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = strip3();
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    let next = [
+        SUPER_LEFT_KEYCODE,
+        CTRL_LEFT_KEYCODE,
+        SHIFT_LEFT_KEYCODE,
+        R_KEYCODE,
+    ];
+    for height in [218, 344, 469] {
+        chord3(&mut f, &next);
+        assert_eq!(height_of(&f, id_a), height);
+    }
+    // One step from 650 is just past full height, which is automatic
+    // again: it follows the border.
+    chord3(&mut f, &RESET_HEIGHT_CHORD);
+    drag_bottom(&mut f, id_a, -70.0);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 650);
+    chord3(&mut f, &TALLER_CHORD);
+    assert_eq!(height_of(&f, id_a), 720);
+    for (border, height) in [(0, 736), (8, 720)] {
+        f.manager
+            .set_strip_border(&mut f.comp.state, strip_border(border));
+        assert_eq!(height_of(&f, id_a), height);
+    }
+
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (344, 344));
+    // A drag stops where the neighbour's minimum, 8 + 16 + 8 below, begins.
+    set_size_limits(&mut f, id_b, (0, 200), (0, 0));
+    client_resize(&mut f, id_a, (100, 300), ResizeEdge::Bottom);
+    let time = f.press_time + 10;
+    f.manager
+        .pointer_motion(&mut f.comp.state, (200.0, 1_000.0).into(), time);
+    drop_edge(&mut f);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (488, 200));
+    // The drag chose 488, rather than more that the layout then cut.
+    set_size_limits(&mut f, id_b, (0, 0), (0, 0));
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (488, 200));
+}
+
+/// Preset, full and expanded widths, and the widest a client may choose,
+/// leave the borders and the gaps out.
+#[test]
+fn strip_border_bounds_the_column_widths() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = strip3();
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    let preset = [SUPER_LEFT_KEYCODE, R_KEYCODE];
+    for width in [810, 389, 600] {
+        chord3(&mut f, &preset);
+        assert_eq!(width_of(&f, id_a), width);
+    }
+    // From a dragged width the next preset is the next one wider.
+    for (by, dragged, next) in [(10.0, 610, 810), (-215.0, 595, 600)] {
+        let pos = client_resize(&mut f, id_a, (100, 300), ResizeEdge::Right);
+        let time = f.press_time + 10;
+        f.manager
+            .pointer_motion(&mut f.comp.state, (pos.x + by, pos.y).into(), time);
+        drop_edge(&mut f);
+        assert_eq!(width_of(&f, id_a), dragged);
+        chord3(&mut f, &preset);
+        assert_eq!(width_of(&f, id_a), next);
+    }
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(f.manager.geometry(id_a).unwrap().loc.x, 24);
+    assert_eq!(width_of(&f, id_a), 1232);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    for _ in 0..8 {
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, EQUAL_KEYCODE]);
+    }
+    assert_eq!(width_of(&f, id_a), 1232, "steps stop at full width");
+
+    // 389 + 32 + 600 between the ends leave 211 to expand into.
+    chord3(&mut f, &preset);
+    while width_of(&f, id_a) != 389 {
+        chord3(&mut f, &preset);
+    }
+    hover_view(&mut f, 0.0);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!((width_of(&f, id_a), width_of(&f, id_b)), (600, 600));
+
+    // With b 16px wider its border and gap do not fit whole beside a, so a
+    // is alone in view and takes all of it.
+    set_size_limits(&mut f, id_b, (616, 0), (0, 0));
+    hover_view(&mut f, 0.0);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(width_of(&f, id_a), 1232);
+}
+
+/// Every way to center a column does so in the view, between its ends.
+#[test]
+fn strip_border_keeps_columns_centered_in_the_view() {
+    use tuna_compositor::windows::CenterFocusedColumn;
+    let center = [SUPER_LEFT_KEYCODE, C_KEYCODE];
+    let (mut f, columns) = bordered_strip();
+    let x = |f: &ThreeFixture, id: u64| f.manager.geometry(id).unwrap().loc.x;
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[1])));
+    chord3(&mut f, &center);
+    assert_eq!(x(&f, columns[1]), (1280 - 600) / 2);
+    hover_view(&mut f, 0.0);
+    // The first two together leave 24 on each side already.
+    chord3(&mut f, &CENTER_VISIBLE_CHORD);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    // b alone is whole here.
+    hover_view(&mut f, 100.0);
+    chord3(&mut f, &CENTER_VISIBLE_CHORD);
+    assert_eq!(x(&f, columns[1]), (1280 - 600) / 2);
+
+    let mode = |f: &mut ThreeFixture, mode: CenterFocusedColumn| {
+        f.manager
+            .set_strip_preferences(&mut f.comp.state, 16, vec![0.5], mode);
+    };
+    hover_view(&mut f, 0.0);
+    mode(&mut f, CenterFocusedColumn::Always);
+    assert_eq!(x(&f, columns[1]), (1280 - 600) / 2);
+
+    // 1232 fits with its borders and gaps, 1240 does not.
+    for (width, left) in [(1232, 24), (1240, 20)] {
+        mode(&mut f, CenterFocusedColumn::Never);
+        set_size_limits(&mut f, columns[1], (width, 0), (0, 0));
+        hover_view(&mut f, 0.0);
+        mode(&mut f, CenterFocusedColumn::OnOverflow);
+        assert_eq!(x(&f, columns[1]), left, "{width} wide");
+    }
+    // Never centered, its far border and gap are shown whole.
+    hover_view(&mut f, 0.0);
+    mode(&mut f, CenterFocusedColumn::Never);
+    f.manager.focus(&mut f.comp.state, Some(columns[0]));
+    f.manager.focus(&mut f.comp.state, Some(columns[1]));
+    assert_eq!(x(&f, columns[1]) + 1240 + 8 + 16, 1280);
+}
+
+/// A workspace not visited since scroll mode began rests with its focused
+/// column's border and gap whole.
+#[test]
+fn strip_border_is_whole_on_a_workspace_not_visited_yet() {
+    use tuna_compositor::windows::CenterFocusedColumn;
+    for (mode, left) in [
+        (CenterFocusedColumn::Never, 1280 - 24 - 600),
+        (CenterFocusedColumn::Always, (1280 - 600) / 2),
+    ] {
+        for middle in [false, true] {
+            let (mut f, id_d, _client) = strip4();
+            f.manager
+                .set_strip_border(&mut f.comp.state, strip_border(8));
+            f.manager
+                .set_strip_preferences(&mut f.comp.state, 16, vec![0.5], mode);
+            let mut ids = [f.id_a, f.id_b, f.id_c];
+            ids.sort_by_key(|id| f.manager.geometry(*id).unwrap().loc.x);
+            let focused = if middle { ids[1] } else { ids[2] };
+            assert!(f.manager.focus(&mut f.comp.state, Some(focused)));
+            assert!(f.manager.move_to_workspace(&mut f.comp.state, id_d, 1));
+            assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+            f.manager.set_scroll(&mut f.comp.state, false);
+            f.manager.set_scroll(&mut f.comp.state, true);
+            let x = f.manager.geometry(focused).unwrap().loc.x;
+            // The last column cannot leave the strip's end to be centered.
+            let expected = if middle { left } else { 1280 - 24 - 600 };
+            assert_eq!(x, expected, "{mode:?}, middle {middle}");
+        }
+    }
+}
+
+/// A swipe settles with the column before the gap and border of the view's
+/// edge, on either side.
+#[test]
+fn strip_border_is_whole_where_a_swipe_settles() {
+    // Four columns, so that the view can settle between the strip's ends.
+    let (mut f, id_d, _client) = strip4();
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    // a 600, d 389, b 389, c 600: starts 0, 632, 1053, 1474.
+    hover_view(&mut f, 0.0);
+    let settle = |f: &mut ThreeFixture, units: f64| {
+        assert!(f
+            .manager
+            .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
+        f.manager.strip_swipe_update(&mut f.comp.state, units, 1010);
+        f.manager.strip_swipe_end(&mut f.comp.state, 2000);
+        f.manager.strip_offset()
+    };
+    // b's far edge: 1053 + 389 + 64 - 1296.
+    assert_eq!(settle(&mut f, 180.0), 210.0);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().loc.x + 389 + 24, 1280);
+    // d's near edge.
+    assert_eq!(settle(&mut f, 390.0), 632.0);
+    assert_eq!(f.manager.geometry(id_d).unwrap().loc.x, 24);
+
+    // At the start the second column shows whole but for its border and
+    // gap, so a short swipe back to there does not focus it.
+    let (mut f, columns) = bordered_strip();
+    set_size_limits(&mut f, columns[1], (632, 0), (0, 0));
+    assert_eq!(settle(&mut f, 10.0), 0.0);
+    assert_eq!(f.manager.model().focused(), Some(columns[0]));
+}
+
+/// The insert hint and the drop keep to the columns and the gaps between
+/// their borders, and edge scrolling stops at the strip's own end.
+#[test]
+fn strip_border_bounds_the_insert_hint_and_the_edge_scroll() {
+    let mut f = strip3();
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    let id_a = f.id_a;
+    start_strip_drag(&mut f, id_a);
+    // Beside b's border and gap, over the middle of the next gap, and at
+    // the top and the bottom of b.
+    assert_eq!(insert_hint_at(&mut f, (658, 400)), (324, 56, 300, 720));
+    assert_eq!(insert_hint_at(&mut f, (1200, 400)), (1122, 56, 300, 720));
+    assert_eq!(insert_hint_at(&mut f, (956, 68)), (656, 56, 600, 150));
+    assert_eq!(insert_hint_at(&mut f, (956, 770)), (656, 626, 600, 150));
+    // b takes half the gap beside it: 642 is 2px into it.
+    assert_eq!(insert_hint_at(&mut f, (642, 40)), (656, 56, 600, 150));
+    insert_hint_at(&mut f, (1279, 400));
+    for _ in 0..2_000 {
+        f.manager.step_strip_view_with_pointer_dt(0.0, 0.05);
+    }
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+
+    // Between two stacked windows, about the middle of their gap (416).
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    start_strip_drag(&mut f, id_a);
+    assert_eq!(insert_hint_at(&mut f, (956, 416)), (656, 266, 600, 300));
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+
+    // The only window of a workspace: where its column would start.
+    for id in [f.id_b, f.id_c] {
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 1));
+    }
+    start_strip_drag(&mut f, id_a);
+    assert_eq!(insert_hint_at(&mut f, (700, 400)), (24, 56, 300, 720));
+}
+
+/// Struts too large for the output shrink until the smallest window fits
+/// between them with its border and gaps.
+#[test]
+fn strip_border_fits_between_struts_too_large_for_the_output() {
+    let (mut f, columns) = bordered_strip();
+    f.manager.set_strip_struts(
+        &mut f.comp.state,
+        tuna_compositor::windows::StripStruts {
+            left: 1024,
+            right: 1024,
+            top: 1024,
+            bottom: 1024,
+        },
+    );
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    let g = f.manager.geometry(columns[0]).unwrap();
+    assert_eq!(
+        (g.size.w, g.size.h),
+        tuna_compositor::windows::MIN_WINDOW_SIZE
+    );
+}
+
 /// Three 616px columns, left to right, in scroll mode with the first
 /// focused, the view at `offset` (its end is 632) and `focus` installed.
 fn hover_strip(offset: f64, focus: FocusPolicy) -> (ThreeFixture, [u64; 3]) {
@@ -13386,6 +13731,21 @@ mod client_resize {
         assert_eq!(size(&f, d).0, 300);
         assert_eq!(size(&f, c).0, 932);
         assert_eq!(size(&f, f.id_a).0, 616);
+    }
+
+    /// #2027: the widest a window may choose leaves its border and gap.
+    #[test]
+    fn strip_border_bounds_the_width_a_window_chooses() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        f.manager
+            .set_strip_border(&mut f.comp.state, super::strip_border(8));
+        f.manager.set_strip_default_width(0.0);
+        let (conn, mut queue, mut client, id) = open_column(&mut f, "gamma");
+        assert_eq!(client.configure_sizes.last(), Some(&(0, 720)));
+        draw(&mut f.comp, &conn, &mut queue, &mut client, (2000, 720));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, id), (1280 - 2 * (8 + 16), 720));
     }
 
     #[test]

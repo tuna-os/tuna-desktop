@@ -6345,7 +6345,7 @@ impl WindowManager {
                     };
                     let width = width_start.saturating_add(delta).clamp(
                         MIN_WINDOW_SIZE.0,
-                        self.strip_area(owner.work)
+                        self.strip_view_area(owner.work)
                             .size
                             .w
                             .saturating_mul(4)
