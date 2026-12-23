@@ -301,6 +301,7 @@ fn incoming(
         icon: app.icon.clone().unwrap_or_default(),
         title: string(notification, "title").unwrap_or_default(),
         body: string(notification, "body").unwrap_or_default(),
+        markup: false,
         actions,
         urgency: urgency(notification),
         replaces_id: None,

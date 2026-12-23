@@ -426,14 +426,6 @@ impl Host {
                 theme.add_search_path(dir.join(ICONS_SUBDIR));
             }
         }
-        if let Some(settings) = self.settings.as_ref() {
-            let weak = Rc::downgrade(self);
-            settings.connect_changed(None, move |_, _| {
-                if let Some(host) = weak.upgrade() {
-                    host.reload();
-                }
-            });
-        }
         // Before the first scan: a restarted shell holds back what its
         // predecessor was showing when it crashed (#1900).
         let recovery =
@@ -446,10 +438,6 @@ impl Host {
         }
         self.registry.borrow_mut().recover(&recovery);
         *self.breadcrumb.borrow_mut() = crash_guard::Breadcrumb::open(self.guard_dir.as_deref());
-        self.watch_discovery();
-        self.migrate_gnome_once();
-        self.reload();
-        self.serve_dbus();
         let weak = Rc::downgrade(self);
         glib::timeout_add_seconds_local(HEARTBEAT_SECONDS as u32, move || {
             let Some(host) = weak.upgrade() else {
@@ -458,6 +446,31 @@ impl Host {
             host.heartbeat();
             glib::ControlFlow::Continue
         });
+        let weak = Rc::downgrade(self);
+        self.migrate_gnome_once(move || {
+            if let Some(host) = weak.upgrade() {
+                host.start_watching_and_reload();
+            }
+        });
+    }
+
+    fn start_watching_and_reload(self: &Rc<Self>) {
+        // Discovery changes reload too, so they are watched only once the
+        // GNOME selection has been migrated.
+        self.watch_discovery();
+        if let Some(settings) = self.settings.as_ref() {
+            let weak = Rc::downgrade(self);
+            settings.connect_changed(None, move |_, key| {
+                if !should_reload_on_key(key) {
+                    return;
+                }
+                if let Some(host) = weak.upgrade() {
+                    host.reload();
+                }
+            });
+        }
+        self.reload();
+        self.serve_dbus();
     }
 
     fn read_settings(&self) -> Settings {
@@ -626,28 +639,15 @@ impl Host {
     /// GNOME's list the same way. With GNOME's schema installed that is
     /// its `user_value`; without it, `dconf read` compared with
     /// `dconf read -d` (the system default).
-    fn migrate_gnome_once(self: &Rc<Self>) {
+    fn migrate_gnome_once(self: &Rc<Self>, done: impl FnOnce() + 'static) {
         let Some(settings) = self.settings.clone() else {
+            done();
             return;
         };
         if settings.boolean("gnome-migrated") {
+            done();
             return;
         }
-        let apply = move |gnome: Option<Vec<String>>| {
-            let _ = settings.set_boolean("gnome-migrated", true);
-            let Some(gnome) = gnome else { return };
-            let found = discovery::discover(&discovery::default_dirs());
-            let current: BTreeSet<String> = settings
-                .strv("enabled-extensions")
-                .iter()
-                .map(|v| v.to_string())
-                .collect();
-            let next = registry::migrate_enabled(&current, &found, &gnome);
-            if next != current {
-                let list: Vec<&str> = next.iter().map(String::as_str).collect();
-                let _ = settings.set_strv("enabled-extensions", list.as_slice());
-            }
-        };
         if let Some(shell) = crate::settings("org.gnome.shell") {
             let has_key = shell
                 .settings_schema()
@@ -656,7 +656,12 @@ impl Host {
                 .then(|| shell.user_value("enabled-extensions"))
                 .flatten()
                 .and_then(|value| value.get::<Vec<String>>());
-            apply(user);
+            apply_gnome_migration(
+                &settings,
+                || discovery::discover(&discovery::default_dirs()),
+                user.as_deref(),
+            );
+            done();
             return;
         }
         let Ok(process) = gio::Subprocess::newv(
@@ -670,7 +675,12 @@ impl Host {
             ],
             gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
         ) else {
-            apply(None);
+            apply_gnome_migration(
+                &settings,
+                || discovery::discover(&discovery::default_dirs()),
+                None,
+            );
+            done();
             return;
         };
         process.communicate_utf8_async(None, gio::Cancellable::NONE, move |result| {
@@ -679,7 +689,13 @@ impl Host {
                 _ => String::new(),
             };
             let (read, default) = out.split_once("#\n").unwrap_or((out.as_str(), ""));
-            apply(user_gnome_list(read, default));
+            let user = user_gnome_list(read, default);
+            apply_gnome_migration(
+                &settings,
+                || discovery::discover(&discovery::default_dirs()),
+                user.as_deref(),
+            );
+            done();
         });
     }
 
@@ -2054,6 +2070,34 @@ fn user_gnome_list(read: &str, default: &str) -> Option<Vec<String>> {
         .get::<Vec<String>>()
 }
 
+fn should_reload_on_key(key: &str) -> bool {
+    key != "gnome-migrated"
+}
+
+/// Apply GNOME's user `enabled-extensions` selection to `settings` before
+/// marking `gnome-migrated`, so `enabled-extensions` settles before any
+/// listener or initial reload runs.
+fn apply_gnome_migration(
+    settings: &gio::Settings,
+    discover: impl FnOnce() -> discovery::Found,
+    gnome: Option<&[String]>,
+) {
+    if let Some(gnome) = gnome {
+        let found = discover();
+        let current: BTreeSet<String> = settings
+            .strv("enabled-extensions")
+            .iter()
+            .map(|v| v.to_string())
+            .collect();
+        let next = registry::migrate_enabled(&current, &found, gnome);
+        if next != current {
+            let list: Vec<&str> = next.iter().map(String::as_str).collect();
+            let _ = settings.set_strv("enabled-extensions", list.as_slice());
+        }
+    }
+    let _ = settings.set_boolean("gnome-migrated", true);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2063,6 +2107,8 @@ mod tests {
     use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS, MAX_TEXT};
     use tuna_extension::protocol::Request;
     use tuna_extension::Manifest;
+
+    use crate::test_settings::{dispatch_until, SettingsFixture};
 
     /// GNOME's `addToStatusArea(role, indicator, position, box)` puts the
     /// item at `position` in the box: 0 first, past the end last.
@@ -2618,5 +2664,99 @@ mod tests {
             "the user turned everything off"
         );
         assert_eq!(user_gnome_list("not a variant", ""), None);
+    }
+
+    fn extensions_fixture() -> (SettingsFixture, gio::Settings) {
+        let fixture = SettingsFixture::new(
+            r#"<schemalist>
+  <schema id="org.tuna.shell.extensions" path="/org/tuna/shell/extensions/">
+    <key name="enabled-extensions" type="as"><default>['org.tuna.extensions.Valent', 'org.tuna.extensions.CommandMenu', 'org.tuna.extensions.BudsLink']</default></key>
+    <key name="disable-user-extensions" type="b"><default>false</default></key>
+    <key name="revoked-capabilities" type="a{sas}"><default>{}</default></key>
+    <key name="gnome-migrated" type="b"><default>false</default></key>
+  </schema>
+</schemalist>"#,
+        );
+        let settings = fixture.settings("org.tuna.shell.extensions");
+        (fixture, settings)
+    }
+
+    #[test]
+    fn migration_ignores_bookkeeping_key_and_updates_list_before_flag() {
+        assert!(!should_reload_on_key("gnome-migrated"));
+        assert!(should_reload_on_key("enabled-extensions"));
+        assert!(should_reload_on_key("disable-user-extensions"));
+        assert!(should_reload_on_key("revoked-capabilities"));
+
+        let _guard = crate::test_dispatch_guard();
+        let (_fixture, settings) = extensions_fixture();
+        let reloads: Rc<RefCell<Vec<Vec<String>>>> = Rc::new(RefCell::new(Vec::new()));
+        let seen = reloads.clone();
+        settings.connect_changed(None, move |s, key| {
+            if should_reload_on_key(key) {
+                let list = s
+                    .strv("enabled-extensions")
+                    .iter()
+                    .map(|v| v.to_string())
+                    .collect();
+                seen.borrow_mut().push(list);
+            }
+        });
+
+        let make_found = || {
+            let entries = [
+                ("org.tuna.extensions.Valent", "gsconnect@andyholmes.github.io"),
+                ("org.tuna.extensions.CommandMenu", "custom-command-list@storageb.github.com"),
+                ("org.tuna.extensions.BudsLink", "BudsLink-Companion@maniacx.github.com"),
+            ]
+            .into_iter()
+            .map(|(id, uuid)| {
+                let path = PathBuf::from(format!("/x/{id}.toml"));
+                let text = format!(
+                    "id = \"{id}\"\nname = \"{id}\"\nexec = \"/bin/true\"\napi = 1\ngnome-uuid = [\"{uuid}\"]\n"
+                );
+                let installed = Installed {
+                    manifest: Manifest::parse(&text, Path::new(&path), true).unwrap(),
+                    path,
+                    origin: Origin::System,
+                };
+                (id.to_owned(), installed)
+            })
+            .collect();
+            Found {
+                extensions: entries,
+                problems: Vec::new(),
+            }
+        };
+
+        let gnome = vec!["caffeine@patapon.info".to_string()];
+        apply_gnome_migration(&settings, make_found, Some(&gnome));
+        dispatch_until(&glib::MainContext::default(), || {
+            !reloads.borrow().is_empty()
+        });
+        assert!(settings.boolean("gnome-migrated"));
+        assert!(settings.strv("enabled-extensions").is_empty());
+        assert_eq!(*reloads.borrow(), vec![Vec::<String>::new()]);
+    }
+
+    #[test]
+    fn migration_without_user_gnome_selection_preserves_image_defaults() {
+        let _guard = crate::test_dispatch_guard();
+        let (_fixture, settings) = extensions_fixture();
+        apply_gnome_migration(&settings, Found::default, None);
+        assert!(settings.boolean("gnome-migrated"));
+        let enabled: Vec<String> = settings
+            .strv("enabled-extensions")
+            .iter()
+            .map(|v| v.to_string())
+            .collect();
+        assert_eq!(
+            enabled,
+            vec![
+                "org.tuna.extensions.Valent",
+                "org.tuna.extensions.CommandMenu",
+                "org.tuna.extensions.BudsLink",
+            ]
+        );
     }
 }

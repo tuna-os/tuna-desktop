@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for tuna-shell-blur.py: G-SHELL-BLUR-PART-STYLES' colours, and
-the judges of G-SHELL-BLUR-OSK and G-SHELL-BLUR-DIALOG on synthetic captures,
-one-pixel stripes behind a keyboard of opaque keys and behind a modal
-dialog's vignette and card."""
+the judges of G-SHELL-BLUR-OSK, G-SHELL-BLUR-DIALOG and G-SHELL-BLUR-LOCK on
+synthetic captures, one-pixel stripes behind a keyboard of opaque keys,
+behind a modal dialog's vignette and card, and blurred on the lock screen."""
 import importlib.util
 import re
 import unittest
@@ -198,6 +198,71 @@ class DialogBackdrop(unittest.TestCase):
 
     def test_a_card_too_light_for_white_text_fails(self):
         self.assertFalse(self.verdict(on=dialog_frame(True, card=150)))
+
+
+def lock_frame(brightness, blurred=True):
+    """The striped wallpaper dimmed to brightness, blurred or not, with
+    the lock screen's white clock in the middle."""
+    image = Image.new("L", (W, H))
+    for x in range(W):
+        for y in range(H):
+            value = brightness * (127.5 if blurred else 255 * (x % 2))
+            if 240 <= x < 400 and 60 <= y < 120 and x % 8 < 4:
+                value = 255
+            image.putpixel((x, y), round(value))
+    return image
+
+
+def lock_meta(blur=None, locked=True):
+    return {"layers": [], "locked": locked, "lock_blur": blur}
+
+
+PIPELINE = {"sigma": 15, "brightness": 0.3}
+GNOME, DIM = lock_frame(0.65), lock_frame(0.3)
+
+
+class LockScreen(unittest.TestCase):
+    def verdict(self, on=GNOME, pipeline=DIM, off=GNOME, plain=PLAIN,
+                on_meta=None, pipeline_meta=None, off_meta=None):
+        return shell_blur.judge_lock(on_meta or lock_meta(), pipeline_meta or lock_meta(PIPELINE),
+                                     off_meta or lock_meta(), on, pipeline, off, plain)[0]
+
+    def test_gnomes_lock_dimmed_by_the_pipeline_alone_passes(self):
+        self.assertTrue(self.verdict())
+
+    def test_a_pipeline_that_changes_nothing_fails(self):
+        self.assertFalse(self.verdict(pipeline=GNOME))
+
+    def test_a_pipeline_at_another_brightness_fails(self):
+        self.assertFalse(self.verdict(pipeline=lock_frame(0.5)))
+        self.assertFalse(self.verdict(pipeline=lock_frame(0.15)))
+
+    def test_a_pipeline_that_stays_with_the_switch_off_fails(self):
+        self.assertFalse(self.verdict(off=DIM))
+
+    def test_sharp_stripes_in_any_capture_fail(self):
+        self.assertFalse(self.verdict(on=lock_frame(0.65, blurred=False)))
+        self.assertFalse(self.verdict(pipeline=lock_frame(0.3, blurred=False)))
+        self.assertFalse(self.verdict(off=lock_frame(0.65, blurred=False)))
+
+    def test_a_lock_brighter_than_gnomes_without_pipelines_fails(self):
+        self.assertFalse(self.verdict(on=lock_frame(1.0), pipeline=lock_frame(0.46),
+                                      off=lock_frame(1.0)))
+
+    def test_the_flat_fallback_colour_fails(self):
+        # The dimmed primary-color keeps the ratio with no picture drawn.
+        self.assertFalse(self.verdict(on=lock_frame(0.26), pipeline=lock_frame(0.12),
+                                      off=lock_frame(0.26)))
+
+    def test_a_black_lock_screen_fails(self):
+        black = lock_frame(0)
+        self.assertFalse(self.verdict(on=black, pipeline=black, off=black))
+
+    def test_an_unlocked_session_or_a_wrong_state_fails(self):
+        self.assertFalse(self.verdict(on_meta=lock_meta(locked=False)))
+        self.assertFalse(self.verdict(on_meta=lock_meta(PIPELINE)))
+        self.assertFalse(self.verdict(pipeline_meta=lock_meta()))
+        self.assertFalse(self.verdict(off_meta=lock_meta(PIPELINE)))
 
 
 if __name__ == "__main__":

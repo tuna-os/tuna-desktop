@@ -40,6 +40,7 @@ macro_rules! eprintln {
 
 pub mod app_scope;
 pub mod apps;
+pub mod body_markup;
 pub mod control;
 pub mod error;
 

@@ -880,6 +880,23 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Blur my Shell's lockscreen: the lock background blurred with
+    /// `sigma` and dimmed to `brightness_milli`, or GNOME's own look
+    /// (`None`). Returns the request id.
+    pub fn set_lock_blur(&mut self, blur: Option<(u32, u32)>) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        let (sigma, brightness_milli) = blur.unwrap_or((0, 0));
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetLockBlur {
+                enabled: blur.is_some(),
+                sigma,
+                brightness_milli,
+            },
+        })?;
+        Ok(id)
+    }
+
     /// Send the wellbeing grayscale/fade pair in one protocol command.
     pub fn set_wellbeing_effects(
         &mut self,

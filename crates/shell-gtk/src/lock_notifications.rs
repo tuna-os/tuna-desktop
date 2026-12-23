@@ -386,8 +386,9 @@ fn one_line(text: &str) -> String {
     text.replace('\n', " ")
 }
 
-/// One detailed notification: `<b>title</b> body`, on one line. Bodies
-/// are plain text here, as on the shell's banners, so both are escaped.
+/// One detailed notification: `<b>title</b> body`, on one line. Unlike
+/// the banners, which draw a body's markup, the lock screen gets its text
+/// without the tags (`Notification::body_text`), so both are escaped.
 fn detail_markup(title: &str, body: &str) -> String {
     let title = glib::markup_escape_text(title);
     if body.is_empty() {

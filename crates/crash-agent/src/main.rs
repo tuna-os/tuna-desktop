@@ -20,6 +20,7 @@ use tuna_crash_agent::brief::{self, Brief};
 use tuna_crash_agent::journal::{self, Coredump};
 use tuna_crash_agent::release_version;
 use tuna_crash_agent::service::{Follow, Offer, Service, DIAGNOSE_ACTION};
+use tuna_crash_agent::wire_body;
 
 const NAME: &str = "tuna-crash-agent";
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
@@ -290,31 +291,8 @@ async fn notify(state: &Shared, offer: Offer) {
     let actions = vec![DIAGNOSE_ACTION.to_owned(), offer.action_label.clone()];
     let mut hints: HashMap<String, glib::Variant> = HashMap::new();
     hints.insert("urgency".into(), 1u8.to_variant());
-    let params = (
-        APP_NAME,
-        0u32,
-        ICON,
-        offer.summary.as_str(),
-        offer.body.as_str(),
-        actions,
-        hints,
-        -1i32,
-    )
-        .to_variant();
-    let reply = bus
-        .call_future(
-            Some(&owner),
-            NOTIFICATIONS_PATH,
-            NOTIFICATIONS,
-            "Notify",
-            Some(&params),
-            Some(<(u32,) as glib::variant::StaticVariantType>::static_variant_type().as_ref()),
-            gio::DBusCallFlags::NONE,
-            10_000,
-        )
-        .await;
-    match reply.ok().and_then(|v| v.get::<(u32,)>()) {
-        Some((id,)) => {
+    match send(&bus, &owner, &offer.summary, &offer.body, actions, hints).await {
+        Some(id) => {
             let mut s = state.borrow_mut();
             if s.service.agent().is_none() {
                 return;
@@ -529,27 +507,70 @@ fn copy_to_clipboard(text: &str) -> bool {
 
 async fn post(state: &Shared, summary: &str, body: &str) {
     let Some(bus) = bus(state).await else { return };
+    let _ = send(
+        &bus,
+        NOTIFICATIONS,
+        summary,
+        body,
+        Vec::new(),
+        HashMap::new(),
+    )
+    .await;
+}
+
+/// Show a notification through the server at `dest`, its `body` as plain
+/// text; the id it got.
+async fn send(
+    bus: &gio::DBusConnection,
+    dest: &str,
+    summary: &str,
+    body: &str,
+    actions: Vec<String>,
+    hints: HashMap<String, glib::Variant>,
+) -> Option<u32> {
+    // A server that does not answer is taken to show bodies as they are.
+    let capabilities = bus
+        .call_future(
+            Some(dest),
+            NOTIFICATIONS_PATH,
+            NOTIFICATIONS,
+            "GetCapabilities",
+            None,
+            Some(
+                <(Vec<String>,) as glib::variant::StaticVariantType>::static_variant_type()
+                    .as_ref(),
+            ),
+            gio::DBusCallFlags::NONE,
+            5_000,
+        )
+        .await
+        .ok()
+        .and_then(|v| v.get::<(Vec<String>,)>())
+        .map(|(c,)| c)
+        .unwrap_or_default();
     let params = (
         APP_NAME,
         0u32,
         ICON,
         summary,
-        body,
-        Vec::<String>::new(),
-        HashMap::<String, glib::Variant>::new(),
+        wire_body(body, &capabilities),
+        actions,
+        hints,
         -1i32,
     )
         .to_variant();
-    let _ = bus
-        .call_future(
-            Some(NOTIFICATIONS),
-            NOTIFICATIONS_PATH,
-            NOTIFICATIONS,
-            "Notify",
-            Some(&params),
-            Some(<(u32,) as glib::variant::StaticVariantType>::static_variant_type().as_ref()),
-            gio::DBusCallFlags::NONE,
-            10_000,
-        )
-        .await;
+    bus.call_future(
+        Some(dest),
+        NOTIFICATIONS_PATH,
+        NOTIFICATIONS,
+        "Notify",
+        Some(&params),
+        Some(<(u32,) as glib::variant::StaticVariantType>::static_variant_type().as_ref()),
+        gio::DBusCallFlags::NONE,
+        10_000,
+    )
+    .await
+    .ok()
+    .and_then(|v| v.get::<(u32,)>())
+    .map(|(id,)| id)
 }

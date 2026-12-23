@@ -331,6 +331,20 @@ def insert_hint_x(columns, slot, *, gap=STRIP_GAP):
     return max(-INSERT_HINT // 2, min(x, OUTPUT_WIDTH - INSERT_HINT // 2))
 
 
+def clear_of_hint(rect, preview):
+    """The part of a window beside the insert hint. The translucent 300px hint
+    is drawn over the window it ends at, so the window's own color shows only beside it."""
+    x, y, w, h = rect
+    if not preview:
+        return rect
+    left, _, width, _ = preview['rect']
+    right = left + width
+    if right <= x or left >= x + w:
+        return rect
+    before, after = left - x, x + w - right
+    return [x, y, max(before, 0), h] if before >= after else [right, y, after, h]
+
+
 def colored_frame(image, rect, color):
     """Strict actual viewport pixels; never accept a model rectangle alone."""
     width, height, pixels = image
@@ -868,7 +882,8 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
                     raise RuntimeError('actual framebuffer dimensions differ from admitted viewport')
                 try:
                     diagnostic['ppm_rgb_verified'] = False
-                    colored_frame(actual_image, found[role]['rect'], COLORS[role])
+                    body = clear_of_hint(found[role]['rect'], sample['inventory']['state'].get('tile_preview'))
+                    colored_frame(actual_image, body, COLORS[role])
                     diagnostic['ppm_rgb_verified'] = True
                     # QMP PNG and PPM are separate acquisitions. Validate both actual
                     # images; an earlier unvalidated PNG is not a qualified walkthrough.
@@ -880,7 +895,7 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
                         png_image = frame.convert('RGB')
                         diagnostic['png_rgb_verified'] = False
                         colored_frame((png_image.width, png_image.height, png_image.tobytes()),
-                                      found[role]['rect'], COLORS[role])
+                                      body, COLORS[role])
                         diagnostic['png_rgb_verified'] = True
                     if time.monotonic() >= capture_deadline:
                         raise TimeoutError('installed framebuffer capture exceeded deadline')

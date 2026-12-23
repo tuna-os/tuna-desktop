@@ -176,6 +176,31 @@ class FailureReport(unittest.TestCase):
             self.assertNotIn("\n", line)
             self.assertLess(len(line), 2100)
 
+    def test_each_failed_assertion_is_one_escaped_annotation(self):
+        results = {"V-NOPANIC": (False, "50% done\r\n::error::x, y" + " x" * 5000),
+                   "V-PANEL": (True, "drawn"),
+                   "V:ODD,ID%": (False, "no frame")}
+        lines = lane.failure_annotations(results)
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith("::error title=V-NOPANIC::50%25 done ::error::x, y x"))
+        self.assertEqual(lines[1], "::error title=V%3AODD%2CID%25::no frame")
+        for line in lines:
+            self.assertNotRegex(line, r"[\r\n]")
+            self.assertLess(len(line), 2100)
+        self.assertEqual(lane.failure_annotations({"V-PANEL": (True, "drawn")}), [])
+
+    def test_annotations_go_to_stdout_only_under_github_actions(self):
+        results = {"V-COLOUR": (False, "no frame"), "V-PANEL": (True, "drawn")}
+        for value, stdout in (("true", "::error title=V-COLOUR::no frame\n"), ("false", ""), ("", ""), (None, "")):
+            with self.subTest(value=value), patch.dict(os.environ), \
+                    patch("sys.stdout", io.StringIO()) as out, patch("sys.stderr", io.StringIO()) as err:
+                os.environ.pop("GITHUB_ACTIONS", None)
+                if value is not None:
+                    os.environ["GITHUB_ACTIONS"] = value
+                lane.report_failures(results)
+                self.assertEqual(out.getvalue(), stdout)
+                self.assertEqual(err.getvalue(), "tuna-vm-lane: V-COLOUR FAIL: no frame\n")
+
 
 class StrictPublishedQualification(unittest.TestCase):
     """Behavioral policy/receipt classification, not native guest qualification."""
@@ -4878,6 +4903,25 @@ class TunaLoginScreen(unittest.TestCase):
         self.assertIn("tuna-compositor --greeter (pid 901)", detail)
         self.assertTrue(lane.tuna_greeter_ready(greeter))
 
+    def test_the_shown_page_is_read_from_the_running_login_screens_trace(self):
+        asked = []
+
+        def page(journal, kind="tuna-greeter", pids=("912",)):
+            def fake_call(*args, check=True):
+                asked.append(args)
+                return journal
+            scope = lifecycle_scope("greeter_page", "GREETER", PREFIX="tuna", call=fake_call)
+            return scope["greeter_page"]({"greeter_kind": kind, "greeter_pids": list(pids)})
+        self.assertIsNone(page("tuna-greeter: greeter registered\ntuna-greeter: greeter users names=tuna"))
+        self.assertIn("_PID=912", asked[-1])
+        self.assertIn("--boot", asked[-1])
+        self.assertEqual(page("tuna-greeter: greeter page users\n"
+                              "tuna-greeter: greeter page prompt user=tuna"), "prompt")
+        asked.clear()
+        self.assertIsNone(page("tuna-greeter: greeter page users", kind="gnome-shell"))
+        self.assertIsNone(page("tuna-greeter: greeter page users", pids=()))
+        self.assertEqual(asked, [])
+
     def test_gnome_shell_greeter_is_ready_but_not_tuna(self):
         greeter = self.probe([(700, "gnome-shell", ["/usr/bin/gnome-shell", "--mode=gdm"], 650,
                                "org.gnome.Shell@gdm.service")])
@@ -6591,6 +6635,7 @@ class FakeProofGuest(FakeEndSessionGuest):
         super().__init__(fault)
         self.bus = FakeSessionBus({self.HELD: {"GetAppId": "other", "GetReason": "busy", "GetFlags": 1}})
         self.names, self.events, self.client = [], [], False
+        self.other_user, self.other, self.avatar = [], None, False
 
     def ask(self, case):
         if self.client:
@@ -6620,7 +6665,7 @@ class FakeProofGuest(FakeEndSessionGuest):
         if self.client and self.fault != "no-cancel-signal":
             self.events.append({"event": "cancel"})
 
-    def run(self, action, *arguments):
+    def run(self, action, *arguments, **_):
         if action == "end-session-client-start":
             self.client = True
             return {"client_path": self.PROOF, "existing_clients": list(self.CLIENTS)}
@@ -6636,14 +6681,43 @@ class FakeProofGuest(FakeEndSessionGuest):
             if arguments[0] == "live" and self.fault == "name-not-followed":
                 self.fault = "wrong-user"
             return {"mode": arguments[0]}
+        if action == "end-session-other-user":
+            return self.run_other_user(*arguments)
         answer = super().run(action, *arguments)
+        if (action == "shell-controls" and self.dialog and self.dialog["case"] != "log-out"
+                and self.other is not None and self.fault != "session-not-listed"):
+            for name in (self.other, "Private Person"):
+                record = self.focus_policy.public_node(f"{name} (console)", "label", True, False, True,
+                                                       end_session=True, logout_name=self.logout_name)
+                if record is not None:
+                    answer["public_controls"].append(record)
         if action == "power-button-observe":
             answer["client_signals"] = [m for m in self.messages if m["kind"] == "client"]
         return answer
 
+    def run_other_user(self, mode, **_):
+        self.other_user.append(mode)
+        if mode == "stop":
+            self.other_dialog_at_stop, self.other = self.dialog, None
+            return {"stopped": True}
+        if mode == "start":
+            self.other = "Tuna Other Proof"
+            return {"session": "7"}
+        self.clock += 40 if self.fault == "slow-live" else 1
+        if self.fault != "name-not-followed":
+            self.other = "Tuna Other Live"
+        self.avatar = self.fault != "avatar-not-followed"
+        return {"mode": "live"}
+
+    def frame(self, label):
+        super().frame(label)
+        shown = self.dialog and (self.avatar or self.fault == "magenta-before")
+        return 100, 100, (b"\xff\x00\xff" * 4096 if shown else b"").ljust(30000, b"\x20")
+
 
 class EndSessionClientsAndAccounts(unittest.TestCase):
-    """#1210: V-QUERY-END-SESSION and V-END-SESSION-ACCOUNTS."""
+    """#1210: V-QUERY-END-SESSION, V-END-SESSION-ACCOUNTS and
+    V-END-SESSION-USERS."""
 
     def drive(self, case, fault=None, message=None):
         guest, result = FakeProofGuest(fault), {}
@@ -6726,6 +6800,163 @@ class EndSessionClientsAndAccounts(unittest.TestCase):
                 guest, _ = self.drive(lane.end_session_accounts_case, fault, message)
                 self.assertEqual(guest.names[-1], "restore")
 
+    def drive_users(self, fault=None, message=None):
+        guest, result = self.drive(lambda qmp, agent, identity, result: lane.end_session_users_case(
+            qmp, agent, identity, qmp.frame, result), fault, message)
+        self.assertEqual(guest.other_user[-1], "stop", "the second account is always retired")
+        self.assertIsNone(guest.other_dialog_at_stop, "the dialog is gone before the slower clean-up")
+        return guest, result
+
+    def test_restart_lists_the_other_users_session_and_follows_its_account(self):
+        guest, result = self.drive_users()
+        self.assertEqual(guest.other_user, ["start", "live", "stop"])
+        self.assertEqual(guest.pressed[-1], ("ret",), "Return on the focused Cancel")
+        self.assertNotIn(("esc",), guest.pressed)
+        self.assertEqual((result["magenta_before"], result["magenta_after"]), (0, 4096))
+        self.assertIn("opened", result)
+
+    def test_an_unlisted_stale_or_disturbed_other_session_fails_and_still_cleans_up(self):
+        for fault, message, escaped in (
+                ("session-not-listed", "other user's session", True),
+                ("magenta-before", "before it is set", True),
+                ("name-not-followed", "new real name", True),
+                ("avatar-not-followed", "new avatar", True),
+                ("slow-live", "too late in the countdown", True),
+                ("no-dialog", "did not open", True),
+                ("session-replaced", "disturbed the session", False)):
+            with self.subTest(fault=fault):
+                guest, _ = self.drive_users(fault, message)
+                self.assertEqual(("esc",) in guest.pressed, escaped)
+
+    def test_the_observer_names_only_the_fixed_other_user_labels(self):
+        policy = FakeProofGuest().focus_policy
+        names = lifecycle_functions("OTHER_USER_NAMES")["OTHER_USER_NAMES"]
+        labels = {f"{name} (console)" for name in names.values()}
+        self.assertEqual(policy.OTHER_USER_LABELS, labels)
+        self.assertEqual({lane.OTHER_USER_FIRST, lane.OTHER_USER_LIVE}, labels)
+        def node(text, role="label", end_session=True):
+            return policy.public_node(text, role, True, False, True, end_session=end_session,
+                                      logout_name="Proof Person")
+        for label in labels:
+            self.assertEqual(node(label)["label"], label)
+            self.assertIsNone(node(label, end_session=False), "end-session mode only")
+            self.assertIsNone(node(label, role="push button"))
+            for text in ("Private Person (console)", "Proof Person (console)", label + " diary.txt",
+                         "x" + label, label.replace("console", "remote"), label.removesuffix(" (console)")):
+                self.assertIsNone(node(text), text)
+
+    def other_user_guest(self, temp, **faults):
+        """The guest agent's own fixture code against a fake account
+        database, AccountsService, systemd and logind."""
+        import shlex
+        root = Path(temp)
+        for directory in ("users", "icons", "dev"):
+            (root / directory).mkdir(exist_ok=True)
+        (root / "dev/vcs12").touch()
+        (root / "active").write_text("tty2\n")
+        world = SimpleNamespace(account=False, session=False, manager=False, name="", icon="", calls=[],
+                                clock=0.0, sticky=2, properties={
+                                    "Name": "tuna-zz-other", "Class": "user", "Type": "tty", "State": "online",
+                                    "VTNr": "13", **faults})
+        def getpwnam(name):
+            if not world.account:
+                raise KeyError(name)
+            return SimpleNamespace(pw_uid=1005, pw_name=name)
+        def call(*args, check=True, **_):
+            world.calls.append(args)
+            if args[0] == "useradd":
+                world.account = True
+            elif args[0] == "userdel":
+                assert not world.session and not world.manager, "userdel refuses a user with processes"
+                world.account = False
+            elif args[0] == "systemd-run":
+                world.session = world.manager = True
+            elif args[:2] == ("systemctl", "stop"):
+                world.session = False
+            elif args[:2] == ("loginctl", "list-sessions"):
+                if not world.session and world.manager and "terminate-user" in [c[1] for c in world.calls]:
+                    world.sticky -= 1
+                    world.manager = world.sticky > 0
+                return "\n".join(["2 1000 tuna-test seat0"] + ["7 1005 tuna-zz-other seat0"] * world.session
+                                 + ["8 1005 tuna-zz-other -"] * world.manager)
+            elif args[:2] == ("loginctl", "show-session"):
+                values = world.properties if args[2] == "7" else {**world.properties, "Class": "manager"}
+                return "\n".join(f"{key}={value}" for key, value in {**values, "Id": args[2]}.items())
+            elif args[0] == "pgrep":
+                return "4242" if world.session or world.manager else ""
+            elif "FindUserByName" in args:
+                return 'o "/org/freedesktop/Accounts/User1005"'
+            elif "ListCachedUsers" in args:
+                return ('ao 2 "/org/freedesktop/Accounts/User1000" "/org/freedesktop/Accounts/User1005"'
+                        if world.account else 'ao 1 "/org/freedesktop/Accounts/User1000"')
+            elif "SetRealName" in args:
+                world.name = args[-1]
+            elif "SetIconFile" in args:
+                world.png = Path(args[-1]).read_bytes()
+                world.icon = str(root / "icons/tuna-zz-other")
+                Path(world.icon).write_bytes(world.png)
+            elif "get-property" in args:
+                return json.dumps({"data": world.name if args[-1] == "RealName" else world.icon})
+            return ""
+        def sleep(seconds):
+            world.clock += seconds
+        world.scope = lifecycle_functions(
+            "read_real_name", "set_real_name", "account_path", "account_property", "await_fixture",
+            "OTHER_USER", "OTHER_USER_NAMES", "OTHER_USER_UNIT", "solid_png", "other_user_sessions",
+            "unused_vt", "end_session_other_user", "other_user_start", "other_user_live", "other_user_stop",
+            json=json, shlex=shlex, pathlib=__import__("pathlib"), struct=__import__("struct"),
+            zlib=__import__("zlib"), call=call, pwd=SimpleNamespace(getpwnam=getpwnam),
+            time=SimpleNamespace(monotonic=lambda: world.clock, sleep=sleep),
+            ACCOUNTS_STATE=root, ACTIVE_VT=root / "active", DEVICES=root / "dev",
+            OTHER_USER_ICON=root / "proof.png")
+        world.root = root
+        return world
+
+    def test_the_other_user_fixture_opens_a_real_session_and_removes_every_trace(self):
+        import struct
+        import zlib
+        with tempfile.TemporaryDirectory() as temp:
+            world = self.other_user_guest(temp)
+            fixture = world.scope["end_session_other_user"]
+            started = fixture("start")
+            self.assertEqual((started["session"], started["vt"]), ("7", 13), "tty12 is allocated already")
+            self.assertEqual(world.name, "Tuna Other Proof")
+            unit = next(args for args in world.calls if args[0] == "systemd-run")
+            for wanted in ("--property=User=tuna-zz-other", "--property=PAMName=login",
+                           "--property=TTYPath=/dev/tty13"):
+                self.assertIn(wanted, unit)
+            self.assertFalse([args for args in world.calls if args[0] == "chvt" or "activate" in args])
+            fixture("live")
+            self.assertEqual(world.name, "Tuna Other Live")
+            self.assertEqual(world.png[:8], b"\x89PNG\r\n\x1a\n")
+            chunks, rest = {}, world.png[8:]
+            while rest:
+                size, kind = struct.unpack(">I4s", rest[:8])
+                body, (crc,) = rest[8:8 + size], struct.unpack(">I", rest[8 + size:12 + size])
+                self.assertEqual(crc, zlib.crc32(kind + body))
+                chunks[kind], rest = body, rest[12 + size:]
+            self.assertEqual(list(chunks), [b"IHDR", b"IDAT", b"IEND"])
+            self.assertEqual(chunks[b"IHDR"], struct.pack(">IIBBBBB", 64, 64, 8, 2, 0, 0, 0), "64 px RGB")
+            self.assertEqual(zlib.decompress(chunks[b"IDAT"]), (b"\0" + b"\xff\x00\xff" * 64) * 64)
+            (world.root / "users/tuna-zz-other").touch()
+            for _ in range(2):
+                self.assertEqual(fixture("stop"), {"stopped": True})
+                self.assertFalse(world.account or world.session or world.manager)
+                self.assertEqual([path.name for path in world.root.rglob("*") if path.is_file()],
+                                 ["active", "vcs12"])
+            with self.assertRaises(ValueError):
+                fixture("arbitrary")
+
+    def test_the_other_user_fixture_refuses_a_session_the_dialog_would_not_list(self):
+        for wrong in ({"Class": "background"}, {"Type": "unspecified"}, {"State": "closing"},
+                      {"Name": "somebody"}):
+            with self.subTest(wrong), tempfile.TemporaryDirectory() as temp:
+                world = self.other_user_guest(temp, **wrong)
+                with self.assertRaisesRegex(RuntimeError, "logind"):
+                    world.scope["end_session_other_user"]("start")
+                world.scope["end_session_other_user"]("stop")
+                self.assertFalse(world.account or world.session)
+
     def test_the_refusal_is_read_from_opens_inhibitors_not_from_get_inhibitors(self):
         """From dbus-monitor's text to the verdict's row by the guest agent's
         own code: Open's multi-line array names the refusal, GetInhibitors
@@ -6790,7 +7021,8 @@ class EndSessionClientsAndAccounts(unittest.TestCase):
                 def sleep(seconds):
                     clock[0] += seconds
                 scope = lifecycle_functions(
-                    "accounts_realname", "set_real_name", "read_real_name", "ACCOUNTS_REALNAME_MODES",
+                    "accounts_realname", "set_real_name", "read_real_name", "account_property", "account_path",
+                    "ACCOUNTS_REALNAME_MODES",
                     json=json, shlex=shlex, call=call, OWNER=SimpleNamespace(pw_name="tuna-test"),
                     time=SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep),
                     ACCOUNTS_REALNAME_STATE=Path(temp) / "realname.json")

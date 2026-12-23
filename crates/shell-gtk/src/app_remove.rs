@@ -259,22 +259,28 @@ async fn run(argv: &[String], quiet: bool) -> bool {
     process.wait_future().await.is_ok() && process.has_exited() && process.exit_status() == 0
 }
 
-/// A transient notification from the store's source (the extension's
-/// `MessageTray.Source` titled Bazaar with Bazaar's icon).
-fn notify(store: &Store, summary: &str, body: &str) {
+/// The `Notify` arguments showing `summary` and `body` as they are. The
+/// shell reads a `Notify` body as markup, and these quote app names.
+fn notify_params(store: &Store, summary: &str, body: &str) -> glib::Variant {
     let hints = glib::VariantDict::new(None);
     hints.insert("transient", true);
-    let params = (
+    (
         store.name.as_str(),
         0u32,
         store.icon.as_str(),
         summary,
-        body,
+        tuna_shell_host::body_markup::escape(body),
         Vec::<String>::new(),
         hints.end(),
         -1i32,
     )
-        .to_variant();
+        .to_variant()
+}
+
+/// A transient notification from the store's source (the extension's
+/// `MessageTray.Source` titled Bazaar with Bazaar's icon).
+fn notify(store: &Store, summary: &str, body: &str) {
+    let params = notify_params(store, summary, body);
     gio::bus_get(gio::BusType::Session, gio::Cancellable::NONE, move |conn| {
         let Ok(conn) = conn else { return };
         conn.call(
@@ -493,5 +499,35 @@ mod tests {
             text::not_installed("Firefox"),
             "Firefox does not appear to be installed as a Flatpak."
         );
+    }
+
+    #[test]
+    fn notices_show_markup_in_an_app_name_literally() {
+        use tuna_shell_host::body_markup;
+
+        let store = Store {
+            name: "Bazaar".to_owned(),
+            icon: "bazaar".to_owned(),
+        };
+        for name in [
+            "<img src=x>Foo",
+            "Ada &amp; Co",
+            "<b>R&D</b>",
+            "<a href=\"https://evil.example\">Click</a>",
+        ] {
+            for body in [
+                text::removed_body(name),
+                text::failed_body(name, &store.name),
+                text::not_installed(name),
+            ] {
+                let params = notify_params(&store, name, &body);
+                // The summary is plain text on the wire, the body markup.
+                assert_eq!(params.child_value(3).str(), Some(name));
+                let sent = params.child_value(4);
+                let sent = sent.str().unwrap();
+                assert_eq!(body_markup::to_text(sent), body);
+                assert_eq!(body_markup::to_pango(sent), body_markup::escape(&body));
+            }
+        }
     }
 }

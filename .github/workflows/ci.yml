@@ -14,6 +14,11 @@ on:
   schedule:
     - cron: "7 5 * * *"
   workflow_dispatch:
+    inputs:
+      core_apps_only:
+        description: Run only the native Core image, legs and join, plus what they need. A measurement, not a full run.
+        type: boolean
+        default: false
   # Merge queue: GitHub builds a temporary branch holding main plus the
   # queued pull requests ahead of an entry and requires this workflow's
   # ci-gate on it. Without this trigger the required check never reports
@@ -24,7 +29,7 @@ on:
   merge_group:
 
 concurrency:
-  # Scheduled and dispatched runs are full measurements: each gets its own
+  # Scheduled and dispatched runs are measurements: each gets its own
   # group. GitHub keeps one pending run per group, so in main's group a
   # pending full run was replaced by the next push to main (#2140).
   group: ${{ github.workflow }}-${{ github.ref }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format('-{0}', github.run_id) || '' }}
@@ -122,7 +127,8 @@ jobs:
           fi
           echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
       # Which proof lanes this run executes (scripts/ci-select-lanes):
-      # every lane on main, nightly and dispatch; the gtk-shell smoke alone
+      # every lane on main, nightly and dispatch (a core_apps_only dispatch
+      # runs the native Core consumer alone); the gtk-shell smoke alone
       # in a merge group; on a pull request only what the change can
       # affect, with a rotating slice of the end-to-end lanes for code
       # changes (repo variable CI_ROUND_ROBIN_SIZE, default 2).
@@ -133,6 +139,7 @@ jobs:
           NIGHTLY_SKIP: ${{ steps.nightly.outputs.skip }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DRAFT: ${{ github.event.pull_request.draft }}
+          CORE_APPS_ONLY: ${{ inputs.core_apps_only }}
           # Set only for a pull request in a GitHub stack (docs/ci-runners.md).
           STACK_POSITION: ${{ github.event.pull_request.stack.position }}
           STACK_SIZE: ${{ github.event.pull_request.stack.size }}
@@ -235,6 +242,8 @@ jobs:
           elif [ -n "$BASE_SHA" ]; then
             git fetch --no-tags --quiet origin "$BASE_SHA"
             git diff --name-only "$BASE_SHA...HEAD" | scripts/ci-select-lanes --changed - --base "$BASE_SHA" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$CORE_APPS_ONLY" = true ]; then
+            scripts/ci-select-lanes --core-apps-only >> "$GITHUB_OUTPUT"
           else
             scripts/ci-select-lanes --push-battery "$PUSH_BATTERY" >> "$GITHUB_OUTPUT"
           fi
@@ -1424,6 +1433,7 @@ jobs:
         run: |
           bash scripts/lib/tuna-gnome-reference-tests.sh
           node --input-type=module --check < tests/gnome-reference/workspace-motion.js
+          node --input-type=module --check < tests/gnome-reference/workspace-swipe.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
       - uses: dtolnay/rust-toolchain@v1
         with:
@@ -1538,12 +1548,16 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows strip_pointer_rest_respects_the_scroll_limit -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_sticky_focus_release_respects_the_scroll_limit_and_the_pointer -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_mouse_mode_keeps_focus_over_gaps_and_swipes_hold_hover_focus -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_hover_on_a_modal_parent_is_limited_like_its_dialog -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1; then
+            && cargo test --locked -p tuna-compositor --test windows strip_hover_on_a_modal_parent_is_limited_like_its_dialog -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_navigation_commits_on_super_release_and_escape_cancels -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_animation_settings >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1; then
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-INSERT-HINT pass A strip move shows niri'\''s 300px insert hint, unless it is off' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-ANIMATIONS pass Scroll-mode animation settings time workspace switches, view and window motion under Reduced Motion' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
@@ -2674,7 +2688,7 @@ jobs:
           PY
       # Each proof's marker line is its assertions.txt ("<ID> pass <desc>"):
       # the parity ledger reads lock-idle-frames' (#1122).
-      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210) and the shortcuts card's fit (#2245)
+      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210) and the shortcuts card's fit (#2245)
         run: |
           /usr/bin/python3 - <<'PY'
           import hashlib, json, os, pathlib, signal, subprocess
@@ -2694,6 +2708,7 @@ jobs:
               ('grid-page-dots', 'TUNA_REQUIRE_GRID_ZOOM=1', 'overview::gtk_page_dot_tests::actual_gtk_page_dot_samples_observe_stored_look', 'GRID-PAGE-DOTS pass ', 'actual GTK page indicator samples read stored Zoom scale/opacity after simultaneous updates, including hover and pressed looks; callback coverage is G-GRID-PAGE-ANIM'),
               ('grid-tick-trace', 'TUNA_REQUIRE_GRID_ZOOM=1', 'grid_animation::gtk_zoom_tests::actual_gtk_page_tick_trace_records_real_clock_and_thread_scheduler', 'GRID-TICK-TRACE pass ', 'actual GTK frame-clock ticks log monotonic and populated, monotonic Linux main-thread CPU/runqueue/timeslice counters; scheduling attribution uses nested traces'),
               ('lock-idle-frames', 'TUNA_REQUIRE_LOCK_IDLE_FRAMES=1', 'lock::auth_transport_ui_tests::actual_gtk_settled_lock_screen_requests_no_frames', 'LOCK-IDLE-FRAMES pass ', 'actual GTK lock window, frame clock and layout under private X11; the session-lock surface and compositor-side frame callbacks are measured on the vkms replica (#1122)'),
+              ('lock-power-card', 'TUNA_REQUIRE_LOCK_POWER_CARD=1', 'lock::auth_transport_ui_tests::actual_gtk_power_card_is_modal_and_follows_the_lock', 'LOCK-POWER-CARD pass ', 'actual GTK lock window and end-session dialog with their production controllers and timers under private X11 (#365); the session-lock surface, real input and the PAM unlock are proven by G-LOCK-POWER-MENU and G-LOCK-POWER-UNLOCK'),
               ('qs-dim', 'TUNA_REQUIRE_QS_DIM=1', 'qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu', 'QS-DIM pass ', 'actual GTK quick-settings grid, toggles and menus under private X11 (#1615); the drawn dimming of the real panel is proven by G-QS-DIM-ALL'),
               ('end-session-users', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-USERS-PROMPT pass ', 'actual GTK end-session dialog widgets under private X11 with logind and AccountsService stand-ins on a private bus (#1210); the dialog of the running shell is proven by G-END-SESSION-USERS and G-END-SESSION-ACCOUNT-LIVE'),
               ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
@@ -3637,7 +3652,9 @@ jobs:
       matrix: ${{ fromJSON(needs.select-lanes.outputs.vm_matrix) }}
     runs-on: ubuntu-26.04
     needs: [select-lanes, arch-package, gdm51-native-package]
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
+    # A core_apps_only dispatch selects the lane for the Core consumer's
+    # jobs and skips this matrix.
+    if: ${{ !cancelled() && !inputs.core_apps_only && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -4410,8 +4427,8 @@ jobs:
     runs-on: *runner-24
     needs: [select-lanes, marlin-vm]
     # The two reference members it downloads are not built on pull requests
-    # (select-lanes' vm_matrix).
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
+    # (select-lanes' vm_matrix), nor on a core_apps_only dispatch.
+    if: ${{ !cancelled() && !inputs.core_apps_only && github.event_name != 'pull_request' && github.event_name != 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -4624,6 +4641,7 @@ jobs:
             --assertions ledger-in/gtk-shell/ibus-owner/assertions.txt \
             --assertions ledger-in/gtk-shell/dictation/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-idle-frames/assertions.txt \
+            --assertions ledger-in/gtk-shell/lock-power-card/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
             --assertions ledger-in/journey/greeter/assertions.txt \
@@ -4785,8 +4803,9 @@ jobs:
     # run and show red there, but their hosted queue (hours in Dec 2026) no
     # longer holds a merge. The check named "ci-gate" on those events, the
     # one ruleset 28229332 requires, is pr-gate below. Requiring
-    # "proof-lanes" too makes the lanes block merges again.
-    name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'proof-lanes' || 'ci-gate' }}
+    # "proof-lanes" too makes the lanes block merges again. A core_apps_only
+    # dispatch reports "core-apps-gate": it must never pass for a full run.
+    name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'proof-lanes' || inputs.core_apps_only && 'core-apps-gate' || 'ci-gate' }}
     timeout-minutes: 10
     # One stable status for the run: lanes the selection skipped report
     # skipped, any failed or cancelled job fails the gate. The native Core

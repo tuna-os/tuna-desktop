@@ -3,6 +3,7 @@
 
 Usage:
   scripts/ci-select-lanes [--event NAME] [--run-number N] [--size K] [--changed FILE|-] [--draft]
+                          [--core-apps-only]
 
 Prints `lanes=<JSON array>`, the marlin-vm legs as `vm_matrix=<JSON>`
 (VM_PRIMARY etc. below) and `core_apps=true|false` for $GITHUB_OUTPUT; the
@@ -24,7 +25,11 @@ its full gtk-shell job proves -- batched (#2062): ci.yml passes
 --push-battery light when a full push battery already ran in the last
 3 hours, and a light push runs the merge queue's fast battery (check
 plus gtk-shell-smoke) instead. schedule and workflow_dispatch always
-run every lane but the smoke. A merge group
+run every lane but the smoke, except a dispatch with ci.yml's core_apps_only
+input (--core-apps-only): it measures the native Core consumer alone. It
+selects arch-package and marlin-vm, the lane the consumer's jobs key on;
+ci.yml skips the VM lifecycle matrix and names the gate core-apps-gate, so
+the run never passes for a full one. A merge group
 (merge_group) runs MERGE_QUEUE only: check plus one GTK session, the fast
 battery the queue waits for; every other lane runs on the push to main the
 group becomes. A pull_request runs
@@ -119,6 +124,10 @@ NEEDS = {
     "docs-shots": ["journey", "desktop-proofs"],
 }
 
+# A core_apps_only dispatch (tuna-desktop#2140): the Core consumer's lane and
+# the package its image installs.
+CORE_APPS_ONLY = ["arch-package", "marlin-vm"]
+
 # marlin-vm matrix legs; ci.yml names each leg's job and artifact after
 # `artifact`. A marlin-vm run always has the primary lifecycle leg, the
 # required integration leg (the fresh-account GDM journey and the
@@ -155,6 +164,10 @@ CODE_OWNED = [
     # ledger assertions in the desktop-proofs lane.
     ("crates/compositor/src/windows.rs", ["desktop-proofs"]),
     ("crates/compositor/src/wm_preferences.rs", ["desktop-proofs"]),
+    # G-SCROLL-ANIMATIONS (#2025): scroll mode's animation settings.
+    ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/runtime.rs", ["desktop-proofs", "drm-smoke"]),
@@ -194,7 +207,8 @@ CODE_OWNED = [
     # The strip a swipe drags: its right-to-left layout and the
     # secondary monitor's rule are proven only by the two-output leg
     # (D-SWIPE-MULTI, D-SWIPE-RTL).
-    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke"]),
+    # Its scroll-mode timing is G-SCROLL-ANIMATIONS.
+    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke", "desktop-proofs"]),
     # Keyboard lock LEDs on libinput keyboards (#1619): only
     # D-KEYBOARD-LEDS's uinput keyboards on vkms read them back.
     ("crates/compositor/src/keyboard_leds.rs", ["drm-smoke"]),
@@ -236,6 +250,9 @@ CODE_OWNED = [
     # Explicit sync on a timeline-capable virgl render node (V-SYNCOBJ):
     # proven only by marlin-vm's explicit-sync leg.
     ("crates/compositor/src/explicit_sync.rs", ["marlin-vm"]),
+    # Night Light's GeoClue client (#1204): only marlin-vm's autotz leg
+    # (V-NIGHT-LIGHT-GEOCLUE) runs it against a real GeoClue daemon.
+    ("crates/compositor/src/night_light_geoclue.rs", ["marlin-vm"]),
 ]
 
 # fnmatch patterns: `*` also matches `/`. First matching rule wins.
@@ -295,15 +312,17 @@ OWNED = [
     ("crates/extension/src/bin/broker.rs", ["gtk-shell"]),
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     ("crates/extension/src/link.rs", ["gtk-shell"]),
+    ("crates/extension/src/scope.rs", ["gtk-shell"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
-    # GNOME 51 reference capture diagnostics, its workspace-motion and
-    # close-dialog scripts and the workspace-motion distiller are tested
+    # GNOME 51 reference capture diagnostics, its workspace-motion,
+    # workspace-swipe and close-dialog scripts and the workspace-motion distiller are tested
     # without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-workspace-motion-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/workspace-swipe.js", ["desktop-proofs"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
     ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
@@ -717,6 +736,7 @@ NO_LANE = [
     "tests/gnome-reference/run.sh",
     "tests/gnome-reference/overview-motion.js",
     "tests/gnome-reference/workspace-motion.js",
+    "tests/gnome-reference/workspace-swipe.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]
 
@@ -978,8 +998,15 @@ def main():
                         help="push only: light runs the fast battery (batched, #2062)")
     parser.add_argument("--draft", action="store_true",
                         help="a draft pull request: no proof lane until it is ready for review")
+    parser.add_argument("--core-apps-only", action="store_true",
+                        help="workflow_dispatch only: the native Core consumer and what it needs")
     args = parser.parse_args()
-    if args.draft:
+    if args.core_apps_only and args.event != "workflow_dispatch":
+        parser.error(f"--core-apps-only needs the event workflow_dispatch, not {args.event}")
+    if args.core_apps_only:
+        changed, lanes = [], list(CORE_APPS_ONLY)
+        reason = "workflow_dispatch: core_apps_only, the native Core image, legs and join; not a full run"
+    elif args.draft:
         changed, lanes, reason = [], [], "draft pull request (check job only) or skipped nightly (no check or proof lane)"
     else:
         changed = changed_files(args.changed) if args.event == "pull_request" else []

@@ -2,7 +2,7 @@
 //! prompt's title over one row for each choice, shared by the unlock
 //! dialog and the login dialog (feature `gtk`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4 as gtk;
@@ -19,6 +19,8 @@ pub struct ChoiceList {
     list: gtk::ListBox,
     /// The prompt and choices on screen, if any.
     shown: RefCell<Option<(String, Vec<Choice>)>>,
+    /// Something modal over the prompt has the focus.
+    focus_held: Rc<Cell<bool>>,
 }
 
 impl ChoiceList {
@@ -39,16 +41,22 @@ impl ChoiceList {
             title,
             list,
             shown: RefCell::default(),
+            focus_held: Rc::default(),
         })
     }
 
     /// `choose(key)` when a row is activated.
     pub fn connect(self: &Rc<Self>, choose: impl Fn(String) + 'static) {
         let weak = Rc::downgrade(self);
-        self.list.connect_row_activated(move |_, row| {
+        self.list.connect_row_activated(move |list, row| {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
+            // A row that left the list has no index: before GTK 4.18 (4.14
+            // seen) asking for it reads the freed sequence node and crashes.
+            if row.parent().as_ref() != Some(list.upcast_ref()) {
+                return;
+            }
             let key = usize::try_from(row.index()).ok().and_then(|i| {
                 let shown = ui.shown.borrow();
                 shown.as_ref()?.1.get(i).map(|choice| choice.key.clone())
@@ -60,7 +68,8 @@ impl ChoiceList {
     }
 
     /// Show the machine's list, or nothing when it shows another step. A
-    /// new list's first row takes the focus once it is mapped.
+    /// new list's first row takes the focus once it is mapped, unless
+    /// [`Self::hold_focus`] is on by then.
     pub fn render(&self, view: &View) {
         let wanted = match &view.ask {
             Some(Ask::Choices { prompt, choices }) => Some((prompt.clone(), choices.clone())),
@@ -73,8 +82,11 @@ impl ChoiceList {
         self.list.set_sensitive(view.sensitive);
         if changed && view.sensitive {
             if let Some(row) = self.list.row_at_index(0) {
+                let held = self.focus_held.clone();
                 glib::idle_add_local_once(move || {
-                    row.grab_focus();
+                    if !held.get() {
+                        row.grab_focus();
+                    }
                 });
             }
         }
@@ -95,6 +107,12 @@ impl ChoiceList {
             self.list.set_visible(!choices.is_empty());
         }
         *self.shown.borrow_mut() = wanted;
+    }
+
+    /// While held, a new list does not take the focus by itself: a modal
+    /// dialog over the prompt has it.
+    pub fn hold_focus(&self, held: bool) {
+        self.focus_held.set(held);
     }
 
     /// Whether a list is on screen.
