@@ -3830,6 +3830,8 @@ impl Runtime {
                 crate::windows::SessionMode::Gnome => "gnome",
             },
             "strip_offset": self.manager.strip_offset(),
+            // What the top bar's position bar is told (#2010).
+            "strip_view_position": self.manager.strip_view_position(&self.state),
             // Tabbed columns (`Super+W`): whether the focused column shows
             // tabs, and the windows hidden behind its active tab.
             "focused_column_tabbed": self.manager.focused_column_tabbed(),
@@ -3867,6 +3869,9 @@ impl Runtime {
             "workspace_swipe_fingers": self.workspace_swipe_fingers.count(),
             "strip_swipe_sensitivity": self.strip_swipe_tuning.sensitivity,
             "strip_swipe_friction": self.strip_swipe_tuning.friction,
+            // The `org.tuna.shell.strip.keybindings` keys not at their
+            // defaults, each with its accelerators (#2002).
+            "strip_keybindings_changed": self.manager.changed_strip_keybindings(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
             // the selection reaches `selection_style.size` past it).
@@ -7163,6 +7168,17 @@ impl Runtime {
         self.control.set_window_near_panel(near);
     }
 
+    /// Where scroll mode's view is in the strip (`StripView`), for the top
+    /// bar's position bar. The lock screen learns nothing about windows.
+    fn publish_strip_view(&mut self) {
+        let view = if self.is_locked() {
+            None
+        } else {
+            self.manager.strip_view_position(&self.state)
+        };
+        self.control.set_strip_view(view);
+    }
+
     /// Which windows reach each GTK dash surface (`DockOverlap`), for
     /// Dash to Dock's intellihide; and when what layer surfaces reserve
     /// on the primary output changed (a fixed dock), maximized and tiled
@@ -8417,6 +8433,7 @@ impl Runtime {
         self.follow_overview_close_requests();
         self.publish_overview_previews();
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
+        self.publish_strip_view();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_dock_overlap();
@@ -8875,6 +8892,9 @@ impl Runtime {
             );
             self.manager
                 .set_high_contrast(raw.high_contrast.unwrap_or(false));
+            if self.manager.set_strip_keybindings(&raw.strip_keybindings) {
+                self.publish_state();
+            }
             if let Some(strip) = &raw.strip {
                 self.manager
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(

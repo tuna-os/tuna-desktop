@@ -12,6 +12,9 @@ use std::process::{Command, Stdio};
 
 /// Memory ceiling (`MemoryMax`): 512 MiB.
 pub const EXTENSION_MEMORY_MAX: u64 = 512 * 1024 * 1024;
+/// Swap ceiling (`MemorySwapMax`): none. `MemoryMax` does not count swap, so
+/// with any a hog would be paged out at the limit instead of killed.
+pub const EXTENSION_MEMORY_SWAP_MAX: u64 = 0;
 /// Task ceiling (`TasksMax`).
 pub const EXTENSION_TASKS_MAX: u64 = 256;
 /// CPU ceiling (`CPUQuotaPerSecUSec`): 100% of one CPU, in microseconds
@@ -52,6 +55,7 @@ pub fn in_session_slice(cgroup: &str) -> bool {
 pub fn start_scope_args(unit: &str, pid: u32) -> Vec<String> {
     let pid = pid.to_string();
     let memory = EXTENSION_MEMORY_MAX.to_string();
+    let swap = EXTENSION_MEMORY_SWAP_MAX.to_string();
     let tasks = EXTENSION_TASKS_MAX.to_string();
     let cpu = EXTENSION_CPU_QUOTA_USEC.to_string();
     [
@@ -65,7 +69,7 @@ pub fn start_scope_args(unit: &str, pid: u32) -> Vec<String> {
         "ssa(sv)a(sa(sv))",
         unit,
         "fail",
-        "7",
+        "8",
         "PIDs",
         "au",
         "1",
@@ -82,6 +86,9 @@ pub fn start_scope_args(unit: &str, pid: u32) -> Vec<String> {
         "MemoryMax",
         "t",
         &memory,
+        "MemorySwapMax",
+        "t",
+        &swap,
         "TasksMax",
         "t",
         &tasks,
@@ -195,7 +202,7 @@ mod tests {
                 "ssa(sv)a(sa(sv))",
                 "app-tuna-ext-x-5.scope",
                 "fail",
-                "7",
+                "8",
                 "PIDs",
                 "au",
                 "1",
@@ -212,6 +219,9 @@ mod tests {
                 "MemoryMax",
                 "t",
                 "536870912",
+                "MemorySwapMax",
+                "t",
+                "0",
                 "TasksMax",
                 "t",
                 "256",

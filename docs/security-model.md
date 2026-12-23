@@ -347,6 +347,36 @@ Evidence: unit tests in `crates/extension/src/decoration.rs`,
 anchor, revocation) and `crates/extension/src/capability.rs` (the prompt
 names every anchor).
 
+### System status topics
+
+Extension API v1 `read-system-status` lets an extension subscribe to facts
+the shell reads for it. They are read-only: nothing an extension sends
+selects a path or a program, and it receives no file contents. What each
+topic reveals:
+
+| Topic | Reveals | Does not reveal |
+|---|---|---|
+| `restart-pending` | That an update is staged, when it was staged, and which mechanism staged it. That tells an extension which kind of system this is, and that it is running without its latest update, possibly a security fix | The image, version, packages or changes |
+| `uptime` | Seconds since boot, on subscribing and then hourly, so when the machine was started | Suspend, idle or login times |
+
+- **Granted and revocable.** The Extensions window names both facts in the
+  capability's description. Revoking it ends the subscriptions.
+- **A short list.** `Topic::ALL` (`crates/extension/src/system_status.rs`)
+  is the only one. A new topic needs an entry here, because it widens a
+  grant users already gave.
+- **Not a secrecy boundary yet.** An unconfined extension can read the same
+  facts itself, and a confined one can still read `/proc/uptime` and check
+  whether the markers exist ([sandbox](extensions.md#sandbox)). The
+  capability lets extensions stop doing so before the sandbox denies it.
+- **The program it runs.** Only `/usr/bin/bootc status --format=json`, as
+  the user, at most every 5 minutes, limited to 10 s and 1 MiB of output.
+  `TUNA_SYSTEM_STATUS_ROOT` moves the root for proofs; whoever can set the
+  shell's environment already runs code as the user
+  ([ADR 0010](adr/0010-same-uid-trusted-identity.md)).
+
+Evidence: unit tests in `crates/extension/src/system_status.rs` and
+`crates/extension/src/broker/tests.rs`, and proof `G-SYSTEM-STATUS`.
+
 ### Native CI reference observer (not product authority)
 
 `packaging/marlin/vm-lane/tuna-vm-gnome-reference` is a fixed, finite CI

@@ -5752,6 +5752,36 @@ fn scroll_view_offset_is_restored_per_workspace() {
     assert_eq!(f.manager.strip_offset(), 200.0);
 }
 
+/// The top bar's position bar (#2010): the view's range and the focused
+/// column follow a multi-column strip, per workspace, in scroll mode only.
+#[test]
+fn strip_view_position_follows_the_focused_column_and_the_view() {
+    let mut f = three_windows();
+    assert_eq!(f.manager.strip_view_position(&f.comp.state), None);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let seen = |f: &ThreeFixture| {
+        let view = f.manager.strip_view_position(&f.comp.state).unwrap();
+        assert!(view.is_valid(), "{view:?}");
+        (view.columns, view.focused, view.start, view.end)
+    };
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert_eq!(seen(&f), (3, Some(0), 0, 669));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    assert_eq!(seen(&f), (3, Some(2), 331, 1000));
+    // Scrolling moves the view and leaves the focus.
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, -316.0));
+    assert_eq!(seen(&f), (3, Some(2), 165, 835));
+    // Two half-width columns fit; the other workspace has its own strip.
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_c, 1));
+    let (columns, _, start, end) = seen(&f);
+    assert_eq!((columns, start, end), (2, 0, 1000));
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    let (columns, _, start, end) = seen(&f);
+    assert_eq!((columns, start, end), (1, 0, 1000));
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(f.manager.strip_view_position(&f.comp.state), None);
+}
+
 #[test]
 fn leaving_scroll_raises_focus_and_reentering_keeps_columns() {
     let mut f = three_windows();
@@ -18298,4 +18328,183 @@ fn strip_animation_settings_leave_settled_columns_at_rest_while_a_client_drag_sc
     assert!(offset.fract() >= 0.5, "{offset}");
     assert!(f.manager.scroll_strip_view(&mut f.comp.state, 1e-6));
     assert_eq!(ids.map(|id| f.manager.geometry(id)), scrolled);
+}
+
+/// Three columns in scroll mode, the middle one focused and still, with
+/// width presets a cycle can tell apart (#2002).
+fn strip_key_fixture() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f
+}
+
+/// The focused column's width.
+fn focused_width(f: &ThreeFixture) -> i32 {
+    let id = f.manager.model().focused().unwrap();
+    f.manager.geometry(id).unwrap().size.w
+}
+
+fn use_layout(f: &mut ThreeFixture, layout: &str, variant: &str) {
+    use_keymap(f, layout, variant, "");
+}
+
+fn use_keymap(f: &mut ThreeFixture, layout: &str, variant: &str, options: &str) {
+    let settings = tuna_shell_control::InputSettings {
+        xkb_layout: layout.into(),
+        xkb_variant: variant.into(),
+        xkb_options: options.into(),
+        ..Default::default()
+    };
+    f.manager
+        .apply_keyboard_settings(&mut f.comp.state, &settings);
+}
+
+#[test]
+fn strip_chords_follow_the_letter_shown_on_dvorak() {
+    let mut f = strip_key_fixture();
+    use_layout(&mut f, "us", "dvorak");
+    // Dvorak types P with the US R key, and R with the US O key.
+    let width = focused_width(&f);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(focused_width(&f), width, "the key labelled P");
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_ne!(focused_width(&f), width, "the key labelled R");
+}
+
+/// Set `org.tuna.shell.strip.keybindings` keys, the others at their defaults.
+fn bind_strip_keys(f: &mut ThreeFixture, keys: &[(&str, &[&str])]) {
+    let read: Vec<(String, Vec<String>)> = keys
+        .iter()
+        .map(|(key, accels)| {
+            let accels = accels.iter().map(|accel| (*accel).to_owned()).collect();
+            ((*key).to_owned(), accels)
+        })
+        .collect();
+    assert!(f.manager.set_strip_keybindings(&read));
+}
+
+#[test]
+fn strip_chords_rebind_and_clear() {
+    let mut f = strip_key_fixture();
+    let width = focused_width(&f);
+    // On Dvorak, <Super>p is the key where the US layout has R.
+    use_layout(&mut f, "us", "dvorak");
+    bind_strip_keys(&mut f, &[("cycle-column-width", &["<Super>p"])]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_eq!(focused_width(&f), width, "Super+R no longer cycles");
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    let wider = focused_width(&f);
+    assert_ne!(wider, width, "Super+P cycles");
+
+    // Cleared, the action has no key, arrows included.
+    use_layout(&mut f, "us", "");
+    bind_strip_keys(
+        &mut f,
+        &[("cycle-column-width", &[]), ("focus-column-left", &[])],
+    );
+    let selected = f.manager.strip_selected();
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(focused_width(&f), wider);
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, COMMA_KEYCODE);
+    release(&mut f.manager, &mut f.comp, COMMA_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), selected);
+    press(&mut f.manager, &mut f.comp, ARROW_LEFT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ARROW_LEFT_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), selected);
+    // Another action keeps its default.
+    press(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    let focused = f.manager.model().focused();
+    let moved = focused != selected;
+
+    // Back at the defaults, both work again.
+    assert!(f.manager.set_strip_keybindings(&[]));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_LEFT_KEYCODE]);
+    assert_ne!(f.manager.model().focused(), focused);
+    assert!(moved, "Super+Right still focused the next column");
+}
+
+#[test]
+fn a_strip_chord_without_super_focuses_at_once() {
+    let mut f = strip_key_fixture();
+    bind_strip_keys(&mut f, &[("focus-column-left", &["<Alt>j", "<Super>h"])]);
+    const J_KEYCODE: u32 = 36;
+    const H_KEYCODE: u32 = 35;
+    let before = f.manager.model().focused();
+    press(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, J_KEYCODE);
+    let left = f.manager.model().focused();
+    assert_ne!(left, before, "nothing else would commit the selection");
+    release(&mut f.manager, &mut f.comp, J_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
+
+    // A bound Super+H wins over the built-in minimize.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), before);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, H_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), left);
+    assert!(!f.manager.is_minimized(before.unwrap()));
+}
+
+#[test]
+fn strip_chords_work_on_a_layout_without_latin_letters() {
+    let mut f = strip_key_fixture();
+    use_layout(&mut f, "ru", "");
+    let width = focused_width(&f);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert_ne!(focused_width(&f), width);
+}
+
+#[test]
+fn strip_chords_follow_a_keymap_that_swaps_alt_and_super() {
+    let mut f = strip_key_fixture();
+    use_keymap(&mut f, "us", "", "altwin:swap_alt_win");
+    let width = focused_width(&f);
+    chord3(&mut f, &[ALT_LEFT_KEYCODE, R_KEYCODE]);
+    assert_ne!(focused_width(&f), width, "Alt's key is Super");
+}
+
+#[test]
+fn strip_chords_match_the_keysym_under_the_held_modifiers() {
+    const SLASH_KEYCODE: u32 = 53;
+    const RIGHT_ALT_KEYCODE: u32 = 100;
+    const DIGIT_8_KEYCODE: u32 = 9;
+    let mut f = strip_key_fixture();
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("cycle-column-width", &["<Super>question"]),
+            ("toggle-full-width", &["<Super>bracketleft"]),
+            ("drift-left", &[]),
+        ],
+    );
+    let width = focused_width(&f);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, SLASH_KEYCODE]);
+    assert_eq!(focused_width(&f), width, "Super+/ is not Super+?");
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, SLASH_KEYCODE],
+    );
+    let wider = focused_width(&f);
+    assert_ne!(wider, width, "Shift+/ types ?");
+
+    // A German layout types [ with AltGr+8, here the second of two layouts.
+    use_layout(&mut f, "us,de", "");
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, RIGHT_ALT_KEYCODE, DIGIT_8_KEYCODE],
+    );
+    assert_eq!(focused_width(&f), wider, "the US layout is active");
+    f.manager.switch_input_source(&mut f.comp.state, false);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, DIGIT_8_KEYCODE]);
+    assert_eq!(focused_width(&f), wider, "8 alone is not [");
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, RIGHT_ALT_KEYCODE, DIGIT_8_KEYCODE],
+    );
+    assert_ne!(focused_width(&f), wider, "AltGr+8 types [");
 }
