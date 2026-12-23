@@ -782,6 +782,7 @@ gtk-shell	search-leak/assertions.txt	G-SHELL-CAIRO
 gtk-shell	search-leak/assertions.txt	G-SHELL-STABLE
 gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE
 gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-OPTIN
+gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-ORDER
 gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-STATE
 gtk-shell	shake/assertions.txt	G-SHAKE-DRAG
 gtk-shell	shake/assertions.txt	G-SHAKE-GROW

@@ -4361,14 +4361,16 @@ impl WindowManager {
     /// Record every window in a session and write the store now: the
     /// compositor is exiting. Mutter's display unmanages (and so
     /// records) every window before its context saves synchronously.
-    pub fn save_window_sessions(&self, state: &mut State) {
+    /// Returns how many windows were still open in a session.
+    pub fn save_window_sessions(&self, state: &mut State) -> usize {
         let outputs = &state.outputs;
-        state.window_sessions.record_all(|surface| {
+        let recorded = state.window_sessions.record_all(|surface| {
             self.surface_index
                 .get(surface)
                 .and_then(|id| self.session_snapshot(outputs, *id))
         });
         state.window_sessions.save_now();
+        recorded
     }
 
     /// Next cascaded floating geometry.

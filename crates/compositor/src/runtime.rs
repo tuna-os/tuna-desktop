@@ -1578,7 +1578,8 @@ impl Drop for Runtime {
         // Window sessions (P-SY-08): record every window still in one and
         // write the store before the clients lose their windows, as
         // Mutter does when its display closes at logout.
-        self.manager.save_window_sessions(&mut self.state);
+        let recorded = self.manager.save_window_sessions(&mut self.state);
+        eprintln!("tuna-compositor: window sessions saved at exit: {recorded} open windows");
         if let Some(worker) = &self.unlock_worker {
             worker.cancel.cancel();
         }
