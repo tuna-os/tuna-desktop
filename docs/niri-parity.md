@@ -456,9 +456,10 @@ only in scroll mode:
 - No workspace is created: when the name's position does not exist, the window
   opens as usual. `keep-named-workspaces` guarantees that the names exist.
 - It applies once, when a window first has an app id. If that is after the
-  window opened, the window moves then and focus returns to the window focused
-  before. A later app id, name or setting never moves an open window, and a
-  window you moved yourself stays where you put it.
+  window opened, the window moves then, becoming the last column there with the
+  width of a new one, and focus returns to the window focused before. A later
+  app id, name or setting never moves an open window, and a window you moved
+  yourself stays where you put it.
 - Dialogs stay with their parent, and launchers and windows on all workspaces
   are exempt. A workspace restored by the app's window session wins.
 

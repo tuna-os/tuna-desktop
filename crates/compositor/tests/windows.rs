@@ -2281,6 +2281,43 @@ fn open_on_workspace_places_a_late_app_id_once() {
     assert_eq!(workspace_of(&f, window.id), 2);
 }
 
+/// A window placed by a late app id is the last column of its named
+/// workspace, after one opened there since it mapped, with the width of a
+/// new column, whichever place or column it had on the active workspace.
+#[test]
+fn open_on_workspace_makes_a_late_window_the_last_column() {
+    for position in [
+        OpenWindowPosition::Right,
+        OpenWindowPosition::Left,
+        OpenWindowPosition::Start,
+        OpenWindowPosition::End,
+        OpenWindowPosition::Below,
+        OpenWindowPosition::Above,
+    ] {
+        let mut f = opening_on_mail();
+        f.manager.set_open_window_position(position);
+        // Alpha's and beta's columns keep their wider default.
+        f.manager.set_strip_default_width(0.25);
+        let before = active_strip(&f);
+        let first = open_app(&mut f, Some("app.mail"), false);
+        let late = open_app(&mut f, None, false);
+        let second = open_app(&mut f, Some("app.mail"), false);
+        name_app(&mut f, &late, "app.mail");
+        assert_eq!(active_strip(&f), before, "{position:?}");
+
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+        let columns = [&first, &second, &late].map(|window| f.manager.geometry(window.id).unwrap());
+        assert!(
+            columns.windows(2).all(|pair| {
+                pair[0].loc.x < pair[1].loc.x
+                    && pair[0].loc.y == pair[1].loc.y
+                    && pair[0].size == pair[1].size
+            }),
+            "{position:?}: {columns:?}"
+        );
+    }
+}
+
 /// Only scroll mode with dynamic workspaces keeps any, and turning it off
 /// compacts again without losing a window.
 #[test]

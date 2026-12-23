@@ -3747,7 +3747,17 @@ impl WindowManager {
         } else if self.model.focused() == Some(id) {
             self.apply_focus(state, previous);
         }
+        let opened_in = self.windows.get(&id).map(|window| window.strip_column);
         self.move_to_workspace(state, id, workspace);
+        // As when it is sent while mapping, it is the last column there,
+        // its dialogs above it. If it leaves a column it shared here, it
+        // takes a new column's width, not that column's.
+        let own = self.windows.get(&id).map(|window| window.strip_column);
+        if let Some(own) = own.filter(|_| own != opened_in) {
+            self.strip_widths.insert(own, self.new_column_width());
+        }
+        let parents = self.transient_parents();
+        crate::transient_family::raise_family(&mut self.stacking, id, &parents);
         if workspace != self.model.active_workspace() {
             self.set_open_rule(id, OpenRule::Sent);
         }

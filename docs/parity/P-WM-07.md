@@ -42,6 +42,7 @@
 - cargo:open_on_workspace_needs_scroll_mode_and_an_existing_named_workspace
 - cargo:open_on_workspace_leaves_a_dialog_with_its_parent
 - cargo:open_on_workspace_places_a_late_app_id_once
+- cargo:open_on_workspace_makes_a_late_window_the_last_column
 - cargo:a_restored_workspace_wins_over_open_on_workspace
 - proof:G-SCROLL-DIALOG
 - proof:G-SCROLL-SWIPE
