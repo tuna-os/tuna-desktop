@@ -61,10 +61,12 @@ import pwd
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 OWNER = pwd.getpwnam("tuna-test")
 RUNTIME = pathlib.Path(f"/run/user/{OWNER.pw_uid}")
@@ -117,14 +119,23 @@ NM_CONF_FILE = NM_CONF_DIR / "zz-tuna-vm-captive-portal.conf"
 PORTAL_HELPER_NAME = "org.gnome.Shell.PortalHelper"
 PORTAL_HELPER_PATH = "/org/gnome/Shell/PortalHelper"
 SCALE_VALUES = ("1.0", "1.25")
-# V-BACKGROUND-COLORS and V-ACCENT-COLOR: each key's schema and the new values
-# it accepts. The first `get` keeps the originals, which `set` always accepts;
-# a picture URI takes nothing else.
+# V-BACKGROUND-*: the fixture's square pictures, a border round four quadrants
+# (upper left, upper right, bottom left, bottom right, border), and its XML
+# slideshow, durations in seconds (scripts/lib/vm_desktop_gates.py has the same).
+PICTURE_SIZE, PICTURE_BORDER = 320, 40
+DAY = ("#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ffffff")
+NIGHT = ("#0000ff", "#ffff00", "#ff0000", "#00ff00", "#000000")
+STATIC_SECONDS, BLEND_SECONDS = 15, 20
+# V-BACKGROUND-* and V-ACCENT-COLOR: each key's schema and the new values it
+# accepts. The first `get` keeps the originals, which `set` always accepts; a
+# picture URI otherwise takes only the fixture's own files.
 COLOR = re.compile(r"#[0-9a-f]{6}")
+PICTURE_URI = re.compile(r"file:///\S+/tuna-vm-gates-[0-9a-f]{16,32}-wallpaper/"
+                         r"(?:day\.png|night\.svg|cut\.xml|slideshow\.xml)")
 APPEARANCE_SAVED = pathlib.Path("/run/tuna-vm-appearance.json")
 APPEARANCE = {
-    "picture-uri": ("org.gnome.desktop.background", ()),
-    "picture-uri-dark": ("org.gnome.desktop.background", ()),
+    "picture-uri": ("org.gnome.desktop.background", PICTURE_URI),
+    "picture-uri-dark": ("org.gnome.desktop.background", PICTURE_URI),
     "picture-options": ("org.gnome.desktop.background",
                         ("none", "wallpaper", "centered", "scaled", "stretched", "zoom", "spanned")),
     "primary-color": ("org.gnome.desktop.background", COLOR),
@@ -1098,11 +1109,81 @@ def appearance(action, key=None, value=None):
         raise ValueError("invalid appearance request")
     schema, accepted = APPEARANCE[key]
     saved = json.loads(APPEARANCE_SAVED.read_text()) if APPEARANCE_SAVED.exists() else {}
-    known = accepted.fullmatch(value) if accepted is COLOR else value in accepted
+    known = accepted.fullmatch(value) if isinstance(accepted, re.Pattern) else value in accepted
     if not known and value != saved.get(key):
         raise ValueError(f"invalid {key}")
     call_user("gsettings", "set", schema, key, repr(value))
     return {key: read(key)}
+
+
+def picture_rects(colors):
+    """The fixture picture as (x, y, width, height, colour), back to front."""
+    half = PICTURE_SIZE // 2 - PICTURE_BORDER
+    corners = [(PICTURE_BORDER + x * half, PICTURE_BORDER + y * half) for y in (0, 1) for x in (0, 1)]
+    return [(0, 0, PICTURE_SIZE, PICTURE_SIZE, colors[4]),
+            *[(x, y, half, half, color) for (x, y), color in zip(corners, colors)]]
+
+
+def png(rects):
+    size, rows = PICTURE_SIZE, [bytearray(PICTURE_SIZE * 3) for _ in range(PICTURE_SIZE)]
+    for x, y, width, height, color in rects:
+        for row in rows[y:y + height]:
+            row[x * 3:(x + width) * 3] = bytes.fromhex(color[1:]) * width
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + row for row in rows))) + chunk(b"IEND", b""))
+
+
+def svg(rects):
+    shapes = "".join(f'<rect x="{x}" y="{y}" width="{width}" height="{height}" fill="{color}"/>'
+                     for x, y, width, height, color in rects)
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{PICTURE_SIZE}" height="{PICTURE_SIZE}" '
+            f'viewBox="0 0 {PICTURE_SIZE} {PICTURE_SIZE}">{shapes}</svg>\n')
+
+
+def slideshow_xml(day, night, start):
+    """GNOME's timed slideshow, as gnome-backgrounds writes it: day, an
+    overlay to night, night and an overlay back, from `start` in local time."""
+    when = time.localtime(start)
+    fields = zip(("year", "month", "day", "hour", "minute", "second"), when[:6])
+    slides = "".join(
+        f"<static><duration>{STATIC_SECONDS}.0</duration><file>{shown}</file></static>"
+        f'<transition type="overlay"><duration>{BLEND_SECONDS}.0</duration><from>{shown}</from><to>{then}</to>'
+        "</transition>" for shown, then in ((day, night), (night, day)))
+    return (f"<background><starttime>{''.join(f'<{name}>{value}</{name}>' for name, value in fields)}</starttime>"
+            f"{slides}</background>\n")
+
+
+def wallpaper(action, key):
+    """The V-BACKGROUND-PLACEMENT and V-BACKGROUND-SLIDESHOW files, which the
+    session user can read, and the clock the slideshow runs on."""
+    directory = RUNTIME / f"tuna-vm-gates-{key}-wallpaper"
+    day, night = directory / "day.png", directory / "night.svg"
+    if action == "start":
+        directory.mkdir()
+        directory.chmod(0o755)
+        day.write_bytes(png(picture_rects(DAY)))
+        night.write_text(svg(picture_rects(NIGHT)))
+        cut = directory / "cut.xml"
+        cut.write_text(slideshow_xml(day, night, time.time()).removesuffix("</background>\n"))
+        for path in (day, night, cut):
+            path.chmod(0o644)
+        return {"uris": {path.name: path.as_uri() for path in (day, night, cut)}}
+    if action == "slideshow":
+        show, start = directory / "slideshow.xml", int(time.time())
+        show.write_text(slideshow_xml(day, night, start))
+        show.chmod(0o644)
+        return {"uri": show.as_uri(), "start": start}
+    if action == "clock":
+        return {"now": time.time()}
+    if action == "stop":
+        present = directory.exists()
+        if present:
+            shutil.rmtree(directory)
+        return {"removed": present}
+    raise ValueError("unknown wallpaper action")
 
 
 def night_light_settings(action, enabled=None, temperature=None):
@@ -2662,7 +2743,7 @@ def balance(action, key):
 def stop(key):
     """Retire every fixture of this nonce, the tray stub, the notification
     monitor and waiters, the captive-portal stub, the sound client and recorder,
-    the search providers with their files and settings,
+    the search providers with their files and settings, the background pictures,
     and the app-grid entries; confirm absence."""
     stopped = []
     for role, value in fixtures(key).items():
@@ -2678,6 +2759,7 @@ def stop(key):
     sound_errors = sound_release(key)["errors"]  # reported; a dialog left behind still fails below
     search_stopped = search("stop", key)
     apps_removed = apps("stop", key)["removed"]
+    wallpaper("stop", key)
 
     def remaining():
         return [w["id"] for w in scene()["windows"] or []
@@ -2745,6 +2827,8 @@ def main():
         result = night_light_settings(*args)
     elif action == "gates-appearance":
         result = appearance(*args)
+    elif action == "gates-wallpaper":
+        result = wallpaper(args[0], nonce(args[1]))
     elif action.startswith("gates-tray-"):
         result = tray(action.removeprefix("gates-tray-"), nonce(args[0]))
     elif action == "gates-a11y":

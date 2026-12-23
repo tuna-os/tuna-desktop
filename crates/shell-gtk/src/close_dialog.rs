@@ -152,11 +152,15 @@ impl CloseDialogs {
     }
 
     /// Apply the compositor's updates, in order.
-    pub fn apply(self: &Rc<Self>, updates: Vec<Update>, name: impl Fn(Option<&str>) -> String) {
+    pub fn apply(
+        self: &Rc<Self>,
+        updates: Vec<Update>,
+        name: impl Fn(&CloseDialogRequest) -> String,
+    ) {
         for update in updates {
             match update {
                 Update::Show(request) => {
-                    let app = name(request.app_id.as_deref());
+                    let app = name(&request);
                     self.show(&request, &app);
                 }
                 Update::Hide(window) => self.hide(window),

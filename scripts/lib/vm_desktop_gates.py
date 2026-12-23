@@ -41,6 +41,13 @@ The installed-image proof of rows the nested session already passes:
                                 hidden by the image's own opaque picture, then
                                 solid, horizontal and vertical without one,
                                 repainted live; every original is restored
+  V-BACKGROUND-PLACEMENT  P-ST-08 one PNG at the six picture-options that
+                                draw a picture, told apart by framebuffer
+                                pixels, then an SVG centered and zoomed
+  V-BACKGROUND-SLIDESHOW  P-ST-08 a GNOME XML slideshow over that PNG and SVG
+                                follows the guest's clock through one whole
+                                cycle: still, blend, still, blend and still
+                                again; a malformed XML paints primary-color
   V-CLOSE-DIALOG       P-WM-11 a Wayland window that answers its pings gets no
                                 "not responding" dialog; held with SIGSTOP it
                                 does, Wait hides it and leaves the app, it
@@ -73,7 +80,8 @@ _PIXELS = importlib.util.module_from_spec(_PIXELS_SPEC)
 _PIXELS_LOADER.exec_module(_PIXELS)
 
 GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-MOTION-POLICY",
-         "V-TRAY", "V-A11Y-CLIENT", "V-NIGHT-LIGHT", "V-BACKGROUND-COLORS", "V-CLOSE-DIALOG")
+         "V-TRAY", "V-A11Y-CLIENT", "V-NIGHT-LIGHT", "V-BACKGROUND-COLORS", "V-BACKGROUND-PLACEMENT",
+         "V-BACKGROUND-SLIDESHOW", "V-CLOSE-DIALOG")
 WIDTH, HEIGHT = 1280, 800
 # GNOME Shell 51 windowManager.js MINIMIZE_WINDOW_ANIMATION_TIME.
 MINIMIZE_MS = 400
@@ -96,6 +104,33 @@ REPAINT_SECONDS, CROSSFADE_SECONDS = 20, 2
 RED, BLUE, YELLOW = (255, 0, 0), (0, 0, 255), (255, 255, 0)
 BACKGROUND_KEYS = ("primary-color", "secondary-color", "color-shading-type", "picture-uri", "picture-uri-dark",
                    "picture-options")
+# V-BACKGROUND-PLACEMENT and V-BACKGROUND-SLIDESHOW: the guest probe's square
+# fixture pictures, a border round four quadrants, on a magenta primary-color.
+GREEN, WHITE, BLACK, MAGENTA = (0, 255, 0), (255, 255, 255), (0, 0, 0), (255, 0, 255)
+PICTURE_SIZE, PICTURE_BORDER = 320, 40
+PARTS = ("upper-left", "upper-right", "bottom-left", "bottom-right", "border")
+PICTURES = {"day.png": dict(zip(PARTS, (RED, GREEN, BLUE, YELLOW, WHITE))),
+            "night.svg": dict(zip(PARTS, (BLUE, YELLOW, RED, GREEN, BLACK)))}
+# Desktop points, and the part of the picture GNOME (Mutter 51
+# meta-background.c get_texture_area) shows there; None is primary-color.
+# On one output spanned covers the same rectangle as stretched.
+PICTURE_POINTS = {"left edge": (50, 330), "top": (600, 60), "left of the middle": (400, 330),
+                  "middle": (560, 330), "lower right": (880, 620)}
+PLACEMENT_PARTS = {
+    "centered": (None, None, None, "upper-left", None),
+    "scaled": (None, "border", "upper-left", "upper-left", "bottom-right"),
+    "stretched": ("border", "border", "upper-left", "upper-left", "bottom-right"),
+    "wallpaper": ("upper-right", "upper-left", "upper-right", "upper-left", "upper-left"),
+    "zoom": ("border", "upper-left", "upper-left", "upper-left", "bottom-right"),
+    "spanned": ("border", "border", "upper-left", "upper-left", "bottom-right"),
+}
+# The slideshow: day, a blend to night, night, a blend back. What is on screen
+# may trail the clock by a resample, a decode and the 1 s picture crossfade.
+STATIC_SECONDS, BLEND_SECONDS, LAG_SECONDS = 15, 20, 5
+CYCLE_SECONDS = 2 * (STATIC_SECONDS + BLEND_SECONDS)
+# What one cycle must show in this order: the least and most share of night.
+STAGES = (("day", 0, 0.1), ("day-to-night", 0.3, 0.7), ("night", 0.9, 1), ("night-to-day", 0.3, 0.7),
+          ("day-again", 0, 0.1))
 TRAY_TITLE, TRAY_ROW = "Tuna Desktop Tray Probe", "Open Probe"
 
 
@@ -404,6 +439,61 @@ def background_problems(seen, want, tolerance):
     """Each sampled point's pixel against the colour it should show."""
     return [f"{name} is {seen[name]}, not within {tolerance} of {want[name]}"
             for name in want if not near_color(seen[name], want[name], tolerance)]
+
+
+def part_color(name, part):
+    return MAGENTA if part is None else PICTURES[name][part]
+
+
+def picture_color(name, column, row):
+    """The fixture picture's own colour at one of its pixels."""
+    if not all(PICTURE_BORDER <= at < PICTURE_SIZE - PICTURE_BORDER for at in (column, row)):
+        return PICTURES[name]["border"]
+    half = PICTURE_SIZE / 2
+    return PICTURES[name][PARTS[2 * (row >= half) + (column >= half)]]
+
+
+def placement_colors(name, placement):
+    return {point: part_color(name, part)
+            for point, part in zip(PICTURE_POINTS, PLACEMENT_PARTS[placement], strict=True)}
+
+
+def night_share(phase):
+    """How much of the night picture shows `phase` seconds into a cycle."""
+    phase %= CYCLE_SECONDS
+    if phase < STATIC_SECONDS + BLEND_SECONDS:
+        return max(0.0, (phase - STATIC_SECONDS) / BLEND_SECONDS)
+    return min(1.0, (CYCLE_SECONDS - phase) / BLEND_SECONDS)
+
+
+def slideshow_colors(share):
+    day, night = placement_colors("day.png", "zoom"), placement_colors("night.svg", "zoom")
+    return {point: tuple(round(a + (b - a) * share) for a, b in zip(day[point], night[point])) for point in day}
+
+
+def slideshow_problems(seen, earliest, latest):
+    """The frame shows the slideshow at some moment from LAG_SECONDS before
+    `earliest` up to `latest`, both in seconds since its start."""
+    phase = max(0.0, earliest - LAG_SECONDS)
+    while phase < latest:
+        if not background_problems(seen, slideshow_colors(night_share(phase)), COLOR_TOLERANCE):
+            return []
+        phase += 0.25
+    want = slideshow_colors(night_share(latest))
+    problems = background_problems(seen, want, COLOR_TOLERANCE)
+    return problems and [f"{latest:.1f} s into the slideshow the desktop is not where the clock is: "
+                         + "; ".join(problems)]
+
+
+def shown_share(seen):
+    """The night picture's share by the middle point, red to blue."""
+    return seen["middle"][2] / 255
+
+
+def empty_workspace(scene):
+    """The first workspace from the active one on that has no window."""
+    home, used = scene["active_workspace"], {window.get("workspace") for window in scene["windows"]}
+    return next(n for n in range(home, home + len(used) + 1) if n not in used)
 
 
 def clear_point(scene, columns, rows):
@@ -1171,6 +1261,18 @@ class Gates:
                 if cursor_moved:
                     self.move(1200, 780)
 
+    def painted(self, evidence, label, points, want, message, tolerance=COLOR_TOLERANCE):
+        """Wait for the desktop to show `want` at `points`."""
+        deadline = time.monotonic() + REPAINT_SECONDS
+        while True:
+            seen = evidence[label] = self.pixels(f"background-{label}", points)
+            problems = background_problems(seen, want, tolerance)
+            if not problems:
+                return seen
+            if time.monotonic() >= deadline:
+                raise GateError(f"{message}: " + "; ".join(problems))
+            time.sleep(0.5)
+
     # ---- V-BACKGROUND-COLORS --------------------------------------------
     def background_colors(self):
         """The nested G-WALLPAPER-COLORS on the installed session. Windows
@@ -1178,21 +1280,11 @@ class Gates:
         own), so it samples on the first empty one."""
         original = self.guest("gates-appearance", "get")
         scene = self.state()["scene"]
-        home = scene["active_workspace"]
-        used = {window.get("workspace") for window in scene["windows"]}
-        empty = next(n for n in range(home, home + len(used) + 1) if n not in used)
+        home, empty = scene["active_workspace"], empty_workspace(scene)
         evidence = {"original": original}
 
         def painted(label, want, message, tolerance=COLOR_TOLERANCE):
-            deadline = time.monotonic() + REPAINT_SECONDS
-            while True:
-                seen = evidence[label] = self.pixels(f"background-{label}", points)
-                problems = background_problems(seen, want, tolerance)
-                if not problems:
-                    return seen
-                if time.monotonic() >= deadline:
-                    raise GateError(f"{message}: " + "; ".join(problems))
-                time.sleep(0.5)
+            return self.painted(evidence, label, points, want, message, tolerance)
 
         def unchanged(label, before, message):
             # Nothing should repaint: leave a wrong one its crossfade to show.
@@ -1236,6 +1328,87 @@ class Gates:
                 "shading paints primary-color and ignores secondary-color, a live primary-color change repaints, "
                 "horizontal and vertical shading run between the two colours on their own axis, and restoring the "
                 "settings brings the first picture back (desktop-gates/background-*.png, background-colors.json)")
+
+    # ---- V-BACKGROUND-PLACEMENT, V-BACKGROUND-SLIDESHOW ------------------
+    def with_pictures(self, label, body):
+        """Run `body(uris, evidence)` over an empty workspace with the
+        fixture's pictures in place, then put everything back: the settings,
+        the first picture's pixels, the files and the workspace."""
+        original = self.guest("gates-appearance", "get")
+        scene = self.state()["scene"]
+        home, evidence = scene["active_workspace"], {"original": original, "points": PICTURE_POINTS}
+        try:
+            uris = self.guest("gates-wallpaper", "start", self.key)["uris"]
+            shown = self.to_workspace(empty_workspace(scene))["scene"]
+            for x, y in PICTURE_POINTS.values():
+                clear_point(shown, [x], [y])
+            time.sleep(1)  # the switch's slide and the popup's fade
+            first = evidence["before"] = self.pixels(f"background-{label}-before", PICTURE_POINTS)
+            try:
+                self.set_appearance(primary_color="#ff00ff", color_shading_type="solid")
+                body(uris, evidence)
+            finally:
+                self.unwind(*[lambda key=key: self.guest("gates-appearance", "set", key, original[key])
+                              for key in BACKGROUND_KEYS])
+            self.painted(evidence, f"{label}-restored", PICTURE_POINTS, first,
+                         "restoring the settings did not bring the first picture back", SAME_TOLERANCE)
+        finally:
+            self.save(f"background-{label}.json", evidence)
+            self.unwind(lambda: self.guest("gates-wallpaper", "stop", self.key), lambda: self.to_workspace(home))
+
+    def set_picture(self, uri):
+        """Both keys: whichever the session's colour scheme reads."""
+        self.set_appearance(picture_uri=uri, picture_uri_dark=uri)
+
+    def background_placement(self):
+        def body(uris, evidence):
+            for name, placements in (("day.png", PLACEMENT_PARTS), ("night.svg", ("centered", "zoom"))):
+                self.set_picture(uris[name])
+                for placement in placements:
+                    self.set_appearance(picture_options=placement)
+                    self.painted(evidence, f"{name.replace('.', '-')}-{placement}", PICTURE_POINTS,
+                                 placement_colors(name, placement), f"{name} is not drawn {placement}")
+        self.with_pictures("placement", body)
+        return ("on the installed framebuffer a 320 px PNG is drawn centered, scaled, stretched, tiled, zoomed and "
+                "spanned where GNOME places it on this one output (spanned as stretched), with primary-color where it "
+                "does not reach, and an SVG of that size centered and zoomed; the first picture comes back "
+                "(desktop-gates/background-placement.json, background-*.png)")
+
+    def background_slideshow(self):
+        def body(uris, evidence):
+            self.set_appearance(picture_options="zoom")
+            show = evidence["slideshow"] = self.guest("gates-wallpaper", "slideshow", self.key)
+            self.set_picture(show["uri"])
+            samples = evidence["samples"] = []
+            self.painted(evidence, "slideshow-first", PICTURE_POINTS, slideshow_colors(0),
+                         "the slideshow did not start with its day picture")
+            deadline = time.monotonic() + CYCLE_SECONDS + STATIC_SECONDS + LAG_SECONDS
+
+            def phase():
+                return self.guest("gates-wallpaper", "clock", self.key)["now"] - show["start"]
+            before = phase()
+            for stage, least, most in STAGES:
+                while True:
+                    seen = self.pixels(f"background-slideshow-{stage}", PICTURE_POINTS)
+                    after = phase()
+                    samples.append({"stage": stage, "from": before, "to": after, "seen": seen})
+                    problems = slideshow_problems(seen, before, after)
+                    if problems:
+                        raise GateError("; ".join(problems))
+                    before = after
+                    if least <= shown_share(seen) <= most:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise GateError(f"one cycle of the slideshow never showed {stage}")
+                    time.sleep(0.5)
+            self.set_picture(uris["cut.xml"])
+            self.painted(evidence, "slideshow-malformed", PICTURE_POINTS, dict.fromkeys(PICTURE_POINTS, MAGENTA),
+                         "a malformed XML slideshow did not fall back to primary-color")
+        self.with_pictures("slideshow", body)
+        return (f"on the installed framebuffer a {CYCLE_SECONDS} s GNOME XML slideshow follows the guest's clock for a "
+                f"whole cycle, within {LAG_SECONDS} s: its PNG day, a blend, its SVG night, a blend back and day "
+                "again; a malformed XML paints primary-color, and the first picture comes back "
+                "(desktop-gates/background-slideshow.json, background-slideshow-*.png)")
 
     # ---- V-CLOSE-DIALOG -------------------------------------------------
     def close_dialog(self):
@@ -1396,6 +1569,8 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-A11Y-CLIENT", gates.a11y_client)
         gates.gate("V-NIGHT-LIGHT", gates.night_light)
         gates.gate("V-BACKGROUND-COLORS", gates.background_colors)
+        gates.gate("V-BACKGROUND-PLACEMENT", gates.background_placement)
+        gates.gate("V-BACKGROUND-SLIDESHOW", gates.background_slideshow)
         gates.gate("V-CLOSE-DIALOG", gates.close_dialog)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
