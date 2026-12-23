@@ -356,6 +356,9 @@ class Selection(unittest.TestCase):
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_shell_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lockdown_gates.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_input_aids.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-input-aids"),
+                         ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The goldens the nested gtk-shell proof checks are the installed V-A11Y-TREE's

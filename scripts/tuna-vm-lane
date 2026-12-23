@@ -3044,6 +3044,11 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     # user-switching visibility under live GSettings flips, before VT/sleep/logout.
     from vm_lockdown_gates import run_live as run_lockdown_live
     on_tablet("lockdown-gates", lambda: run_lockdown_live(qmp, agent, out, record, read_ppm))
+    # Installed keyboard input aids (P-A11Y-04): Sticky, Slow, Bounce, Toggle and
+    # Mouse Keys by QMP keys. Each gate records its own result; only an
+    # unconfirmed return to the user's settings raises.
+    from vm_input_aids import run as run_input_aids
+    on_tablet("input-aids", lambda: run_input_aids(qmp, agent, out, record))
 
     # Capture the stable desktop after the final key OSD has disappeared.
     time.sleep(2)
@@ -5459,6 +5464,11 @@ def native_reference_lane(args):
         agent = guest_agent.GuestAgent(agent_path)
         run_wm_reference(qmp, agent, out, record, profile=profile, provenance=provenance,
                          base_evidence_dir=args.reference_base_evidence)
+        # P-A11Y-04's paired member, on the emptied desktop. native-reference-context
+        # judges the pair; an incomplete member fails there, not this boot.
+        from vm_input_aids import collect_reference
+        aids = collect_reference(qmp, agent, out, profile=profile, provenance=provenance)
+        log(f"input aids member {'complete' if aids['complete'] else 'INCOMPLETE'}: {aids['error'] or 'input-aids/member.json'}")
         qmp.cmd("quit")
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
         record("V-NATIVE-REFERENCE", False, str(error))
@@ -6012,6 +6022,7 @@ def main():
         from vm_wm_gates import CLEANUP_GATE, GATES as WM_GATES
         from vm_shell_gates import GATES as SHELL_GATES
         from vm_lockdown_gates import GATES as LOCKDOWN_GATES
+        from vm_input_aids import GATES as INPUT_AID_GATES
 
         from vm_shell_gates import GATES as SHELL_GATES, PANEL_LAYOUT_GATE
         for gate in DESKTOP_GATES:
@@ -6023,6 +6034,8 @@ def main():
             results.setdefault(gate, (False, "the lifecycle never reached the installed shell gates"))
         for gate in LOCKDOWN_GATES:
             results.setdefault(gate, (False, "the lifecycle never reached the installed lockdown gates"))
+        for gate in INPUT_AID_GATES:
+            results.setdefault(gate, (False, "the lifecycle never reached the installed keyboard input aids"))
 
         for gate in ("V-QUERY-END-SESSION", "V-END-SESSION-ACCOUNTS", "V-END-SESSION-USERS",
                      *CONFIRMED_POWER_GATES):

@@ -1,0 +1,330 @@
+"""Harness logic of the installed keyboard input aids (V-A11Y-STICKY,
+V-A11Y-SLOW, V-A11Y-BOUNCE, V-A11Y-TOGGLE, V-A11Y-MOUSEKEYS) and their paired
+GNOME 51 comparison (scripts/lib/vm_input_aids.py).
+
+The sequence runs end to end against a simulated session on a virtual clock:
+once with every aid as Mutter has it, and once per missing aid, which must
+fail that aid's gate and leave the others passing. The comparison is tested
+on the member files those runs write.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+import vm_guest_agent  # noqa: E402
+import vm_input_aids as aids  # noqa: E402
+
+GUEST = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-input-aids"
+KEYPAD = {"kp_6": "KP_Right", "kp_5": "KP_Begin", "kp_subtract": "KP_Subtract",
+          "kp_divide": "KP_Divide", "kp_add": "KP_Add"}
+PROVENANCE = {"commit": "c" * 40, "base_image": "ghcr.io/tuna-os/marlin@sha256:1"}
+
+
+class Session:
+    """A desktop session with a focused recording client: the QMP device, the
+    guest probe and the clock in one. `broken` names one aid that does
+    nothing; `compositor` is whether it publishes Tuna's state file."""
+
+    def __init__(self, broken=None, compositor=True, stuck=False):
+        self.broken, self.compositor, self.stuck = broken, compositor, stuck
+        self.now = 0.0
+        self.settings = {key: "false" if key.endswith("enable") else "300" for key in aids.SETTINGS}
+        self.settings["slowkeys-delay"] = "123"
+        self.original = dict(self.settings)
+        self.events, self.down, self.running = [], {}, False
+        self.latched, self.locked, self.caps = False, False, False
+        self.shift_used, self.released = False, {}
+        self.button, self.pointer = 1, [0, 0]
+        self.count = {key: 0 for key in ("slow_accepted", "slow_rejected", "bounce_rejected",
+                                         "sticky_latches", "mouse_moves", "mouse_clicks", "bells")}
+
+    # The lane's clock.
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def on(self, aid):
+        return self.settings[f"{aid}-enable"] == "true" and self.broken != aid
+
+    # QMP.
+    def cmd(self, command, events):
+        assert command == "input-send-event"
+        for event in events:
+            data = event["data"]
+            if event["type"] == "abs":
+                axis = "xy".index(data["axis"])
+                self.pointer[axis] = round(data["value"] * (1280, 800)[axis] / 32767)
+                if axis:
+                    self.events.append({"motion": list(self.pointer)})
+            else:
+                (self.press if data["down"] else self.release)(data["key"]["data"])
+
+    def press(self, key):
+        self.down[key] = self.now
+        if key in KEYPAD and self.on("mousekeys"):
+            if key == "kp_subtract":
+                self.button = 3
+            elif key == "kp_divide":
+                self.button = 1
+            elif key in ("kp_5", "kp_add"):
+                for _ in range(1 if key == "kp_5" else 2):
+                    self.count["mouse_clicks"] += 1
+                    self.events.append({"button": self.button})
+        elif key == "a" and self.on("bouncekeys") and self.now - self.released.get(key, -99) < 1:
+            self.count["bounce_rejected"] += 1
+            self.down[key] = None
+        elif key not in ("shift", "caps_lock") and not self.on("slowkeys"):
+            self.deliver(key)
+
+    def release(self, key):
+        since = self.down.pop(key)
+        held = self.now - since if since is not None else 0
+        if key == "shift" and self.on("stickykeys"):
+            if self.locked:
+                self.locked = False
+            elif self.latched:
+                self.latched, self.locked = False, True
+            else:
+                self.latched = True
+                self.count["sticky_latches"] += 1
+        elif key == "caps_lock":
+            self.caps = not self.caps
+            self.count["bells"] += self.on("togglekeys")
+        elif key == "kp_6" and self.on("mousekeys"):
+            for step in range(1, 10):
+                self.pointer[0] += step * 4
+                self.count["mouse_moves"] += 1
+                self.events.append({"motion": list(self.pointer)})
+        elif self.on("slowkeys") and key != "shift":
+            accepted = held >= 1
+            self.count["slow_accepted" if accepted else "slow_rejected"] += 1
+            if accepted:
+                self.deliver(key)
+        self.released[key] = self.now
+
+    def deliver(self, key):
+        shift = self.latched or self.locked
+        self.latched = False
+        name = KEYPAD.get(key, key.upper() if shift != self.caps else key)
+        self.events.append({"press": name, "shift": shift, "caps": self.caps})
+
+    # The guest agent.
+    def run(self, action, *args, timeout=30):
+        if action == "aids-start":
+            self.running = True
+        elif action == "aids-stop":
+            self.running = self.stuck
+            return {"confirmed": not self.stuck}
+        elif action == "aids-settings":
+            if args[0] == "get":
+                return dict(self.settings)
+            self.settings[args[1]] = args[2]
+            if args[1] == "stickykeys-enable":
+                self.latched = self.locked = False
+            return {args[1]: args[2]}
+        else:
+            assert action == "aids-state", action
+        state = {**self.count, "sticky": self.on("stickykeys"), "slow": self.on("slowkeys"),
+                 "bounce": self.on("bouncekeys"), "mouse": self.on("mousekeys"),
+                 "toggle_beep": self.on("togglekeys"), "mouse_buttons_down": 0,
+                 "latched": ["shift"] if self.latched else [], "locked": ["shift"] if self.locked else []}
+        return json.loads(json.dumps({
+            "fixture": {"alive": self.running, "active": True, "events": self.events},
+            "compositor": state if self.compositor else None}))
+
+
+def lifecycle(session):
+    records = {}
+    with tempfile.TemporaryDirectory() as out, mock.patch.object(aids, "time", session):
+        try:
+            aids.run(session, session, out, lambda name, ok, detail: records.__setitem__(name, (ok, detail)))
+            error = None
+        except RuntimeError as raised:
+            error = raised
+        evidence = json.loads(Path(out, "input-aids", "input-aids.json").read_text())
+    return records, evidence, error
+
+
+def member(session, out, profile, **provenance):
+    with mock.patch.object(aids, "time", session):
+        aids.collect_reference(session, session, out, profile=profile, provenance={**PROVENANCE, **provenance})
+    return Path(out, "input-aids", "member.json")
+
+
+class Gates(unittest.TestCase):
+    def failed(self, records):
+        self.assertEqual(set(records), set(aids.GATES))
+        return {name for name, (ok, _) in records.items() if not ok}
+
+    def test_every_aid_passes_and_the_settings_return(self):
+        session = Session()
+        records, evidence, error = lifecycle(session)
+        self.assertIsNone(error)
+        self.assertEqual(self.failed(records), set(), records)
+        self.assertEqual(evidence["observed"], aids.EXPECTED)
+        self.assertEqual(session.settings, session.original)
+        self.assertFalse(session.running or session.caps or session.down)
+
+    def test_each_missing_aid_fails_its_own_gate_only(self):
+        for gate, aid in zip(aids.GATES, ("stickykeys", "slowkeys", "bouncekeys", "togglekeys", "mousekeys"),
+                             strict=True):
+            session = Session(broken=aid)
+            with self.subTest(aid):
+                records, _, error = lifecycle(session)
+                self.assertIsNone(error)
+                self.assertEqual(self.failed(records), {gate}, records)
+                self.assertEqual(session.settings, session.original)
+
+    def test_the_installed_gate_needs_the_compositor_state(self):
+        records, _, _ = lifecycle(Session(compositor=False))
+        self.assertEqual(self.failed(records), set(aids.GATES))
+
+    def test_wrong_client_input_fails_even_when_the_counters_are_right(self):
+        session = Session()
+        deliver = session.deliver
+        session.deliver = lambda key: (deliver(key), deliver(key)) if session.on("slowkeys") else deliver(key)
+        records, _, _ = lifecycle(session)
+        self.assertEqual(self.failed(records), {"V-A11Y-SLOW"})
+
+    def test_unconfirmed_cleanup_stops_the_lifecycle(self):
+        _, _, error = lifecycle(Session(stuck=True))
+        self.assertIn("not retired", str(error))
+
+    def test_a_failure_with_caps_lock_on_turns_it_off_again(self):
+        session = Session()
+        press, seen = session.press, []
+
+        def failing(key):
+            press(key)
+            if session.caps and not seen:
+                seen.append(key)
+                raise RuntimeError("QMP hiccup")
+        session.press = failing
+        records, _, error = lifecycle(session)
+        self.assertIsNone(error)
+        self.assertEqual(self.failed(records), {"V-A11Y-TOGGLE"})
+        self.assertEqual(seen, ["a"])
+        self.assertFalse(session.caps or session.down)
+        self.assertEqual(session.settings, session.original)
+
+
+class Pair(unittest.TestCase):
+    def compare(self, gnome, tuna, **tuna_provenance):
+        with tempfile.TemporaryDirectory() as out:
+            left = member(gnome, os.path.join(out, "gnome"), "gnome")
+            right = member(tuna, os.path.join(out, "tuna"), "tuna", **tuna_provenance)
+            result = aids.compare(left, right, os.path.join(out, "pair"))
+            self.assertEqual(json.loads(Path(out, "pair", "input-aids-pair.json").read_text()), result)
+        return result
+
+    def test_equal_sessions_match_without_a_compositor_state_file(self):
+        result = self.compare(Session(compositor=False), Session(compositor=False))
+        self.assertTrue(result["match"], result)
+        self.assertEqual(result["differences"], [])
+        self.assertGreater(result["measured"]["gnome"]["mousekeys"]["distance_px"], 0)
+
+    def test_each_differing_aid_is_named(self):
+        for aid in ("stickykeys", "slowkeys", "bouncekeys", "mousekeys"):
+            with self.subTest(aid):
+                result = self.compare(Session(compositor=False), Session(broken=aid, compositor=False))
+                self.assertFalse(result["match"])
+                self.assertEqual({row["aid"] for row in result["differences"]}, {aid})
+
+    def test_a_shared_break_does_not_pass_as_parity(self):
+        # Two sessions that both ignore the setting agree, but neither ran the aid.
+        result = self.compare(Session(broken="slowkeys", compositor=False),
+                              Session(broken="slowkeys", compositor=False))
+        self.assertFalse(result["match"])
+        self.assertIn("GNOME", result["error"])
+
+    def test_members_of_different_builds_or_incomplete_ones_do_not_match(self):
+        result = self.compare(Session(compositor=False), Session(compositor=False), commit="d" * 40)
+        self.assertFalse(result["match"])
+        self.assertIn("commit", result["error"])
+        dead = Session(compositor=False)
+        dead.press = mock.Mock(side_effect=RuntimeError("QMP gone"))
+        result = self.compare(dead, Session(compositor=False))
+        self.assertFalse(result["match"])
+        self.assertIn("QMP gone", result["error"])
+
+    def test_a_missing_member_is_a_reported_failure(self):
+        with tempfile.TemporaryDirectory() as out:
+            self.assertEqual(aids.main(["compare", "--gnome", f"{out}/none", "--tuna", f"{out}/none",
+                                        "--out", f"{out}/pair"]), 1)
+            self.assertFalse(json.loads(Path(out, "pair", "input-aids-pair.json").read_text())["match"])
+
+
+class Probe(unittest.TestCase):
+    def setUp(self):
+        loader = importlib.machinery.SourceFileLoader("tuna_vm_input_aids_guest", str(GUEST))
+        self.guest = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(self.guest)
+
+    def test_only_the_aids_own_keys_and_values_are_written(self):
+        self.assertEqual(set(self.guest.SETTINGS), set(aids.SETTINGS))
+        with mock.patch.object(self.guest, "call_user", return_value="true") as call:
+            self.guest.settings("set", "slowkeys-enable", "true")
+            call.assert_any_call("gsettings", "set", "org.gnome.desktop.a11y.keyboard", "slowkeys-enable", "true")
+            call.reset_mock()
+            for args in (("set",), ("set", "slowkeys-enable", "1"), ("set", "slowkeys-delay", "true"),
+                         ("set", "slowkeys-delay", "10\n"), ("set", "timeout-enable", "true"), ("reset",)):
+                with self.subTest(args), self.assertRaises(ValueError):
+                    self.guest.settings(*args)
+            call.assert_not_called()
+
+    def test_the_client_records_only_the_keys_the_sequence_types(self):
+        self.assertEqual([self.guest.key_label(name) for name in ("a", "B", "KP_Right", "p", "Return")],
+                         ["a", "B", "KP_Right", "other", "other"])
+        for name in ("Shift_L", "Caps_Lock"):
+            self.assertIsNone(self.guest.key_label(name))
+
+
+class Wiring(unittest.TestCase):
+    def test_the_agent_runs_the_probe_itself(self):
+        actor = vm_guest_agent.GuestAgent.__new__(vm_guest_agent.GuestAgent)
+        actor.poisoned, actor.pending_guest_pid, actor.guest_exec_state = False, None, "none"
+        started = []
+
+        def command(name, **kwargs):
+            if name == "guest-exec":
+                started.append((kwargs["path"], kwargs["arg"]))
+                return {"pid": 5}
+            return {"exited": True, "exitcode": 0, "out-data": "e30="}
+        with mock.patch.object(actor, "command", side_effect=command):
+            actor.run("aids-state", "ab")
+        self.assertEqual(started, [("/usr/libexec/tuna-vm-input-aids", ["aids-state", "ab"])])
+
+    def test_the_lane_images_and_ci_carry_the_gates(self):
+        lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
+        self.assertIn('on_tablet("input-aids"', lane)
+        self.assertIn("for gate in INPUT_AID_GATES:", lane)
+        self.assertRegex(lane, r"(?s)def native_reference_lane.*run_wm_reference\(.*collect_reference\(.*\"quit\"")
+        for name in ("Containerfile", "Containerfile.published", "Containerfile.reference"):
+            image = (GUEST.parent / name).read_text()
+            self.assertRegex(image, r"COPY (--chmod=0755 )?packaging/marlin/vm-lane/tuna-vm-input-aids "
+                                    r"/usr/libexec/tuna-vm-input-aids", name)
+        self.assertTrue(os.access(GUEST, os.X_OK))
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        self.assertRegex(ci, r"vm_input_aids\.py compare\s+"
+                             r"--gnome native-reference-in/gnome/input-aids/member\.json\s+"
+                             r"--tuna native-reference-in/tuna/input-aids/member\.json")
+        ledger = (ROOT / "docs" / "parity-ledger.md").read_text()
+        row = re.search(r"(?m)^\| P-A11Y-04 .*$", ledger).group()
+        for gate in aids.GATES:
+            self.assertIn(f"proof:{gate}", row)
+
+
+if __name__ == "__main__":
+    unittest.main()

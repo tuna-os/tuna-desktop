@@ -564,6 +564,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_wm_gates.py
       - run: python3 scripts/tests/test_vm_shell_gates.py
       - run: python3 scripts/tests/test_vm_lockdown_gates.py
+      - run: python3 scripts/tests/test_vm_input_aids.py
       # The service-identity probe must compile under the strict -std=c11
       # -Werror flags the image build uses (#1793 merge groups).
       - run: python3 scripts/tests/test_vm_identity_probe_build.py
@@ -4571,6 +4572,14 @@ jobs:
           python3 scripts/lib/vm_gnome_reference.py compare
           --gnome native-reference-in/gnome/wm-reference/member.json
           --tuna native-reference-in/tuna/wm-reference/member.json
+          --out native-reference-context
+      # P-A11Y-04: the same QMP keys gave a GTK client the same input on both.
+      - name: Compare the keyboard input aids with stock GNOME 51
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 scripts/lib/vm_input_aids.py compare
+          --gnome native-reference-in/gnome/input-aids/member.json
+          --tuna native-reference-in/tuna/input-aids/member.json
           --out native-reference-context
       - uses: actions/upload-artifact@v7.0.2
         if: always()
