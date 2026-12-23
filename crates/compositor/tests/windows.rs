@@ -25,14 +25,14 @@ use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::strip_swipe::SwipeTuning;
 use tuna_compositor::tablet::TabletEvent;
 use tuna_compositor::windows::{
-    AxisStop, CenterFocusedColumn, FocusIndicator, FocusRing, LayoutMode, ManagerInput,
-    MosaicOverflow, OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout,
-    WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE,
-    ARROW_UP_KEYCODE, B_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE, DOT_KEYCODE,
-    END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, HOME_KEYCODE,
-    I_KEYCODE, LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE,
-    RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
-    W_KEYCODE,
+    AxisStop, CenterFocusedColumn, EdgePreviewSettings, FocusIndicator, FocusRing, LayoutMode,
+    ManagerInput, MosaicOverflow, OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide,
+    WindowLayout, WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE,
+    ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, B_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE,
+    DOT_KEYCODE, END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE,
+    HOME_KEYCODE, I_KEYCODE, LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE,
+    PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE,
+    TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -11667,6 +11667,256 @@ fn strip_edge_preview_click_focuses_and_scrolls_to_its_column() {
     assert!(f.client_c.pointer_buttons.is_empty());
 }
 
+/// `edge-preview-scale` sizes the preview, still flush with the edge.
+#[test]
+fn strip_edge_preview_scale_changes_its_size_live() {
+    let mut f = edge_preview_strip();
+    let c = f.id_c;
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    let half = EdgePreviewSettings {
+        scale: 0.5,
+        ..Default::default()
+    };
+    assert!(f.manager.set_edge_previews(half), "what is shown changes");
+    assert!(!f.manager.set_edge_previews(half), "nothing changes");
+    // C is 616x736.
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 400.0)),
+        Some((c, (972, 216, 308, 368)))
+    );
+    let preview = f.manager.edge_preview(&f.comp.state).unwrap();
+    assert_eq!(preview.scale, 0.5);
+    // A value out of range acts as the default.
+    f.manager.set_edge_previews(EdgePreviewSettings {
+        scale: f64::NAN,
+        ..Default::default()
+    });
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 400.0)),
+        Some((c, (1188, 345, 92, 110)))
+    );
+}
+
+#[test]
+fn strip_edge_preview_off_shows_and_activates_nothing() {
+    let mut f = edge_preview_strip();
+    let a = f.id_a;
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    assert!(f.manager.set_edge_previews(EdgePreviewSettings {
+        enabled: false,
+        timeout_enabled: true,
+        ..Default::default()
+    }));
+    assert_eq!(f.manager.edge_preview(&f.comp.state), None);
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 410.0)), None);
+    assert_eq!(f.manager.focus_deadline(), None, "no dwell either");
+    // The gap beside B: a click there means nothing.
+    left_click(&mut f);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert_eq!(rects3(&f)[0].loc.x, 16, "the view stays");
+}
+
+/// `edge-preview-click-enable` off: the preview shows but takes no input,
+/// so the window beneath has the pointer and its click.
+#[test]
+fn strip_edge_preview_click_off_leaves_the_click_to_the_window_beneath() {
+    let mut f = edge_preview_strip();
+    let b = f.id_b;
+    f.manager.set_edge_previews(EdgePreviewSettings {
+        click: false,
+        ..Default::default()
+    });
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    // Over B, and on the preview.
+    assert!(edge_preview_at(&mut f, (1220.0, 400.0)).is_some());
+    left_click(&mut f);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert_eq!(rects3(&f)[1].loc.x, 648, "the view stays");
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    assert_eq!(f.client_b.pointer_buttons.len(), 2, "press and release");
+}
+
+const EDGE_DWELL: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// [`edge_preview_strip`] with the dwell on.
+fn edge_dwell_strip() -> ThreeFixture {
+    let mut f = edge_preview_strip();
+    f.manager.set_edge_previews(EdgePreviewSettings {
+        timeout_enabled: true,
+        timeout: EDGE_DWELL,
+        ..Default::default()
+    });
+    f
+}
+
+#[test]
+fn strip_edge_preview_dwell_is_off_by_default() {
+    let mut f = edge_preview_strip();
+    let a = f.id_a;
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    assert_eq!(f.manager.focus_deadline(), None);
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    assert!(!f.manager.run_focus_timers(&mut f.comp.state, later));
+    assert_eq!(f.manager.model().focused(), Some(a));
+}
+
+#[test]
+fn strip_edge_preview_dwell_activates_at_its_deadline() {
+    let mut f = edge_dwell_strip();
+    let (a, c) = (f.id_a, f.id_c);
+    let before = std::time::Instant::now();
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    let due = f.manager.focus_deadline().expect("a dwell is running");
+    assert!(due >= before + EDGE_DWELL && due <= std::time::Instant::now() + EDGE_DWELL);
+    // Moving along the edge does not restart it.
+    assert!(edge_preview_at(&mut f, (1278.5, 500.0)).is_some());
+    assert_eq!(f.manager.focus_deadline(), Some(due));
+
+    let early = due - std::time::Duration::from_millis(1);
+    assert!(!f.manager.run_focus_timers(&mut f.comp.state, early));
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert!(
+        f.manager.run_focus_timers(&mut f.comp.state, due),
+        "the caller draws the activation"
+    );
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert_eq!(rects3(&f)[2].loc.x, 648, "C is whole in view");
+    assert_eq!(f.manager.focus_deadline(), None);
+}
+
+/// Each of these ends a running dwell, for good: its old deadline passing
+/// with the pointer back at the edge activates nothing.
+#[test]
+fn strip_edge_preview_dwell_is_cancelled() {
+    const BTN_RIGHT: u32 = BTN_LEFT + 1;
+    type Step = fn(&mut ThreeFixture);
+    let cases: [(&str, Step, Step); 7] = [
+        // On the preview, but off the edge.
+        (
+            "leaving the edge",
+            |f| assert!(edge_preview_at(f, (1270.0, 400.0)).is_some()),
+            |_| (),
+        ),
+        (
+            "the preview going away",
+            |f| assert!(f.manager.scroll_strip_view(&mut f.comp.state, 100.0)),
+            |f| assert!(f.manager.scroll_strip_view(&mut f.comp.state, -100.0)),
+        ),
+        (
+            "a pressed button",
+            |f| {
+                f.manager
+                    .pointer_button(&mut f.comp.state, BTN_RIGHT, true, 7100)
+            },
+            |f| {
+                f.manager
+                    .pointer_button(&mut f.comp.state, BTN_RIGHT, false, 7101)
+            },
+        ),
+        (
+            "the overview",
+            |f| f.manager.set_overview_open(true),
+            |f| f.manager.set_overview_open(false),
+        ),
+        (
+            "leaving scroll mode",
+            |f| assert!(f.manager.set_scroll(&mut f.comp.state, false)),
+            |_| (),
+        ),
+        (
+            "turning the dwell off",
+            |f| {
+                f.manager.set_edge_previews(EdgePreviewSettings::default());
+            },
+            |f| {
+                f.manager.set_edge_previews(EdgePreviewSettings {
+                    timeout_enabled: true,
+                    timeout: EDGE_DWELL,
+                    ..Default::default()
+                });
+            },
+        ),
+        (
+            "the session locking",
+            |f| f.manager.cancel_edge_dwell(),
+            |_| (),
+        ),
+    ];
+    for (what, cancel, undo) in cases {
+        let mut f = edge_dwell_strip();
+        let a = f.id_a;
+        assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+        let due = f.manager.focus_deadline().expect("a dwell is running");
+        let early = due - std::time::Duration::from_millis(1);
+        cancel(&mut f);
+        // The runtime runs the timers every tick.
+        assert!(!f.manager.run_focus_timers(&mut f.comp.state, early));
+        assert_eq!(f.manager.focus_deadline(), None, "{what} cancels");
+        undo(&mut f);
+        assert!(!f.manager.run_focus_timers(&mut f.comp.state, due));
+        assert_eq!(f.manager.model().focused(), Some(a), "{what}");
+    }
+
+    // Back at the edge, the whole wait starts again.
+    let mut f = edge_dwell_strip();
+    edge_preview_at(&mut f, (1279.0, 400.0));
+    let first = f.manager.focus_deadline().unwrap();
+    edge_preview_at(&mut f, (1100.0, 400.0));
+    assert_eq!(f.manager.focus_deadline(), None);
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    edge_preview_at(&mut f, (1279.0, 400.0));
+    assert!(f.manager.focus_deadline().unwrap() > first);
+}
+
+/// With B and C both past the edge, a dwell brings in B; C, previewed next
+/// under the same pointer, waits until the pointer has left and come back.
+/// A click counts as the visit's activation too.
+#[test]
+fn strip_edge_preview_dwell_activates_once_per_visit() {
+    for click in [false, true] {
+        let mut f = edge_dwell_strip();
+        let (b, c) = (f.id_b, f.id_c);
+        // Full-width columns: one in view at a time.
+        for id in [f.id_c, f.id_b, f.id_a] {
+            f.manager.focus(&mut f.comp.state, Some(id));
+            chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+        }
+        f.manager.step_strip_view(0.0);
+        assert_eq!(
+            edge_preview_at(&mut f, (1279.0, 400.0)).map(|(id, _)| id),
+            Some(b)
+        );
+        let due = f.manager.focus_deadline().expect("a dwell is running");
+        if click {
+            left_click(&mut f);
+        } else {
+            assert!(f.manager.run_focus_timers(&mut f.comp.state, due));
+        }
+        f.manager.step_strip_view(0.0);
+        assert_eq!(f.manager.model().focused(), Some(b));
+
+        // C's preview is up at the same edge, and stays one.
+        assert_eq!(
+            edge_preview_at(&mut f, (1279.0, 420.0)).map(|(id, _)| id),
+            Some(c)
+        );
+        assert_eq!(f.manager.focus_deadline(), None);
+        let later = due + std::time::Duration::from_secs(60);
+        assert!(!f.manager.run_focus_timers(&mut f.comp.state, later));
+        assert_eq!(f.manager.model().focused(), Some(b));
+
+        // The next visit activates again.
+        edge_preview_at(&mut f, (1000.0, 420.0));
+        edge_preview_at(&mut f, (1279.0, 420.0));
+        let due = f.manager.focus_deadline().expect("a new dwell");
+        assert!(f.manager.run_focus_timers(&mut f.comp.state, due));
+        assert_eq!(f.manager.model().focused(), Some(c));
+    }
+}
+
 /// The insert hint shown with the pointer at `at` during a strip move.
 fn insert_hint_at(f: &mut ThreeFixture, at: (i32, i32)) -> (i32, i32, i32, i32) {
     let at = (f64::from(at.0), f64::from(at.1)).into();
@@ -16786,8 +17036,8 @@ fn mosaic_centre(f: &Fixture, id: u64) -> Point<f64, Logical> {
 }
 
 /// Mosaic (experiment, #2033): a tiled window dropped with the pointer
-/// over another's slot takes that slot in the order; dropped anywhere else
-/// it goes back. The order outlives the compositor.
+/// over another's slot takes that slot in the order; dropped nearest its own
+/// place it goes back. The order outlives the compositor.
 #[test]
 fn mosaic_drop_on_a_slot_reorders_and_persists_across_relaunch() {
     let dir = tempfile::tempdir().unwrap();
@@ -16799,7 +17049,8 @@ fn mosaic_drop_on_a_slot_reorders_and_persists_across_relaunch() {
     assert_eq!(tiled(&f), serde_json::json!([a, b]));
     assert_eq!((x(&f, a), x(&f, b)), (236, 744));
 
-    // Over no slot, and over its own: back in its place, nothing saved.
+    // In free space nearest its own place, and over its own slot: back in
+    // its place, nothing saved.
     let own = mosaic_centre(&f, a);
     for to in [(640.0, 700.0).into(), own] {
         mosaic_drag(&mut f, a, to);
@@ -16860,7 +17111,8 @@ fn mosaic_keyboard_swap_persists_across_relaunch() {
 
 /// Mosaic (experiment, #2033): held over another window's slot, the tile
 /// preview shows where the dragged window lands: not the slot itself, as
-/// the row is centred again. Over its own slot, or none, there is none.
+/// the row is centred again. Over its own slot, or in free space nearest its
+/// own place, there is none.
 #[test]
 fn mosaic_drag_previews_where_the_window_lands() {
     let dir = tempfile::tempdir().unwrap();
@@ -16881,6 +17133,108 @@ fn mosaic_drag_previews_where_the_window_lands() {
     assert_mosaic_tiled(&f, &[b, a]);
     assert_eq!(f.manager.geometry(a), Some(rect));
     assert_eq!(f.manager.tile_preview(&f.comp.state), None);
+}
+
+/// Mosaic (experiment, #2033): a tiled window dropped in free space takes the
+/// nearest place in the order, lands where the preview showed, and the order
+/// outlives the compositor.
+#[test]
+fn mosaic_drop_in_free_space_takes_the_nearest_place_and_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("mosaic-order.json");
+    let mut f = mosaic_with_order_store(&store);
+    let (a, b) = (f.id_a, f.id_b);
+    let x = |f: &Fixture, id| f.manager.geometry(id).unwrap().loc.x;
+    // Right of beta, which ends at 1044, clear of the screen edge.
+    mosaic_hold(&mut f, a, (1150.0, 416.0).into());
+    let (dragged, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert_eq!(dragged, a);
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b, a]);
+    assert_eq!(f.manager.geometry(a), Some(rect));
+    assert_eq!((x(&f, b), x(&f, a)), (236, 544));
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
+
+    // A new compositor, its windows opened alpha first as before.
+    drop(f);
+    let f = mosaic_with_order_store(&store);
+    assert_mosaic_tiled(&f, &[f.id_b, f.id_a]);
+    assert_eq!((x(&f, f.id_b), x(&f, f.id_a)), (236, 544));
+}
+
+/// Mosaic (experiment, #2033): a nudge of up to 8 px off the window's own
+/// slot is no drop in free space.
+#[test]
+fn mosaic_nudge_into_free_space_keeps_the_order() {
+    for (travel, moves) in [(8.0, false), (9.0, true)] {
+        let mut f = layout_windows();
+        assert!(f.manager.resize_window(f.id_a, 1000, 400));
+        assert!(f.manager.resize_window(f.id_b, 300, 200));
+        f.manager.set_mosaic(true);
+        let c = mosaic_open(&mut f, "c");
+        let (a, b) = (f.id_a, f.id_b);
+        while f.manager.step_mosaic(1.0 / 60.0) {}
+        assert_mosaic_tiled(&f, &[a, b, c.id]);
+        // Alpha is alone in the top row: beside it, the row below is nearest.
+        let slot = f.manager.geometry(a).unwrap();
+        assert!(slot.loc.y + slot.size.h <= f.manager.geometry(b).unwrap().loc.y);
+        let from = Point::from((slot.loc.x + slot.size.w - 4, slot.loc.y + 200)).to_f64();
+        mosaic_hold_from(&mut f, a, from, from + Point::from((travel, 0.0)));
+        let preview = f.manager.tile_preview(&f.comp.state);
+        assert_eq!(preview.is_some(), moves, "after {travel} px");
+        mosaic_let_go(&mut f);
+        let order = if moves { [b, c.id, a] } else { [a, b, c.id] };
+        assert_mosaic_tiled(&f, &order);
+    }
+}
+
+/// Mosaic (experiment, #2033): the user chose to float this window, so
+/// dropped in free space it stays there, and the others keep their order.
+#[test]
+fn mosaic_floated_window_dropped_in_free_space_stays_floating() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("mosaic-order.json");
+    let mut f = mosaic_with_order_store(&store);
+    let (a, b) = (f.id_a, f.id_b);
+    let c = mosaic_open(&mut f, "c");
+    let float = tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    assert!(f.manager.window_action(&mut f.comp.state, a, float));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_mosaic_tiled(&f, &[b, c.id]);
+    mosaic_hold(&mut f, a, (1150.0, 416.0).into());
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
+    let held = f.manager.geometry(a);
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b, c.id]);
+    assert_eq!(f.manager.geometry(a), held);
+    // Waits for a write under way.
+    drop(f);
+    assert!(!store.exists(), "an order was saved");
+}
+
+/// Mosaic (experiment, #2033): the transient in front dropped in free space
+/// stays where it is dropped, in front, and changes no order.
+#[test]
+fn mosaic_transient_dropped_in_free_space_stays_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("mosaic-order.json");
+    let mut f = mosaic_overflowing_with_order_store(&store);
+    let (a, b) = (f.id_a, f.id_b);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_mosaic_transients(&f, b, &[]);
+    let to = Point::from((1200.0, 100.0));
+    assert!(!f.manager.geometry(a).unwrap().to_f64().contains(to));
+    mosaic_hold(&mut f, b, to);
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
+    let held = f.manager.geometry(b);
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[a]);
+    assert_mosaic_transients(&f, b, &[]);
+    assert_eq!(f.manager.geometry(b), held);
+    // Waits for a write under way.
+    drop(f);
+    assert!(!store.exists(), "an order was saved");
 }
 
 /// Mosaic (experiment, #2033): the drop ranks shrunk windows by their use
@@ -16998,7 +17352,8 @@ fn mosaic_drag_preview_follows_a_window_resized_meanwhile() {
 }
 
 /// Mosaic (experiment, #2033): at a screen edge a tiled window's preview is
-/// the area it snaps to, and without `edge-tiling` there is none.
+/// the area it snaps to; without `edge-tiling` it is where a drop in free
+/// space lands.
 #[test]
 fn mosaic_drag_to_a_screen_edge_previews_the_snap() {
     for edge_tiling in [true, false] {
@@ -17014,9 +17369,11 @@ fn mosaic_drag_to_a_screen_edge_previews_the_snap() {
         let a = f.id_a;
         mosaic_hold(&mut f, a, (1279.0, 400.0).into());
         let right = Rectangle::new((640, 32).into(), (640, 768).into());
+        // Without edge tiling the edge is free space beyond beta.
+        let behind = Rectangle::new((544, 216).into(), (500, 400).into());
         assert_eq!(
             f.manager.tile_preview(&f.comp.state),
-            edge_tiling.then_some((a, right))
+            Some((a, if edge_tiling { right } else { behind }))
         );
     }
 }
@@ -18120,6 +18477,7 @@ fn super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved() {
     assert_eq!(f.manager.centering_mode(), CenterFocusedColumn::Never);
     for mode in [
         CenterFocusedColumn::Always,
+        CenterFocusedColumn::Edge,
         CenterFocusedColumn::OnOverflow,
         CenterFocusedColumn::Never,
     ] {
@@ -18161,6 +18519,47 @@ fn super_shift_c_centers_the_focused_column_at_once() {
     assert_eq!(f.manager.strip_offset(), 316.0);
     assert_eq!(f.manager.centering_mode(), CenterFocusedColumn::Never);
     assert!(f.manager.take_centering_writes().is_empty());
+}
+
+/// PaperWM's edge focus mode (#2009): the focused column sits at the nearer
+/// edge of the work area, even when it was already wholly visible.
+#[test]
+fn edge_focus_mode_aligns_the_focused_column_to_the_nearer_edge() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    let set = |f: &mut ThreeFixture, mode| {
+        f.manager
+            .set_strip_preferences(&mut f.comp.state, 16, vec![0.5], mode);
+    };
+    // The middle column is at the left edge at 632, at the right edge at 0
+    // and centered at 316: a tie, which goes right.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, C_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    set(&mut f, CenterFocusedColumn::Edge);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    let column = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!(column.loc.x + column.size.w, 1280 - 16);
+
+    for (view, aligned) in [(400.0, 632.0), (317.0, 632.0), (315.0, 0.0), (200.0, 0.0)] {
+        set(&mut f, CenterFocusedColumn::Never);
+        let delta = view - f.manager.strip_offset();
+        assert!(f.manager.scroll_strip_view(&mut f.comp.state, delta));
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+        assert_eq!(f.manager.strip_offset(), view);
+        set(&mut f, CenterFocusedColumn::Edge);
+        assert_eq!(f.manager.strip_offset(), aligned, "from {view}");
+        // Following the focus again moves nothing.
+        f.manager.focus(&mut f.comp.state, Some(f.id_b));
+        assert_eq!(f.manager.strip_offset(), aligned, "again from {view}");
+    }
+
+    // The first and last columns stop at the strip's ends.
+    for (id, end) in [(f.id_a, 0.0), (f.id_c, 632.0), (f.id_a, 0.0)] {
+        f.manager.focus(&mut f.comp.state, Some(id));
+        assert_eq!(f.manager.strip_offset(), end);
+    }
 }
 
 fn strip_titles(f: &Fixture) -> Vec<String> {
@@ -18897,4 +19296,183 @@ fn strip_animation_settings_leave_settled_columns_at_rest_while_a_client_drag_sc
     assert!(offset.fract() >= 0.5, "{offset}");
     assert!(f.manager.scroll_strip_view(&mut f.comp.state, 1e-6));
     assert_eq!(ids.map(|id| f.manager.geometry(id)), scrolled);
+}
+
+/// Three columns in scroll mode, the middle one focused and still, with
+/// width presets a cycle can tell apart (#2002).
+fn strip_key_fixture() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f
+}
+
+/// The focused column's width.
+fn focused_width(f: &ThreeFixture) -> i32 {
+    let id = f.manager.model().focused().unwrap();
+    f.manager.geometry(id).unwrap().size.w
+}
+
+fn use_layout(f: &mut ThreeFixture, layout: &str, variant: &str) {
+    use_keymap(f, layout, variant, "");
+}
+
+fn use_keymap(f: &mut ThreeFixture, layout: &str, variant: &str, options: &str) {
+    let settings = tuna_shell_control::InputSettings {
+        xkb_layout: layout.into(),
+        xkb_variant: variant.into(),
+        xkb_options: options.into(),
+        ..Default::default()
+    };
+    f.manager
+        .apply_keyboard_settings(&mut f.comp.state, &settings);
+}
+
+#[test]
+fn strip_chords_follow_the_letter_shown_on_dvorak() {
+    let mut f = strip_key_fixture();
+    use_layout(&mut f, "us", "dvorak");
+    // Dvorak types P with the US R key, and R with the US O key.
+    let width = focused_width(&f);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(focused_width(&f), width, "the key labelled P");
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_ne!(focused_width(&f), width, "the key labelled R");
+}
+
+/// Set `org.tuna.shell.strip.keybindings` keys, the others at their defaults.
+fn bind_strip_keys(f: &mut ThreeFixture, keys: &[(&str, &[&str])]) {
+    let read: Vec<(String, Vec<String>)> = keys
+        .iter()
+        .map(|(key, accels)| {
+            let accels = accels.iter().map(|accel| (*accel).to_owned()).collect();
+            ((*key).to_owned(), accels)
+        })
+        .collect();
+    assert!(f.manager.set_strip_keybindings(&read));
+}
+
+#[test]
+fn strip_chords_rebind_and_clear() {
+    let mut f = strip_key_fixture();
+    let width = focused_width(&f);
+    // On Dvorak, <Super>p is the key where the US layout has R.
+    use_layout(&mut f, "us", "dvorak");
+    bind_strip_keys(&mut f, &[("cycle-column-width", &["<Super>p"])]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_eq!(focused_width(&f), width, "Super+R no longer cycles");
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    let wider = focused_width(&f);
+    assert_ne!(wider, width, "Super+P cycles");
+
+    // Cleared, the action has no key, arrows included.
+    use_layout(&mut f, "us", "");
+    bind_strip_keys(
+        &mut f,
+        &[("cycle-column-width", &[]), ("focus-column-left", &[])],
+    );
+    let selected = f.manager.strip_selected();
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(focused_width(&f), wider);
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, COMMA_KEYCODE);
+    release(&mut f.manager, &mut f.comp, COMMA_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), selected);
+    press(&mut f.manager, &mut f.comp, ARROW_LEFT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ARROW_LEFT_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), selected);
+    // Another action keeps its default.
+    press(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    let focused = f.manager.model().focused();
+    let moved = focused != selected;
+
+    // Back at the defaults, both work again.
+    assert!(f.manager.set_strip_keybindings(&[]));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_LEFT_KEYCODE]);
+    assert_ne!(f.manager.model().focused(), focused);
+    assert!(moved, "Super+Right still focused the next column");
+}
+
+#[test]
+fn a_strip_chord_without_super_focuses_at_once() {
+    let mut f = strip_key_fixture();
+    bind_strip_keys(&mut f, &[("focus-column-left", &["<Alt>j", "<Super>h"])]);
+    const J_KEYCODE: u32 = 36;
+    const H_KEYCODE: u32 = 35;
+    let before = f.manager.model().focused();
+    press(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, J_KEYCODE);
+    let left = f.manager.model().focused();
+    assert_ne!(left, before, "nothing else would commit the selection");
+    release(&mut f.manager, &mut f.comp, J_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
+
+    // A bound Super+H wins over the built-in minimize.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), before);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, H_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), left);
+    assert!(!f.manager.is_minimized(before.unwrap()));
+}
+
+#[test]
+fn strip_chords_work_on_a_layout_without_latin_letters() {
+    let mut f = strip_key_fixture();
+    use_layout(&mut f, "ru", "");
+    let width = focused_width(&f);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert_ne!(focused_width(&f), width);
+}
+
+#[test]
+fn strip_chords_follow_a_keymap_that_swaps_alt_and_super() {
+    let mut f = strip_key_fixture();
+    use_keymap(&mut f, "us", "", "altwin:swap_alt_win");
+    let width = focused_width(&f);
+    chord3(&mut f, &[ALT_LEFT_KEYCODE, R_KEYCODE]);
+    assert_ne!(focused_width(&f), width, "Alt's key is Super");
+}
+
+#[test]
+fn strip_chords_match_the_keysym_under_the_held_modifiers() {
+    const SLASH_KEYCODE: u32 = 53;
+    const RIGHT_ALT_KEYCODE: u32 = 100;
+    const DIGIT_8_KEYCODE: u32 = 9;
+    let mut f = strip_key_fixture();
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("cycle-column-width", &["<Super>question"]),
+            ("toggle-full-width", &["<Super>bracketleft"]),
+            ("drift-left", &[]),
+        ],
+    );
+    let width = focused_width(&f);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, SLASH_KEYCODE]);
+    assert_eq!(focused_width(&f), width, "Super+/ is not Super+?");
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, SLASH_KEYCODE],
+    );
+    let wider = focused_width(&f);
+    assert_ne!(wider, width, "Shift+/ types ?");
+
+    // A German layout types [ with AltGr+8, here the second of two layouts.
+    use_layout(&mut f, "us,de", "");
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, RIGHT_ALT_KEYCODE, DIGIT_8_KEYCODE],
+    );
+    assert_eq!(focused_width(&f), wider, "the US layout is active");
+    f.manager.switch_input_source(&mut f.comp.state, false);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, DIGIT_8_KEYCODE]);
+    assert_eq!(focused_width(&f), wider, "8 alone is not [");
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, RIGHT_ALT_KEYCODE, DIGIT_8_KEYCODE],
+    );
+    assert_ne!(focused_width(&f), wider, "AltGr+8 types [");
 }

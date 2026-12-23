@@ -468,11 +468,10 @@ fn report(result: Result<(), li::DeviceConfigError>, device: &li::Device, option
     }
 }
 
-/// Apply GNOME's settings to one device, in Mutter's
-/// `apply_device_settings` order, skipping options the device lacks as
-/// Mutter's native backend does.
-pub fn apply(settings: &shell::InputSettings, device: &mut li::Device, two_finger_available: bool) {
-    let policy = libinput_policy(settings, DeviceCaps::of(device), two_finger_available);
+/// Write one device's resolved configuration ([`libinput_policy`]), in
+/// Mutter's `apply_device_settings` order, skipping options the device
+/// lacks as Mutter's native backend does.
+pub fn apply(policy: &LibinputPolicy, device: &mut li::Device) {
     if let Some(speed) = policy.speed {
         let _ = device.config_accel_set_speed(speed);
     }

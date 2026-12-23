@@ -209,6 +209,7 @@ gtk-shell	assertions.txt	G-NOTIFY-LOCK-PIXELS
 gtk-shell	assertions.txt	G-NOTIFY-LOCK-PUSH
 gtk-shell	assertions.txt	G-NOTIFY-MARKUP
 gtk-shell	assertions.txt	G-NOTIFY-POLICY
+gtk-shell	assertions.txt	G-NOTIFY-REPLY
 gtk-shell	assertions.txt	G-NOTIFY-RESTORE
 gtk-shell	assertions.txt	G-NOTIFY-SEND
 gtk-shell	assertions.txt	G-NOTIFY-SOUND
@@ -303,6 +304,7 @@ gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING
 gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
 gtk-shell	assertions.txt	G-SCROLL-BORDER
 gtk-shell	assertions.txt	G-SCROLL-FULL-CENTER
+gtk-shell	assertions.txt	G-SCROLL-KEYBINDINGS
 gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
 gtk-shell	assertions.txt	G-SCROLL-POSITION
@@ -323,6 +325,7 @@ gtk-shell	assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACES
 gtk-shell	assertions.txt	G-SCROLL-WS-KEEP
 gtk-shell	assertions.txt	G-SCROLL-WS-NAME
+gtk-shell	assertions.txt	G-SCROLL-WS-VERTICAL
 gtk-shell	assertions.txt	G-SCROLL-X11
 gtk-shell	assertions.txt	G-SEARCH-ACTIVATE
 gtk-shell	assertions.txt	G-SEARCH-PROVIDER
@@ -358,6 +361,7 @@ gtk-shell	assertions.txt	G-SWITCHER-FADE
 gtk-shell	assertions.txt	G-SWITCHER-GROUP
 gtk-shell	assertions.txt	G-SWITCHER-REBIND
 gtk-shell	assertions.txt	G-SWITCHER-WORKSPACE
+gtk-shell	assertions.txt	G-SYSTEM-STATUS
 gtk-shell	assertions.txt	G-TAILSCALE-DROP
 gtk-shell	assertions.txt	G-TAILSCALE-FILES
 gtk-shell	assertions.txt	G-TAILSCALE-INDICATOR
@@ -499,6 +503,7 @@ gtk-shell	dock/assertions.txt	G-DOCK-INTELLIHIDE
 gtk-shell	dock/assertions.txt	G-DOCK-OFF
 gtk-shell	dock/assertions.txt	G-DOCK-PLACES
 gtk-shell	dock/assertions.txt	G-DOCK-POSITION
+gtk-shell	dock/assertions.txt	G-DOCK-PREVIEWS
 gtk-shell	dock/assertions.txt	G-DOCK-SCROLL
 gtk-shell	dock/assertions.txt	G-DOCK-STRUT
 gtk-shell	dock/assertions.txt	G-DOCK-VISIBLE
@@ -590,6 +595,7 @@ gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-METHOD
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-MULTISTEP
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-NO-PRINTS
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD
+gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-HINT
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-REMOVED
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WEB-LOGIN
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WRONG-CODE
@@ -636,6 +642,7 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-ARRANGE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-COVER-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DROP-PREVIEW
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-FREE-SPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-FREEZE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-KEYS
@@ -1064,6 +1071,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK-PUSH
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-MARKUP
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-POLICY
+tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-REPLY
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-RESTORE
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-SEND
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-SOUND
@@ -1157,6 +1165,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-BORDER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FULL-CENTER
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-KEYBINDINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-POSITION
@@ -1177,6 +1186,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACES
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-KEEP
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-NAME
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-VERTICAL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-X11
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-ACTIVATE
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-PROVIDER

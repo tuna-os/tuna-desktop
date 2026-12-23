@@ -448,6 +448,7 @@ command_menu_gate
 tailscale_gate
 power_status_gate
 decoration_gate
+system_status_gate
 
 # The comparison slice runs old binaries that predate these tray gates.
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then
@@ -2655,6 +2656,59 @@ image_drawn "$ARTIFACTS/13g-image-path-banner.png" "$path_color" "the image-path
 open_calendar
 clear_image_list
 pass G-NOTIFY-IMAGE "an image-data picture shows in the banner and the date menu's list, an image-path one in the banner"
+
+# Inline reply (#1981), a Tuna addition: the banner's inline-reply action
+# opens a field; what is typed there reaches the sender on Enter.
+case "$capabilities" in
+    *"'inline-reply'"*) ;;
+    *) fail G-NOTIFY-REPLY "GetCapabilities answered $capabilities, without inline-reply" ;;
+esac
+REPLY_SIGNALS="$ARTIFACTS/notify-reply-signals.txt"
+gdbus monitor --session --dest org.freedesktop.Notifications \
+    --object-path /org/freedesktop/Notifications >"$REPLY_SIGNALS" 2>&1 &
+reply_monitor=$!
+sleep 0.5
+reply_fail() {
+    kill "$reply_monitor" 2>/dev/null || true
+    fail G-NOTIFY-REPLY "$1"
+}
+# Critical: it opens expanded, its buttons showing, and never times out.
+reply_id="$(gdbus call --session --dest org.freedesktop.Notifications \
+    --object-path /org/freedesktop/Notifications \
+    --method org.freedesktop.Notifications.Notify \
+    -- "Tuna Desktop Proof" 0 "" "Proof Reply" "Lunch?" "['inline-reply', 'Reply']" \
+    "{'urgency': <byte 2>}" -1 2>>"$ARTIFACTS/notify.log")" ||
+    reply_fail "Notify failed: $(tail -1 "$ARTIFACTS/notify.log")"
+reply_id="${reply_id#(uint32 }"
+reply_id="${reply_id%,)}"
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-reply-open.json" 20 --press "Reply" ||
+    reply_fail "the banner has no Reply button"
+sleep 1
+xdotool type --delay 40 "on my way"
+sleep 0.5
+scrot "$ARTIFACTS/13h-inline-reply.png" >/dev/null
+xdotool key Return
+for _ in $(seq 1 50); do
+    if grep -q "NotificationReplied" "$REPLY_SIGNALS"; then break; fi
+    sleep 0.1
+done
+grep -qF "org.freedesktop.Notifications.NotificationReplied (uint32 $reply_id, 'on my way')" "$REPLY_SIGNALS" ||
+    reply_fail "the sender did not receive the typed reply to $reply_id: $(tail -c 300 "$REPLY_SIGNALS")"
+kill "$reply_monitor" 2>/dev/null || true
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-reply-sent.json" 20 ||
+    fail G-NOTIFY-REPLY "accessibility dump failed"
+if showing "$ARTIFACTS/a11y-reply-sent.json" "Proof Reply"; then
+    fail G-NOTIFY-REPLY "the banner stays after its reply was sent"
+fi
+open_calendar
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-reply-cleared.json" 20 --press "Clear" ||
+    fail G-NOTIFY-REPLY "could not press Clear"
+sleep 1
+xdotool key Escape
+sleep 1
+pass G-NOTIFY-REPLY "a reply typed into a banner reaches the sender as NotificationReplied and the banner goes"
 
 # Do Not Disturb from the quick-settings tile (the calendar's switch
 # shares the same store).

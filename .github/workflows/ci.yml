@@ -1564,7 +1564,7 @@ jobs:
       - name: Install the Accounts portal proof's sandbox
         id: accounts-deps
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
-        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal openssl
       - name: Accounts portal with a sandboxed app
         if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
         timeout-minutes: 10
@@ -1579,6 +1579,32 @@ jobs:
         with:
           name: accounts-portal
           path: ${{ runner.temp }}/accounts-portal/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # The same portal in a nested session (#2457): an installed Flatpak built
+      # on the spot, xdg-desktop-portal-gtk's own dialog, and Playwright's
+      # Chromium as the default browser. Only org.tunaos.Identity1 is a
+      # stand-in, and the sign-in page is served by the proof.
+      - name: Accounts portal with an installed Flatpak, dialog and browser
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          cargo build --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host \
+            -p tuna-wallpaper-svg -p tuna-x11-frames -p tuna-portal-accounts
+          python3 -m venv "$RUNNER_TEMP/accounts-pw"
+          "$RUNNER_TEMP/accounts-pw/bin/pip" install --quiet --require-hashes --only-binary=:all: \
+            -r scripts/lib/playwright-requirements.txt
+          "$RUNNER_TEMP/accounts-pw/bin/python" -m playwright install --with-deps chromium
+          browser="$("$RUNNER_TEMP/accounts-pw/bin/python" -c 'from playwright.sync_api import sync_playwright
+          with sync_playwright() as p: print(p.chromium.executable_path)')"
+          /usr/bin/python3 scripts/tuna-accounts-flatpak-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
+            --artifacts "$RUNNER_TEMP/accounts-flatpak" --browser "$browser"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: accounts-flatpak
+          path: ${{ runner.temp }}/accounts-flatpak/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify live scroll layout settings
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
@@ -1608,12 +1634,15 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows strip_animation_settings >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --lib strip_window_animation_ >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows super_shift_c_centers_the_focused_column_at_once -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1; then
+            && cargo test --locked -p tuna-compositor --test windows super_shift_c_centers_the_focused_column_at_once -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows edge_focus_mode_aligns_the_focused_column_to_the_nearer_edge -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --lib strip_swipe::tests::edge_snap_focuses_the_column_it_aligned -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1; then
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-INSERT-HINT pass A strip move shows niri'\''s 300px insert hint, unless it is off' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-EDGE-PREVIEW pass The pointer at a screen edge previews the fully off-screen column there, and a click focuses it and scrolls it into view' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-EDGE-DWELL pass Waiting at the edge activates its preview once per visit when enabled, and live settings turn previews and their click off and scale them' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-TOUCH-VIEW pass A horizontal touchscreen Mod+drag scrolls the strip view and a vertical one moves the window' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1621,6 +1650,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-WINDOW-ANIMATIONS pass Scroll-mode settings time window open and close, with GNOME effects as the default and Reduced Motion fades only' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             exit 1
@@ -1687,14 +1717,16 @@ jobs:
             pin_keeps_content_offline_and_free_up_space_drops_it_over_the_bus \
             a_two_sided_change_keeps_both_files_and_signals_over_the_bus \
             a_pin_survives_a_service_restart_over_the_bus \
+            a_new_local_file_is_uploaded_and_synced_over_the_bus \
             a_web_address_is_returned_without_a_download_over_the_bus \
             an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-CONFLICT pass A two-sided change keeps both files and signals the conflict' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-RESTART pass A pin survives a service restart and follows a remote update without a conflict copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-NEWFILE pass A new file saved in the drive folder is uploaded by a sync and is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
@@ -2149,6 +2181,13 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk extensions::tests::headless_host -- --include-ignored --test-threads=1 --nocapture
+      # The brightness row without a system bus (#2247): hidden without a
+      # backlight, shown and following one with it, on real GTK widgets.
+      - name: Prove the brightness row without a system bus
+        if: matrix.shard == 1
+        run: |
+          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk --no-run
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_BRIGHTNESS_ROW_TEST=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk services::brightness_row_tests -- --test-threads=1 --nocapture
       # Extension sandbox (#1903): an extension that declares `dbus-talk`
       # reaches only the names it lists, through a real xdg-dbus-proxy on
       # a private bus, and the proxy ends with it.
@@ -3460,6 +3499,20 @@ jobs:
           done
           test -f /usr/share/wayland-sessions/tuna.desktop
           test -f /etc/pam.d/tuna-lock-smartcard
+          # Every extension port the crate declares, with the shipped
+          # manifests, schemas and icons (#1983).
+          {
+            sed -n 's|^name = "\(tuna-ext-[^"]*\)"$|/usr/libexec/tuna-extensions/\1|p' crates/extension-ports/Cargo.toml
+            printf '/usr/%s\n' share/tuna/extensions/*.toml share/tuna/extensions/schemas/*.gschema.xml
+            find share/tuna/extensions/icons -type f -printf '/usr/%p\n'
+            echo /usr/share/tuna/extensions/schemas/gschemas.compiled
+          } | sort > /tmp/ports-expected
+          rpm -qlp fedora-rpms/tuna-desktop-[0-9]*.x86_64.rpm | sort > /tmp/rpm-files
+          missing=$(comm -23 /tmp/ports-expected /tmp/rpm-files)
+          if [ -n "$missing" ]; then
+            printf 'The RPM lacks:\n%s\n' "$missing" >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: tuna-fedora-rpm
@@ -3880,7 +3933,9 @@ jobs:
     # A core_apps_only dispatch selects the lane for the Core consumer's
     # jobs and skips this matrix.
     if: ${{ !cancelled() && !inputs.core_apps_only && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
-    timeout-minutes: 60
+    # The lifecycle leg runs five boots plus the tour and all installed gates;
+    # main run 51300784687 was cancelled before finishing.
+    timeout-minutes: ${{ matrix.profile == 'lifecycle' && 90 || 60 }}
     permissions:
       contents: read
       actions: read
@@ -4397,23 +4452,26 @@ jobs:
       # This step never fails: the release tooling (tuna-beta-plan,
       # vm_release.py, native_product.py) needs the entire ci run to be
       # successful, so a red report would block releases. The verdict is an
-      # annotation and a step summary line instead.
+      # annotation, a step summary line and the uploaded artifact's name instead.
       - name: Report gate result
+        id: report
         env:
           REPORT: ${{ matrix.report }}
           GATE: ${{ matrix.gate }}
         run: |
-          mkdir -p report-artifact
+          mkdir -p report-artifact report-out
           result_file=$(find report-artifact -type f -path "*/shell-gates/$REPORT-result.json" -print -quit)
-          # The detailed evidence is only printed; it never decides the verdict.
+          # The detailed evidence is printed and uploaded; it never decides the verdict.
           evidence_file=$(find report-artifact -type f -path "*/shell-gates/$REPORT.json" -print -quit)
           if [ -n "$evidence_file" ]; then
             echo "$GATE evidence ($REPORT.json):"
             cat "$evidence_file" || true
+            cp "$evidence_file" report-out/ || true
             echo
           fi
           if [ -n "$result_file" ]; then
             cat "$result_file" || true
+            cp "$result_file" report-out/ || true
             echo
           else
             echo "No $REPORT-result.json; downloaded files:"
@@ -4447,7 +4505,21 @@ jobs:
           print(f"::{level}::" + verdict.replace("%", "%25"))
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write(verdict + "\n")
+          with open("report-out/verdict.txt", "w", encoding="utf-8") as verdict_file:
+              verdict_file.write(verdict + "\n")
+          # Names the artifact, so only a fixed word: never text from the result.
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"verdict={status if path else 'MISSING'}\n")
           PY
+      # The artifact list then tells PASS, FAIL and MISSING (no result file) apart.
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: ${{ matrix.report }}-${{ steps.report.outputs.verdict || 'MISSING' }}
+          path: report-out/
+          if-no-files-found: ignore
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   # Native Core applications (#397, docs/vm-lifecycle.md). One boot cannot
   # drive all 28 applications inside a 60-minute job, so the consumer is one
@@ -4778,6 +4850,10 @@ jobs:
         with:
           name: accounts-portal
           path: ledger-in/accounts-portal
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: accounts-flatpak
+          path: ledger-in/accounts-flatpak
       - name: Require the successful GTK job's proof artifact
         env:
           GTK_PROOF_ARTIFACT_ID: ${{ needs.gtk-shell.outputs.proof_artifact_id }}
@@ -4863,6 +4939,7 @@ jobs:
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \
+            --assertions ledger-in/accounts-flatpak/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \
             --assertions ledger-in/gtk-shell/a11y/assertions.txt \
             --assertions ledger-in/gtk-shell/scale/assertions.txt \
