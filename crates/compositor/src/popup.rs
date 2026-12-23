@@ -64,6 +64,17 @@ pub fn surface_origin(surface: &WlSurface, window_loc: Point<i32, Logical>) -> P
     window_loc - window_geometry_loc(surface)
 }
 
+/// [`surface_origin`] of a window drawn `scale` times its size: its
+/// client-side shadow is scaled with it.
+pub fn scaled_surface_origin(
+    surface: &WlSurface,
+    window_loc: Point<i32, Logical>,
+    scale: (f64, f64),
+) -> Point<f64, Logical> {
+    let shadow = window_geometry_loc(surface).to_f64();
+    window_loc.to_f64() - Point::from((shadow.x * scale.0, shadow.y * scale.1))
+}
+
 /// Every live popup of `parent`, parents before children (bottom to
 /// top), placed for a parent whose surface origin is `parent_origin`.
 /// `geometry_relative` is true for xdg toplevels (positioners are

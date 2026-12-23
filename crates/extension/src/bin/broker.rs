@@ -37,7 +37,11 @@ const RESYNC_QUEUED_BYTES: usize = 256 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(HELLO_TIMEOUT_SECONDS);
 const RECONNECT_SOCKET_ENV: &str = "TUNA_EXTENSION_BROKER_SOCKET";
 
+const USAGE: &str = "tuna-extension-broker [manifest.toml...]";
+
 struct Arguments {
+    /// The extensions to start with; the shell may replace the set
+    /// ([`FromShell::SetExtensions`]).
     manifests: Vec<PathBuf>,
 }
 
@@ -45,12 +49,12 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, Str
     let mut manifests = Vec::new();
     for arg in args {
         if arg.to_string_lossy().starts_with('-') {
-            return Err(format!("unknown option `{}`", arg.to_string_lossy()));
+            return Err(format!(
+                "unknown option `{}`; usage: {USAGE}",
+                arg.to_string_lossy()
+            ));
         }
         manifests.push(PathBuf::from(arg));
-    }
-    if manifests.is_empty() {
-        return Err("usage: tuna-extension-broker <manifest.toml...>".into());
     }
     Ok(Arguments { manifests })
 }
@@ -73,22 +77,67 @@ fn read_manifest(path: &Path) -> Result<Manifest, String> {
     Manifest::parse(&text, &path, false).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The usable manifests. One extension's bad or duplicate manifest is
-/// logged and skipped; it does not keep the others from starting.
-fn read_manifests(paths: &[PathBuf]) -> Vec<Manifest> {
-    let mut manifests: Vec<Manifest> = Vec::new();
+/// Check that only this user can reach a socket in `directory`: a real
+/// directory of theirs with no access for anyone else.
+fn check_private_directory(directory: &Path) -> Result<(), String> {
+    let shown = directory.display();
+    let metadata = std::fs::symlink_metadata(directory)
+        .map_err(|e| format!("cannot inspect shell reconnect socket directory {shown}: {e}"))?;
+    let problem = if !metadata.is_dir() {
+        "is not a real directory"
+    } else if metadata.uid() != rustix::process::geteuid().as_raw() {
+        "is not owned by this user"
+    } else if metadata.mode() & 0o077 != 0 {
+        "is open to other users; it needs mode 0700"
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "shell reconnect socket directory {shown} {problem}"
+    ))
+}
+
+/// The usable manifests, each with the path it was asked for by. One
+/// extension's bad or duplicate manifest is logged and skipped; it does
+/// not keep the others from starting. A path in `known` that cannot be
+/// read now still stands for its extension, with the manifest it has.
+fn read_manifests(
+    paths: Vec<PathBuf>,
+    known: &[Extension],
+    read: impl Fn(&Path) -> Result<Manifest, String>,
+) -> Vec<(PathBuf, Manifest)> {
+    let mut manifests: Vec<(PathBuf, Manifest)> = Vec::new();
     for path in paths {
-        match read_manifest(path) {
-            Ok(manifest) if manifests.iter().any(|m| m.id == manifest.id) => eprintln!(
+        let manifest = read(&path).or_else(|error| {
+            eprintln!("tuna-extension-broker: {error}");
+            known_at(known, &path)
+                .map(|extension| extension.manifest.clone())
+                .ok_or(())
+        });
+        let Ok(manifest) = manifest else { continue };
+        if manifests.iter().any(|(_, m)| m.id == manifest.id) {
+            eprintln!(
                 "tuna-extension-broker: {}: duplicate extension id `{}`",
                 path.display(),
                 manifest.id
-            ),
-            Ok(manifest) => manifests.push(manifest),
-            Err(error) => eprintln!("tuna-extension-broker: {error}"),
+            );
+        } else {
+            manifests.push((path, manifest));
         }
     }
     manifests
+}
+
+/// The extension `path` names: the one last read from there, or else the
+/// one whose id is the file's name, as every manifest's must be.
+fn known_at<'a>(known: &'a [Extension], path: &Path) -> Option<&'a Extension> {
+    known
+        .iter()
+        .find(|extension| extension.path == path)
+        .or_else(|| {
+            let stem = path.file_stem()?.to_str()?;
+            known.iter().find(|extension| extension.manifest.id == stem)
+        })
 }
 
 struct RunningExtension {
@@ -207,6 +256,8 @@ impl FrameQueue {
 }
 
 struct Extension {
+    /// Where the manifest was asked for, before resolving symlinks.
+    path: PathBuf,
     manifest: Manifest,
     running: Option<RunningExtension>,
     budget: RestartBudget,
@@ -215,8 +266,9 @@ struct Extension {
 }
 
 impl Extension {
-    fn new(manifest: Manifest) -> Self {
+    fn new(path: PathBuf, manifest: Manifest) -> Self {
         Self {
+            path,
             manifest,
             running: None,
             budget: RestartBudget::new(),
@@ -265,6 +317,10 @@ impl ReconnectListener {
         if !path.is_absolute() {
             return Err(format!("{RECONNECT_SOCKET_ENV} must be an absolute path"));
         }
+        let directory = path
+            .parent()
+            .ok_or_else(|| format!("{RECONNECT_SOCKET_ENV} must name a socket"))?;
+        check_private_directory(directory)?;
         match std::fs::symlink_metadata(&path) {
             Ok(metadata) => {
                 if !metadata.file_type().is_socket() {
@@ -349,7 +405,7 @@ impl Broker {
     fn new(
         link: UnixStream,
         reconnect_listener: ReconnectListener,
-        manifests: Vec<Manifest>,
+        manifests: Vec<(PathBuf, Manifest)>,
     ) -> Self {
         let now = Instant::now();
         let mut broker = Self {
@@ -369,9 +425,9 @@ impl Broker {
             startup_deadline: now + INITIAL_SNAPSHOT_TIMEOUT,
             last_extension_frame: now,
         };
-        for manifest in manifests {
+        for (path, manifest) in manifests {
             broker.hub.mark_down(&manifest.id);
-            broker.extensions.push(Extension::new(manifest));
+            broker.extensions.push(Extension::new(path, manifest));
         }
         broker
     }
@@ -390,7 +446,6 @@ impl Broker {
     /// set changed, which is no failure and costs no restart budget.
     fn set_revoked(&mut self, revoked: BTreeMap<String, BTreeSet<Capability>>) {
         let old = self.revoked.replace(revoked);
-        let mut launched = false;
         for index in 0..self.extensions.len() {
             let extension = &self.extensions[index];
             let due = match &old {
@@ -402,17 +457,76 @@ impl Broker {
                             != self.revoked.as_ref().and_then(|new| revoked_for(new, id))
                 }
             };
-            if !due {
-                continue;
-            }
-            self.stop_extension(index);
-            match self.launch_extension(index) {
-                Ok(()) => launched = true,
-                Err(error) => self.fail_extension(index, error, Instant::now()),
+            if due {
+                self.stop_extension(index);
+                self.launch_or_fail(index);
             }
         }
-        if launched && !self.snapshot_sent {
-            self.startup_deadline = Instant::now() + INITIAL_SNAPSHOT_TIMEOUT;
+    }
+
+    /// Take the shell's whole set of enabled extensions. An extension
+    /// whose manifest is unchanged is left alone. One whose manifest
+    /// changed is relaunched if it is running, which costs no restart
+    /// budget; a pending restart or a disabled state stays. One that is
+    /// listed but whose manifest cannot be read, perhaps because it is
+    /// being replaced, is left alone too. The set outlives the link.
+    fn set_extensions(&mut self, paths: Vec<PathBuf>) {
+        let manifests = read_manifests(paths, &self.extensions, |path| {
+            if path.is_absolute() {
+                read_manifest(path)
+            } else {
+                Err(format!("{}: manifest path is not absolute", path.display()))
+            }
+        });
+
+        for index in (0..self.extensions.len()).rev() {
+            let id = &self.extensions[index].manifest.id;
+            if !manifests.iter().any(|(_, manifest)| manifest.id == *id) {
+                self.stop_extension(index);
+                let gone = self.extensions.remove(index);
+                let forgotten = self.hub.forget(&gone.manifest.id);
+                self.publish(&forgotten);
+            }
+        }
+
+        for (path, manifest) in manifests {
+            let known = self
+                .extensions
+                .iter()
+                .position(|extension| extension.manifest.id == manifest.id);
+            if let Some(index) = known {
+                self.extensions[index].path.clone_from(&path);
+            }
+            let (index, launch) = match known {
+                Some(index) if self.extensions[index].manifest == manifest => continue,
+                Some(index) => {
+                    self.extensions[index].manifest = manifest;
+                    (index, self.extensions[index].running.is_some())
+                }
+                None => {
+                    self.extensions.push(Extension::new(path, manifest));
+                    // Until the shell says what is revoked, only register it.
+                    (self.extensions.len() - 1, self.revoked.is_some())
+                }
+            };
+            if launch || known.is_none() {
+                self.stop_extension(index);
+            }
+            if launch {
+                self.launch_or_fail(index);
+            }
+        }
+    }
+
+    /// Launch the extension on the shell's request. The first snapshot,
+    /// if still due, waits for it to start.
+    fn launch_or_fail(&mut self, index: usize) {
+        match self.launch_extension(index) {
+            Ok(()) if !self.snapshot_sent => {
+                self.startup_deadline = Instant::now() + INITIAL_SNAPSHOT_TIMEOUT;
+            }
+            Ok(()) => {}
+            Err(error) => self.fail_extension(index, error, Instant::now()),
         }
     }
 
@@ -809,6 +923,8 @@ impl Broker {
                         self.resync = self.snapshot_sent;
                     } else if let FromShell::SetRevoked { revoked } = request {
                         self.set_revoked(revoked);
+                    } else if let FromShell::SetExtensions { manifests } = request {
+                        self.set_extensions(manifests);
                     } else if let Some((id, event)) = self.hub.route(&request) {
                         if let Some(index) = self
                             .extensions
@@ -909,7 +1025,7 @@ fn shell_link_from_stdin() -> Result<UnixStream, String> {
 fn run() -> Result<(), String> {
     let args = parse_args(std::env::args_os().skip(1))?;
 
-    let manifests = read_manifests(&args.manifests);
+    let manifests = read_manifests(args.manifests, &[], read_manifest);
 
     let reconnect_listener = ReconnectListener::from_env()?;
     let link = shell_link_from_stdin()?;
@@ -943,14 +1059,11 @@ mod tests {
     }
 
     #[test]
-    fn arguments_require_manifests_and_reject_unknown_flags() {
-        assert_eq!(
-            parse(&[]).err().as_deref(),
-            Some("usage: tuna-extension-broker <manifest.toml...>")
-        );
+    fn arguments_are_optional_manifests_and_reject_unknown_flags() {
+        assert!(parse(&[]).unwrap().manifests.is_empty());
         assert_eq!(
             parse(&["--link-fd", "3", "hello.toml"]).err().as_deref(),
-            Some("unknown option `--link-fd`")
+            Some("unknown option `--link-fd`; usage: tuna-extension-broker [manifest.toml...]")
         );
         assert!(parse(&["hello.toml"]).is_ok());
     }
@@ -980,14 +1093,11 @@ mod tests {
             }
         }
 
-        let path = std::env::temp_dir().join(format!(
-            "tb-{}-{}.sock",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let directory = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let path = directory.path().join("broker.sock");
         let ready = path.with_extension("ready");
         let executable = std::env::current_exe().unwrap();
 
@@ -1069,14 +1179,15 @@ mod tests {
     /// places it with `helper`. `cat` runs until its socket closes.
     fn placing_broker(helper: &Path) -> (Broker, UnixStream) {
         let (mut broker, peer) = connected_broker();
+        let path = PathBuf::from("/x/org.example.Scope-Test.toml");
         let manifest = Manifest::parse(
             "id = \"org.example.Scope-Test\"\nname = \"Scope\"\nexec = \"/bin/cat\"\napi = 1\n",
-            Path::new("/x/org.example.Scope-Test.toml"),
+            &path,
             true,
         )
         .unwrap();
         broker.hub.mark_down(&manifest.id);
-        broker.extensions.push(Extension::new(manifest));
+        broker.extensions.push(Extension::new(path, manifest));
         broker.placer = Placer {
             helper: helper.into(),
             enabled: true,
@@ -1165,6 +1276,110 @@ mod tests {
         assert!(broker.extensions[0].restart_at.is_none());
         assert!(!broker.extensions[0].disabled);
         broker.stop_extension(0);
+    }
+
+    #[test]
+    fn a_new_set_keeps_restart_state_until_the_extension_is_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("org.example.State.toml");
+        let write = |name: &str| {
+            std::fs::write(
+                &path,
+                format!(
+                    "id = \"org.example.State\"\nname = \"{name}\"\nexec = \"/bin/cat\"\napi = 1\n"
+                ),
+            )
+            .unwrap();
+        };
+        let (mut broker, _peer) = connected_broker();
+        broker.set_revoked(BTreeMap::new());
+        write("One");
+        broker.set_extensions(vec![path.clone()]);
+        assert!(broker.extensions[0].running.is_some());
+
+        // A pending restart stays pending, and will use the new manifest.
+        let now = Instant::now();
+        broker.fail_extension(0, "crashed", now);
+        let restart_at = broker.extensions[0].restart_at;
+        assert!(restart_at.is_some());
+        write("Two");
+        broker.set_extensions(vec![path.clone()]);
+        assert_eq!(broker.extensions[0].manifest.name, "Two");
+        assert_eq!(broker.extensions[0].restart_at, restart_at);
+        assert!(broker.extensions[0].running.is_none());
+
+        while !broker.extensions[0].disabled {
+            broker.fail_extension(0, "crashed", now);
+        }
+        write("Three");
+        broker.set_extensions(vec![path.clone()]);
+        assert!(broker.extensions[0].disabled);
+        assert!(broker.extensions[0].running.is_none());
+
+        // Nor does a manifest that cannot be read reset it.
+        std::fs::write(&path, "id = ").unwrap();
+        broker.set_extensions(vec![path.clone()]);
+        assert!(broker.extensions[0].disabled);
+        assert_eq!(broker.extensions[0].manifest.name, "Three");
+        write("Three");
+
+        broker.set_extensions(Vec::new());
+        assert!(broker.extensions.is_empty());
+        assert_eq!(
+            broker.hub.snapshot(),
+            [ToShell::SnapshotBegin, ToShell::SnapshotEnd]
+        );
+
+        // Enabled again, it starts afresh.
+        broker.set_extensions(vec![path.clone()]);
+        assert!(broker.extensions[0].running.is_some());
+        broker.fail_extension(0, "crashed", now);
+        assert!(!broker.extensions[0].disabled);
+    }
+
+    #[test]
+    fn a_skipped_path_keeps_the_extension_it_names() {
+        let id = "org.example.Kept";
+        let directory = tempfile::tempdir().unwrap();
+        let write = |path: &Path, name: &str| {
+            std::fs::write(
+                path,
+                format!("id = \"{id}\"\nname = \"{name}\"\nexec = \"/bin/cat\"\napi = 1\n"),
+            )
+            .unwrap();
+        };
+        let file = directory.path().join(format!("{id}.toml"));
+        write(&file, "Kept");
+        // The link's own name says nothing about the id.
+        let link = directory.path().join("link.toml");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let other_directory = directory.path().join("other");
+        std::fs::create_dir(&other_directory).unwrap();
+        let other = other_directory.join(format!("{id}.toml"));
+        write(&other, "Other");
+
+        let (mut broker, _peer) = connected_broker();
+        broker.set_revoked(BTreeMap::new());
+        broker.set_extensions(vec![link.clone()]);
+        let pid = child_pid(&broker);
+
+        std::fs::write(&file, "id = ").unwrap();
+        for paths in [
+            vec![link.clone()],
+            // It still comes before a second manifest with its id.
+            vec![link.clone(), other.clone()],
+            // Known by its file name where the path itself is new.
+            vec![file.clone()],
+            vec![PathBuf::from(format!("{id}.toml"))],
+        ] {
+            broker.set_extensions(paths.clone());
+            assert_eq!(broker.extensions.len(), 1, "{paths:?}");
+            assert_eq!(broker.extensions[0].manifest.name, "Kept", "{paths:?}");
+            assert_eq!(child_pid(&broker), pid, "{paths:?}");
+        }
+
+        broker.set_extensions(vec![directory.path().join("org.example.Unknown.toml")]);
+        assert!(broker.extensions.is_empty());
     }
 
     #[test]

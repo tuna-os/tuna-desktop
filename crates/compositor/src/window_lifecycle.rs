@@ -889,6 +889,17 @@ pub fn step_frame(
                 // the pivot sits on the buffer rect (windowManager.js:1514).
                 presentation = rect(buffer_geometry, f);
                 fade = f.alpha;
+            } else if let Some((sx, sy)) = crate::windows::committed_size(&surface)
+                .and_then(|committed| manager.mosaic_scale(*id, committed))
+            {
+                // Springing to its place in the mosaic, it is drawn scaled:
+                // so is the frame kept in case it closes on the way.
+                live_scale = (sx, sy);
+                presentation = Rectangle::new(
+                    crate::popup::scaled_surface_origin(&surface, geometry.loc, live_scale),
+                    (f64::from(size.w) * sx, f64::from(size.h) * sy).into(),
+                );
+                capture_geometry = presentation.to_i32_round();
             }
             // A miniature in Mosaic's stash closes from where it is drawn.
             // A minimize keeps its start: its ghost runs the effect itself.

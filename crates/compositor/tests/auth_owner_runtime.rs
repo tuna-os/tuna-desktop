@@ -1,5 +1,5 @@
 //! Actual runtimes, supervised control peer and a controlled delayed PAM
-//! module (libpam_wrapper): outer ownership, lock epochs and private PAM
+//! module (a preloaded pam_start): outer ownership, lock epochs and private PAM
 //! helper retirement. Not GTK UI, installed DRM, logind or S3.
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
@@ -123,6 +123,13 @@ fn publish_json(path: &Path, receipt: &serde_json::Value) {
 fn client() {
     let root = PathBuf::from(std::env::var_os("TUNA_AUTH_OWNER_ROOT").unwrap());
     wait(|| state(&root)["auth_owner"].is_object());
+    // libpam_wrapper sets this once it has claimed a shared /tmp/pam.X, a race
+    // that could end the helper before its module ran (#2305). This driver
+    // inherits the helper's preload, so nothing here may claim one.
+    assert!(
+        std::env::var_os("PAM_WRAPPER_RUNTIME_DIR").is_none(),
+        "the proof's processes race for libpam_wrapper's shared directories"
+    );
     let mut a = connect();
     let mut b = connect();
     send(&mut a, 10, CommandKind::Lock);
@@ -142,7 +149,7 @@ fn client() {
             password: Secret("controlled-only".into()),
         },
     );
-    wait(|| root.join("started-1").exists());
+    await_started(&mut a, 1, &root, 1);
     wait(|| root.join("compositor-pid").exists());
     // Keep the real source inode held, replace ONLY our own copied path.
     assert_pam_helper_image(&root, 1);
@@ -207,24 +214,7 @@ fn client() {
             password: Secret("controlled-only".into()),
         },
     );
-    // Name a refusal: this wait sometimes ran into the parent's deadline in
-    // CI, which could not tell a denied attempt from one never answered.
-    let asked = Instant::now();
-    while !root.join("started-2").exists() {
-        match replacement.read_frame() {
-            Ok(Message::CommandResult { id: 3, status }) => {
-                panic!("attempt 2 was answered before its helper started: {status:?}")
-            }
-            Ok(_) | Err(ControlError::WouldBlock) => {}
-            Err(error) => panic!("replacement closed: {error:?}"),
-        }
-        assert!(
-            asked.elapsed() < Duration::from_secs(15),
-            "attempt 2 was never answered: {}",
-            state(&root)["auth_owner"]
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    await_started(&mut replacement, 3, &root, 2);
     assert_pam_helper_image(&root, 2);
     std::fs::write(root.join("release-2"), b"1").unwrap();
     result(&mut replacement, 3, true);
@@ -275,7 +265,7 @@ fn epoch_client() {
             password: Secret("controlled-only".into()),
         },
     );
-    wait(|| root.join("started-1").exists());
+    await_started(&mut original, 1, &root, 1);
     wait(|| root.join("compositor-pid").exists());
     assert_pam_helper_image(&root, 1);
     // The held module keeps the outer slot busy for every other origin.
@@ -632,6 +622,60 @@ fn actual_main_runtime_pam_conversation_relay() {
         Path::new(env!("CARGO_BIN_EXE_tuna-compositor")),
         "4",
         "conversation",
+    );
+}
+
+/// Wait for the attempt `id` asked for to reach its PAM module. A refused
+/// attempt never does, and one never answered is a different bug: say which
+/// it was (#2305 hung here and could not tell).
+fn started(conn: &mut ControlConn, id: u64, root: &Path, attempt: u32) -> Result<(), String> {
+    let asked = Instant::now();
+    while !root.join(format!("started-{attempt}")).exists() {
+        match conn.read_frame() {
+            Ok(Message::CommandResult { id: got, status }) if got == id => {
+                return Err(format!(
+                    "attempt {attempt} was answered before its module ran: {status:?}"
+                ));
+            }
+            Ok(_) | Err(ControlError::WouldBlock) => {}
+            Err(error) => return Err(format!("attempt {attempt}'s connection closed: {error:?}")),
+        }
+        if asked.elapsed() >= LIMIT / 2 {
+            return Err(format!(
+                "attempt {attempt} was never answered: {}",
+                state(root)["auth_owner"]
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+#[track_caller]
+fn await_started(conn: &mut ControlConn, id: u64, root: &Path, attempt: u32) {
+    if let Err(stuck) = started(conn, id, root, attempt) {
+        panic!("{stuck}");
+    }
+}
+
+// Every supervised driver runs this too, so it must not panic to prove itself.
+#[test]
+fn an_attempt_refused_before_its_module_is_named_not_waited_out() {
+    let root = tempfile::tempdir().unwrap();
+    let (compositor, driver) = UnixStream::pair().unwrap();
+    let mut compositor = ControlConn::new(compositor).unwrap();
+    let mut driver = ControlConn::new(driver).unwrap();
+    compositor
+        .write_frame(&Message::CommandResult {
+            id: 1,
+            status: CommandStatus::Denied {
+                reason: "authentication failed".into(),
+            },
+        })
+        .unwrap();
+    let refused = started(&mut driver, 1, root.path(), 1).unwrap_err();
+    assert!(
+        refused.starts_with("attempt 1 was answered before its module ran: Denied"),
+        "{refused}"
     );
 }
 
@@ -1161,6 +1205,21 @@ fn login_screen_setting(root: &Path, key: &str, enabled: bool) {
     .unwrap();
 }
 
+/// Build `tests/fixtures/<name>.c` as a shared object in `root`.
+fn compile_fixture(root: &Path, name: &str) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{name}.c"));
+    let object = root.join(format!("{name}.so"));
+    assert!(Command::new("cc")
+        .args(["-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror"])
+        .arg(source)
+        .arg("-o")
+        .arg(&object)
+        .arg("-lpam")
+        .status()
+        .unwrap()
+        .success());
+    object
+}
 fn run_parent(bin: &Path, role: &str, kind: &str) {
     if std::env::var_os("DISPLAY").is_none() {
         assert!(
@@ -1200,21 +1259,8 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
     } else {
         ("runtime-delay", "runtime-delay")
     };
-    assert!(
-        Path::new("/usr/lib/x86_64-linux-gnu/libpam_wrapper.so").exists(),
-        "required actual PAM wrapper"
-    );
-    let module = root.path().join("controlled-pam.so");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pam_conversation.c");
-    assert!(Command::new("cc")
-        .args(["-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror"])
-        .arg(source)
-        .arg("-o")
-        .arg(&module)
-        .arg("-lpam")
-        .status()
-        .unwrap()
-        .success());
+    let module = compile_fixture(root.path(), "pam_conversation");
+    let confdir = compile_fixture(root.path(), "pam_confdir");
     std::fs::create_dir(root.path().join("services")).unwrap();
     std::fs::write(
         root.path().join("services").join(service),
@@ -1284,9 +1330,7 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
         .env("TUNA_PAM_SERVICE", service)
         .env("TUNA_PAM_FINGERPRINT_SERVICE", "runtime-fingerprint")
         .env("TUNA_PAM_SMARTCARD_SERVICE", "runtime-smartcard")
-        .env("LD_PRELOAD", "/usr/lib/x86_64-linux-gnu/libpam_wrapper.so")
-        .env("PAM_WRAPPER", "1")
-        .env("PAM_WRAPPER_SERVICE_DIR", root.path().join("services"))
+        .env("LD_PRELOAD", confdir)
         .args([
             "--socket",
             "auth-owner-proof",

@@ -11,6 +11,7 @@ gtk-shell	app-menu/assertions.txt	G-APP-MENU-FLATPAK
 gtk-shell	app-menu/assertions.txt	G-DASH-PIN-DND
 gtk-shell	app-menu/assertions.txt	G-FAVORITES-IMPORT
 gtk-shell	app-menu/assertions.txt	G-FAVORITES-LIVE
+gtk-shell	app-menu/assertions.txt	G-SCROLL-NEW-WINDOW
 gtk-shell	app-menu/assertions.txt	G-SHELL-CAIRO
 gtk-shell	app-menu/assertions.txt	G-SHELL-STABLE
 gtk-shell	app-menu/assertions.txt	G-UPDATES
@@ -266,6 +267,7 @@ gtk-shell	assertions.txt	G-QS-VOLUME
 gtk-shell	assertions.txt	G-QS-VOLUME-FEEDBACK
 gtk-shell	assertions.txt	G-QS-WIFI
 gtk-shell	assertions.txt	G-QS-WIFI-MENU
+gtk-shell	assertions.txt	G-QS-WINDOW-LAYOUT
 gtk-shell	assertions.txt	G-QS-WIRED
 gtk-shell	assertions.txt	G-QS-WWAN
 gtk-shell	assertions.txt	G-QS-WWAN-ABSENT
@@ -292,6 +294,7 @@ gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
 gtk-shell	assertions.txt	G-SCROLL-ROUNDED
 gtk-shell	assertions.txt	G-SCROLL-SELECTION
+gtk-shell	assertions.txt	G-SCROLL-SELECTION-STYLE
 gtk-shell	assertions.txt	G-SCROLL-SETTING
 gtk-shell	assertions.txt	G-SCROLL-SIZES
 gtk-shell	assertions.txt	G-SCROLL-SWIPE
@@ -425,6 +428,7 @@ gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-LIST
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFF
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFFLOAD
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-PIPELINE
+gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-REFRACTION
 gtk-shell	blur-apps/assertions.txt	G-BLUR-OVERVIEW
 gtk-shell	blur-apps/assertions.txt	G-BLUR-PIPELINE
 gtk-shell	blur-apps/assertions.txt	G-BLUR-STYLE
@@ -1097,6 +1101,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-QS-VOLUME
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-VOLUME-FEEDBACK
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WIFI
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WIFI-MENU
+tuna-deb-installed-proof	controls/assertions.txt	G-QS-WINDOW-LAYOUT
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WIRED
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WWAN
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WWAN-ABSENT
@@ -1123,6 +1128,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-ROUNDED
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION-STYLE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SETTING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SIZES
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE

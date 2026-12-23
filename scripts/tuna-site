@@ -205,6 +205,30 @@ def listed(get, path, key):
             return
 
 
+# The API requests one fetch may spend searching one workflow's runs. Listing
+# a run's artifacts takes one or more, and GITHUB_TOKEN's 1000 an hour are
+# shared with the repository's other workflows.
+MAX_SEARCH_REQUESTS = 300
+
+
+class SearchCapped(Exception):
+    """A search needed more than MAX_SEARCH_REQUESTS requests."""
+
+
+def capped(get):
+    """GET, answering a repeated path from memory and at most MAX_SEARCH_REQUESTS others."""
+    spent = 0
+
+    @functools.cache
+    def limited(path):
+        nonlocal spent
+        if spent >= MAX_SEARCH_REQUESTS:
+            raise SearchCapped
+        spent += 1
+        return get(path)
+    return limited
+
+
 def run_windows(today=None):
     """The `created` filters that cover every run still holding artifacts, newest first.
 
@@ -289,9 +313,11 @@ def source_record(workflow, run, artifact):
 
 def fetch(out, repo, token, get=None, fetch_zip=None, today=None):
     """Fetch every artifact in ARTIFACTS into OUT; never raises for a missing one."""
-    # Cached: each search reads the same runs, and one for a missing artifact
-    # reads them all, while GITHUB_TOKEN allows 1000 requests an hour.
-    get = functools.cache(get or (lambda path: api_json(path, token)))
+    get = get or (lambda path: api_json(path, token))
+    # Searches of one workflow read the same runs, so they share answers and a
+    # cap. Another workflow's cap is its own: ci.yml's many runs cannot use up
+    # the search for the performance artifact.
+    searches = {workflow: capped(get) for workflow, _, _ in ARTIFACTS.values()}
     fetch_zip = fetch_zip or (lambda artifact, path: download(
         f"{API}/repos/{repo}/actions/artifacts/{artifact['id']}/zip", token, path))
     out.mkdir(parents=True, exist_ok=True)
@@ -303,7 +329,7 @@ def fetch(out, repo, token, get=None, fetch_zip=None, today=None):
             if key in sources:
                 continue
             try:
-                run, artifact = newest_artifact(get, repo, workflow, name, [created])
+                run, artifact = newest_artifact(searches[workflow], repo, workflow, name, [created])
                 if run is None:
                     continue
                 with tempfile.TemporaryDirectory() as tmp:
@@ -315,6 +341,10 @@ def fetch(out, repo, token, get=None, fetch_zip=None, today=None):
                 record = source_record(workflow, run, artifact)
                 record["members"] = members
                 sources[key] = record
+            except SearchCapped:
+                sources[key] = {"workflow": workflow, "artifact": name, "capped": True,
+                                "missing": f"search stopped after {MAX_SEARCH_REQUESTS} API requests; "
+                                           "an older run may still hold it"}
             except (urllib.error.URLError, OSError, zipfile.BadZipFile, KeyError, ValueError) as error:
                 sources[key] = {"workflow": workflow, "artifact": name, "missing": f"fetch failed: {error}"}
     for key, (workflow, name, _) in ARTIFACTS.items():
