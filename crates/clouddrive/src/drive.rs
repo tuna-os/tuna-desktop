@@ -167,6 +167,9 @@ struct Record {
     /// neither this nor a base, a local file is of unknown origin.
     copy: bool,
     activity: Activity,
+    /// The local content and the remote revision of a held file that were last
+    /// compared and differ.
+    differs: Option<(Digest, Revision)>,
     /// The state last reported.
     reported: Option<ItemState>,
 }
@@ -398,7 +401,8 @@ impl Drive {
     /// running stops after its current file. What a person asks for still
     /// works: [`pin`](Self::pin), [`open`](Self::open) and
     /// [`free_up_space`](Self::free_up_space). Returns at once, is forgotten
-    /// when the drive is dropped, and starts no sync when it ends.
+    /// when the drive is dropped, and starts no sync itself when it ends: the
+    /// service does, if it [syncs by itself](crate::service::start_syncing).
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);
     }
@@ -809,9 +813,7 @@ impl Drive {
                 record.copy = false;
                 Ok(())
             }
-            (Some(local), remote) if self.holds(path) => {
-                self.match_held(path, local, remote.is_some())
-            }
+            (Some(local), remote) if self.holds(path) => self.match_held(path, local, remote),
             (Some(digest), None) if clean => {
                 if self.remove(path, &digest, sink)? {
                     lock(&self.records).remove(path);
@@ -837,9 +839,22 @@ impl Drive {
     }
 
     /// Records a held file as synced if the remote has the same content.
-    /// Otherwise it is left as it is: a conflict copy would be uploaded.
-    fn match_held(&self, path: &RelPath, local: Digest, on_remote: bool) -> Result<(), DriveError> {
-        if !on_remote {
+    /// Otherwise it is left as it is: a conflict copy would be uploaded. Two
+    /// versions found to differ are not downloaded and compared again.
+    fn match_held(
+        &self,
+        path: &RelPath,
+        local: Digest,
+        remote: Option<Revision>,
+    ) -> Result<(), DriveError> {
+        let Some(remote) = remote else {
+            return Err(DriveError::Held);
+        };
+        let now = Some((local, remote));
+        if lock(&self.records)
+            .get(path)
+            .is_some_and(|record| record.differs == now)
+        {
             return Err(DriveError::Held);
         }
         let mut content = Hashing::new(io::sink());
@@ -850,6 +865,9 @@ impl Drive {
             Err(error) => return Err(error.into()),
         };
         if content.digest() != local {
+            if let Some(record) = lock(&self.records).get_mut(path) {
+                record.differs = Some((local, revision));
+            }
             return Err(DriveError::Held);
         }
         // As for an upload: the base must not outlive the content.
