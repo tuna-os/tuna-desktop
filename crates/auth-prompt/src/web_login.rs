@@ -105,6 +105,15 @@ impl WebLogin {
         let url = gtk::Label::new(None);
         url.add_css_class("web-login-url-label");
         url.set_selectable(selectable);
+        // An address has no spaces to break at.
+        url.set_wrap(true);
+        url.set_wrap_mode(gtk::pango::WrapMode::Char);
+        url.set_max_width_chars(i32::try_from(URL_LABEL_LONG_THRESHOLD).unwrap_or(-1));
+        url.set_justify(gtk::Justification::Center);
+        // A hyphen at a break would read as part of the address.
+        let plain_breaks = gtk::pango::AttrList::new();
+        plain_breaks.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
+        url.set_attributes(Some(&plain_breaks));
         let code_title = gtk::Label::new(Some("Login code: "));
         code_title.add_css_class("web-login-code-title-label");
         let code = gtk::Label::new(None);

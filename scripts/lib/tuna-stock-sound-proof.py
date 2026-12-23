@@ -50,6 +50,8 @@ PULSE_NORM = 65536
 BALANCE = .3
 APP_LEVEL = 40
 SHELL_STEPS = 10
+# Where the shell slider goes after zero: clear of the first sink's level.
+SHELL_RAISED = 50
 # The Volume Levels row of every event sound, and the level it is moved to.
 SYSTEM_SOUNDS = 'System Sounds'
 ALERT_LEVEL = 75
@@ -268,9 +270,10 @@ def shell_follows(case, name):
              f'{case}: quick settings did not close')
 
 
-def move_shell_slider(case, steps):
-    """Lower the shell's focused Volume slider with real arrow keys."""
-    target = shell_slider(case) - steps
+def move_shell_slider(case, target):
+    """Move the shell's focused Volume slider with real arrow keys, 1% at a
+    time, and leave quick settings open."""
+    start = shell_slider(case)
 
     def shown():
         _, records = tree(SESSION['pid'], f'{case}-shell')
@@ -285,10 +288,12 @@ def move_shell_slider(case, steps):
         key('Tab')
     else:
         raise RuntimeError(f"{case}: Tab never focused the shell's Volume slider")
-    for _ in range(60):
-        if slider()['value'] <= target + .5:
-            return target
-        key('Left')
+    for _ in range(120):
+        value = slider()['value']
+        # Zero is reached only exactly: the slider mutes there.
+        if value <= (target + .5 if target else 0) if target < start else value >= target - .5:
+            return
+        key('Left' if target < start else 'Right')
     raise RuntimeError(f"{case}: arrow keys never moved the shell's Volume slider to {target}")
 
 
@@ -810,22 +815,34 @@ def initial():
     # Settings is closed: the shell's own slider scales both channels.
     before = reading()
     unchanged('shell-balance', after, before)
-    target = move_shell_slider('shell-balance', SHELL_STEPS)
 
-    def scaled(now):
-        volumes = now['volumes'][SECOND_SINK]
-        return (abs(sound.slider_percent(volumes) - target) <= 1
-                and sound.same_balance(before['volumes'][SECOND_SINK], volumes))
-    after = reaches('shell-balance', scaled, f'the shell slider did not reach {target} with the balance kept')
+    def scaled(target):
+        def accepted(now):
+            volumes = now['volumes'][SECOND_SINK]
+            return (abs(sound.slider_percent(volumes) - target) <= 1
+                    and sound.same_balance(before['volumes'][SECOND_SINK], volumes))
+        return accepted
+    target = shell_slider('shell-balance') - SHELL_STEPS
+    move_shell_slider('shell-balance', target)
+    after = reaches('shell-balance', scaled(target), f'the shell slider did not reach {target} with the balance kept')
     unchanged('shell-balance', before, after, names=others)
+    # At zero no channel holds the ratio: it returns with the level.
+    move_shell_slider('shell-zero', 0)
+    after = reaches('shell-zero', lambda now: now['volumes'][SECOND_SINK] == [0, 0],
+                    'the shell slider did not silence both channels')
+    unchanged('shell-zero', before, after, names=others)
+    move_shell_slider('shell-raised', SHELL_RAISED)
+    after = reaches('shell-raised', scaled(SHELL_RAISED),
+                    f'the balance did not return at {SHELL_RAISED} after zero')
+    unchanged('shell-raised', before, after, names=others)
     # Closes quick settings; the last key's write has landed by then.
-    shell_follows('shell-balance', SECOND_SINK)
+    shell_follows('shell-raised', SECOND_SINK)
     flushed()
     final = reading()
     save('final', final)
-    if not scaled(final):
-        raise RuntimeError(f'shell-balance: the level or balance did not hold: {final}')
-    unchanged('shell-balance', before, final, names=others)
+    if not scaled(SHELL_RAISED)(final):
+        raise RuntimeError(f'shell-raised: the level or balance did not hold: {final}')
+    unchanged('shell-raised', before, final, names=others)
     same_alert('final', alert)
 
 

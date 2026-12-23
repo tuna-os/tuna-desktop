@@ -317,8 +317,8 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0019](adr/0019-scroll-mode-output-model.md) — scroll mode keeps a
   strip per output on one shared workspace list. Proposed.
 - [0020](adr/0020-cloud-drive-service.md) — cloud drive D-Bus contract, with
-  the sync engine behind a trait. Accepted for the contract, mock and
-  record store slices.
+  the sync engine behind a trait. Accepted for the contract, mock,
+  record store and new local files slices.
 - [0021](adr/0021-dynamic-screencast-target.md) — switching what a running
   screencast shows needs its own consent. Proposed.
 

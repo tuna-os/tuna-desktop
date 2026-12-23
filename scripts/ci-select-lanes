@@ -164,7 +164,7 @@ CODE_OWNED = [
     # Scroll-mode layout and client DnD's Wayland integration tests emit
     # ledger assertions in the desktop-proofs lane.
     ("crates/compositor/src/windows.rs", ["desktop-proofs"]),
-    # G-SCROLL-EDGE-PREVIEW (#2011).
+    # G-SCROLL-EDGE-PREVIEW, G-SCROLL-EDGE-DWELL (#2011).
     ("crates/compositor/src/windows/edge_preview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/wm_preferences.rs", ["desktop-proofs"]),
     # G-SCROLL-ANIMATIONS (#2025): scroll mode's animation settings.
@@ -189,16 +189,21 @@ CODE_OWNED = [
     # (scripts/tuna-dock-monitors-proof).
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
     ("crates/shell-gtk/src/dock.rs", ["hotplug", "gtk-shell"]),
+    # Its window-preview menu (G-DOCK-PREVIEWS).
+    ("crates/shell-gtk/src/dock_previews.rs", ["gtk-shell"]),
     ("crates/compositor/src/drm/*", ["hotplug"]),
     # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
     # back from a kernel.
     ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
     # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
     ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
-    # libinput events as owned records (#1931), the touch mapping and the
-    # tablets: only drm-smoke's uinput devices (D-INPUT-AT-STARTUP, D-TOUCH*,
-    # D-TOUCHPAD-*, D-HOT-CORNER, D-TABLET) go through them.
+    # libinput events as owned records and device settings and keyboard LEDs
+    # as commands (#1931), the touch mapping and the tablets: only drm-smoke's
+    # uinput devices (D-INPUT-AT-STARTUP, D-POINTER-SETTINGS, D-KEYBOARD-LEDS,
+    # D-TOUCH*, D-TOUCHPAD-*, D-HOT-CORNER, D-TABLET) go through them.
     ("crates/compositor/src/drm/input_event.rs", ["drm-smoke"]),
+    ("crates/compositor/src/drm/devices.rs", ["drm-smoke"]),
+    ("crates/compositor/src/drm/libinput.rs", ["drm-smoke"]),
     ("crates/compositor/src/drm/input_drain.rs", ["drm-smoke"]),
     ("crates/compositor/src/drm/touch.rs", ["drm-smoke"]),
     ("crates/compositor/src/drm/tablet.rs", ["drm-smoke"]),
@@ -592,9 +597,12 @@ OWNED = [
     ("crates/clouddrive/*", ["desktop-proofs"]),
     # The Accounts portal (#1548): arch-package starts it from its packaged
     # activation file, and desktop-proofs calls it as a sandboxed app
-    # (G-ACCOUNTS-*).
+    # (G-ACCOUNTS-*) and as an installed Flatpak (G-ACCOUNTS-FLATPAK-*, #2457).
     ("crates/portal-accounts/*", ["arch-package", "desktop-proofs"]),
     ("scripts/tuna-accounts-portal-proof", ["desktop-proofs"]),
+    ("scripts/tuna-accounts-flatpak-proof", ["desktop-proofs"]),
+    # The pinned Playwright whose Chromium that proof opens.
+    ("scripts/lib/playwright-requirements.txt", ["desktop-proofs"]),
     ("share/dbus-1/services/org.tunaos.portal.Accounts.service", ["arch-package"]),
     ("share/systemd/user/tuna-portal-accounts.service", ["arch-package"]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),

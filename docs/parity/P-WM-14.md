@@ -21,6 +21,7 @@
 - proof:G-MOSAIC-RELAYOUT
 - proof:G-MOSAIC-REORDER
 - proof:G-MOSAIC-DROP-PREVIEW
+- proof:G-MOSAIC-FREE-SPACE
 - proof:G-MOSAIC-SWAP
 - proof:G-MOSAIC-SHRINK
 - proof:G-MOSAIC-GROW
@@ -48,6 +49,10 @@
 - cargo:mosaic_output_layouts_survive_hotplug
 - cargo:mosaic_overflow_survives_hotplug
 - cargo:mosaic_drop_on_a_slot_reorders_and_persists_across_relaunch
+- cargo:mosaic_drop_in_free_space_takes_the_nearest_place_and_persists
+- cargo:mosaic_nudge_into_free_space_keeps_the_order
+- cargo:mosaic_floated_window_dropped_in_free_space_stays_floating
+- cargo:mosaic_transient_dropped_in_free_space_stays_there
 - cargo:mosaic_drag_previews_where_the_window_lands
 - cargo:mosaic_drag_previews_the_size_a_shrunk_window_lands_at
 - cargo:mosaic_drag_preview_leaves_out_a_window_minimized_meanwhile
@@ -77,6 +82,10 @@
 - cargo:a_drop_takes_the_targets_slot
 - cargo:a_drop_never_makes_a_tiled_window_overflow
 - cargo:a_drop_that_would_push_a_tiled_window_out_is_refused
+- cargo:a_free_space_drop_takes_the_nearest_place_on_the_shelf
+- cargo:a_free_space_drop_picks_the_nearest_shelf
+- cargo:a_free_space_drop_follows_columns
+- cargo:a_free_space_drop_never_changes_which_windows_overflow
 - cargo:a_swap_puts_the_transient_in_the_tiled_windows_place
 - cargo:a_swap_that_would_push_another_tiled_window_out_is_refused
 - cargo:a_swap_with_a_transient_that_does_not_fit_is_refused
@@ -142,7 +151,7 @@ centred-shelf layout as a pure, deterministic function (`crates/compositor/src/m
 overflow follows the 2026-12-03 transient-windows mockup by default, including scaled bottom-edge stash slots and one foreground transient, the 2023 new-workspace rule by choice;
 maximized and fullscreen windows hold the arrangement until restored;
 a tiled window dropped with the pointer on another's slot takes that slot, an order kept by app id across relaunches;
+dropped in free space it takes the place in the order nearest the pointer;
 the transient in front dropped on a tiled window's slot, or a tiled window dropped on a miniature, swaps the two, the tiled one becoming the transient in front (not under `new-workspace`);
 the tile preview shows where the dropped window will land;
-remaining slices: no tiling into free space, no animation;
 each output has its own work area, order and overflow, kept across hotplug ([experimental-modes.md](../experimental-modes.md))
