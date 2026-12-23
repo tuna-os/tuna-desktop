@@ -69,9 +69,10 @@
 #   G-SHELL-STABLE only.
 #   --gtk-notifications-only runs panel readiness, the org.gtk.Notifications
 #   gates (G-GTK-NOTIFY-OWNER, G-GTK-NOTIFY-INVALID, G-GTK-NOTIFY-GAPP,
-#   G-GTK-NOTIFY-PORTAL, G-GTK-NOTIFY-INVOKED, G-GTK-NOTIFY-NO-OWNER-OPEN:
-#   GNOME 51's GtkNotificationDaemon, through GLib and the installed
-#   Notification portal from a sandboxed app, #1531, #1855) and
+#   G-GTK-NOTIFY-PORTAL, G-GTK-NOTIFY-INVOKED, G-GTK-NOTIFY-REPLY,
+#   G-GTK-NOTIFY-NO-OWNER-OPEN: GNOME 51's GtkNotificationDaemon, through
+#   GLib and the installed Notification portal from a sandboxed app, and
+#   Tuna's typed reply, #1531, #1855, #1981) and
 #   G-SHELL-STABLE only.
 #   --window-attention-only runs panel readiness, G-WINDOW-ATTENTION (a GTK
 #   window presenting itself without focus demands attention and gets

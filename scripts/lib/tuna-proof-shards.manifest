@@ -576,6 +576,7 @@ gtk-shell	gtk-notifications/assertions.txt	G-GTK-NOTIFY-INVOKED
 gtk-shell	gtk-notifications/assertions.txt	G-GTK-NOTIFY-NO-OWNER-OPEN
 gtk-shell	gtk-notifications/assertions.txt	G-GTK-NOTIFY-OWNER
 gtk-shell	gtk-notifications/assertions.txt	G-GTK-NOTIFY-PORTAL
+gtk-shell	gtk-notifications/assertions.txt	G-GTK-NOTIFY-REPLY
 gtk-shell	gtk-notifications/assertions.txt	G-SHELL-CAIRO
 gtk-shell	gtk-notifications/assertions.txt	G-SHELL-STABLE
 gtk-shell	ibus-owner/assertions.txt	G-IBUS-OWNER-OWN
