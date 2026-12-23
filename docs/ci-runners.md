@@ -382,7 +382,7 @@ where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
 `pr-gate` is skipped. The exception is a dispatch with `core_apps_only`, a
 measurement of the native Core consumer alone: it reports as
 `core-apps-gate` and has no `ci-gate`, so it never passes for a full run
-([testing/ci-lanes.md](testing/ci-lanes.md#which-lanes-a-pull-request-runs)). Each job's
+([testing.md](testing.md#which-lanes-a-pull-request-runs)). Each job's
 `name:` expression picks its name for the event. `FastRequiredGate` in
 `scripts/lib/ci-select-lanes-tests.py` checks that every other run reports
 exactly one `ci-gate`, and that a `core_apps_only` run reports none. A new
