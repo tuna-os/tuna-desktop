@@ -50,6 +50,7 @@ fn idle_timeout_ms() -> u64 {
         .filter(|ms| *ms > 0)
         .unwrap_or(DEFAULT_IDLE_TIMEOUT_MS)
 }
+use crate::extension_broker::{ExtensionBroker, RECONNECT_SOCKET_ENV};
 use crate::overlay::{overlay_key_for_keycode, Overlay, OverlayWindow};
 use crate::state::TokenStore;
 use crate::supervise::{RecoveryAction, RestartPolicy, ShellDriver, ShellStatus};
@@ -1142,6 +1143,8 @@ pub struct Runtime {
     manager: WindowManager,
     control: ControlHub,
     shell: ShellDriver,
+    /// The opt-in extension broker; a shell restart leaves it alone.
+    extension_broker: Option<ExtensionBroker>,
     /// The bound Wayland socket's name (`WAYLAND_DISPLAY`): `--socket`, or
     /// the first free `wayland-N`.
     socket_name: String,
@@ -1375,6 +1378,8 @@ pub struct Runtime {
     strip_swipe_tuning: crate::strip_swipe::SwipeTuning,
     /// `org.tuna.shell.strip`'s animation keys as last applied.
     animation_keys: Option<crate::animation_settings::AnimationKeys>,
+    /// `window-rules` as last applied, so each bad rule is logged once.
+    window_rules: Vec<crate::window_rules::RawRule>,
     swipe_target: SwipeTarget,
     /// The overview's animations (#499): the open/close transition,
     /// the swipe driving it, and the settled scene's own motion.
@@ -1902,6 +1907,11 @@ impl Runtime {
         if let Some(mode) = greeter_mode(session.initial_setup) {
             shell.set_env(GREETER_MODE_ENV, mode);
         }
+        // Opt-in (ADR 0014): extensions that outlive the shell.
+        let extension_broker = ExtensionBroker::start(session.greeter, &socket_name);
+        if let Some(broker) = &extension_broker {
+            shell.set_env(RECONNECT_SOCKET_ENV, broker.socket());
+        }
         let overlay = Overlay::new(shell_policy.max_attempts);
 
         {
@@ -2215,6 +2225,7 @@ impl Runtime {
             manager,
             control,
             shell,
+            extension_broker,
             socket_name: socket_name.clone(),
             greeter: session.greeter,
             initial_setup: session.initial_setup,
@@ -2319,6 +2330,7 @@ impl Runtime {
             workspace_swipe_fingers: Default::default(),
             strip_swipe_tuning: Default::default(),
             animation_keys: None,
+            window_rules: Vec::new(),
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
@@ -7539,6 +7551,10 @@ impl Runtime {
             self.osk_delete_deadline(),
             // The shell's window activation tokens, before they expire.
             self.control.token_deadline(self.manager.model()),
+            // A crashed extension broker's restart.
+            self.extension_broker
+                .as_ref()
+                .and_then(ExtensionBroker::restart_at),
             // An owed frame held to the display rate (#1542).
             paced,
         ]
@@ -7957,6 +7973,11 @@ impl Runtime {
         if let Some(direction) = outcome.workspace_edge {
             self.manager.set_edge_bump(direction);
         }
+        // The wheel over the top bar in scroll mode (#2010).
+        if outcome.strip_column_steps != 0 && !self.is_locked() {
+            self.manager
+                .focus_strip_column(&mut self.state, outcome.strip_column_steps);
+        }
         if let Some(effects) = outcome.blur_effects {
             let params = crate::background_blur::EffectParams::from_wire(&effects);
             eprintln!("tuna-compositor: blur effects: {params:?}");
@@ -8077,6 +8098,15 @@ impl Runtime {
         }
         for backward in outcome.input_source_switches {
             self.switch_input_source_with_aid_reset(backward);
+            // The peer's own step: nothing to report.
+            self.manager.take_input_source_change(&mut self.state);
+        }
+        for index in outcome.input_sources {
+            self.set_input_source_with_aid_reset(index);
+        }
+        // After the commands, which win over a toggle before them.
+        if let Some(index) = self.manager.take_input_source_change(&mut self.state) {
+            self.control.send_input_source_changed(index);
         }
         for input in outcome.osk_inputs {
             self.osk_input(input);
@@ -8279,6 +8309,9 @@ impl Runtime {
             ShellStatus::Waiting { delay_ms } => Some(delay_ms),
             _ => None,
         };
+        if let Some(broker) = &mut self.extension_broker {
+            broker.poll(Instant::now());
+        }
         crate::grid_trace::stage(&self.state, "shell_poll");
         // While locked the overlay stays up with its empty list no
         // matter what the shell does: a shell restart while locked
@@ -8487,10 +8520,11 @@ impl Runtime {
             let strip_was_animating = self.manager.strip_animating();
             let mosaic_was_animating = self.manager.mosaic_animating();
             self.render()?;
-            // Mosaic's windows landed: the pointer resting on one hears where
-            // it is now, and the state file too, before the loop goes idle.
-            if mosaic_was_animating && !self.manager.mosaic_animating() {
-                if !self.is_locked() {
+            // Rendering stepped Mosaic's springs: the state file says where
+            // this frame drew its windows. Once they landed, the pointer
+            // resting on one hears where it is now, before the loop goes idle.
+            if mosaic_was_animating {
+                if !self.manager.mosaic_animating() && !self.is_locked() {
                     self.manager.repick_pointer_window(&mut self.state);
                 }
                 self.publish_state();
@@ -8981,6 +9015,20 @@ impl Runtime {
                 {
                     self.active_at = now;
                 }
+                // Read when the next strip move starts: nothing to redraw.
+                self.manager
+                    .set_move_leaves_layout(strip.move_leaves_layout.unwrap_or(false));
+                let rules = strip.window_rules.clone().unwrap_or_default();
+                if self.window_rules != rules {
+                    let (parsed, skipped) = crate::window_rules::WindowRules::from_raw(&rules);
+                    for reason in skipped {
+                        eprintln!(
+                            "tuna-compositor: org.tuna.shell.strip window-rules: skipped {reason}"
+                        );
+                    }
+                    self.manager.set_window_rules(parsed);
+                    self.window_rules = rules;
+                }
                 if self
                     .manager
                     .set_edge_previews(strip.edge_previews.unwrap_or_default())
@@ -8991,6 +9039,15 @@ impl Runtime {
                 if self.manager.set_kept_workspaces(raw.kept_workspaces()) {
                     self.active_at = now;
                 }
+                self.manager.set_open_on_workspace(
+                    strip.open_on_workspace.clone().unwrap_or_default(),
+                    raw.workspace_names.clone().unwrap_or_default(),
+                );
+                self.manager.set_strip_drift_speed(
+                    strip
+                        .drift_speed
+                        .unwrap_or(crate::windows::WindowManager::STRIP_DRIFT_SPEED),
+                );
                 let keys = strip.animations.clone().unwrap_or_default();
                 if self.animation_keys.as_ref() != Some(&keys) {
                     let (settings, invalid) =

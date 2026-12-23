@@ -19,9 +19,11 @@ use crate::focus_policy::{RawFocusSettings, MUTTER_SCHEMA, WM_SCHEMA};
 use crate::night_light::ReadError;
 use crate::night_light_settings::CacheStatus;
 use crate::wake::Wake;
+use crate::window_rules::RawRule;
 use crate::windows::LayoutMode;
 use gio::{glib, prelude::*};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -69,12 +71,14 @@ const KEY_STRUT_TOP: &str = "strut-top";
 const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_MOVE_LEAVES_LAYOUT: &str = "move-leaves-layout";
 const KEY_EDGE_PREVIEW_ENABLE: &str = "edge-preview-enable";
 const KEY_EDGE_PREVIEW_SCALE: &str = "edge-preview-scale";
 const KEY_EDGE_PREVIEW_CLICK_ENABLE: &str = "edge-preview-click-enable";
 const KEY_EDGE_PREVIEW_TIMEOUT_ENABLE: &str = "edge-preview-timeout-enable";
 const KEY_EDGE_PREVIEW_TIMEOUT: &str = "edge-preview-timeout";
 const KEY_KEEP_NAMED_WORKSPACES: &str = "keep-named-workspaces";
+const KEY_OPEN_ON_WORKSPACE: &str = "open-on-workspace";
 const KEY_SELECTION_BORDER_SIZE: &str = "selection-border-size";
 const KEY_SELECTION_BORDER_RADIUS: &str = "selection-border-radius";
 const KEY_FOCUS_RING_WIDTH: &str = "focus-ring-width";
@@ -85,6 +89,7 @@ const KEY_FOCUS_RING_ACTIVE_GRADIENT: &str = "focus-ring-active-gradient";
 const KEY_FOCUS_RING_INACTIVE_GRADIENT: &str = "focus-ring-inactive-gradient";
 const KEY_FOCUS_RING_URGENT_GRADIENT: &str = "focus-ring-urgent-gradient";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
+const KEY_WINDOW_RULES: &str = "window-rules";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
 const KEY_ANIMATION_TIME: &str = "animation-time";
 const KEY_WORKSPACE_SWITCH_ANIMATION: &str = "workspace-switch-animation";
@@ -93,6 +98,7 @@ const KEY_WINDOW_MOVEMENT_ANIMATION: &str = "window-movement-animation";
 const KEY_WINDOW_RESIZE_ANIMATION: &str = "window-resize-animation";
 const KEY_WINDOW_OPEN_ANIMATION: &str = "window-open-animation";
 const KEY_WINDOW_CLOSE_ANIMATION: &str = "window-close-animation";
+const KEY_DRIFT_SPEED: &str = "drift-speed";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`).
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
 /// Where a window Mosaic has no room for goes (#2177).
@@ -264,16 +270,25 @@ pub(crate) struct RawStripSettings {
     pub(crate) preset_column_widths: Option<Vec<f64>>,
     /// `insert-hint`; `None` when the schema lacks it.
     pub(crate) insert_hint: Option<bool>,
+    /// `move-leaves-layout`; `None` when the schema lacks it.
+    pub(crate) move_leaves_layout: Option<bool>,
     /// The `edge-preview-*` keys; `None` when the schema lacks one.
     pub(crate) edge_previews: Option<crate::windows::EdgePreviewSettings>,
     /// `keep-named-workspaces`; `None` when the schema lacks it.
     pub(crate) keep_named_workspaces: Option<bool>,
+    /// `open-on-workspace`, app id to workspace name; `None` when the
+    /// schema lacks it.
+    pub(crate) open_on_workspace: Option<HashMap<String, String>>,
     /// `default-column-width`; `None` when the schema lacks it.
     pub(crate) default_column_width: Option<f64>,
+    /// `window-rules`, unparsed; `None` when the schema lacks it.
+    pub(crate) window_rules: Option<Vec<RawRule>>,
     /// `focus-follows-mouse-max-scroll`; `None` when the schema lacks it.
     pub(crate) focus_follows_mouse_max_scroll: Option<f64>,
     /// The animation keys; `None` when the schema lacks any of them.
     pub(crate) animations: Option<AnimationKeys>,
+    /// `drift-speed`; `None` when the schema lacks it.
+    pub(crate) drift_speed: Option<i32>,
 }
 
 #[derive(Clone, Copy)]
@@ -757,16 +772,24 @@ struct GioReader {
     strip_presets: bool,
     /// Whether `strip` has `insert-hint` (a boolean).
     strip_insert_hint: bool,
+    /// Whether `strip` has `move-leaves-layout` (a boolean).
+    strip_move_leaves_layout: bool,
     /// Whether `strip` has every `edge-preview-*` key (added together, #2011).
     strip_edge_previews: bool,
     /// Whether `strip` has `keep-named-workspaces` (a boolean).
     strip_keep_named: bool,
+    /// Whether `strip` has `open-on-workspace` (strings by string).
+    strip_open_on: bool,
     /// Whether `strip` has `default-column-width` (a double).
     strip_default_width: bool,
+    /// Whether `strip` has `window-rules` (an array of dictionaries).
+    window_rules: bool,
     /// Whether `strip` has `focus-follows-mouse-max-scroll` (a double).
     strip_hover_max_scroll: bool,
     /// Whether `strip` has every animation key (added together, #2025).
     strip_animations: bool,
+    /// Whether `strip` has `drift-speed` (an integer).
+    strip_drift_speed: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `overflow`.
@@ -1006,6 +1029,8 @@ impl GioReader {
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
         self.strip_insert_hint = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_INSERT_HINT, "b")]));
+        self.strip_move_leaves_layout = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_MOVE_LEAVES_LAYOUT, "b")]));
         self.strip_edge_previews = self.strip.is_some()
             && strip.is_some_and(|schema| {
                 schema_matches(
@@ -1022,9 +1047,14 @@ impl GioReader {
         self.strip_keep_named = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_KEEP_NAMED_WORKSPACES, "b")]));
+        self.strip_open_on = self.strip.is_some()
+            && strip
+                .is_some_and(|schema| schema_matches(schema, &[(KEY_OPEN_ON_WORKSPACE, "a{ss}")]));
         self.strip_default_width = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_DEFAULT_COLUMN_WIDTH, "d")]));
+        self.window_rules = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_WINDOW_RULES, "aa{sv}")]));
         self.strip_hover_max_scroll = self.strip.is_some()
             && strip.is_some_and(|schema| {
                 schema_matches(schema, &[(KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "d")])
@@ -1044,6 +1074,8 @@ impl GioReader {
                     ],
                 )
             });
+        self.strip_drift_speed = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_DRIFT_SPEED, "i")]));
         self.a11y = a11y
             .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
@@ -1103,11 +1135,15 @@ impl GioReader {
             strip_struts: false,
             strip_presets: false,
             strip_insert_hint: false,
+            strip_move_leaves_layout: false,
             strip_edge_previews: false,
             strip_keep_named: false,
+            strip_open_on: false,
             strip_default_width: false,
+            window_rules: false,
             strip_hover_max_scroll: false,
             strip_animations: false,
+            strip_drift_speed: false,
             a11y: None,
             mosaic: None,
             launcher: None,
@@ -1137,6 +1173,11 @@ impl NativeReader for GioReader {
                 strip
                     .set_boolean(KEY_INSERT_HINT, false)
                     .expect("set the insert-hint fixture");
+            }
+            if self.strip_move_leaves_layout {
+                strip
+                    .set_boolean(KEY_MOVE_LEAVES_LAYOUT, true)
+                    .expect("set the move-leaves-layout fixture");
             }
             if self.strip_edge_previews {
                 strip
@@ -1379,6 +1420,16 @@ impl NativeReader for GioReader {
                 } else {
                     None
                 },
+                move_leaves_layout: if self.strip_move_leaves_layout {
+                    Some(
+                        strip
+                            .value(KEY_MOVE_LEAVES_LAYOUT)
+                            .get::<bool>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
                 edge_previews: if self.strip_edge_previews {
                     let flag = |key| strip.value(key).get::<bool>().ok_or_else(error);
                     let ms = strip
@@ -1403,6 +1454,16 @@ impl NativeReader for GioReader {
                         strip
                             .value(KEY_KEEP_NAMED_WORKSPACES)
                             .get::<bool>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                open_on_workspace: if self.strip_open_on {
+                    Some(
+                        strip
+                            .value(KEY_OPEN_ON_WORKSPACE)
+                            .get::<HashMap<String, String>>()
                             .ok_or_else(error)?,
                     )
                 } else {
@@ -1433,6 +1494,16 @@ impl NativeReader for GioReader {
                 } else {
                     None
                 },
+                window_rules: if self.window_rules {
+                    Some(
+                        strip
+                            .value(KEY_WINDOW_RULES)
+                            .get::<Vec<RawRule>>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
                 focus_follows_mouse_max_scroll: if self.strip_hover_max_scroll {
                     Some(
                         strip
@@ -1457,6 +1528,16 @@ impl NativeReader for GioReader {
                         window_open: text(KEY_WINDOW_OPEN_ANIMATION)?,
                         window_close: text(KEY_WINDOW_CLOSE_ANIMATION)?,
                     })
+                } else {
+                    None
+                },
+                drift_speed: if self.strip_drift_speed {
+                    Some(
+                        strip
+                            .value(KEY_DRIFT_SPEED)
+                            .get::<i32>()
+                            .ok_or_else(error)?,
+                    )
                 } else {
                     None
                 },
@@ -1683,6 +1764,7 @@ mod tests {
         <key name='gaps' type='i'><default>16</default></key>\
         <key name='preset-column-widths' type='ad'><default>[0.3333333333, 0.5, 0.6666666667]</default></key>\
         <key name='insert-hint' type='b'><default>true</default></key>\
+        <key name='move-leaves-layout' type='b'><default>false</default></key>\
         <key name='edge-preview-enable' type='b'><default>true</default></key>\
         <key name='edge-preview-scale' type='d'><range min='0.05' max='0.5'/><default>0.15</default></key>\
         <key name='edge-preview-click-enable' type='b'><default>true</default></key>\
@@ -1844,6 +1926,13 @@ mod tests {
             first
                 .strip
                 .as_ref()
+                .and_then(|strip| strip.move_leaves_layout),
+            Some(false)
+        );
+        assert_eq!(
+            first
+                .strip
+                .as_ref()
                 .and_then(|strip| strip.preset_column_widths.as_deref()),
             Some([0.3333333333, 0.5, 0.6666666667].as_slice())
         );
@@ -1932,6 +2021,13 @@ mod tests {
             changed
                 .strip
                 .as_ref()
+                .and_then(|strip| strip.move_leaves_layout),
+            Some(true)
+        );
+        assert_eq!(
+            changed
+                .strip
+                .as_ref()
                 .and_then(|strip| strip.preset_column_widths.as_deref()),
             Some([0.25, 0.5, 0.75].as_slice())
         );
@@ -1980,13 +2076,19 @@ mod tests {
             (KEY_STRUT_BOTTOM, "30"),
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
             (KEY_INSERT_HINT, "false"),
+            (KEY_MOVE_LEAVES_LAYOUT, "true"),
             (KEY_EDGE_PREVIEW_ENABLE, "false"),
             (KEY_EDGE_PREVIEW_SCALE, "0.3"),
             (KEY_EDGE_PREVIEW_CLICK_ENABLE, "false"),
             (KEY_EDGE_PREVIEW_TIMEOUT_ENABLE, "true"),
             (KEY_EDGE_PREVIEW_TIMEOUT, "250"),
             (KEY_KEEP_NAMED_WORKSPACES, "true"),
+            (KEY_OPEN_ON_WORKSPACE, "{'org.gnome.Geary': 'Mail'}"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
+            (
+                KEY_WINDOW_RULES,
+                "[{'app-id': <'a'>, 'default-column-width': <0.75>}]",
+            ),
             (KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "0.25"),
             (KEY_OPEN_WINDOW_POSITION, "'left'"),
             (KEY_TOUCHPAD_SWIPE, "'gnome'"),
@@ -2001,6 +2103,7 @@ mod tests {
             (KEY_WINDOW_RESIZE_ANIMATION, "'off'"),
             (KEY_WINDOW_OPEN_ANIMATION, "'off'"),
             (KEY_WINDOW_CLOSE_ANIMATION, "'spring'"),
+            (KEY_DRIFT_SPEED, "5"),
         ];
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -2049,6 +2152,10 @@ mod tests {
             before = after;
         }
         let last = before.unwrap();
+        assert_eq!(
+            last.open_on_workspace,
+            Some(HashMap::from([("org.gnome.Geary".into(), "Mail".into())]))
+        );
         // The selection's size and radius each read their own key.
         assert_eq!(
             last.selection_style
@@ -2075,6 +2182,11 @@ mod tests {
                 urgent_gradient: gradient([0.0, 0.0, 1.0], [1.0; 3], 45),
             })
         );
+        // The rules reach the matcher in the shape the schema stores.
+        let (rules, skipped) =
+            crate::window_rules::WindowRules::from_raw(last.window_rules.as_ref().unwrap());
+        assert!(skipped.is_empty());
+        assert_eq!(rules.default_column_width(Some("a"), ""), Some(0.75));
         // Each edge reads its own key.
         assert_eq!(
             last.struts,
@@ -2165,6 +2277,33 @@ mod tests {
         retire(&reader);
     }
 
+    /// An installed schema from before `drift-speed` keeps every other key.
+    #[test]
+    fn a_schema_without_drift_speed_keeps_the_strip_keys() {
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped.split_once("<key name=\"drift-speed\"").unwrap();
+        let (_, after) = rest.split_once("</key>").unwrap();
+        for (schema, speed) in [
+            (shipped.to_owned(), Some(2)),
+            (format!("{before}{after}"), None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("ship.gschema.xml"), schema).unwrap();
+            compile(
+                dir.path(),
+                &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+            );
+            let (wake, mut loop_) = wake_loop();
+            let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+            let strip = completed(&reader, &mut loop_, Instant::now())
+                .strip
+                .unwrap();
+            assert_eq!(strip.drift_speed, speed);
+            assert_eq!(strip.animations, Some(AnimationKeys::default()));
+            retire(&reader);
+        }
+    }
+
     /// `workspace-names` alone causes the re-read, and with
     /// `keep-named-workspaces` on says how many workspaces to keep (#2006).
     #[test]
@@ -2193,6 +2332,14 @@ mod tests {
             first.strip.as_ref().and_then(|s| s.keep_named_workspaces),
             Some(false),
             "off by default"
+        );
+        assert_eq!(
+            first
+                .strip
+                .as_ref()
+                .and_then(|s| s.open_on_workspace.clone()),
+            Some(HashMap::new()),
+            "empty by default"
         );
         let mut change = |act: fn(&dyn NativeReader)| {
             let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {

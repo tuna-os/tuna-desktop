@@ -449,6 +449,7 @@ tailscale_gate
 power_status_gate
 decoration_gate
 system_status_gate
+extension_search_gate
 
 # The comparison slice runs old binaries that predate these tray gates.
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then
@@ -4758,6 +4759,39 @@ sleep 1
 jq -e '.keyboard.layout == "English (US)"' "$CSTATE" >/dev/null ||
     fail G-INPUT-PER-WINDOW "with per-window off the focus change still switched sources"
 pass G-INPUT-PER-WINDOW "with per-window each window restores its own source on focus, new windows start on the first, and turning it off stops following the focus"
+
+# An XKB group toggle changes the layout without the shell (#346): the
+# compositor reports it and the shell takes that source as current.
+tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de'), ('xkb', 'fr')]"
+cstate '.keyboard.layouts == ["English (US)", "German", "French"] and .keyboard.layout == "English (US)" and (.layers | all(.namespace != "tuna-input-source-switcher"))' "three sources, English active" ||
+    fail G-INPUT-SOURCE-SYNC "the three-source list did not keep English (US) active"
+keymap_generation="$(jq '.keyboard.keymap_generation' "$CSTATE")"
+tuna_gsettings_set org.gnome.desktop.input-sources xkb-options "['grp:caps_toggle']"
+cstate ".keyboard.keymap_generation > $keymap_generation and .keyboard.layout == \"English (US)\"" "caps toggle keymap" ||
+    fail G-INPUT-SOURCE-SYNC "grp:caps_toggle did not reload the keymap with English (US) kept"
+# Twice: a shell that missed the toggle still holds English as current, so
+# its tap picks German, or lands on French when it steps from there. The
+# second Caps_Lock also leaves the host X server's Caps Lock off.
+for sync_round in 1 2; do
+    xdotool key Caps_Lock
+    cstate '.keyboard.layout == "German"' "caps toggle $sync_round" ||
+        fail G-INPUT-SOURCE-SYNC "Caps_Lock did not toggle to German (round $sync_round)"
+    mru_wait "[('xkb', 'de'), ('xkb', 'us'), ('xkb', 'fr')]" ||
+        fail G-INPUT-SOURCE-SYNC "the shell did not take the toggled source: $(gsettings get org.gnome.desktop.input-sources mru-sources)"
+    xdotool key super+space
+    cstate '.keyboard.layout == "English (US)" and (.layers | all(.namespace != "tuna-input-source-switcher"))' "tap after the toggle $sync_round" ||
+        fail G-INPUT-SOURCE-SYNC "Super+Space after the toggle did not return to English (US) (round $sync_round)"
+    mru_wait "[('xkb', 'us'), ('xkb', 'de'), ('xkb', 'fr')]" ||
+        fail G-INPUT-SOURCE-SYNC "the tap after the toggle did not save mru-sources"
+done
+keymap_generation="$(jq '.keyboard.keymap_generation' "$CSTATE")"
+tuna_gsettings_reset org.gnome.desktop.input-sources xkb-options
+cstate ".keyboard.keymap_generation > $keymap_generation and .keyboard.layout == \"English (US)\"" "xkb-options reset" ||
+    fail G-INPUT-SOURCE-SYNC "resetting xkb-options did not reload the keymap with English (US) kept"
+tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de')]"
+cstate '.keyboard.layouts == ["English (US)", "German"] and .keyboard.layout == "English (US)"' "two sources after the toggle" ||
+    fail G-INPUT-SOURCE-SYNC "the source list did not return to two"
+pass G-INPUT-SOURCE-SYNC "a grp:caps_toggle switch becomes the shell's current source and saves mru-sources, and the next Super+Space returns to the source before it"
 
 # The panel's keyboard indicator (keyboard.js InputSourceIndicator):
 # GNOME's "Keyboard" panel button shows the current source's short name

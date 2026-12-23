@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tempfile::TempDir;
 use tuna_extension::broker::Contribution;
-use tuna_extension::broker_process::{BrokerProcess, BrokerStatus};
+use tuna_extension::broker_process::{BrokerProcess, BrokerStatus, OWNER_PID_ENV};
 use tuna_extension::limits::{HELLO_TIMEOUT_SECONDS, MAX_CONTRIBUTIONS};
 use tuna_extension::link::{link_reader, FromShell, LinkState, ShellView, ToShell};
 use tuna_extension::protocol::{write_frame, FrameReader};
@@ -62,7 +62,7 @@ fn manifest_with_exec(dir: &std::path::Path, id: &str, executable: &str) -> Path
     std::fs::write(
         &path,
         format!(
-            "id = \"{id}\"\nname = \"Hello\"\nexec = \"{executable}\"\napi = 1\ncapabilities = [{capabilities}]\n"
+            "id = \"{id}\"\nname = \"Hello\"\nexec = \"{executable}\"\napi = 1\ncapabilities = [{capabilities}]\nsearch-prefix = \"hi \"\n"
         ),
     )
     .unwrap();
@@ -1152,4 +1152,79 @@ fn a_crashing_broker_is_restarted_a_finite_number_of_times() {
     assert_eq!(broker.poll(later), BrokerStatus::Unavailable);
     assert_eq!(broker.pid(), None);
     assert!(UnixStream::connect(&socket_path).is_err());
+}
+
+/// The next session needs the socket of one whose owner was killed.
+/// This test runs itself again as that owner.
+#[test]
+fn a_broker_does_not_outlive_a_killed_owner() {
+    const DIR: &str = "TUNA_TEST_OWNED_BROKER_DIR";
+    if let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) {
+        let socket_path = dir.join("broker.sock");
+        let mut broker = BrokerProcess::start(BROKER, &socket_path, Instant::now());
+        drop(connect_when_up(&mut broker, &socket_path));
+        std::fs::write(dir.join("broker.pid"), broker.pid().unwrap().to_string()).unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let socket_path = dir.path().join("broker.sock");
+    let mut owner = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_broker_does_not_outlive_a_killed_owner"])
+        .env(DIR, dir.path())
+        // Not a pipe: a broker that logs to a closed one dies of that.
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(Broker)
+        .unwrap();
+    let pid = wait_for_pid(&dir.path().join("broker.pid"));
+    // Whatever becomes of the assertion, leave no broker behind.
+    let _cleanup = ExtensionProcesses(vec![pid]);
+    owner.0.kill().unwrap();
+    owner.0.wait().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while UnixStream::connect(&socket_path).is_ok() {
+        assert!(Instant::now() < deadline, "broker {pid} is still running");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The owner can die before the broker asks to follow it.
+#[test]
+fn a_broker_whose_owner_is_already_gone_exits() {
+    let dir = tempdir().unwrap();
+    let not_its_parent = std::os::unix::process::parent_id().to_string();
+    for (owner, reason) in [
+        (not_its_parent.as_str(), "the owner has exited"),
+        ("nobody", "must be a process id"),
+    ] {
+        let socket_path = dir.path().join("broker.sock");
+        let (broker_end, _shell_end) = UnixStream::pair().unwrap();
+        let child = Command::new(BROKER)
+            .env("TUNA_EXTENSION_BROKER_SOCKET", &socket_path)
+            .env(OWNER_PID_ENV, owner)
+            .stdin(Stdio::from(OwnedFd::from(broker_end)))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut broker = Broker(child);
+        let status = wait_for_exit(&mut broker);
+        assert_eq!(status.code(), Some(2), "{owner}");
+        let error = std::io::read_to_string(broker.0.stderr.take().unwrap()).unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert!(!socket_path.exists(), "it never listened");
+    }
+}
+
+fn wait_for_exit(broker: &mut Broker) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = broker.0.try_wait().unwrap() {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "the broker kept running");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

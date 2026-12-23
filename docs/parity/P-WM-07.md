@@ -28,6 +28,13 @@
 - cargo:strip_view_is_sent_on_change_and_to_newcomers_from_minor_94
 - cargo:strip_position_bar_draws_the_part_in_view
 - cargo:strip_position_bar_names_the_column_and_the_range
+- proof:G-SCROLL-PANEL-WHEEL
+- cargo:panel_wheel_steps_focus_the_neighbouring_column
+- cargo:panel_wheel_steps_along_a_strip_of_several_columns
+- cargo:hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor
+- cargo:focus_strip_column_follows_set_input_source_and_round_trips
+- cargo:strip_column_steps_are_not_sent_to_a_compositor_without_them
+- cargo:strip_column_step_is_dropped_when_it_finds_the_compositor_gone
 - proof:G-SCROLL-WS-NAME
 - cargo:workspace_name_shows_in_scroll_mode_only
 - cargo:workspace_name_follows_the_names_the_layout_and_the_switch
@@ -44,6 +51,17 @@
 - cargo:kept_workspaces_stay_while_empty_with_one_empty_tail
 - cargo:windows_past_the_kept_workspaces_still_compact
 - cargo:workspaces_are_kept_in_scroll_mode_with_dynamic_workspaces_only
+- proof:G-SCROLL-WS-OPEN
+- cargo:open_on_workspace_opens_on_the_named_workspace_without_focus
+- cargo:open_on_workspace_ignores_the_launch_activation
+- cargo:open_on_workspace_follows_a_later_activation
+- cargo:open_on_workspace_activates_a_window_on_screen
+- cargo:open_on_workspace_places_x11_windows_by_class
+- cargo:open_on_workspace_needs_scroll_mode_and_an_existing_named_workspace
+- cargo:open_on_workspace_leaves_a_dialog_with_its_parent
+- cargo:open_on_workspace_places_a_late_app_id_once
+- cargo:open_on_workspace_makes_a_late_window_the_last_column
+- cargo:a_restored_workspace_wins_over_open_on_workspace
 - proof:G-SCROLL-DIALOG
 - proof:G-SCROLL-SWIPE
 - proof:G-SCROLL-SWIPE-FINGERS
@@ -57,6 +75,13 @@
 - cargo:a_strip_chord_without_super_focuses_at_once
 - cargo:strip_chords_follow_a_keymap_that_swaps_alt_and_super
 - cargo:strip_keybindings_ship_the_built_in_defaults_and_are_read_live
+- cargo:further_strip_actions_have_no_chord_by_default
+- cargo:strip_column_loops_wrap_at_both_ends
+- cargo:strip_window_loops_wrap_inside_the_column
+- cargo:strip_nth_column_focuses_that_column_and_ignores_a_missing_one
+- cargo:strip_focus_window_or_workspace_leaves_the_column_at_its_end
+- cargo:strip_swap_window_trades_places_with_the_neighbouring_column
+- cargo:strip_swap_window_trades_slots_with_a_shared_column
 - proof:G-SCROLL-SIZES
 - proof:G-SCROLL-INSERT-HINT
 - proof:G-SCROLL-NAVIGATE
@@ -122,6 +147,12 @@
 - cargo:super_ctrl_home_and_end_move_the_column_to_the_ends
 - cargo:super_ctrl_wheel_moves_the_column_like_niri
 - cargo:super_ctrl_page_keys_move_the_whole_column_between_workspaces
+- cargo:super_shift_page_keys_reorder_workspaces_in_scroll_mode
+- cargo:reordering_stops_at_the_ends_of_dynamic_workspaces
+- cargo:a_workspace_swaps_with_an_empty_kept_one
+- cargo:reordering_swaps_empty_workspaces_of_a_fixed_count
+- cargo:super_shift_page_down_moves_one_window_outside_scroll_mode
+- cargo:scroll_mode_leaves_alt_arrows_to_the_shell_and_keeps_shift_page_keys
 - cargo:super_ctrl_wheel_moves_the_column_between_workspaces
 - cargo:super_ctrl_wheel_moves_a_column_to_its_dialogs_workspace
 - cargo:super_ctrl_wheel_moves_a_dialogs_column_to_its_parents_workspace
@@ -202,12 +233,14 @@ a double click on a resize edge (two presses within 400 ms) toggles the column's
 Super+R then steps to the next larger preset;
 Super+F gives the focused column the full work-area width and back (niri `maximize-column`) and Super+C centers it within the strip's ends (niri `center-column`);
 these chords are the defaults of `org.tuna.shell.strip.keybindings`, one live accelerator list per action matched by keysym, so a letter follows the active layout (#2002, G-SCROLL-KEYBINDINGS);
+Super+Shift+Page_Down/Up swaps the active workspace with its neighbour (niri `move-workspace-down/up`, #2003), workspace names staying with their position, while Super+Shift+Alt+Left/Right still moves one window as in GNOME;
+niri's `focus-window-or-workspace-*`, `swap-window-*` and looping focus actions and PaperWM's `switch-second` to `switch-eleventh` are keys there too, unbound by default (#2002);
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
 Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
 Super+Ctrl+F expands it to the width the other whole columns leave, keeping them whole (`expand-column-to-available-width`), Super+Ctrl+C centers the whole columns in view as a group (`center-visible-columns`), Super+Ctrl+Shift+R steps the focused window, alone in its column or not, through the height presets and Super+Ctrl+R gives it its automatic height back, all consumed only in scroll mode;
 in scroll mode a three-finger sideways swipe moves the view with the fingers and on release projects their momentum, snaps to a column edge and focuses the furthest whole column (niri `view_offset_gesture_end`), a vertical one switches workspaces and four fingers keep GNOME's overview swipe (`org.tuna.shell.strip touchpad-swipe`, #1648), and `strip-swipe-fingers` gives the strip four-finger sideways swipes instead, or none (#2028), `workspace-swipe-fingers` does the same for the up and down swipes that switch workspaces, leaving the others to the overview (#2028), while `strip-swipe-sensitivity` multiplies how far a swipe moves the strip and `strip-swipe-friction` divides how far it coasts after the fingers lift, both 1.0 (niri's behaviour) by default (#2028);
 on a touchscreen one finger dragged sideways from the top bar scrolls the view 1:1 and settles on a column the same way, while a tap or a vertical drag stays with the bar (PaperWM, #2013; D-TOUCH-STRIP);
-the panel shows the active workspace's GNOME `workspace-names` entry after Activities, in scroll mode only, and `org.tuna.shell.strip keep-named-workspaces` (off by default) keeps every workspace up to the last name, plus an empty one, there (#2006);
+the panel shows the active workspace's GNOME `workspace-names` entry after Activities, in scroll mode only, and `org.tuna.shell.strip keep-named-workspaces` (off by default) keeps every workspace up to the last name, plus an empty one, there, and `open-on-workspace` (empty by default) opens an app on its named workspace without focus (#2006);
 GNOME's up and down workspace keys (Ctrl+Alt+Up/Down, with Shift to move the window) go to the previous and next workspace in scroll mode only, the switcher popup stands in a column there, and a layout switch re-arranges an open overview (#2004; G-SCROLL-WS-VERTICAL, which no cited run has passed yet);
 columns, widths and heights survive a Super+Shift+T round trip while floating rectangles restore exactly, and a window changing workspace leaves its column;
 the Marlin image built from source in CI run 38878636595 drives the strip with real QMP input across 10 installed frames, including a grip resize, a title-drag reorder and a VT cancel, and a stationary edge (V-STRIP-INSTALLED, V-STRIP-EDGE-STATIONARY; `scripts/lib/vm_strip_acceptance.py`), and #812's exact-head run 40811403179 passed 11 frames with a compositor-owned Super+drag;

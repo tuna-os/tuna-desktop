@@ -15,8 +15,13 @@ fn manifest(caps: &[Capability]) -> Manifest {
     } else {
         ""
     };
+    let prefix = if caps.iter().any(|c| c.contains("add-search-provider")) {
+        "search-prefix = \"ts \"\n"
+    } else {
+        ""
+    };
     let text = format!(
-        "id = \"org.example.Test\"\nname = \"Test\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [{}]\n{rules}",
+        "id = \"org.example.Test\"\nname = \"Test\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [{}]\n{prefix}{rules}",
         caps.join(", ")
     );
     Manifest::parse(&text, Path::new("/x/org.example.Test.toml"), true).unwrap()
@@ -839,10 +844,15 @@ fn welcome_names_every_feature() {
         panic!("no welcome");
     };
     let json = serde_json::to_value(&event).unwrap();
-    assert_eq!(
-        json["features"],
-        serde_json::json!(["menu-item-kinds", "system-status"])
-    );
+    assert_eq!(json["features"], serde_json::json!(FEATURES));
+    for feature in [
+        "notification-actions",
+        "menu-item-kinds",
+        "system-status",
+        "search-provider",
+    ] {
+        assert!(FEATURES.contains(&feature), "{feature}");
+    }
 }
 
 // --- System status --------------------------------------------------------
@@ -932,4 +942,138 @@ fn a_subscription_reports_until_it_ends_or_is_revoked() {
     s.revoke(Capability::ReadSystemStatus);
     assert!(s.status_due(&readings, now).is_empty(), "revoked");
     assert!(is_denied(&s.handle_frame(&subscribe, now)));
+}
+
+// --- Search ---------------------------------------------------------------
+
+fn row(id: &str) -> SearchResult {
+    SearchResult {
+        id: id.into(),
+        label: "Open files".into(),
+        subtitle: "laptop".into(),
+        icon: "folder-remote-symbolic".into(),
+    }
+}
+
+fn answer(serial: u64, results: Vec<SearchResult>) -> Vec<u8> {
+    frame(&Request::SearchResults { serial, results })
+}
+
+#[test]
+fn search_terms_are_sent_only_after_the_declared_prefix() {
+    let (mut s, _) = session(&[Capability::AddSearchProvider]);
+    // Everything typed on the way to the prefix, beside it, or elsewhere.
+    for query in [
+        "",
+        "t",
+        "ts",
+        "ts ",
+        "ts   ",
+        "tsk",
+        "tslap",
+        " ts lap",
+        "my ts lap",
+        "password",
+        "é",
+        "tsé",
+        "ts\u{a0}lap",
+    ] {
+        assert_eq!(s.search(query), None, "{query:?}");
+    }
+    let search = |serial, terms: &[&str]| {
+        Some(Event::Search {
+            serial,
+            terms: terms.iter().map(|t| t.to_string()).collect(),
+        })
+    };
+    // Only the words after it, and never the prefix.
+    assert_eq!(s.search("ts l"), search(1, &["l"]));
+    assert_eq!(s.search("TS  Lap  Top "), search(2, &["lap", "top"]));
+    let long = format!("ts {}", "x".repeat(MAX_TEXT));
+    assert_eq!(s.search(&long), None, "a paste is not a search");
+}
+
+#[test]
+fn search_needs_the_grant_and_hello() {
+    let manifest = manifest(&[Capability::AddSearchProvider]);
+    let now = Instant::now();
+    let mut s = Session::new(&manifest, &BTreeSet::new(), now);
+    assert_eq!(s.search("ts lap"), None, "before hello");
+    let revoked = BTreeSet::from([Capability::AddSearchProvider]);
+    let mut s = Session::new(&manifest, &revoked, now);
+    s.handle_frame(&hello(), now).unwrap();
+    assert_eq!(s.search("ts lap"), None, "revoked");
+    assert_eq!(
+        s.handle_frame(&answer(1, vec![row("a")]), now),
+        Ok(deny("search-results", "`add-search-provider` was revoked"))
+    );
+    let (mut s, now) = session(&[Capability::AddIndicator]);
+    assert_eq!(s.search("ts lap"), None, "not declared");
+    assert_eq!(
+        s.handle_frame(&answer(1, vec![]), now),
+        Err(Fault::Undeclared(Capability::AddSearchProvider))
+    );
+}
+
+#[test]
+fn only_the_first_answer_to_the_newest_search_is_shown_and_activated() {
+    let (mut s, now) = session(&[Capability::AddSearchProvider]);
+    let first = answer(1, vec![row("a")]);
+    assert_eq!(s.handle_frame(&first, now), Ok(Outcome::Nothing), "unasked");
+    s.search("ts l").unwrap();
+    s.search("ts la").unwrap();
+    assert_eq!(s.handle_frame(&first, now), Ok(Outcome::Nothing), "stale");
+    assert_eq!(s.activate_result("a"), None);
+    assert_eq!(
+        s.handle_frame(&answer(2, vec![row("b")]), now),
+        Ok(Outcome::SearchResults(vec![row("b")]))
+    );
+    // A row never changes under the pointer.
+    assert_eq!(
+        s.handle_frame(&answer(2, vec![row("c")]), now),
+        Ok(Outcome::Nothing)
+    );
+    assert_eq!(
+        s.activate_result("b"),
+        Some(Event::ActivateResult { id: "b".into() })
+    );
+    assert_eq!(s.activate_result("c"), None, "never shown");
+    // The search ends when the text changes, and when the grant goes.
+    assert_eq!(s.search("ts"), None);
+    assert_eq!(s.activate_result("b"), None);
+    s.search("ts lap").unwrap();
+    s.handle_frame(&answer(3, vec![row("b")]), now).unwrap();
+    s.revoke(Capability::AddSearchProvider);
+    assert_eq!(s.activate_result("b"), None);
+    assert_eq!(s.search("ts lap"), None);
+}
+
+#[test]
+fn search_results_are_bounded_and_checked() {
+    let (mut s, now) = session(&[Capability::AddSearchProvider]);
+    s.search("ts lap").unwrap();
+    let rows = |n: usize| (0..n).map(|i| row(&i.to_string())).collect::<Vec<_>>();
+    let edit = |change: fn(&mut SearchResult)| {
+        let mut r = row("a");
+        change(&mut r);
+        vec![r]
+    };
+    for bad in [
+        rows(MAX_SEARCH_RESULTS + 1),
+        vec![row("a"), row("a")],
+        edit(|r| r.id.clear()),
+        edit(|r| r.label = " ".into()),
+        edit(|r| r.label = "x".repeat(MAX_TEXT + 1)),
+        edit(|r| r.subtitle = "two\nlines".into()),
+        edit(|r| r.icon = "/etc/passwd".into()),
+    ] {
+        let outcome = s.handle_frame(&answer(1, bad.clone()), now);
+        assert!(is_denied(&outcome), "{bad:?}: {outcome:?}");
+    }
+    // A refused answer can still be corrected.
+    let full = rows(MAX_SEARCH_RESULTS);
+    assert_eq!(
+        s.handle_frame(&answer(1, full.clone()), now),
+        Ok(Outcome::SearchResults(full))
+    );
 }

@@ -1,6 +1,10 @@
 # Remote assistance over p2panda
 
-Status: **proposed**, 2026-12-13. Nothing is built. Tracking: #1825.
+Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Only the
+invitation library exists (`crates/assist`, slice 1a): no transport, service,
+app, consent dialog or media, and nothing is installed. The decisions are in
+[ADR 0022](../adr/0022-attended-remote-assistance.md). Tracking: #1825.
+
 The owner asked for a Linux/GNOME/Tuna equivalent of Windows Quick Assist
 and Apple Remote Desktop, on "the latest best tech", with p2panda as the
 base:
@@ -132,23 +136,26 @@ media path is the existing RDP one, or a later negotiated transport.
 
 1. The helped person chooses "Share my screen for help" in a small GTK
    app or a Settings row.
-2. `tuna-assisted` creates a one-time `Topic`, a one-time helper
-   capability, and a code. The code encodes the topic and a short
-   authentication string, in the style of a Magic Wormhole code *(to
-   verify the exact encoding)*: two words and a number, not six digits.
-   A six-digit code is brute-forceable on an internet rendezvous; the
-   code must carry enough entropy to resist an online guess against one
-   live invitation.
+2. `tuna-assisted` creates a one-time invitation with a code: ten random
+   Crockford base32 characters (50 bits), shown as `XXXXX-XXXXX`. Typing it
+   in lower case, with spaces, or with O for 0 and I or L for 1 also works.
+   Six digits would be too easy to guess; this code resists online guessing
+   because five wrong codes end the invitation. It does not resist offline
+   guessing, so nothing derived directly from it may be published: not a
+   `Topic`, and not a value a guess can be checked against. How the two
+   sides find each other and prove the code is part of slice 1b's
+   handshake.
 3. The code goes to the helper by any channel: a phone call, chat, or
    QR. It is not published anywhere.
-4. The helper enters it. Both sides discover each other on the topic
-   over p2panda's confidential discovery, or over mDNS when they share a
-   LAN. The direct QUIC connection is end-to-end encrypted by iroh's
+4. The helper enters it. Both sides discover each other over mDNS on a
+   shared LAN, or later over p2panda's confidential discovery on a topic
+   that is not derived from the code. The direct QUIC connection is end-to-end encrypted by iroh's
    self-certified TLS, and the p2panda identity keys authenticate the
    application handshake on top.
 
-A code is single-use, short-lived, and binds to one helper key. The
-helped person's service refuses a second helper.
+A code is single-use, can be claimed for ten minutes, and binds to one
+helper key. The helped person's service refuses a second helper, and its own
+key. A claim is not consent: that stays with the portal, below.
 
 ### Identity and consent
 
@@ -210,12 +217,18 @@ Each slice is independently reviewable, and each has the tests
 [CONTRIBUTING.md](../../CONTRIBUTING.md#every-feature-ships-with-tests)
 requires.
 
-1. **Invitation and identity, no media.** `tuna-assisted` creates and
-   accepts an invitation on a LAN and on the internet, authenticates
-   both p2panda keys, and reports the helper's verified Matrix ID when
-   one exists. Unit tests cover code entropy, single use, expiry, and a
-   wrong key. The integration gate is two nested sessions that pair,
-   plus a fake `org.tunaos.Identity1` for the verified identity path.
+1. **Invitation and identity, no media.** In two parts:
+   - **1a. The invitation library** (`crates/assist`, built). The code, single
+     use, expiry, cancelling, the limit on wrong codes, and the binding to
+     one helper key. The gate is its contract test (`G-ASSIST-*`, ledger row
+     [P-EX-ASSIST](../parity/P-EX-ASSIST.md)).
+   - **1b. LAN pairing.** The `tuna-assisted` service pairs two machines on
+     a LAN, with no relay. Its handshake is a reviewed password-authenticated
+     key exchange, or an equivalent, that also proves possession of both
+     p2panda keys; it needs its own security review first. The service
+     reports the helper's verified Matrix ID when one exists. The gate is
+     two nested sessions that pair, plus a fake `org.tunaos.Identity1` for
+     the verified identity path.
 2. **Consent and view-only.** The host asks for consent, the portal
    grants ScreenCast only, and the helper sees the screen through the
    existing stack. Lock and Stop revoke it. The gate extends the
@@ -224,26 +237,24 @@ requires.
 3. **Control.** The helper gets RemoteDesktop input after the second
    consent. The gate proves key and pointer delivery, and proves that
    view-only delivers none.
-4. **Internet qualification.** A two-VM run across NAT, with a relay
-   configuration decision, measured connect time, and evidence in a
+4. **Internet use.** The relay setting, which has no default, and a two-VM
+   run across NAT with measured connect time, and evidence in a
    dated directory.
 5. **Files and diagnostics, if asked for.** p2panda-blobs is the
    candidate here. This is the only slice that needs it.
 
-## Open questions for the owner
+## Decisions
 
-1. **Relays.** iroh needs a relay for NAT traversal. Do we use
-   Number 0's public relays as iroh's defaults do, run a TunaOS relay, or
-   make it a setting with a default? This is a new network service and a
-   spend decision, so the design does not choose it.
-2. **Unattended access.** Apple Remote Desktop's defining feature is
-   access without anyone at the machine. Quick Assist does not have it.
-   This design covers attended help only. Unattended access changes the
-   security model and needs its own ADR; it should not arrive as a side
-   effect of slice 4.
-3. **Where the host UI lives.** A standalone app is the smallest start.
-   A Settings row belongs to the Settings compatibility work
-   ([#367](https://github.com/tuna-os/tuna-desktop/issues/367)).
-4. **Helper on other desktops.** Is the helper a supported product on
-   GNOME/KDE from the start, or only a test client until the host side
-   works? This decides how early the extraction ADR becomes necessary.
+The owner questions this document left open were answered on #1825.
+[ADR 0022](../adr/0022-attended-remote-assistance.md) records the answers in
+full.
+
+1. **Relays.** A setting with no default relay. Slice 1b is LAN-only;
+   internet use and any relay choice wait for slice 4.
+2. **Unattended access.** Out of scope. It changes the security model and
+   needs its own ADR.
+3. **Where the host UI lives.** A small standalone app first. A Settings row
+   may follow
+   [#367](https://github.com/tuna-os/tuna-desktop/issues/367).
+4. **Helper on other desktops.** A test client only, until the host side
+   works.

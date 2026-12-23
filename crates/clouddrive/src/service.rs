@@ -2,12 +2,12 @@
 //! real engine ships (ADR 0020). Paths are absolute local paths. Nothing here
 //! returns or logs a credential, or an engine's own error text.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use zbus::connection::Builder;
 use zbus::object_server::SignalEmitter;
 
-use crate::drive::{Drive, DriveError, Event, ItemState, Sink};
+use crate::drive::{Drive, DriveError, Event, ItemState, Overall, Sink};
 use crate::engine::EngineError;
 
 pub const NAME: &str = "org.tuna.CloudDrive";
@@ -76,32 +76,86 @@ fn wire(state: ItemState) -> &'static str {
     }
 }
 
-struct CloudDrive {
-    folders: Arc<Vec<Folder>>,
+fn wire_overall(state: Overall) -> &'static str {
+    match state {
+        Overall::Paused => "paused",
+        Overall::Error => "error",
+        Overall::Offline => "offline",
+        Overall::Syncing => "syncing",
+        Overall::UpToDate => "up-to-date",
+    }
 }
+
+/// The state over all drives, and how many files are syncing or waiting.
+type Status = (Overall, u32);
+
+struct Shared {
+    folders: Vec<Folder>,
+    /// The last one signalled, at first the one the service started with.
+    /// Locked from reading the status until its signal is sent, so that the
+    /// last signal is always the current status.
+    signalled: Mutex<Status>,
+}
+
+impl Shared {
+    fn new(folders: Vec<Folder>) -> Self {
+        let signalled = Mutex::new(overall(&folders));
+        Self { folders, signalled }
+    }
+
+    /// Signals the status if it is not the last one signalled. Blocks, so not
+    /// for a D-Bus thread.
+    fn signal_status(&self, emitter: &SignalEmitter<'_>) {
+        let mut signalled = self
+            .signalled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let status = overall(&self.folders);
+        if std::mem::replace(&mut *signalled, status) != status {
+            let (state, files) = status;
+            let signal = CloudDrive::status_changed(emitter, wire_overall(state), files);
+            // Fails only when the bus is gone.
+            let _ = zbus::block_on(signal);
+        }
+    }
+}
+
+fn overall(folders: &[Folder]) -> Status {
+    let each = folders.iter().map(|folder| folder.drive.status());
+    let (state, files) = each.fold((Overall::UpToDate, 0_usize), |(state, files), drive| {
+        (state.min(drive.state), files + drive.files)
+    });
+    (state, files.try_into().unwrap_or(u32::MAX))
+}
+
+struct CloudDrive(Arc<Shared>);
 
 impl CloudDrive {
     /// Runs `work` on the drive holding `path`, off the D-Bus thread: it
-    /// reads files and may wait for the network.
+    /// reads files and may wait for the network. Signals its events, and the
+    /// overall status after each of them and at the end: a file that is gone
+    /// or a service that is offline changes it without an event.
     async fn on_drive<R: Send + 'static>(
         &self,
         path: String,
-        emitter: Option<SignalEmitter<'_>>,
+        emitter: SignalEmitter<'_>,
         work: impl FnOnce(&Drive, &str, Sink) -> Result<R, DriveError> + Send + 'static,
     ) -> Result<R, Error> {
-        let folders = self.folders.clone();
-        let emitter = emitter.map(SignalEmitter::into_owned);
+        let shared = self.0.clone();
+        let emitter = emitter.into_owned();
         let result = blocking::unblock(move || {
-            let (folder, relative) = folders
+            let (folder, relative) = shared
+                .folders
                 .iter()
                 .find_map(|folder| Some((folder, folder.relative(&path)?)))
                 .ok_or(DriveError::InvalidPath)?;
-            work(&folder.drive, relative, &|event| {
-                if let Some(emitter) = &emitter {
-                    // Fails only when the bus is gone, and the caller with it.
-                    let _ = zbus::block_on(emit(emitter, folder, event));
-                }
-            })
+            let result = work(&folder.drive, relative, &|event| {
+                // Fails only when the bus is gone, and the caller with it.
+                let _ = zbus::block_on(emit(&emitter, folder, event));
+                shared.signal_status(&emitter);
+            });
+            shared.signal_status(&emitter);
+            result
         });
         Ok(result.await?)
     }
@@ -123,23 +177,32 @@ async fn emit(emitter: &SignalEmitter<'_>, folder: &Folder, event: Event) -> zbu
 impl CloudDrive {
     /// The cloud folders: (name, local path).
     async fn list_folders(&self) -> Vec<(String, String)> {
-        self.folders
+        self.0
+            .folders
             .iter()
             .map(|folder| (folder.name.clone(), folder.root.clone()))
             .collect()
     }
 
     /// `online-only`, `syncing`, `synced`, `web-only` or `error`.
-    async fn get_state(&self, path: String) -> Result<String, Error> {
-        self.on_drive(path, None, |drive, path, _| drive.state(path))
+    async fn get_state(
+        &self,
+        path: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<String, Error> {
+        self.on_drive(path, emitter, |drive, path, _| drive.state(path))
             .await
             .map(|state| wire(state).to_owned())
     }
 
     /// The `https` address of the file's page on the storage service. Never
     /// shares the file or logs the address.
-    async fn get_web_url(&self, path: String) -> Result<String, Error> {
-        self.on_drive(path, None, |drive, path, _| drive.web_url(path))
+    async fn get_web_url(
+        &self,
+        path: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<String, Error> {
+        self.on_drive(path, emitter, |drive, path, _| drive.web_url(path))
             .await
     }
 
@@ -149,7 +212,7 @@ impl CloudDrive {
         path: String,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
-        self.on_drive(path, Some(emitter), Drive::pin).await
+        self.on_drive(path, emitter, Drive::pin).await
     }
 
     /// Drops the local content of a fully synced file, and its pin.
@@ -158,9 +221,35 @@ impl CloudDrive {
         path: String,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
-        self.on_drive(path, Some(emitter), Drive::free_up_space)
-            .await
+        self.on_drive(path, emitter, Drive::free_up_space).await
     }
+
+    /// The state over all drives, the first that applies of `paused`, `error`,
+    /// `offline`, `syncing` and `up-to-date`, and the number of files that are
+    /// syncing or waiting for a sync. Answers during a transfer.
+    async fn get_status(&self) -> (String, u32) {
+        let (state, files) = overall(&self.0.folders);
+        (wire_overall(state).to_owned(), files)
+    }
+
+    /// Pauses or resumes syncing on all drives, until the service ends. Does
+    /// not wait for a transfer, and `Pin` and `FreeUpSpace` still work.
+    async fn set_paused(&self, paused: bool, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+        for folder in &self.0.folders {
+            folder.drive.set_paused(paused);
+        }
+        let shared = self.0.clone();
+        let emitter = emitter.into_owned();
+        blocking::unblock(move || shared.signal_status(&emitter)).await;
+    }
+
+    /// `GetStatus` would now return something else than before.
+    #[zbus(signal)]
+    async fn status_changed(
+        emitter: &SignalEmitter<'_>,
+        state: &str,
+        files: u32,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn item_state_changed(
@@ -182,6 +271,6 @@ impl CloudDrive {
 /// Adds the service to a connection being built. The object is served before
 /// the name is requested, so no caller finds the name without it.
 pub fn serve(builder: Builder<'_>, folders: Vec<Folder>) -> Builder<'_> {
-    let folders = Arc::new(folders);
-    builder.serve_at(PATH, CloudDrive { folders }).name(NAME)
+    let shared = Arc::new(Shared::new(folders));
+    builder.serve_at(PATH, CloudDrive(shared)).name(NAME)
 }

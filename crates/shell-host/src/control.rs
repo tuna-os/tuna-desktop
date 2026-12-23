@@ -102,6 +102,12 @@ pub enum Handled {
     ShortcutConsent(Option<(u64, String)>),
     /// Show or dismiss the clipboard-history access consent dialog (#1651).
     ClipboardConsent(Option<(u64, String)>),
+    /// An XKB group toggle made this layout of the keymap the active one
+    /// (#346).
+    InputSourceChanged(u32),
+    /// An `InputSourceChanged` that a later
+    /// [`ControlClient::set_input_source`] has already replaced: ignore it.
+    InputSourceOvertaken,
     /// Show GNOME's display-change confirmation with this countdown in
     /// seconds; a newer one replaces an open dialog.
     ConfirmDisplayChange(u32),
@@ -392,6 +398,9 @@ pub struct ControlClient {
     /// [`declare_bus_name`](Self::declare_bus_name), declared again on
     /// every redial: the compositor forgets it with the old session.
     bus_name: Option<String>,
+    /// The latest `SetInputSource` without a result yet: a layout change
+    /// read before that result predates the command.
+    input_source_pending: Option<u64>,
 }
 
 impl ControlClient {
@@ -444,6 +453,7 @@ impl ControlClient {
             parental_pending: None,
             closed: false,
             bus_name: None,
+            input_source_pending: None,
         })
     }
 
@@ -1162,6 +1172,23 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// A wheel step over the top bar in scroll mode (0.97, #2010): focus
+    /// the column to the right (`1`) or left (`-1`) of the focused one.
+    /// Returns the request id, or `None` for a compositor older than 0.97:
+    /// it cannot decode the command and is sent nothing. `WouldBlock` until
+    /// the compositor's `Hello` says which it is.
+    pub fn focus_strip_column(&mut self, step: i32) -> Result<Option<u64>, ControlError> {
+        if self.peer_minor.ok_or(ControlError::WouldBlock)? < 97 {
+            return Ok(None);
+        }
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::FocusStripColumn { step },
+        })?;
+        Ok(Some(id))
+    }
+
     /// Ask the compositor to show the pad OSD for `target`
     /// (`org.gnome.Shell.Wacom.PadOsd.Show` or the pad chooser). The
     /// result is `Denied` when the pad is unknown or has no layout.
@@ -1326,14 +1353,15 @@ impl ControlClient {
         Ok(id)
     }
 
-    /// Switch to the next (or previous) keyboard input source. Returns
-    /// the request id.
-    pub fn switch_input_source(&mut self, backward: bool) -> Result<u64, ControlError> {
+    /// Make the keymap's layout `index` the active one, whichever is
+    /// active now. Returns the request id.
+    pub fn set_input_source(&mut self, index: u32) -> Result<u64, ControlError> {
         let id = self.alloc_request_id();
         self.write_message(&Message::Command {
             id,
-            kind: CommandKind::SwitchInputSource { backward },
+            kind: CommandKind::SetInputSource { index },
         })?;
+        self.input_source_pending = Some(id);
         Ok(id)
     }
 
@@ -1596,6 +1624,9 @@ impl ControlClient {
                 Ok(Handled::Changes { to_revision })
             }
             Message::CommandResult { id, status } => {
+                if self.input_source_pending == Some(id) {
+                    self.input_source_pending = None;
+                }
                 if let Some((pending_id, pair, _)) = self.wellbeing_pending {
                     if pending_id == id {
                         self.wellbeing_pending = None;
@@ -1675,6 +1706,11 @@ impl ControlClient {
             }
             Message::ShortcutConsent { request } => Ok(Handled::ShortcutConsent(request)),
             Message::ClipboardConsent { request } => Ok(Handled::ClipboardConsent(request)),
+            Message::InputSourceChanged { index } => Ok(if self.input_source_pending.is_some() {
+                Handled::InputSourceOvertaken
+            } else {
+                Handled::InputSourceChanged(index)
+            }),
             Message::ConfirmDisplayChange { timeout_secs } => {
                 Ok(Handled::ConfirmDisplayChange(timeout_secs))
             }
@@ -1919,7 +1955,8 @@ impl ControlClient {
                         kind: CommandKind::SetRefractedBlurEffects { .. }
                             | CommandKind::SetRefractedBlurPartStyle { .. }
                             | CommandKind::SetBlurEffects { .. }
-                            | CommandKind::SetBlurPartStyle { .. },
+                            | CommandKind::SetBlurPartStyle { .. }
+                            | CommandKind::FocusStripColumn { .. },
                         ..
                     }
                 ) {
@@ -1954,6 +1991,7 @@ impl ControlClient {
         self.peer_minor = None;
         self.closed = false;
         self.auth_needs_snapshot = true;
+        self.input_source_pending = None;
         self.wellbeing_applied = None;
         self.wellbeing_pending = None;
         self.parental_applied = None;
@@ -2112,6 +2150,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
         Message::StripView { .. } => "StripView",
+        Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",
@@ -3882,6 +3921,59 @@ mod tests {
         assert_eq!(client.next_request_id, next, "nothing was sent");
     }
 
+    /// Whether a nonblocking `peer` has nothing to read.
+    fn nothing_sent(peer: &mut UnixStream) -> bool {
+        let read = peer.read(&mut [0_u8; 1]);
+        matches!(read, Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+    }
+
+    #[test]
+    fn strip_column_steps_are_not_sent_to_a_compositor_without_them() {
+        let (mut client, mut peer) = pair();
+        peer.set_nonblocking(true).unwrap();
+        // Its minor is unknown before its Hello.
+        assert!(matches!(
+            client.focus_strip_column(1),
+            Err(ControlError::WouldBlock)
+        ));
+        assert!(nothing_sent(&mut peer));
+        // 0.96 reports the strip view but cannot decode the command.
+        hello_from(&mut peer, &mut client, 96);
+        assert_eq!(client.focus_strip_column(1).unwrap(), None);
+        assert!(nothing_sent(&mut peer));
+
+        hello_from(&mut peer, &mut client, 97);
+        let id = client.focus_strip_column(-1).unwrap().expect("sent");
+        assert_eq!(
+            server_read(&mut peer),
+            Message::Command {
+                id,
+                kind: CommandKind::FocusStripColumn { step: -1 },
+            }
+        );
+    }
+
+    /// A step chosen for the old compositor is not repeated to the one that
+    /// replaced it, whose minor is not known yet.
+    #[test]
+    fn strip_column_step_is_dropped_when_it_finds_the_compositor_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, listener) = listener_at(&dir);
+        let mut client = ControlClient::connect(&path).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        hello_from(&mut peer, &mut client, 97);
+        drop(peer);
+
+        assert!(matches!(
+            client.focus_strip_column(1),
+            Err(ControlError::WouldBlock)
+        ));
+        let (mut peer, _) = listener.accept().unwrap();
+        assert!(matches!(server_read(&mut peer), Message::Hello { .. }));
+        peer.set_nonblocking(true).unwrap();
+        assert!(nothing_sent(&mut peer));
+    }
+
     #[test]
     fn idle_poll_surfaces_would_block() {
         let (mut client, _peer) = handshook();
@@ -4124,6 +4216,42 @@ mod tests {
         // lands through the normal poll path.
         assert!(client.needs_snapshot());
         assert_eq!(client.revision(), None);
+    }
+
+    /// A group toggle's report that crossed a newer command on the wire
+    /// must not put the shell back on the layout the command replaced.
+    #[test]
+    fn an_input_source_change_counts_only_with_no_command_outstanding() {
+        let (mut client, mut peer) = handshook();
+        let changed = |index| Message::InputSourceChanged { index };
+        let applied = |id| Message::CommandResult {
+            id,
+            status: CommandStatus::Applied,
+        };
+        server_write(&mut peer, &changed(1));
+        assert_eq!(client.poll().unwrap(), Handled::InputSourceChanged(1));
+
+        let first = client.set_input_source(2).unwrap();
+        let second = client.set_input_source(0).unwrap();
+        for (id, index) in [(first, 2), (second, 0)] {
+            assert_eq!(
+                server_read(&mut peer),
+                Message::Command {
+                    id,
+                    kind: CommandKind::SetInputSource { index }
+                }
+            );
+        }
+        server_write(&mut peer, &changed(1));
+        assert_eq!(client.poll().unwrap(), Handled::InputSourceOvertaken);
+        server_write(&mut peer, &applied(first));
+        client.poll().unwrap();
+        server_write(&mut peer, &changed(1));
+        assert_eq!(client.poll().unwrap(), Handled::InputSourceOvertaken);
+        server_write(&mut peer, &applied(second));
+        client.poll().unwrap();
+        server_write(&mut peer, &changed(1));
+        assert_eq!(client.poll().unwrap(), Handled::InputSourceChanged(1));
     }
 
     /// The shell's bus name reaches the compositor, and a redialed session

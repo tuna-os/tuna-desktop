@@ -198,14 +198,16 @@ impl WindowManager {
     /// focus-stealing prevention and otherwise demands attention. Tuna
     /// has no X server user time to compare, so an application activates
     /// when nothing has focus or the focused window is an X11 window of
-    /// the same process, and demands attention otherwise.
+    /// the same process, and demands attention otherwise. So does one
+    /// starting on the workspace `open-on-workspace` sent it to.
     #[cfg(feature = "xwayland")]
     pub(super) fn x11_activate_request(&mut self, state: &mut State, xid: u32, source: u32) {
         let Some(id) = self.x11.id_of(xid) else {
             return;
         };
-        if self.x11_may_activate(id, source) {
-            self.activate(state, Some(id), self.focus_policy.raise_on_click);
+        let launch = source != 2 && self.is_sent_launch_activation(id, std::time::Instant::now());
+        if !launch && self.x11_may_activate(id, source) {
+            self.activate_for_client(state, id);
         } else {
             self.set_demands_attention(id);
         }

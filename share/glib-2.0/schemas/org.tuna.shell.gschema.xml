@@ -61,6 +61,12 @@
     <value nick="mosaic" value="1"/>
     <value nick="scrolling" value="2"/>
   </enum>
+  <enum id="org.tuna.shell.TourOffer">
+    <value nick="not-offered" value="0"/>
+    <value nick="offered" value="1"/>
+    <value nick="tour" value="2"/>
+    <value nick="skip" value="3"/>
+  </enum>
   <enum id="org.tuna.shell.MosaicOverflow">
     <value nick="transient" value="0"/>
     <value nick="new-workspace" value="1"/>
@@ -145,6 +151,24 @@
         The layout pressing the Quick Settings "Window Layout" tile
         switches to from "windowed". The shell writes it; set layout-mode
         instead.
+      </description>
+    </key>
+    <key name="scrolling-tour-offer" enum="org.tuna.shell.TourOffer">
+      <default>'not-offered'</default>
+      <summary>Whether the Scrolling tour was offered</summary>
+      <description>
+        The tour of the Scrolling layout is offered once. "offered" is an
+        offer without an answer; "tour" and "skip" are the answers. The
+        shell writes it. Nothing offers the tour yet (#2015).
+      </description>
+    </key>
+    <key name="mosaic-tour-offer" enum="org.tuna.shell.TourOffer">
+      <default>'not-offered'</default>
+      <summary>Whether the Mosaic tour was offered</summary>
+      <description>
+        The tour of the Mosaic layout is offered once. "offered" is an
+        offer without an answer; "tour" and "skip" are the answers. The
+        shell writes it. Nothing offers the tour yet (#2015).
       </description>
     </key>
     <key name="corner-tiling" type="b">
@@ -332,6 +356,16 @@
         new column would open, or part of the column it would join.
       </description>
     </key>
+    <key name="move-leaves-layout" type="b">
+      <default>false</default>
+      <summary>Take a moved window out of the scrolling layout</summary>
+      <description>
+        During a scroll-mode window move the window leaves the strip and
+        the other columns close up, as in niri. When off, the window keeps
+        its place in the strip until it is dropped. A change applies from
+        the next move.
+      </description>
+    </key>
     <key name="edge-preview-enable" type="b">
       <default>true</default>
       <summary>Preview off-screen columns at the screen edges</summary>
@@ -387,6 +421,20 @@
         scrolling layout with dynamic workspaces.
       </description>
     </key>
+    <key name="open-on-workspace" type="a{ss}">
+      <default>{}</default>
+      <summary>Named workspaces that apps open on in the scrolling layout</summary>
+      <description>
+        Maps an app id to a workspace name from
+        org.gnome.desktop.wm.preferences workspace-names, for example
+        {'org.gnome.Geary': 'Mail'}. New windows of the app open there,
+        without focus and without switching workspace. A name whose
+        workspace does not exist changes nothing; keep-named-workspaces
+        makes sure that named workspaces exist. Dialogs stay with their
+        parent, and windows already open never move. Applies only to the
+        scrolling layout.
+      </description>
+    </key>
     <key name="default-column-width" type="d">
       <range min="0.0" max="1.0"/>
       <default>0.5</default>
@@ -395,6 +443,20 @@
         The width a column opens with in the scrolling layout. 0 lets the
         window choose its own initial width, at most the work area's.
         Columns already open keep their widths when this changes.
+      </description>
+    </key>
+    <key name="window-rules" type="aa{sv}">
+      <default>[]</default>
+      <summary>How the windows of chosen apps open</summary>
+      <description>
+        A list of rules, as niri's window-rule and PaperWM's winprops. A
+        rule names the windows it is for with "app-id", "title" or both,
+        and sets "default-column-width" for their new columns, written as
+        in the key of that name. A name is matched exactly, or as a
+        regular expression when put between slashes. The last matching
+        rule wins; a rule that is not valid is skipped. Columns already
+        open keep their widths when this changes. For example:
+        [{'app-id': &lt;'org.gnome.Nautilus'&gt;, 'default-column-width': &lt;0.33&gt;}]
       </description>
     </key>
     <key name="focus-follows-mouse-max-scroll" type="d">
@@ -500,7 +562,9 @@
       <description>
         "off", "easing" or "spring", optionally followed by niri's
         parameters: "easing duration-ms=250 curve=ease-out-cubic" (or
-        linear, ease-out-quad, ease-out-expo), or "spring
+        linear, ease-out-quad, ease-out-expo, or a CSS curve such as
+        cubic-bezier(0.25,0.1,0.25,1), without spaces: x1,y1,x2,y2 with
+        x from 0 to 1 and y from -10 to 10), or "spring
         damping-ratio=1.0 stiffness=1000 epsilon=0.0001". The default is
         GNOME's slide; "spring" is niri's. A swipe follows the fingers
         and settles as in GNOME whatever this says. An invalid value
@@ -550,6 +614,18 @@
         once.
       </description>
     </key>
+    <key name="drift-speed" type="i">
+      <range min="0" max="20"/>
+      <default>2</default>
+      <summary>Speed of a held drift key, in pixels per millisecond</summary>
+      <description>
+        PaperWM's drift-speed. The drift-left and drift-right shortcuts
+        slide the scrolling layout's view by an eighth of the work area.
+        Held for longer than that step takes at this speed, they go on
+        sliding it until they are released or the strip ends. 0 leaves the
+        step alone, as do Reduced Motion and disabled animations.
+      </description>
+    </key>
   </schema>
   <!-- Scroll mode's shortcuts (#2002). Their defaults are also in
        crates/compositor/src/windows/strip_keys.rs, for a session without
@@ -558,18 +634,14 @@
     <key name="focus-column-left" type="as">
       <default>[
         '&lt;Super&gt;Left',
-        '&lt;Super&gt;comma',
-        '&lt;Super&gt;&lt;Alt&gt;Left',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Left'
+        '&lt;Super&gt;comma'
       ]</default>
       <summary>Focus the column on the left</summary>
     </key>
     <key name="focus-column-right" type="as">
       <default>[
         '&lt;Super&gt;Right',
-        '&lt;Super&gt;period',
-        '&lt;Super&gt;&lt;Alt&gt;Right',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Right'
+        '&lt;Super&gt;period'
       ]</default>
       <summary>Focus the column on the right</summary>
     </key>
@@ -610,9 +682,7 @@
         '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Left',
         '&lt;Super&gt;&lt;Shift&gt;comma',
         '&lt;Super&gt;&lt;Control&gt;comma',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;comma',
-        '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Left',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Left'
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;comma'
       ]</default>
       <summary>Move the column left</summary>
     </key>
@@ -623,9 +693,7 @@
         '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Right',
         '&lt;Super&gt;&lt;Shift&gt;period',
         '&lt;Super&gt;&lt;Control&gt;period',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;period',
-        '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Right',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Right'
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;period'
       ]</default>
       <summary>Move the column right</summary>
     </key>
@@ -644,6 +712,14 @@
     <key name="move-column-to-workspace-down" type="as">
       <default>['&lt;Super&gt;&lt;Control&gt;Page_Down']</default>
       <summary>Move the column to the next workspace</summary>
+    </key>
+    <key name="move-workspace-up" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;Page_Up']</default>
+      <summary>Move the workspace up</summary>
+    </key>
+    <key name="move-workspace-down" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;Page_Down']</default>
+      <summary>Move the workspace down</summary>
     </key>
     <key name="move-window-up" type="as">
       <default>[
@@ -794,6 +870,79 @@
     <key name="close-window" type="as">
       <default>['&lt;Super&gt;BackSpace']</default>
       <summary>Close the focused window</summary>
+    </key>
+    <!-- niri's and PaperWM's further actions, without a chord. -->
+    <key name="focus-window-or-workspace-up" type="as">
+      <default>[]</default>
+      <summary>Focus the window above, or the previous workspace</summary>
+    </key>
+    <key name="focus-window-or-workspace-down" type="as">
+      <default>[]</default>
+      <summary>Focus the window below, or the next workspace</summary>
+    </key>
+    <key name="swap-window-left" type="as">
+      <default>[]</default>
+      <summary>Swap the window with the one in the column on the left</summary>
+    </key>
+    <key name="swap-window-right" type="as">
+      <default>[]</default>
+      <summary>Swap the window with the one in the column on the right</summary>
+    </key>
+    <key name="focus-column-left-or-last" type="as">
+      <default>[]</default>
+      <summary>Focus the column on the left, or the last one</summary>
+    </key>
+    <key name="focus-column-right-or-first" type="as">
+      <default>[]</default>
+      <summary>Focus the column on the right, or the first one</summary>
+    </key>
+    <key name="focus-window-up-or-bottom" type="as">
+      <default>[]</default>
+      <summary>Focus the window above, or the column's bottom one</summary>
+    </key>
+    <key name="focus-window-down-or-top" type="as">
+      <default>[]</default>
+      <summary>Focus the window below, or the column's top one</summary>
+    </key>
+    <key name="focus-column-second" type="as">
+      <default>[]</default>
+      <summary>Focus the second column</summary>
+    </key>
+    <key name="focus-column-third" type="as">
+      <default>[]</default>
+      <summary>Focus the third column</summary>
+    </key>
+    <key name="focus-column-fourth" type="as">
+      <default>[]</default>
+      <summary>Focus the fourth column</summary>
+    </key>
+    <key name="focus-column-fifth" type="as">
+      <default>[]</default>
+      <summary>Focus the fifth column</summary>
+    </key>
+    <key name="focus-column-sixth" type="as">
+      <default>[]</default>
+      <summary>Focus the sixth column</summary>
+    </key>
+    <key name="focus-column-seventh" type="as">
+      <default>[]</default>
+      <summary>Focus the seventh column</summary>
+    </key>
+    <key name="focus-column-eighth" type="as">
+      <default>[]</default>
+      <summary>Focus the eighth column</summary>
+    </key>
+    <key name="focus-column-ninth" type="as">
+      <default>[]</default>
+      <summary>Focus the ninth column</summary>
+    </key>
+    <key name="focus-column-tenth" type="as">
+      <default>[]</default>
+      <summary>Focus the tenth column</summary>
+    </key>
+    <key name="focus-column-eleventh" type="as">
+      <default>[]</default>
+      <summary>Focus the eleventh column</summary>
     </key>
   </schema>
   <!-- The keys org.tuna.shell.wm layout-mode replaced, at their old

@@ -654,9 +654,10 @@ same `authSelection` JSON our broker sends, with these mechanisms:
 
 Our greeter (#1164) must render all four, from SSSD as well as from our
 broker (#1751). Its implementation follows gnome-shell's
-`authServicesSSSDSwitchable.js`, but it has not been tested against real
-SSSD output; that test is part of the FreeIPA and AD test plan in
-tuna-os/tuna-auth (tuna-os/tuna-auth#2).
+`authServicesSSSDSwitchable.js`. Its unit tests (`sssd_golden.rs`) render
+the golden requests of tuna-os/tuna-auth's FreeIPA and AD test plan
+(tuna-os/tuna-auth#2) and produce the replies recorded there; a login with a
+real SSSD behind GDM has not been tested.
 
 ## Summary table
 

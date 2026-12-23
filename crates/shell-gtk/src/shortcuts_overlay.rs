@@ -1844,7 +1844,7 @@ impl ShortcutsOverlay {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn binding(action: Action, accelerator: &str) -> Binding {
@@ -2126,7 +2126,7 @@ mod tests {
     }
 
     /// [`STRIP_SCHEMA`]'s keys as shipped, for `change` to alter.
-    fn strip_keys(change: impl FnOnce(&gio::Settings)) -> Vec<MediaKey> {
+    pub(crate) fn strip_keys(change: impl FnOnce(&gio::Settings)) -> Vec<MediaKey> {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("org.tuna.shell.gschema.xml"),
@@ -2215,6 +2215,8 @@ mod tests {
                 "Move the column to the previous workspace",
                 "<Super><Control>Page_Up",
             ),
+            ("Move the workspace down", "<Super><Shift>Page_Down"),
+            ("Move the workspace up", "<Super><Shift>Page_Up"),
         ] {
             assert_eq!(find(title).accels, [accel]);
             assert!(find(title).scroll_mode);
@@ -2318,8 +2320,16 @@ mod tests {
             assert_eq!(titles(accel), [title], "{accel}");
         }
         // Every chord and wheel bind the compositor dispatches has a row,
-        // which draws and speaks it.
-        let keys = strip.iter().map(|(_, title, a)| (title.as_str(), a.len()));
+        // which draws and speaks it; an action without a chord has none.
+        let (keys, unbound): (Vec<_>, Vec<_>) = strip
+            .iter()
+            .map(|(_, title, a)| (title.as_str(), a.len()))
+            .partition(|(_, chords)| *chords > 0);
+        assert!(unbound.iter().any(|(t, _)| *t == "Focus the second column"));
+        for (title, _) in unbound {
+            assert!(all.iter().all(|e| e.title != title), "{title}");
+        }
+        let keys = keys.into_iter();
         let wheels = SCROLL_WHEEL_BINDS.iter().map(|b| (b.title, b.wheels.len()));
         for (title, _) in keys.clone().chain(wheels.clone()) {
             assert!(all.iter().any(|e| e.scroll_mode && e.title == title));

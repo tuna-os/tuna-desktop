@@ -16,6 +16,7 @@
 - proof:G-CLOUDDRIVE-WEB-URL
 - proof:G-CLOUDDRIVE-WEB-ONLY
 - proof:G-CLOUDDRIVE-WEBDAV
+- proof:G-CLOUDDRIVE-STATUS
 - cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
 - cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
 - cargo:free_up_space_drops_only_synced_content
@@ -102,6 +103,13 @@
 - cargo:a_path_outside_the_webdav_collection_is_never_requested
 - cargo:a_proxy_never_sees_a_loopback_webdav_account
 - cargo:a_webdav_server_that_stalls_is_given_up_as_offline
+- cargo:a_paused_sync_transfers_nothing_and_the_next_one_catches_up
+- cargo:a_pause_during_a_sync_stops_before_the_next_file
+- cargo:explicit_requests_work_while_paused
+- cargo:the_status_answers_during_a_transfer
+- cargo:the_status_tells_errors_and_offline_until_they_are_over
+- cargo:a_new_file_that_cannot_be_uploaded_is_an_error_in_the_status
+- cargo:the_overall_status_and_pause_are_served_over_the_bus
 
 **Evidence:**
 
@@ -109,5 +117,6 @@ Only the `org.tuna.CloudDrive1` D-Bus contract, the sync core and a WebDAV engin
 The WebDAV engine has not been tested against a real Nextcloud.
 The contract can give a file's web address, the base for Open in browser and Copy link ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)); nothing calls it yet.
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs the Files integration.
+The contract also gives the overall status and can pause syncing, the base for a Quick Settings row ([#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)); nothing in the shell calls this yet.
 Nothing is installed or user-visible yet: no GOA accounts, OneDrive or Google Drive engine, FUSE placeholders, Files menu or emblems, notifications or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

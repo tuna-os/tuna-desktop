@@ -1076,9 +1076,16 @@ def _calendar(desktop):
 
 
 def _contacts_setup(desktop, actor, source):
+    # Contacts 51.0 format_persona_store_name shows "Local Address Book" for
+    # the system-address-book store only, and any other source's own name. An
+    # alias accepted for every source also matched the local row while the
+    # CardDAV row was wanted (run 51315164782).
+    names = (source["name"],)
+    if source["uid"] == "system-address-book":
+        names += ("Local Address Book", "On This Computer")
     tree = desktop.tree(actor)
     if any(n["name"] == "Contacts Setup" and n["role"] in ("frame", "dialog", "window") for n in visible(tree)):
-        target = unique(tree, lambda n: n["name"] in (source["name"], "Local Address Book", "On This Computer")
+        target = unique(tree, lambda n: n["name"] in names
                         and n["role"] in ("list item", "row", "radio button"), "actual local address book setup choice")
         desktop.click_path(actor, target["path"])
         chosen = desktop.observe("contacts-ordinary-local-addressbook-selection", actor)
@@ -1096,7 +1103,7 @@ def _contacts_setup(desktop, actor, source):
     press(desktop, actor, "Main Menu")
     press(desktop, actor, "Preferences")
     tree = desktop.tree(actor)
-    target = unique(tree, lambda n: n["name"] in (source["name"], "Local Address Book", "On This Computer")
+    target = unique(tree, lambda n: n["name"] in names
                     and n["role"] in ("list item", "row", "radio button"), "existing local addressbook preference")
     desktop.click_path(actor, target["path"])
     chosen = desktop.observe("contacts-ordinary-local-addressbook-preference", actor)

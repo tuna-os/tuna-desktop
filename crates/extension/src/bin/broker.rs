@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use tuna_extension::broker::{Fault, Outcome, Session};
-use tuna_extension::broker_process::RECONNECT_SOCKET_ENV;
+use tuna_extension::broker_process::{follow_owner, RECONNECT_SOCKET_ENV};
 use tuna_extension::bus_proxy::BusProxy;
 use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
 use tuna_extension::link::{write_link_frame, FromShell, Hub, ToShell};
@@ -881,7 +881,9 @@ impl Broker {
                                     Ok(Outcome::Subscribed) => {
                                         self.next_status = Some(Instant::now())
                                     }
-                                    Ok(Outcome::Nothing) => {}
+                                    // The link carries no searches yet, so
+                                    // no answer is ever due (ADR 0014).
+                                    Ok(Outcome::Nothing | Outcome::SearchResults(_)) => {}
                                     Err(error) => {
                                         failure = Some(error.to_string());
                                         break;
@@ -1077,6 +1079,7 @@ fn shell_link_from_stdin() -> Result<UnixStream, String> {
 }
 
 fn run() -> Result<(), String> {
+    follow_owner()?;
     let args = parse_args(std::env::args_os().skip(1))?;
 
     let manifests = read_manifests(args.manifests, &[], read_manifest);

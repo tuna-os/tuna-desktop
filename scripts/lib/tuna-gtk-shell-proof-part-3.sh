@@ -2024,15 +2024,48 @@ snapshot_state "$CSTATE" "$ARTIFACTS/scroll-swipe-snapped.json"
 full_column="$(jq '.focused' "$ARTIFACTS/scroll-swipe-snapped.json")"
 for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
 position_bar_shows end '.focused == .columns - 1 and .start > 0 and .end == 1000'
-for _ in 1 2 3 4 5; do
-    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-position-restore.json"
-    [ "$(jq .focused "$ARTIFACTS/scroll-position-restore.json")" != "$full_column" ] || break
-    xdotool key super+Left
-    sleep 0.5
-done
-cstate ".focused == $full_column" "focus back after the position bar" ||
+# From the strip's end, focus $full_column again for the gates below.
+full_column_from_end() {
+    for _ in 1 2 3 4 5; do
+        snapshot_state "$CSTATE" "$ARTIFACTS/scroll-position-restore.json"
+        [ "$(jq .focused "$ARTIFACTS/scroll-position-restore.json")" != "$full_column" ] || break
+        xdotool key super+Left
+        sleep 0.5
+    done
+    cstate ".focused == $full_column" "focus back on column $full_column"
+}
+full_column_from_end ||
     fail G-SCROLL-POSITION "focus did not return to column $full_column"
 pass G-SCROLL-POSITION "the top bar's position bar names the focused column and the visible range of a multi-column strip, draws the part in view, and follows both from one end to the other"
+# The wheel over the top bar (#2010, PaperWM): down focuses a column to the
+# right and up one to the left, with no key held. As in G-SCROLL-WHEEL one
+# nested click may be several detents, so this checks the direction in strip
+# coordinates, from the first column; one column per step is a unit test. The
+# pointer goes to the empty panel just past the position bar.
+for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+cstate ".focused == $swipe_first and .strip_offset == 0" "strip at its start for the panel wheel" ||
+    fail G-SCROLL-PANEL-WHEEL "the strip is not at its start before the wheel"
+panel_wheel_abs="$(jq '.focused_rect[0] + .strip_offset' "$CSTATE")"
+xdotool mousemove --window "$WID" $((position_right + 40)) 16
+sleep 0.3
+xdotool click 5
+cstate ".focused != $swipe_first and (.windows | length) == $swipe_count and .active_workspace == $swipe_ws and (.focused_rect[0] + .strip_offset) > $panel_wheel_abs" "wheel down over the top bar" ||
+    fail G-SCROLL-PANEL-WHEEL "a wheel down over the top bar did not focus a column to the right (focus was $swipe_first at $panel_wheel_abs, now $(jq -c '[.focused, .focused_rect[0], .strip_offset]' "$CSTATE"))"
+strip_whole "panel wheel column whole" || fail G-SCROLL-PANEL-WHEEL "the view did not follow the wheel to the right"
+# Any further detent of that click has arrived by now.
+sleep 0.5
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-panel-wheel-down.json"
+panel_wheel_right="$(jq .focused "$ARTIFACTS/scroll-panel-wheel-down.json")"
+panel_wheel_abs="$(jq '.focused_rect[0] + .strip_offset' "$ARTIFACTS/scroll-panel-wheel-down.json")"
+xdotool click 4
+cstate ".focused != $panel_wheel_right and (.windows | length) == $swipe_count and .active_workspace == $swipe_ws and (.focused_rect[0] + .strip_offset) < $panel_wheel_abs" "wheel up over the top bar" ||
+    fail G-SCROLL-PANEL-WHEEL "a wheel up over the top bar did not focus a column to the left (focus was $panel_wheel_right at $panel_wheel_abs, now $(jq -c '[.focused, .focused_rect[0], .strip_offset]' "$CSTATE"))"
+strip_whole "panel wheel column whole after up" || fail G-SCROLL-PANEL-WHEEL "the view did not follow the wheel to the left"
+xdotool mousemove --window "$WID" $((WIDTH - 10)) 400
+for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
+full_column_from_end ||
+    fail G-SCROLL-PANEL-WHEEL "focus did not return to column $full_column"
+pass G-SCROLL-PANEL-WHEEL "a wheel over the top bar focuses a column to the right (down, $swipe_first to $panel_wheel_right) and one to the left (up), and the view follows"
 strip_swipe begin 0 0 41000
 strip_swipe update 0 -240 41010
 strip_swipe end 0 0 41600
@@ -2270,14 +2303,36 @@ cstate ".focused_rect[2] == $((WIDTH - 32))" "Super+F full width again" ||
 xdotool key super+f
 cstate ".focused_rect[2] == $full_before" "Super+F width back again" ||
     fail G-SCROLL-KEYBINDINGS "Super+F did not give the column its width back after the reset"
-# The full width moved the view: center the column again, as
+# An action without a default chord works once it has one: PaperWM's
+# switch-second, pressed on the first column. Then back to the gate's own.
+tuna_gsettings_set org.tuna.shell.strip.keybindings focus-column-second "['<Super>y']"
+cstate '.strip_keybindings_changed == {"focus-column-second": ["<Super>y"]}' "bound focus-column-second" 10 ||
+    fail G-SCROLL-KEYBINDINGS "the compositor did not follow focus-column-second"
+xdotool key super+Home
+cstate "($COLUMN_ORDER | length) >= 2 and .focused == ${COLUMN_ORDER}[0]" "first column focused before Super+Y" ||
+    fail G-SCROLL-KEYBINDINGS "Super+Home did not focus the first of two or more columns: $(column_order)"
+xdotool key super+y
+cstate ".focused == ${COLUMN_ORDER}[1]" "Super+Y second column" ||
+    fail G-SCROLL-KEYBINDINGS "Super+Y did not focus the second column of $(column_order)"
+tuna_gsettings_reset org.tuna.shell.strip.keybindings focus-column-second
+cstate '.strip_keybindings_changed == {}' "focus-column-second reset" 10 ||
+    fail G-SCROLL-KEYBINDINGS "the compositor did not follow the reset of focus-column-second"
+for _ in 1 2 3 4 5 6 7 8; do
+    keys_focus="$(jq .focused "$CSTATE")"
+    [ "$keys_focus" != "$full_column" ] || break
+    xdotool key super+Right
+    cstate ".focused != $keys_focus" "focus one column right" 5 || break
+done
+cstate ".focused == $full_column" "focus back after focus-column-second" ||
+    fail G-SCROLL-KEYBINDINGS "focus did not return to column $full_column after focus-column-second"
+# The full width and the focus moved the view: center the column again, as
 # G-SCROLL-FULL-CENTER left it for the gates below.
 xdotool key super+c
 strip_whole "column whole after the shortcuts gate" ||
     fail G-SCROLL-KEYBINDINGS "the column is not whole after the gate"
 cstate ".strip_animating == false and .focused == $full_column and .strip_offset == $full_offset" "strip back after the shortcuts gate" 10 ||
     fail G-SCROLL-KEYBINDINGS "the strip is not back where G-SCROLL-FULL-CENTER left it"
-pass G-SCROLL-KEYBINDINGS "org.tuna.shell.strip.keybindings toggle-full-width moves from Super+F to Super+Y live, does nothing cleared, and a reset brings Super+F back"
+pass G-SCROLL-KEYBINDINGS "org.tuna.shell.strip.keybindings toggle-full-width moves from Super+F to Super+Y live, does nothing cleared, and a reset brings Super+F back; focus-column-second, unbound by default, focuses the second column once bound to Super+Y"
 # niri's remaining width and height binds (#1666), on three columns of the
 # gate's own right of the focused one: P1 and P2 at the 1/3 preset, P3 at
 # the default half, too wide to be whole beside them. The height preset
@@ -2503,7 +2558,32 @@ cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "retu
     fail G-SCROLL-WORKSPACES "the returned column did not move to the first place"
 restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before (now $(column_order))"
-pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces"
+# niri's move-workspace-up and -down (#2003), with the shell's keys grabbed.
+# GNOME's Super+Shift+Alt+Right still moves one window, which puts windows on
+# two workspaces; the swap then trades every window's workspace.
+WINDOW_WORKSPACES='([.windows[] | {key: (.id | tostring), value: .workspace}] | from_entries)'
+next_workspace=$((scroll_workspace + 1))
+workspaces_before="$(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+xdotool key super+shift+alt+Right
+workspaces_split="$(jq -cn --argjson w "$workspaces_before" --arg id "$moved_column" --argjson to "$next_workspace" '$w | .[$id] = $to')"
+cstate ".focused == $moved_column and .active_workspace == $next_workspace and $WINDOW_WORKSPACES == $workspaces_split" "one window on the next workspace" ||
+    fail G-SCROLL-WORKSPACES "Super+Shift+Alt+Right did not move the focused window alone: $workspaces_before then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+workspaces_swapped="$(jq -cn --argjson w "$workspaces_split" --argjson a "$scroll_workspace" --argjson b "$next_workspace" '$w | map_values(if . == $a then $b elif . == $b then $a else . end)')"
+xdotool key super+shift+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and $WINDOW_WORKSPACES == $workspaces_swapped" "workspaces swapped" ||
+    fail G-SCROLL-WORKSPACES "Super+Shift+Page_Up did not swap the workspaces: $workspaces_split then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+xdotool key super+shift+Page_Down
+cstate ".focused == $moved_column and .active_workspace == $next_workspace and $WINDOW_WORKSPACES == $workspaces_split" "workspaces swapped back" ||
+    fail G-SCROLL-WORKSPACES "Super+Shift+Page_Down did not swap the workspaces back: $workspaces_swapped then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+xdotool key super+ctrl+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and $WINDOW_WORKSPACES == $workspaces_before" "window back on its workspace" ||
+    fail G-SCROLL-WORKSPACES "the moved window did not return to its workspace"
+xdotool key super+ctrl+Home
+cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "returned window first" ||
+    fail G-SCROLL-WORKSPACES "the returned window's column did not move to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the swaps (now $(column_order))"
+pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, and Super+Shift+Alt+Right moves one window"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"
@@ -2745,6 +2825,55 @@ tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
 cstate '.session_mode == "gnome"' "floating after keeping workspaces" ||
     fail G-SCROLL-WS-KEEP "layout-mode windowed did not leave scroll mode"
 pass G-SCROLL-WS-KEEP "keep-named-workspaces keeps every workspace up to the last name, plus an empty one, live in scroll mode"
+sleep 1
+
+# Apps that open on a named workspace (#2006): open-on-workspace sends the
+# window's app id to the kept named workspace, right of the current one,
+# leaving the active workspace and its focus alone.
+ws_open_app="tuna-test-gate open"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-open.json"
+ws_open_home="$(jq .active_workspace "$ARTIFACTS/scroll-ws-open.json")"
+ws_open_before="$(jq '.workspaces | length' "$ARTIFACTS/scroll-ws-open.json")"
+ws_open_list="$(jq -r '. as $s | (.workspaces | index($s.active_workspace)) as $at |
+    [range($at + 1) | "\u0027\u0027"] + ["\u0027Gate Open\u0027"] | "[" + join(", ") + "]"' "$ARTIFACTS/scroll-ws-open.json")"
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_open_list"
+tuna_gsettings_set org.tuna.shell.strip keep-named-workspaces true
+tuna_gsettings_set org.tuna.shell.strip open-on-workspace "{'$ws_open_app': 'Gate Open'}"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and .active_workspace == $ws_open_home" "scroll before opening on a workspace" ||
+    fail G-SCROLL-WS-OPEN "layout-mode scrolling did not enter scroll mode"
+# The layout was set last, so the other keys are read too; let the kept
+# workspaces settle before the window opens.
+sleep 1
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-open-scroll.json"
+ws_open_focus="$(jq .focused "$ARTIFACTS/scroll-ws-open-scroll.json")"
+WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" \
+    "Gate Open" '#26a269' >"$ARTIFACTS/window-gate-open.log" 2>&1 &
+ws_open_pid=$!
+cstate "any(.windows[]; .app_id == \"$ws_open_app\" and .workspace != $ws_open_home)" "window on the named workspace" ||
+    fail G-SCROLL-WS-OPEN "the window did not open on the named workspace"
+sleep 1
+cstate ".active_workspace == $ws_open_home and .focused == $ws_open_focus" "active workspace kept" ||
+    fail G-SCROLL-WS-OPEN "opening on the named workspace switched workspace or moved focus"
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_open_home and .focused_app_id == \"$ws_open_app\" and
+    (. as \$s | any(.windows[]; .app_id == \"$ws_open_app\" and .workspace == \$s.active_workspace))" "window there after the switch" ||
+    fail G-SCROLL-WS-OPEN "the window is not on the named workspace after switching to it"
+scrot "$ARTIFACTS/24o-scroll-workspace-open.png" >/dev/null
+kill "$ws_open_pid" 2>/dev/null || true
+wait "$ws_open_pid" 2>/dev/null || true
+cstate "any(.windows[]; .app_id == \"$ws_open_app\") | not" "window on the named workspace closed" ||
+    fail G-SCROLL-WS-OPEN "the window did not close"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_open_home" "back from the named workspace" ||
+    fail G-SCROLL-WS-OPEN "Ctrl+Alt+Left did not return to the first workspace"
+tuna_gsettings_reset org.tuna.shell.strip open-on-workspace
+tuna_gsettings_reset org.tuna.shell.strip keep-named-workspaces
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and (.workspaces | length) == $ws_open_before" "floating after opening on a workspace" ||
+    fail G-SCROLL-WS-OPEN "leaving scroll mode did not restore the $ws_open_before workspaces"
+pass G-SCROLL-WS-OPEN "open-on-workspace opens an app on its named workspace without switching to it or taking focus"
 sleep 1
 
 # Scroll mode's workspaces go up and down (#2004): GNOME's up and down

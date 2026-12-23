@@ -2,13 +2,13 @@
 //! test, over the WebDAV engine and a test server (G-CLOUDDRIVE-WEBDAV,
 //! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
 //! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
-//! G-CLOUDDRIVE-WEB-ONLY).
+//! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-STATUS).
 
 mod support;
 
 use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use futures_lite::{future, StreamExt};
@@ -43,6 +43,27 @@ struct Session<E = MockRemote> {
 
 fn connect(address: &str) -> Builder<'_> {
     Builder::address(address).method_timeout(Duration::from_secs(10))
+}
+
+fn call<B, R>(client: &Connection, method: &str, body: &B) -> Result<R, String>
+where
+    B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
+    R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+{
+    let reply = zbus::block_on(client.call_method(
+        Some("org.tuna.CloudDrive"),
+        "/org/tuna/CloudDrive",
+        Some("org.tuna.CloudDrive1"),
+        method,
+        body,
+    ));
+    match reply {
+        Ok(reply) => Ok(reply.body().deserialize().unwrap()),
+        Err(zbus::Error::MethodError(name, text, _)) => {
+            Err(format!("{name}: {}", text.unwrap_or_default()))
+        }
+        Err(error) => panic!("{method}: {error}"),
+    }
 }
 
 impl Session {
@@ -123,20 +144,7 @@ impl<E: Engine + 'static> Session<E> {
         B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
         R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
     {
-        let reply = zbus::block_on(self.client.call_method(
-            Some("org.tuna.CloudDrive"),
-            "/org/tuna/CloudDrive",
-            Some("org.tuna.CloudDrive1"),
-            method,
-            body,
-        ));
-        match reply {
-            Ok(reply) => Ok(reply.body().deserialize().unwrap()),
-            Err(zbus::Error::MethodError(name, text, _)) => {
-                Err(format!("{name}: {}", text.unwrap_or_default()))
-            }
-            Err(error) => panic!("{method}: {error}"),
-        }
+        call(&self.client, method, body)
     }
 
     fn state(&self, name: &str) -> String {
@@ -147,8 +155,16 @@ impl<E: Engine + 'static> Session<E> {
         self.call("Pin", &(self.path(name),))
     }
 
-    /// Calls Pin and returns the signals it caused, up to the item's final
-    /// `synced`: (member, first argument, second argument).
+    fn status(&self) -> (String, u32) {
+        self.call("GetStatus", &()).unwrap()
+    }
+
+    fn set_paused(&self, paused: bool) {
+        self.call::<_, ()>("SetPaused", &(paused,)).unwrap();
+    }
+
+    /// Calls Pin and returns the signals about files it caused, up to the
+    /// item's final `synced`: (member, first argument, second argument).
     fn signals_of_pin(&self, name: &str) -> Vec<(String, String, String)> {
         zbus::block_on(async {
             let rule = zbus::MatchRule::builder()
@@ -174,6 +190,9 @@ impl<E: Engine + 'static> Session<E> {
                 loop {
                     let message = stream.next().await.unwrap().unwrap();
                     let member = message.header().member().unwrap().to_string();
+                    if member == "StatusChanged" {
+                        continue;
+                    }
                     let (first, second): (String, String) = message.body().deserialize().unwrap();
                     let last = first == self.path(name) && second == "synced";
                     seen.push((member, first, second));
@@ -386,4 +405,99 @@ fn an_engine_error_text_never_reaches_the_bus() {
     );
     assert!(!error.contains("s3cret"), "{error}");
     assert_eq!(session.state("a.txt"), "error");
+}
+
+/// The StatusChanged signals not read yet. The service sends them before it
+/// answers the call that caused them, so none is still to come.
+fn status_signals(stream: &mut zbus::MessageStream) -> Vec<(String, u32)> {
+    let mut seen = Vec::new();
+    while let Some(message) = zbus::block_on(future::poll_once(stream.next())) {
+        let message = message.unwrap().unwrap();
+        seen.push(message.body().deserialize().unwrap());
+    }
+    seen
+}
+
+#[test]
+fn the_overall_status_and_pause_are_served_over_the_bus() {
+    let files = [("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")];
+    let session = Session::start(&files);
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.tuna.CloudDrive1")
+        .member("StatusChanged")
+        .build()
+        .unwrap();
+    let stream = zbus::MessageStream::for_match_rule(rule, &session.client, None);
+    let mut stream = zbus::block_on(stream).unwrap();
+    let status = |state: &str, files: u32| (state.to_owned(), files);
+    assert_eq!(session.status(), status("up-to-date", 0));
+
+    // Repeating a value is no error and no change.
+    session.set_paused(false);
+    assert_eq!(status_signals(&mut stream), []);
+    session.set_paused(true);
+    session.set_paused(true);
+    assert_eq!(session.status(), status("paused", 0));
+    assert_eq!(status_signals(&mut stream), [status("paused", 0)]);
+
+    // An explicit request works while paused. Both calls answer during its
+    // transfer.
+    let (send, answer) = mpsc::channel();
+    let client = session.client.clone();
+    session.remote.during_next_fetch(move || {
+        let (done, wait) = mpsc::channel();
+        std::thread::spawn(move || {
+            let paused: (String, u32) = call(&client, "GetStatus", &()).unwrap();
+            call::<_, ()>(&client, "SetPaused", &(false,)).unwrap();
+            let resumed: (String, u32) = call(&client, "GetStatus", &()).unwrap();
+            done.send((paused, resumed)).unwrap();
+        });
+        send.send(wait.recv_timeout(Duration::from_secs(5)))
+            .unwrap();
+    });
+    session.pin("a.txt").unwrap();
+    assert_eq!(
+        answer.recv().unwrap().unwrap(),
+        (status("paused", 1), status("syncing", 1))
+    );
+    assert_eq!(
+        status_signals(&mut stream),
+        [
+            status("paused", 1),
+            status("syncing", 1),
+            status("up-to-date", 0)
+        ]
+    );
+
+    // A failure is only a state: the engine's text is nowhere.
+    session
+        .remote
+        .set_failure(Some("GET https://remote/?access_token=s3cret"));
+    for _ in 0..2 {
+        let error = session.pin("b.txt").unwrap_err();
+        assert!(!error.contains("s3cret"), "{error}");
+    }
+    assert_eq!(session.status(), status("error", 0));
+    assert_eq!(status_signals(&mut stream), [status("error", 0)]);
+    session.remote.set_failure(None);
+    session.pin("b.txt").unwrap();
+    assert_eq!(
+        status_signals(&mut stream),
+        [status("syncing", 1), status("up-to-date", 0)]
+    );
+
+    // Being offline changes the state of no file.
+    session.remote.set_offline(true);
+    for _ in 0..2 {
+        session.pin("c.txt").unwrap_err();
+    }
+    assert_eq!(session.status(), status("offline", 0));
+    assert_eq!(status_signals(&mut stream), [status("offline", 0)]);
+    session.remote.set_offline(false);
+    // Any answer from the service ends it, also one without an address.
+    let web_url = session.call::<_, String>("GetWebUrl", &(session.path("c.txt"),));
+    assert!(web_url.unwrap_err().contains("NoWebUrl"));
+    assert_eq!(session.status(), status("up-to-date", 0));
+    assert_eq!(status_signals(&mut stream), [status("up-to-date", 0)]);
 }
