@@ -12,6 +12,7 @@
 - proof:G-CLOUDDRIVE-PIN
 - proof:G-CLOUDDRIVE-CONFLICT
 - proof:G-CLOUDDRIVE-RESTART
+- proof:G-CLOUDDRIVE-WEB-URL
 - cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
 - cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
 - cargo:free_up_space_drops_only_synced_content
@@ -36,9 +37,14 @@
 - cargo:an_out_of_date_store_loses_no_content
 - cargo:a_store_inside_the_drive_is_refused
 - cargo:a_failed_save_is_reported_and_leaves_no_pin
+- cargo:a_web_address_leaves_a_placeholder_online_only
+- cargo:a_file_without_a_web_address_and_a_folder_are_told_apart
+- cargo:an_unsafe_web_address_is_refused_and_not_repeated
+- cargo:a_web_address_does_not_wait_for_a_transfer
 
 **Evidence:**
 
 Only the `org.tuna.CloudDrive1` D-Bus contract and the sync core exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart), tested against a mock remote on a private bus.
+The contract can give a file's web address, the base for Open in browser and Copy link ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)); nothing calls it yet.
 Nothing is installed or user-visible yet: no real engine, GOA accounts, FUSE placeholders, Files menu or emblems, notifications or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).
