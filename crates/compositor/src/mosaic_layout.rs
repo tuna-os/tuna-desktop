@@ -16,10 +16,11 @@
 //! function of its inputs alone.
 //!
 //! - The windows keep their given order (open order, until the user's
-//!   drags change it: [`drop_order`]). Every way to cut that order into consecutive shelves is a
-//!   candidate, as rows (shelves stacked top to bottom) and as columns
-//!   (shelves side by side). Up to [`EXHAUSTIVE_LIMIT`] windows every cut
-//!   is tried; past it only even cuts into k shelves.
+//!   drags change it: [`drop_order`], [`swap_order`]). Every way to cut
+//!   that order into consecutive shelves is a candidate, as rows (shelves
+//!   stacked top to bottom) and as columns (shelves side by side). Up to
+//!   [`EXHAUSTIVE_LIMIT`] windows every cut is tried; past it only even
+//!   cuts into k shelves.
 //! - A candidate fits when every shelf fits the work area (less a
 //!   [`GAP`] margin) along its axis and the shelves together fit across.
 //!   Each shelf is centred along its axis, the block of shelves is
@@ -395,6 +396,44 @@ pub fn drop_order(work: Rect, tiles: &[Tile], dragged: u64, target: u64) -> Opti
         .iter()
         .all(|id| now.overflow.contains(id))
         .then_some(order)
+}
+
+/// The order `tiles` take once the user swaps the overflowing window
+/// `transient` with the tiled window `tiled` (#2033): `transient` takes its
+/// place, and `tiled` goes right behind the tiled windows, ahead of the
+/// others that overflow. It may still fit there. `None` when either is not
+/// what it is taken for, when `transient` would not be tiled in the new
+/// order, or when another tiled window would overflow.
+pub fn swap_order(work: Rect, tiles: &[Tile], transient: u64, tiled: u64) -> Option<Vec<u64>> {
+    let now = layout(work, tiles);
+    if !now.overflow.contains(&transient) {
+        return None;
+    }
+    let mut order: Vec<u64> = now.placed.iter().map(|(id, _)| *id).collect();
+    let at = order.iter().position(|id| *id == tiled)?;
+    order[at] = transient;
+    let stay = order.clone();
+    order.push(tiled);
+    order.extend(now.overflow.iter().filter(|id| **id != transient));
+    let swapped: Vec<Tile> = order
+        .iter()
+        .filter_map(|id| tiles.iter().find(|t| t.id == *id).copied())
+        .collect();
+    let then = layout(work, &swapped);
+    stay.iter()
+        .all(|id| !then.overflow.contains(id))
+        .then_some(order)
+}
+
+/// Where a window of size `w` x `h` that starts to overflow goes: centred
+/// over `work`, from its top left corner if it is larger.
+pub fn centred(work: Rect, w: i32, h: i32) -> Rect {
+    Rect::new(
+        work.x + (work.w - w).max(0) / 2,
+        work.y + (work.h - h).max(0) / 2,
+        w,
+        h,
+    )
 }
 
 /// Every permutation of `items`, pushed onto `out`.
@@ -1223,6 +1262,60 @@ mod tests {
             .to_vec();
         assert_ne!(checked(WORK, &moved).overflow, vec![4]);
         assert_eq!(drop_order(WORK, &tiles, 6, 1), None);
+    }
+
+    #[test]
+    fn a_swap_puts_the_transient_in_the_tiled_windows_place() {
+        // One tall window fits: the other two overflow.
+        let tiles = [tile(1, 700, 600), tile(2, 720, 600), tile(3, 740, 600)];
+        assert_eq!(checked(WORK, &tiles).overflow, vec![2, 3]);
+        let order = swap_order(WORK, &tiles, 3, 1).unwrap();
+        assert_eq!(order, vec![3, 1, 2]);
+        let swapped = [tiles[2], tiles[0], tiles[1]];
+        let out = checked(WORK, &swapped);
+        assert_eq!(out.placed[0].0, 3);
+        assert_eq!(out.overflow, vec![1, 2]);
+
+        // It takes that very place among the others.
+        let tiles = [
+            tile(1, 300, 700),
+            tile(2, 500, 700),
+            tile(3, 300, 700),
+            tile(4, 600, 700),
+        ];
+        assert_eq!(checked(WORK, &tiles).overflow, vec![4]);
+        assert_eq!(swap_order(WORK, &tiles, 4, 2), Some(vec![1, 4, 3, 2]));
+        let tiles = [tile(1, 600, 700), tile(2, 700, 700), tile(3, 100, 700)];
+        assert_eq!(checked(WORK, &tiles).overflow, vec![2]);
+        assert_eq!(swap_order(WORK, &tiles, 2, 1), Some(vec![2, 3, 1]));
+    }
+
+    #[test]
+    fn a_swap_that_would_push_another_tiled_window_out_is_refused() {
+        let tiles = [tile(1, 300, 700), tile(2, 700, 700), tile(3, 900, 700)];
+        assert_eq!(checked(WORK, &tiles).overflow, vec![3]);
+        // In 2's place it fits beside 1, in 1's place not beside 2.
+        assert_eq!(swap_order(WORK, &tiles, 3, 2), Some(vec![1, 3, 2]));
+        assert_eq!(swap_order(WORK, &tiles, 3, 1), None);
+    }
+
+    #[test]
+    fn a_swap_with_a_transient_that_does_not_fit_is_refused() {
+        // Larger than the work area, alone or not.
+        let tiles = [tile(1, 300, 300), tile(2, 1300, 200)];
+        assert_eq!(checked(WORK, &tiles).overflow, vec![2]);
+        assert_eq!(swap_order(WORK, &tiles, 2, 1), None);
+    }
+
+    #[test]
+    fn a_swap_needs_a_transient_and_a_tiled_window() {
+        let tiles = [tile(1, 700, 600), tile(2, 720, 600), tile(3, 740, 600)];
+        assert_eq!(swap_order(WORK, &tiles, 1, 2), None);
+        assert_eq!(swap_order(WORK, &tiles, 2, 3), None);
+        assert_eq!(swap_order(WORK, &tiles, 1, 1), None);
+        assert_eq!(swap_order(WORK, &tiles, 2, 2), None);
+        assert_eq!(swap_order(WORK, &tiles, 9, 1), None);
+        assert_eq!(swap_order(WORK, &tiles, 2, 9), None);
     }
 
     #[test]

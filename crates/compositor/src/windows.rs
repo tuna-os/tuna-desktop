@@ -6264,8 +6264,8 @@ impl WindowManager {
 
     /// End the grab on button release. A move dropped at the top edge
     /// maximizes; at a side edge it tiles that half (GNOME snapping); on a
-    /// Mosaic slot it takes that slot, unless the grab was `cancelled`
-    /// rather than let go.
+    /// Mosaic slot or miniature it takes that slot or swaps with that window,
+    /// unless the grab was `cancelled` rather than let go.
     fn end_grab(&mut self, state: &mut State, cancelled: bool) {
         let point = self.grab_point();
         let Some(grab) = self.grab.take() else {
@@ -6299,7 +6299,13 @@ impl WindowManager {
             }
             return;
         }
-        if let PointerGrab::Move { id, keyboard, .. } = grab {
+        if let PointerGrab::Move {
+            id,
+            pointer_start,
+            keyboard,
+            ..
+        } = grab
+        {
             self.move_edges = None;
             // A user move picks the output the window returns to.
             self.note_preferred_output(state, id);
@@ -6319,7 +6325,7 @@ impl WindowManager {
                 // Not a drop: a click that ends a keyboard move, wherever
                 // the pointer is, or a touch the device cancelled.
                 None if keyboard || cancelled => {}
-                None => self.mosaic_drop(state, id, point),
+                None => self.mosaic_drop(state, id, pointer_start, point),
             }
         }
     }
@@ -6340,8 +6346,8 @@ impl WindowManager {
 
     /// GNOME's tile preview while a moved window is over a snap edge:
     /// the dragged window and the area it would fill on release (the
-    /// work area, or one half of it). Over a Mosaic slot, it is where the
-    /// window lands in the new order. A strip move shows niri's insert
+    /// work area, or one half of it). Over a Mosaic slot or miniature, it is
+    /// where the window lands in the new order. A strip move shows niri's insert
     /// hint instead ([`strip_insert_hint`](Self::strip_insert_hint)),
     /// unless `org.tuna.shell.strip insert-hint` is off.
     pub fn tile_preview(&self, state: &State) -> Option<(u64, Rectangle<i32, Logical>)> {
@@ -6357,7 +6363,13 @@ impl WindowManager {
         if self.move_snapping {
             return None;
         }
-        let Some(PointerGrab::Move { id, keyboard, .. }) = self.grab else {
+        let Some(PointerGrab::Move {
+            id,
+            pointer_start,
+            keyboard,
+            ..
+        }) = self.grab
+        else {
             return None;
         };
         if self.is_launcher(id) {
@@ -6370,7 +6382,7 @@ impl WindowManager {
                 return None;
             }
             return self
-                .mosaic_drop_preview(state, id, point)
+                .mosaic_drop_preview(state, id, pointer_start, point)
                 .map(|rect| (id, rect));
         };
         let work = self
