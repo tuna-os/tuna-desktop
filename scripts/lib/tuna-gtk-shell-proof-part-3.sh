@@ -1594,6 +1594,30 @@ xdotool key super+shift+Left
 sleep 1
 moved_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
 [ "$moved_x" -lt "$probe_x" ] || fail G-SCROLL-COLUMNS "Super+Shift+Left did not move the column"
+# niri's move-column-to-last and -first (#2019): the focused column ends
+# right, then left, of every other one, and keeps the focus. Super+Shift+Right
+# then takes it back to the order the gates below expect.
+COLUMN_ORDER='(.active_workspace as $ws | [.windows[] | select(.workspace == $ws) | {id, x: .rect[0]}] | sort_by(.x) | map(.id))'
+column_order() { jq -c "$COLUMN_ORDER" "$CSTATE"; }
+# Move the focused column right, a slot at a time, back to order $1.
+restore_columns() {
+    for _ in 1 2 3 4 5 6 7 8; do
+        order_now="$(column_order)"
+        [ "$order_now" != "$1" ] || return 0
+        xdotool key super+shift+Right
+        cstate "$COLUMN_ORDER != $order_now" "column moved right" 5 || return 1
+    done
+    [ "$(column_order)" = "$1" ]
+}
+order_before="$(column_order)"
+xdotool key super+ctrl+End
+cstate ".focused == $scroll_probe and ${COLUMN_ORDER}[-1] == $scroll_probe" "column moved last" ||
+    fail G-SCROLL-COLUMNS "Super+Ctrl+End did not move the column to the last place"
+xdotool key super+ctrl+Home
+cstate ".focused == $scroll_probe and ${COLUMN_ORDER}[0] == $scroll_probe" "column moved first" ||
+    fail G-SCROLL-COLUMNS "Super+Ctrl+Home did not move the column to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-COLUMNS "the columns did not return to $order_before (now $(column_order))"
 # Plain scrolling is the client's in scroll mode, as in niri: the strip
 # and focus stay put. Only niri's Super wheel binds act on the strip.
 wheel_before="$(jq .strip_offset "$CSTATE")"
@@ -1620,7 +1644,18 @@ xdotool keydown super keydown shift click 5 keyup shift keyup super
 cstate ".focused != $left_focus and (.focused_rect[0] + .strip_offset) > $left_abs" "Super+Shift+wheel down" ||
     fail G-SCROLL-WHEEL "Super+Shift+wheel down did not focus a column to the right (focus was $left_focus at $left_abs, now $(jq -c '[.focused, .focused_rect[0], .strip_offset]' "$CSTATE"))"
 strip_whole "wheel-focused column whole after down" || fail G-SCROLL-WHEEL "the view did not follow the wheel focus to the right"
-pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel up focuses a column to the left ($wheel_focus to $left_focus) and down one to the right, without changing membership"
+# With Ctrl the same wheel moves the focused column instead (#2019). One
+# nested click may move it several slots, so Super+Shift+Right then takes it
+# back to its place for the gates below.
+ctrl_focus="$(jq .focused "$CSTATE")"
+ctrl_abs="$(jq '.focused_rect[0] + .strip_offset' "$CSTATE")"
+order_before="$(column_order)"
+xdotool keydown super keydown ctrl keydown shift click 4 keyup shift keyup ctrl keyup super
+cstate ".focused == $ctrl_focus and (.focused_rect[0] + .strip_offset) < $ctrl_abs" "Super+Ctrl+Shift+wheel up" ||
+    fail G-SCROLL-WHEEL "Super+Ctrl+Shift+wheel up did not move the focused column left"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WHEEL "the columns did not return to $order_before (now $(column_order))"
+pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel up focuses a column to the left ($wheel_focus to $left_focus) and down one to the right, without changing membership; with Ctrl the wheel moves the column"
 # niri's three-finger swipe in scroll mode (#1648), through the real
 # gesture handler with synthetic phases (natural scrolling, GNOME's
 # default): sideways moves the view with the fingers, then snaps to a
@@ -2026,7 +2061,7 @@ pass G-SCROLL-DIALOG "a GTK alert and file chooser float over their parent in th
 kill "$SCROLL_PROBE_PID" 2>/dev/null || true
 SCROLL_PROBE_PID=""
 cstate ".windows | length == $scroll_count" "scroll column closed" || fail G-SCROLL-COLUMNS "column did not close"
-pass G-SCROLL-COLUMNS "new columns insert right of focus, move with Super+Shift+Left and close"
+pass G-SCROLL-COLUMNS "new columns insert right of focus, move with Super+Shift+Left, go to either end with Super+Ctrl+Home and End, and close"
 xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating again" || fail G-SCROLL "Super+Shift+T did not leave scroll mode"
 pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus, the focus mark, presets and focus moves"
