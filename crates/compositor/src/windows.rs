@@ -130,6 +130,9 @@ struct ManagedWindow {
     /// This window's height inside its strip column (niri
     /// `WindowHeight`). Automatic, a window alone in its column fills it.
     strip_height: TileHeight,
+    /// Whether another window shared the column when `strip_height` was
+    /// last settled ([`WindowManager::settle_strip_heights`]).
+    strip_shared: bool,
     /// The last pointer press that asked to resize this strip window (its
     /// event time and xdg edges): a second one soon after is a double
     /// click.
@@ -3189,6 +3192,7 @@ impl WindowManager {
                 restore: None,
                 strip_column,
                 strip_height: TileHeight::AUTO,
+                strip_shared: false,
                 resize_click: None,
                 unplaced,
                 client_size: None,
@@ -3817,6 +3821,7 @@ impl WindowManager {
                 restore: None,
                 strip_column,
                 strip_height: TileHeight::AUTO,
+                strip_shared: false,
                 resize_click: None,
                 unplaced: false,
                 client_size: None,
@@ -4407,7 +4412,6 @@ impl WindowManager {
                         .get(parent)
                         .is_some_and(|window| window.surface.alive())
             });
-        let column = self.windows.get(&id).map(|window| window.strip_column);
         self.partial_maximized.remove(&id);
         for hidden in self.showing_desktop.values_mut() {
             hidden.retain(|w| *w != id);
@@ -4431,9 +4435,7 @@ impl WindowManager {
         }
         self.stacking.retain(|other| *other != id);
         self.scroll_dialogs.remove(&id);
-        if let Some(column) = column {
-            self.settle_strip_column(column);
-        }
+        self.settle_strip_columns();
         self.focus_history.retain(|other| *other != id);
         self.icon_geometries.remove(&id);
         // An unmanaged window drops its auto-raise and pointer-rest check,
@@ -5754,8 +5756,7 @@ impl WindowManager {
 
     /// The height a window alone in its column takes when asked for
     /// `height`, in a column `full` high. At full height it is automatic
-    /// again, so it follows the work area and shares evenly with a window
-    /// that joins it.
+    /// again, so it follows the work area.
     fn lone_tile_height(height: i32, full: i32) -> TileHeight {
         if height >= full {
             TileHeight::AUTO
@@ -6860,7 +6861,7 @@ impl WindowManager {
         // Any other press focuses and is delivered, raising only when
         // unmodified with raise-on-click. The strip uses the same modifier
         // and buttons; its resize grab changes the column width, or a
-        // window's height inside a shared column (niri's Mod+drag resize).
+        // window's height inside its column (niri's Mod+drag resize).
         let mut press_raise = self.focus_policy.raise_on_click;
         if pressed && !self.overview_open && !strip_owned {
             let pos = self.pointer_pos;
@@ -10242,8 +10243,6 @@ impl WindowManager {
     /// Rewrite `workspace`'s strip as `columns` (id, members top to
     /// bottom): window membership plus the stacking slots that order the
     /// columns. The windows must be exactly the strip's current ones.
-    /// A window that becomes alone in its column goes back to full height;
-    /// one that already was keeps the height it has.
     fn write_strip_columns(&mut self, workspace: u32, columns: Vec<(u64, Vec<u64>)>) -> bool {
         let members: HashSet<u64> = self
             .strip_columns_on(workspace)
@@ -10271,21 +10270,13 @@ impl WindowManager {
         if current != next {
             return false;
         }
-        let before = self.strip_columns_on(workspace);
         for (index, id) in positions.into_iter().zip(flat) {
             self.stacking[index] = id;
         }
         for (column, members) in &columns {
-            let newly_alone = members.len() == 1
-                && !before
-                    .iter()
-                    .any(|(old, was)| old == column && was == members);
             for id in members {
                 if let Some(window) = self.windows.get_mut(id) {
                     window.strip_column = *column;
-                    if newly_alone {
-                        window.strip_height = TileHeight::AUTO;
-                    }
                 }
             }
         }
@@ -11036,6 +11027,9 @@ impl WindowManager {
             && layout == WindowLayout::Strip;
         if layout == WindowLayout::Strip {
             self.open_strip_column(state, id);
+            if let Some(workspace) = self.model.window(id).map(|entry| entry.workspace) {
+                self.settle_strip_heights(workspace);
+            }
         }
         self.settle(id);
         // No output, no work area to fit: the window keeps its geometry
@@ -11357,25 +11351,49 @@ impl WindowManager {
             let column = self.split_strip_column(own);
             if let Some(window) = self.windows.get_mut(&id) {
                 window.strip_column = column;
-                window.strip_height = TileHeight::AUTO;
             }
-            self.settle_strip_column(own);
+            self.settle_strip_columns();
         }
     }
 
-    /// After a member left column `column`: a lone survivor is full height
-    /// again, and a column nobody belongs to forgets its width.
-    fn settle_strip_column(&mut self, column: u64) {
-        let members: Vec<u64> = self
-            .windows
-            .iter()
-            .filter(|(_, window)| window.strip_column == column)
-            .map(|(id, _)| *id)
-            .collect();
-        if let [only] = members.as_slice() {
-            self.set_strip_height(*only, TileHeight::AUTO);
+    /// After a window left its column: settle the heights of those that
+    /// remain, and forget the width of a column nobody belongs to.
+    fn settle_strip_columns(&mut self) {
+        for workspace in self.model.workspaces().to_vec() {
+            self.settle_strip_heights(workspace);
         }
         self.retain_strip_widths();
+    }
+
+    /// A window's height is automatic again once it goes from sharing its
+    /// column to being alone in it, or back, whatever moved, closed or
+    /// floated the others: a height chosen among others leaves no hole
+    /// under a lone window, and one chosen alone no sliver for a window
+    /// that joins. Only scroll mode knows which windows are in a column,
+    /// so GNOME mode leaves this to the next strip layout.
+    fn settle_strip_heights(&mut self, workspace: u32) {
+        if self.mode != SessionMode::Scroll {
+            return;
+        }
+        for (_, members) in self.strip_columns_on(workspace) {
+            let shared = members.len() > 1;
+            for id in members {
+                let Some(window) = self.windows.get_mut(&id) else {
+                    continue;
+                };
+                if window.strip_shared == shared {
+                    continue;
+                }
+                window.strip_shared = shared;
+                window.strip_height = TileHeight::AUTO;
+                // Nor does canceling a resize bring the old height back.
+                for (resized, height) in &mut self.strip_resize_heights {
+                    if *resized == id {
+                        *height = TileHeight::AUTO;
+                    }
+                }
+            }
+        }
     }
 
     /// Grace lease for a workspace the user just switched away from:

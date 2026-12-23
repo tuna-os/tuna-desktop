@@ -4427,6 +4427,11 @@ fn super_ctrl_wheel_moves_a_dialogs_column_to_its_parents_workspace() {
     assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
     chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
     assert!(f.manager.geometry(c).unwrap().size.h < full_height);
+    // C's own height goes with the column it shared.
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, c), 284);
+    assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
 
     super_ctrl_wheel(&mut f, -120.0, 7000);
     assert_eq!(f.manager.model().active_workspace(), 0);
@@ -9581,6 +9586,167 @@ fn strip_lone_window_height_survives_moves_until_the_column_is_shared() {
     chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
     chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
     assert_eq!((height_of(&f, id_c), height_of(&f, id_a)), (736, 736));
+}
+
+/// A window of alpha's client in A's column, below A: (its id, its
+/// surface, xdg surface and toplevel), without a parent.
+fn share_with_a(f: &mut ThreeFixture, title: &str) -> (u64, WlSurface, XdgSurface, XdgToplevel) {
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let window = map_strip_dialog(f, title);
+    set_parent_a(f, &window.3, false);
+    assert_eq!(f.manager.window_layout(window.0), Some(WindowLayout::Strip));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    window
+}
+
+/// Make `top` a dialog of A, or a window of its own.
+fn set_parent_a(f: &mut ThreeFixture, top: &XdgToplevel, dialog: bool) {
+    top.set_parent(f.client_a.toplevel.as_ref().filter(|_| dialog));
+    sync_three(f);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+fn close_window(f: &mut ThreeFixture, window: (u64, WlSurface, XdgSurface, XdgToplevel)) {
+    window.3.destroy();
+    window.2.destroy();
+    window.1.destroy();
+    sync_three(f);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.window_layout(window.0), None);
+}
+
+/// A window whose column partner becomes its floating dialog is alone, so
+/// full height; the height it is then given is its own, whatever the
+/// dialog does.
+#[test]
+fn strip_window_left_alone_by_a_new_dialog_is_full_height() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = strip3();
+    let id_a = f.id_a;
+    let other = share_with_a(&mut f, "partner");
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!((height_of(&f, id_a), height_of(&f, other.0)), (284, 436));
+    set_parent_a(&mut f, &other.3, true);
+    assert_eq!(
+        f.manager.window_layout(other.0),
+        Some(WindowLayout::Floating)
+    );
+    assert_eq!(height_of(&f, id_a), 736);
+
+    // Back in the column, and out of it during a resize: the resize ends
+    // without bringing the shared height back.
+    set_parent_a(&mut f, &other.3, false);
+    chord3(&mut f, &SHORTER_CHORD);
+    assert!(height_of(&f, id_a) < 360);
+    client_resize(&mut f, id_a, (100, 40), ResizeEdge::Bottom);
+    assert!(f.manager.grab_active());
+    set_parent_a(&mut f, &other.3, true);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 736);
+
+    // The dialog closing changes no column.
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, id_a), 660);
+    close_window(&mut f, other);
+    assert_eq!(height_of(&f, id_a), 660);
+}
+
+/// A dialog that was a window of the column does not count as one when
+/// the last other window closes or moves to another workspace.
+#[test]
+fn strip_window_left_alone_with_its_dialog_is_full_height() {
+    for close in [true, false] {
+        let mut f = strip3();
+        let id_a = f.id_a;
+        let dialog = share_with_a(&mut f, "dialog");
+        let other = share_with_a(&mut f, "partner");
+        chord3(&mut f, &SHORTER_CHORD);
+        set_parent_a(&mut f, &dialog.3, true);
+        // Two windows left: A keeps its height among them.
+        let shared = height_of(&f, id_a);
+        assert_eq!(shared + height_of(&f, other.0) + 16, 736);
+        assert!(shared < 360);
+        if close {
+            close_window(&mut f, other);
+        } else {
+            f.manager.focus(&mut f.comp.state, Some(other.0));
+            assert!(f.manager.move_to_workspace(&mut f.comp.state, other.0, 1));
+            f.manager.reconcile(&mut f.comp.state);
+        }
+        assert_eq!(height_of(&f, id_a), 736, "close: {close}");
+    }
+}
+
+/// A window joining a shortened lone one shares the column evenly with
+/// it, however it joins, and is never told a sliver of a size.
+#[test]
+fn strip_window_joining_a_shortened_one_shares_evenly() {
+    let mut f = strip3();
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    drag_bottom(&mut f, id_a, -20.0);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 716);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (360, 360));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+
+    // B joining from its side with Super+Shift+[.
+    drag_bottom(&mut f, id_a, -20.0);
+    drop_edge(&mut f);
+    f.manager.focus(&mut f.comp.state, Some(id_b));
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (360, 360));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+
+    // A window opening below.
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    drag_bottom(&mut f, id_a, -20.0);
+    drop_edge(&mut f);
+    f.manager
+        .set_open_window_position(OpenWindowPosition::Below);
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+    let id_d = f.manager.model().focused().unwrap();
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_d)), (360, 360));
+    assert!(client
+        .configure_sizes
+        .iter()
+        .all(|(_, h)| *h == 0 || *h >= 360));
+    // The first height it is given there holds.
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_d)), (436, 284));
+}
+
+/// Leaving scroll mode and coming back keeps a lone window's height, and
+/// drops that of a window whose column partner closed meanwhile.
+#[test]
+fn strip_heights_across_a_mode_round_trip() {
+    let mut f = strip3();
+    let id_a = f.id_a;
+    let other = share_with_a(&mut f, "partner");
+    chord3(&mut f, &SHORTER_CHORD);
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    close_window(&mut f, other);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(height_of(&f, id_a), 736);
+
+    // A's dialog, once in its column, is no partner in GNOME mode either.
+    let dialog = share_with_a(&mut f, "dialog");
+    set_parent_a(&mut f, &dialog.3, true);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, id_a), 660);
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    close_window(&mut f, dialog);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(height_of(&f, id_a), 660);
 }
 
 /// Tabs share the full column height whatever height their first window

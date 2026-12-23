@@ -274,7 +274,8 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
   nothing (`interactive_resize_update`), so a window alone in its column
   shortens from the bottom only. It keeps that height while its column moves,
   and is full height again once dragged back there, reset, or left alone by
-  the windows it shared a column with. The strip
+  the windows it shared a column with, also when the last of them becomes its
+  dialog. A window that joins it gets an even share of the column. The strip
   keeps GNOME's modifier and buttons rather than niri's fixed Mod+RMB, so
   the two modes agree. Two such pointer presses on one window within 400ms
   are a double click, as in niri, counting the edges both share: a left or
@@ -292,7 +293,9 @@ keeps its slot until the drop instead of leaving the layout, so both sides of th
 name it; dialogs cannot
 be moved or resized by pointer in scroll mode and fixed-size windows without
 a parent still take a column (niri floats both kinds and lets them be
-dragged); interactive sizes floor at 120×80px; tabbed columns have no
+dragged); interactive sizes floor at 120×80px; a shortened lone window
+does not keep its height when another joins its column (niri keeps it and gives
+the newcomer what is left, which can be a sliver); tabbed columns have no
 `default-column-display` or `tab-indicator` options, and a strip without gaps
 draws no tab indicator.
 
@@ -342,7 +345,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Wheel | plain scrolling to the client; Mod+wheel binds | same | [#1652](https://github.com/tuna-os/tuna-desktop/issues/1652) |
 | Column widths | Mod+R / Mod+Shift+R presets, Mod+F full width, Mod+Minus/Equal ±10%, Mod+Ctrl+F expand, double click on a side edge toggles full width | presets, Super+F, Super+Minus/Equal, Super+Ctrl+F, double click on a side edge toggles full width | done |
 | Window heights | Mod+Ctrl+Shift+R presets, Mod+Ctrl+R reset, Mod+Shift+Minus/Equal, double-click edge resets | Super+Ctrl+Shift+R presets, Super+Ctrl+R reset, Super+Shift+Minus/Equal, pointer resize, double-click edge resets | done |
-| Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C, Super+Ctrl+C, clamped to the strip's ends; `center-focused-column` as a setting; no `always-center-single-column` | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666), [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
+| Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C, Super+Ctrl+C, clamped to the strip's ends; `center-focused-column` as a setting; no `always-center-single-column` | [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
 | Layout options | presets, default width, gaps, struts, focus-follows-mouse `max-scroll-amount` | presets, default width, gaps, struts (`strut-left`, `-right`, `-top`, `-bottom`; no negative values) and `focus-follows-mouse-max-scroll` (with GNOME's sloppy or mouse `focus-mode`; 0 by default) in `org.tuna.shell.strip` | done |
 | Windowed fullscreen | `toggle-windowed-fullscreen` | Super+Ctrl+Shift+F keeps the column and tells its client it is fullscreen (`G-SCROLL-WINDOWED-FULLSCREEN`) | done |
 | Consume / expel | Mod+[ / Mod+], Mod+, / Mod+. | same | done |
