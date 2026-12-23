@@ -161,8 +161,31 @@ class ReadinessVerdict(FakeGuestCase):
         self.assertEqual(desktop._uncertain['guest_exec_state'], 'known')
         self.assertIn(desktop._uncertain['pending_guest_pid'], guest.children)
         self.assertEqual(list(self.out.glob('*-failed-ime-ready.json')), [])
-        with self.assertRaisesRegex(RuntimeError, 'VM retirement required'):
-            desktop.guest('desktop', 'state')
+        starts = len(guest.starts)
+        for _ in range(2):  # every later action, naming the first failure
+            with self.assertRaises(RuntimeError) as refused:
+                desktop.guest('desktop', 'state', actor='later-argument')
+            self.assertEqual(str(refused.exception),
+                             'previous owned guest-exec child retirement unconfirmed; VM retirement required'
+                             '; first failure: desktop ime-state: TimeoutError (guest_exec_state known): '
+                             + desktop._uncertain['message'])
+        self.assertEqual(len(guest.starts), starts)
+
+    def test_refusal_bounds_the_first_cause_and_omits_arguments(self):
+        desktop = self.desktop(FakeGuest(self.clock, runtime=1))
+        agent = mock.Mock(guest_exec_state='unknown', pending_guest_pid=None)
+        agent.run.side_effect = TimeoutError('line one\n  line two ' + 'y' * 500)
+        desktop._agent_factory = lambda deadline: agent
+        for call, name in ((lambda: desktop.guest('media', 'camera', secret='argument-value'), 'media camera'),
+                           (lambda: desktop._execute('lock', (), 'lifecycle-lock', {'action': 'lock'}), 'lock')):
+            desktop._uncertain = None
+            with self.assertRaises(TimeoutError):
+                call()
+            with self.assertRaises(RuntimeError) as refused:
+                desktop.guest('desktop', 'state')
+            cause = str(refused.exception).partition('; first failure: ')[2]
+            head = name + ': TimeoutError (guest_exec_state unknown): '
+            self.assertEqual(cause, head + ('line one line two ' + 'y' * 500)[:200])
 
     def test_timeout_with_budget_left_is_not_a_readiness_verdict(self):
         desktop = self.desktop(FakeGuest(self.clock, runtime=1))

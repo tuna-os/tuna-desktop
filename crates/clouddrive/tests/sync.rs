@@ -12,7 +12,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use support::MockRemote;
-use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState};
+use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState, Overall, Status};
 use tuna_clouddrive::engine::EngineError;
 
 struct Fixture {
@@ -72,6 +72,11 @@ impl Fixture {
 
     fn state(&self, path: &str) -> ItemState {
         self.drive.state(path).unwrap()
+    }
+
+    fn status(&self) -> (Overall, usize) {
+        let Status { state, files } = self.drive.status();
+        (state, files)
     }
 
     fn pin(&self, path: &str) -> Result<(), DriveError> {
@@ -920,4 +925,156 @@ fn a_new_file_below_a_web_only_item_is_not_uploaded() {
     );
     assert_eq!(f.remote.paths(), ["a.gdoc"]);
     assert_eq!(f.read("a.gdoc/new.txt"), "mine");
+}
+
+#[test]
+fn a_paused_sync_transfers_nothing_and_the_next_one_catches_up() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    f.pin("a.txt").unwrap();
+    f.remote.write("a.txt", "two");
+    f.refresh();
+    f.write("new.txt", "mine");
+    f.drive.set_paused(true);
+    assert_eq!(f.status(), (Overall::Paused, 1));
+    // Not even contacted: a failing service is not noticed.
+    f.remote.set_failure(Some("quota"));
+    f.events();
+    let report = f.drive.sync(&|event| f.record(event)).unwrap();
+    assert!(report.paused);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(f.events(), []);
+    f.remote.set_failure(None);
+    assert_eq!(f.read("a.txt"), "one");
+    assert_eq!(f.remote.paths(), ["a.txt"]);
+
+    // Resuming starts nothing by itself.
+    f.drive.set_paused(false);
+    assert_eq!(f.status(), (Overall::Syncing, 1));
+    assert_eq!(f.read("a.txt"), "one");
+    let report = f.drive.sync(&|_| {}).unwrap();
+    assert!(!report.paused);
+    assert_eq!(f.read("a.txt"), "two");
+    assert_eq!(f.remote.read("new.txt").unwrap(), "mine");
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
+}
+
+#[test]
+fn a_pause_during_a_sync_stops_before_the_next_file() {
+    let f = Fixture::new(&[("a.txt", "one"), ("b.txt", "one")]);
+    f.pin("a.txt").unwrap();
+    f.pin("b.txt").unwrap();
+    f.remote.write("a.txt", "two");
+    f.remote.write("b.txt", "two");
+    let drive = Arc::new(f.drive);
+    let during = drive.clone();
+    f.remote.during_next_fetch(move || during.set_paused(true));
+    let report = drive.sync(&|_| {}).unwrap();
+    assert!(report.paused);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let read = |name| fs::read_to_string(f.dir.path().join("root").join(name)).unwrap();
+    assert_eq!((read("a.txt"), read("b.txt")), ("two".into(), "one".into()));
+    let status = drive.status();
+    assert_eq!((status.state, status.files), (Overall::Paused, 1));
+
+    drive.set_paused(false);
+    assert!(!drive.sync(&|_| {}).unwrap().paused);
+    assert_eq!(read("b.txt"), "two");
+}
+
+#[test]
+fn explicit_requests_work_while_paused() {
+    let f = Fixture::new(&[("a.txt", "one"), ("b.txt", "two")]);
+    f.drive.set_paused(true);
+    f.pin("a.txt").unwrap();
+    assert_eq!(f.read("a.txt"), "one");
+    drop(f.drive.open("b.txt", &|_| {}).unwrap());
+    assert_eq!(f.read("b.txt"), "two");
+    f.free("a.txt").unwrap();
+    assert_eq!(f.names(), ["b.txt"]);
+    assert_eq!(f.status(), (Overall::Paused, 0));
+}
+
+#[test]
+fn the_status_answers_during_a_transfer() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    let drive = Arc::new(f.drive);
+    let (send, answer) = mpsc::channel();
+    let during = drive.clone();
+    f.remote.during_next_fetch(move || {
+        let (done, wait) = mpsc::channel();
+        std::thread::spawn(move || done.send(during.status()).unwrap());
+        send.send(wait.recv_timeout(Duration::from_secs(10)))
+            .unwrap();
+    });
+    drive.pin("a.txt", &|_| {}).unwrap();
+    let status = answer.recv().unwrap().unwrap();
+    assert_eq!((status.state, status.files), (Overall::Syncing, 1));
+    assert_eq!(drive.status().state, Overall::UpToDate);
+}
+
+#[test]
+fn the_status_tells_errors_and_offline_until_they_are_over() {
+    let f = Fixture::new(&[("a.txt", "one"), ("b.txt", "two")]);
+    f.pin("a.txt").unwrap();
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
+
+    // Offline, with a change still waiting.
+    f.remote.write("a.txt", "newer");
+    f.refresh();
+    f.remote.set_offline(true);
+    assert!(f.drive.sync(&|_| {}).is_err());
+    assert_eq!(f.status(), (Overall::Offline, 1));
+    f.remote.set_offline(false);
+    f.sync();
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
+
+    // A listing that fails, which no file's state shows. Being offline
+    // afterwards replaces it, and a listing that works ends both.
+    f.remote.set_failure(Some("quota"));
+    assert!(f.drive.refresh(&|_| {}).is_err());
+    assert_eq!(f.status(), (Overall::Error, 0));
+    f.remote.set_failure(None);
+    f.remote.set_offline(true);
+    assert!(f.drive.refresh(&|_| {}).is_err());
+    assert_eq!(f.status(), (Overall::Offline, 0));
+    f.remote.set_offline(false);
+    f.refresh();
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
+
+    // One file that fails, until it works.
+    f.remote.set_failure(Some("quota"));
+    assert!(f.pin("b.txt").is_err());
+    assert_eq!(f.status(), (Overall::Error, 0));
+    // An error comes before offline, and a pause before both.
+    f.remote.set_offline(true);
+    assert!(f.pin("a.txt").is_err());
+    assert_eq!(f.status(), (Overall::Error, 0));
+    f.drive.set_paused(true);
+    assert_eq!(f.status(), (Overall::Paused, 0));
+    f.drive.set_paused(false);
+    f.remote.set_offline(false);
+    f.remote.set_failure(None);
+    f.pin("b.txt").unwrap();
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
+}
+
+/// Such a file has no record, so no state of its own to show it.
+#[test]
+fn a_new_file_that_cannot_be_uploaded_is_an_error_in_the_status() {
+    let f = Fixture::new(&[]);
+    f.write("new.txt", "mine");
+    let remote = f.remote.clone();
+    f.remote
+        .during_next_revision(move || remote.set_failure(Some("quota")));
+    assert_eq!(f.drive.sync(&|_| {}).unwrap().failed.len(), 1);
+    assert_eq!(f.status(), (Overall::Error, 0));
+    f.remote.set_failure(None);
+
+    // A sync cut short before the file does not take the error back.
+    f.drive.set_paused(true);
+    assert!(f.drive.sync(&|_| {}).unwrap().paused);
+    f.drive.set_paused(false);
+    assert_eq!(f.status(), (Overall::Error, 0));
+    f.sync();
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
 }

@@ -14871,6 +14871,49 @@ fn mosaic_snaps_without_motion() {
     }
 }
 
+/// The state file tells a spring from a snap (#2035): `drawn` has where
+/// each window still on its way is, `spring_frames` counts the frames that
+/// left one there. Without motion neither changes.
+#[test]
+fn mosaic_state_reports_the_springs() {
+    let state = |f: &Fixture| {
+        let summary = f.manager.mosaic_summary();
+        let frames = summary["spring_frames"].as_u64().expect("a frame count");
+        (summary["drawn"].clone(), frames)
+    };
+    let mut f = mosaic_row();
+    let at_rest = serde_json::json!({});
+    assert_eq!(state(&f), (at_rest.clone(), 0));
+
+    assert!(f.manager.resize_window(f.id_b, 400, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    let start = drawn(&f, f.id_a);
+    assert_ne!(f.manager.geometry(f.id_a), Some(start));
+    for (frame, dt) in [0.0, 0.05].into_iter().enumerate() {
+        assert!(f.manager.step_mosaic(dt));
+        let (drawn_at, frames) = state(&f);
+        let r = drawn(&f, f.id_a);
+        assert_eq!(
+            drawn_at[f.id_a.to_string()],
+            serde_json::json!([r.loc.x, r.loc.y, r.size.w, r.size.h])
+        );
+        assert_eq!(frames, frame as u64 + 1);
+    }
+    assert_ne!(drawn(&f, f.id_a), start);
+
+    mosaic_land(&mut f);
+    let (drawn_at, landed) = state(&f);
+    assert_eq!(drawn_at, at_rest);
+    assert!(landed > 2);
+
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(state(&f), (at_rest.clone(), landed));
+    assert!(!f.manager.step_mosaic(0.05));
+    assert_eq!(state(&f), (at_rest, landed));
+}
+
 /// A window hidden on its way lands (#2035): nothing unseen keeps the
 /// frame loop awake, and it comes back in its place.
 #[test]
@@ -19261,6 +19304,268 @@ fn strip_animation_settings_leave_settled_columns_at_rest_while_a_client_drag_sc
     assert_eq!(ids.map(|id| f.manager.geometry(id)), scrolled);
 }
 
+/// Scroll mode at rest at the strip's start, 632 px from its end, with
+/// alpha focused and the default `drift-speed`: 2 px/ms, so the 160 px step
+/// takes 80 ms.
+fn drift_fixture() -> ThreeFixture {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    f
+}
+
+/// Press Super and `keycode`, and draw the first frame, which only starts
+/// the clock however long ago the last one was.
+fn hold_drift(f: &mut ThreeFixture, keycode: u32) {
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, keycode);
+    f.manager.step_strip_view_with_pointer_dt(0.0, 60.0);
+}
+
+/// Draw `frames` frames, 10 ms each.
+fn drift_frames(f: &mut ThreeFixture, frames: u32) {
+    for _ in 0..frames {
+        f.manager.step_strip_view(0.01);
+    }
+}
+
+fn assert_offset(f: &ThreeFixture, due: f64) {
+    let offset = f.manager.strip_offset();
+    assert!((offset - due).abs() < 1e-6, "{offset}, not {due}");
+}
+
+/// The view settles where it is and then asks for no more frames.
+fn assert_drift_over(f: &mut ThreeFixture) {
+    let offset = f.manager.strip_offset();
+    let mut frames = 0;
+    while f.manager.step_strip_view(0.01) {
+        frames += 1;
+        assert!(frames < 200, "frames keep coming");
+    }
+    assert_eq!(f.manager.strip_offset(), offset);
+    assert_eq!(f.manager.strip_view(), offset);
+    assert!(!f.manager.strip_animating());
+}
+
+#[test]
+fn strip_animation_settings_drift_tap_moves_one_eighth() {
+    let mut f = drift_fixture();
+    for (keycode, due) in [
+        (RIGHT_BRACE_KEYCODE, 160.0),
+        (RIGHT_BRACE_KEYCODE, 320.0),
+        (LEFT_BRACE_KEYCODE, 160.0),
+    ] {
+        hold_drift(&mut f, keycode);
+        drift_frames(&mut f, 7);
+        release(&mut f.manager, &mut f.comp, keycode);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        assert_drift_over(&mut f);
+        assert_offset(&f, due);
+        assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    }
+}
+
+#[test]
+fn strip_animation_settings_drift_hold_slides_at_the_set_speed_until_release() {
+    let mut f = drift_fixture();
+    f.manager.set_animation_settings(animation_settings(|keys| {
+        keys.view_movement = "easing duration-ms=100 curve=linear".into();
+    }));
+    hold_drift(&mut f, RIGHT_BRACE_KEYCODE);
+    assert_offset(&f, 160.0);
+    for step in 1..=20 {
+        // GNOME's slow-down factor stretches animations, not the drift.
+        assert!(f.manager.strip_animating());
+        assert!(f.manager.step_strip_view_with_pointer_dt(0.005, 0.01));
+        let at = f64::from(step) * 10.0;
+        let due = 160.0 + (at - 80.0).max(0.0) * 2.0;
+        assert_offset(&f, due);
+        // The step's own animation runs on under the drift: it neither
+        // jumps nor starts over.
+        let left = 160.0 * (1.0 - at / 200.0);
+        let view = f.manager.strip_view();
+        assert!((view - (due - left)).abs() < 1e-6, "{at} ms: {view}");
+    }
+    assert_offset(&f, 400.0);
+    release(&mut f.manager, &mut f.comp, RIGHT_BRACE_KEYCODE);
+    assert_drift_over(&mut f);
+    assert_offset(&f, 400.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    // Windows are where laying out puts them.
+    let ids = [f.id_a, f.id_b, f.id_c];
+    let slid = ids.map(|id| f.manager.geometry(id));
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 1e-9));
+    assert_eq!(ids.map(|id| f.manager.geometry(id)), slid);
+
+    // Super is still down: the other key drifts back. A late frame counts
+    // as 50 ms at most.
+    press(&mut f.manager, &mut f.comp, LEFT_BRACE_KEYCODE);
+    f.manager.step_strip_view(60.0);
+    assert_offset(&f, 240.0);
+    f.manager.step_strip_view(60.0);
+    f.manager.step_strip_view(60.0);
+    assert_offset(&f, 200.0);
+}
+
+#[test]
+fn strip_animation_settings_drift_stops_at_the_strips_ends() {
+    let mut f = drift_fixture();
+    for (keycode, end) in [(RIGHT_BRACE_KEYCODE, 632.0), (LEFT_BRACE_KEYCODE, 0.0)] {
+        hold_drift(&mut f, keycode);
+        drift_frames(&mut f, 100);
+        assert_eq!(f.manager.strip_offset(), end);
+        // Still held, but there is nowhere left to go.
+        assert_drift_over(&mut f);
+        // Nor does pressing it again there wait for anything.
+        release(&mut f.manager, &mut f.comp, keycode);
+        press(&mut f.manager, &mut f.comp, keycode);
+        assert!(!f.manager.strip_animating());
+        assert!(!f.manager.step_strip_view(0.01));
+        release(&mut f.manager, &mut f.comp, keycode);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    }
+}
+
+#[test]
+fn strip_animation_settings_drift_is_one_step_at_speed_zero_or_without_motion() {
+    for motion in [true, false] {
+        let mut f = drift_fixture();
+        if motion {
+            f.manager.set_strip_drift_speed(0);
+        } else {
+            f.manager.set_motion_allowed(false);
+        }
+        hold_drift(&mut f, RIGHT_BRACE_KEYCODE);
+        drift_frames(&mut f, 100);
+        assert_drift_over(&mut f);
+        assert_offset(&f, 160.0);
+    }
+    // Turned off under a held key, motion ends the drift for good.
+    let mut f = drift_fixture();
+    hold_drift(&mut f, RIGHT_BRACE_KEYCODE);
+    drift_frames(&mut f, 10);
+    assert_offset(&f, 200.0);
+    f.manager.set_motion_allowed(false);
+    assert!(!f.manager.strip_animating());
+    f.manager.set_motion_allowed(true);
+    drift_frames(&mut f, 10);
+    assert_offset(&f, 200.0);
+}
+
+#[test]
+fn strip_animation_settings_drift_speed_applies_live() {
+    let mut f = drift_fixture();
+    // At 4 px/ms the step takes 40 ms.
+    f.manager.set_strip_drift_speed(4);
+    hold_drift(&mut f, RIGHT_BRACE_KEYCODE);
+    drift_frames(&mut f, 5);
+    assert_offset(&f, 200.0);
+    // Under way, a new speed takes over from the next frame.
+    f.manager.set_strip_drift_speed(1);
+    drift_frames(&mut f, 12);
+    let slower = f.manager.strip_offset();
+    f.manager.set_strip_drift_speed(8);
+    drift_frames(&mut f, 1);
+    assert_offset(&f, slower + 80.0);
+    f.manager.set_strip_drift_speed(0);
+    drift_frames(&mut f, 1);
+    assert_drift_over(&mut f);
+    assert_offset(&f, slower + 80.0);
+}
+
+#[test]
+fn strip_animation_settings_drift_ends_with_whatever_takes_over() {
+    type Stop = (&'static str, fn(&mut ThreeFixture));
+    let stops: [Stop; 12] = [
+        ("Super released first", |f| {
+            release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        }),
+        ("released on the lock screen", |f| {
+            f.manager.note_modifiers(&ManagerInput::Key {
+                keycode: RIGHT_BRACE_KEYCODE,
+                pressed: false,
+                time: 5001,
+            });
+        }),
+        ("a consumed release", |f| {
+            f.manager.discard_key_input(
+                &mut f.comp.state,
+                &ManagerInput::Key {
+                    keycode: RIGHT_BRACE_KEYCODE,
+                    pressed: false,
+                    time: 5001,
+                },
+            );
+        }),
+        ("another scroll chord", |f| {
+            press(&mut f.manager, &mut f.comp, R_KEYCODE);
+            release(&mut f.manager, &mut f.comp, R_KEYCODE);
+        }),
+        ("a workspace switch and back", |f| {
+            assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+            assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+        }),
+        ("the overview", |f| {
+            f.manager.set_overview_open(true);
+            f.manager.set_overview_open(false);
+        }),
+        ("the lock", |f| {
+            f.manager.hold_lock_focus(&mut f.comp.state, None);
+            f.manager.unlock_input(&mut f.comp.state);
+        }),
+        ("leaving scroll mode", |f| {
+            assert!(f.manager.set_scroll(&mut f.comp.state, false));
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        }),
+        ("a pointer press", |f| {
+            f.manager.on_input(
+                &mut f.comp.state,
+                ManagerInput::Button {
+                    button: 0x110,
+                    pressed: true,
+                    time: 5002,
+                },
+            );
+        }),
+        ("a touch", |f| {
+            f.manager.on_input(
+                &mut f.comp.state,
+                ManagerInput::TouchDown {
+                    slot: 0,
+                    pos: (640.0, 400.0).into(),
+                    time: 5002,
+                },
+            );
+        }),
+        ("a strip swipe", |f| {
+            assert!(f
+                .manager
+                .strip_swipe_begin(&mut f.comp.state, 5002, SwipeTuning::default()));
+        }),
+        ("a focus change", |f| {
+            assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+        }),
+    ];
+    for (name, stop) in stops {
+        let mut f = drift_fixture();
+        hold_drift(&mut f, RIGHT_BRACE_KEYCODE);
+        drift_frames(&mut f, 9);
+        assert_offset(&f, 180.0);
+        stop(&mut f);
+        let offset = f.manager.strip_offset();
+        let mut frames = 0;
+        while f.manager.step_strip_view(0.01) {
+            frames += 1;
+            assert!(frames < 200, "{name}: frames keep coming");
+        }
+        assert_eq!(f.manager.strip_offset(), offset, "{name}");
+        assert!(!f.manager.strip_animating(), "{name}");
+    }
+}
+
 /// Three columns in scroll mode, the middle one focused and still, with
 /// width presets a cycle can tell apart (#2002).
 fn strip_key_fixture() -> ThreeFixture {
@@ -19438,4 +19743,291 @@ fn strip_chords_match_the_keysym_under_the_held_modifiers() {
         &[SUPER_LEFT_KEYCODE, RIGHT_ALT_KEYCODE, DIGIT_8_KEYCODE],
     );
     assert_ne!(focused_width(&f), wider, "AltGr+8 types [");
+}
+
+/// Tap `keycode` with Super held and let go of Super.
+fn super_tap(f: &mut ThreeFixture, keycode: u32) {
+    chord3(f, &[SUPER_LEFT_KEYCODE, keycode]);
+}
+
+/// [`strip_key_fixture`] with alpha and beta sharing the first column,
+/// alpha focused, and gamma alone in the second.
+fn shared_strip_key_fixture() -> ThreeFixture {
+    let mut f = strip_key_fixture();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    super_tap(&mut f, I_KEYCODE);
+    let [a, b, c] = rects3(&f);
+    assert_eq!(a.loc.x, b.loc.x);
+    assert!(a.loc.y < b.loc.y && a.loc.x < c.loc.x);
+    f
+}
+
+const STRIP_J_KEYCODE: u32 = 36;
+const STRIP_K_KEYCODE: u32 = 37;
+
+/// niri's and PaperWM's further actions (#2002) are keys without a chord.
+#[test]
+fn further_strip_actions_have_no_chord_by_default() {
+    let mut f = strip_key_fixture();
+    for key in [
+        "focus-window-or-workspace-up",
+        "focus-window-or-workspace-down",
+        "swap-window-left",
+        "swap-window-right",
+        "focus-column-left-or-last",
+        "focus-column-right-or-first",
+        "focus-window-up-or-bottom",
+        "focus-window-down-or-top",
+        "focus-column-second",
+        "focus-column-third",
+        "focus-column-fourth",
+        "focus-column-fifth",
+        "focus-column-sixth",
+        "focus-column-seventh",
+        "focus-column-eighth",
+        "focus-column-ninth",
+        "focus-column-tenth",
+        "focus-column-eleventh",
+    ] {
+        bind_strip_keys(&mut f, &[(key, &["<Super>j"])]);
+        assert!(
+            f.manager.changed_strip_keybindings().contains_key(key),
+            "{key} is no key"
+        );
+        bind_strip_keys(&mut f, &[(key, &[])]);
+        assert!(
+            f.manager.changed_strip_keybindings().is_empty(),
+            "{key} has a default"
+        );
+    }
+}
+
+#[test]
+fn strip_column_loops_wrap_at_both_ends() {
+    let mut f = strip_key_fixture();
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("focus-column-left-or-last", &["<Super>j"]),
+            ("focus-column-right-or-first", &["<Super>k", "<Alt>k"]),
+        ],
+    );
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    for (key, want) in [
+        (STRIP_K_KEYCODE, c),
+        (STRIP_K_KEYCODE, a),
+        (STRIP_K_KEYCODE, b),
+        (STRIP_J_KEYCODE, a),
+        (STRIP_J_KEYCODE, c),
+        (STRIP_J_KEYCODE, b),
+    ] {
+        super_tap(&mut f, key);
+        assert_eq!(f.manager.model().focused(), Some(want));
+    }
+
+    // With Super alone it only selects until the release, which Escape
+    // cancels.
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, STRIP_K_KEYCODE);
+    tap3(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(a));
+    assert_eq!(f.manager.model().focused(), Some(b));
+    tap3(&mut f, ESCAPE_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+
+    // Without Super it focuses at once.
+    press(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
+    tap3(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    release(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
+}
+
+#[test]
+fn strip_window_loops_wrap_inside_the_column() {
+    let mut f = shared_strip_key_fixture();
+    // Also on an arrow, which a lone window leaves to GNOME only for the
+    // plain focus and move actions.
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("focus-window-up-or-bottom", &["<Super>Up"]),
+            ("focus-window-down-or-top", &["<Super>j"]),
+        ],
+    );
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    for (key, want) in [
+        (STRIP_J_KEYCODE, b),
+        (STRIP_J_KEYCODE, a),
+        (ARROW_UP_KEYCODE, b),
+        (ARROW_UP_KEYCODE, a),
+    ] {
+        super_tap(&mut f, key);
+        assert_eq!(f.manager.model().focused(), Some(want));
+    }
+
+    // Alone in its column: nothing, and the client does not see the key.
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    clear_three(&mut f);
+    let before = rects3(&f);
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    super_tap(&mut f, ARROW_UP_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert_eq!(rects3(&f), before);
+    sync_three(&mut f);
+    assert!(!f.client_c.keys.contains(&(STRIP_J_KEYCODE, true)));
+    assert!(!f.client_c.keys.contains(&(ARROW_UP_KEYCODE, true)));
+}
+
+#[test]
+fn strip_nth_column_focuses_that_column_and_ignores_a_missing_one() {
+    let mut f = strip_key_fixture();
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("focus-column-second", &["<Super>j"]),
+            ("focus-column-third", &["<Super>k"]),
+            ("focus-column-fourth", &["<Super>y"]),
+        ],
+    );
+    const Y_KEYCODE: u32 = 21;
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    super_tap(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    clear_three(&mut f);
+    super_tap(&mut f, Y_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    sync_three(&mut f);
+    assert!(!f.client_b.keys.contains(&(Y_KEYCODE, true)), "consumed");
+
+    // Gamma joins beta's column: its window focused last is chosen.
+    super_tap(&mut f, I_KEYCODE);
+    super_tap(&mut f, ARROW_DOWN_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    super_tap(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(c), "no third column now");
+}
+
+#[test]
+fn strip_focus_window_or_workspace_leaves_the_column_at_its_end() {
+    let mut f = shared_strip_key_fixture();
+    // On the arrows, where a lone window must not maximize instead.
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("focus-window-or-workspace-up", &["<Super>Up"]),
+            ("focus-window-or-workspace-down", &["<Super>Down"]),
+        ],
+    );
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    let home = f.manager.model().active_workspace();
+    // In one hold: the selection is committed before the switch.
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_DOWN_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(b));
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert_eq!(f.manager.model().active_workspace(), home);
+    tap3(&mut f, ARROW_DOWN_KEYCODE);
+    assert_eq!(f.manager.model().active_workspace(), home + 1);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+
+    // The empty workspace has no strip window: up goes straight back.
+    super_tap(&mut f, ARROW_UP_KEYCODE);
+    assert_eq!(f.manager.model().active_workspace(), home);
+    // Any switch focuses the last column; inside the first, up is alpha.
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    super_tap(&mut f, ARROW_UP_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert_eq!(f.manager.model().active_workspace(), home);
+
+    // A window alone in its column goes straight to the workspace.
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    let before = f.manager.geometry(c);
+    super_tap(&mut f, ARROW_DOWN_KEYCODE);
+    assert_eq!(f.manager.model().active_workspace(), home + 1);
+    assert_eq!(f.manager.geometry(c), before);
+}
+
+#[test]
+fn strip_swap_window_trades_places_with_the_neighbouring_column() {
+    let mut f = strip_key_fixture();
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("swap-window-left", &["<Super>j"]),
+            ("swap-window-right", &["<Super>k"]),
+        ],
+    );
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    // Two lone windows: the columns trade places, widths with them.
+    super_tap(&mut f, R_KEYCODE);
+    let widths = |f: &ThreeFixture| rects3(f).map(|rect| rect.size.w);
+    let before = widths(&f);
+    assert_ne!(before[1], before[2]);
+    super_tap(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(strip_order(&f), [a, c, b]);
+    assert_eq!(widths(&f), before);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    // At the strip's end: nothing.
+    let still = rects3(&f);
+    super_tap(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(rects3(&f), still);
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(strip_order(&f), [a, b, c]);
+}
+
+#[test]
+fn strip_swap_window_trades_slots_with_a_shared_column() {
+    let mut f = shared_strip_key_fixture();
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("swap-window-left", &["<Super>j"]),
+            ("swap-window-right", &["<Super>k"]),
+        ],
+    );
+    let (b, c) = (f.id_b, f.id_c);
+    // The shared column gets a width of its own, and beta a height.
+    super_tap(&mut f, R_KEYCODE);
+    super_tap(&mut f, ARROW_DOWN_KEYCODE);
+    let even = rects3(&f);
+    assert_ne!(even[1].size.w, even[2].size.w);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, EQUAL_KEYCODE],
+    );
+    assert_ne!(rects3(&f)[1].size.h, even[1].size.h);
+
+    // Beta and gamma trade slots; the columns keep their widths and both
+    // windows go back to the automatic height.
+    super_tap(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    let sizes = rects3(&f).map(|rect| rect.size);
+    assert_eq!(sizes, [even[0].size, even[2].size, even[1].size]);
+    let [ra, rb, rc] = rects3(&f);
+    assert_eq!(ra.loc.x, rc.loc.x);
+    assert!(ra.loc.y < rc.loc.y && ra.loc.x < rb.loc.x);
+    // Nothing right of the last column.
+    let still = rects3(&f);
+    super_tap(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(rects3(&f), still);
+
+    // Left, beta trades with that column's window focused last: gamma.
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert_eq!(rects3(&f).map(|rect| rect.size), even.map(|rect| rect.size));
+    let [ra, rb, rc] = rects3(&f);
+    assert_eq!(ra.loc.x, rb.loc.x);
+    assert!(ra.loc.y < rb.loc.y && ra.loc.x < rc.loc.x);
+    // Nor left of the first.
+    let still = rects3(&f);
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(rects3(&f), still);
 }

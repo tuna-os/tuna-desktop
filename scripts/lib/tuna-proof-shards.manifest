@@ -511,6 +511,9 @@ gtk-shell	dock/assertions.txt	G-DOCK-VISIBLE
 gtk-shell	dock/assertions.txt	G-SHELL-CAIRO
 gtk-shell	dock/assertions.txt	G-SHELL-STABLE
 gtk-shell	end-session-users/assertions.txt	END-SESSION-USERS-PROMPT
+gtk-shell	extension-broker/assertions.txt	G-EXTENSION-BROKER-SHELL
+gtk-shell	extension-broker/assertions.txt	G-SHELL-CAIRO
+gtk-shell	extension-broker/assertions.txt	G-SHELL-STABLE
 gtk-shell	greeter/assertions.txt	G-GREETER-A11Y-MENU
 gtk-shell	greeter/assertions.txt	G-GREETER-ACCESS-DENIED
 gtk-shell	greeter/assertions.txt	G-GREETER-CAPS-LOCK
@@ -581,6 +584,10 @@ gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-A11Y
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-NO-LAUNCH
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-OSK
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-PANEL
+gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-ISOLATION
+gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-PROMPTER
+gtk-shell	keyring-prompter/assertions.txt	G-SHELL-CAIRO
+gtk-shell	keyring-prompter/assertions.txt	G-SHELL-STABLE
 gtk-shell	launcher/assertions.txt	G-LAUNCHER-EXCLUSION
 gtk-shell	launcher/assertions.txt	G-LAUNCHER-FLOAT
 gtk-shell	launcher/assertions.txt	G-LAUNCHER-FOCUS-RETURN
@@ -639,6 +646,7 @@ gtk-shell	modal-dim/assertions.txt	MD-OVERVIEW
 gtk-shell	modal-dim/assertions.txt	MD-PREFERENCE
 gtk-shell	modal-dim/assertions.txt	MD-UNDIM
 gtk-shell	modal-dim/assertions.txt	MD-X11
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-ANIMATE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ARRANGE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-COVER-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
@@ -649,6 +657,7 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-KEYS
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-KEYS-SAVED
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-MIGRATE
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-MOTION-OFF
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-NEW-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-FLOAT
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-OFF

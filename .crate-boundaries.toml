@@ -87,6 +87,14 @@ reason = """The cloud drive service (#1977, ADR 0020) speaks to the shell and ap
 to a storage service only through its Engine trait, so it links no toolkit, compositor, wire protocol
 or other workspace crate."""
 
+[[rule]]
+name = "remote-assist"
+crates = ["tuna-assist"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The attended-help invitation library (#1825, ADR 0022) only keeps an invitation's life
+cycle: consent and capture stay with the portal and the compositor, and a later split into its own
+repository must stay a file move, so it links no toolkit, IPC, media or other workspace crate."""
+
 # --- Wire protocol ----------------------------------------------------------
 
 [[rule]]
@@ -282,7 +290,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
           "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent",
-          "tuna-portal-accounts", "tuna-clouddrive"]
+          "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""

@@ -121,6 +121,7 @@ pub mod edge_resistance;
 pub mod edid;
 #[cfg(feature = "drm")]
 pub mod explicit_sync;
+pub mod extension_broker;
 pub(crate) mod focus_caret;
 pub mod focus_policy;
 mod focus_selection;
@@ -1251,6 +1252,7 @@ impl SeatHandler for State {
     /// Super+Escape applies again once its surface is focused anew, as
     /// in Mutter (#89).
     fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&wl_surface::WlSurface>) {
+        osk::trace_keyboard_focus(focused);
         if let Some(surface) = focused {
             self.reactivate_inhibitor(surface);
         }
