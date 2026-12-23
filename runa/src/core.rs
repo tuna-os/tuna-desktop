@@ -24,8 +24,8 @@ use crate::commands;
 use crate::power::{self, EndSession, Wanted};
 use crate::services::Services;
 use crate::session::{
-    App, Battery, Cmd, Dialog, Level, Notice, Osd, PowerAction, RunCommand, Session, Toggles,
-    Window, WindowMenu, WindowRow, match_app,
+    App, Battery, Cmd, Dialog, Level, Notice, Osd, PowerAction, RunCommand, Session, Stuck,
+    Toggles, Window, WindowMenu, WindowRow, match_app,
 };
 use crate::shortcuts::{self, Does, Shortcuts};
 
@@ -201,6 +201,10 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         let core = core.clone();
         async move {
             while let Ok(cmd) = commands.recv().await {
+                if cmd == Cmd::Displays {
+                    show_again(&core);
+                    continue;
+                }
                 execute(&core, cmd);
                 // Commands can leave frames in the client's buffer, which the
                 // socket's watch would not see.
@@ -210,6 +214,18 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         }
     });
     glib::MainLoop::new(Some(&context), false).run();
+}
+
+/// Puts back the surfaces that went with a monitor. That they went can be heard of a little after
+/// the monitor.
+fn show_again(core: &Shared) {
+    for wait in [0, 200, 1000] {
+        let core = core.clone();
+        glib::timeout_add_local_once(Duration::from_millis(wait), move || {
+            let c = core.borrow();
+            (c.sink)(Arc::new(c.session.clone()));
+        });
+    }
 }
 
 pub fn has(s: &gio::Settings, key: &str) -> bool {
@@ -749,7 +765,11 @@ fn show_dialogs(c: &mut Core) {
             default: 0,
             cancel: Cmd::ForceQuit(r.window, false),
         };
-        (dialog, [x, y, w, h].map(|n| n as f32))
+        Stuck {
+            dialog,
+            at: [x, y, w, h].map(|n| n as f32),
+            monitor: r.connector.clone(),
+        }
     });
 }
 

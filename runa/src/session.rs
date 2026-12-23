@@ -167,8 +167,8 @@ pub struct Session {
     pub power: Vec<PowerAction>,
     /// The dialog over everything.
     pub dialog: Option<Dialog>,
-    /// The dialog over a window that doesn't answer, and where that is.
-    pub stuck: Option<(Dialog, [f32; 4])>,
+    /// Over a window that doesn't answer.
+    pub stuck: Option<Stuck>,
     pub run: Option<RunCommand>,
     pub window_menu: Option<WindowMenu>,
     /// Counts up each time a key asks for a menu.
@@ -308,6 +308,16 @@ pub struct Dialog {
     pub cancel: Cmd,
 }
 
+/// A window that doesn't answer, and what to do about it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stuck {
+    pub dialog: Dialog,
+    /// Where the window is on its monitor: x, y, width and height.
+    pub at: [f32; 4],
+    /// The monitor's connector; the primary one without.
+    pub monitor: Option<String>,
+}
+
 /// The menu of a window's title bar.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowMenu {
@@ -343,6 +353,8 @@ pub enum OpenMenu {
 /// What a surface asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
+    /// Monitors came or went, and took the surfaces on them along.
+    Displays,
     ToggleOverview,
     CloseOverview,
     /// Shows the app grid (opening the overview) or goes back to the windows.

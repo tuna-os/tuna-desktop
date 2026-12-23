@@ -18,7 +18,7 @@ use crate::dialogs::{self, Run};
 use crate::overview::{self, Dash, Grid, Search};
 use crate::panel::{self, Panel};
 use crate::popups::{self, Popup};
-use crate::session::{Cmds, Session};
+use crate::session::{Cmd, Cmds, Session, Stuck};
 
 /// Space GNOME leaves under the app grid, for the dash.
 const GRID_BOTTOM: f32 = 127.0;
@@ -92,6 +92,9 @@ impl<T: Content> Moving<T> {
     /// True when it has just been shown. On the thread of the main loop only.
     fn set(&self, on: bool) -> bool {
         if self.on.replace(on) == on {
+            if on {
+                self.handle.show();
+            }
             return false;
         }
         if on {
@@ -147,6 +150,10 @@ impl<T: 'static> Shown<T> {
     /// True when it has just been shown.
     fn set(&self, on: bool) -> bool {
         if self.on.replace(on) == on {
+            // Its monitor may have been unplugged; this does nothing otherwise.
+            if on {
+                self.handle.show();
+            }
             return false;
         }
         if on {
@@ -156,6 +163,14 @@ impl<T: 'static> Shown<T> {
         }
         on
     }
+}
+
+/// The monitor plugged into this connector. Everything else has none, and is put on the primary one
+/// by the compositor.
+fn display(connector: Option<&str>, all: Vec<Display>) -> DisplayTarget {
+    let found = connector.and_then(|c| all.into_iter().find(|d| d.name.as_deref() == Some(c)));
+    let id = found.and_then(|d| d.id);
+    id.map_or(DisplayTarget::Primary, DisplayTarget::Id)
 }
 
 pub fn run() {
@@ -355,6 +370,7 @@ pub fn run() {
     let show = move |s: Arc<Session>| {
         let next = s.clone();
         bar.update(move |p: &mut Panel, tx| p.set(next, tx));
+        bar.show();
 
         // The compositor draws the lock screen; nothing of ours may cover it.
         let open = s.overview && !s.locked;
@@ -442,7 +458,13 @@ pub fn run() {
                 .handle
                 .update(|_: &mut Popup, tx| tx.focus_when_shown("row-0", true));
         }
-        if let Some((_, [x, y, width, height])) = s.stuck {
+        if let Some(Stuck { at, monitor, .. }) = &s.stuck {
+            let (handle, monitor) = (stuck.handle.clone(), monitor.clone());
+            // On the thread that knows the displays.
+            stuck.handle.update(move |_: &mut Popup, _| {
+                handle.set_display(display(monitor.as_deref(), displays()));
+            });
+            let [x, y, width, height] = *at;
             stuck.handle.resize((width, height));
             let at = OverlayPlacement::Rect {
                 x,
@@ -478,5 +500,27 @@ pub fn run() {
         }
     };
     core::spawn(commands, show);
-    app.run();
+    app.on_displays(move |_, _| cmds.send(Cmd::Displays)).run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dialog_finds_its_windows_monitor() {
+        let monitor = |raw, name: &str| Display {
+            id: Some(DisplayId::from_raw(raw)),
+            name: Some(name.into()),
+            position: (0, 0),
+            size: (1280, 800),
+            scale: 1.0,
+            primary: raw == 1,
+        };
+        let all = || vec![monitor(1, "DP-1"), monitor(2, "HDMI-A-1")];
+        let second = DisplayTarget::Id(DisplayId::from_raw(2));
+        assert_eq!(display(Some("HDMI-A-1"), all()), second);
+        assert_eq!(display(Some("DP-9"), all()), DisplayTarget::Primary);
+        assert_eq!(display(None, all()), DisplayTarget::Primary);
+    }
 }

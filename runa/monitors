@@ -1,0 +1,57 @@
+#!/bin/bash
+# runa/monitors RUNA: does the top bar stay when its monitor is unplugged?
+#
+# Under sway with two headless monitors, as the harness's own session has one. Needs sway, grim and
+# python3-pil.
+set -u
+runa=$(realpath "$1") dir=$(mktemp -d)
+export XDG_RUNTIME_DIR=$dir/run WAYLAND_DISPLAY=wayland-1
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+cat >"$dir/config" <<'EOF'
+output HEADLESS-1 resolution 1280x800 position 0,0
+output HEADLESS-2 resolution 1600x900 position 1280,0
+output * bg #003a87 solid_color
+EOF
+WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=2 WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+    setsid sway -c "$dir/config" >"$dir/sway.log" 2>&1 &
+sway=$!
+runa_pid=
+stop() {
+    [ -n "$runa_pid" ] && kill -- "-$runa_pid" 2>/dev/null
+    kill -- "-$sway" 2>/dev/null
+    rm -rf "$dir"
+}
+trap stop EXIT
+for _ in {1..50}; do
+    SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc* 2>/dev/null) && break
+    sleep 0.1
+done
+export SWAYSOCK
+setsid dbus-run-session -- "$runa" >"$dir/runa.log" 2>&1 &
+runa_pid=$!
+
+failed=0
+# Whether the bar gets to monitor $2 in time.
+check() {
+    for _ in {1..12}; do
+        timeout 4 grim -o "HEADLESS-$2" "$dir/shot.png" 2>/dev/null &&
+            python3 -c "
+import sys
+from PIL import Image
+sys.exit(Image.open('$dir/shot.png').convert('RGB').getpixel((600, 4)) != (0, 0, 0))" &&
+            { echo "ok: $1"; return; }
+        sleep 0.5
+    done
+    echo "FAIL: $1"
+    failed=1
+}
+monitor() { swaymsg "output HEADLESS-$1 $2" >/dev/null; }
+
+check "the bar is on the first monitor" 1
+monitor 1 disable
+check "it moves when that is unplugged" 2
+monitor 1 enable
+sleep 1
+monitor 2 disable
+check "and back when the other one is" 1
+exit $failed

@@ -81,14 +81,15 @@ pub fn dialog(p: &Popup, cx: &mut Cx<Popup>) -> El {
 
 pub fn stuck(p: &Popup, cx: &mut Cx<Popup>) -> El {
     shell::focus_ring(cx);
-    let Some((dialog, [.., w, h])) = p.session.stuck.as_ref().filter(|_| p.shown) else {
+    let Some(stuck) = p.session.stuck.as_ref().filter(|_| p.shown) else {
         return el();
     };
+    let [.., w, h] = stuck.at;
     let shade = el()
         .absolute(0.0, 0.0)
-        .size(*w, *h)
+        .size(w, h)
         .fill(Color::srgb(0).alpha(0.3));
-    over((*w, *h), shade, card(&p.session, dialog, STUCK_WIDTH))
+    over((w, h), shade, card(&p.session, &stuck.dialog, STUCK_WIDTH))
 }
 
 /// The Run a Command dialog.
