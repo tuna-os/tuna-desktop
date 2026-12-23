@@ -180,6 +180,7 @@ pub mod pam_helper;
 #[cfg(feature = "drm")]
 mod performance_trace;
 pub mod pointer_aids;
+mod pointer_grab;
 pub mod popup;
 pub mod power_save;
 pub mod privacy_screen;
@@ -209,6 +210,7 @@ pub mod startup;
 pub mod state;
 mod state_snapshot;
 pub mod strip_swipe;
+pub mod strip_view;
 pub mod supervise;
 mod suspend;
 pub mod tablet;
@@ -362,6 +364,13 @@ pub struct State {
     /// header-bar drag begun by touch can start a move (Mutter's
     /// `meta_wayland_seat_get_grab_info` takes touch sequences too).
     pub(crate) touch_presses: std::collections::HashMap<u32, TouchPress>,
+    /// The surface a button or finger is held on and the origin it has
+    /// now, for the implicit grab to deliver the next motion by
+    /// ([`pointer_grab`], [`touch_grab`]).
+    pub(crate) held_focus: Option<(
+        wl_surface::WlSurface,
+        smithay::utils::Point<f64, smithay::utils::Logical>,
+    )>,
     /// Global origin of each mapped toplevel's surface, published by the
     /// window manager every reconcile, so popups can be constrained to
     /// the output under their parent before their first configure.
@@ -1405,6 +1414,14 @@ impl State {
             .ok()
     }
 
+    /// Whether a grabbed popup of the layer surface that holds the
+    /// keyboard exclusively is open: a shell menu, such as the dock's
+    /// window previews.
+    pub(crate) fn shell_menu_open(&self) -> bool {
+        self.popup_grab_root()
+            .is_some_and(|root| crate::layer::exclusive_keyboard_layer(self) == Some(root))
+    }
+
     /// Whether `surface` is a popup holding (part of) the explicit grab.
     pub(crate) fn popup_grabbed(&self, surface: &wl_surface::WlSurface) -> bool {
         self.popup_grab.iter().any(|p| p.wl_surface() == surface)
@@ -1619,6 +1636,7 @@ impl State {
             lock_focus_surface: None,
             popup_refocus: false,
             touch_presses: std::collections::HashMap::new(),
+            held_focus: None,
             window_origins: std::collections::HashMap::new(),
             pointer_scene_dirty: true,
             commit_count: 0,

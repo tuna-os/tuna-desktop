@@ -194,6 +194,9 @@ pub enum Handled {
     /// Whether a window reaches the GTK top bar (0.63): the opt-in shell
     /// blur turns the bar opaque while it holds.
     WindowNearPanel(bool),
+    /// Where scroll mode's view is in the strip (0.93), for the top bar's
+    /// position bar; `None` while there is no strip to show.
+    StripView(Option<tuna_shell_control::StripView>),
     /// An overview window drag started or ended (0.67): the dash fades.
     OverviewWindowDrag(bool),
     /// A window's attention flags changed (0.64): mutter's
@@ -1107,6 +1110,17 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Tuna's `power-off-monitors` key (#2031): turn the displays off
+    /// until the next input.
+    pub fn power_off_monitors(&mut self) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::PowerOffMonitors,
+        })?;
+        Ok(id)
+    }
+
     /// Ask the compositor to show the pad OSD for `target`
     /// (`org.gnome.Shell.Wacom.PadOsd.Show` or the pad chooser). The
     /// result is `Denied` when the pad is unknown or has no layout.
@@ -1688,6 +1702,7 @@ impl ControlClient {
             Message::HideInputPanel => Ok(Handled::HideInputPanel),
             Message::OskAutoShift { shift } => Ok(Handled::OskAutoShift(shift)),
             Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
+            Message::StripView { view } => Ok(Handled::StripView(view)),
             Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
             Message::DockPressure { output } => Ok(Handled::DockPressure { output }),
             Message::ClipboardHistory { current, items } => {
@@ -2043,6 +2058,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
+        Message::StripView { .. } => "StripView",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",
@@ -2681,6 +2697,24 @@ mod tests {
             client.poll().expect("clear"),
             Handled::WindowNearPanel(false)
         );
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
+    fn strip_view_reaches_the_shell_without_moving_the_revision() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        let shown = tuna_shell_control::StripView {
+            columns: 3,
+            focused: Some(1),
+            start: 165,
+            end: 835,
+        };
+        for view in [Some(shown), None] {
+            server_write(&mut peer, &Message::StripView { view });
+            assert_eq!(client.poll().expect("view"), Handled::StripView(view));
+        }
         assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
     }
 

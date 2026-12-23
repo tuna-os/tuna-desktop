@@ -86,6 +86,12 @@ window.tuna-panel {
   margin: 0 6px;
 }
 
+/* Scroll mode's position bar (strip_view.rs draws it in this colour). */
+.tuna-panel .strip-view {
+  color: #ffffff;
+  margin: 0 6px;
+}
+
 /* The hover-click chooser's button is 60px wide in GNOME 51. */
 .tuna-panel menubutton.panel-button.dwell-click > button {
   padding: 0 15px;
@@ -2083,6 +2089,48 @@ popover.tuna-app-menu .popup-heading-menu-item label {
 popover.tuna-app-menu .popup-separator-menu-item-separator {
   min-height: 1px;
   background-color: rgba(255, 255, 255, 0.1);
+}
+
+/* The dock's window previews (dock_previews.rs): the app menu's items
+   around an empty frame the compositor draws the window into. */
+popover.tuna-dock-previews button.preview-item {
+  padding: 12px;
+  border-radius: 12px;
+  background: none;
+  box-shadow: none;
+  color: #ffffff;
+  font-weight: normal;
+  outline: none;
+}
+popover.tuna-dock-previews overlay:hover button.preview-item,
+popover.tuna-dock-previews button.preview-item:focus-visible {
+  background-color: #535359;
+}
+popover.tuna-dock-previews button.preview-item:active {
+  background-color: #58585e;
+}
+/* Room for the close button beside the centred title. */
+popover.tuna-dock-previews .preview-title {
+  min-height: 24px;
+  margin: 0 30px;
+}
+popover.tuna-dock-previews button.preview-close {
+  min-width: 24px;
+  min-height: 24px;
+  margin: 12px;
+  padding: 0;
+  border-radius: 999px;
+  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.15);
+  box-shadow: none;
+  opacity: 0;
+}
+popover.tuna-dock-previews overlay:hover button.preview-close,
+popover.tuna-dock-previews button.preview-close:focus-visible {
+  opacity: 1;
+}
+popover.tuna-dock-previews button.preview-close:hover {
+  background-color: rgba(255, 255, 255, 0.25);
 }
 
 /* AppIcon.setForcedHighlight: the icon keeps its hover look while its

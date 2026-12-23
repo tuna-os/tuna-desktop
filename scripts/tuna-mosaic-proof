@@ -43,6 +43,9 @@ Gates (assertions.txt):
                      in the order, and again when it is relaunched
   G-MOSAIC-KEYS-SAVED  a window swapped with its neighbour from the keyboard
                      takes that place again when it is relaunched (#2298)
+  G-MOSAIC-FREE-SPACE  a tiled window dropped in the free space beyond the
+                     last one of its row goes behind it in the order, and
+                     lands at its preview (#2033)
   G-MOSAIC-DROP-PREVIEW  while that window is held over the slot, the tile
                      preview is the rectangle it lands at (#2033)
   G-MOSAIC-SWAP      the front transient dropped on the tiled window's slot
@@ -575,6 +578,35 @@ try:
     valid_arrangement(kept, "keys-saved")
     results.append(f"G-MOSAIC-KEYS-SAVED pass super+ctrl+shift+{way} swapped alpha with charlie: "
                    f"order {by_keys}, kept when alpha is relaunched")
+
+    # Drop in free space (#2033): Alpha, first of a row of two, goes behind
+    # Charlie when it is dropped beyond it.
+    stop(clients.pop("Delta"))
+    wait(lambda d: settled(2)(d) and order(d) == ["alpha", "charlie"], "free-space-delta-closed")
+    # Alpha's client commits its own size a moment after it is tiled.
+    time.sleep(.5)
+    pair = wait(lambda d: settled(2)(d) and order(d) == ["alpha", "charlie"], "free-space-start", timeout=5)
+    work, _ = valid_arrangement(pair, "free-space-start")
+    alpha = next(w["id"] for w in pair["windows"] if w["app_id"] == "tuna-test-alpha")
+    mine, theirs = rects(pair)[alpha], rects(pair)[charlie]
+    assert (mine[0] + mine[2] <= theirs[0] and mine[1] < theirs[1] + theirs[3]
+            and theirs[1] < mine[1] + mine[3]), f"alpha {mine} is not left of charlie {theirs} in one row"
+    end, edge = theirs[0] + theirs[2], work[0] + work[2]
+    assert edge - end >= 80, f"no free space between charlie {theirs} and the edge of {work}"
+    x, y = (end + edge) // 2, theirs[1] + theirs[3] // 2
+    preview = drag(alpha, mine, x - (mine[0] + mine[2] // 2), y - (mine[1] + 20), preview=True)["tile_preview"]
+    assert preview["window"] == alpha, f"the preview is of another window than {alpha}: {preview}"
+
+    def placed_behind(d):
+        return (d["interactive_move_window"] is None and d["tile_preview"] is None and settled(2)(d)
+                and order(d) == ["charlie", "alpha"] and rects(d)[alpha] == preview["rect"])
+    wait(placed_behind, "free-space-landed", timeout=10)
+    time.sleep(.5)
+    landed = wait(placed_behind, "free-space-stays", timeout=5)
+    screenshot("03b-free-space")
+    valid_arrangement(landed, "free-space")
+    results.append(f"G-MOSAIC-FREE-SPACE pass alpha dropped at {x},{y} beyond charlie: order {order(landed)}, "
+                   f"landed at its preview {rects(landed)[alpha]}")
 
     # Drop to swap (#2033): three fixed-size windows of which one fits.
     for title in list(clients):

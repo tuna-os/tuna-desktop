@@ -63,6 +63,8 @@ keyboard shortcut; its port is the Custom Command Menu extension port
 ## Tuna Desktop's own shortcuts
 
 Not in GNOME 51, so none of them takes a key GNOME or Dakota binds.
+Scroll mode's, except `<Super><Shift>t` and `<Super>Return`, are the
+defaults of `org.tuna.shell.strip.keybindings` (proof:G-SCROLL-KEYBINDINGS).
 
 | Binding | Action | Evidence |
 |---|---|---|

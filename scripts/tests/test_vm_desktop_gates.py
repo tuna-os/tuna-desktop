@@ -1,6 +1,6 @@
 """Harness logic of the installed desktop gates (V-CURSOR, V-APP-POPOVER,
 V-WINDOW-BUTTONS, V-MINIMIZE-ANIMATION, V-MOTION-POLICY, V-TRAY, V-A11Y-CLIENT,
-V-NIGHT-LIGHT, V-CLOSE-DIALOG, V-XWAYLAND, V-MULTI-OUTPUT).
+V-NIGHT-LIGHT, V-BACKGROUND-COLORS, V-CLOSE-DIALOG, V-XWAYLAND, V-MULTI-OUTPUT).
 
 Synthetic compositor snapshots and fake guest transports only: no guest, GTK
 or framebuffer qualification; the marlin-vm lane proves the gates.
@@ -616,6 +616,212 @@ class GuestNightLightSettings(unittest.TestCase):
         self.assertLessEqual(duration + 5, 25)
 
 
+PICTURE = {"upper-left": (90, 120, 60), "bottom-left": (30, 40, 50), "bottom-right": (200, 180, 20)}
+RED, BLUE, YELLOW = (255, 0, 0), (0, 0, 255), (255, 255, 0)
+
+
+class BackgroundPixels(unittest.TestCase):
+    def test_near_and_far_colours(self):
+        corners = dict.fromkeys(gates.CORNERS, RED)
+        self.assertEqual(gates.background_problems(dict.fromkeys(gates.CORNERS, (230, 0, 25)), corners, 40), [])
+        self.assertEqual(len(gates.background_problems(dict.fromkeys(gates.CORNERS, (200, 0, 25)), corners, 40)), 3)
+        # Colours that show over an opaque picture.
+        self.assertEqual(gates.background_problems(PICTURE, PICTURE, 6), [])
+        self.assertEqual(len(gates.background_problems(dict.fromkeys(gates.CORNERS, (255, 0, 255)), PICTURE, 6)), 3)
+
+    def test_a_gradient_on_the_wrong_axis_fails(self):
+        across = {"upper-left": RED, "bottom-left": RED, "bottom-right": BLUE}
+        down = {"upper-left": RED, "bottom-left": BLUE, "bottom-right": BLUE}
+        for want, wrong in ((across, down), (down, across)):
+            self.assertEqual(gates.background_problems(want, want, 40), [])
+            problems = gates.background_problems(wrong, want, 40)
+            self.assertEqual(len(problems), 1)
+            self.assertIn("bottom-left", problems[0])
+
+    def test_sample_points_are_clear_of_everything_drawn(self):
+        dash = {"namespace": "tuna-shell-dash", "rect": [0, 700, 1280, 100]}
+        window = {"id": 1, "workspace": 2, "rect": [0, 32, 1280, 768]}
+        clean = scene(active_workspace=1, pointer_position=[1200, 780], windows=[window])
+        points = gates.corner_points(clean)
+        self.assertEqual(set(points), set(gates.CORNERS))
+        x, y = points["bottom-right"]
+        self.assertGreater(abs(x - 1200), 40)
+        self.assertGreaterEqual(points["upper-left"][1], 40)
+        # Each stays within a tenth of the output of its gradient's end.
+        self.assertTrue(points["upper-left"][0] < 128 and points["upper-left"][1] < 112 and x > 1152 and y > 720)
+        for broken in ({"active_workspace": 2}, {"layers": [BAR, dash]}):
+            with self.subTest(broken=broken), self.assertRaisesRegex(gates.GateError, "clear"):
+                gates.corner_points({**clean, **broken})
+        # A transparent layer over the whole output hides nothing.
+        whole = {"namespace": "tuna-osd", "rect": [0, 0, 1280, 800]}
+        self.assertEqual(gates.corner_points({**clean, "layers": [BAR, whole]}), points)
+
+
+class BackgroundDesktop:
+    """The guest, its input and its framebuffer for V-BACKGROUND-COLORS."""
+    ORIGINAL = {"picture-uri": "file:///usr/share/backgrounds/day.jxl",
+                "picture-uri-dark": "file:///usr/share/backgrounds/night.jxl", "picture-options": "zoom",
+                "primary-color": "#023c88", "secondary-color": "#5789ca", "color-shading-type": "solid",
+                "accent-color": "blue"}
+
+    def __init__(self, quirk=None):
+        self.quirk, self.settings, self.workspace, self.sets = quirk, dict(self.ORIGINAL), 0, []
+
+    def run(self, action, *args, timeout=30):
+        if action == "gates-appearance":
+            if args[0] == "set":
+                key, value = args[1:]
+                self.sets.append((key, value))
+                if self.quirk == "set-fails" and value == "vertical":
+                    return {"gates_error": "RuntimeError: no gsettings"}
+                if self.quirk == "restore-fails" and value == "#023c88":
+                    return {"gates_error": "RuntimeError: no restore"}
+                self.settings[key] = value
+            return dict(self.settings)
+        assert action == "gates-state", action
+        return {"fixtures": {}, "scene": scene(
+            active_workspace=self.workspace, pointer_position=[1200, 780], overview_open=False,
+            windows=[{"id": 1, "workspace": 0, "rect": [0, 32, 1280, 768]}])}
+
+    def keys(self, *names):
+        self.workspace += {("meta_l", "pgdn"): 1, ("meta_l", "pgup"): -1}[names]
+
+    def frame(self, path):
+        Path(path).write_bytes(b"")
+
+    def cmd(self, name, **args):
+        Path(args["filename"]).write_bytes(b"")
+
+    def read_ppm(self, _path):
+        def rgb(key):
+            value = self.settings[key]
+            return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
+        first, second, shading = rgb("primary-color"), rgb("secondary-color"), self.settings["color-shading-type"]
+        if self.quirk == "stuck-primary" and first == YELLOW:
+            first = RED
+        if self.settings["picture-options"] != "none":
+            over = self.quirk == "over-picture" and self.settings["primary-color"] != self.ORIGINAL["primary-color"]
+            late = self.quirk == "picture-lost" and len(self.sets) > 10
+            colour = first if over else (9, 9, 9) if late else (90, 120, 60)
+            return gates.WIDTH, gates.HEIGHT, bytes(colour) * (gates.WIDTH * gates.HEIGHT)
+        if self.quirk == "secondary-in-solid" and shading == "solid":
+            first = tuple((a + b) // 2 for a, b in zip(first, second)) if second == (0, 255, 0) else first
+        if self.quirk == "wrong-axis":
+            shading = {"horizontal": "vertical", "vertical": "horizontal"}.get(shading, shading)
+
+        def blend(at, length):
+            return bytes(round(a + (b - a) * at / (length - 1)) for a, b in zip(first, second))
+        if shading == "horizontal":
+            data = b"".join(blend(x, gates.WIDTH) for x in range(gates.WIDTH)) * gates.HEIGHT
+        elif shading == "vertical":
+            data = b"".join(blend(y, gates.HEIGHT) * gates.WIDTH for y in range(gates.HEIGHT))
+        else:
+            data = bytes(first) * (gates.WIDTH * gates.HEIGHT)
+        return gates.WIDTH, gates.HEIGHT, data
+
+
+class BackgroundColorsGate(unittest.TestCase):
+    def run_gate(self, quirk=None):
+        desktop, records, now = BackgroundDesktop(quirk), {}, [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        def monotonic():
+            now[0] += 0.01
+            return now[0]
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", sleep), \
+                mock.patch("time.monotonic", monotonic):
+            live = gates.Gates(desktop, desktop, out, lambda name, ok, detail: records.__setitem__(name, (ok, detail)),
+                               desktop.read_ppm)
+            live.gate("V-BACKGROUND-COLORS", live.background_colors)
+            self.assertTrue(Path(out, "desktop-gates", "background-colors.json").exists())
+        return desktop, *records["V-BACKGROUND-COLORS"]
+
+    def test_the_gate_passes_and_leaves_the_guest_as_it_was(self):
+        desktop, ok, detail = self.run_gate()
+        self.assertTrue(ok, detail)
+        self.assertEqual(desktop.settings, desktop.ORIGINAL)
+        self.assertEqual(desktop.workspace, 0)
+        self.assertNotIn("accent-color", [key for key, _ in desktop.sets])
+
+    def test_each_fault_fails_and_the_originals_still_come_back(self):
+        for quirk, message in (("over-picture", "opaque picture"), ("secondary-in-solid", "secondary-color changed"),
+                               ("stuck-primary", "yellow"), ("wrong-axis", "horizontal"),
+                               ("set-fails", "no gsettings"), ("picture-lost", "restoring")):
+            with self.subTest(quirk):
+                desktop, ok, detail = self.run_gate(quirk)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+                self.assertEqual(desktop.settings, desktop.ORIGINAL)
+                self.assertEqual(desktop.workspace, 0)
+
+    def test_one_failed_restore_fails_the_gate_and_does_not_stop_the_others(self):
+        desktop, ok, detail = self.run_gate("restore-fails")
+        self.assertFalse(ok)
+        self.assertIn("no restore", detail)
+        self.assertEqual({key for key, value in desktop.settings.items() if value != desktop.ORIGINAL[key]},
+                         {"primary-color"})
+        self.assertEqual(desktop.workspace, 0)
+
+    def test_the_gate_runs_before_the_last_one(self):
+        self.assertEqual(gates.GATES.index("V-BACKGROUND-COLORS"), gates.GATES.index("V-NIGHT-LIGHT") + 1)
+        self.assertIn('gates.gate("V-BACKGROUND-COLORS", gates.background_colors)',
+                      Path(gates.__file__).read_text())
+
+
+class GuestAppearance(unittest.TestCase):
+    def setUp(self):
+        self.guest = load_guest()
+        self.store = {"picture-uri": "file:///it's/day.jxl", "picture-uri-dark": "", "picture-options": "zoom",
+                      "primary-color": "rgb(2,60,136)", "secondary-color": "#5789ca", "color-shading-type": "solid",
+                      "accent-color": "blue"}
+        self.writes = []
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.guest.APPEARANCE_SAVED = Path(directory.name, "appearance.json")
+
+        def call_user(*command, timeout=15):
+            self.assertEqual(command[0], "gsettings")
+            verb, schema, key = command[1:4]
+            self.assertEqual(schema, "org.gnome.desktop.interface" if key == "accent-color"
+                             else "org.gnome.desktop.background")
+            if verb == "set":
+                self.writes.append(key)
+                self.store[key] = ast.literal_eval(command[4])
+                return ""
+            # GVariant text: single quotes, or double quotes around a single one.
+            value = self.store[key]
+            return f'"{value}"' if "'" in value else f"'{value}'"
+        self.guest.call_user = call_user
+
+    def test_get_returns_plain_values_and_they_can_be_restored_exactly(self):
+        original = self.guest.appearance("get")
+        self.assertEqual(original, self.store)
+        for key, value in (("primary-color", "#ff0000"), ("picture-options", "none"), ("accent-color", "red"),
+                           ("color-shading-type", "vertical")):
+            self.assertEqual(self.guest.appearance("set", key, value), {key: value})
+        self.guest.appearance("get")  # a later get keeps the first originals restorable
+        for key, value in original.items():
+            self.guest.appearance("set", key, value)
+        self.assertEqual(self.store, original)
+
+    def test_bad_keys_and_values_are_refused_before_any_write(self):
+        self.guest.appearance("get")
+        for args in (("set", "color-scheme", "default"), ("set", "picture-options", "tiled"),
+                     ("set", "color-shading-type", "diagonal"), ("set", "accent-color", "#ff0000"),
+                     ("set", "primary-color", "red"), ("set", "primary-color", "#ff00001"),
+                     ("set", "primary-color", "#ff0000\n"), ("set", "picture-uri", "file:///etc/passwd"),
+                     ("set", "primary-color"), ("set",), ("get", "accent-color"), ("reset",)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.guest.appearance(*args)
+        self.assertEqual(self.writes, [])
+
+    def test_the_probe_serves_the_action(self):
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('elif action == "gates-appearance":', source)
+
+
 class Tray(unittest.TestCase):
     def test_item_point_is_the_top_bar_origin_plus_window_extents(self):
         item = {"name": gates.TRAY_TITLE, "showing": True, "toplevel": "Top Bar", "extents": [1000, 2, 28, 28]}
@@ -839,6 +1045,7 @@ class MultiOutput(unittest.TestCase):
                                           "V-PICKER", "V-PICKER-LOCKED",
                                           "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
                                           "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY",
+                                          "V-GLOBAL-SHORTCUTS",
                                           "V-SWITCH-MONITOR", "V-SCALE-MIXED"})
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
         self.assertEqual(lane.count("for gate in app_integration.GATES:"), 2)

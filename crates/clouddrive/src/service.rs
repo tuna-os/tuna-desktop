@@ -45,6 +45,7 @@ pub enum Error {
     InvalidPath(String),
     NotFound(String),
     UnsyncedChanges(String),
+    NoWebUrl(String),
     Offline(String),
     Failed(String),
 }
@@ -56,8 +57,9 @@ impl From<DriveError> for Error {
             DriveError::InvalidPath => Self::InvalidPath(text),
             DriveError::NotFound => Self::NotFound(text),
             DriveError::Unsynced => Self::UnsyncedChanges(text),
+            DriveError::NoWebUrl => Self::NoWebUrl(text),
             DriveError::Engine(EngineError::Offline) => Self::Offline(text),
-            DriveError::Engine(_) | DriveError::Local(_) => Self::Failed(text),
+            DriveError::Held | DriveError::Engine(_) | DriveError::Local(_) => Self::Failed(text),
         }
     }
 }
@@ -129,6 +131,13 @@ impl CloudDrive {
         self.on_drive(path, None, |drive, path, _| drive.state(path))
             .await
             .map(|state| wire(state).to_owned())
+    }
+
+    /// The `https` address of the file's page on the storage service. Never
+    /// shares the file or logs the address.
+    async fn get_web_url(&self, path: String) -> Result<String, Error> {
+        self.on_drive(path, None, |drive, path, _| drive.web_url(path))
+            .await
     }
 
     /// Always keep on this device. Returns once the file is synced.

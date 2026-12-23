@@ -262,6 +262,14 @@ gsd-smartcard's tokens (`crates/auth-prompt/src/smartcard.rs`) restart a
 chosen smart-card conversation when a card comes or goes, except on an
 insertion while a PIN is being checked; pulling the card cancels the check.
 
+While the smart card is the chosen mechanism the clock's hint is GNOME's
+"Insert smartcard" (`authServices.js` `RoleProperties`, `unlockDialog.js`
+`selectAuthHint`) in place of "Swipe up" or "Click or press a key". Going back
+to the clock keeps it; the next prompt, which begins with the password, clears
+it, and so do the fallback from an unavailable card and the end of the lock.
+It is text only: it starts no conversation and does not say whether a card is
+in the reader.
+
 `PAM_AUTHINFO_UNAVAIL` (no card, or sssd refuses the service), `PAM_MAXTRIES`
 (a blocked card) and a refusal that asked nothing (no such PAM service) are
 `Unavailable`: the shell then returns to the password with GDM's smart-card
@@ -397,6 +405,12 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   removal in the nested GTK lock screen, with an emulated `pam_sss`
   (`scripts/lib/tuna-pam-smartcard.c`) and gsd-smartcard
   (`scripts/lib/tuna-smartcard-mock.py`).
+- `scripts/tuna-lock-auth-proof` G-LOCK-AUTH-SMARTCARD-HINT (the same emulated
+  card): the clock's hint before the choice, after Escape and after the next
+  password prompt. `crates/shell-gtk/src/lock_curtain.rs`
+  `the_hint_follows_touch_mode` checks its precedence, and
+  `crates/shell-gtk/src/lock.rs` `actual_gtk_login_options_choose_the_smart_card`
+  the text on real GTK widgets, a later monitor's included.
 - `crates/compositor/tests/gdm_reauth.rs` (emulated GDM and card):
   `the_locks_channel_enables_custom_json_only_with_the_setting`;
   `a_certificate_is_chosen_from_gdms_list_before_the_pin`;
@@ -424,6 +438,9 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
 - `crates/shell-gtk/src/lock.rs`
   `actual_gtk_web_login_replaces_the_entry_and_done_answers_once`: the button,
   the dialog, Cancel and Done on real GTK widgets.
+  `actual_gtk_web_login_dialog_fits_small_outputs`: the lock window never needs
+  more than a 1280x800, 1280x720 or 400x300 output with the dialog up, and
+  Cancel and Done scroll into view with the focus.
 - `scripts/tuna-lock-auth-proof` G-LOCK-AUTH-WEB-LOGIN (emulated GDM and SSSD,
   ADR 0008): Login Options, the dialog, Cancel, Done before the approval stays
   locked, Done after it unlocks. G-LOCK-AUTH-HYGIENE checks that the URL and
@@ -431,7 +448,6 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   while a session runs are not driven there.
 
 Not covered: real readers and the installed `pam_fprintd`, real smart cards,
-sssd and PIN pads, a choice list from a real GDM, GNOME's "Insert smartcard"
-clock hint, web login through a real GDM, sssd or identity provider, SSSD's
-passkey, smart card and password mechanisms on the lock, and installed PAM
-stacks on the published image.
+sssd and PIN pads, a choice list from a real GDM, web login through a real
+GDM, sssd or identity provider, SSSD's passkey, smart card and password
+mechanisms on the lock, and installed PAM stacks on the published image.

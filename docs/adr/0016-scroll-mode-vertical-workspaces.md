@@ -26,7 +26,8 @@ and Super+wheel down or up. The slide it draws is still GNOME's:
   niri binds that chord to `move-workspace-down/up`, and
   Super+Ctrl+Page_Down/Up to `move-column-to-workspace-down/up`
   ([`resources/default-config.kdl`](https://github.com/YaLTeR/niri/blob/v26.04/resources/default-config.kdl)).
-  Neither niri action exists in scroll mode.
+  Scroll mode has the second (#2003, over GNOME's sideways slide) but not
+  the first.
 
 Some sideways swipes switch workspaces in scroll mode too, where niri has no
 such gesture. On a touchpad, `ScrollModeSwipe::of`
@@ -129,6 +130,9 @@ renumbers the rest:
   | `niri` | `four` | four sideways | three, or five or more, sideways | three up or down |
   | `niri` | `disabled` | none | three or more sideways | three up or down |
   | `gnome` | no effect | none | three or more sideways | none (up and down is the overview) |
+
+  The vertical column assumes `workspace-swipe-fingers` (#2028) at its
+  default, `three`.
 
   Key and wheel switches slide vertically in every row.
 - **Touchscreen.** Its three-finger gestures stay GNOME's: sideways switches
@@ -281,8 +285,8 @@ What it starts from:
 - Per-workspace offsets: `scroll_view_offset_is_restored_per_workspace` in
   `crates/compositor/tests/windows.rs`, reported as
   `G-SCROLL-WORKSPACE-VIEW`.
-- The arrow chords that ignore Alt: the arrow branch of `on_workspace_key`
-  in `crates/compositor/src/windows.rs`, read from source. It takes the
-  Super+Alt arrows that `strip_chord` declines.
+- The arrow chords that ignore Alt: the Super+Alt arrow defaults of
+  `org.tuna.shell.strip.keybindings`
+  (`share/glib-2.0/schemas/org.tuna.shell.gschema.xml`).
 - Open: the owner decision, then slices 1 to 5 with the tests and proofs
   they name.

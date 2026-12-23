@@ -58,9 +58,14 @@ react live; no restart or logout is needed.
     focus-ring-urgent-color, focus-ring-active-gradient,
     focus-ring-inactive-gradient, focus-ring-urgent-gradient`
     (`#rrggbb #rrggbb [angle]`; empty for the plain colour),
-    `touchpad-swipe, strip-swipe-fingers` (`three`, `four` or `disabled`),
+    `touchpad-swipe, strip-swipe-fingers, workspace-swipe-fingers`
+    (`three`, `four` or `disabled` for each finger count),
     `strip-swipe-sensitivity, strip-swipe-friction` (multipliers from 0.1
     to 10, default 1.0) — scrolling's options.
+  - `org.tuna.shell.strip.keybindings` — scrolling's shortcuts: one list
+    of accelerators per action (`toggle-full-width`: `['<Super>f']`). An
+    empty list unbinds the action, and a chord does not need Super.
+    They apply in scrolling only, where they win over GNOME's shortcuts.
   - `org.tuna.shell.mosaic overflow` (`transient` or `new-workspace`) —
     where Mosaic puts what does not fit.
   - `org.tuna.shell.color-filter enabled, filter`;

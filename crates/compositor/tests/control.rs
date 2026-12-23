@@ -1219,6 +1219,91 @@ fn hub_carries_rotate_monitor_and_gates_lock_and_minor() {
     ));
 }
 
+/// `power-off-monitors` (#2031) requires negotiated minor 93, is denied while
+/// locked, and reaches the runtime poll outcome when unlocked.
+#[test]
+fn hub_carries_power_off_monitors_and_gates_lock_and_minor() {
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+
+    client_write(
+        &mut client,
+        &Message::Command {
+            id: 1,
+            kind: CommandKind::PowerOffMonitors,
+        },
+    );
+    assert!(hub.poll(&mut model).power_off_monitors);
+    assert_eq!(
+        client_read(&mut client),
+        Message::CommandResult {
+            id: 1,
+            status: CommandStatus::Applied,
+        }
+    );
+
+    hub.set_locked(true);
+    hub.poll(&mut model);
+    assert!(matches!(
+        client_read(&mut client),
+        Message::Snapshot { locked: true, .. }
+    ));
+    client_write(
+        &mut client,
+        &Message::Command {
+            id: 2,
+            kind: CommandKind::PowerOffMonitors,
+        },
+    );
+    assert!(!hub.poll(&mut model).power_off_monitors);
+    assert_eq!(
+        client_read(&mut client),
+        Message::CommandResult {
+            id: 2,
+            status: CommandStatus::Denied {
+                reason: "locked".into()
+            },
+        }
+    );
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 92),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    let mut old_model = StateModel::new();
+    client_write(
+        &mut old,
+        &Message::Command {
+            id: 3,
+            kind: CommandKind::PowerOffMonitors,
+        },
+    );
+    assert!(matches!(
+        session.handle_next(&mut old_model),
+        Ok(Handled::ErrorSent {
+            kind: ErrorKind::UnknownCommand
+        })
+    ));
+    assert!(matches!(
+        client_read(&mut old),
+        Message::Error {
+            kind: ErrorKind::UnknownCommand,
+            ..
+        }
+    ));
+}
+
 /// Force Quit and Wait reach the window manager for a known window only.
 #[test]
 fn close_dialog_answers_reach_the_hub_outcome_for_known_windows() {
@@ -1652,5 +1737,62 @@ fn startup_sequences_require_minor53() {
                 }
             ));
         }
+    }
+}
+
+/// The position bar's view (#2010): sent on change, to a shell joining
+/// mid-state, and never to a peer older than 0.94.
+#[test]
+fn strip_view_is_sent_on_change_and_to_newcomers_from_minor_94() {
+    let view = Some(tuna_shell_control::StripView {
+        columns: 3,
+        focused: Some(0),
+        start: 0,
+        end: 669,
+    });
+    for minor in [93, 94] {
+        let dir = private_tempdir();
+        let path = dir.path().join("control.sock");
+        let mut hub =
+            ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+        let mut model = StateModel::new();
+        hub.set_strip_view(view);
+        let mut client = hub_client(&path);
+        client_write(
+            &mut client,
+            &Message::Hello {
+                version: ProtocolVersion::new(0, minor),
+            },
+        );
+        for _ in 0..3 {
+            hub.poll(&mut model);
+        }
+        hub.set_strip_view(None);
+        hub.poll(&mut model);
+        // Unchanged: nothing more is sent.
+        hub.poll(&mut model);
+        // The answer to a command marks the end of what was sent.
+        client_write(
+            &mut client,
+            &Message::Command {
+                id: 1,
+                kind: CommandKind::WakeUpScreen,
+            },
+        );
+        hub.poll(&mut model);
+        let mut views = Vec::new();
+        loop {
+            match client_read(&mut client) {
+                Message::StripView { view } => views.push(view),
+                Message::CommandResult { .. } | Message::Error { .. } => break,
+                _ => {}
+            }
+        }
+        let expected = if minor >= 94 {
+            vec![view, None]
+        } else {
+            vec![]
+        };
+        assert_eq!(views, expected, "minor {minor}");
     }
 }

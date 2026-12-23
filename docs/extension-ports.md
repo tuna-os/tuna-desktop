@@ -42,7 +42,7 @@ its port is written from a description of its behaviour alone.
 | BudsLink Companion (`BudsLink-Companion@maniacx.github.com`) | on | GPL-3.0 | Tuna extension: battery indicator and controls over the BudsLink app's D-Bus API | `org.gnome.shell.extensions.BudsLink-Companion`, read in place | ported: `tuna-ext-budslink` |
 | Custom Command Menu (`custom-command-list@storageb.github.com`) | on | GPL-3.0 | Tuna extension: a top-bar menu (`tuna-ext-command-menu`) | `org.gnome.shell.extensions.custom-command-list`, read in place | done |
 | Tiling Shell (`tilingshell@ferrarodomenico.com`) | on | GPL-3.0 | Covered elsewhere: Tuna's tiling, opt-in quarter tiling (`org.tuna.shell.wm corner-tiling`) and scroll (strip) mode | Not mapped (different model) | other stream |
-| Power Status Color (`power-status-color@projectbluefin.io`) | off | none declared | Tuna extension: a reboot-pending / long-uptime menu (`tuna-ext-power-status`) | No settings | done |
+| Power Status Color (`power-status-color@projectbluefin.io`) | off | none declared | Tuna extension: a yellow, then red, power button and a menu while an update waits or uptime is long (`tuna-ext-power-status`) | No settings | done |
 | Audio Devices Hider (`quicksettings-audio-devices-hider@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | `org.tuna.shell.audio-devices`, same keys; one-time dconf import | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Audio Devices Renamer (`quicksettings-audio-devices-renamer@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | as above | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Sync Folder Toggle (`syncthing-toggle@projectbluefin.io`) | off | GPL-3.0+ | Tuna extension: Quick Settings toggle for the Syncthing user unit | `org.gnome.shell.extensions.syncthing-toggle`, read in place | ported: `tuna-ext-syncthing` |
@@ -597,14 +597,26 @@ why:
   `/run/reboot-required` or `/var/run/reboot-required` exists, or
   `/run/ostree/staged-deployment` or `/run/composefs/staged-deployment`
   exists, or `bootc status --format=json` reports a staged image.
-- **Overdue** (`dialog-warning-symbolic`, "Restart recommended: up N
-  days"): uptime has reached 30 days. Overdue wins over pending.
+- **Overdue** (`dialog-warning-symbolic`): the update has waited 7 days
+  ("Restart recommended: update waiting N days"), or uptime has reached
+  30 days ("Restart recommended: up N days", which wins).
+
+An update has waited since the oldest of those files was last written.
+Staging a newer image rewrites its marker and starts the count again.
+`bootc` alone gives no time, so it never becomes overdue by waiting.
 
 Files and uptime are checked every 30 s, and `bootc` every 5 minutes.
-The menu's "Restart…" row calls `org.gnome.SessionManager.Reboot`,
+The menu's "Restart…" row has the subtitle "Update waiting N days" and
+calls `org.gnome.SessionManager.Reboot`,
 which shows the shell's own restart confirmation. Capabilities:
 `add-panel-menu` and `decorate-shell`. Off by default, as in
 Dakota.
+
+Not yet (#1973): one icon in the top bar that is toned instead of
+swapped for a triangle needs a panel tone in the extension API (#1969),
+detection from the shell instead of the port's own checks needs #1970,
+and the choice between marking the power button and adding an icon
+follows them.
 
 ### Agent Quota (Tuna extension)
 

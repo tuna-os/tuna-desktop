@@ -57,6 +57,8 @@ const MOSAIC_DEPRECATED_SCHEMA: &str = "org.tuna.shell.mosaic.deprecated";
 const KEY_DEPRECATED_ENABLED: &str = "enabled";
 /// Tuna Desktop's scroll-mode keys (`share/glib-2.0/schemas`, #1497).
 pub(crate) const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
+/// Scroll mode's shortcuts, one key per action (#2002).
+const STRIP_KEYBINDINGS_SCHEMA: &str = "org.tuna.shell.strip.keybindings";
 const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
 const KEY_OPEN_WINDOW_POSITION: &str = "open-window-position";
 const KEY_CENTER_FOCUSED_COLUMN: &str = "center-focused-column";
@@ -67,6 +69,11 @@ const KEY_STRUT_TOP: &str = "strut-top";
 const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_EDGE_PREVIEW_ENABLE: &str = "edge-preview-enable";
+const KEY_EDGE_PREVIEW_SCALE: &str = "edge-preview-scale";
+const KEY_EDGE_PREVIEW_CLICK_ENABLE: &str = "edge-preview-click-enable";
+const KEY_EDGE_PREVIEW_TIMEOUT_ENABLE: &str = "edge-preview-timeout-enable";
+const KEY_EDGE_PREVIEW_TIMEOUT: &str = "edge-preview-timeout";
 const KEY_KEEP_NAMED_WORKSPACES: &str = "keep-named-workspaces";
 const KEY_SELECTION_BORDER_SIZE: &str = "selection-border-size";
 const KEY_SELECTION_BORDER_RADIUS: &str = "selection-border-radius";
@@ -84,6 +91,8 @@ const KEY_WORKSPACE_SWITCH_ANIMATION: &str = "workspace-switch-animation";
 const KEY_VIEW_MOVEMENT_ANIMATION: &str = "view-movement-animation";
 const KEY_WINDOW_MOVEMENT_ANIMATION: &str = "window-movement-animation";
 const KEY_WINDOW_RESIZE_ANIMATION: &str = "window-resize-animation";
+const KEY_WINDOW_OPEN_ANIMATION: &str = "window-open-animation";
+const KEY_WINDOW_CLOSE_ANIMATION: &str = "window-close-animation";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`).
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
 /// Where a window Mosaic has no room for goes (#2177).
@@ -100,6 +109,8 @@ const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
 /// The fingers that scroll the strip sideways: `three`, `four` or
 /// `disabled` (#2028). Read only when the installed schema has it.
 const KEY_STRIP_SWIPE_FINGERS: &str = "strip-swipe-fingers";
+/// Fingers that switch workspaces up and down (#2028), likewise.
+const KEY_WORKSPACE_SWIPE_FINGERS: &str = "workspace-swipe-fingers";
 /// Multipliers of the strip swipe's travel and deceleration (#2028). Each
 /// is read only when the installed schema has it.
 const KEY_STRIP_SWIPE_SENSITIVITY: &str = "strip-swipe-sensitivity";
@@ -126,6 +137,9 @@ pub(crate) struct RawWmPreferences {
     pub(crate) xwayland_grab_access_rules: Option<Vec<String>>,
     /// `org.tuna.shell.strip`; `None` when the schema is not installed.
     pub(crate) strip: Option<RawStripSettings>,
+    /// `org.tuna.shell.strip.keybindings`: the accelerators of each key the
+    /// schema has, none when it is not installed.
+    pub(crate) strip_keybindings: Vec<(String, Vec<String>)>,
     /// `high-contrast`; `None` when the schema lacks it.
     pub(crate) high_contrast: Option<bool>,
     /// `org.tuna.shell.wm layout-mode`; `None` when not installed.
@@ -231,6 +245,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) touchpad_swipe: Option<String>,
     /// `strip-swipe-fingers`' nick; `None` when the schema lacks the key.
     pub(crate) strip_swipe_fingers: Option<String>,
+    /// `workspace-swipe-fingers`' nick; `None` when the schema lacks the key.
+    pub(crate) workspace_swipe_fingers: Option<String>,
     /// `strip-swipe-sensitivity`, within its range; `None` when the schema
     /// lacks the key or the value is not finite.
     pub(crate) strip_swipe_sensitivity: Option<f64>,
@@ -248,6 +264,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) preset_column_widths: Option<Vec<f64>>,
     /// `insert-hint`; `None` when the schema lacks it.
     pub(crate) insert_hint: Option<bool>,
+    /// The `edge-preview-*` keys; `None` when the schema lacks one.
+    pub(crate) edge_previews: Option<crate::windows::EdgePreviewSettings>,
     /// `keep-named-workspaces`; `None` when the schema lacks it.
     pub(crate) keep_named_workspaces: Option<bool>,
     /// `default-column-width`; `None` when the schema lacks it.
@@ -286,6 +304,8 @@ trait NativeReader {
     fn write_previous_layout_mode(&mut self, _mode: LayoutMode) {}
     /// Write `org.tuna.shell.strip open-window-position`.
     fn write_open_window_position(&mut self, _nick: &'static str) {}
+    /// Write `org.tuna.shell.strip center-focused-column`.
+    fn write_center_focused_column(&mut self, _nick: &'static str) {}
     #[cfg(test)]
     fn change(&self) {
         panic!("not a native watch fixture");
@@ -293,6 +313,11 @@ trait NativeReader {
     /// Change one `org.tuna.shell.strip` key to `value`, in GVariant text.
     #[cfg(test)]
     fn set_strip_key(&self, _key: &str, _value: &str) {
+        panic!("not a native watch fixture");
+    }
+    /// Change one `org.tuna.shell.strip.keybindings` key.
+    #[cfg(test)]
+    fn set_strip_keybinding(&self, _key: &str, _accels: &[&str]) {
         panic!("not a native watch fixture");
     }
     /// Change `workspace-names` alone.
@@ -428,6 +453,10 @@ impl Reader {
     /// Persist a Super+Shift+W cycle, like [`Self::write_layout_mode`].
     pub(crate) fn write_open_window_position(&self, nick: &'static str) {
         self.write(move |native| native.write_open_window_position(nick));
+    }
+    /// Persist a Super+Shift+C cycle, like [`Self::write_layout_mode`].
+    pub(crate) fn write_center_focused_column(&self, nick: &'static str) {
+        self.write(move |native| native.write_center_focused_column(nick));
     }
     /// Run one write on the owned worker, in the order requested.
     fn write(&self, write: impl Fn(&mut dyn NativeReader) + Send + 'static) {
@@ -697,6 +726,9 @@ struct GioReader {
     layout: Option<gio::Settings>,
     /// `org.tuna.shell.strip`, when installed with `focus-indicator`.
     strip: Option<gio::Settings>,
+    /// `org.tuna.shell.strip.keybindings`, when installed, with the keys it
+    /// has (arrays of strings).
+    strip_keybindings: Option<(gio::Settings, Vec<&'static str>)>,
     /// Whether `strip` has the `selection-border-*` keys (integers).
     selection_style: bool,
     /// Whether `strip` has the `focus-ring-*` keys (an integer, strings).
@@ -707,6 +739,8 @@ struct GioReader {
     touchpad_swipe: bool,
     /// Whether `strip` has `strip-swipe-fingers` (an enum).
     strip_swipe_fingers: bool,
+    /// Whether `strip` has `workspace-swipe-fingers` (an enum).
+    workspace_swipe_fingers: bool,
     /// Whether `strip` has `strip-swipe-sensitivity` (a double).
     strip_swipe_sensitivity: bool,
     /// Whether `strip` has `strip-swipe-friction` (a double).
@@ -723,6 +757,8 @@ struct GioReader {
     strip_presets: bool,
     /// Whether `strip` has `insert-hint` (a boolean).
     strip_insert_hint: bool,
+    /// Whether `strip` has every `edge-preview-*` key (added together, #2011).
+    strip_edge_previews: bool,
     /// Whether `strip` has `keep-named-workspaces` (a boolean).
     strip_keep_named: bool,
     /// Whether `strip` has `default-column-width` (a double).
@@ -765,6 +801,11 @@ impl GioReader {
             None,
             shared.clone(),
         );
+        reader.add_strip_keybindings_schema(
+            source.lookup(STRIP_KEYBINDINGS_SCHEMA, true).as_ref(),
+            None,
+            shared.clone(),
+        );
         reader.add_mosaic_schema(
             source.lookup(MOSAIC_SCHEMA, true).as_ref(),
             None,
@@ -781,6 +822,25 @@ impl GioReader {
             shared,
         );
         Ok(reader)
+    }
+    /// Watch the optional scroll-mode shortcuts too.
+    fn add_strip_keybindings_schema(
+        &mut self,
+        schema: Option<&gio::SettingsSchema>,
+        backend: Option<&gio::SettingsBackend>,
+        shared: Weak<Shared>,
+    ) {
+        self.strip_keybindings = schema.map(|schema| {
+            let keys = crate::windows::strip_keybinding_defaults()
+                .map(|(key, _)| key)
+                .filter(|key| schema_matches(schema, &[(key, "as")]))
+                .collect();
+            (gio::Settings::new_full(schema, backend, None), keys)
+        });
+        if let Some((settings, _)) = &self.strip_keybindings {
+            self.handlers
+                .push((settings.clone(), watch(settings, shared)));
+        }
     }
     /// Watch the optional workspace edge feedback key too.
     fn add_workspaces_schema(
@@ -910,6 +970,10 @@ impl GioReader {
         self.strip_swipe_fingers = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_STRIP_SWIPE_FINGERS, "s")]));
+        self.workspace_swipe_fingers = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(schema, &[(KEY_WORKSPACE_SWIPE_FINGERS, "s")])
+            });
         self.strip_swipe_sensitivity = self.strip.is_some()
             && strip.is_some_and(|schema| {
                 schema_matches(schema, &[(KEY_STRIP_SWIPE_SENSITIVITY, "d")])
@@ -942,6 +1006,19 @@ impl GioReader {
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
         self.strip_insert_hint = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_INSERT_HINT, "b")]));
+        self.strip_edge_previews = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_EDGE_PREVIEW_ENABLE, "b"),
+                        (KEY_EDGE_PREVIEW_SCALE, "d"),
+                        (KEY_EDGE_PREVIEW_CLICK_ENABLE, "b"),
+                        (KEY_EDGE_PREVIEW_TIMEOUT_ENABLE, "b"),
+                        (KEY_EDGE_PREVIEW_TIMEOUT, "i"),
+                    ],
+                )
+            });
         self.strip_keep_named = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_KEEP_NAMED_WORKSPACES, "b")]));
@@ -962,6 +1039,8 @@ impl GioReader {
                         (KEY_VIEW_MOVEMENT_ANIMATION, "s"),
                         (KEY_WINDOW_MOVEMENT_ANIMATION, "s"),
                         (KEY_WINDOW_RESIZE_ANIMATION, "s"),
+                        (KEY_WINDOW_OPEN_ANIMATION, "s"),
+                        (KEY_WINDOW_CLOSE_ANIMATION, "s"),
                     ],
                 )
             });
@@ -1009,11 +1088,13 @@ impl GioReader {
             wayland,
             layout: None,
             strip: None,
+            strip_keybindings: None,
             selection_style: false,
             focus_ring: false,
             focus_ring_gradients: false,
             touchpad_swipe: false,
             strip_swipe_fingers: false,
+            workspace_swipe_fingers: false,
             strip_swipe_sensitivity: false,
             strip_swipe_friction: false,
             open_position: false,
@@ -1022,6 +1103,7 @@ impl GioReader {
             strip_struts: false,
             strip_presets: false,
             strip_insert_hint: false,
+            strip_edge_previews: false,
             strip_keep_named: false,
             strip_default_width: false,
             strip_hover_max_scroll: false,
@@ -1056,6 +1138,15 @@ impl NativeReader for GioReader {
                     .set_boolean(KEY_INSERT_HINT, false)
                     .expect("set the insert-hint fixture");
             }
+            if self.strip_edge_previews {
+                strip
+                    .set_boolean(KEY_EDGE_PREVIEW_ENABLE, false)
+                    .and_then(|()| strip.set_double(KEY_EDGE_PREVIEW_SCALE, 0.3))
+                    .and_then(|()| strip.set_boolean(KEY_EDGE_PREVIEW_CLICK_ENABLE, false))
+                    .and_then(|()| strip.set_boolean(KEY_EDGE_PREVIEW_TIMEOUT_ENABLE, true))
+                    .and_then(|()| strip.set_int(KEY_EDGE_PREVIEW_TIMEOUT, 250))
+                    .expect("set the edge-preview fixture");
+            }
             if self.strip_presets {
                 strip
                     .set_value(KEY_PRESET_COLUMN_WIDTHS, &[0.25, 0.5, 0.75].to_variant())
@@ -1065,6 +1156,11 @@ impl NativeReader for GioReader {
                 strip
                     .set_string(KEY_STRIP_SWIPE_FINGERS, "four")
                     .expect("set the strip-swipe-fingers fixture");
+            }
+            if self.workspace_swipe_fingers {
+                strip
+                    .set_string(KEY_WORKSPACE_SWIPE_FINGERS, "disabled")
+                    .expect("set the workspace-swipe-fingers fixture");
             }
             if self.strip_swipe_sensitivity {
                 strip
@@ -1117,6 +1213,11 @@ impl NativeReader for GioReader {
         strip
             .set_value(key, &value)
             .expect("set the strip key fixture");
+    }
+    #[cfg(test)]
+    fn set_strip_keybinding(&self, key: &str, accels: &[&str]) {
+        let (settings, _) = self.strip_keybindings.as_ref().expect("the shortcuts");
+        settings.set_strv(key, accels).expect("set the shortcut");
     }
     #[cfg(test)]
     fn set_workspace_names(&self, names: &[&str]) {
@@ -1220,6 +1321,16 @@ impl NativeReader for GioReader {
                 } else {
                     None
                 },
+                workspace_swipe_fingers: if self.workspace_swipe_fingers {
+                    Some(
+                        strip
+                            .value(KEY_WORKSPACE_SWIPE_FINGERS)
+                            .get::<String>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
                 strip_swipe_sensitivity: if self.strip_swipe_sensitivity {
                     let value = strip.value(KEY_STRIP_SWIPE_SENSITIVITY).get::<f64>();
                     swipe_multiplier(value.ok_or_else(error)?)
@@ -1265,6 +1376,25 @@ impl NativeReader for GioReader {
                             .get::<bool>()
                             .ok_or_else(error)?,
                     )
+                } else {
+                    None
+                },
+                edge_previews: if self.strip_edge_previews {
+                    let flag = |key| strip.value(key).get::<bool>().ok_or_else(error);
+                    let ms = strip
+                        .value(KEY_EDGE_PREVIEW_TIMEOUT)
+                        .get::<i32>()
+                        .ok_or_else(error)?;
+                    Some(crate::windows::EdgePreviewSettings {
+                        enabled: flag(KEY_EDGE_PREVIEW_ENABLE)?,
+                        scale: strip
+                            .value(KEY_EDGE_PREVIEW_SCALE)
+                            .get::<f64>()
+                            .ok_or_else(error)?,
+                        click: flag(KEY_EDGE_PREVIEW_CLICK_ENABLE)?,
+                        timeout_enabled: flag(KEY_EDGE_PREVIEW_TIMEOUT_ENABLE)?,
+                        timeout: Duration::from_millis(ms.clamp(0, 10_000).unsigned_abs().into()),
+                    })
                 } else {
                     None
                 },
@@ -1324,6 +1454,8 @@ impl NativeReader for GioReader {
                         view_movement: text(KEY_VIEW_MOVEMENT_ANIMATION)?,
                         window_movement: text(KEY_WINDOW_MOVEMENT_ANIMATION)?,
                         window_resize: text(KEY_WINDOW_RESIZE_ANIMATION)?,
+                        window_open: text(KEY_WINDOW_OPEN_ANIMATION)?,
+                        window_close: text(KEY_WINDOW_CLOSE_ANIMATION)?,
                     })
                 } else {
                     None
@@ -1341,6 +1473,13 @@ impl NativeReader for GioReader {
             }),
             None => None,
         };
+        let mut strip_keybindings = Vec::new();
+        if let Some((settings, keys)) = &self.strip_keybindings {
+            for key in keys {
+                let accels = settings.value(key).get::<Vec<String>>().ok_or_else(error)?;
+                strip_keybindings.push(((*key).to_owned(), accels));
+            }
+        }
         let high_contrast = match &self.a11y {
             Some(a11y) => Some(
                 a11y.value(KEY_HIGH_CONTRAST)
@@ -1393,6 +1532,7 @@ impl NativeReader for GioReader {
             focus,
             xwayland_grab_access_rules,
             strip,
+            strip_keybindings,
             high_contrast,
             layout,
             mosaic_overflow,
@@ -1410,6 +1550,9 @@ impl NativeReader for GioReader {
     fn write_open_window_position(&mut self, nick: &'static str) {
         self.write_position(nick);
     }
+    fn write_center_focused_column(&mut self, nick: &'static str) {
+        self.write_centering(nick);
+    }
 }
 impl GioReader {
     fn write_layout(&self, key: &str, mode: LayoutMode) {
@@ -1423,6 +1566,13 @@ impl GioReader {
         if let Some(strip) = self.strip.as_ref().filter(|_| self.open_position) {
             if strip.string(KEY_OPEN_WINDOW_POSITION) != nick {
                 let _ = strip.set_string(KEY_OPEN_WINDOW_POSITION, nick);
+            }
+        }
+    }
+    fn write_centering(&self, nick: &str) {
+        if let Some(strip) = self.strip.as_ref().filter(|_| self.strip_centering) {
+            if strip.string(KEY_CENTER_FOCUSED_COLUMN) != nick {
+                let _ = strip.set_string(KEY_CENTER_FOCUSED_COLUMN, nick);
             }
         }
     }
@@ -1518,12 +1668,13 @@ mod tests {
         <value nick='right' value='0'/><value nick='left' value='1'/>\
         </enum><enum id='org.tuna.shell.CenterFocusedColumn'>\
         <value nick='never' value='0'/><value nick='always' value='1'/>\
-        <value nick='on-overflow' value='2'/>\
+        <value nick='on-overflow' value='2'/><value nick='edge' value='3'/>\
         </enum><enum id='org.tuna.shell.StripSwipeFingers'>\
         <value nick='three' value='0'/><value nick='four' value='1'/>\
         <value nick='disabled' value='2'/>\
         </enum><schema id='org.tuna.shell.strip' path='/tuna/strip-proof/'>\
         <key name='strip-swipe-fingers' enum='org.tuna.shell.StripSwipeFingers'><default>'three'</default></key>\
+        <key name='workspace-swipe-fingers' enum='org.tuna.shell.StripSwipeFingers'><default>'three'</default></key>\
         <key name='strip-swipe-sensitivity' type='d'><range min='0.1' max='10.0'/><default>1.0</default></key>\
         <key name='strip-swipe-friction' type='d'><range min='0.1' max='10.0'/><default>1.0</default></key>\
         <key name='focus-indicator' type='s'><default>'follow'</default></key>\
@@ -1532,6 +1683,11 @@ mod tests {
         <key name='gaps' type='i'><default>16</default></key>\
         <key name='preset-column-widths' type='ad'><default>[0.3333333333, 0.5, 0.6666666667]</default></key>\
         <key name='insert-hint' type='b'><default>true</default></key>\
+        <key name='edge-preview-enable' type='b'><default>true</default></key>\
+        <key name='edge-preview-scale' type='d'><range min='0.05' max='0.5'/><default>0.15</default></key>\
+        <key name='edge-preview-click-enable' type='b'><default>true</default></key>\
+        <key name='edge-preview-timeout-enable' type='b'><default>false</default></key>\
+        <key name='edge-preview-timeout' type='i'><range min='0' max='10000'/><default>800</default></key>\
         <key name='default-column-width' type='d'><range min='0.0' max='1.0'/><default>0.5</default></key>\
         <key name='focus-follows-mouse-max-scroll' type='d'><range min='0.0' max='1.0'/><default>0.0</default></key>\
         </schema>";
@@ -1581,6 +1737,12 @@ mod tests {
                 );
                 let strip = schemas.lookup(STRIP_SCHEMA, false);
                 reader.add_strip_schemas(strip.as_ref(), None, Some(&backend), shared.clone());
+                let strip_keys = schemas.lookup(STRIP_KEYBINDINGS_SCHEMA, false);
+                reader.add_strip_keybindings_schema(
+                    strip_keys.as_ref(),
+                    Some(&backend),
+                    shared.clone(),
+                );
                 let mosaic = schemas.lookup(MOSAIC_SCHEMA, false);
                 reader.add_mosaic_schema(mosaic.as_ref(), Some(&backend), shared.clone());
                 let launcher = schemas.lookup(LAUNCHER_SCHEMA, false);
@@ -1675,6 +1837,10 @@ mod tests {
             Some(true)
         );
         assert_eq!(
+            first.strip.as_ref().and_then(|strip| strip.edge_previews),
+            Some(crate::windows::EdgePreviewSettings::default())
+        );
+        assert_eq!(
             first
                 .strip
                 .as_ref()
@@ -1700,6 +1866,11 @@ mod tests {
             strip.strip_swipe_fingers.clone()
         };
         assert_eq!(fingers(&first).as_deref(), Some("three"));
+        let workspace_fingers = |read: &RawWmPreferences| {
+            let strip = read.strip.as_ref()?;
+            strip.workspace_swipe_fingers.clone()
+        };
+        assert_eq!(workspace_fingers(&first).as_deref(), Some("three"));
         let tuning = |read: &RawWmPreferences| {
             let strip = read.strip.as_ref()?;
             Some((strip.strip_swipe_sensitivity?, strip.strip_swipe_friction?))
@@ -1748,6 +1919,16 @@ mod tests {
             Some(false)
         );
         assert_eq!(
+            changed.strip.as_ref().and_then(|strip| strip.edge_previews),
+            Some(crate::windows::EdgePreviewSettings {
+                enabled: false,
+                scale: 0.3,
+                click: false,
+                timeout_enabled: true,
+                timeout: Duration::from_millis(250),
+            })
+        );
+        assert_eq!(
             changed
                 .strip
                 .as_ref()
@@ -1769,6 +1950,7 @@ mod tests {
             Some(0.25)
         );
         assert_eq!(fingers(&changed).as_deref(), Some("four"));
+        assert_eq!(workspace_fingers(&changed).as_deref(), Some("disabled"));
         assert_eq!(tuning(&changed), Some((2.0, 4.0)));
         retire(&reader);
     }
@@ -1777,7 +1959,9 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 31] = [
+        // A slice, not a counted array: two PRs that each add a key merge cleanly,
+        // but a count both raised to the same number no longer compiles.
+        const CHANGES: &[(&str, &str)] = &[
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_SELECTION_BORDER_SIZE, "14"),
             (KEY_SELECTION_BORDER_RADIUS, "0"),
@@ -1796,12 +1980,18 @@ mod tests {
             (KEY_STRUT_BOTTOM, "30"),
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
             (KEY_INSERT_HINT, "false"),
+            (KEY_EDGE_PREVIEW_ENABLE, "false"),
+            (KEY_EDGE_PREVIEW_SCALE, "0.3"),
+            (KEY_EDGE_PREVIEW_CLICK_ENABLE, "false"),
+            (KEY_EDGE_PREVIEW_TIMEOUT_ENABLE, "true"),
+            (KEY_EDGE_PREVIEW_TIMEOUT, "250"),
             (KEY_KEEP_NAMED_WORKSPACES, "true"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
             (KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "0.25"),
             (KEY_OPEN_WINDOW_POSITION, "'left'"),
             (KEY_TOUCHPAD_SWIPE, "'gnome'"),
             (KEY_STRIP_SWIPE_FINGERS, "'four'"),
+            (KEY_WORKSPACE_SWIPE_FINGERS, "'disabled'"),
             (KEY_STRIP_SWIPE_SENSITIVITY, "2.0"),
             (KEY_STRIP_SWIPE_FRICTION, "4.0"),
             (KEY_ANIMATION_TIME, "0.1"),
@@ -1809,6 +1999,8 @@ mod tests {
             (KEY_VIEW_MOVEMENT_ANIMATION, "'off'"),
             (KEY_WINDOW_MOVEMENT_ANIMATION, "'off'"),
             (KEY_WINDOW_RESIZE_ANIMATION, "'off'"),
+            (KEY_WINDOW_OPEN_ANIMATION, "'off'"),
+            (KEY_WINDOW_CLOSE_ANIMATION, "'spring'"),
         ];
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -1830,7 +2022,7 @@ mod tests {
             .map(|key| key.to_string())
             .collect();
         shipped.sort();
-        let mut covered = CHANGES.map(|(key, _)| key);
+        let mut covered: Vec<&str> = CHANGES.iter().map(|(key, _)| *key).collect();
         covered.sort();
         assert_eq!(shipped, covered);
 
@@ -1840,7 +2032,7 @@ mod tests {
         let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
         let mut before = completed(&reader, &mut loop_, poll_at).strip;
         assert!(before.is_some());
-        for (key, value) in CHANGES {
+        for &(key, value) in CHANGES {
             // Names the key if the wait below fails.
             eprintln!("changing only {key}");
             let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
@@ -1893,6 +2085,46 @@ mod tests {
                 bottom: 30,
             })
         );
+        // Each edge-preview setting reads its own key.
+        assert_eq!(
+            last.edge_previews,
+            Some(crate::windows::EdgePreviewSettings {
+                enabled: false,
+                scale: 0.3,
+                click: false,
+                timeout_enabled: true,
+                timeout: Duration::from_millis(250),
+            })
+        );
+        retire(&reader);
+    }
+
+    /// A schema from before the edge-preview keys leaves them unread, which
+    /// the runtime takes as the defaults, and the rest still reads (#2011).
+    #[test]
+    fn a_schema_without_edge_preview_keys_keeps_the_other_strip_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped
+            .split_once("<key name=\"edge-preview-enable\"")
+            .unwrap();
+        let (_, after) = rest
+            .split_once("<key name=\"keep-named-workspaces\"")
+            .unwrap();
+        let older = format!("{before}<key name=\"keep-named-workspaces\"{after}");
+        assert!(!older.contains("\"edge-preview"));
+        std::fs::write(dir.path().join("ship.gschema.xml"), older).unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let strip = completed(&reader, &mut loop_, Instant::now())
+            .strip
+            .unwrap();
+        assert_eq!(strip.edge_previews, None);
+        assert_eq!(strip.insert_hint, Some(true));
         retire(&reader);
     }
 
@@ -2344,6 +2576,28 @@ mod tests {
     }
 
     #[test]
+    fn focus_mode_writes_are_read_back_live() {
+        let dir = tempfile::tempdir().unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}{STRIP_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let mode = |raw: RawWmPreferences| raw.strip.and_then(|strip| strip.center_focused_column);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(mode(first).as_deref(), Some("never"));
+        reader.write_center_focused_column("on-overflow");
+        let changed = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(mode(changed).as_deref(), Some("on-overflow"));
+        reader.write_center_focused_column("edge");
+        let changed = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(mode(changed).as_deref(), Some("edge"));
+        retire(&reader);
+    }
+
+    #[test]
     fn ship_schema_has_one_layout_mode_instead_of_two_enabled_keys() {
         let dir = tempfile::tempdir().unwrap();
         let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
@@ -2393,20 +2647,71 @@ mod tests {
     }
 
     #[test]
-    fn ship_schema_scrolls_the_strip_with_three_fingers_by_default() {
+    fn strip_keybindings_ship_the_built_in_defaults_and_are_read_live() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ship.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+        );
+        let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = schemas.lookup(STRIP_KEYBINDINGS_SCHEMA, false).unwrap();
+        let built_in: Vec<(String, Vec<String>)> = crate::windows::strip_keybinding_defaults()
+            .map(|(key, accels)| {
+                let accels = accels.iter().map(|accel| (*accel).to_owned()).collect();
+                (key.to_owned(), accels)
+            })
+            .collect();
+        assert_eq!(schema.list_keys().len(), built_in.len());
+
+        let (wake, mut loop_) = wake_loop();
+        // A frozen poll clock: only the `changed` callback may re-read.
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(first.strip_keybindings, built_in);
+
+        let source = glib::idle_source_new(None, glib::Priority::DEFAULT, || {
+            LOCAL.with(|local| {
+                let local = local.borrow();
+                let native = local.as_ref().unwrap().native.as_ref().unwrap();
+                native.set_strip_keybinding("cycle-column-width", &["<Super>p"]);
+            });
+            glib::ControlFlow::Break
+        });
+        source.attach(Some(&reader.shared.context));
+        let mut expected = built_in;
+        for (key, accels) in &mut expected {
+            if key == "cycle-column-width" {
+                *accels = vec!["<Super>p".to_owned()];
+            }
+        }
+        let live = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(live.strip_keybindings, expected);
+        retire(&reader);
+    }
+
+    #[test]
+    fn ship_schema_scrolls_the_strip_and_switches_workspaces_with_three_fingers_by_default() {
         use crate::touchpad_swipe::StripSwipeFingers;
         let dir = tempfile::tempdir().unwrap();
         let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
         compile(dir.path(), xml);
         let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
         let schema = schemas.lookup(STRIP_SCHEMA, false).unwrap();
-        assert!(schema_matches(&schema, &[(KEY_STRIP_SWIPE_FINGERS, "s")]));
         let backend = gio::memory_settings_backend_new();
         let settings = gio::Settings::new_full(&schema, Some(&backend), None);
-        assert_eq!(settings.string(KEY_STRIP_SWIPE_FINGERS), "three");
-        for (nick, count) in [("three", Some(3)), ("four", Some(4)), ("disabled", None)] {
-            settings.set_string(KEY_STRIP_SWIPE_FINGERS, nick).unwrap();
-            assert_eq!(StripSwipeFingers::from_nick(nick).count(), count);
+        for key in [KEY_STRIP_SWIPE_FINGERS, KEY_WORKSPACE_SWIPE_FINGERS] {
+            assert!(schema_matches(&schema, &[(key, "s")]), "{key}");
+            assert_eq!(settings.string(key), "three", "{key}");
+            for (nick, count) in [("three", Some(3)), ("four", Some(4)), ("disabled", None)] {
+                settings.set_string(key, nick).unwrap();
+                assert_eq!(StripSwipeFingers::from_nick(nick).count(), count);
+            }
         }
     }
 

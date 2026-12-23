@@ -92,6 +92,7 @@ gtk-shell	assertions.txt	G-END-SESSION-POWEROFF
 gtk-shell	assertions.txt	G-END-SESSION-REALNAME
 gtk-shell	assertions.txt	G-END-SESSION-RESTART
 gtk-shell	assertions.txt	G-END-SESSION-USERS
+gtk-shell	assertions.txt	G-EXT-POWER-STATUS
 gtk-shell	assertions.txt	G-EXT-RESTORE
 gtk-shell	assertions.txt	G-EXTENSION-BROKER
 gtk-shell	assertions.txt	G-EXTENSIONS
@@ -242,6 +243,7 @@ gtk-shell	assertions.txt	G-POWER-DIALOG
 gtk-shell	assertions.txt	G-POWER-ESCAPE
 gtk-shell	assertions.txt	G-POWER-MENU
 gtk-shell	assertions.txt	G-POWER-OFF
+gtk-shell	assertions.txt	G-POWER-OFF-KEY
 gtk-shell	assertions.txt	G-POWER-SAVE-MODE
 gtk-shell	assertions.txt	G-PRIVACY-PORTAL
 gtk-shell	assertions.txt	G-QS-ABSENT
@@ -301,8 +303,10 @@ gtk-shell	assertions.txt	G-SCROLL-DIALOG
 gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING
 gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
 gtk-shell	assertions.txt	G-SCROLL-FULL-CENTER
+gtk-shell	assertions.txt	G-SCROLL-KEYBINDINGS
 gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
+gtk-shell	assertions.txt	G-SCROLL-POSITION
 gtk-shell	assertions.txt	G-SCROLL-ROUNDED
 gtk-shell	assertions.txt	G-SCROLL-SELECTION
 gtk-shell	assertions.txt	G-SCROLL-SELECTION-STYLE
@@ -316,6 +320,7 @@ gtk-shell	assertions.txt	G-SCROLL-TABS
 gtk-shell	assertions.txt	G-SCROLL-TOP-BAR
 gtk-shell	assertions.txt	G-SCROLL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
+gtk-shell	assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACES
 gtk-shell	assertions.txt	G-SCROLL-WS-KEEP
 gtk-shell	assertions.txt	G-SCROLL-WS-NAME
@@ -343,6 +348,7 @@ gtk-shell	assertions.txt	G-SUSPEND-LOCK
 gtk-shell	assertions.txt	G-SWIPE-APPGRID
 gtk-shell	assertions.txt	G-SWIPE-DIRECTIONS
 gtk-shell	assertions.txt	G-SWIPE-FOLLOW
+gtk-shell	assertions.txt	G-SWIPE-GNOME51
 gtk-shell	assertions.txt	G-SWIPE-MOMENTUM
 gtk-shell	assertions.txt	G-SWIPE-OVERVIEW-SCROLL
 gtk-shell	assertions.txt	G-SWIPE-PROGRESS
@@ -353,6 +359,7 @@ gtk-shell	assertions.txt	G-SWITCHER-FADE
 gtk-shell	assertions.txt	G-SWITCHER-GROUP
 gtk-shell	assertions.txt	G-SWITCHER-REBIND
 gtk-shell	assertions.txt	G-SWITCHER-WORKSPACE
+gtk-shell	assertions.txt	G-SYSTEM-STATUS
 gtk-shell	assertions.txt	G-TAILSCALE-DROP
 gtk-shell	assertions.txt	G-TAILSCALE-FILES
 gtk-shell	assertions.txt	G-TAILSCALE-INDICATOR
@@ -494,6 +501,7 @@ gtk-shell	dock/assertions.txt	G-DOCK-INTELLIHIDE
 gtk-shell	dock/assertions.txt	G-DOCK-OFF
 gtk-shell	dock/assertions.txt	G-DOCK-PLACES
 gtk-shell	dock/assertions.txt	G-DOCK-POSITION
+gtk-shell	dock/assertions.txt	G-DOCK-PREVIEWS
 gtk-shell	dock/assertions.txt	G-DOCK-SCROLL
 gtk-shell	dock/assertions.txt	G-DOCK-STRUT
 gtk-shell	dock/assertions.txt	G-DOCK-VISIBLE
@@ -585,6 +593,7 @@ gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-METHOD
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-MULTISTEP
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-NO-PRINTS
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD
+gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-HINT
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-REMOVED
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WEB-LOGIN
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WRONG-CODE
@@ -631,6 +640,7 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-ARRANGE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-COVER-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DROP-PREVIEW
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-FREE-SPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-FREEZE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-KEYS
@@ -1094,6 +1104,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-POWER-DIALOG
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-ESCAPE
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-MENU
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-OFF
+tuna-deb-installed-proof	controls/assertions.txt	G-POWER-OFF-KEY
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-SAVE-MODE
 tuna-deb-installed-proof	controls/assertions.txt	G-PRIVACY-PORTAL
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-ABSENT
@@ -1152,8 +1163,10 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-DIALOG
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FULL-CENTER
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-KEYBINDINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-POSITION
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-ROUNDED
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION-STYLE
@@ -1167,6 +1180,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TABS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TOP-BAR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACES
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-KEEP
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-NAME
@@ -1193,6 +1207,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SUSPEND-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-APPGRID
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-DIRECTIONS
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-FOLLOW
+tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-GNOME51
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-MOMENTUM
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-OVERVIEW-SCROLL
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-PROGRESS

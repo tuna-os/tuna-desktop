@@ -43,8 +43,9 @@
 //! - While the user moves or resizes a window Mosaic waits; when the
 //!   grab ends it arranges again. A tiled window dropped with the pointer
 //!   over another's slot takes that slot in the order (#2033), which is
-//!   kept across relaunches ([`super::mosaic_order`]); dropped anywhere
-//!   else it goes back into its place. The transient in front dropped on a
+//!   kept across relaunches ([`super::mosaic_order`]); dropped in free
+//!   space it takes the place in the order nearest the pointer, which may
+//!   be the one it has. The transient in front dropped on a
 //!   tiled window's slot, or a tiled window dropped on a miniature, swaps
 //!   the two: the tiled one becomes the transient in front. Held where a
 //!   drop changes the order, the tile preview shows where it will land.
@@ -55,8 +56,10 @@
 //! - Scroll mode wins: while the strip is on Mosaic does nothing.
 //! - Moves and resizes spring (#2035): the geometry is at its target at
 //!   once, and only where the window is drawn trails it, on scroll mode's
-//!   springs; input goes by the target. A window joining the arrangement
-//!   appears in its place, a stashed one comes forward from its miniature.
+//!   springs. Input and popups go by where it is drawn, and a held button,
+//!   finger or pen follows its surface; grabbed to be moved or resized,
+//!   the window lands. A window joining the arrangement appears in its
+//!   place, a stashed one comes forward from its miniature.
 //!   Without motion (Reduced Motion, `enable-animations` off) all snap.
 //! - Super+Ctrl+arrows focus the neighbouring window, with Shift they
 //!   swap the focused window with it (#2034), an order kept as a drop's
@@ -109,6 +112,7 @@ pub fn stash_buffer(
 /// The gap between stashed slots, and between them and the work area.
 const STASH_GAP: i32 = 8;
 use crate::mosaic_layout::{self, Layout, Rect, Tile};
+use crate::popup::SurfacePlacement;
 use crate::state::WindowUpdate;
 use crate::State;
 use tuna_shell_control::Direction;
@@ -325,16 +329,20 @@ fn shows_managed_layout(window: &smithay::desktop::Window) -> bool {
 /// What letting go of a dragged window does to the arrangement.
 struct MosaicDrop {
     output: String,
-    /// The window whose slot it is dropped on.
-    target: u64,
+    /// The window whose slot or miniature it is dropped on; `None` in
+    /// free space.
+    target: Option<u64>,
     /// The new order of the arranged windows.
     order: Vec<u64>,
     /// In a swap, the tiled window that makes room for the transient.
     swapped_out: Option<u64>,
 }
 
-/// The log line for window `id` dropped on `target`.
-fn drop_message(id: u64, target: u64, swap: bool) -> String {
+/// The log line for window `id` dropped on `target`, or in free space.
+fn drop_message(id: u64, target: Option<u64>, swap: bool) -> String {
+    let Some(target) = target else {
+        return format!("tuna-compositor: mosaic window {id} dropped in free space");
+    };
     let did = if swap {
         "swapped with"
     } else {
@@ -592,20 +600,30 @@ impl WindowManager {
             .is_some_and(|id| self.mosaic_stash(*id).is_some())
     }
 
+    /// Where stashed window `id`'s `surface` is drawn: scaled, with its
+    /// window geometry in the slot. `None` when it is not in the stash.
+    pub(super) fn mosaic_stash_placement(
+        &self,
+        id: u64,
+        surface: &WlSurface,
+    ) -> Option<SurfacePlacement> {
+        let (slot, scale) = self.mosaic_stash(id)?;
+        let shadow = crate::popup::window_geometry_loc(surface);
+        Some(SurfacePlacement {
+            origin: stash_buffer(slot, scale, shadow, Size::default()).loc,
+            scale: (scale, scale),
+        })
+    }
+
     /// Where the point `local` of window `id`'s `surface` shows: the
     /// inverse of [`input_origin`](Self::input_origin).
-    pub(super) fn surface_point(
+    pub fn surface_point(
         &self,
         id: u64,
         surface: &WlSurface,
         local: Point<f64, Logical>,
     ) -> Option<Point<f64, Logical>> {
-        if let Some((slot, scale)) = self.mosaic_stash(id) {
-            let geometry = crate::popup::window_geometry_loc(surface).to_f64();
-            return Some(slot.loc.to_f64() + (local - geometry).upscale(scale));
-        }
-        let geometry = self.windows.get(&id)?.geometry;
-        Some(crate::popup::surface_origin(surface, geometry.loc).to_f64() + local)
+        Some(self.drawn_placement(id, surface)?.to_global(local))
     }
 
     /// Workspaces were renumbered: each arrangement follows its own.
@@ -680,7 +698,8 @@ impl WindowManager {
     /// What dropping window `id`, dragged with the pointer from `start` to
     /// `point`, does. A tiled window takes the slot of another in the
     /// order, or swaps with the transient whose miniature it is dropped on;
-    /// the transient in front swaps with the tiled window. `None` when the
+    /// in free space it takes the nearest place in the order. The transient
+    /// in front swaps with the tiled window. `None` when the
     /// drop leaves the order alone. The layout is held during the drag, so
     /// both must still take part in it, and be in sight.
     fn mosaic_drop_target(
@@ -710,11 +729,12 @@ impl WindowManager {
             slot.to_f64().contains(point)
         };
         let member = |id: u64| self.mosaic_member(id, workspace, output, outputs);
-        // Under `new-workspace` the overflow is about to leave. A transient
-        // lies over the tiled windows, so a click or a nudge is no swap.
+        // A transient lies over the tiled windows, so a click or a nudge is
+        // no swap; nor does one off the edge of a slot move the window.
         let travel = point - start;
-        let swaps = self.mosaic.policy == MosaicOverflow::Transient
-            && travel.x.hypot(travel.y) > crate::overview::DRAG_THRESHOLD;
+        let dragged = travel.x.hypot(travel.y) > crate::overview::DRAG_THRESHOLD;
+        // Under `new-workspace` the overflow is about to leave.
+        let swaps = dragged && self.mosaic.policy == MosaicOverflow::Transient;
         let swap = |transient, tiled| {
             swaps
                 .then(|| mosaic_layout::swap_order(applied.work, &applied.tiles, transient, tiled))
@@ -728,7 +748,26 @@ impl WindowManager {
             .find(|(id, slot, _)| over(slot) && member(*id) && self.mosaic_stash(*id).is_some())
             .map(|(id, _, _)| *id);
         let tiled = || last.tiled.iter().find(|(_, slot)| over(slot));
-        let target = miniature.or_else(|| tiled().map(|(id, _)| *id))?;
+        let Some(target) = miniature.or_else(|| tiled().map(|(id, _)| *id)) else {
+            // The slot of a miniature that went away is no free space, as a
+            // tiled window's is not.
+            let work = Rectangle::<i32, Logical>::new(
+                (applied.work.x, applied.work.y).into(),
+                (applied.work.w, applied.work.h).into(),
+            );
+            let free =
+                work.to_f64().contains(point) && !last.stash.iter().any(|(_, slot, _)| over(slot));
+            if !dragged || !free || !member(id) {
+                return None;
+            }
+            let at = (point.x, point.y);
+            return Some(MosaicDrop {
+                output: output.to_owned(),
+                target: None,
+                order: mosaic_layout::place_order(applied.work, &applied.tiles, id, at)?,
+                swapped_out: None,
+            });
+        };
         if !member(id) || !member(target) {
             return None;
         }
@@ -742,7 +781,7 @@ impl WindowManager {
         };
         Some(MosaicDrop {
             output: output.to_owned(),
-            target,
+            target: Some(target),
             order,
             swapped_out,
         })
@@ -1076,7 +1115,16 @@ impl WindowManager {
 
     /// Land `id`: it is drawn at its geometry from now on.
     pub(super) fn mosaic_land(&mut self, id: u64) {
-        self.mosaic.springs.remove(&id);
+        if self.mosaic.springs.remove(&id).is_some() {
+            self.mosaic_moved();
+        }
+    }
+
+    /// Windows are drawn elsewhere than last frame: the one under a
+    /// resting pointer may be another, or be at another point of it.
+    fn mosaic_moved(&self) {
+        self.pointer_scene_dirty.set(true);
+        self.pointer_scene_moved.set(true);
     }
 
     /// Land `id` with its parents and dialogs, which stay together: the
@@ -1100,13 +1148,18 @@ impl WindowManager {
 
     /// Land every window, as when motion is turned off.
     pub(super) fn mosaic_land_all(&mut self) {
+        if self.mosaic.springs.is_empty() {
+            return;
+        }
         self.mosaic.springs.clear();
+        self.mosaic_moved();
     }
 
     /// End `id`'s spring where it is drawn, for the size-change transition
     /// that draws it from there on.
     pub(super) fn mosaic_take_spring(&mut self, id: u64) -> Option<Rectangle<i32, Logical>> {
         let own = self.mosaic.springs.remove(&id)?;
+        self.mosaic_moved();
         Some(own.spring.value())
     }
 
@@ -1138,6 +1191,7 @@ impl WindowManager {
                 spring.retarget(window.geometry);
                 std::mem::take(fresh) || spring.step(dt, true)
             });
+        self.mosaic_moved();
         !self.mosaic.springs.is_empty()
     }
 
@@ -2368,12 +2422,16 @@ mod tests {
     #[test]
     fn mosaic_drop_message_tells_a_swap_from_a_reorder() {
         assert_eq!(
-            drop_message(3, 1, true),
+            drop_message(3, Some(1), true),
             "tuna-compositor: mosaic window 3 swapped with 1"
         );
         assert_eq!(
-            drop_message(3, 1, false),
+            drop_message(3, Some(1), false),
             "tuna-compositor: mosaic window 3 dropped on the slot of 1"
+        );
+        assert_eq!(
+            drop_message(3, None, false),
+            "tuna-compositor: mosaic window 3 dropped in free space"
         );
     }
 }

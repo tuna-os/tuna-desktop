@@ -163,8 +163,9 @@ impl StripGesture {
 
 /// Where a released swipe settles: the strip offset and the column to
 /// focus (niri `view_offset_gesture_end` with `center-focused-column
-/// "never"`). `columns` are each column's `(start, width)` in strip
-/// pixels; `max` is the farthest offset.
+/// "never"`; `edge` focuses the column it aligned). `columns` are each
+/// column's `(start, width)` in strip pixels; `max` is the farthest
+/// offset.
 pub fn snap(
     columns: &[(f64, f64)],
     gap: f64,
@@ -181,7 +182,8 @@ pub fn snap(
     let mut snaps = vec![(0.0, 0, false), (max, last, false)];
     for (index, (start, width)) in columns.iter().enumerate() {
         let center = match centering {
-            crate::windows::CenterFocusedColumn::Never => false,
+            crate::windows::CenterFocusedColumn::Never
+            | crate::windows::CenterFocusedColumn::Edge => false,
             crate::windows::CenterFocusedColumn::Always => true,
             crate::windows::CenterFocusedColumn::OnOverflow => width + 2.0 * gap > view_w,
         };
@@ -205,7 +207,17 @@ pub fn snap(
             .total_cmp(&(b.0 - projected).abs())
             .then_with(|| b.2.cmp(&a.2))
     })?;
-    if !centered_snap {
+    if centering == crate::windows::CenterFocusedColumn::Edge {
+        // Focus the column whose edge this is, or following the focus would
+        // move the view again; columns sharing it go by the swipe.
+        let sharing = snaps.iter().filter(|snap| snap.0 == target);
+        let toward = if projected >= current {
+            sharing.map(|snap| snap.1).max()
+        } else {
+            sharing.map(|snap| snap.1).min()
+        };
+        column = toward.unwrap_or(column);
+    } else if !centered_snap {
         // Focus the furthest column wholly shown, toward the swipe.
         if projected >= current {
             for (index, (start, width)) in columns.iter().enumerate().skip(column + 1) {
@@ -504,6 +516,38 @@ mod tests {
                 Always
             ),
             Some((centered_offset, 4))
+        );
+    }
+
+    #[test]
+    fn edge_snap_focuses_the_column_it_aligned() {
+        use crate::windows::CenterFocusedColumn::{Edge, Never};
+
+        // Ten 100px columns, about six of them in view: `Never` walks on
+        // to the furthest whole column, which is at neither edge.
+        let columns: Vec<(f64, f64)> = (0..10).map(|i| (f64::from(i) * 116.0, 100.0)).collect();
+        let settle =
+            |current, projected, mode| snap(&columns, GAP, 800.0, 376.0, current, projected, mode);
+        // Column 2's left edge, swiping right.
+        assert_eq!(settle(200.0, 230.0, Edge), Some((232.0, 2)));
+        assert_eq!(settle(200.0, 230.0, Never), Some((232.0, 7)));
+        // Column 8's right edge (928 + 132 - 800), swiping left.
+        assert_eq!(settle(300.0, 262.0, Edge), Some((260.0, 8)));
+        assert_eq!(settle(300.0, 262.0, Never), Some((260.0, 3)));
+        // The strip's ends belong to the first and last columns.
+        assert_eq!(settle(50.0, 0.0, Edge), Some((0.0, 0)));
+        assert_eq!(settle(300.0, 400.0, Edge), Some((376.0, 9)));
+
+        // Both ends of a strip that fits are the same view: the swipe's
+        // direction picks between them.
+        let fits = [(0.0, 400.0), (416.0, 400.0)];
+        assert_eq!(
+            snap(&fits, GAP, VIEW, 0.0, 0.0, 300.0, Edge),
+            Some((0.0, 1))
+        );
+        assert_eq!(
+            snap(&fits, GAP, VIEW, 0.0, 0.0, -300.0, Edge),
+            Some((0.0, 0))
         );
     }
 

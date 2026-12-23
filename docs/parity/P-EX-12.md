@@ -4,11 +4,14 @@
 
 **Status:** partial
 
-**Owner:** Not yet: pixel capture of the tone, a safe-mode or lock-screen gate, and a `clock` anchor (needs its own issue and maintainer approval)
+**Owner:** Not yet: pixel capture of the accent tone, a safe-mode or lock-screen gate, and a `clock` anchor (needs its own issue and maintainer approval)
 
 **Tests:**
 
 - proof:G-DECORATE-SHELL
+- proof:G-EXT-POWER-STATUS
+- cargo:power_status_thresholds
+- cargo:power_status_turns_red_once_an_update_has_waited_a_week
 - cargo:the_allowlist_is_one_anchor_and_clock_is_not_on_it
 - cargo:tones_are_accent_warning_error_only
 - cargo:badges_are_a_dot_or_at_most_two_digits
@@ -20,5 +23,6 @@
 One allowlisted anchor, `quick-settings-power` (`crates/extension/src/decoration.rs`);
 the shell renders the tone, badge and accessible description "marked by <extension>" (`crates/shell-gtk/src/extensions/mod.rs`);
 the most recently enabled extension owns the anchor;
-crash, disable and restart clear it.
+crash, disable and restart clear it;
+Power Status turns the control yellow for a fresh staged update and red for one 8 days old, checked in pixels.
 [docs/extensions.md](../extensions.md#decorating-shell-controls), [security-model.md](../security-model.md#decorating-shell-controls)

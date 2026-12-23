@@ -36,6 +36,10 @@ session-user GTK fixtures it launches from this same file:
   --portal-session OP [ARG]  session-bus helper for V-CAPTIVE-PORTAL
   --sound-client NONCE       a GTK3 client for V-SOUND-FEEDBACK: on SIGUSR1 it
                              shows a message dialog, and plays nothing itself
+  --search-provider NONCE    the search providers of the J-SEARCH-COMPOSE-*
+                             gates (scripts/lib/vm_search_gates.py), one bus
+                             name each: fixed results after fixed delays, every
+                             call logged; on SIGUSR1 the `dead` one leaves the bus
   --display-scale get|set [1.0|1.25]
                              read or temporarily set primary output scale via
                              Mutter DisplayConfig (method 1, no monitors.xml)
@@ -48,6 +52,7 @@ Fixture state files (mode 0600, the session's runtime
 directory) hold counts, GTK's own state and widget bounds, nothing else.
 """
 import array
+import ast
 import hashlib
 import json
 import os
@@ -99,6 +104,8 @@ DCONF_DB_DIR = pathlib.Path("/etc/dconf/db/tuna-vm-lockdown.d")
 DCONF_DB_FILE = pathlib.Path("/etc/dconf/db/tuna-vm-lockdown")
 # Fixed names of the app-grid fixtures and what notify-send may be handed.
 APPS_DIR = pathlib.Path(OWNER.pw_dir) / ".local" / "share" / "applications"
+SEARCH_DIR = pathlib.Path(OWNER.pw_dir) / ".local" / "share" / "gnome-shell" / "search-providers"
+SEARCH_SYSTEM_DATA = tuple(map(pathlib.Path, ("/usr/share", "/usr/local/share", "/var/lib/flatpak/exports/share")))
 PAGE_APPS = 30
 TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
 ACTION = re.compile(r"[a-z]{1,16}=[A-Za-z0-9 ]{1,24}")
@@ -110,12 +117,47 @@ NM_CONF_FILE = NM_CONF_DIR / "zz-tuna-vm-captive-portal.conf"
 PORTAL_HELPER_NAME = "org.gnome.Shell.PortalHelper"
 PORTAL_HELPER_PATH = "/org/gnome/Shell/PortalHelper"
 SCALE_VALUES = ("1.0", "1.25")
+# V-BACKGROUND-COLORS and V-ACCENT-COLOR: each key's schema and the new values
+# it accepts. The first `get` keeps the originals, which `set` always accepts;
+# a picture URI takes nothing else.
+COLOR = re.compile(r"#[0-9a-f]{6}")
+APPEARANCE_SAVED = pathlib.Path("/run/tuna-vm-appearance.json")
+APPEARANCE = {
+    "picture-uri": ("org.gnome.desktop.background", ()),
+    "picture-uri-dark": ("org.gnome.desktop.background", ()),
+    "picture-options": ("org.gnome.desktop.background",
+                        ("none", "wallpaper", "centered", "scaled", "stretched", "zoom", "spanned")),
+    "primary-color": ("org.gnome.desktop.background", COLOR),
+    "secondary-color": ("org.gnome.desktop.background", COLOR),
+    "color-shading-type": ("org.gnome.desktop.background", ("horizontal", "vertical", "solid")),
+    "accent-color": ("org.gnome.desktop.interface",
+                     ("blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate")),
+}
 # V-SOUND-FEEDBACK: what the evidence names, and one bounded capture, 8 s of
 # the sink's monitor in signed 16-bit mono.
 SOUND_PACKAGES = ("libcanberra", "gtk3", "tuna-desktop")
 SHIPPED_PACKAGES = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt")
 SOUND_RATE, SOUND_SECONDS = 24000, 8
 SOUND_CASE_SECONDS = 60
+# J-SEARCH-COMPOSE-*: the providers, by desktop id in alphabetical order.
+# `zlate` heads sort-order; `shadow` is a second .ini for burst's desktop id.
+SEARCH_IFACE = "org.gnome.Shell.SearchProvider2"
+SEARCH_SCHEMA = "org.gnome.desktop.search-providers"
+SEARCH_ROLES = ("burst", "dead", "empty", "stuck", "tail", "zlate")
+SEARCH_APPS = {"burst": "Vmdedup Burst", **{r: f"Vmsource {r.title()}" for r in SEARCH_ROLES if r != "burst"},
+               **{f"tile{n}": f"Vmcompose Tile {n}" for n in range(1, 9)}, "slowtile": "Vmstuck Tile"}
+# query: {role: (results, seconds before the answer)}; any other answer is
+# empty and immediate, so the queries typed on the way to one find nothing.
+SEARCH_PLAN = {
+    "vmready": {"burst": (1, 0), "dead": (1, 0), "stuck": (1, 0), "tail": (1, 0), "zlate": (1, 0)},
+    "vmcompose": {"burst": (5, 1), "tail": (4, 0), "zlate": (5, 2)},
+    "vmdedup": {"burst": (1, 0), "shadow": (1, 0)},
+    "vmstuck": {"burst": (2, 0), "stuck": (2, 10), "tail": (2, 0)},
+    "vmfail": {"burst": (2, 0), "dead": (2, 0), "tail": (2, 0)},
+    "vmopen": {"tail": (2, 0), "zlate": (3, 2)},
+    "vmlate": {"tail": (1, 0), "zlate": (2, 4)},
+    "vmlatex": {"tail": (1, 0), "zlate": (2, 0)},
+}
 
 
 def nonce(value):
@@ -159,7 +201,7 @@ def window_fixture(role, key, connector=None):
     state = {"role": role, "nonce": key, "pid": os.getpid(), "uid": os.getuid(),
              "app_id": app_id(role, key), "mapped": False, "active": False, "size": [0, 0],
              "maximized": False, "fullscreen": False, "tiled": False, "surface": [0, 0],
-             "presses": 0, "releases": 0, "keys": 0, "nav_keys": 0,
+             "presses": 0, "releases": 0, "last_button": 0, "keys": 0, "nav_keys": 0,
              "popover_shows": 0, "popover_hides": 0, "popover_visible": False, "minimize_requests": 0,
              "dialog_open": False, "bounds": {}, "connector": connector, "connectors": [], "errors": []}
     publish = publisher(state_path(role, key), state)
@@ -250,8 +292,9 @@ def window_fixture(role, key, connector=None):
         clicks.set_button(0)
         clicks.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
 
-        def pressed(*_):
+        def pressed(gesture, *_):
             state["presses"] += 1
+            state["last_button"] = gesture.get_current_button()
             publish()
 
         def released(*_):
@@ -560,7 +603,7 @@ def a11y_dump(everything=False):
         except GLib.Error:
             continue  # a node that went away mid-walk (a closing banner or menu row)
         pending.extend((child, toplevel, depth + 1) for child in reversed(children) if child is not None)
-    return {"nodes": nodes, "visited": visited}
+    return {"nodes": nodes, "visited": visited, "time": time.monotonic()}
 
 
 def a11y_client(key):
@@ -600,6 +643,80 @@ def notify_monitor(key):
         bus.signal_subscribe("org.freedesktop.Notifications", "org.freedesktop.Notifications", name,
                              "/org/freedesktop/Notifications", None, Gio.DBusSignalFlags.NONE, received)
     write({"signal": "ready"})
+    GLib.MainLoop().run()
+
+
+def search_bus_name(role, key):
+    return f"org.tuna.VmSearch.n{key}.{role}"
+
+
+def search_log(key):
+    return RUNTIME / f"tuna-vm-gates-search-{key}.jsonl"
+
+
+def search_provider(key):
+    """Session user: GNOME search providers with a fixed answer per query
+    (SEARCH_PLAN), logging its calls and answers with their monotonic times."""
+    from gi.repository import Gio, GLib
+    signal.alarm(900)  # Independent lifetime cap; the probe stops it first.
+    stream = os.fdopen(os.open(search_log(key), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "a")
+    strings = "<arg type='as' direction='in'/>"
+    found = "<arg type='as' direction='out'/>"
+    stamp = "<arg type='u' direction='in'/>"
+    interface = Gio.DBusNodeInfo.new_for_xml(
+        f"<node><interface name='{SEARCH_IFACE}'>"
+        f"<method name='GetInitialResultSet'>{strings}{found}</method>"
+        f"<method name='GetSubsearchResultSet'>{strings}{strings}{found}</method>"
+        f"<method name='GetResultMetas'>{strings}<arg type='aa{{sv}}' direction='out'/></method>"
+        f"<method name='ActivateResult'><arg type='s' direction='in'/>{strings}{stamp}</method>"
+        f"<method name='LaunchSearch'>{strings}{stamp}</method></interface></node>").interfaces[0]
+
+    def write(event, role=None, **row):
+        stream.write(json.dumps({"event": event, "role": role, **row, "t": time.monotonic()}) + "\n")
+        stream.flush()
+
+    def answer(role, query, count, invocation):
+        if query in SEARCH_PLAN:
+            write("answered", role, query=query, count=count)
+        invocation.return_value(GLib.Variant("(as)", ([f"{query}:{n}" for n in range(1, count + 1)],)))
+        return GLib.SOURCE_REMOVE
+
+    def called(_connection, _sender, path, _interface, method, parameters, invocation):
+        role, args = path.rsplit("/", 1)[1], parameters.unpack()
+        if method in ("GetInitialResultSet", "GetSubsearchResultSet"):
+            query = " ".join(args[-1])
+            count, delay = SEARCH_PLAN.get(query, {}).get(role, (0, 0))
+            if query in SEARCH_PLAN:  # not the prefixes typed on the way to one
+                write("asked", role, query=query)
+            GLib.timeout_add(round(delay * 1000), answer, role, query, count, invocation)
+        elif method == "GetResultMetas":
+            write("described", role, ids=args[0])
+            invocation.return_value(GLib.Variant("(aa{sv})", ([
+                {"id": GLib.Variant("s", ident),
+                 "name": GLib.Variant("s", f"{role.title()} {ident.replace(':', ' ')}")} for ident in args[0]],)))
+        else:
+            write("activated" if method == "ActivateResult" else "launched", role, args=list(args[:-1]))
+            invocation.return_value(None)
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    owners, waiting = {}, set()
+
+    def acquired(_connection, name):
+        waiting.discard(name)
+        if not waiting:
+            write("ready")
+
+    def drop():
+        Gio.bus_unown_name(owners.pop("dead"))
+        write("dropped", "dead")
+        return GLib.SOURCE_REMOVE
+    roles = (*SEARCH_ROLES, "shadow")
+    waiting.update(search_bus_name(role, key) for role in roles)
+    for role in roles:
+        bus.register_object(f"/org/tuna/VmSearch/{role}", interface, called, None, None)
+        owners[role] = Gio.bus_own_name_on_connection(bus, search_bus_name(role, key), Gio.BusNameOwnerFlags.NONE,
+                                                      acquired, None)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, drop)
     GLib.MainLoop().run()
 
 
@@ -967,6 +1084,27 @@ def motion_settings(action, *values):
     return {name: call_user("gsettings", "get", schema, name).strip("'") for schema, name, _ in keys}
 
 
+def appearance(action, key=None, value=None):
+    """The desktop background's keys and accent-color, as plain values:
+    gsettings prints and takes strings and enums as quoted GVariant text."""
+    def read(name):
+        return ast.literal_eval(call_user("gsettings", "get", APPEARANCE[name][0], name))
+    if action == "get" and key is None:
+        values = {name: read(name) for name in APPEARANCE}
+        if not APPEARANCE_SAVED.exists():
+            APPEARANCE_SAVED.write_text(json.dumps(values))
+        return values
+    if action != "set" or key not in APPEARANCE or not isinstance(value, str):
+        raise ValueError("invalid appearance request")
+    schema, accepted = APPEARANCE[key]
+    saved = json.loads(APPEARANCE_SAVED.read_text()) if APPEARANCE_SAVED.exists() else {}
+    known = accepted.fullmatch(value) if accepted is COLOR else value in accepted
+    if not known and value != saved.get(key):
+        raise ValueError(f"invalid {key}")
+    call_user("gsettings", "set", schema, key, repr(value))
+    return {key: read(key)}
+
+
 def night_light_settings(action, enabled=None, temperature=None):
     schema = "org.gnome.settings-daemon.plugins.color"
     if action == "set":
@@ -1149,6 +1287,83 @@ def apps(action, key):
                 removed += 1
         return {"removed": removed}
     raise ValueError("unknown apps action")
+
+
+def search_files(key):
+    """The fixture's desktop entries and provider files: {path: text}."""
+    prefix = f"tuna-vm-gates-{key}-search"
+    files = {}
+    for role in (*SEARCH_ROLES, "shadow"):
+        # The same desktop id again, later in the directory: burst's own file wins.
+        owner, name = ("burst", "zshadow") if role == "shadow" else (role, role)
+        files[SEARCH_DIR / f"{prefix}-{name}.ini"] = (
+            f"[Shell Search Provider]\nDesktopId={prefix}-{owner}.desktop\nBusName={search_bus_name(role, key)}\n"
+            f"ObjectPath=/org/tuna/VmSearch/{role}\nVersion=2\n")
+    for name, title in SEARCH_APPS.items():
+        files[APPS_DIR / f"{prefix}-{name}.desktop"] = (
+            f"[Desktop Entry]\nType=Application\nName={title}\nExec=true\nTerminal=false\n")
+    return files
+
+
+def other_search_providers():
+    """Desktop ids of the image's own providers, switched off while the
+    fixture runs: a store may answer any query, and answer first."""
+    found = set()
+    for data in SEARCH_SYSTEM_DATA:
+        for path in sorted((data / "gnome-shell" / "search-providers").glob("*.ini")):
+            found.update(line.split("=", 1)[1].strip() for line in path.read_text().splitlines()
+                         if line.startswith("DesktopId="))
+    return sorted(ident for ident in found if re.fullmatch(r"[A-Za-z0-9._-]+", ident))
+
+
+def search(action, key):
+    """The J-SEARCH-COMPOSE-* fixture: provider files, apps and GNOME's own
+    provider keys, as the session user holds them."""
+    log = search_log(key)
+    if action == "start":
+        ensure_user_dir(SEARCH_DIR)
+        ensure_user_dir(APPS_DIR)
+        spawn_user(sys.executable, SELF, "--search-provider", key)
+        wait_for(lambda: any('"ready"' in line for line in private_lines(log)), 30,
+                 "the search providers never took their bus names")
+        for path, text in search_files(key).items():
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "w") as stream:
+                stream.write(text)
+            os.chown(path, OWNER.pw_uid, OWNER.pw_gid)
+        others = other_search_providers()
+        call_user("gsettings", "set", SEARCH_SCHEMA, "disabled", str(others) if others else "@as []")
+        call_user("gsettings", "set", SEARCH_SCHEMA, "sort-order", f"['tuna-vm-gates-{key}-search-zlate.desktop']")
+        return {"disabled": others}
+    if action == "read":
+        return {"events": [json.loads(line) for line in private_lines(log)], "now": time.monotonic()}
+    if action == "drop":
+        for pid in user_pids(key):
+            if b"--search-provider" in pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+                os.kill(pid, signal.SIGUSR1)
+        wait_for(lambda: any('"dropped"' in line for line in private_lines(log)), 10,
+                 "the dead provider never left the bus")
+        # What the shell's own call now meets, read apart from an empty answer.
+        try:
+            call_user("gdbus", "call", "--session", "--timeout", "5", "--dest", search_bus_name("dead", key),
+                      "--object-path", "/org/tuna/VmSearch/dead", "--method", f"{SEARCH_IFACE}.GetInitialResultSet",
+                      "['vmprobe']")
+        except subprocess.CalledProcessError as error:
+            return {"bus_name": search_bus_name("dead", key), "error": error.stderr.strip()[:300]}
+        raise RuntimeError("the dead provider still answers")
+    if action == "stop":
+        present = [path for path in search_files(key) if path.exists()]
+        if not present and not log.exists():
+            return {"stopped": [], "removed": 0}
+        stopped = terminate([pid for pid in user_pids(key) if b"--search-provider"
+                             in pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")], "search providers")
+        for path in present:
+            path.unlink()
+        for name in ("disabled", "sort-order"):
+            call_user("gsettings", "reset", SEARCH_SCHEMA, name)
+        log.unlink(missing_ok=True)
+        return {"stopped": stopped, "removed": len(present)}
+    raise ValueError("unknown search action")
 
 
 def private_lines(path):
@@ -2389,7 +2604,8 @@ def profile(action, key):
 
 def stop(key):
     """Retire every fixture of this nonce, the tray stub, the notification
-    monitor and waiters, the captive-portal stub, the sound client and recorder
+    monitor and waiters, the captive-portal stub, the sound client and recorder,
+    the search providers with their files and settings,
     and the app-grid entries; confirm absence."""
     stopped = []
     for role, value in fixtures(key).items():
@@ -2403,6 +2619,7 @@ def stop(key):
     portal_active = portal_dir(key).exists()
     portal_stopped = portal("stop", key)["stopped"] if portal_active else []
     sound_errors = sound_release(key)["errors"]  # reported; a dialog left behind still fails below
+    search_stopped = search("stop", key)
     apps_removed = apps("stop", key)["removed"]
 
     def remaining():
@@ -2412,7 +2629,7 @@ def stop(key):
     wait_for(lambda: not remaining(), 10, "fixture windows remain after their clients exited")
     return {"stopped": stopped, "tray_stopped": tray_stopped, "notify_stopped": notify_stopped,
             "portal_stopped": portal_stopped, "sound_errors": sound_errors,
-            "apps_removed": apps_removed, "confirmed": True, "scene": scene()}
+            "search_stopped": search_stopped, "apps_removed": apps_removed, "confirmed": True, "scene": scene()}
 
 
 def main():
@@ -2446,6 +2663,9 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--sound-client":
         sound_client(nonce(sys.argv[2]))
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "--search-provider":
+        search_provider(nonce(sys.argv[2]))
+        return
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--display-scale":
         print(json.dumps(display_scale(sys.argv[2], *sys.argv[3:4])))
         return
@@ -2466,6 +2686,8 @@ def main():
         result = motion_settings(*args)
     elif action == "gates-night-light":
         result = night_light_settings(*args)
+    elif action == "gates-appearance":
+        result = appearance(*args)
     elif action.startswith("gates-tray-"):
         result = tray(action.removeprefix("gates-tray-"), nonce(args[0]))
     elif action == "gates-a11y":
@@ -2482,6 +2704,8 @@ def main():
         result = banners(*args)
     elif action == "gates-portal":
         result = portal(args[0], nonce(args[1]))
+    elif action == "gates-search":
+        result = search(args[0], nonce(args[1]))
     elif action == "gates-sound":
         result = sound(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-profile":
