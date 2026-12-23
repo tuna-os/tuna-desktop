@@ -174,6 +174,12 @@ impl Xkb {
             .unwrap_or_default()
     }
 
+    /// Get the locked layout of the keyboard: the one a layout switch or a
+    /// group toggle chose, without a group that is only held or latched.
+    pub fn locked_layout(&self) -> Layout {
+        Layout(self.state.serialize_layout(xkb::STATE_LAYOUT_LOCKED))
+    }
+
     /// Get the human readable name for the layout.
     pub fn layout_name(&self, layout: Layout) -> &str {
         self.keymap.layout_get_name(layout.0)

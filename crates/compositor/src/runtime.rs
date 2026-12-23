@@ -1375,6 +1375,8 @@ pub struct Runtime {
     strip_swipe_tuning: crate::strip_swipe::SwipeTuning,
     /// `org.tuna.shell.strip`'s animation keys as last applied.
     animation_keys: Option<crate::animation_settings::AnimationKeys>,
+    /// `window-rules` as last applied, so each bad rule is logged once.
+    window_rules: Vec<crate::window_rules::RawRule>,
     swipe_target: SwipeTarget,
     /// The overview's animations (#499): the open/close transition,
     /// the swipe driving it, and the settled scene's own motion.
@@ -2319,6 +2321,7 @@ impl Runtime {
             workspace_swipe_fingers: Default::default(),
             strip_swipe_tuning: Default::default(),
             animation_keys: None,
+            window_rules: Vec::new(),
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
@@ -7524,6 +7527,7 @@ impl Runtime {
             // Tablet and stylus settings: the bounded re-read.
             self.tablet_settings.next_deadline(now),
             self.manager.focus_deadline(),
+            self.state.panel_leave_deadline(),
             // The oldest clipboard history entry's expiry (#1556).
             self.state.clipboard_history.next_deadline(),
             // Pending D-Bus `Paste` waiting for focus to move (#1651).
@@ -8081,6 +8085,15 @@ impl Runtime {
         }
         for backward in outcome.input_source_switches {
             self.switch_input_source_with_aid_reset(backward);
+            // The peer's own step: nothing to report.
+            self.manager.take_input_source_change(&mut self.state);
+        }
+        for index in outcome.input_sources {
+            self.set_input_source_with_aid_reset(index);
+        }
+        // After the commands, which win over a toggle before them.
+        if let Some(index) = self.manager.take_input_source_change(&mut self.state) {
+            self.control.send_input_source_changed(index);
         }
         for input in outcome.osk_inputs {
             self.osk_input(input);
@@ -8992,6 +9005,17 @@ impl Runtime {
                     .set_insert_hint(strip.insert_hint.unwrap_or(true))
                 {
                     self.active_at = now;
+                }
+                let rules = strip.window_rules.clone().unwrap_or_default();
+                if self.window_rules != rules {
+                    let (parsed, skipped) = crate::window_rules::WindowRules::from_raw(&rules);
+                    for reason in skipped {
+                        eprintln!(
+                            "tuna-compositor: org.tuna.shell.strip window-rules: skipped {reason}"
+                        );
+                    }
+                    self.manager.set_window_rules(parsed);
+                    self.window_rules = rules;
                 }
                 if self
                     .manager

@@ -171,6 +171,8 @@ CODE_OWNED = [
     ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
     ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
+    # G-SCROLL-WINDOW-RULES (#2007): per-app column widths.
+    ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
     ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
@@ -278,6 +280,9 @@ CODE_OWNED = [
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
+    # A closed panel menu leaves no shell frame active on AT-SPI:
+    # G-ORCA-SPEECH-PANEL-INACTIVE runs only in orca-speech.
+    ("crates/compositor/src/popup_focus.rs", ["orca-speech"]),
     # Explicit sync on a timeline-capable virgl render node (V-SYNCOBJ):
     # proven only by marlin-vm's explicit-sync leg.
     ("crates/compositor/src/explicit_sync.rs", ["marlin-vm"]),

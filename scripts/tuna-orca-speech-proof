@@ -48,6 +48,9 @@
 #                         '08 button'; gnome-shell 51.2, Orca 51.2,
 #                         gnome-orca-reference run 51001108358); Escape
 #                         returns to the clock menu
+#   G-ORCA-SPEECH-PANEL-INACTIVE after Super+S and Super+V each close on
+#                         Escape, no shell frame keeps the AT-SPI active
+#                         state and the focused window's frame has it
 #   G-ORCA-SPEECH-SWITCHER Alt+Tab names each newly selected app and window
 #   G-ORCA-SPEECH-NOTIFY   a new banner is announced with its source, title
 #                         and body; Super+N focuses the banner itself
@@ -88,7 +91,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,65p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,68p' "$0"; exit 0 ;;
         *) echo "tuna-orca-speech-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -267,10 +270,7 @@ $("$PY" "$LIB" report "$SPOKEN" "$@" 2>/dev/null || true)"
 # when Orca misses them. Insert+H: the compositor reports Orca active before
 # it listens, and a restarted Orca does not always say "Screen reader on.".
 # Ctrl+Alt+Tab: Orca reads the window ("Top Bar"), then interrupts itself
-# for the focused button, sometimes before the title was spoken. After a
-# panel menu closed on Escape the title is also missing once: the top bar's
-# frame keeps its active state while a window has the keyboard, so a new
-# Orca starts on the top bar and hears no change (open in #352).
+# for the focused button, sometimes before the title was spoken.
 reader_speaks() {
     ask "$1" "$2-learn" Insert+h "Entering learn mode."
     learn_try="$try"
@@ -664,6 +664,47 @@ cstate '.focused_app_id == "org.tuna.ProbeAlpha"' "Alpha focused again" 2 ||
     calendar_fail "closing the calendar did not return the keyboard to Alpha"
 pass G-ORCA-SPEECH-CALENDAR "Super+V: 'Previous month', 'button.'; Tab: 'Next month', 'button.'; Tab: '$calendar_day', 'button.'; Down, a week later: '$calendar_week', 'button.' (two-digit day and role, as GNOME 51's '01 button', '08 button'); Escape: 'Date and Time', 'menu.', back to 'Alpha button'"
 sleep 1
+
+# ---- G-ORCA-SPEECH-PANEL-INACTIVE: once a panel menu closes on Escape, the
+# window that has the keyboard is the only active frame on the accessibility
+# bus. A top bar left active is where the next Orca to start begins to read.
+# frames WHO PID QUERY: within 10 s an accessible tree of process PID, kept
+# as frames-WHO.json, satisfies the jq QUERY.
+frames() {
+    end=$(($(date +%s) + 10))
+    while [ "$(date +%s)" -le "$end" ]; do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" "*" "$ARTIFACTS/frames-$1.json" 5 --pid "$2" \
+            >"$ARTIFACTS/frames.log" 2>&1 &&
+            jq -e "$3" "$ARTIFACTS/frames-$1.json" >/dev/null && return 0
+        sleep 0.2
+    done
+    return 1
+}
+# active WHO: the names of the active top-level frames in WHO's last tree.
+active() {
+    jq -c '[.[] | select(.depth == 1 and .active) | .name]' "$ARTIFACTS/frames-$1.json" 2>&1
+}
+shell_pid="$(pgrep -P "$COMPOSITOR_PID" -f tuna-shell-gtk | head -1 || true)"
+[ -n "$shell_pid" ] || fail G-ORCA-SPEECH-PANEL-INACTIVE "the compositor has no tuna-shell-gtk child"
+# Alpha was the first probe window started.
+alpha_pid="$(echo "$PROBE_PIDS" | awk '{ print $1 }')"
+for menu in "super+s:Take Screenshot" "super+v:Previous month"; do
+    keys="${menu%%:*}"
+    step "inactive-$keys" "$keys"
+    frames shell "$shell_pid" "any(.[]; .name == \"${menu#*:}\" and .showing)
+        and any(.[]; .depth == 1 and .name == \"Top Bar\" and .active)" ||
+        fail G-ORCA-SPEECH-PANEL-INACTIVE "$keys opened no menu showing '${menu#*:}' in an active top bar; active: $(active shell)"
+    step "inactive-$keys-close" Escape
+    cstate '.focused_app_id == "org.tuna.ProbeAlpha"' "Alpha focused" ||
+        fail G-ORCA-SPEECH-PANEL-INACTIVE "Alpha is not focused after $keys and Escape"
+    frames shell "$shell_pid" 'any(.[]; .depth == 1 and .active) | not' ||
+        fail G-ORCA-SPEECH-PANEL-INACTIVE "after $keys and Escape the shell's frames $(active shell) are still active while Alpha has the keyboard"
+    frames alpha "$alpha_pid" 'any(.[]; .depth == 1 and .name == "Alpha" and .active)' ||
+        fail G-ORCA-SPEECH-PANEL-INACTIVE "after $keys and Escape Alpha's frame is not active; active: $(active alpha)"
+done
+pass G-ORCA-SPEECH-PANEL-INACTIVE "Super+S, then Super+V, each closed on Escape: no frame of the shell is active on the accessibility bus, and Alpha's is"
+# Let Orca finish reading Alpha before the next mark.
+sleep 2
 
 # ---- G-ORCA-SPEECH-SWITCHER: Alpha was activated last, so Alt+Tab
 # selects Beta first.
