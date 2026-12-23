@@ -43,5 +43,11 @@ realized.
 ## Workaround in Tuna
 
 `card` in `crates/shell-gtk/src/notify.rs` asks the label for its first
-accessible child as soon as the markup is set, so the link exists before any tool
-reads the label. Proof `G-NOTIFY-LINK-A11Y` covers it.
+accessible child as soon as the label has a root, so the link exists before any
+tool reads the label. Doing it before the label has a root realizes the label's
+context too early: `gtk_widget_root` then sets its role, which logs
+`gtk_at_context_set_accessible_role: assertion '!self->realized' failed`.
+
+The test `actual_gtk_link_card_leaves_the_accessibility_cache` reproduces the
+abort with GTK, a `dbus-daemon` and no shell (`NOTIFY-LINK-A11Y`); proof
+`G-NOTIFY-LINK-A11Y` covers the running shell.

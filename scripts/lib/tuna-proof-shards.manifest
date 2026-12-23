@@ -645,6 +645,7 @@ gtk-shell	motion-pairing/assertions.txt	MP-INSTANT
 gtk-shell	motion-pairing/assertions.txt	MP-MINIMIZE
 gtk-shell	motion-pairing/assertions.txt	MP-OPEN-CLOSE
 gtk-shell	motion-pairing/assertions.txt	MP-SIZE-CHANGE
+gtk-shell	notify-link/assertions.txt	NOTIFY-LINK-A11Y
 gtk-shell	notify-stack/assertions.txt	NOTIFY-STACK
 gtk-shell	osd-fade/assertions.txt	OSD-FADE-OUT
 gtk-shell	osk/assertions.txt	G-OSK-AUTOCAP

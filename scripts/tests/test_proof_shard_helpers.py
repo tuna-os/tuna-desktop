@@ -6,7 +6,10 @@ another part defines is "not found" there and its gate can never pass. A
 shared function belongs in scripts/tuna-gtk-shell-proof, which every shard
 loads.
 """
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -34,6 +37,54 @@ def missing(main, parts):
                 if re.search(call, text, re.M):
                     found.append((n, name, other))
     return found
+
+
+def function(name):
+    """The source of one of the main script's functions."""
+    return re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", MAIN.read_text(), re.M | re.S).group(0)
+
+
+class FailureEvidence(unittest.TestCase):
+    """What a failed notification gate leaves behind (#2385)."""
+
+    def run_sh(self, script, tools=()):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            for name, body in tools:
+                tool = tmp / name
+                tool.write_text(f"#!/bin/sh\n{body}\n")
+                tool.chmod(0o755)
+            (tmp / "log").write_text("last log line\n")
+            (tmp / "state.json").write_text('{"overview_open": true}\n')
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_ACTIONS": "",
+                   "ARTIFACTS": td, "ASSERTIONS": f"{td}/assertions.txt", "LOG": f"{td}/log",
+                   "CSTATE": f"{td}/state.json", "ROOT": str(ROOT), "PY": "fake-py"}
+            run = subprocess.run(["sh", "-euc", script], env=env, capture_output=True, text=True, timeout=30)
+            return run, {f.name: f.read_text() for f in tmp.iterdir() if f.is_file()}
+
+    def test_a_failed_gate_keeps_the_screen_tree_and_state(self):
+        script = "".join(map(function, ("annotation_error", "fail", "notify_fail"))) + "notify_fail G-X 'no button'"
+        scrot = 'for out; do :; done; echo picture >"$out"'
+        run, files = self.run_sh(script, [("scrot", scrot), ("fake-py", 'echo tree >"$3"')])
+        self.assertEqual(run.returncode, 1)
+        self.assertEqual(files["G-X-fail.png"], "picture\n")
+        self.assertEqual(files["G-X-fail-a11y.json"], "tree\n")
+        self.assertIn("overview_open", files["G-X-fail-state.json"])
+        self.assertEqual(files["assertions.txt"], "G-X fail no button\n")
+        # Evidence that cannot be had does not hide the failure itself.
+        run, files = self.run_sh(script, [("scrot", "exit 1"), ("fake-py", "exit 1")])
+        self.assertEqual(run.returncode, 1)
+        self.assertEqual(files["assertions.txt"], "G-X fail no button\n")
+        self.assertIn("G-X FAIL: no button", run.stderr)
+
+    def test_every_notification_gate_keeps_it(self):
+        self.assertEqual(re.findall(r"(?<!notify_)fail G-NOTIFY.*", code(PARTS[1])), [])
+
+    def test_a_printed_state_says_what_was_awaited(self):
+        run, _ = self.run_sh(function("cstate") + "cstate '.overview_open | not' 'search closed' 0")
+        self.assertEqual(run.returncode, 1)
+        self.assertRegex(run.stderr, r"\d\d:\d\d:\d\d waiting for search closed; compositor state was:")
+        self.assertIn("overview_open", run.stderr)
 
 
 class ShardHelpers(unittest.TestCase):
