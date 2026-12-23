@@ -461,6 +461,19 @@ there is only room for one row above the icons. A sideways three-finger
 swipe still changes workspace in the overview, though the cards now move up
 or down.
 
+To reproduce without compiling a local GTK shell:
+
+```sh
+scripts/tuna-niri-reference --out /tmp/fresh-niri-reference
+scripts/tuna-niri-compare --candidate /tmp/extracted-tuna-package --out /tmp/fresh-niri-pair
+```
+
+The candidate directory must contain `usr/bin/tuna-compositor` and
+`usr/bin/tuna-shell-gtk`. CI extracts its current Arch package, captures
+both compositors, checks endpoint geometry/content and records timing and
+pixel reports in the `niri-parity` artifact. The broader interactions remain
+in `gtk-shell`; both jobs must pass before the comparison change is merged.
+
 ### Binds outside the layout
 
 niri binds Super+Shift+P to `power-off-monitors`. Tuna Desktop has the
@@ -477,16 +490,3 @@ pointer motion.
 niri's screencast target switching (`set-dynamic-cast-window`,
 `set-dynamic-cast-monitor` and `clear-dynamic-cast-target`) is not
 implemented.
-
-To reproduce without compiling a local GTK shell:
-
-```sh
-scripts/tuna-niri-reference --out /tmp/fresh-niri-reference
-scripts/tuna-niri-compare --candidate /tmp/extracted-tuna-package --out /tmp/fresh-niri-pair
-```
-
-The candidate directory must contain `usr/bin/tuna-compositor` and
-`usr/bin/tuna-shell-gtk`. CI extracts its current Arch package, captures
-both compositors, checks endpoint geometry/content and records timing and
-pixel reports in the `niri-parity` artifact. The broader interactions remain
-in `gtk-shell`; both jobs must pass before the comparison change is merged.

@@ -784,7 +784,8 @@ const WINDOW_TOGGLE_KEYS: [(&str, tuna_shell_control::WindowAction); 5] = {
 
 /// Tuna's own bindings from [`SCHEMA`]: the overlay's [`KEY`] (else
 /// [`DEFAULT_ACCELERATOR`]), [`OPEN_AGENT_KEY`],
-/// [`POWER_OFF_MONITORS_KEY`] and [`WINDOW_TOGGLE_KEYS`] (else none) when installed.
+/// [`POWER_OFF_MONITORS_KEY`] and [`WINDOW_TOGGLE_KEYS`] (else none) when
+/// installed.
 pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
     let read = |key: &str, default: &[&str]| -> Vec<String> {
         match settings.filter(|s| {

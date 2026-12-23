@@ -4091,6 +4091,8 @@ if ! { [ "$(cat "$BACKLIGHT/brightness")" = "$power_baseline" ] &&
     fail G-POWER-SAVE-MODE "undimming did not restore the user baseline $power_baseline/$power_other_baseline"
 fi
 pass G-POWER-SAVE-MODE "gsd idle sequence: Shell.Brightness dim, DisplayConfig PowerSaveMode 3 stops scanout (-1 ignored), 0 repaints, live idle restore and undim restore baseline; nested, no CRTC off"
+rm -rf "$ARTIFACTS/backlight/aaa-other"
+pass G-MONITOR-BRIGHTNESS-KEYS "bound monitor up/down/cycle change only the connector under the pointer; cycle wraps"
 # The power-off-monitors key (#2031, niri's action, unbound by default)
 # blanks through the same mode. gsd relights only what it blanked, so the
 # next input ends this blank; letting go of the shortcut does not. Quick
@@ -4117,8 +4119,6 @@ cstate ".power_save_mode == 0 and .rendered_frames > $power_frames" "wake after 
     fail G-POWER-OFF-KEY "moving the pointer did not turn the displays back on"
 tuna_gsettings_reset org.tuna.shell.keybindings power-off-monitors
 pass G-POWER-OFF-KEY "bound live, the key turns the displays off, they stay off when it is released and pointer motion repaints them; nested, no CRTC off"
-rm -rf "$ARTIFACTS/backlight/aaa-other"
-pass G-MONITOR-BRIGHTNESS-KEYS "bound monitor up/down/cycle change only the connector under the pointer; cycle wraps"
 # A rebound notification key focuses the active banner itself, as GNOME's
 # FocusGrabber navigates into the focusable message before its buttons.
 # The earlier DND proof intentionally leaves banners disabled. Restore
