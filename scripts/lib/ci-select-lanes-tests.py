@@ -342,7 +342,10 @@ class Selection(unittest.TestCase):
         for path in ("scripts/lib/tuna-gtk3-portal-proof.py", "scripts/lib/tuna_gtk3_portal_evidence.py",
                      "scripts/lib/tuna_picker_gtk3.py", "scripts/lib/tuna-portal-filechooser-client.py"):
             self.assertIn("portal-security", pr(path), path)
-        self.assertEqual(pr("docs/parity-ledger.md"),
+        # The page that describes the ledger holds no row (#2292).
+        self.assertEqual(pr("docs/parity-ledger.md"), [])
+        self.assertEqual(pr("scripts/lib/parity_ledger.py"), pr("scripts/tuna-ledger"))
+        self.assertEqual(pr("docs/parity/P-WM-07.md"),
                          ["journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell", "orca-speech", "portal-security",
                           "remote-security", "blur-parity", "session-restore-gtk", "arch-package",
                           "marlin-vm", "parity-ledger"])

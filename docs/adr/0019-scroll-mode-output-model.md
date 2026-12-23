@@ -6,7 +6,8 @@
 - Related: #1669 (per-output strips), #2005 (monitor chords),
   [ADR 0016](0016-scroll-mode-vertical-workspaces.md) slice 5,
   [scroll mode and niri](../niri-parity.md#multiple-monitors), ledger rows
-  P-WM-07, P-WM-17 and P-SY-02 in [the parity ledger](../parity-ledger.md)
+  [P-WM-07](../parity/P-WM-07.md), [P-WM-17](../parity/P-WM-17.md) and
+  [P-SY-02](../parity/P-SY-02.md)
 
 This ADR supplies the output model that ADR 0016 asks for. It neither
 accepts nor changes that ADR's pending decision about vertical workspaces.

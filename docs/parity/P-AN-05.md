@@ -1,0 +1,71 @@
+# P-AN-05
+
+**Behavior:** Workspace switch slide, finger-following swipe, switcher popup fade and Activities dots
+
+**Status:** partial
+
+**Owner:** —
+
+**Tests:**
+
+- proof:G-WORKSPACE-SLIDE
+- proof:G-WS-POPUP-CLOCK
+- proof:G-WS-POPUP-POLICY
+- proof:G-WS-DOTS-CLOCK
+- proof:G-WS-DOTS-POLICY
+- proof:G-WS-DOTS-SWIPE
+- proof:G-WS-DOTS-SWIPE-POLICY
+- proof:D-WORKSPACE-SLIDE-MULTI
+- proof:D-WORKSPACE-SLIDE-EVERY
+- journey:J-WS-PREPEND
+- journey:J-WS-PREPEND-FOCUS
+- journey:J-WS-PREV
+- cargo:move_focused_up_from_first_workspace_prepends_under_dynamic_workspaces
+- cargo:move_focused_up_from_first_workspace_does_not_prepend_under_fixed_workspaces
+- cargo:move_to_workspace_left_action_prepends_under_dynamic_workspaces
+- cargo:move_to_workspace_left_action_does_not_prepend_under_fixed_workspaces
+- cargo:prepends_only_for_left_on_first_dynamic_workspace
+- cargo:a_key_switch_slides_both_workspaces_for_250_ms
+- cargo:each_output_slides_by_its_own_width_plus_spacing
+- cargo:fade_placement_ignores_the_output_width
+- cargo:output_of_follows_overlap_and_defaults_to_primary
+- cargo:primary_only_leaves_secondary_unshifted_and_every_output_slides_each_by_its_own_width
+- cargo:per_output_slide_clip_and_distances_follow_policy_and_view
+- cargo:a_swipe_follows_the_fingers_then_finishes_on_its_velocity
+- cargo:a_second_press_retargets_from_the_drawn_offset
+- cargo:the_begin_sample_counts_the_first_movement_towards_the_velocity
+- cargo:a_swipe_cannot_drag_past_the_last_workspace
+- cargo:swipe_bounds_follow_gnomes_get_bounds
+- cargo:a_held_swipe_slides_under_every_motion_policy
+- cargo:swipe_phases_tell_the_dots_where_the_strip_is
+- cargo:workspace_progress_follows_seat_touch_mode_and_is_bounded
+- cargo:the_pill_fades_over_100_ms_ease_out_quad
+- cargo:reduced_motion_keeps_the_fade_and_animations_off_snap_it
+- cargo:the_slowdown_factor_stretches_the_fades_but_not_the_hold
+- cargo:the_fade_out_starts_600_ms_after_the_last_display
+- cargo:workspace_keys_at_the_ends_stay_put_for_the_popup
+- cargo:the_pill_moves_between_dots_over_250_ms
+- cargo:a_second_switch_retargets_from_the_drawn_pill
+- cargo:added_dots_scale_in_and_removed_dots_scale_out_over_500_ms
+- cargo:the_slowdown_factor_stretches_the_dots
+- cargo:without_motion_everything_lands_at_once
+- cargo:held_fingers_move_the_pill_and_the_release_settles_on_its_time
+- cargo:a_switch_arriving_before_the_release_is_retimed_by_it
+- cargo:held_fingers_move_the_pill_under_every_policy_and_releases_snap_without_motion
+- cargo:a_late_first_frame_samples_the_requested_fade_not_a_new_one
+
+**Evidence:**
+
+Keyboard switches slide for 250 ms with ease-out-cubic, rapid switches retarget without jumping, and swipes follow finger travel then settle using velocity (`crates/compositor/src/workspace_slide.rs`).
+Swipes snap only to existing workspaces (GNOME's trailing empty one included; no phantom workspace past it), bounds follow `_getBounds` for a swipe caught mid-switch, velocity history starts with the begin sample (swipeTracker.js:509-565), and a held swipe slides under every motion policy (animations off only zero the release; animationUtils.js:23-33).
+The popup (`ws_popup.rs`) and Activities dots (`ws_dots.rs`) run on the shell's proof clock: G-WS-POPUP-CLOCK samples the popup at 0/50/100 ms in, the 600 ms hold and 650/700 ms out, and a key on the first workspace redisplaying it opaque with a restarted hold (workspaceSwitcherPopup.js:93-121; windowManager.js:1869-1880);
+G-WS-DOTS-CLOCK samples the dots' panel.js geometry at 0/125/250 ms each way;
+G-WS-DOTS-SWIPE checks the dots follow a held swipe (compositor→shell `WorkspaceProgress`, workspaceAnimation.js:255-268) and settle on the strip's own release time and curve;
+popup fades start at their request rather than the first GTK tick, with a delayed-first-frame unit regression for normal/slow/off and fade-out;
+the policy gates cover Reduced Motion (popup fade kept, dots snap) and animations off.
+On two vkms configfs connectors (drm-smoke, `scripts/tuna-drm-dual`), D-WORKSPACE-SLIDE-MULTI reads each CRTC's scanned-out framebuffer every 4 ms as the kernel's frame clock: with workspaces on the primary only, Super+Page_Down (pointer on the secondary) flips the primary through its slide while the secondary keeps its framebuffer (no repaint, nothing clipped onto it), the slide crosses the primary's width plus GNOME's 100 px spacing, the popup stays on the primary, and an animating client on the secondary keeps its flip rate while the primary slides.
+With `workspaces-only-on-primary` false, each monitor slides its own windows by that monitor's width plus the 100 px spacing (`placement_on`) and clips them to that output's rectangle (`ScaledSurface::clipped` via `slide_output_rect` and `slide_clip`), matching GNOME 51 `workspaceAnimation.js:15,17-24,201-212,275-300,410-423` (at 51.0 GNOME multiplies `WORKSPACE_SPACING` by `scale_factor` at `:276` whereas Tuna keeps 100 logical px, and Tuna keeps swipe distance, `target_dx` and finger maths on the primary);
+`workspace_slide.in_flight.per_output` reports each output's slide distance (0 for secondary outputs under primary-only), and D-WORKSPACE-SLIDE-EVERY flips both CRTCs through a key switch with a client on each, checks each output's reported distance and that the popup stays on the primary.
+Shift+Super+Page_Up on the first workspace prepends a workspace under dynamic workspaces only, moves the window onto it and follows (windowManager.js:1824-1829 at 51.0; fixed workspaces keep the no-op; GNOME's once-per-popup guard is not mirrored).
+Remains: paired GNOME 51 intermediate-frame/swipe captures (the keyboard-switch capture is scripted in `tests/gnome-reference/workspace-motion.js` and `.github/workflows/gnome-motion-reference.yml`; held and released swipes in `tests/gnome-reference/workspace-swipe.js`; the paired gates are still to come);
+Reduced Motion crossfades key switches (#523) where GNOME 51 slides ([#497](https://github.com/tuna-os/tuna-desktop/issues/497), [#596](https://github.com/tuna-os/tuna-desktop/issues/596))
