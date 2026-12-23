@@ -1,6 +1,6 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
-V-SCALE-MIXED).
+V-SCALE-MIXED, V-PICKER-OUTPUTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
@@ -27,6 +27,9 @@ SECOND = (1024, 768)
 # How far V-X11-RESIZE drags the lower right corner.
 RESIZE = (80, 60)
 PICKER_CASES = (("OpenFile", "cancel"), ("OpenFile", "accept"), ("SaveFile", "cancel"), ("SaveFile", "accept"))
+# V-PICKER-OUTPUTS: the second head's mode and scale (1536x864 logical, room
+# for the 1100x700 caller under Mutter's 80% auto-maximize threshold).
+PICKER_SECOND, PICKER_SCALE = (1920, 1080), 1.25
 # Every gate this boot records, in order.
 # The shell's switch-monitor popup: its layer-shell namespace
 # (crates/shell-gtk/src/monitor_switch.rs NAMESPACE) and GNOME's choices in
@@ -82,15 +85,32 @@ def inside(point, rect):
     return rect[0] <= point[0] < rect[0] + rect[2] and rect[1] <= point[1] < rect[1] + rect[3]
 
 
-def exposed_point(parent, dialog, top=40):
-    """A point on the parent not covered by the dialog or the top panel."""
+def exposed_point(parent, dialog, top=40, screen=(0, 0, *TOPLEVEL)):
+    """A point on the parent, within the output `screen`, not covered by the
+    dialog or the top panel."""
     px, py, pw, ph = parent
     for x, y in ((px + 20, py + ph - 20), (px + pw - 20, py + ph - 20), (px + 20, max(py + 20, top)),
                  (px + pw - 20, max(py + 20, top)), (px + pw / 2, py + ph - 10)):
         if (inside((x, y), parent) and not inside((x, y), dialog) and y >= top
-                and 0 <= x < TOPLEVEL[0] and 0 <= y < TOPLEVEL[1]):
+                and inside((x, y), screen)):
             return int(x), int(y)
     return None
+
+
+def is_caller_rgb(rgb):
+    """The picker caller's solid magenta, also as dimmed under its modal
+    dialog (the compositor multiplies every channel alike)."""
+    red, green, blue = rgb
+    return min(red, blue) > 90 and abs(red - blue) <= 12 and green * 10 <= min(red, blue)
+
+
+def caller_pixels(image, rect, steps=24):
+    """How many points of a grid over the caller's rectangle show its colour."""
+    width, height, pixels = image
+    points = [(int(rect[0] + rect[2] * (i + 0.5) / steps), int(rect[1] + rect[3] * (j + 0.5) / steps))
+              for i in range(steps) for j in range(steps)]
+    return sum(is_caller_rgb(ppm_pixel(width, height, pixels, x, y)) for x, y in points
+               if 0 <= x < width and 0 <= y < height)
 
 
 def contains(outer, inner):
@@ -293,8 +313,12 @@ class Lane:
         with open(os.path.join(self.evidence, name), "w") as stream:
             json.dump(value, stream, indent=2)
 
-    def frame(self, name):
-        self.qmp.frame(os.path.join(self.evidence, name))
+    def frame(self, name, head=0):
+        path = os.path.join(self.evidence, name)
+        if head:
+            self.qmp.cmd("screendump", filename=path, format="png", device="tuna-gpu", head=head)
+        else:
+            self.qmp.frame(path)
 
     # ---- QEMU D-Bus display: virtio-gpu scanout hotplug -----------------
     def set_head(self, head, width, height, x=0, y=0):
@@ -366,7 +390,11 @@ class Lane:
             self.save(f"picker-{role}.json", evidence)
         return failures
 
-    def picker_case(self, role, key, bystander_key, method, outcome):
+    def picker_case(self, role, key, bystander_key, method, outcome, second=None):
+        """One portal request, answered. `second` is the second output's
+        logical rectangle when the caller is on it (V-PICKER-OUTPUTS)."""
+        tag = f"picker-{'outputs-' if second else ''}{role}-{method}-{outcome}"
+        head = 1 if second else 0
         token = secrets.token_hex(6)
         case = {"method": method, "outcome": outcome, "token": token, "failures": []}
         fail = case["failures"].append
@@ -379,7 +407,13 @@ class Lane:
         armed = self.app("app-picker-arm", role, key, method, token)
         case["armed"] = armed
         px, py = (int(v) for v in center(parent["rect"]))
-        self.qmp.click(px, py)
+
+        def click(x, y):
+            if second:
+                self.tablet_click(x, y, stage_extents(before["scene"]))
+            else:
+                self.qmp.click(x, y)
+        click(px, py)
 
         def dialog():
             state = self.picker_state(role, key)
@@ -395,22 +429,28 @@ class Lane:
         except AppError as error:
             fail(str(error))
             case["failure_state"] = self.picker_state(role, key)
-            self.frame(f"picker-{role}-{method}-{outcome}-nodialog.png")
+            self.frame(f"{tag}-nodialog.png", head)
             self.qmp.keys("esc")
             return case
         time.sleep(1.5)  # let Nautilus finish its first layout before input
         settled = self.picker_state(role, key)
         child = next((w for w in settled["scene"]["windows"] if w["id"] == child["id"]), child)
         case["dialog"] = child
-        self.frame(f"picker-{role}-{method}-{outcome}-dialog.png")
+        self.frame(f"{tag}-dialog.png", head)
         pc, dc = center(parent["rect"]), center(child["rect"])
         case["center_offset"] = [dc[0] - pc[0], dc[1] - pc[1]]
         if abs(dc[0] - pc[0]) > 2:
             fail(f"dialog not horizontally centred on its parent: offset {case['center_offset']}")
-        point = exposed_point(parent["rect"], child["rect"])
+        if second:
+            if not contains(second, child["rect"]):
+                fail(f"dialog {child['rect']} is not on the second output {second} with its caller")
+            order = settled["scene"]["stacking"] or []
+            if not {child["id"], parent["id"]} <= set(order) or order.index(child["id"]) < order.index(parent["id"]):
+                fail(f"dialog {child['id']} is not stacked above its caller {parent['id']}: {order}")
+        point = exposed_point(parent["rect"], child["rect"], screen=second or (0, 0, *TOPLEVEL))
         case["exposed_parent_point"] = point
         if point is not None:
-            self.qmp.click(*point)
+            click(*point)
             time.sleep(1)
             blocked = self.picker_state(role, key)
             if blocked["client"]["clicks"] != opened["client"]["clicks"]:
@@ -437,7 +477,7 @@ class Lane:
             after = wait_for(responded, 30, "portal Response never reached the caller")
         except AppError as error:
             fail(str(error))
-            self.frame(f"picker-{role}-{method}-{outcome}-noresponse.png")
+            self.frame(f"{tag}-noresponse.png", head)
             self.qmp.keys("esc")
             return case
         response = after["client"]["responses"][-1]
@@ -467,7 +507,7 @@ class Lane:
             fail(str(error))
             return case
         self.qmp.keys("a")
-        self.qmp.click(px, py)
+        click(px, py)
         time.sleep(1)
         final = self.picker_state(role, key)
         quiet_after = self.picker_state("bystander", bystander_key)["client"]
@@ -481,24 +521,105 @@ class Lane:
             fail(f"caller errors: {final['client']['errors']}")
         return case
 
+    # ---- V-PICKER-OUTPUTS ----------------------------------------------
+    def run_picker_outputs(self):
+        """V-PICKER's cases with the caller on a hotplugged second output at
+        125% beside the 100% primary one."""
+        failures, evidence = [], {}
+        try:
+            self.set_head(1, *PICKER_SECOND, x=TOPLEVEL[0], y=0)
+            display = evidence["display"] = wait_for(
+                lambda: (d := self.app("app-display")) and len(d["monitors"]) == 2 and d,
+                45, "the second virtio-gpu output did not plug", interval=1)
+            # Virtual-1 is the console's scanout 0, never the hotplugged one.
+            first, other = sorted(display["monitors"], key=lambda m: m["preferred"] != list(TOPLEVEL))
+            modes = [pick_exact_mode(first, *TOPLEVEL), pick_exact_mode(other, *PICKER_SECOND)]
+            if None in modes:
+                raise AppError(f"no {TOPLEVEL} and {PICKER_SECOND} modes: {display['monitors']}")
+            applied = self.app("app-apply-monitors", str(display["serial"]), "1", json.dumps([
+                [0, 0, 1.0, 0, True, [[first["connector"], modes[0]["id"]]]],
+                [TOPLEVEL[0], 0, PICKER_SCALE, 0, False, [[other["connector"], modes[1]["id"]]]]]))
+            if not applied.get("ok"):
+                raise AppError(f"100% beside {PICKER_SCALE:.0%} was refused: {applied}")
+            second = [TOPLEVEL[0], 0, *(round(v / PICKER_SCALE) for v in PICKER_SECOND)]
+            expected = {first["connector"]: [0, 0, *TOPLEVEL], other["connector"]: second}
+            scene = wait_for(lambda: (v := self.app("app-scene")) and output_rects(v) == expected and v,
+                             10, f"the outputs did not settle to {expected}")
+            evidence["outputs"] = output_rects(scene)
+            for role in ("x11", "wayland"):
+                evidence[role] = {"cases": []}
+                try:
+                    self.picker_outputs_role(role, second, stage_extents(scene), evidence[role], failures)
+                except AppError as error:
+                    failures.append(f"{role}: {error}")
+        except (RuntimeError, KeyError, TypeError, ValueError, OSError) as error:
+            failures.append(f"{type(error).__name__}: {error}")
+        finally:
+            try:
+                self.set_head(1, 0, 0)
+                wait_for(lambda: len(self.app("app-display")["monitors"]) == 1, 20,
+                         "cleanup: the second head did not unplug", interval=1)
+            except AppError as error:
+                failures.append(str(error))
+            self.save("picker-outputs.json", evidence)
+        return failures
+
+    def picker_outputs_role(self, role, second, stage, evidence, failures):
+        """Every case for one caller. A new window opens on the pointer's
+        output, so the bystander stays on the primary one."""
+        started = []
+        try:
+            for name, point in (("bystander", center((0, 0, *TOPLEVEL))), (role, center(second))):
+                self.tablet_move(*point, stage)
+                key = secrets.token_hex(8)
+                started.append((name, key))
+                self.app("app-picker-start", name, key, timeout=90)
+            (_, bystander_key), (_, key) = started
+
+            def settled():
+                evidence["caller"] = value = self.picker_state(role, key)
+                evidence["problems"] = problems = []
+                rect = (value["window"] or {}).get("rect")
+                if rect is None or not contains(second, rect):
+                    problems.append(f"caller is at {rect}, not on the second output {second}")
+                if role == "wayland":
+                    problems.extend(scale_problems(value["client"], PICKER_SCALE))
+                return not problems
+            try:
+                wait_for(settled, 10, "not settled")
+            except AppError:
+                failures.extend(f"{role}: {p}" for p in evidence["problems"])
+                return
+            for method, outcome in PICKER_CASES:
+                case = self.picker_case(role, key, bystander_key, method, outcome, second)
+                evidence["cases"].append(case)
+                failures.extend(f"{role} {method} {outcome}: {f}" for f in case["failures"])
+        finally:
+            for name, key in reversed(started):
+                try:
+                    self.app("app-picker-stop", name, key)
+                except AppError as error:
+                    failures.append(f"{name} stop: {error}")
+
     # ---- V-PICKER-LOCKED -----------------------------------------------
-    def run_picker_locked(self, role):
+    def run_picker_locked(self, role, method):
         """A modal Nautilus dialog across a session lock: while locked, real
-        input reaches neither the caller nor changes the dialog's parentage;
-        after the owner's `loginctl unlock-session` the dialog is still the
+        input reaches neither the caller nor changes the dialog's parentage,
+        the screen shows nothing of the caller and a real Alt+Print saves no
+        picture; after the owner's `loginctl unlock-session` the dialog is still the
         focused modal child, cancels with a real Escape and input returns."""
         failures = []
         bystander_key, caller_key = secrets.token_hex(8), secrets.token_hex(8)
         self.app("app-picker-start", "bystander", bystander_key, timeout=90)
         caller = self.app("app-picker-start", role, caller_key, timeout=90)
-        evidence = {"role": role, "caller_start": caller}
+        evidence = {"role": role, "method": method, "caller_start": caller}
         locked = False
         try:
             fail = failures.append
             token = secrets.token_hex(6)
             before = self.picker_state(role, caller_key)
             parent = before["window"]
-            self.app("app-picker-arm", role, caller_key, "OpenFile", token)
+            self.app("app-picker-arm", role, caller_key, method, token)
             px, py = (int(v) for v in center(parent["rect"]))
             self.qmp.click(px, py)
 
@@ -511,6 +632,15 @@ class Lane:
             opened, child = wait_for(dialog, 30, f"{role}: Nautilus dialog did not map as the focused child")
             time.sleep(1.5)
             evidence["opened"] = opened
+
+            def shown(stage):
+                image = read_ppm(self.head_frame(0, f"picker-locked-{role}-{method}-{stage}.ppm"))
+                evidence[f"caller_pixels_{stage}"] = count = caller_pixels(image, parent["rect"])
+                return count
+            # The control: the caller's colour shows around its dialog.
+            if not shown("open"):
+                fail(f"{role}: the caller's colour is not on screen before the lock")
+            pictures = evidence["pictures"] = self.app("app-screenshots-list")["names"]
             self.app("lock-session")
             locked = True
             wait_for(lambda: self.picker_state(role, caller_key)["scene"]["locked"], 15,
@@ -518,7 +648,9 @@ class Lane:
             time.sleep(1)
             during = self.picker_state(role, caller_key)
             evidence["locked_state"] = during
-            self.frame(f"picker-locked-{role}-locked.png")
+            leaked = shown("locked")
+            if leaked:
+                fail(f"{role}: the locked screen shows the caller at {leaked} sampled points")
             # Real input on the exposed parent and the keyboard, while locked.
             point = exposed_point(parent["rect"], child["rect"])
             self.qmp.click(*(point or (px, py)))
@@ -531,6 +663,11 @@ class Lane:
                 fail(f"{role}: real input reached the caller while the session was locked")
             if len(after_input["client"]["responses"]) != len(before["client"]["responses"]):
                 fail(f"{role}: the picker answered while the session was locked")
+            self.print_window()
+            time.sleep(2)
+            taken = evidence["locked_pictures"] = self.app("app-screenshots-list")["names"]
+            if taken != pictures:
+                fail(f"{role}: Alt+Print saved {sorted(set(taken) - set(pictures))} while the session was locked")
             self.app("unlock-session")
             locked = False
             wait_for(lambda: not self.picker_state(role, caller_key)["scene"]["locked"], 15,
@@ -543,7 +680,7 @@ class Lane:
                     return state
                 return None
             wait_for(still_modal, 15, f"{role}: the dialog is not the focused modal child after unlock")
-            self.frame(f"picker-locked-{role}-unlocked.png")
+            self.frame(f"picker-locked-{role}-{method}-unlocked.png")
             self.qmp.keys("esc")
 
             def answered():
@@ -565,8 +702,8 @@ class Lane:
                 fail(f"{role}: input did not reach the caller after unlock and cancel")
             if final["client"]["errors"]:
                 fail(f"{role}: caller errors: {final['client']['errors']}")
-        except AppError as error:
-            failures.append(str(error))
+        except (RuntimeError, KeyError, TypeError, ValueError, OSError) as error:
+            failures.append(f"{type(error).__name__}: {error}")
         finally:
             if locked:
                 try:
@@ -578,7 +715,7 @@ class Lane:
                     self.app("app-picker-stop", r, key)
                 except AppError as error:
                     failures.append(f"{r} stop: {error}")
-            self.save(f"picker-locked-{role}.json", evidence)
+            self.save(f"picker-locked-{role}-{method}.json", evidence)
         return failures
 
     # ---- V-INTROSPECT ScreenSize ----------------------------------------
@@ -891,12 +1028,10 @@ class Lane:
                 problems.append(f"the {target} app pasted {pasted}, not the {source} app's {text!r}")
         return problems
 
-    def x11_capture(self, steps):
-        """Real Alt+Print (screenshot-window) saves the X11 window alone."""
-        size = self.x11_focus("x11")["window"]["rect"][2:]
-        before = set(self.app("app-screenshots-list")["names"])
-        # Print goes up well before Alt: with SysRq enabled the kernel holds
-        # Alt+Print back and replays it on Print's release while Alt is down.
+    def print_window(self):
+        """Real Alt+Print. Print goes up well before Alt: with SysRq enabled
+        the kernel holds Alt+Print back and replays it on Print's release
+        while Alt is down."""
         self.key("alt", True)
         try:
             self.key("print", True)
@@ -904,6 +1039,12 @@ class Lane:
             time.sleep(0.3)
         finally:
             self.key("alt", False)
+
+    def x11_capture(self, steps):
+        """Real Alt+Print (screenshot-window) saves the X11 window alone."""
+        size = self.x11_focus("x11")["window"]["rect"][2:]
+        before = set(self.app("app-screenshots-list")["names"])
+        self.print_window()
         names = wait_for(lambda: sorted(set(self.app("app-screenshots-list")["names"]) - before), 15,
                          "Alt+Print saved no window screenshot")
         time.sleep(1)  # the file is named before its last byte is written
@@ -1856,7 +1997,7 @@ X11_APP_GATES = {
 }
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR",
-         "V-SCALE-MIXED")
+         "V-SCALE-MIXED", "V-PICKER-OUTPUTS")
 
 
 def boundary_problems(report):
@@ -1914,14 +2055,16 @@ def run(qmp, connect, out, record, display_bus):
                "returned to the caller, bystander untouched (app-integration/picker-*.json)")
         locked = []
         for role in ("x11", "wayland"):
-            try:
-                locked.extend(lane.run_picker_locked(role))
-            except AppError as error:
-                locked.append(f"{role}: {error}")
+            for method in ("OpenFile", "SaveFile"):
+                try:
+                    locked.extend(f"{method} {f}" for f in lane.run_picker_locked(role, method))
+                except AppError as error:
+                    locked.append(f"{method} {role}: {error}")
         record("V-PICKER-LOCKED", not locked,
                "; ".join(locked)[:900] if locked else
-               "X11 and native Wayland callers with an open Nautilus dialog: after loginctl lock-session real "
-               "pointer and key input reaches neither the caller nor answers the picker; after unlock-session "
+               "X11 and native Wayland callers with an open Nautilus OpenFile or SaveFile dialog: after loginctl "
+               "lock-session real pointer and key input reaches neither the caller nor answers the picker, the "
+               "screen shows none of the caller and Alt+Print saves nothing; after unlock-session "
                "the dialog is still the focused modal child, Escape answers 1 and input returns "
                "(app-integration/picker-locked-*.json)")
         multi = []
@@ -1979,5 +2122,11 @@ def run(qmp, connect, out, record, display_bus):
                "GTK 4 Wayland client switches wp_fractional_scale across the 150%/200% boundary (both ways) with "
                "matching logical pointer events and physical pixels on both virtio-gpu heads; X11 client paints and "
                "takes clicks at 150%; unplug/replug restores saved per-topology scales (app-integration/scale-mixed.json)")
+        outputs = lane.run_picker_outputs()
+        record("V-PICKER-OUTPUTS", not outputs,
+               "; ".join(outputs)[:900] if outputs else
+               "X11 and native Wayland callers on a hotplugged 125% output beside the 100% primary one: Nautilus "
+               "OpenFile/SaveFile cancel/accept dialogs open on the caller's output, centred and stacked above it; "
+               "exposed-parent clicks blocked, focus and input returned (app-integration/picker-outputs.json)")
     finally:
         lane.close()

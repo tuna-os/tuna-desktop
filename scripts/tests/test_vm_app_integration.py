@@ -165,16 +165,18 @@ class Run(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out, \
                 mock.patch.object(app.Lane, 'app', lambda lane, action, *args, **kwargs: {}), \
                 mock.patch.object(app.Lane, 'run_picker', lambda lane, role: []), \
-                mock.patch.object(app.Lane, 'run_picker_locked', lambda lane, role: []), \
+                mock.patch.object(app.Lane, 'run_picker_locked', lambda lane, role, method: []), \
                 mock.patch.object(app.Lane, 'run_screen_size', lambda lane, multi: []), \
                 mock.patch.object(app.Lane, 'run_sandbox', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_shortcuts', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
-                mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []):
+                mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []), \
+                mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
-        self.assertEqual(recorded[-2], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-1][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-3], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-2][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-1], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
 
 
 class Choices(unittest.TestCase):
@@ -549,6 +551,236 @@ class ScaleMixed(unittest.TestCase):
             self.assertTrue(app.is_marker_rgb(app.ppm_pixel(w, h, data, 3, 4)))
             self.assertFalse(app.is_marker_rgb(app.ppm_pixel(w, h, data, 0, 0)))
 
+
+
+class PickerGuest:
+    """A guest whose compositor and Nautilus picker behave as GNOME's do,
+    driven by the same QMP events as the VM. `broken` names one fault."""
+    DIALOG = (890, 550)
+
+    def __init__(self, broken=None):
+        self.broken, self.plugged, self.scale, self.serial = broken, False, 1.0, 1
+        self.locked, self.held, self.pointer = False, set(), [640, 400]
+        self.callers, self.dialog, self.focused, self.shots, self.next_id = {}, None, None, [], 10
+
+    # QEMU's side
+    def plug(self, connected):
+        self.plugged, self.serial, self.scale = connected, self.serial + 1, 1.0
+
+    def outputs(self):
+        found = [{'name': 'Virtual-1', 'primary': True, 'rect': [0, 0, 1280, 800]}]
+        if self.plugged:
+            found.append({'name': 'Virtual-2', 'primary': False,
+                          'rect': [1280, 0, round(1920 / self.scale), round(1080 / self.scale)]})
+        return found
+
+    def at(self, point):
+        return next(o for o in self.outputs() if app.inside(point, o['rect']))
+
+    def frame(self, path):
+        pass
+
+    def click(self, x, y):
+        # tuna-baseline's Qmp.click: one 1280x800 head's coordinates.
+        sw, sh = app.stage_extents({'outputs': self.outputs()})
+        self.pointer = [x * sw / 1280, y * sh / 800]
+        self.press()
+
+    def press(self):
+        point = self.pointer
+        if self.locked and self.broken != 'locked input':
+            return
+        if self.dialog and app.inside(point, self.dialog['rect']):
+            return
+        for caller in reversed(list(self.callers.values())):
+            if app.inside(point, caller['window']['rect']):
+                if self.dialog and self.dialog['parent'] is caller and self.broken not in ('modal', 'locked input'):
+                    return
+                caller['client']['clicks'] += 1
+                self.focused = caller['window']['id'] if not self.dialog else self.focused
+                if caller['armed']:
+                    self.open(caller)
+                return
+
+    def open(self, caller):
+        self.next_id += 1
+        x, y, w, h = caller['window']['rect']
+        dw, dh = self.DIALOG
+        rect = [x + (w - dw) // 2, y + (h - dh) // 2, dw, dh]
+        if self.broken == 'primary dialog':
+            rect = [195, 125, dw, dh]
+        if self.broken == 'off centre':
+            rect[0] += 30
+        self.dialog = {'parent': caller, 'rect': rect, 'id': self.next_id, 'command': caller['armed']}
+        caller['armed'] = None
+        self.focused = self.next_id
+
+    def answer(self, accept):
+        dialog, self.dialog = self.dialog, None
+        client = dialog['parent']['client']
+        name = f"tuna-vm-picker-{dialog['command']['token']}.txt"
+        client['responses'].append({'response': 0 if accept else 1,
+                                    'uris': [f'file:///home/tuna-test/{name}'] if accept else []})
+        self.focused = None if self.broken == 'focus return' else dialog['parent']['window']['id']
+
+    def keys(self, *names, hold_ms=80):
+        if self.locked:
+            return
+        if self.dialog:
+            if names in (('esc',), ('ret',)):
+                self.answer(names == ('ret',))
+            return
+        for caller in self.callers.values():
+            if caller['window']['id'] == self.focused:
+                caller['client']['keys'] += 1
+
+    def cmd(self, command, **args):
+        if command == 'screendump':
+            return self.screendump(**args)
+        assert command == 'input-send-event', command
+        event = args['events'][0]
+        if event['type'] == 'abs':
+            sw, sh = app.stage_extents({'outputs': self.outputs()})
+            self.pointer = [args['events'][0]['data']['value'] * sw / 32767,
+                            args['events'][1]['data']['value'] * sh / 32767]
+        elif event['type'] == 'btn' and not event['data']['down']:
+            self.press()
+        elif event['type'] == 'key':
+            name, down = event['data']['key']['data'], event['data']['down']
+            (self.held.add if down else self.held.discard)(name)
+            if name == 'print' and down and 'alt' in self.held and (not self.locked or self.broken == 'capture'):
+                self.shots.append(f'Screenshot From 2026-12-23 00-00-0{len(self.shots)}.png')
+
+    def screendump(self, filename, format, device, head):
+        rects = []
+        if not self.locked or self.broken == 'masking':
+            # Modal dimming, the compositor's 88/127 of the caller's magenta.
+            colour = (177, 0, 177) if self.dialog else (255, 0, 255)
+            rects = [(*c['window']['rect'], colour) for c in self.callers.values() if c['client']['role'] != 'bystander']
+            if self.dialog:
+                rects.append((*self.dialog['rect'], (250, 250, 250)))
+        if format == 'ppm':
+            assert head == 0
+            write_ppm(filename, 1280, 800, rects=rects)
+        else:
+            Path(filename).write_bytes(b'png')
+        return {}
+
+    # the guest agent's side
+    def state(self, role, key):
+        caller = self.callers[(role, key)]
+        windows = [dict(c['window']) for c in self.callers.values()]
+        order = [w['id'] for w in windows]
+        if self.dialog:
+            parent = None if self.broken == 'unparented' else self.dialog['parent']['window']['id']
+            windows.append({'id': self.dialog['id'], 'rect': self.dialog['rect'], 'parent_window_id': parent})
+            order.insert(0 if self.broken == 'stacking' else len(order), self.dialog['id'])
+        return copy.deepcopy({'client': caller['client'], 'window': caller['window'], 'scene': {
+            'windows': windows, 'focused': self.focused, 'locked': self.locked, 'stacking': order,
+            'outputs': self.outputs()}})
+
+    def run(self, action, *args, timeout=60):
+        if action in ('lock-session', 'unlock-session'):
+            self.locked = action == 'lock-session'
+            return {'requested': action}
+        if action == 'app-screenshots-list':
+            return {'names': list(self.shots)}
+        if action == 'app-scene':
+            return {'outputs': self.outputs()}
+        if action == 'app-display':
+            modes = [{'id': f'{w}x{h}', 'width': w, 'height': h, 'supported_scales': [1.0, 1.25]}
+                     for w, h in ((1280, 800), (1920, 1080))]
+            return {'serial': self.serial, 'monitors': [
+                {'connector': o['name'], 'preferred': [1280, 800] if o['primary'] else [1920, 1080],
+                 'mode_details': modes} for o in self.outputs()]}
+        if action == 'app-apply-monitors':
+            assert int(args[0]) == self.serial and args[1] == '1', args
+            self.scale = next(row[2] for row in json.loads(args[2]) if not row[4])
+            return {'ok': True}
+        role, key = args[:2]
+        if action == 'app-picker-start':
+            self.next_id += 1
+            size = [640, 420] if role == 'bystander' else [1100, 700]
+            out = self.at([0, 0] if self.broken == 'caller placement' else self.pointer)
+            x, y, w, h = out['rect']
+            scale = 1.0 if out['primary'] or self.broken == 'client scale' else self.scale
+            self.callers[(role, key)] = {'armed': None, 'window': {
+                'id': self.next_id, 'rect': [x + (w - size[0]) // 2, y + (h - size[1]) // 2, *size]}, 'client': {
+                'role': role, 'clicks': 0, 'keys': 0, 'responses': [], 'errors': [], 'allocation': size,
+                'scale': scale}}
+            self.focused = self.next_id
+            return self.state(role, key)
+        if action == 'app-picker-state':
+            return self.state(role, key)
+        if action == 'app-picker-arm':
+            self.callers[(role, key)]['armed'] = {'method': args[2], 'token': args[3]}
+            return {'destination': f'/home/tuna-test/tuna-vm-picker-{args[3]}.txt'}
+        if action == 'app-picker-file':
+            return {'exists': True, 'content': f'tuna-vm-picker {key} {args[2]}\n'}
+        if action == 'app-picker-stop':
+            del self.callers[(role, key)]
+            return {'stopped': 1}
+        raise AssertionError(action)
+
+    def close(self):
+        pass
+
+
+class Picker(unittest.TestCase):
+    def drive(self, call, broken=None):
+        guest = PickerGuest(broken)
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(app, 'time', Clock()), \
+                mock.patch.object(app.Lane, 'set_head',
+                                  lambda lane, head, width, height, x=0, y=0: guest.plug(bool(width))):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = call(lane)
+            lane.close()
+            evidence = {p.name: json.loads(p.read_text()) for p in (Path(out) / 'app-integration').glob('picker*.json')}
+        self.assertEqual((guest.callers, guest.plugged, guest.locked), ({}, False, False))
+        return failures, evidence
+
+    def outputs(self, broken=None):
+        return self.drive(lambda lane: lane.run_picker_outputs(), broken)
+
+    def locked(self, broken=None, method='SaveFile'):
+        return self.drive(lambda lane: lane.run_picker_locked('wayland', method), broken)
+
+    def test_the_picker_passes_beside_a_second_output_at_125_percent(self):
+        failures, evidence = self.outputs()
+        self.assertEqual(failures, [])
+        value = evidence['picker-outputs.json']
+        self.assertEqual(value['outputs'], {'Virtual-1': [0, 0, 1280, 800], 'Virtual-2': [1280, 0, 1536, 864]})
+        for role in ('x11', 'wayland'):
+            cases = value[role]['cases']
+            self.assertEqual([(c['method'], c['outcome']) for c in cases], list(app.PICKER_CASES))
+            for case in cases:
+                self.assertTrue(app.contains([1280, 0, 1536, 864], case['dialog']['rect']))
+                self.assertGreaterEqual(case['exposed_parent_point'][0], 1280)
+
+    def test_each_multi_output_fault_fails(self):
+        for broken, message in (('caller placement', 'caller is at'), ('client scale', 'client scale is 1.0'),
+                                ('primary dialog', 'not on the second output'), ('off centre', 'centred'),
+                                ('stacking', 'not stacked above'), ('modal', 'exposed parent reached the caller'),
+                                ('unparented', 'did not map as the focused child'),
+                                ('focus return', 'focus did not return')):
+            with self.subTest(broken):
+                failures, _ = self.outputs(broken)
+                self.assertIn(message, '; '.join(failures))
+
+    def test_a_locked_open_or_save_dialog_leaks_nothing(self):
+        for method in ('OpenFile', 'SaveFile'):
+            failures, evidence = self.locked(method=method)
+            self.assertEqual(failures, [])
+            value = evidence[f'picker-locked-wayland-{method}.json']
+            self.assertGreater(value['caller_pixels_open'], 0)
+            self.assertEqual(value['caller_pixels_locked'], 0)
+
+    def test_each_locked_leak_fails(self):
+        for broken, message in (('locked input', 'real input reached the caller'),
+                                ('capture', 'Alt+Print saved'), ('masking', 'shows the caller')):
+            with self.subTest(broken):
+                self.assertIn(message, '; '.join(self.locked(broken)[0]))
 
 
 class X11Guest:
