@@ -70,6 +70,12 @@ the thread's boundary runs.
 - (b) The input and cursor thread, behind the same flag, in two steps:
   - (b1) Convert libinput events and device handling to owned data at the DRM
     backend's boundary, still on the main loop, with no behaviour change.
+    - Done: every event except the tablets' leaves the input source as an
+      owned, `Send` `InputRecord`, naming its device by a `DeviceId`
+      (`crates/compositor/src/drm/input_event.rs`).
+    - Left: tablet tool and pad events, the device handles that arrivals and
+      removals still carry, and device settings and keyboard LEDs as
+      commands.
   - (b2) Move the libinput context to the thread behind `TUNA_HW_CURSOR=1`.
     The thread moves the plane through `SharedPointer` and leaves motion to
     the main loop while that is constrained. `D-CURSOR-STALL` replaces the
@@ -142,5 +148,9 @@ Decision, revisable as evidence arrives:
 - `D-CURSOR-STALL-CONTROL` in the same session: with the main loop held for
   3 s the kernel's plane does not follow injected motion, and it reaches the
   exact position afterwards. It is the control, not the stall proof.
-- Open: slices (b1), (b2) with `D-CURSOR-STALL`, and (d), including the
-  physical-device check.
+- Unit tests in `crates/compositor/src/drm/input_event.rs` and `touch.rs`:
+  records give the same manager inputs as the libinput events did, and device
+  ids are stable and never reused. The drm-smoke input gates run the
+  conversion on real libinput events.
+- Open: the rest of slice (b1), (b2) with `D-CURSOR-STALL`, and (d), including
+  the physical-device check.

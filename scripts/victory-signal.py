@@ -9,10 +9,13 @@ Informational by design: the signal carries red, the job stays green.
 
 import json
 import os
-import re
 import subprocess
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import parity_ledger  # noqa: E402
 
 REPO = os.environ.get("VICTORY_REPO", "tuna-os/tuna-desktop")
 # Ledger status vocabulary. "pass (nested)" rows pass in the nested session
@@ -20,17 +23,15 @@ REPO = os.environ.get("VICTORY_REPO", "tuna-os/tuna-desktop")
 STATUSES = ("pass", "pass (nested)", "partial", "missing", "deviation", "untested")
 
 
-def ledger_counts(path):
+def ledger_counts(directory):
     counts = {s: 0 for s in STATUSES}
     try:
-        with open(path, encoding="utf-8") as handle:
-            lines = handle.readlines()
-    except OSError as exc:
+        rows, _ = parity_ledger.load(directory)
+    except (OSError, UnicodeDecodeError) as exc:
         return counts, f"ledger unreadable: {exc}"
-    for line in lines:
-        cells = [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
-        if len(cells) >= 3 and cells[2] in counts:
-            counts[cells[2]] += 1
+    for row in rows:
+        if row["status"] in counts:
+            counts[row["status"]] += 1
     if sum(counts.values()) == 0:
         return counts, "no ledger rows parsed"
     return counts, ""
@@ -66,7 +67,7 @@ def open_gaps():
 
 def main():
     root = os.environ.get("VICTORY_ROOT", ".")
-    ledger, ledger_note = ledger_counts(os.path.join(root, "docs/parity-ledger.md"))
+    ledger, ledger_note = ledger_counts(os.path.join(root, parity_ledger.DIRECTORY))
     total = sum(ledger.values())
     gaps, gaps_note = open_gaps()
     signal = {

@@ -57,7 +57,8 @@
 //!   appears in its place, a stashed one comes forward from its miniature.
 //!   Without motion (Reduced Motion, `enable-animations` off) all snap.
 //! - Super+Ctrl+arrows focus the neighbouring window, with Shift they
-//!   swap the focused window with it (#2034).
+//!   swap the focused window with it (#2034), an order kept as a drop's
+//!   is (#2298).
 //! - Each output is laid out separately (#2036): its own work area, window
 //!   order and overflow, for the windows lying mostly on it. An unplugged
 //!   output keeps its order, so its windows return to their places when it
@@ -154,7 +155,7 @@ pub(super) struct Mosaic {
     outputs: BTreeMap<String, OutputLayout>,
     /// The primary output's name at the last arrangement.
     primary: Option<String>,
-    /// The order the user's drags gave, by app, across relaunches.
+    /// The order the user's drops and swaps gave, by app, across relaunches.
     saved: SavedOrder,
     /// An interactive move or resize held a refresh back: arrange again
     /// once it ends.
@@ -614,7 +615,7 @@ impl WindowManager {
         eprintln!("tuna-compositor: mosaic overflow {}", policy.nick());
     }
 
-    /// Keep the order the user's drags give at `path`, and follow the one
+    /// Keep the order the user's drops and swaps give at `path`, and follow the one
     /// already there for windows that open from now on.
     pub fn set_mosaic_order_store(&mut self, path: PathBuf) {
         self.mosaic.saved = SavedOrder::attach(path);
@@ -712,7 +713,7 @@ impl WindowManager {
         // The refresh catches up with the windows that joined, left or
         // chose another size during the drag: do the same on copies.
         let mut saved = self.mosaic.saved.detached();
-        let order = self.mosaic_dropped_order(&output, &arranged, &outputs, &mut saved)?;
+        let order = self.mosaic_arranged_order(&output, &arranged, &outputs, &mut saved)?;
         let mut orders: BTreeMap<String, Vec<u64>> = self
             .mosaic
             .outputs
@@ -751,18 +752,28 @@ impl WindowManager {
         let Some((output, target, arranged)) = self.mosaic_drop_target(id, point, &outputs) else {
             return;
         };
-        let mut saved = std::mem::take(&mut self.mosaic.saved);
-        let order = self.mosaic_dropped_order(&output, &arranged, &outputs, &mut saved);
-        self.mosaic.saved = saved;
-        if let (Some(order), Some(layout)) = (order, self.mosaic.outputs.get_mut(&output)) {
-            layout.order = order;
+        if self.mosaic_reorder(&output, &arranged, &outputs) {
             eprintln!("tuna-compositor: mosaic window {id} dropped on the slot of {target}");
         }
     }
 
+    /// The user arranged the active workspace's windows on `output` anew,
+    /// by a drop or a keyboard swap: take the order `arranged` and save it.
+    /// False when the output has no layout.
+    fn mosaic_reorder(&mut self, output: &str, arranged: &[u64], outputs: &Outputs) -> bool {
+        let mut saved = std::mem::take(&mut self.mosaic.saved);
+        let order = self.mosaic_arranged_order(output, arranged, outputs, &mut saved);
+        self.mosaic.saved = saved;
+        let (Some(order), Some(layout)) = (order, self.mosaic.outputs.get_mut(output)) else {
+            return false;
+        };
+        layout.order = order;
+        true
+    }
+
     /// The layout order of `output` once the active workspace's windows
     /// there are `arranged` anew, which `saved` remembers.
-    fn mosaic_dropped_order(
+    fn mosaic_arranged_order(
         &self,
         output: &str,
         arranged: &[u64],
@@ -1903,15 +1914,8 @@ impl WindowManager {
             else {
                 return true;
             };
+            self.mosaic_reorder(output, &order, &outputs);
             if let Some(layout) = self.mosaic.outputs.get_mut(output) {
-                // Only this workspace's windows trade their places in the
-                // order.
-                let mut order_iter = order.iter().copied();
-                for slot in &mut layout.order {
-                    if order.contains(slot) {
-                        *slot = order_iter.next().unwrap_or(*slot);
-                    }
-                }
                 // The same tiles in the new order keep their recency ranks:
                 // the layout applied is the one `swapped` checked.
                 layout

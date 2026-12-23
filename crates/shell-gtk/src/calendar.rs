@@ -457,6 +457,7 @@ impl CalendarUi {
                 )]);
                 self.grid.attach(&number, 0, (i / 7) as i32 + 1, 1, 1);
             }
+            // The accessible name is this visible two-digit day, as in GNOME 51.
             let button = gtk::Button::with_label(&day.strftime("%d").to_string());
             button.add_css_class("calendar-day");
             button.add_css_class(if logic::is_weekend(day) {
@@ -478,9 +479,6 @@ impl CalendarUi {
                     button.add_css_class("calendar-day-with-events");
                 }
             }
-            button.update_property(&[gtk::accessible::Property::Label(
-                &day.strftime("%A, %B %-d %Y").to_string(),
-            )]);
             let ui = self.clone();
             button.connect_clicked(move |_| ui.select(day));
             self.grid

@@ -15411,6 +15411,45 @@ fn mosaic_drop_on_a_slot_reorders_and_persists_across_relaunch() {
     assert_eq!((x(&f, f.id_b), x(&f, f.id_a)), (236, 544));
 }
 
+/// Mosaic (experiment, #2298): a keyboard swap (Super+Ctrl+Shift+arrow) is
+/// kept across relaunches as a drop is; a focus move and a refused swap
+/// save nothing.
+#[test]
+fn mosaic_keyboard_swap_persists_across_relaunch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("tuna/mosaic-order.json");
+    let chord = |f: &mut Fixture, keys: &[u32]| {
+        let keys = [&[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE], keys].concat();
+        for key in &keys {
+            press(&mut f.manager, &mut f.comp, *key);
+        }
+        for key in keys.iter().rev() {
+            release(&mut f.manager, &mut f.comp, *key);
+        }
+        f.manager.reconcile(&mut f.comp.state);
+    };
+
+    let mut f = mosaic_with_order_store(&store);
+    let (a, b) = (f.id_a, f.id_b);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    chord(&mut f, &[ARROW_RIGHT_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(b), "the focus moved");
+    // Beta is at the right edge already.
+    chord(&mut f, &[SHIFT_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE]);
+    assert_mosaic_order_untouched(f, &store);
+
+    let mut f = mosaic_with_order_store(&store);
+    let (a, b) = (f.id_a, f.id_b);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    chord(&mut f, &[SHIFT_LEFT_KEYCODE, ARROW_LEFT_KEYCODE]);
+    assert_mosaic_tiled(&f, &[b, a]);
+
+    // A new compositor, its windows opened alpha first as before.
+    drop(f);
+    let f = mosaic_with_order_store(&store);
+    assert_mosaic_tiled(&f, &[f.id_b, f.id_a]);
+}
+
 /// Mosaic (experiment, #2033): held over another window's slot, the tile
 /// preview shows where the dragged window lands: not the slot itself, as
 /// the row is centred again. Over its own slot, or none, there is none.
