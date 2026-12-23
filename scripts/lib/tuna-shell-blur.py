@@ -6,7 +6,7 @@ Usage: tuna-shell-blur.py OUT
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
 off-overview, on, overview, near, on-again, parts, parts-menu and off-again
 (run-shell.sh), plus datemenu, banner, banner-off, dialog, dialog-off, osk,
-osk-off and osk-disabled, shell-compositor.log (with the shell's WAYLAND_DEBUG=client
+osk-off, osk-disabled, lock, lock-pipeline and lock-off, shell-compositor.log (with the shell's WAYLAND_DEBUG=client
 requests) and shell-off.offset (its size when the key was set). The
 wallpaper is one-pixel black and white columns at scale 1, so a bar pixel
 shows whether the blur covers it: unblurred, neighbours differ by the
@@ -46,6 +46,11 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       whole blur live, each remove the region and leave the
                       keyboard showing, opaque
   G-SHELL-BLUR-LIVE   disabled live, the region goes and the bar is opaque
+  G-SHELL-BLUR-LOCK   with the blur on and no pipelines the lock screen is
+                      GNOME 51's (the stripes blurred, at 0.65); a lockscreen
+                      pipeline of brightness 0.3 set while locked dims it by
+                      that ratio, still smooth; lockscreen blur false brings
+                      GNOME's back
 Exits nonzero when a gate fails.
 """
 import json
@@ -92,7 +97,8 @@ def mean_step(image, columns, rows):
 # ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
 TEXT_CONTRAST = 4.5
 EXTRA = ("on-again", "datemenu", "banner", "banner-off", "parts", "parts-menu",
-         "dialog", "dialog-off", "osk", "osk-off", "osk-disabled")
+         "dialog", "dialog-off", "osk", "osk-off", "osk-disabled",
+         "lock", "lock-pipeline", "lock-off")
 
 
 def luminance(value):
@@ -263,6 +269,50 @@ def judge_dialog(on_meta, off_meta, on, off):
     return ok, report, text
 
 
+# GNOME 51's lock-screen brightness (tuna_wallpaper::LOCK_BRIGHTNESS), the
+# lockscreen pipeline's in run-shell.sh, and how far a brightness measured
+# from the captures may be from either.
+LOCK_BRIGHTNESS = 0.65
+LOCK_PIPELINE_BRIGHTNESS = 0.3
+LOCK_TOLERANCE = 0.04
+
+
+def judge_lock(on_meta, pipeline_meta, off_meta, on, pipeline, off, plain):
+    """G-SHELL-BLUR-LOCK: (passed, report, text) from the lock,
+    lock-pipeline and lock-off states and frames and an unblurred frame of
+    the same wallpaper. It reads the side margins, clear of the clock, and
+    measures each brightness against the wallpaper's own mean: the flat
+    colour drawn without a picture would keep the ratio between captures."""
+    metas = (on_meta, pipeline_meta, off_meta)
+    locked = [meta.get("locked") is True for meta in metas]
+    blurs = [meta.get("lock_blur") for meta in metas]
+    margins = dialog_sides([0, 0, plain.width, plain.height])
+    stats = [region_stats(image, margins) for image in (on, pipeline, off)]
+    steps = [step for step, _ in stats]
+    greys = [grey for _, grey in stats]
+    samples = [plain.getpixel((col, row)) for x, y, w, h in margins
+               for row in range(y + 4, y + h - 4) for col in range(x + 4, x + w - 4)]
+    mean = sum(samples) / len(samples)
+    plain_step, _ = region_stats(plain, margins)
+    measured = [grey / mean if mean else 0 for grey in greys]
+    expected = (LOCK_BRIGHTNESS, LOCK_PIPELINE_BRIGHTNESS, LOCK_BRIGHTNESS)
+    report = {"locked": locked, "lock_blur": blurs, "margins": margins, "mean_steps": steps,
+              "median_greys": greys, "brightness": measured, "unblurred_mean": mean,
+              "unblurred_mean_step": plain_step}
+    # Dimmed alone the stripes would step by 0.3 of 255, far over SMOOTH.
+    ok = all(locked) and blurs[0] is None and blurs[1] is not None and blurs[2] is None \
+        and plain_step > SHARP and all(step < SMOOTH for step in steps) \
+        and all(abs(got - want) <= LOCK_TOLERANCE for got, want in zip(measured, expected)) \
+        and abs(greys[2] - greys[0]) <= 2
+    text = (f"locked without pipelines the wallpaper is GNOME's, blurred (mean step "
+            f"{round(steps[0], 2)} against {round(plain_step, 2)} unblurred) at brightness "
+            f"{round(measured[0], 3)}; a lockscreen pipeline set while locked draws it at "
+            f"{round(measured[1], 3)} (mean step {round(steps[1], 2)}, state {blurs[1]}), and "
+            f"lockscreen blur false at {round(measured[2], 3)} again (mean step "
+            f"{round(steps[2], 2)}; locked {locked})")
+    return ok, report, text
+
+
 def main():
     out = Path(sys.argv[1])
     meta = {step: json.loads((out / f"shell-{step}.json").read_text()) for step in STEPS}
@@ -428,6 +478,11 @@ def main():
         extra_img["osk"], extra_img["osk-off"], extra_img["osk-disabled"],
         extra_img["on-again"])
     verdict("G-SHELL-BLUR-OSK", osk_ok, osk_text)
+    lock_ok, report["lock"], lock_text = judge_lock(
+        extra_meta["lock"], extra_meta["lock-pipeline"], extra_meta["lock-off"],
+        extra_img["lock"], extra_img["lock-pipeline"], extra_img["lock-off"],
+        extra_img["on-again"])
+    verdict("G-SHELL-BLUR-LOCK", lock_ok, lock_text)
     (out / "shell-report.json").write_text(json.dumps(report, indent=1) + "\n")
     with open(out / "assertions.txt", "a") as assertions:
         assertions.write("\n".join(lines) + "\n")

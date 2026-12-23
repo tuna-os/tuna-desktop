@@ -24,7 +24,9 @@
 //! and on-screen keyboard (`popups`), the app folder dialog (`app-folder`)
 //! and the overview's backdrop, the wallpaper blurred (`overview`, drawn
 //! by the compositor from `SetOverviewBlur`). Blur my Shell's own
-//! switches and pipelines apply as well (blur_my_shell.rs).
+//! switches and pipelines apply as well (blur_my_shell.rs). Its lockscreen
+//! component restyles the lock background GNOME already blurs, only with
+//! pipelines set ([`lock_blur`], `SetLockBlur`).
 //!
 //! The translucent colours keep the bar's white text at WCAG AA (4.5:1)
 //! over the worst backdrop, a white wallpaper (blurring and Mutter's 1.25
@@ -61,6 +63,7 @@ pub const DASH_SCHEMA: &str = "org.tuna.shell.blur-my-shell.dash-to-dock";
 pub const POPUP_SCHEMA: &str = "org.tuna.shell.blur-my-shell.popup";
 pub const APPFOLDER_SCHEMA: &str = "org.tuna.shell.blur-my-shell.appfolder";
 pub const OVERVIEW_SCHEMA: &str = "org.tuna.shell.blur-my-shell.overview";
+pub const LOCKSCREEN_SCHEMA: &str = "org.tuna.shell.blur-my-shell.lockscreen";
 /// GNOME's `color-scheme`: Blur my Shell's light or dark pipelines.
 const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
 
@@ -521,6 +524,8 @@ pub struct Prefs {
     pub popups: Popups,
     pub app_folder: bool,
     pub overview: bool,
+    /// Blur my Shell's `lockscreen blur`; Tuna has no key of its own.
+    pub lockscreen: bool,
 }
 
 impl Default for Prefs {
@@ -535,6 +540,7 @@ impl Default for Prefs {
             popups: Popups::ALL,
             app_folder: true,
             overview: true,
+            lockscreen: true,
         }
     }
 }
@@ -548,6 +554,7 @@ pub struct BlurMyShell {
     pub popup: Option<gio::Settings>,
     pub appfolder: Option<gio::Settings>,
     pub overview: Option<gio::Settings>,
+    pub lockscreen: Option<gio::Settings>,
 }
 
 impl BlurMyShell {
@@ -558,6 +565,7 @@ impl BlurMyShell {
             popup: crate::settings(POPUP_SCHEMA),
             appfolder: crate::settings(APPFOLDER_SCHEMA),
             overview: crate::settings(OVERVIEW_SCHEMA),
+            lockscreen: crate::settings(LOCKSCREEN_SCHEMA),
         }
     }
 
@@ -568,6 +576,7 @@ impl BlurMyShell {
             &self.popup,
             &self.appfolder,
             &self.overview,
+            &self.lockscreen,
         ]
         .into_iter()
         .flatten()
@@ -602,6 +611,7 @@ impl Prefs {
             popups: Popups::ALL.and(key("popups", true)),
             app_folder: key("app-folder", defaults.app_folder),
             overview: key("overview", defaults.overview),
+            lockscreen: defaults.lockscreen,
         }
     }
 
@@ -631,6 +641,7 @@ impl Prefs {
             .and(popups),
             app_folder: self.app_folder && switch(bms.appfolder.as_ref(), "blur"),
             overview: self.overview && switch(bms.overview.as_ref(), "blur"),
+            lockscreen: self.lockscreen && switch(bms.lockscreen.as_ref(), "blur"),
             ..self
         }
     }
@@ -679,6 +690,26 @@ pub fn blurred(prefs: Prefs, now: Conditions) -> Blurred {
 /// needed, but high contrast keeps GNOME's flat backdrop.
 pub fn overview_blurred(prefs: Prefs, high_contrast: bool) -> bool {
     prefs.enabled && prefs.overview && !high_contrast
+}
+
+/// The lock background's blur for `SetLockBlur` (sigma, brightness in
+/// thousandths): the pipeline of Blur my Shell's `lockscreen` part, in the
+/// `dark` or light style. `None` keeps GNOME 51's own look: with the blur
+/// or the part's switch off, under high contrast, or without pipelines.
+/// Never the root `sigma` and `brightness`, whose defaults in Tuna would
+/// brighten the lock screen. The compositor blurs the wallpaper itself, so
+/// GTK's support is not needed.
+pub fn lock_blur(
+    prefs: Prefs,
+    high_contrast: bool,
+    root: Option<&gio::Settings>,
+    lockscreen: Option<&gio::Settings>,
+    dark: bool,
+) -> Option<(u32, u32)> {
+    if !prefs.enabled || !prefs.lockscreen || high_contrast {
+        return None;
+    }
+    crate::blur_my_shell::part_blur(root, lockscreen, dark).map(|pipeline| pipeline.wire())
 }
 
 /// Whether this GTK sends `backdrop-filter` boxes as blur regions: 4.24
@@ -767,6 +798,8 @@ pub struct ShellBlur {
     /// The overview's blurred backdrop now, as `SetOverviewBlur` carries
     /// it (sigma, brightness in thousandths), or `None`.
     overview: Cell<Option<(u32, u32)>>,
+    /// The lock background's blur now ([`lock_blur`]).
+    lock: Cell<Option<(u32, u32)>>,
     /// The [`css_for`] rules loaded now.
     css: std::cell::RefCell<String>,
     /// The windows blurred behind now ([`window_blur`]).
@@ -810,6 +843,7 @@ impl ShellBlur {
             bms: BlurMyShell::open(),
             interface: crate::settings(INTERFACE_SCHEMA),
             overview: Cell::new(None),
+            lock: Cell::new(None),
             css: Default::default(),
             windows: Default::default(),
             now: Cell::default(),
@@ -956,6 +990,12 @@ impl ShellBlur {
         self.overview.get()
     }
 
+    /// The lock background's blur now, for `SetLockBlur`: sigma and
+    /// brightness (thousandths), or `None` for GNOME's own look.
+    pub fn lock_blur(&self) -> Option<(u32, u32)> {
+        self.lock.get()
+    }
+
     /// The windows blurred behind as a whole now.
     pub fn window_blur(&self) -> WindowBlur {
         self.windows.borrow().clone()
@@ -1040,6 +1080,16 @@ impl ShellBlur {
         if self.overview.replace(overview) != overview {
             eprintln!("tuna-shell-gtk: overview blur: {overview:?}");
         }
+        let lock = lock_blur(
+            prefs,
+            now.high_contrast,
+            self.style_settings.as_ref(),
+            self.bms.lockscreen.as_ref(),
+            crate::blur_my_shell::dark_style(self.interface.as_ref()),
+        );
+        if self.lock.replace(lock) != lock {
+            eprintln!("tuna-shell-gtk: lock blur: {lock:?}");
+        }
         // Nothing is asked of GTK or the compositor while blur is off.
         now.supported = prefs.enabled && self.supported();
         let blurred = blurred(prefs, now);
@@ -1092,6 +1142,7 @@ mod tests {
         popups: Popups::ALL,
         app_folder: true,
         overview: true,
+        lockscreen: true,
     };
     const SUPPORTED: Conditions = Conditions {
         supported: true,
@@ -1657,6 +1708,7 @@ mod tests {
             popup: Some(fixture.settings(POPUP_SCHEMA)),
             appfolder: Some(fixture.settings(APPFOLDER_SCHEMA)),
             overview: Some(fixture.settings(OVERVIEW_SCHEMA)),
+            lockscreen: Some(fixture.settings(LOCKSCREEN_SCHEMA)),
         };
         // The extension's defaults leave every part on.
         assert_eq!(ON.with_blur_my_shell(&bms), ON);
@@ -1700,8 +1752,14 @@ mod tests {
             .unwrap()
             .set_boolean("blur", false)
             .unwrap();
+        bms.lockscreen
+            .as_ref()
+            .unwrap()
+            .set_boolean("blur", false)
+            .unwrap();
         let prefs = ON.with_blur_my_shell(&bms);
         assert!(!prefs.panel && !prefs.overview && !prefs.app_folder && prefs.dash);
+        assert!(!prefs.lockscreen);
         // Tuna's own popups key turns them all off.
         let settings = fixture.settings(SCHEMA);
         settings.set_boolean("popups", false).unwrap();
@@ -1720,6 +1778,7 @@ mod tests {
             bms,
             interface: None,
             overview: Cell::default(),
+            lock: Cell::default(),
             css: Default::default(),
             windows: Default::default(),
             now: Cell::default(),
@@ -1748,6 +1807,7 @@ mod tests {
             popup: Some(fixture.settings(POPUP_SCHEMA)),
             appfolder: Some(fixture.settings(APPFOLDER_SCHEMA)),
             overview: None,
+            lockscreen: None,
         };
         // [panel, dash, popup, app folder]: a dim bar with bright pop-ups,
         // the reverse, and all four apart.
@@ -1955,5 +2015,73 @@ mod tests {
         // The popups follow the shell blur like the other parts.
         assert_eq!(blurred(ON, Conditions::default()).popups, Popups::NONE);
         assert_eq!(blurred(ON, SUPPORTED).popups, Popups::ALL);
+    }
+
+    /// GNOME's lock screen stays as it is unless every condition holds:
+    /// Tuna's root `sigma` and `brightness` never reach it.
+    #[test]
+    fn the_lock_blur_needs_pipelines_its_switch_and_no_high_contrast() {
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let root = fixture.settings(STYLE_SCHEMA);
+        let lockscreen = fixture.settings(LOCKSCREEN_SCHEMA);
+        let bms = BlurMyShell {
+            lockscreen: Some(lockscreen.clone()),
+            ..BlurMyShell::default()
+        };
+        let blur = |prefs: Prefs, high_contrast, dark| {
+            lock_blur(
+                prefs.with_blur_my_shell(&bms),
+                high_contrast,
+                Some(&root),
+                bms.lockscreen.as_ref(),
+                dark,
+            )
+        };
+        assert_eq!(blur(ON, false, true), None, "no pipelines");
+        let pipelines = glib::Variant::parse(
+            Some(glib::VariantTy::new("a{sa{sv}}").unwrap()),
+            "{'pipeline_default': {'effects': <[<{'type': <'dual_kawase_blur'>, 'params': <{'unscaled_radius': <30>, 'brightness': <0.6>}>}>]>}, 'pipeline_default_light': {'effects': <[<{'type': <'dual_kawase_blur'>, 'params': <{'unscaled_radius': <40>, 'brightness': <1.0>}>}>]>}, 'dim': {'effects': <[<{'type': <'dual_kawase_blur'>, 'params': <{'unscaled_radius': <60>, 'brightness': <0.3>}>}>]>}}",
+        )
+        .unwrap();
+        root.set_value("pipelines", &pipelines).unwrap();
+        // The dark or light pipeline by the style, or the one named.
+        assert_eq!(blur(ON, false, true), Some((15, 600)));
+        assert_eq!(blur(ON, false, false), Some((20, 1000)));
+        lockscreen.set_boolean("pipeline-auto-mode", false).unwrap();
+        lockscreen.set_string("pipeline", "dim").unwrap();
+        assert_eq!(blur(ON, false, true), Some((30, 300)));
+        assert_eq!(blur(ON, false, false), Some((30, 300)));
+        // Off with the whole blur, high contrast or the extension's switch.
+        assert_eq!(blur(Prefs::default(), false, true), None);
+        assert_eq!(blur(ON, true, true), None);
+        lockscreen.set_boolean("blur", false).unwrap();
+        assert_eq!(blur(ON, false, true), None);
+    }
+
+    /// A lockscreen key asks the shell to send `SetLockBlur`, as nothing
+    /// it draws itself changes.
+    #[test]
+    fn a_lockscreen_change_asks_for_a_sync() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let lockscreen = fixture.settings(LOCKSCREEN_SCHEMA);
+        let blur = Rc::new(shell_blur(
+            &fixture.settings(STYLE_SCHEMA),
+            BlurMyShell {
+                lockscreen: Some(lockscreen.clone()),
+                ..BlurMyShell::default()
+            },
+        ));
+        blur.follow();
+        let asked = Rc::new(Cell::new(0));
+        let seen = asked.clone();
+        blur.watch(Rc::new(move || seen.set(seen.get() + 1)));
+        lockscreen.set_boolean("blur", false).unwrap();
+        dispatch_until(&glib::MainContext::default(), || asked.get() == 1);
+        assert_eq!(blur.lock_blur(), None);
     }
 }

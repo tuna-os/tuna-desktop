@@ -891,6 +891,23 @@ mod shell_bin_tests {
     }
 
     #[test]
+    fn the_lock_blur_is_bounded_and_never_brighter_than_gnomes() {
+        let blur = LockBlur::from_wire(15, 300);
+        assert_eq!((blur.sigma, blur.brightness), (15.0, 0.3));
+        // Blur my Shell's light pipeline (brightness 1), and anything wild.
+        let light = LockBlur::from_wire(15, 1000);
+        assert_eq!(light.brightness, tuna_wallpaper::LOCK_BRIGHTNESS);
+        let wild = LockBlur::from_wire(u32::MAX, u32::MAX);
+        assert_eq!(
+            (wild.sigma, wild.brightness),
+            (100.0, tuna_wallpaper::LOCK_BRIGHTNESS)
+        );
+        // The locked fallback colour is dimmed alike.
+        assert_eq!(lock_brightness(None), tuna_wallpaper::LOCK_BRIGHTNESS);
+        assert_eq!(lock_brightness(Some(blur)), 0.3);
+    }
+
+    #[test]
     fn initial_setup_supervises_the_greeter_as_a_panel_it_can_lose() {
         // #1442: GNOME's initial-setup mode keeps a panel; the greeter
         // draws it when told so, and the login screen gets no mode.
@@ -1112,6 +1129,9 @@ pub struct Runtime {
     /// Blur my Shell's overview blur (`SetOverviewBlur`): the wallpaper
     /// blurred behind the overview, or `None` for GNOME's flat backdrop.
     overview_blur: Option<OverviewBlur>,
+    /// Blur my Shell's lock-screen blur (`SetLockBlur`), or `None` for
+    /// GNOME's own look.
+    lock_blur: Option<LockBlur>,
     /// Dash to Dock's pressure threshold the shell asked for (0: off), and
     /// the barriers for backends without relative motion.
     dock_pressure_threshold: u32,
@@ -2170,6 +2190,7 @@ impl Runtime {
             dock_rects: Default::default(),
             blur_policy: Default::default(),
             overview_blur: None,
+            lock_blur: None,
             dock_pressure_threshold: 0,
             dock_pressure: Default::default(),
             display,
@@ -3715,6 +3736,9 @@ impl Runtime {
         let overview_blur_json = self
             .overview_blur
             .map(|blur| serde_json::json!({ "sigma": blur.sigma, "brightness": blur.brightness }));
+        let lock_blur_json = self
+            .lock_blur
+            .map(|blur| serde_json::json!({ "sigma": blur.sigma, "brightness": blur.brightness }));
         // Launcher placement rule (#1686): configured app ids, sorted.
         let mut launcher_app_ids: Vec<&str> = self
             .manager
@@ -3945,6 +3969,9 @@ impl Runtime {
             // Blur my Shell's overview backdrop (`SetOverviewBlur`), or
             // null for GNOME's flat grey.
             "overview_blur": overview_blur_json,
+            // Blur my Shell's lock background (`SetLockBlur`), or null for
+            // GNOME's own.
+            "lock_blur": lock_blur_json,
             // GNOME's controls state: 0 desktop, 1 window picker, 2 app grid.
             "overview_state": self.overview_motion.controls_state(self.overview_app_grid),
             "workspace_cards": workspace_cards,
@@ -5685,6 +5712,7 @@ impl Runtime {
             view,
             overview.is_none(),
             cards,
+            None,
             None,
             overview_blur,
         );
@@ -7789,6 +7817,15 @@ impl Runtime {
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
             eprintln!("tuna-compositor: overview blur: {:?}", self.overview_blur);
         }
+        if let Some(blur) = outcome.lock_blur {
+            let blur = blur.map(|(sigma, brightness)| LockBlur::from_wire(sigma, brightness));
+            if self.lock_blur != blur {
+                self.lock_blur = blur;
+                // The lock screen may be showing with nothing moving.
+                self.active_at = Instant::now();
+                eprintln!("tuna-compositor: lock blur: {blur:?}");
+            }
+        }
         if let Some(threshold) = outcome.dock_pressure {
             eprintln!("tuna-compositor: dock pressure threshold {threshold}");
             self.dock_pressure_threshold = threshold;
@@ -9047,10 +9084,11 @@ impl Runtime {
         let lock_curtain = self.transitions.curtain().filter(|_| locked);
         let overlay_visible = self.overlay.visible;
         let background = if locked {
-            // GNOME's lock screen dims the desktop to 65%; without a
-            // picture that is the dimmed primary-color.
+            // GNOME's lock screen dims the desktop to 65% (Blur my
+            // Shell's pipeline may dim it more); without a picture that
+            // is the dimmed primary-color.
             let c = self.desktop_color();
-            let k = tuna_wallpaper::LOCK_BRIGHTNESS;
+            let k = lock_brightness(self.lock_blur);
             Color32F::new(c.r() * k, c.g() * k, c.b() * k, 1.0)
         } else if overlay_visible {
             Color32F::new(0.20, 0.08, 0.10, 1.0)
@@ -9137,6 +9175,7 @@ impl Runtime {
         };
         let overview = (show_content && !overlay_visible && drawn).then(|| self.overview_layout());
         let overview_blur = self.overview_blur_frame(overview.is_some());
+        let lock_blur = self.lock_blur.map(|blur| (blur.sigma, blur.brightness));
         // While search shows results, the workspace view steps aside.
         let cards = overview
             .as_ref()
@@ -9345,6 +9384,7 @@ impl Runtime {
                         show_paper,
                         cards,
                         lock_curtain,
+                        lock_blur,
                         overview_blur,
                     );
                     elements.effects = self.transitions.overlay(
@@ -9355,6 +9395,7 @@ impl Runtime {
                         background_geometry(size, view, desktop),
                         None,
                         locked,
+                        lock_blur,
                     );
                     let cursor = self.cursor.elements(
                         renderer,
@@ -9842,6 +9883,7 @@ impl Runtime {
                         show_paper,
                         cards,
                         lock_curtain,
+                        lock_blur,
                         overview_blur,
                     );
                     elements.effects = self.transitions.overlay(
@@ -9852,6 +9894,7 @@ impl Runtime {
                         background_geometry(logical, view, desktop),
                         Some(out.name.as_str()),
                         locked,
+                        lock_blur,
                     );
                     let mut cursor = self.cursor.elements(
                         renderer,
@@ -11979,6 +12022,7 @@ fn backdrop(
     show_paper: bool,
     cards: Option<&crate::overview::OverviewLayout>,
     curtain: Option<crate::transitions::CurtainFrame>,
+    lock_blur: Option<(f32, f32)>,
     overview_blur: Option<(OverviewBlur, f32)>,
 ) -> Vec<smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>>
 {
@@ -11991,9 +12035,9 @@ fn backdrop(
         return wallpaper
             .lock_element(
                 renderer,
-                size.w,
-                size.h,
+                (size.w, size.h),
                 geometry,
+                lock_blur,
                 curtain.lift_px(size.h),
                 curtain.alpha,
             )
@@ -12064,6 +12108,33 @@ impl OverviewBlur {
             brightness: brightness_milli.min(1000) as f32 / 1000.0,
         }
     }
+}
+
+/// Blur my Shell's lock background as the shell set it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LockBlur {
+    /// Gaussian sigma, logical pixels.
+    sigma: f32,
+    /// What the blurred wallpaper is multiplied by.
+    brightness: f32,
+}
+
+impl LockBlur {
+    /// From `SetLockBlur`: sigma at most 100, brightness in thousandths
+    /// at most GNOME's own, so the clock and the prompt never sit on a
+    /// brighter backdrop than in GNOME.
+    fn from_wire(sigma: u32, brightness_milli: u32) -> Self {
+        Self {
+            sigma: sigma.min(100) as f32,
+            brightness: (brightness_milli.min(1000) as f32 / 1000.0)
+                .min(tuna_wallpaper::LOCK_BRIGHTNESS),
+        }
+    }
+}
+
+/// What the lock background is multiplied by: `blur`'s, or GNOME's.
+fn lock_brightness(blur: Option<LockBlur>) -> f32 {
+    blur.map_or(tuna_wallpaper::LOCK_BRIGHTNESS, |blur| blur.brightness)
 }
 
 /// Clear, wallpaper (own pass: mixing element types in one list needs

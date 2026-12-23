@@ -917,8 +917,9 @@ The focused private-helper proof is
 `TUNA_REQUIRE_PAM_WRAPPER=1 cargo test -p tuna-compositor --test pam_helper`.
 An authenticated reply is provisional until the helper exits, its process
 group has no live members, and its leader is reaped. The bounded `/proc`
-scan tolerates only process-disappearance errors (`ENOENT`, or `ESRCH`
-when a process is reaped between opening and reading its `stat` file);
+scan tolerates only process disappearance (`ENOENT`; `ESRCH` when a
+process is reaped between opening and reading its `stat` file; or the
+process group `-1` the kernel prints for one released during that read);
 other scan failures keep retirement quarantined. Its 500 ms cleanup budget
 is separate from the conversation deadline and is not extended on a race.
 
@@ -2611,7 +2612,7 @@ columns, changes the key live through dconf, and
 `scripts/lib/tuna-shell-blur.py` appends to `assertions.txt`
 (`shell-report.json`, `shell-<step>.png` for off, off-overview, on,
 overview, near, on-again, parts, parts-menu, dialog, dialog-off, osk,
-osk-off, osk-disabled and off-again):
+osk-off, osk-disabled, off-again, lock, lock-pipeline and lock-off):
 
 - G-SHELL-BLUR-OFF: with the key unset, GNOME 51's default, no shell
   surface commits a blur region with the overview open or closed, the
@@ -2643,6 +2644,14 @@ osk-off, osk-disabled and off-again):
   and then disabling the whole blur live, each remove the region and leave
   the keyboard showing, opaque. Its judge is
   unit-tested by `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-LOCK, last, as nothing unlocks: with the blur on and no
+  pipelines Super+L shows GNOME's lock background (`lock_blur` null in the
+  state snapshot, the stripes blurred at 0.65 of the wallpaper's mean); a
+  lockscreen pipeline of brightness 0.3 set while locked draws it at 0.3,
+  still smooth; `lockscreen blur false` brings GNOME's back. It reads the
+  side margins, clear of the clock, once pointer motion has lit off the
+  manual lock's fade to black. Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`.
 
 Run it all locally on a build with `mkdir -p
 cand/usr/bin cand/usr/share/glib-2.0/schemas && cp
@@ -2845,14 +2854,24 @@ Phases, in order (`--phases` runs a subset):
   beside a healthy popup client: malformed opcodes, zero and huge buffers,
   out-of-order destruction, invalid and never-acknowledged configures,
   death mid-transaction, 5,000 unthrottled commits each, 300 freshly
-  written 2 MiB SHM buffers each, 1,000 connections held open at once, and
+  written 2 MiB SHM buffers each, 1,000 connections held open at once,
+  64 image descriptions each from a 32 MiB ICC profile against the 64 MiB
+  per-client budget (held by descriptions, then by surfaces alone, then
+  given back), 8,000 surfaces each created and destroyed in waves of 2,000
+  under a 5 s response deadline per wave, and
   a seeded fuzzer: per attacker 100 sessions of up to 256 random requests
   to every bound global and the objects they create, shaped by each
   request's signature and kept valid in type and lifetime except one
   request in 32 (wrong-typed, destroyed or null objects, edge integers);
   requests that ended earlier sessions are picked less often, and every
   request must be answered within 5 s (the day's seeds are in the report).
-- `dbus`: 1,000 notifications, 2,000 `ShowOSD` calls, accelerator grab and
+- `dbus`: 1,000 notifications, 100 `org.gtk.Notifications` calls with
+  oversized activation data and distinct 1 MiB `bytes` icons (their files go
+  with the notifications), `org.gtk.MountOperationHandler` prompts up to the
+  per-sender and total caps, 40 MPRIS players with over 2.5 MiB of metadata
+  each while locked (the shell follows 32, stays within 48 MiB, and follows
+  the rest once those leave),
+  2,000 `ShowOSD` calls, accelerator grab and
   ungrab floods (then a live grab fires and a departed caller's grab is
   released), 300 tray items registered from their own connections and
   pruned after leaving, a search-provider query flood with every other

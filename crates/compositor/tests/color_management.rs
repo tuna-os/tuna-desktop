@@ -1017,3 +1017,161 @@ fn synchronized_children_validate_representation_when_parent_applies_the_buffer(
         );
     }
 }
+
+const MIB: usize = 1024 * 1024;
+
+/// A valid profile of `size` bytes: the sRGB one, padded.
+fn padded_profile(size: usize) -> std::fs::File {
+    let mut profile = tuna_compositor::icc::DisplayProfile::srgb()
+        .encode()
+        .unwrap();
+    profile[0..4].copy_from_slice(&(size as u32).to_be_bytes());
+    profile[84..100].fill(1);
+    let file = file_with(&profile);
+    file.set_len(size as u64).unwrap();
+    file
+}
+
+/// Ask for a description of the whole of `file`; its fate goes under `tag`.
+fn describe(
+    peer: &Peer,
+    cm: &WpColorManagerV1,
+    file: &std::fs::File,
+    tag: u32,
+) -> WpImageDescriptionV1 {
+    let creator = cm.create_icc_creator(&peer.qh(), ());
+    creator.set_icc_file(file.as_fd(), 0, file.metadata().unwrap().len() as u32);
+    creator.create(&peer.qh(), tag)
+}
+
+/// Whether description `tag` is ready; it must have been answered, a
+/// failure being the compositor's own (`operating_system`).
+fn is_ready(peer: &Peer, tag: u32) -> bool {
+    match peer.client.fates.get(&tag) {
+        Some(Fate::Ready(_)) => true,
+        Some(Fate::Failed(WEnum::Value(image_desc::Cause::OperatingSystem), _)) => false,
+        other => panic!("description {tag}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_clients_icc_budget_comes_back_with_its_descriptions() {
+    let (mut comp, mut manager, mut peer) = peer();
+    let cm: WpColorManagerV1 = peer.bind(2);
+
+    // 10 MiB each: six fit in 64 MiB, whatever is derived from them.
+    let file = padded_profile(10 * MIB);
+    let held: Vec<_> = (0..12)
+        .map(|tag| describe(&peer, &cm, &file, tag))
+        .collect();
+    pump(&mut comp, &mut manager, &mut peer);
+    let ready: Vec<_> = (0..12).filter(|tag| is_ready(&peer, *tag)).collect();
+    assert_eq!(ready, [0, 1, 2, 3, 4, 5]);
+    // The client is still served, and has room for a small profile.
+    let _small = describe(&peer, &cm, &padded_profile(MIB), 20);
+    pump(&mut comp, &mut manager, &mut peer);
+    assert_eq!(peer.error(), None);
+    assert!(is_ready(&peer, 20));
+
+    // Another client has a budget of its own, for the largest profile too.
+    let mut other = connect(&mut comp, &mut manager);
+    let other_cm: WpColorManagerV1 = other.bind(2);
+    let _other = describe(&other, &other_cm, &padded_profile(32 * MIB), 0);
+    pump(&mut comp, &mut manager, &mut other);
+    assert!(is_ready(&other, 0));
+
+    held[0].destroy();
+    let _again = describe(&peer, &cm, &file, 30);
+    let _over = describe(&peer, &cm, &file, 31);
+    pump(&mut comp, &mut manager, &mut peer);
+    assert!(is_ready(&peer, 30), "one destroyed makes room for one");
+    assert!(!is_ready(&peer, 31));
+
+    // A file that fails to parse costs nothing.
+    let garbage = file_with(&[0x55; 256]);
+    garbage.set_len(10 * MIB as u64).unwrap();
+    held[1].destroy();
+    let _garbage = describe(&peer, &cm, &garbage, 40);
+    let _valid = describe(&peer, &cm, &file, 41);
+    pump(&mut comp, &mut manager, &mut peer);
+    assert!(!is_ready(&peer, 40) && is_ready(&peer, 41));
+}
+
+/// Destroying a description does not free the colour state of a surface
+/// that uses it, so it does not free the client's budget either.
+#[test]
+fn an_icc_state_a_surface_holds_stays_charged() {
+    let (mut comp, mut manager, mut peer) = peer();
+    let qh = peer.qh();
+    let cm: WpColorManagerV1 = peer.bind(2);
+    let compositor: WlCompositor = peer.bind(6);
+    let file = padded_profile(10 * MIB);
+    let mut surfaces = Vec::new();
+    for tag in 0..12 {
+        let description = describe(&peer, &cm, &file, tag);
+        pump(&mut comp, &mut manager, &mut peer);
+        if is_ready(&peer, tag) {
+            let surface = compositor.create_surface(&qh, ());
+            let managed = cm.get_surface(&surface, &qh, ());
+            managed.set_image_description(&description, manager::RenderIntent::Perceptual);
+            surface.commit();
+            surfaces.push((surface, managed));
+        }
+        description.destroy();
+        pump(&mut comp, &mut manager, &mut peer);
+        assert_eq!(peer.error(), None);
+    }
+    assert_eq!(surfaces.len(), 6, "live colour states of 10 MiB in 64 MiB");
+
+    // Dropping the description from one surface, and another surface whole.
+    let (surface, managed) = surfaces.pop().unwrap();
+    managed.unset_image_description();
+    surface.commit();
+    let (gone, managed) = surfaces.pop().unwrap();
+    managed.destroy();
+    gone.destroy();
+    let _kept: Vec<_> = (20..23)
+        .map(|tag| describe(&peer, &cm, &file, tag))
+        .collect();
+    pump(&mut comp, &mut manager, &mut peer);
+    assert_eq!(peer.error(), None);
+    assert_eq!(
+        [20, 21, 22].map(|tag| is_ready(&peer, tag)),
+        [true, true, false]
+    );
+}
+
+/// Every surface is tracked for colour management, in time that does not
+/// grow with the surfaces already there: tracking by a scan took over 8 s
+/// for these in a debug build, 0.1 s without.
+#[test]
+fn many_surfaces_are_tracked_once_each_and_quickly() {
+    const SURFACES: usize = 4000;
+    let (mut comp, mut manager, mut peer) = peer();
+    let compositor: WlCompositor = peer.bind(6);
+    let before = comp.tracked_color_surfaces();
+    let started = std::time::Instant::now();
+    let surfaces: Vec<_> = (0..SURFACES)
+        .map(|_| compositor.create_surface(&peer.qh(), ()))
+        .collect();
+    pump(&mut comp, &mut manager, &mut peer);
+    assert_eq!(comp.tracked_color_surfaces(), before + SURFACES);
+
+    // Tracked again by its colour object, still once.
+    let cm: WpColorManagerV1 = peer.bind(2);
+    let managed = cm.get_surface(&surfaces[0], &peer.qh(), ());
+    pump(&mut comp, &mut manager, &mut peer);
+    assert_eq!(comp.tracked_color_surfaces(), before + SURFACES);
+    managed.destroy();
+
+    let (gone, kept) = surfaces.split_at(SURFACES / 2);
+    gone.iter().for_each(WlSurface::destroy);
+    pump(&mut comp, &mut manager, &mut peer);
+    assert_eq!(comp.tracked_color_surfaces(), before + SURFACES / 2);
+    kept.iter().for_each(WlSurface::destroy);
+    pump(&mut comp, &mut manager, &mut peer);
+    assert_eq!(comp.tracked_color_surfaces(), before);
+    assert_eq!(peer.error(), None);
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(3), "took {took:?}");
+}
