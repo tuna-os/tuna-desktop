@@ -366,6 +366,15 @@ a click on the banner must focus the window and withdraw the notification, and
 after a second refusal a click on the window itself must withdraw it too.
 `window-attention.png` in DIR shows the banner.
 
+`scripts/tuna-gtk-shell-proof --keyring-prompter-only --artifacts DIR` runs
+the keyring prompter gates (#1188) with a fixture that speaks gcr's prompter
+protocol (`scripts/lib/tuna-keyring-prompter-probe.py`). G-KEYRING-PROMPTER
+answers a password, a new password with a mismatch first, and confirm prompts
+in the real dialog and checks what the client receives and that the screen is
+dimmed. G-KEYRING-ISOLATION has a second client try to perform, stop and take
+over the first one's prompt while `dbus-monitor` watches the bus.
+`keyring-password.png` and `keyring-new.png` in DIR show the dialog.
+
 `scripts/tuna-gtk-shell-proof --clipboard-only --artifacts DIR` runs the
 clipboard history gates (#1556, `docs/design/clipboard-history.md`) with a
 GTK client (`scripts/lib/tuna-clipboard-client.py`) that copies and pastes

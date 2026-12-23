@@ -579,6 +579,10 @@ gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-A11Y
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-NO-LAUNCH
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-OSK
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-PANEL
+gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-ISOLATION
+gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-PROMPTER
+gtk-shell	keyring-prompter/assertions.txt	G-SHELL-CAIRO
+gtk-shell	keyring-prompter/assertions.txt	G-SHELL-STABLE
 gtk-shell	launcher/assertions.txt	G-LAUNCHER-EXCLUSION
 gtk-shell	launcher/assertions.txt	G-LAUNCHER-FLOAT
 gtk-shell	launcher/assertions.txt	G-LAUNCHER-FOCUS-RETURN

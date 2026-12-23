@@ -77,6 +77,9 @@
 #   window presenting itself without focus demands attention and gets
 #   GNOME's "“%s” is ready" notification, which focuses it; focus withdraws
 #   it, #1185) and G-SHELL-STABLE only.
+#   --keyring-prompter-only runs panel readiness, G-KEYRING-PROMPTER and
+#   G-KEYRING-ISOLATION (a gcr client's password prompts in the shell's
+#   system-modal dialog, #1188) and G-SHELL-STABLE only.
 #   --dnd-overview-only runs panel readiness, G-DND-OVERVIEW (real GTK drags
 #   open the overview from the hot corner and the Activities button, activate
 #   a window preview after 750 ms, and return to the starting workspace on
@@ -1033,6 +1036,7 @@ SEARCH_LEAK_ONLY=0
 SEARCH_KEYNAV_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
+KEYRING_PROMPTER_ONLY=0
 CLIPBOARD_ONLY=0
 GTK_NOTIFICATIONS_ONLY=0
 DND_OVERVIEW_ONLY=0
@@ -1102,6 +1106,7 @@ while [ $# -gt 0 ]; do
         --search-keynav-only) SEARCH_KEYNAV_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-attention-only) WINDOW_ATTENTION_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --keyring-prompter-only) KEYRING_PROMPTER_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --clipboard-only) CLIPBOARD_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --gtk-notifications-only) GTK_NOTIFICATIONS_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --lock-menu-only) LOCK_MENU_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1769,6 +1774,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-search-keynav-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-attention-proof.sh"
+. "$ROOT/scripts/lib/tuna-keyring-prompter-proof.sh"
 . "$ROOT/scripts/lib/tuna-clipboard-history-proof.sh"
 . "$ROOT/scripts/lib/tuna-clipboard-proof.sh"
 . "$ROOT/scripts/lib/tuna-gtk-notifications-proof.sh"
@@ -3831,6 +3837,16 @@ if [ "$WINDOW_ATTENTION_ONLY" = 1 ]; then
     # Let the startup cover settle before the first window.
     sleep 3
     window_attention_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$KEYRING_PROMPTER_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "keyring prompter desktop ready" ||
+        fail G-KEYRING-PROMPTER "desktop never became ready"
+    # Let the startup cover settle before the first prompt.
+    sleep 3
+    keyring_prompter_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
