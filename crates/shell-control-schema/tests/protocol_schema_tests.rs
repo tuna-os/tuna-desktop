@@ -327,3 +327,34 @@ mod constants_tests {
         const { assert!(MAX_TITLE_LEN < MAX_FRAME_BYTES) };
     }
 }
+
+/// The blur commands as 0.83 to 0.90 shells put them on the wire. The
+/// handshake accepts those peers, so these bytes must keep decoding.
+#[cfg(test)]
+mod blur_wire_interop_tests {
+    use tuna_shell_control::{decode_frame, encode_frame};
+
+    fn frame(body: &[u8]) -> Vec<u8> {
+        let mut frame = (body.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(body);
+        frame
+    }
+
+    /// Colour 1000, 500, 0, 350; blend mode 3; noise 100; saturation 1100.
+    const EFFECTS: [u8; 11] = [0xe8, 7, 0xf4, 3, 0, 0xde, 2, 3, 100, 0xcc, 8];
+
+    #[test]
+    fn blur_commands_of_a_0_90_shell_still_decode() {
+        // Command, id 3, SetBlurEffects.
+        let mut effects = vec![3, 3, 46];
+        effects.extend(EFFECTS);
+        // Command, id 4, SetBlurPartStyle: DashToDock, sigma 15, 600.
+        let mut part = vec![3, 4, 48, 1, 15, 0xd8, 4];
+        part.extend(EFFECTS);
+        for body in [effects, part] {
+            let frame = frame(&body);
+            let message = decode_frame(&frame).unwrap_or_else(|e| panic!("{body:?}: {e}"));
+            assert_eq!(encode_frame(&message), frame);
+        }
+    }
+}

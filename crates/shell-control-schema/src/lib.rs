@@ -391,9 +391,10 @@ impl ProtocolVersion {
     /// `0.90` appends `CommandKind::SetLockBlur`: Blur my Shell's
     /// lockscreen component, the lock background's blur and brightness
     /// (#1946). Positional postcard peers must ship together.
-    /// `0.91` appends `refraction` to `BlurEffects`: the lens and tint of
-    /// Blur my Shell's refraction effect (#2244).
-    /// Positional postcard peers must ship together.
+    /// `0.91` appends `CommandKind::SetRefractedBlurEffects` and
+    /// `CommandKind::SetRefractedBlurPartStyle`: the 0.83 and 0.86 blur
+    /// commands with the lens and tint of Blur my Shell's refraction effect
+    /// (#2244). The older two keep their bytes, for 0.90 peers.
     pub const CURRENT: Self = Self {
         major: 0,
         minor: 91,
@@ -803,9 +804,10 @@ pub enum CommandKind {
     /// alpha 0 draws none) blended by `blend_mode` (Blur my Shell's
     /// dropdown order, below 32; an unsupported mode draws as Normal),
     /// `noise_milli` of grain (at most 1000) and `saturation_milli`
-    /// (1000 leaves colours as they are, at most 4000), and since 0.91 a
-    /// [`BlurRefraction`]. Out-of-range values are rejected, see [`BlurEffects::is_valid`].
-    SetBlurEffects { effects: BlurEffects },
+    /// (1000 leaves colours as they are, at most 4000). Out-of-range values
+    /// are rejected, see [`BlurEffects::is_valid`]. It draws no refraction:
+    /// 0.91 peers send `SetRefractedBlurEffects`.
+    SetBlurEffects { effects: PlainBlurEffects },
     /// Since 0.84: a workspace key ran into the first (`-1`) or last (`1`)
     /// workspace. The shell owns those keys in its own session and only
     /// sends `FocusWorkspace` for a real switch; this lets the compositor
@@ -818,8 +820,9 @@ pub enum CommandKind {
     /// behind as a whole, with it; a part never sent keeps the style of
     /// `SetBlurStyle` and `SetBlurEffects`. `sigma` is at most 100,
     /// `brightness_milli` at most 2000; out-of-range values are rejected,
-    /// see [`BlurPartStyle::is_valid`].
-    SetBlurPartStyle { style: BlurPartStyle },
+    /// see [`BlurPartStyle::is_valid`]. It draws no refraction: 0.91 peers
+    /// send `SetRefractedBlurPartStyle`.
+    SetBlurPartStyle { style: PlainBlurPartStyle },
     /// Since 0.90: Blur my Shell's lockscreen component (#1946). With
     /// `enabled`, the lock background is the wallpaper blurred with a
     /// gaussian of `sigma` logical pixels (clamped to 100) and multiplied
@@ -832,6 +835,12 @@ pub enum CommandKind {
         sigma: u32,
         brightness_milli: u32,
     },
+    /// Since 0.91: `SetBlurEffects` with a [`BlurRefraction`] (#2244).
+    /// Each of the two replaces what the other set.
+    SetRefractedBlurEffects { effects: BlurEffects },
+    /// Since 0.91: `SetBlurPartStyle` with a [`BlurRefraction`] (#2244).
+    /// Each of the two replaces what the other set for that part.
+    SetRefractedBlurPartStyle { style: BlurPartStyle },
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -860,7 +869,29 @@ impl BlurPart {
     }
 }
 
-/// Since 0.86: see [`CommandKind::SetBlurPartStyle`].
+/// The body of the 0.86 [`CommandKind::SetBlurPartStyle`]: a
+/// [`BlurPartStyle`] without refraction. Its wire shape is frozen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlainBlurPartStyle {
+    pub part: BlurPart,
+    pub sigma: u32,
+    pub brightness_milli: u32,
+    pub effects: PlainBlurEffects,
+}
+
+impl From<PlainBlurPartStyle> for BlurPartStyle {
+    fn from(plain: PlainBlurPartStyle) -> Self {
+        Self {
+            part: plain.part,
+            sigma: plain.sigma,
+            brightness_milli: plain.brightness_milli,
+            effects: plain.effects.into(),
+        }
+    }
+}
+
+/// The blur style of one shell part, see
+/// [`CommandKind::SetRefractedBlurPartStyle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlurPartStyle {
     pub part: BlurPart,
@@ -875,6 +906,16 @@ impl BlurPartStyle {
     pub const MAX_SIGMA: u32 = 100;
     pub const MAX_BRIGHTNESS_MILLI: u32 = 2000;
 
+    /// The style without its refraction, for a peer older than 0.91.
+    pub fn without_refraction(&self) -> PlainBlurPartStyle {
+        PlainBlurPartStyle {
+            part: self.part,
+            sigma: self.sigma,
+            brightness_milli: self.brightness_milli,
+            effects: self.effects.without_refraction(),
+        }
+    }
+
     /// Whether every field is within its bound.
     pub fn is_valid(&self) -> bool {
         self.sigma <= Self::MAX_SIGMA
@@ -883,14 +924,36 @@ impl BlurPartStyle {
     }
 }
 
-/// Since 0.83: see [`CommandKind::SetBlurEffects`].
+/// The body of the 0.83 [`CommandKind::SetBlurEffects`]: [`BlurEffects`]
+/// without refraction. Its wire shape is frozen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlainBlurEffects {
+    pub color_rgba_milli: [u32; 4],
+    pub blend_mode: u32,
+    pub noise_milli: u32,
+    pub saturation_milli: u32,
+}
+
+impl From<PlainBlurEffects> for BlurEffects {
+    fn from(plain: PlainBlurEffects) -> Self {
+        Self {
+            color_rgba_milli: plain.color_rgba_milli,
+            blend_mode: plain.blend_mode,
+            noise_milli: plain.noise_milli,
+            saturation_milli: plain.saturation_milli,
+            refraction: BlurRefraction::NEUTRAL,
+        }
+    }
+}
+
+/// The non-blur effects of a Blur my Shell pipeline, see
+/// [`CommandKind::SetRefractedBlurEffects`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlurEffects {
     pub color_rgba_milli: [u32; 4],
     pub blend_mode: u32,
     pub noise_milli: u32,
     pub saturation_milli: u32,
-    /// Since 0.91.
     pub refraction: BlurRefraction,
 }
 
@@ -949,6 +1012,16 @@ impl BlurEffects {
         saturation_milli: 1000,
         refraction: BlurRefraction::NEUTRAL,
     };
+
+    /// The effects without their refraction, for a peer older than 0.91.
+    pub fn without_refraction(&self) -> PlainBlurEffects {
+        PlainBlurEffects {
+            color_rgba_milli: self.color_rgba_milli,
+            blend_mode: self.blend_mode,
+            noise_milli: self.noise_milli,
+            saturation_milli: self.saturation_milli,
+        }
+    }
 
     /// Whether every field is within its bound.
     pub fn is_valid(&self) -> bool {
@@ -6456,12 +6529,9 @@ mod blur_effects_wire_tests {
                 blend_mode: 3,
                 noise_milli: 100,
                 saturation_milli: 1100,
-                refraction: BlurRefraction {
-                    strength_milli: 1000,
-                    edge_size: 32,
-                    tint_rgba_milli: [714, 714, 714, 100],
-                },
-            },
+                ..BlurEffects::NEUTRAL
+            }
+            .without_refraction(),
         };
         let mut buffer = [0_u8; 64];
         assert_eq!(
@@ -6487,7 +6557,7 @@ mod blur_effects_wire_tests {
         // Every field at its largest still fits a frame.
         let message = Message::Command {
             id: 5,
-            kind: CommandKind::SetBlurEffects { effects: ok },
+            kind: CommandKind::SetRefractedBlurEffects { effects: ok },
         };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
         let glass = ok.refraction;
@@ -6547,10 +6617,17 @@ mod blur_effects_wire_tests {
             brightness_milli: 600,
             effects,
         };
-        let kind = CommandKind::SetBlurPartStyle { style };
+        let kind = CommandKind::SetBlurPartStyle {
+            style: style.without_refraction(),
+        };
         let mut buffer = [0_u8; 64];
-        let first =
-            postcard::to_slice(&CommandKind::SetBlurEffects { effects }, &mut buffer).unwrap()[0];
+        let first = postcard::to_slice(
+            &CommandKind::SetBlurEffects {
+                effects: effects.without_refraction(),
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
         let mut buffer = [0_u8; 64];
         assert_eq!(
             postcard::to_slice(&kind, &mut buffer).unwrap()[0],
@@ -6595,7 +6672,8 @@ mod blur_effects_wire_tests {
             sigma: 15,
             brightness_milli: 600,
             effects: BlurEffects::NEUTRAL,
-        };
+        }
+        .without_refraction();
         let part =
             postcard::to_slice(&CommandKind::SetBlurPartStyle { style }, &mut buffer).unwrap()[0];
         let kind = CommandKind::SetLockBlur {
@@ -6607,6 +6685,56 @@ mod blur_effects_wire_tests {
         assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], part + 1);
         let message = Message::Command { id: 6, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn refracted_blur_commands_follow_set_lock_blur_and_roundtrip() {
+        let effects = BlurEffects {
+            noise_milli: 100,
+            refraction: BlurRefraction {
+                strength_milli: 1000,
+                edge_size: 32,
+                tint_rgba_milli: [714, 714, 714, 100],
+            },
+            ..BlurEffects::NEUTRAL
+        };
+        let style = BlurPartStyle {
+            part: BlurPart::Applications,
+            sigma: 15,
+            brightness_milli: 600,
+            effects,
+        };
+        let tag = |kind: &CommandKind| {
+            let mut buffer = [0_u8; 64];
+            postcard::to_slice(kind, &mut buffer).unwrap()[0]
+        };
+        let lock = tag(&CommandKind::SetLockBlur {
+            enabled: true,
+            sigma: 15,
+            brightness_milli: 300,
+        });
+        for (offset, kind) in [
+            (1, CommandKind::SetRefractedBlurEffects { effects }),
+            (2, CommandKind::SetRefractedBlurPartStyle { style }),
+        ] {
+            assert_eq!(tag(&kind), lock + offset);
+            let message = Message::Command { id: 7, kind };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+
+        // The older commands carry everything but the refraction.
+        let plain = BlurEffects {
+            refraction: BlurRefraction::NEUTRAL,
+            ..effects
+        };
+        assert_eq!(BlurEffects::from(effects.without_refraction()), plain);
+        assert_eq!(
+            BlurPartStyle::from(style.without_refraction()),
+            BlurPartStyle {
+                effects: plain,
+                ..style
+            }
+        );
     }
 
     #[test]
@@ -6638,7 +6766,7 @@ mod workspace_edge_wire_tests {
         let mut buffer = [0_u8; 64];
         let effects = postcard::to_slice(
             &CommandKind::SetBlurEffects {
-                effects: BlurEffects::NEUTRAL,
+                effects: BlurEffects::NEUTRAL.without_refraction(),
             },
             &mut buffer,
         )

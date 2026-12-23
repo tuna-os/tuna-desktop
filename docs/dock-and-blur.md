@@ -250,7 +250,7 @@ centre as it was, sharp) and G-BLUR-OVERVIEW (the
 overview backdrop's blur follows the overview pipeline, and Blur my
 Shell's switch or Tuna's `overview` key turns it off; frame
 `blur-apps-overview.png`). The shell sends each part's look with
-`SetBlurPartStyle` (control protocol 0.86), the fallback look with
+`SetRefractedBlurPartStyle` (control protocol 0.91), the fallback look with
 `SetBlurStyle` (0.72), the overview's with `SetOverviewBlur` (0.81) and
 the lock screen's with `SetLockBlur` (0.90).
 The pop-ups' rules, their tints at any brightness and the extension's
@@ -291,7 +291,7 @@ render as it was (saturation 1.25, grain 0.015, no tint).
 
 The shell sends each part's `color` (colour and `blend_mode`), `noise`,
 `luminosity` (`saturation_multiplicator`) and `refraction` effects with its blur in
-`SetBlurPartStyle` (control protocol 0.86): one message each for the panel,
+`SetRefractedBlurPartStyle` (control protocol 0.91): one message each for the panel,
 dash-to-dock, popup, appfolder and applications, on every connection and
 again whenever a part's style changes. The colour is RGBA thousandths, the
 blend mode below 32, noise 0 to 1000 and saturation 0 to 4000 thousandths;
@@ -299,9 +299,11 @@ the compositor denies anything out of range. A part with no effects (alpha
 0, noise 0, saturation 1000) leaves the composite at Mutter's look. In the
 compositor the saturation scales Mutter's 1.25, and a noise of 0 keeps
 Mutter's grain. So the shell's own surfaces and the windows blurred behind
-draw with their own part's effects. The top bar's are also sent with
-`SetBlurEffects` (0.83) beside `SetBlurStyle`; the compositor uses those two
-only for a part it was never sent a style for. The stock
+draw with their own part's effects. The top bar's are also sent beside
+`SetBlurStyle`, with `SetRefractedBlurEffects`; the compositor uses those two
+only for a part it was never sent a style for. A compositor older than 0.91
+gets `SetBlurEffects` (0.83) and `SetBlurPartStyle` (0.86) instead, which
+carry everything but the refraction. The stock
 `pipeline_default_light` (white at 0.5, Overlay), `pipeline_classic_dark_background`
 (grey 0.4 at alpha 0.35, mode 17, drawn as Normal) and `pipeline_liquid_glass`
 (saturation 1.1, noise 0.1, refraction without a tint) are parsed in `blur_my_shell::tests`.

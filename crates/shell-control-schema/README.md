@@ -181,7 +181,7 @@ before decoding.
   `clipboard-history-denied-clients`; `Message::ClipboardConsent { request }` asks the
   shell to prompt for `read-clipboard-history` access (peers >=82), and
   `CommandKind::ClipboardConsent { request, allow }` answers it (#1651).
-- Blur effects (0.83): `CommandKind::SetBlurEffects { effects: BlurEffects }`
+- Blur effects (0.83): `CommandKind::SetBlurEffects { effects: PlainBlurEffects }`
   (peers >=83) carries the colour (RGBA thousandths and a blend mode in
   Blur my Shell's dropdown order), noise and saturation of the bar's
   pipeline; every field is bounded (`BlurEffects::is_valid`) and
@@ -190,9 +190,9 @@ before decoding.
   tells the compositor a workspace key ran into the first (-1) or last (1)
   workspace, so it can bump the strip (#1726).
 - Corner tiling (0.85): appends `WorkspacePolicy::corner_tiling` (peers >=85).
-- Per-part blur (0.86): `CommandKind::SetBlurPartStyle { style: BlurPartStyle }`
+- Per-part blur (0.86): `CommandKind::SetBlurPartStyle { style: PlainBlurPartStyle }`
   (peers >=86) gives one shell part (`BlurPart`: panel, dash-to-dock, popup,
-  appfolder, applications) its sigma, brightness and `BlurEffects`; layer
+  appfolder, applications) its sigma, brightness and effects; layer
   surfaces are classed by namespace (`BlurPart::of_namespace`); a part never
   sent keeps the `SetBlurStyle` look (#1945).
 - Quarter tiling keys (0.87): appends `WindowAction::ToggleTiledTopLeft`,
@@ -212,10 +212,14 @@ before decoding.
   brightness_milli }` (peers >=90) draws the lock background with Blur my
   Shell's lockscreen pipeline, never brighter than GNOME's 0.65; not enabled
   it is GNOME 51's own look (#1946).
-- Refraction (0.91): appends `BlurEffects::refraction`, a `BlurRefraction
-  { strength_milli, edge_size, tint_rgba_milli }` (peers >=91): the lens
+- Refraction (0.91): `CommandKind::SetRefractedBlurEffects { effects:
+  BlurEffects }` and `CommandKind::SetRefractedBlurPartStyle { style:
+  BlurPartStyle }` (peers >=91) are the 0.83 and 0.86 commands with a
+  `BlurRefraction { strength_milli, edge_size, tint_rgba_milli }`: the lens
   along the edge of a blurred shape and its tint, bounded
-  (`BlurRefraction::is_valid`); `BlurRefraction::NEUTRAL` draws nothing
+  (`BlurRefraction::is_valid`); `BlurRefraction::NEUTRAL` draws nothing. The
+  older two keep their bytes (`PlainBlurEffects`, `PlainBlurPartStyle`): a
+  0.90 shell's still decode, and the shell sends them to a 0.90 compositor
   (#2244).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
