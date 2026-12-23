@@ -2556,6 +2556,11 @@ fn quick_settings_popover(
             (layout, button, ornament)
         })
         .collect();
+    layout_menu_ui.separator();
+    let (layout_settings, _) = layout_menu_ui.item(None, layout_mode::SETTINGS_TITLE);
+    layout_settings.connect_clicked(|_| {
+        extensions::open_builtin_settings(layout_mode::SETTINGS_PAGE);
+    });
     let layout_tile = qs_menu_tile(
         layout_mode::Layout::Windowed.icon(),
         layout_mode::TITLE,
@@ -2763,6 +2768,7 @@ fn quick_settings_popover(
         &bt_settings,
         &wwan_settings,
         &sound_settings,
+        &layout_settings,
     ] {
         let popover = popover.clone();
         settings.connect_clicked(move |_| popover.popdown());

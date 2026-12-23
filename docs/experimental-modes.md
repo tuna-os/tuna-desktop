@@ -9,7 +9,9 @@ first.
 | Scrolling (niri, PaperWM) | `scrolling` | shipped, see [niri-parity.md](niri-parity.md) |
 | Mosaic (GNOME Design) | `mosaic` | experiment, first slice |
 
-The Quick Settings "Window Layout" tile lists the three in its menu.
+The Quick Settings "Window Layout" tile lists the three in its menu, whose
+last item, *Window Layout Settings*, opens the scrolling layout's options
+in the Extensions app (`tuna-extensions --extension=builtin:window-layout`).
 Pressing the tile switches between Windowed and the last other layout,
 scrolling until one was used. The shell keeps that layout in
 `last-selected-layout-mode` (#2016).
