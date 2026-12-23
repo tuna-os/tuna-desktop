@@ -119,6 +119,12 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("tests/gnome-reference/pointer-a11y-reference.json"),
                          ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_swipe_reference_runs_what_reads_it(self):
+        # The distiller's lane, and G-SWIPE-GNOME51's replay of the capture.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/swipe-motion-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
     def test_shared_inputs_run_every_lane(self):
         for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml",
                      "third-party/smithay/src/lib.rs", "scripts/ci-prepare-artifacts",
@@ -453,9 +459,11 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
                     self.assertTrue({"portal-security", "gtk-shell", "arch-package"} <= set(lanes))
-        # V-STOCK-SOUND-MIXER (#1733): only portal-security drives stock
-        # Settings' Sound panel; the sources keep the lanes they had.
-        for path in ("crates/shell-gtk/src/audio_state.rs", "scripts/lib/tuna-stock-sound-proof.py",
+        # V-STOCK-SOUND-MIXER (#1733) and V-STOCK-SOUND-ALERT (#2365): only
+        # portal-security drives stock Settings' Sound panel; the sources
+        # keep the lanes they had.
+        for path in ("crates/shell-gtk/src/audio_state.rs", "crates/compositor/src/bell.rs",
+                     "scripts/lib/tuna-stock-sound-proof.py",
                      "scripts/lib/tuna_stock_sound.py"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):

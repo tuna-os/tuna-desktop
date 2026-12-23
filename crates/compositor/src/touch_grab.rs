@@ -7,7 +7,9 @@
 //! the seat installs this pair: the default grab opens an implicit grab on
 //! the first down, as Smithay's does, but each down keeps its own focus and
 //! every live sequence's serial can start a drag (`start_drag`, through the
-//! vendored Smithay's `TouchGrab::sequence_start_data`).
+//! vendored Smithay's `TouchGrab::sequence_start_data`). A surface that
+//! moves under a finger held on it is followed ([`State::held_focus`]), as
+//! under a held button ([`crate::pointer_grab`]).
 
 use smithay::input::touch::{
     DownEvent, GrabStartData, MotionEvent, OrientationEvent, ShapeEvent, TouchGrab,
@@ -163,7 +165,19 @@ impl TouchGrab<State> for SequenceGrab {
         event: &MotionEvent,
         seq: Serial,
     ) {
-        handle.motion(data, focus, event, seq);
+        let mut event = event.clone();
+        let began = self
+            .sequences
+            .iter()
+            .find(|(_, start)| start.slot == event.slot)
+            .and_then(|(_, start)| start.focus.as_ref());
+        if let (Some((surface, origin)), Some((held, at))) = (data.held_focus.take(), began) {
+            if surface == *held {
+                // Smithay sends the location less the origin at the down.
+                event.location += *at - origin;
+            }
+        }
+        handle.motion(data, focus, &event, seq);
     }
 
     fn frame(&mut self, data: &mut State, handle: &mut TouchInnerHandle<'_, State>, seq: Serial) {

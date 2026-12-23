@@ -399,4 +399,183 @@ mod tests {
             );
         }
     }
+
+    /// The tracker a captured swipe drives, as the runtime's
+    /// `begin_swipe_target` and `update_swipe_target` drive them.
+    #[derive(Default)]
+    struct Replay {
+        overview: crate::overview::OverviewMotion,
+        slide: crate::workspace_slide::WorkspaceSlide,
+        travel: f64,
+    }
+
+    /// The three-finger swipes GNOME 51's own trackers were handed
+    /// (`tests/gnome-reference/swipe-motion.js`): the same events hold the
+    /// overview and the workspace strip where GNOME drew them and release
+    /// to the same place in the same time.
+    #[test]
+    fn a_swipe_matches_the_gnome_51_capture() {
+        use crate::workspace_slide::WORKSPACE_SPACING;
+        use std::time::Duration;
+        use tuna_shell_control::MotionPolicy;
+
+        const WIDTH: i32 = 1280;
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/swipe-motion-reference.json"
+        ))
+        .unwrap();
+        let number = |v: &serde_json::Value| v.as_f64().unwrap();
+        let near = |what: &str, ours: f64, gnome: f64, tolerance: f64| {
+            assert!(
+                (ours - gnome).abs() <= tolerance,
+                "{what}: {ours}, GNOME {gnome}"
+            );
+        };
+        let fingers = reference["fingers"].as_u64().unwrap() as u32;
+        assert_eq!(fingers, 3);
+        assert_eq!(reference["natural_scroll"], true);
+        let policy = MotionPolicy::default();
+        let t0 = Duration::from_secs(10);
+
+        let mut names = Vec::new();
+        for case in reference["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            names.push(name);
+            let axis = match case["axis"].as_str().unwrap() {
+                "vertical" => Orientation::Vertical,
+                "horizontal" => Orientation::Horizontal,
+                other => panic!("{name}: axis {other}"),
+            };
+            let vertical = axis == Orientation::Vertical;
+            if !vertical {
+                assert_eq!(case["base_distance"], WIDTH + WORKSPACE_SPACING);
+            }
+            let mut swipe = TouchpadSwipe::default();
+            let mut replay = Replay::default();
+            // How far the strip is drawn from the first workspace; one a
+            // whole slot away is off the output and not drawn.
+            let strip_x = |slide: &crate::workspace_slide::WorkspaceSlide, now| {
+                f64::from(
+                    slide
+                        .placement(0, now)
+                        .map_or(-(WIDTH + WORKSPACE_SPACING), |p| p.dx),
+                )
+            };
+            assert_eq!(number(&case["initial_progress"]), 0.0);
+
+            let held = case["held"].as_array().unwrap();
+            let mut holds = 0;
+            let mut released = None;
+            for event in case["events"].as_array().unwrap() {
+                let time = event["t_ms"].as_u64().unwrap() as u32;
+                match event["phase"].as_str().unwrap() {
+                    "BEGIN" => assert!(swipe.begin(fingers), "{name}"),
+                    "UPDATE" => {
+                        let (dx, dy) = (number(&event["dx"]), number(&event["dy"]));
+                        if let Step::Update {
+                            orientation,
+                            delta,
+                            begin,
+                        } = swipe.update(dx, dy, true, false).unwrap()
+                        {
+                            assert_eq!(orientation, axis, "{name}");
+                            if vertical {
+                                if begin {
+                                    replay.overview.swipe_begin(time, false);
+                                }
+                                replay.travel += delta;
+                                replay.overview.swipe_update(
+                                    time,
+                                    replay.travel,
+                                    TOUCHPAD_BASE_HEIGHT,
+                                );
+                            } else {
+                                if begin {
+                                    replay
+                                        .slide
+                                        .begin_swipe(0, &[0, 1], WIDTH, policy, time, t0);
+                                }
+                                replay.slide.update_swipe(-delta, time);
+                            }
+                        }
+                    }
+                    "END" => {
+                        assert_eq!(swipe.end(), Some(Some(axis)), "{name}");
+                        released = if vertical {
+                            replay
+                                .overview
+                                .swipe_end(time, false, TOUCHPAD_BASE_HEIGHT, policy)
+                        } else {
+                            let target = replay.slide.end_swipe(false, time, t0).unwrap();
+                            let ms = &replay.slide.snapshot(t0)["in_flight"]["record"];
+                            Some((f64::from(target), number(&ms["duration_ms"])))
+                        };
+                    }
+                    other => panic!("{name}: phase {other}"),
+                }
+                for hold in held.iter().filter(|h| h["t_ms"] == time) {
+                    holds += 1;
+                    let what = format!("{name} held at {time} ms");
+                    let progress = if vertical {
+                        replay.overview.controls_state(false)
+                    } else {
+                        near(
+                            &what,
+                            strip_x(&replay.slide, t0),
+                            number(&hold["container_x"]),
+                            1.0,
+                        );
+                        replay.slide.value(t0).unwrap()
+                    };
+                    near(&what, progress, number(&hold["progress"]), 0.001);
+                }
+            }
+            assert_eq!(holds, held.len(), "{name}: every hold compared");
+
+            let (target, duration) = released.unwrap();
+            let release = &case["release"];
+            assert_eq!(target, number(&release["end_progress"]), "{name}: target");
+            near(
+                &format!("{name}: release ms"),
+                duration,
+                number(&release["duration_ms"]),
+                1.0,
+            );
+
+            let settled = &case["settled"];
+            let progress = number(&settled["progress"]);
+            if vertical {
+                replay
+                    .overview
+                    .step_progress(duration, target >= 1.0, policy);
+                assert_eq!(replay.overview.controls_state(false), progress, "{name}");
+                let visible = replay.overview.progress() > 0.0;
+                assert_eq!(settled["overview_visible"], visible, "{name}");
+                assert_eq!(settled["active_workspace"], 0, "{name}");
+            } else {
+                // The snapshot rounds the release to a millisecond.
+                let end = t0 + Duration::from_secs_f64((duration + 1.0) / 1000.0);
+                assert_eq!(replay.slide.value(end), Some(progress), "{name}");
+                near(
+                    &format!("{name}: settled x"),
+                    strip_x(&replay.slide, end),
+                    number(&settled["container_x"]),
+                    1.0,
+                );
+                assert!(!replay.slide.step(end), "{name}: settled");
+                let landed = &replay.slide.snapshot(end)["history"][0]["to"];
+                assert_eq!(&settled["active_workspace"], landed, "{name}");
+                assert_eq!(settled["overview_visible"], false, "{name}");
+            }
+        }
+        assert_eq!(
+            names,
+            [
+                "overview-return",
+                "overview-flick",
+                "workspace-return",
+                "workspace-flick"
+            ]
+        );
+    }
 }
