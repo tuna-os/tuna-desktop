@@ -1,10 +1,12 @@
 name: Runa on a GPU
-# Runa Tuna and the GTK shell on a real graphics driver (#2564, runa/gpu): how fast they start, what
-# they cost, and what they look like. The machine is an AWS one from RunsOn, which tuna-os/ci sizes
-# and pays attention to. By its rules (decision 0004) such machines take trusted events only, so
-# this is started by hand and never by a pull request:
+# Measures Runa Tuna and the GTK shell with a real graphics driver (#2564): how fast they start and
+# what they cost. The script, runa/gpu, is on the proof of concept's branch and not on main. This
+# file is on main because GitHub starts by hand only workflows that are there:
 #
-#   gh workflow run runa-gpu.yml --ref BRANCH
+#   gh workflow run runa-gpu.yml --ref claude/upbeat-dirac-m6jn8d
+#
+# The machine is an AWS one from RunsOn, sized in tuna-os/ci. Its decision 0004 keeps those to
+# trusted events, so no pull request starts this.
 on:
   workflow_dispatch:
     inputs:
@@ -30,6 +32,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - run: test -x runa/gpu || { echo "::error::This branch has no runa/gpu. Start this with --ref claude/upbeat-dirac-m6jn8d"; exit 1; }
       - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libglib2.0-dev meson ninja-build libwayland-dev wayland-protocols
       - uses: ./.github/actions/ci-tool
         with:
