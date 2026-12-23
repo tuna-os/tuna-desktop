@@ -418,12 +418,15 @@ impl ProtocolVersion {
     /// `0.97` appends `CommandKind::FocusStripColumn`: a wheel step over the
     /// top bar moves between scroll mode's columns (#2010). Positional
     /// postcard peers must ship together.
-    /// `0.98` appends `ToggleStripFloat` to `WindowAction` and
+    /// `0.98` appends `AuthService::Passkey` and `AuthEvent::Passkey`: SSSD's
+    /// passkey on the lock screen through GDM, on web login's conversation
+    /// (#366). Positional postcard peers must ship together.
+    /// `0.99` appends `ToggleStripFloat` to `WindowAction` and
     /// `strip_floated` to `WindowMenu` (scroll mode's floating layer,
     /// #1668). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 98,
+        minor: 99,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1399,6 +1402,11 @@ pub enum AuthService {
     /// GDM's `gdm-switchable-auth`), only in a session GDM started. It runs
     /// beside the password, as the fingerprint does.
     WebLogin,
+    /// Since 0.98: SSSD's passkey, offered by the conversation that
+    /// [`Self::WebLogin`] begins (GDM has one for all of SSSD's mechanisms).
+    /// It names the offer, its answer and the choice in Login Options; a
+    /// [`CommandKind::BeginVerification`] of it is refused.
+    Passkey,
 }
 
 /// Longest PAM prompt, message or answer text on the wire.
@@ -1446,6 +1454,26 @@ pub fn web_login_valid(button: Option<&str>, message: &str, url: &str, code: Opt
             .all(|text| text.len() <= MAX_WEB_LOGIN_LABEL_LEN)
 }
 
+/// Whether a passkey may be shown: every text within its bound, and the one
+/// the prompt starts with (the PIN's question, or without the key the
+/// instruction to insert it) not empty.
+pub fn passkey_valid(
+    key_connected: bool,
+    init_instruction: &str,
+    pin_prompt: &str,
+    touch_instruction: &str,
+) -> bool {
+    let first = if key_connected {
+        pin_prompt
+    } else {
+        init_instruction
+    };
+    !first.is_empty()
+        && [init_instruction, pin_prompt, touch_instruction]
+            .iter()
+            .all(|text| text.len() <= MAX_AUTH_TEXT_LEN)
+}
+
 /// Since 0.44: one step of an authentication conversation (GDM's
 /// UserVerifier signals). `Debug` leaves out [`Self::WebLogin`]'s texts.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1491,6 +1519,21 @@ pub enum AuthEvent {
         url: String,
         code: Option<String>,
     },
+    /// Since 0.98: a passkey is offered, on web login's request. Without the
+    /// key (`key_connected` false) there is only `init_instruction` to show
+    /// and nothing to answer. With it `pin_prompt` asks for the PIN, which
+    /// goes back once with [`CommandKind::AnswerQuery`] of
+    /// [`AuthService::Passkey`]; then `touch_instruction` stands until the
+    /// result. `pin_attempts` is how many tries are left, 0 when unknown.
+    /// Always [`passkey_valid`].
+    Passkey {
+        sequence: u32,
+        key_connected: bool,
+        init_instruction: String,
+        pin_prompt: String,
+        pin_attempts: u32,
+        touch_instruction: String,
+    },
 }
 
 /// The derived form, but a web login's texts are the login: they never
@@ -1528,6 +1571,15 @@ impl std::fmt::Debug for AuthEvent {
             Self::WebLogin { sequence, .. } => f
                 .debug_struct("WebLogin")
                 .field("sequence", sequence)
+                .finish_non_exhaustive(),
+            Self::Passkey {
+                sequence,
+                key_connected,
+                ..
+            } => f
+                .debug_struct("Passkey")
+                .field("sequence", sequence)
+                .field("key_connected", key_connected)
                 .finish_non_exhaustive(),
         }
     }
@@ -1790,7 +1842,7 @@ pub enum WindowAction {
     ToggleMosaicFloat,
     /// Move the window from scroll mode's strip to the floating layer above
     /// it, or back. Does nothing outside scroll mode and for a dialog.
-    /// Since 0.98.
+    /// Since 0.99.
     ToggleStripFloat,
 }
 
@@ -2051,7 +2103,7 @@ pub enum Message {
         /// maximized, fullscreen or tiled to an edge. Since 0.89.
         mosaic_can_toggle: bool,
         /// Whether the user floated it above scroll mode's strip; `None`
-        /// when it has no choice (another mode, a dialog). Since 0.98.
+        /// when it has no choice (another mode, a dialog). Since 0.99.
         strip_floated: Option<bool>,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
@@ -3682,8 +3734,30 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 postcard::Error::DeserializeBadEncoding,
             ));
         }
+        Message::AuthEvent {
+            event:
+                AuthEvent::Passkey {
+                    key_connected,
+                    init_instruction,
+                    pin_prompt,
+                    touch_instruction,
+                    ..
+                },
+            ..
+        } if !passkey_valid(
+            *key_connected,
+            init_instruction,
+            pin_prompt,
+            touch_instruction,
+        ) =>
+        {
+            return Err(DecodeError::Malformed(
+                postcard::Error::DeserializeBadEncoding,
+            ));
+        }
         Message::AuthEvent { event, .. } => {
             let text = match event {
+                AuthEvent::Passkey { pin_prompt, .. } => pin_prompt.as_str(),
                 AuthEvent::WebLogin { message, .. } => message.as_str(),
                 AuthEvent::ChoiceQuery { prompt, .. } => prompt.as_str(),
                 AuthEvent::Info { text } | AuthEvent::Problem { text } => text.as_str(),
@@ -4212,11 +4286,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_98() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 98));
-        // A 0.97 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 99).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_99() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 99));
+        // A 0.98 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 100).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5586,6 +5660,8 @@ mod auth_conversation_wire_tests {
         assert_eq!(index(AuthService::Smartcard), 2);
         // 0.92 appends web login.
         assert_eq!(index(AuthService::WebLogin), 3);
+        // 0.98 appends the passkey.
+        assert_eq!(index(AuthService::Passkey), 4);
     }
 
     #[test]
@@ -5810,6 +5886,62 @@ mod auth_conversation_wire_tests {
             Some(&label[1..]),
         );
         assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
+    }
+
+    fn passkey(key_connected: bool, texts: [&str; 3]) -> Message {
+        let [init_instruction, pin_prompt, touch_instruction] = texts.map(str::to_owned);
+        Message::AuthEvent {
+            request: 9,
+            service: AuthService::Passkey,
+            event: AuthEvent::Passkey {
+                sequence: 2,
+                key_connected,
+                init_instruction,
+                pin_prompt,
+                pin_attempts: 3,
+                touch_instruction,
+            },
+        }
+    }
+
+    #[test]
+    fn passkeys_are_appended_and_round_trip() {
+        let index = |message: &Message| {
+            let Message::AuthEvent { event, .. } = message else {
+                unreachable!()
+            };
+            let mut buffer = [0_u8; 256];
+            postcard::to_slice(event, &mut buffer).unwrap()[0]
+        };
+        // 0.98 sits after 0.92's web login.
+        let web = web_login(None, "", "http://a", None);
+        for connected in [false, true] {
+            let message = passkey(connected, ["Insert it", "PIN", "Touch it"]);
+            assert_eq!(index(&message), index(&web) + 1);
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn passkeys_out_of_bounds_are_refused_on_decode() {
+        let text = "x".repeat(MAX_AUTH_TEXT_LEN + 1);
+        for (what, message) in [
+            ("instruction", passkey(false, [&text, "PIN", "t"])),
+            ("prompt", passkey(true, ["i", &text, "t"])),
+            ("touch", passkey(true, ["i", "PIN", &text])),
+            // Whatever the prompt would show first must be there.
+            ("no instruction", passkey(false, ["", "PIN", "t"])),
+            ("no prompt", passkey(true, ["i", "", "t"])),
+        ] {
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
+        for fits in [
+            passkey(true, [&text[1..]; 3]),
+            passkey(false, ["i", "", ""]),
+            passkey(true, ["", "PIN", ""]),
+        ] {
+            assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
+        }
     }
 
     #[test]
@@ -7134,7 +7266,7 @@ mod mosaic_float_wire_tests {
             };
             let frame = encode_frame(&message);
             // After the variant tag: the varint window id, the zigzag
-            // position and the older flags, then what 0.89 and 0.98 appended.
+            // position and the older flags, then what 0.89 and 0.99 appended.
             assert_eq!(&frame[5..15], &[0xac, 0x02, 2, 1, 1, 0, 1, 0, 1, tail[0]]);
             assert_eq!(&frame[14..], tail);
             assert_eq!(decode_frame(&frame).unwrap(), message);
@@ -7149,7 +7281,7 @@ mod mosaic_float_wire_tests {
         };
         let quarter = tag(WindowAction::ToggleTiledBottomRight)[0];
         assert_eq!(tag(WindowAction::ToggleMosaicFloat), [quarter + 1]);
-        // 0.98's follows it.
+        // 0.99's follows it.
         assert_eq!(tag(WindowAction::ToggleStripFloat), [quarter + 2]);
         let command = Message::Command {
             id: 1,

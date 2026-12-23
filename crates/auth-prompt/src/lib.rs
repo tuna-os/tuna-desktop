@@ -62,6 +62,13 @@ pub const SMARTCARD_CLOCK_HINT: &str = "Insert smartcard";
 /// Web login's name in Login Options and, while its offer is on the way, on
 /// the shut entry.
 pub const WEB_LOGIN_NAME: &str = "Web Login";
+/// The passkey's name in Login Options and, while its offer is on the way,
+/// on the shut entry.
+pub const PASSKEY_NAME: &str = "Passkey";
+/// authServicesSSSDSwitchable.js: the warning before a passkey locks, `%d`
+/// the tries left ([`passkey_attempts_warning`]).
+const PASSKEY_ATTEMPTS: &str =
+    "You have %d attempts left. If the passkey gets locked, you may not able to access your account.";
 /// GDM 51's `get_generic_error_message` for `gdm-smartcard`: shown when the
 /// service is unavailable and the prompt goes back to the password.
 pub const SMARTCARD_FAILED: &str =
@@ -117,6 +124,13 @@ pub fn question_label(question: &str) -> String {
     stripped.trim().to_owned()
 }
 
+/// What the passkey's PIN prompt warns of: its last three attempts.
+pub fn passkey_attempts_warning(attempts: i64) -> Option<String> {
+    (1..=3)
+        .contains(&attempts)
+        .then(|| PASSKEY_ATTEMPTS.replace("%d", &attempts.to_string()))
+}
+
 /// authServicesLegacy.js `_handleOnInfo`: what the prompt says while the
 /// fingerprint reader waits, by reader type.
 pub fn fingerprint_hint(swipe: bool) -> &'static str {
@@ -164,9 +178,9 @@ pub trait Host {
     fn smartcard_enabled(&self) -> bool {
         false
     }
-    /// Whether web login may run beside the password (`org.gnome.login-screen
-    /// enable-switchable-authentication`). It is a choice only once the
-    /// compositor offers it. The login screen runs SSSD's mechanisms
+    /// Whether web login and the passkey may run beside the password
+    /// (`org.gnome.login-screen enable-switchable-authentication`). Each is a
+    /// choice only once the compositor offers it. The login screen runs SSSD's mechanisms
     /// itself and leaves it off.
     fn web_login_enabled(&self) -> bool {
         false
@@ -322,6 +336,7 @@ fn service_name(service: AuthService) -> &'static str {
         AuthService::Fingerprint => "fingerprint",
         AuthService::Smartcard => "smartcard",
         AuthService::WebLogin => "web-login",
+        AuthService::Passkey => "passkey",
     }
 }
 
@@ -332,6 +347,16 @@ struct WebOffer {
     message: String,
     url: String,
     code: Option<String>,
+}
+
+/// A passkey the compositor offered ([`AuthEvent::Passkey`]).
+struct PasskeyOffer {
+    sequence: u32,
+    key_connected: bool,
+    init_instruction: String,
+    pin_prompt: String,
+    pin_attempts: u32,
+    touch_instruction: String,
 }
 
 /// The lock prompt's authentication state, shared by every monitor.
@@ -351,16 +376,20 @@ pub struct AuthMachine {
     /// request id.
     password: Option<u64>,
     fingerprint: Option<u64>,
-    /// The current begin of web login, beside the selected mechanism's.
+    /// The current begin of web login, beside the selected mechanism's. It
+    /// offers the passkey too: both offers belong to one request.
     web: Option<u64>,
     web_problem: bool,
     web_offer: Option<WebOffer>,
-    /// Web login is the chosen mechanism: the prompt shows it in place of
-    /// `selected`'s, whose conversation (and question) waits behind it.
-    web_shown: bool,
+    passkey_offer: Option<PasskeyOffer>,
+    /// Web login or the passkey is the chosen mechanism: the prompt shows it
+    /// in place of `selected`'s, whose conversation (and question) waits
+    /// behind it.
+    beside: Option<AuthService>,
     /// The dialog is up, not the button before it.
     web_dialog: bool,
-    /// Done was pressed: the dialog waits for the outcome.
+    /// Done was pressed or the passkey's PIN sent: the dialog or the touch
+    /// instruction waits for the outcome.
     web_waiting: bool,
     /// A Problem arrived for the current request (its Denied is a
     /// failure, not a cancellation).
@@ -437,7 +466,8 @@ impl AuthMachine {
             web: None,
             web_problem: false,
             web_offer: None,
-            web_shown: false,
+            passkey_offer: None,
+            beside: None,
             web_dialog: false,
             web_waiting: false,
             password_problem: false,
@@ -480,8 +510,10 @@ impl AuthMachine {
     }
 
     pub fn view(&self) -> View {
-        if self.web_shown {
-            return self.web_view();
+        match self.beside {
+            Some(AuthService::Passkey) => return self.passkey_view(),
+            Some(_) => return self.web_view(),
+            None => {}
         }
         View {
             secret: self.secret,
@@ -522,6 +554,49 @@ impl AuthMachine {
             entry: self.entry,
             hinted: self.hinted,
             background_fingerprint: self.fingerprint_ready,
+        }
+    }
+
+    /// The prompt with the passkey chosen: the instruction to insert the key,
+    /// the PIN's entry, then the instruction to touch the key; a shut entry
+    /// while no offer is there.
+    fn passkey_view(&self) -> View {
+        let instruction = self.passkey_instruction();
+        let hint = match &self.passkey_offer {
+            Some(offer) if self.pin_asked() => question_label(&offer.pin_prompt),
+            _ => PASSKEY_NAME.to_owned(),
+        };
+        View {
+            secret: true,
+            hint,
+            sensitive: (self.pin_asked() || instruction.is_some())
+                && self.status != Status::Succeeded,
+            back: true,
+            message: self.message.clone(),
+            ask: instruction.map(|text| Ask::Choices {
+                prompt: text.to_owned(),
+                choices: Vec::new(),
+            }),
+            loading: false,
+            entry: self.entry,
+            hinted: self.hinted,
+            background_fingerprint: self.fingerprint_ready,
+        }
+    }
+
+    /// Whether the passkey's PIN may be typed: its key is in and none was
+    /// sent yet.
+    fn pin_asked(&self) -> bool {
+        !self.web_waiting && self.passkey_offer.as_ref().is_some_and(|o| o.key_connected)
+    }
+
+    /// What the passkey tells the user to do with the key, if anything.
+    fn passkey_instruction(&self) -> Option<&str> {
+        let offer = self.passkey_offer.as_ref()?;
+        if self.web_waiting {
+            Some(offer.touch_instruction.as_str()).filter(|text| !text.is_empty())
+        } else {
+            (!offer.key_connected).then_some(offer.init_instruction.as_str())
         }
     }
 
@@ -566,11 +641,14 @@ impl AuthMachine {
 
     /// Enter or Submit (authPrompt.js `_activateNext`).
     pub fn submit(&mut self, host: &dyn Host, text: String) {
-        if !self.sensitive
-            || self.status == Status::Succeeded
-            || self.ask.is_some()
-            || self.web_shown
-        {
+        if self.beside.is_some() {
+            if self.beside == Some(AuthService::Passkey) && self.status != Status::Succeeded {
+                self.submit_pin(host, text);
+                self.flush(host);
+            }
+            return;
+        }
+        if !self.sensitive || self.status == Status::Succeeded || self.ask.is_some() {
             return;
         }
         if self.legacy {
@@ -597,8 +675,8 @@ impl AuthMachine {
     /// Back or Escape (authPrompt.js `cancel`): from a later step, back to
     /// the first; otherwise stop. Returns whether the clock comes back.
     pub fn cancel(&mut self, host: &dyn Host) -> bool {
-        if self.web_shown && self.status != Status::Succeeded {
-            self.cancel_web_login(host);
+        if self.beside.is_some() && self.status != Status::Succeeded {
+            self.cancel_beside(host);
             self.flush(host);
             return false;
         }
@@ -643,27 +721,28 @@ impl AuthMachine {
         if !self.legacy && host.smartcard_enabled() {
             mechanisms.push(AuthService::Smartcard);
         }
-        // Only an offer makes it a choice: most users have none.
-        if self.web_offer.is_some() || self.web_shown {
-            mechanisms.push(AuthService::WebLogin);
+        // Only an offer makes these a choice: most users have none.
+        for (service, offered) in [
+            (AuthService::Passkey, self.passkey_offer.is_some()),
+            (AuthService::WebLogin, self.web_offer.is_some()),
+        ] {
+            if offered || self.beside == Some(service) {
+                mechanisms.push(service);
+            }
         }
         mechanisms
     }
 
     /// The mechanism the prompt shows.
     pub fn selected(&self) -> AuthService {
-        if self.web_shown {
-            AuthService::WebLogin
-        } else {
-            self.selected
-        }
+        self.beside.unwrap_or(self.selected)
     }
 
     /// The user chose `service` (unlockDialog.js `_selectAuthMechanism`):
     /// verification starts over with it. What was typed for the other
     /// mechanism goes: a password is never offered as a PIN, nor a PIN as
-    /// a password. Web login runs beside the others, so going to it and back
-    /// starts nothing over. Returns whether the mechanism changed.
+    /// a password. Web login and the passkey run beside the others, so going
+    /// to them and back starts nothing over. Returns whether the mechanism changed.
     pub fn select(&mut self, host: &dyn Host, service: AuthService) -> bool {
         if !self.can_select()
             || service == self.selected()
@@ -671,11 +750,11 @@ impl AuthMachine {
         {
             return false;
         }
-        let restart = if service == AuthService::WebLogin {
-            self.show_web_login();
+        self.leave_beside(host);
+        let restart = if matches!(service, AuthService::WebLogin | AuthService::Passkey) {
+            self.show_beside(host, service);
             false
         } else {
-            self.leave_web_login();
             let changed = service != self.selected;
             if changed {
                 self.use_mechanism(service);
@@ -693,24 +772,60 @@ impl AuthMachine {
         true
     }
 
-    /// Web login takes the prompt: nothing typed for the password stays,
-    /// while its question waits.
-    fn show_web_login(&mut self) {
-        self.web_shown = true;
+    /// Web login or the passkey takes the prompt: nothing typed for the
+    /// password stays, while its question waits.
+    fn show_beside(&mut self, host: &dyn Host, service: AuthService) {
+        self.beside = Some(service);
         self.web_dialog = false;
         self.preemptive_answer = None;
         self.preemptive_input = false;
         self.clear_entry();
+        if service == AuthService::Passkey {
+            self.show_passkey(host);
+        }
     }
 
-    /// Back to the mechanism behind web login, whose question is still
-    /// there. The reset a failed web login waits for would only take what is
-    /// typed now, so it goes with it.
-    fn leave_web_login(&mut self) {
-        if !std::mem::take(&mut self.web_shown) {
+    /// The passkey's step came on the prompt: say what to do with the key, or
+    /// give the PIN's entry the focus and warn before the key locks.
+    fn show_passkey(&mut self, host: &dyn Host) {
+        if let Some(text) = self.passkey_instruction() {
+            let text = text.to_owned();
+            self.effects.push(Effect::Announce(text));
+        }
+        if !self.pin_asked() {
             return;
         }
+        self.effects.push(Effect::Focus);
+        let attempts = self.passkey_offer.as_ref().map_or(0, |o| o.pin_attempts);
+        if let Some(text) = passkey_attempts_warning(attempts.into()) {
+            self.queue_message(
+                host,
+                AuthService::Passkey,
+                Some(text),
+                MessageKind::Info,
+                false,
+            );
+        }
+    }
+
+    /// Back to the mechanism behind web login or the passkey, whose question
+    /// is still there: a PIN typed so far never reaches it, and the warning
+    /// about the key goes. The reset a failed login waits for would only take
+    /// what is typed now, so it goes with it.
+    fn leave_beside(&mut self, host: &dyn Host) {
+        let Some(left) = self.beside.take() else {
+            return;
+        };
         self.web_dialog = false;
+        if left == AuthService::Passkey {
+            self.clear_entry();
+            self.preemptive_input = false;
+            self.filter_service_messages(host, left, MessageKind::Error);
+            if self.shown.is_some_and(|(service, _)| service == left) {
+                self.message = None;
+                self.shown = None;
+            }
+        }
         if self.web.is_none() && self.password.is_some() {
             self.reset_wait = None;
             self.ready_reset = false;
@@ -720,11 +835,17 @@ impl AuthMachine {
         }
     }
 
-    /// Back, Escape or the dialog's Cancel while web login shows
-    /// (authServicesSSSDSwitchable.js `cancelRequested`): waiting for the
-    /// outcome, start over; from the dialog, back to its button; else back
-    /// to the password.
-    fn cancel_web_login(&mut self, host: &dyn Host) {
+    /// Back, Escape or the dialog's Cancel while web login or the passkey
+    /// shows (authServicesSSSDSwitchable.js `cancelRequested`): waiting for
+    /// the outcome, start over; from the dialog, back to its button; else back
+    /// to the password. Without its key the passkey starts over as well: only
+    /// a fresh request says that the key is in by now.
+    fn cancel_beside(&mut self, host: &dyn Host) {
+        let keyless = self.beside == Some(AuthService::Passkey)
+            && self
+                .passkey_offer
+                .as_ref()
+                .is_some_and(|o| !o.key_connected);
         if self.web_waiting {
             self.soft_restart(host);
         } else if self.web_dialog && self.web_offer.as_ref().is_some_and(|o| o.button.is_some()) {
@@ -732,6 +853,27 @@ impl AuthMachine {
         } else {
             let behind = self.selected;
             self.select(host, behind);
+            if keyless {
+                self.soft_restart(host);
+            }
+        }
+    }
+
+    /// The passkey's PIN, sent once: nothing typed stays, and the web login of
+    /// the same request can no longer be answered.
+    fn submit_pin(&mut self, host: &dyn Host, pin: String) {
+        let asked = self.pin_asked() && !pin.is_empty();
+        let Some(offer) = self.passkey_offer.as_ref().filter(|_| asked) else {
+            return;
+        };
+        let sequence = offer.sequence;
+        if host.answer(AuthService::Passkey, sequence, pin).is_some() {
+            self.web_waiting = true;
+            self.web_offer = None;
+            self.clear_entry();
+            self.effects
+                .push(Effect::Trace("lock auth answer service=passkey".to_owned()));
+            self.show_passkey(host);
         }
     }
 
@@ -749,6 +891,7 @@ impl AuthMachine {
             .is_some()
         {
             self.web_waiting = true;
+            self.passkey_offer = None;
             self.effects.push(Effect::Trace(
                 "lock auth answer service=web-login".to_owned(),
             ));
@@ -827,8 +970,9 @@ impl AuthMachine {
     /// (`_completePendingCallback(key)`): it answers the step once the
     /// queued messages are read.
     pub fn choose(&mut self, host: &dyn Host, answer: String) {
-        if self.web_shown {
-            if self.status != Status::Succeeded {
+        if self.beside.is_some() {
+            // The passkey's instructions take no answer.
+            if self.beside == Some(AuthService::WebLogin) && self.status != Status::Succeeded {
                 self.press_web_login(host);
             }
             self.flush(host);
@@ -862,7 +1006,7 @@ impl AuthMachine {
         self.cancel_conversations(host);
         // The next prompt is a new one: the first mechanism again.
         self.selected = AuthService::Password;
-        self.web_shown = false;
+        self.beside = None;
         self.status = Status::NotVerifying;
         self.step = 0;
         self.query = None;
@@ -896,7 +1040,7 @@ impl AuthMachine {
     ) {
         let current = match service {
             AuthService::Fingerprint => self.fingerprint,
-            AuthService::WebLogin => self.web,
+            AuthService::WebLogin | AuthService::Passkey => self.web,
             _ if service == self.selected => self.password,
             _ => None,
         };
@@ -904,7 +1048,9 @@ impl AuthMachine {
             return;
         }
         match (service, event) {
-            (AuthService::WebLogin, event) => self.web_login_event(host, event),
+            (AuthService::WebLogin | AuthService::Passkey, event) => {
+                self.web_login_event(host, event);
+            }
             // authServicesLegacy.js `_handleOnInfo` / `_handleOnProblem`.
             (AuthService::Password | AuthService::Smartcard, AuthEvent::Info { text }) => {
                 self.queue_message(host, service, Some(text.clone()), MessageKind::Info, false);
@@ -988,10 +1134,37 @@ impl AuthMachine {
         self.flush(host);
     }
 
-    /// A step of web login's conversation.
+    /// A step of web login's conversation. Of one request the passkey comes
+    /// before the web login, or before `Unavailable` when it has none.
     fn web_login_event(&mut self, host: &dyn Host, event: &AuthEvent) {
         const SERVICE: AuthService = AuthService::WebLogin;
         match event {
+            AuthEvent::Passkey {
+                sequence,
+                key_connected,
+                init_instruction,
+                pin_prompt,
+                pin_attempts,
+                touch_instruction,
+            } => {
+                self.passkey_offer = Some(PasskeyOffer {
+                    sequence: *sequence,
+                    key_connected: *key_connected,
+                    init_instruction: init_instruction.clone(),
+                    pin_prompt: pin_prompt.clone(),
+                    pin_attempts: *pin_attempts,
+                    touch_instruction: touch_instruction.clone(),
+                });
+                self.web_offer = None;
+                self.web_dialog = false;
+                self.web_waiting = false;
+                self.effects
+                    .push(Effect::Trace("lock auth offer service=passkey".to_owned()));
+                if self.beside == Some(AuthService::Passkey) {
+                    self.clear_entry();
+                    self.show_passkey(host);
+                }
+            }
             AuthEvent::WebLogin {
                 sequence,
                 button,
@@ -1007,13 +1180,17 @@ impl AuthMachine {
                     code: code.clone(),
                 });
                 self.web_dialog = false;
-                self.web_waiting = false;
+                if std::mem::take(&mut self.web_waiting) {
+                    // Left over from the request answered before this one.
+                    self.passkey_offer = None;
+                }
                 self.effects.push(Effect::Trace(
                     "lock auth offer service=web-login".to_owned(),
                 ));
+                self.leave_missing_passkey(host);
             }
             // Nothing of it reaches a user who did not choose it.
-            AuthEvent::Info { text } if self.web_shown => {
+            AuthEvent::Info { text } if self.beside.is_some() => {
                 self.queue_message(host, SERVICE, Some(text.clone()), MessageKind::Info, false);
             }
             AuthEvent::Problem { text } => {
@@ -1026,33 +1203,45 @@ impl AuthMachine {
                     false,
                 );
             }
-            // There is none, or the offer's time passed
+            // There is no web login, or its time passed
             // (authServicesSSSDSwitchable.js resets softly for a new one,
-            // if it is the mechanism in use).
+            // if it is the mechanism in use). A passkey beside it stays.
             AuthEvent::Unavailable => {
                 let expired = self.web_offer.take().is_some();
-                self.web_waiting = false;
-                if expired && self.web_shown {
+                if self.passkey_offer.is_none() {
+                    self.web_waiting = false;
+                }
+                if self.beside != Some(SERVICE) {
+                    self.leave_missing_passkey(host);
+                } else if expired {
                     self.soft_restart(host);
                 } else {
-                    self.leave_web_login();
+                    self.leave_beside(host);
                 }
             }
             _ => {}
         }
     }
 
-    /// Web login ended without unlocking. A failure the user waits on
+    /// The passkey is the chosen mechanism and the new request has none.
+    fn leave_missing_passkey(&mut self, host: &dyn Host) {
+        if self.beside == Some(AuthService::Passkey) && self.passkey_offer.is_none() {
+            self.leave_beside(host);
+        }
+    }
+
+    /// Web login's conversation ended without unlocking. A failure the user waits on
     /// starts verification over once its message is read; otherwise the
     /// prompt goes on without it until the next begin.
     fn web_login_denied(&mut self, host: &dyn Host) {
         self.web = None;
         self.web_offer = None;
+        self.passkey_offer = None;
         self.web_waiting = false;
-        if std::mem::take(&mut self.web_problem) && self.web_shown {
+        if std::mem::take(&mut self.web_problem) && self.beside.is_some() {
             self.reset_after_messages();
         } else if !self.ready_reset && self.reset_wait.is_none() {
-            self.leave_web_login();
+            self.leave_beside(host);
         }
         self.flush(host);
     }
@@ -1110,7 +1299,10 @@ impl AuthMachine {
         // cancellation (ours, the lock's, the other service winning, or a
         // busy refusal), and after Unavailable the service is simply gone.
         let (problem, unavailable) = match service {
-            AuthService::Password | AuthService::Smartcard | AuthService::WebLogin => {
+            AuthService::Password
+            | AuthService::Smartcard
+            | AuthService::WebLogin
+            | AuthService::Passkey => {
                 self.password = None;
                 self.query = None;
                 self.deferred = None;
@@ -1283,8 +1475,8 @@ impl AuthMachine {
             return;
         }
         self.sensitive = sensitive;
-        // Behind web login the entry is not there to take it.
-        if sensitive && !self.web_shown {
+        // Behind web login or the passkey the entry is not there to take it.
+        if sensitive && self.beside.is_none() {
             self.effects.push(Effect::Focus);
         }
     }
@@ -1369,6 +1561,7 @@ impl AuthMachine {
         self.fingerprint_problem = false;
         self.web_problem = false;
         self.web_offer = None;
+        self.passkey_offer = None;
         self.web_dialog = false;
         self.web_waiting = false;
         self.fingerprint_ready_wait = None;
@@ -1452,7 +1645,7 @@ impl AuthMachine {
             }
         }
         if self.web.is_none() {
-            self.leave_web_login();
+            self.leave_beside(host);
         }
     }
 
@@ -2046,6 +2239,216 @@ mod tests {
         assert!(m.succeeded());
         for trace in traces(&m.take_effects()) {
             assert!(!trace.contains("idp.example") && !trace.contains("1234"));
+        }
+    }
+
+    const KEY: AuthService = AuthService::Passkey;
+
+    fn passkey(sequence: u32, key_connected: bool, pin_attempts: u32) -> AuthEvent {
+        AuthEvent::Passkey {
+            sequence,
+            key_connected,
+            init_instruction: "Insert your passkey".into(),
+            pin_prompt: "Security key PIN:".into(),
+            pin_attempts,
+            touch_instruction: "Touch security key".into(),
+        }
+    }
+
+    /// A prompt asking for the password with a passkey offered beside it:
+    /// (password id, the conversation's id).
+    fn started_passkey(m: &mut AuthMachine, host: &Fake, offer: &AuthEvent) -> (u64, u64) {
+        host.fingerprint.set(false);
+        host.web_login.set(true);
+        m.show_prompt(host, false);
+        let begins = host.begins();
+        let (pw, web) = (begins[0].1, begins[1].1);
+        m.event(host, pw, PW, &query(1, "Password: ", true));
+        m.event(host, web, KEY, offer);
+        assert_eq!(m.mechanisms(host), [PW, KEY]);
+        assert_eq!((m.selected(), m.view().ask), (PW, None), "only a choice");
+        host.take();
+        m.take_effects();
+        (pw, web)
+    }
+
+    fn instruction(text: &str) -> Option<Ask> {
+        Some(Ask::Choices {
+            prompt: text.into(),
+            choices: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn a_passkey_pin_and_the_typed_password_never_mix() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (_, web) = started_passkey(&mut m, &host, &passkey(1, true, 8));
+        m.text_changed(true);
+        assert!(m.select(&host, KEY));
+        assert!(m.take_effects().contains(&Effect::ClearEntry));
+        let view = m.view();
+        assert_eq!((view.hint.as_str(), view.ask), ("Security key PIN", None));
+        assert!(view.secret && view.sensitive && view.back);
+        assert_eq!(m.view().message, None, "8 attempts are no warning");
+        // Back while a PIN is typed: the password's own question, empty.
+        m.text_changed(true);
+        assert!(!m.cancel(&host));
+        assert_eq!((m.selected(), m.view().hint.as_str()), (PW, "Password"));
+        assert!(m.take_effects().contains(&Effect::ClearEntry));
+        assert!(host.take().is_empty(), "nothing restarts");
+        assert!(m.select(&host, KEY));
+        m.submit(&host, String::new());
+        assert!(host.take().is_empty(), "no PIN is no answer");
+        m.take_effects();
+        m.submit(&host, "4711".into());
+        assert_eq!(host.take(), [Call::Answer(1, "4711".into())]);
+        assert!(m.take_effects().contains(&Effect::ClearEntry));
+        assert_eq!(m.view().ask, instruction("Touch security key"));
+        assert!(!m.succeeded());
+        // Answered once, by nothing else.
+        m.submit(&host, "4711".into());
+        m.choose(&host, String::new());
+        assert!(host.take().is_empty());
+        assert!(m.result(&host, web, true));
+        assert!(m.succeeded());
+    }
+
+    #[test]
+    fn without_its_key_the_passkey_asks_for_it_and_back_starts_over() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (pw, web) = started_passkey(&mut m, &host, &passkey(1, false, 2));
+        assert!(m.select(&host, KEY));
+        assert_eq!(m.view().ask, instruction("Insert your passkey"));
+        assert_eq!(m.view().message, None, "no PIN, no warning");
+        m.submit(&host, "4711".into());
+        m.choose(&host, String::new());
+        assert!(host.take().is_empty(), "nothing to answer");
+        assert!(!m.cancel(&host));
+        assert_eq!(m.selected(), PW);
+        assert_eq!(host.take(), [Call::Cancel]);
+        m.result(&host, pw, false);
+        m.result(&host, web, false);
+        let begins = host.begins();
+        assert_eq!((begins[0].0, begins[1].0), (PW, WEB));
+        m.event(&host, begins[1].1, KEY, &passkey(1, true, 0));
+        assert_eq!(m.selected(), PW, "offered, not taken");
+        assert!(m.select(&host, KEY));
+        assert_eq!((m.view().ask, m.view().sensitive), (None, true));
+    }
+
+    #[test]
+    fn a_passkey_warns_of_its_last_three_attempts() {
+        for (attempts, warns) in [(0, false), (1, true), (3, true), (4, false)] {
+            let host = Fake::new();
+            let mut m = AuthMachine::new(1.0);
+            started_passkey(&mut m, &host, &passkey(1, true, attempts));
+            m.select(&host, KEY);
+            let warning = PASSKEY_ATTEMPTS.replace("%d", &attempts.to_string());
+            let shown = warns.then_some((warning, MessageKind::Info));
+            assert_eq!(m.view().message, shown, "{attempts}");
+            m.cancel(&host);
+            assert_eq!(m.view().message, None, "it goes with the passkey");
+        }
+    }
+
+    #[test]
+    fn a_failed_passkey_says_so_and_asks_again() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (pw, web) = started_passkey(&mut m, &host, &passkey(1, true, 8));
+        m.select(&host, KEY);
+        m.submit(&host, "1234".into());
+        host.take();
+        m.event(&host, web, WEB, &problem("Sorry"));
+        m.result(&host, web, false);
+        assert!(!m.succeeded() && !m.view().sensitive);
+        assert_eq!(
+            m.view().message,
+            Some(("Sorry".to_owned(), MessageKind::Error))
+        );
+        for (token, _) in timers(&m.take_effects()) {
+            m.timeout(&host, token);
+        }
+        assert_eq!(host.take(), [Call::Cancel]);
+        m.result(&host, pw, false);
+        let web = host.begins()[1].1;
+        host.take();
+        assert_eq!(m.selected(), KEY);
+        m.event(&host, web, KEY, &passkey(1, true, 7));
+        assert!(m.view().sensitive);
+        // Back while it waits for the touch starts over too.
+        m.submit(&host, "4711".into());
+        host.take();
+        assert!(!m.cancel(&host));
+        assert_eq!(host.take(), [Call::Cancel]);
+    }
+
+    /// Both offers belong to one request: answering one uses up the other,
+    /// and web login's time ends web login alone.
+    #[test]
+    fn a_passkey_and_a_web_login_are_both_choices_until_one_is_answered() {
+        let both = |host: &Fake| {
+            let mut m = AuthMachine::new(1.0);
+            let (_, web) = started_passkey(&mut m, host, &passkey(1, true, 8));
+            m.event(host, web, WEB, &offer(1, None));
+            assert_eq!(m.mechanisms(host), [PW, KEY, WEB]);
+            (m, web)
+        };
+        let host = Fake::new();
+        let (mut m, web) = both(&host);
+        m.select(&host, WEB);
+        assert!(is_dialog(&m));
+        assert!(m.select(&host, KEY) && !is_dialog(&m));
+        m.event(&host, web, WEB, &AuthEvent::Unavailable);
+        assert_eq!((m.selected(), m.view().sensitive), (KEY, true));
+        assert_eq!(m.mechanisms(&host), [PW, KEY]);
+        m.submit(&host, "4711".into());
+        assert_eq!(host.take(), [Call::Answer(1, "4711".into())]);
+
+        let host = Fake::new();
+        let (mut m, _) = both(&host);
+        m.select(&host, KEY);
+        m.submit(&host, "4711".into());
+        assert_eq!(m.mechanisms(&host), [PW, KEY]);
+
+        let host = Fake::new();
+        let (mut m, _) = both(&host);
+        m.select(&host, WEB);
+        m.choose(&host, String::new());
+        assert_eq!(m.mechanisms(&host), [PW, WEB]);
+    }
+
+    /// A new request without the mechanism in use goes back to the password.
+    #[test]
+    fn a_mechanism_the_next_request_lacks_gives_the_prompt_back() {
+        for (chosen, first, next) in [
+            (KEY, passkey(1, true, 8), vec![(WEB, offer(1, None))]),
+            (
+                WEB,
+                offer(1, None),
+                vec![(KEY, passkey(1, true, 8)), (WEB, AuthEvent::Unavailable)],
+            ),
+        ] {
+            let host = Fake::new();
+            host.fingerprint.set(false);
+            host.web_login.set(true);
+            let mut m = AuthMachine::new(1.0);
+            m.show_prompt(&host, false);
+            let begins = host.begins();
+            m.event(&host, begins[1].1, chosen, &first);
+            assert!(m.select(&host, chosen));
+            m.restart(&host);
+            host.take();
+            m.result(&host, begins[0].1, false);
+            m.result(&host, begins[1].1, false);
+            let web = host.begins()[1].1;
+            assert_eq!(m.selected(), chosen);
+            for (service, event) in &next {
+                m.event(&host, web, *service, event);
+            }
+            assert_eq!(m.selected(), PW, "{chosen:?}");
         }
     }
 

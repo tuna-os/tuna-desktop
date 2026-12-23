@@ -36,9 +36,10 @@
 //! as one question whose answer is one of its keys and goes back with
 //! `SelectChoice`. While `org.gnome.login-screen
 //! enable-switchable-authentication` is on it enables `CustomJSON` too, for
-//! web login alone: `gdm-switchable-auth` then runs beside the password, and
-//! of the mechanisms SSSD offers there (`auth-mechanisms`) the lock relays
-//! `eidp`. A service with nothing to offer is left
+//! web login and the passkey: `gdm-switchable-auth` then runs beside the
+//! password, and of the mechanisms SSSD offers there (`auth-mechanisms`) the
+//! lock relays `eidp` and `passkey`, of which one is answered. A service with
+//! nothing to offer is left
 //! ([`Conversation::abandon`]), never cancelled, because `Cancel` would stop
 //! the password too. JSON on any other service has no handler and fails that
 //! conversation. A GDM without the extensions verifies as before, without
@@ -53,7 +54,7 @@ use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use gio::glib;
-use tuna_gdm::sssd::WebLogin;
+use tuna_gdm::sssd::{Passkey, WebLogin};
 use tuna_gdm::{Call, Signal};
 
 use crate::pam_cancel::Cancellation;
@@ -65,7 +66,7 @@ pub const PASSWORD_SERVICE: &str = "gdm-password";
 pub const FINGERPRINT_SERVICE: &str = "gdm-fingerprint";
 /// GDM's smart-card service, which the lock's smart-card conversation runs.
 pub const SMARTCARD_SERVICE: &str = "gdm-smartcard";
-/// GDM's service for SSSD's mechanisms, which the lock's web login runs.
+/// GDM's service for SSSD's mechanisms, which the lock's web login and passkey run.
 pub const WEB_LOGIN_SERVICE: &str = tuna_gdm::sssd::SERVICE;
 /// Bound on each D-Bus step: opening the channel, beginning, answering,
 /// cancelling.
@@ -73,7 +74,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// The extensions the lock always handles.
 const EXTENSIONS: &[&str] = &[tuna_gdm::CHOICE_LIST];
 /// Those it handles while switchable authentication is on: SSSD's
-/// mechanisms, of which it offers web login. With the setting off GDM must
+/// mechanisms, of which it offers web login and the passkey. With the setting off GDM must
 /// not offer them to its PAM modules.
 const SWITCHABLE_EXTENSIONS: &[&str] = &[tuna_gdm::CHOICE_LIST, tuna_gdm::CUSTOM_JSON];
 /// Signals one conversation may have queued before it reads them.
@@ -126,10 +127,13 @@ pub(crate) enum Step {
         prompt: String,
         choices: Vec<(String, String)>,
     },
-    /// Offer SSSD's web login and answer with its `JsonReply` once the user
-    /// is done.
-    WebLogin(WebLogin),
-    /// The service has no web login for this user: leave it, quietly and
+    /// Offer SSSD's web login, its passkey or both (never neither) and answer
+    /// one of them with its `JsonReply` once the user is done.
+    Offer {
+        web_login: Option<WebLogin>,
+        passkey: Option<Box<Passkey>>,
+    },
+    /// The service has nothing to offer this user: leave it, quietly and
     /// without a `Cancel`.
     Decline,
     /// Nothing can answer GDM's question: cancel its conversation, which
@@ -203,30 +207,40 @@ impl Mapper {
 
     /// A signal of the web login service that its offer does not expect:
     /// `Some` when it decides the step. Before the offer anything but SSSD's
-    /// request means the user has no web login (plain PAM is pam_unix
+    /// request means the user has no mechanism here (plain PAM is pam_unix
     /// behind the switchable stack, gnome-shell's `_eventExpected`), and no
     /// question has an answer here at any time.
     fn web_login_step(&mut self, signal: &Signal) -> Option<Step> {
         match signal {
-            Signal::JsonRequest { protocol, json, .. } => Some(
-                match (protocol == tuna_gdm::sssd::PROTOCOL)
-                    .then(|| tuna_gdm::sssd::web_login(json))
-                    .flatten()
-                    .filter(|offer| {
-                        tuna_shell_control::web_login_valid(
-                            offer.button.as_deref(),
-                            &offer.message,
-                            &offer.url,
-                            offer.code.as_deref(),
-                        )
-                    }) {
-                    Some(offer) => {
-                        self.offered = true;
-                        Step::WebLogin(offer)
-                    }
-                    None => Step::Decline,
-                },
-            ),
+            Signal::JsonRequest { protocol, .. } if protocol != tuna_gdm::sssd::PROTOCOL => {
+                Some(Step::Decline)
+            }
+            Signal::JsonRequest { json, .. } => {
+                let web_login = tuna_gdm::sssd::web_login(json).filter(|offer| {
+                    tuna_shell_control::web_login_valid(
+                        offer.button.as_deref(),
+                        &offer.message,
+                        &offer.url,
+                        offer.code.as_deref(),
+                    )
+                });
+                let passkey = tuna_gdm::sssd::passkey(json).filter(|offer| {
+                    tuna_shell_control::passkey_valid(
+                        offer.key_connected,
+                        &offer.init_instruction,
+                        &offer.pin_prompt,
+                        &offer.touch_instruction,
+                    )
+                });
+                if web_login.is_none() && passkey.is_none() {
+                    return Some(Step::Decline);
+                }
+                self.offered = true;
+                Some(Step::Offer {
+                    web_login,
+                    passkey: passkey.map(Box::new),
+                })
+            }
             Signal::InfoQuery { .. }
             | Signal::SecretInfoQuery { .. }
             | Signal::ChoiceQuery { .. } => Some(Step::Decline),
@@ -993,6 +1007,19 @@ impl Conversation {
         self.channel.call(Call::JsonReply {
             service: self.service.to_owned(),
             json: tuna_gdm::sssd::web_login_reply(id),
+        })
+    }
+
+    /// GDM's `CustomJSON.Reply` with a passkey's PIN.
+    pub(crate) fn passkey_pin(&self, passkey: &Passkey, pin: &str) -> Result<(), String> {
+        self.channel.call(Call::JsonReply {
+            service: self.service.to_owned(),
+            json: tuna_gdm::sssd::passkey_reply(
+                &passkey.id,
+                pin,
+                &passkey.kerberos,
+                &passkey.crypto_challenge,
+            ),
         })
     }
 

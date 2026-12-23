@@ -53,9 +53,6 @@ pub use crate::gdm::sssd::{Role, SERVICE as SWITCHABLE_SERVICE};
 pub const PASSWORD_SERVICE: &str = "gdm-password";
 pub const SMARTCARD_SERVICE: &str = "gdm-smartcard";
 
-/// authServicesSSSDSwitchable.js: SSSD warns before a passkey locks.
-const PASSKEY_ATTEMPTS: &str =
-    "You have %d attempts left. If the passkey gets locked, you may not able to access your account.";
 /// SSSD reports an expired password only as PAM text.
 const PASSWORD_EXPIRED: &str = "Password expired. Change your password now";
 
@@ -712,8 +709,7 @@ impl Conversations {
                 }
                 state.prompt = PromptStatus::PinPrompt;
                 Self::query(state, Step::Json, &m.pin_prompt, true);
-                if (1..=3).contains(&m.pin_attempts) {
-                    let text = PASSKEY_ATTEMPTS.replace("%d", &m.pin_attempts.to_string());
+                if let Some(text) = tuna_auth_prompt::passkey_attempts_warning(m.pin_attempts) {
                     Self::message(state, AuthEvent::Info { text });
                 }
             }
@@ -791,6 +787,11 @@ impl Conversations {
             return;
         };
         let response = match m.role {
+            Role::Passkey => {
+                let pin = answer.unwrap_or_default();
+                let json = sssd::passkey_reply(&m.id, pin, &m.kerberos, &m.crypto_challenge);
+                return Self::send_reply(state, json);
+            }
             Role::Password => json!({ "password": answer.unwrap_or_default() }),
             Role::Smartcard => {
                 let cert = state
@@ -810,14 +811,12 @@ impl Conversations {
                 }
                 response
             }
-            Role::Passkey => json!({
-                "pin": answer.unwrap_or_default(),
-                "kerberos": m.kerberos,
-                "cryptoChallenge": m.crypto_challenge,
-            }),
             Role::WebLogin => json!({}),
         };
-        let json = sssd::reply(&m.id, response);
+        Self::send_reply(state, sssd::reply(&m.id, response));
+    }
+
+    fn send_reply(state: &mut State, json: String) {
         state.calls.push((
             Call::JsonReply {
                 service: SWITCHABLE_SERVICE.to_owned(),
