@@ -217,6 +217,16 @@ gsd_node_id() {
     "$PW_DUMP_REAL" 2>/dev/null | jq -r --arg n "$1" \
         '.[] | select(.type == "PipeWire:Interface:Node" and .info.props["node.name"] == $n) | .id' | head -1
 }
+# The proof sink's linear channel volumes, and whether they are $1 and $2.
+sink_channels() {
+    "$PW_DUMP_REAL" 2>/dev/null | jq -c \
+        '.[] | select(.type == "PipeWire:Interface:Node" and .info.props["node.name"] == "tuna-gsd-proof-sink")
+            | .info.params.Props[0].channelVolumes'
+}
+sink_channels_are() {
+    sink_channels | jq -e --argjson left "$1" --argjson right "$2" \
+        'length == 2 and (.[0] - $left | fabs) < 0.0005 and (.[1] - $right | fabs) < 0.0005' >/dev/null
+}
 gsd_node_ready() { [ -n "$(gsd_node_id "$1")" ]; }
 gsd_default_is() { "$WPCTL_REAL" inspect "$1" 2>/dev/null | grep -qF "node.name = \"$2\""; }
 # gsd's libgvc client has reached pipewire-pulse.
@@ -669,6 +679,24 @@ WWW_DESKTOP
     echo 0.4200 >"$VOLUME_FILE"
     scrot "$GSD_DIR/native-resume.png" >/dev/null
     pass G-GSD-NATIVE-RESUME "with gsd-media-keys gone the shell rebinds and handles the volume key natively"
+
+    # The native clamp and keys on the real null sink, right louder than left
+    # (60 % and 120 %; PipeWire's channel volumes are the cubes).
+    touch "$REAL_AUDIO"
+    media_policy true
+    "$PW_CLI_REAL" set-param "$gsd_sink" Props '{ channelVolumes: [ 0.216, 1.728 ] }' >/dev/null ||
+        fail G-MEDIA-BALANCE "could not unbalance the null sink"
+    gsd_until 5 sink_channels_are 0.216 1.728 || fail G-MEDIA-BALANCE "the null sink did not take the balance: $(sink_channels)"
+    media_policy false
+    gsd_until 5 sink_channels_are 0.125 1 ||
+        fail G-MEDIA-BALANCE "the clamp did not keep the 1:8 channel ratio at 100 %: $(sink_channels)"
+    media_key XF86AudioLowerVolume
+    gsd_until 5 sink_channels_are 0.103823 0.830584 ||
+        fail G-MEDIA-BALANCE "a volume key did not keep the 1:8 channel ratio at 94 %: $(sink_channels)"
+    tuna_gsettings_reset org.gnome.desktop.sound allow-volume-above-100-percent
+    media_wait
+    rm -f "$REAL_AUDIO"
+    pass G-MEDIA-BALANCE "the amplification clamp and a native volume key keep an unbalanced PipeWire null sink's channel ratio"
 
     rm -f "$TUNA_MEDIA_DIAGNOSTICS"
     kill "$MPRIS_PID" "$GSD_BUS_PID" 2>/dev/null || true
@@ -1666,6 +1694,32 @@ tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-color
 cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]}' "default ring" ||
     fail G-SCROLL-FOCUS-RING "niri's default ring did not come back: $(jq -c .focus_ring "$CSTATE")"
 pass G-SCROLL-FOCUS-RING "focus-ring-width and focus-ring-active-color restyle the ring live"
+# niri's gradient (#2027): without an angle it runs down the ring, red
+# beside the column's top and blue beside its bottom.
+tuna_gsettings_set org.tuna.shell.strip focus-ring-width 8
+tuna_gsettings_set org.tuna.shell.strip focus-ring-active-gradient '#ff0000 #0000ff'
+cstate '.focus_ring.width == 8 and
+    .focus_ring_gradient == {"from": [255, 0, 0], "to": [0, 0, 255], "angle": 180}' "ring gradient" ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "the gradient key was not applied live: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
+sleep 0.5
+gradient_png="$ARTIFACTS/24j-scroll-ring-gradient.png"
+scrot "$gradient_png" >/dev/null
+fh="$(jq -r '.focused_rect[3]' "$CSTATE")"
+gradient_top="$(px "$gradient_png" $((fx - 6)) $((fy + 20)))"
+gradient_bottom="$(px "$gradient_png" $((fx - 6)) $((fy + fh - 20)))"
+read -r top_r top_g top_b bottom_r bottom_g bottom_b <<PIXELS
+$gradient_top $gradient_bottom
+PIXELS
+echo "tuna-gtk-shell-proof: ring gradient top $gradient_top bottom $gradient_bottom"
+{ [ "${top_r:-0}" -ge 200 ] && [ "${top_g:-255}" -le 60 ] && [ "${top_b:-255}" -le 60 ]; } ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "the ring is not red beside the column's top (pixel $gradient_top)"
+{ [ "${bottom_r:-255}" -le 60 ] && [ "${bottom_g:-255}" -le 60 ] && [ "${bottom_b:-0}" -ge 200 ]; } ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "the ring is not blue beside the column's bottom (pixel $gradient_bottom)"
+tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
+tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-gradient
+cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]} and .focus_ring_gradient == null' "default ring" ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "niri's default ring did not come back: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
+pass G-SCROLL-FOCUS-RING-GRADIENT "focus-ring-active-gradient runs down the ring live"
 tuna_gsettings_set org.tuna.shell.strip focus-indicator paperwm
 cstate '.focus_indicator == "paperwm"' "paperwm indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'paperwm' was not restored"
@@ -2297,7 +2351,22 @@ xdotool key Escape
 cstate '.overview_open == false' "scroll thumbnails closed" || fail G-SCROLL-WORKSPACES "overview did not close"
 xdotool key ctrl+alt+Left
 cstate ".active_workspace == $scroll_workspace" "scroll workspace restored" || fail G-SCROLL-WORKSPACES "workspace not restored"
-pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode"
+# niri's move-column-to-workspace-down and -up (#2003). Back up, the column
+# lands right of the one focused last there, so take it back to its place.
+order_before="$(column_order)"
+moved_column="$(jq .focused "$CSTATE")"
+xdotool key super+ctrl+Page_Down
+cstate ".focused == $moved_column and .active_workspace != $scroll_workspace and (.active_workspace as \$ws | any(.windows[]; .id == $moved_column and .workspace == \$ws))" "column on the next workspace" ||
+    fail G-SCROLL-WORKSPACES "Super+Ctrl+Page_Down did not move the focused column to the next workspace"
+xdotool key super+ctrl+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and any(.windows[]; .id == $moved_column and .workspace == $scroll_workspace)" "column back on its workspace" ||
+    fail G-SCROLL-WORKSPACES "Super+Ctrl+Page_Up did not bring the focused column back"
+xdotool key super+ctrl+Home
+cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "returned column first" ||
+    fail G-SCROLL-WORKSPACES "the returned column did not move to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WORKSPACES "the columns did not return to $order_before (now $(column_order))"
+pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"
@@ -2445,9 +2514,30 @@ qs_layout_press "Window Layout"
 layout_key windowed || fail G-QS-WINDOW-LAYOUT "the tile did not leave Mosaic"
 cstate '.mosaic.active | not' "mosaic off from quick settings" ||
     fail G-QS-WINDOW-LAYOUT "Windowed did not stop Mosaic"
-xdotool key Escape
+# The menu's last item opens the Extensions window's page (#2017). A
+# stand-in records how it was launched; the page itself is proved by
+# `cargo test -p tuna-shell-gtk --test extension_settings`.
+cat >"$ARTIFACTS/bin/tuna-extensions" <<EXTENSIONS
+#!/bin/sh
+printf '%s\n' "\$*" >>"$ARTIFACTS/window-layout-settings-calls"
+EXTENSIONS
+chmod +x "$ARTIFACTS/bin/tuna-extensions"
+qs_layout_press "Window Layout Menu"
+a11y_until "$ARTIFACTS/a11y-window-layout-settings.json" \
+    'any(.[]; .showing and (.role | test("button")) and .name == "Window Layout Settings")' ||
+    fail G-QS-WINDOW-LAYOUT "the menu has no Window Layout Settings"
+qs_layout_press "Window Layout Settings"
+settings_end=$(($(date +%s) + 5))
+until [ "$(cat "$ARTIFACTS/window-layout-settings-calls" 2>/dev/null)" = "--extension=builtin:window-layout" ]; do
+    [ "$(date +%s)" -lt "$settings_end" ] ||
+        fail G-QS-WINDOW-LAYOUT "Window Layout Settings did not open its page: $(cat "$ARTIFACTS/window-layout-settings-calls" 2>&1)"
+    sleep 0.2
+done
+a11y_until "$ARTIFACTS/a11y-window-layout-closed.json" 'any(.[]; .showing and .name == "Window Layout") | not' ||
+    fail G-QS-WINDOW-LAYOUT "Window Layout Settings did not close the panel"
+rm "$ARTIFACTS/bin/tuna-extensions"
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
-pass G-QS-WINDOW-LAYOUT "the Window Layout tile's menu picks Mosaic; pressing it switches between Windowed and Mosaic"
+pass G-QS-WINDOW-LAYOUT "the Window Layout tile's menu picks Mosaic and opens its settings page; pressing it switches between Windowed and Mosaic"
 sleep 1
 
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by

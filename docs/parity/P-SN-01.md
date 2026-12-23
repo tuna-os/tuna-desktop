@@ -9,6 +9,7 @@
 **Tests:**
 
 - proof:G-MEDIA-AMPLIFICATION
+- proof:G-MEDIA-BALANCE
 - proof:V-AUDIO-AMPLIFICATION
 - proof:G-MEDIA-VOLUME
 - proof:V-MEDIA-VOLUME
@@ -26,6 +27,10 @@
 - proof:V-STOCK-SOUND-ALERT
 - cargo:media_keys::tests::amplified_output_obeys_live_limit_and_preserves_unmute_level
 - cargo:media_keys::tests::unmute_cannot_bypass_disabled_amplification
+- cargo:media_keys::balance_tests::a_key_step_keeps_an_unbalanced_sinks_ratio
+- cargo:media_keys::balance_tests::the_clamp_keeps_an_unbalanced_sinks_ratio
+- cargo:media_keys::balance_tests::a_cards_balance_is_written_to_its_active_route
+- cargo:media_keys::balance_tests::balanced_and_unreadable_sinks_keep_the_wpctl_path
 - cargo:logic::service_tests::amplified_slider_ceiling_matches_gnome_without_rounding_above_it
 - cargo:audio_state::tests::amplified_backend_level_is_not_silently_truncated
 - cargo:audio_state::tests::an_unbalanced_sink_reads_at_its_loudest_channel
@@ -57,6 +62,7 @@ In the installed session the volume and mic-mute keys are gnome-settings-daemon 
 G-GSD-MIC-MUTE and G-GSD-VOLUME-ONCE run the distribution gsd-media-keys against the nested shell (mic-mute with its OSD; one key press, one step).
 Without gsd-media-keys (the nested preview) the shell's native keys follow `allow-volume-above-100-percent` live up to GNOME's +11 dB ceiling like the slider, and disabling it clamps an already amplified level (`crates/shell-gtk/src/media_keys.rs`, `services.rs`);
 G-MEDIA-AMPLIFICATION proves it in the nested shell and V-AUDIO-AMPLIFICATION on the real HDA/PipeWire sink of the Marlin image (CI run 38878636595 and the published image, nightly 38844351544);
+on a sink whose channels differ, the native keys and that clamp move the loudest channel and scale the others with it through the slider's own write (`audio_state.rs`), which G-MEDIA-BALANCE proves on an unbalanced PipeWire null sink (passed in the `gtk-shell-shard (3)` job of CI run 51282142360, at `5fc20cae5`, #2400), while balanced sinks keep the `wpctl` write;
 volume-change feedback follows `event-sounds`/`theme-name` and GNOME 51's own-playback rule (`sound_feedback.rs`).
 In the nested GTK proof, G-VISUAL-BELL checks host pixels: a Wayland client's xdg-system-bell flashes its frame or the whole output per `visual-bell-type` with Mutter 51's timings, nothing with `visual-bell` off, and sounds `bell-window-system` only with `audible-bell` and `event-sounds`;
 G-X11-BELL does the same for an X11 client's XKB bell through Xwayland, including Mutter's 100 ms repeat drop (`crates/compositor/src/bell.rs`, `xwayland.rs`);

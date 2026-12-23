@@ -316,12 +316,10 @@ impl AudioState {
         snapshot
     }
 
-    /// The `pw-cli` arguments that put the default sink (or source) at
-    /// `percent` and keep its balance: every channel is scaled by the same
-    /// factor and the loudest lands on the level, as libgvc does with
-    /// `pa_cvolume_scale` (`wpctl set-volume` writes one level to all of
-    /// them). None when there is no balance to keep.
-    pub fn balanced_volume_write(&self, output: bool, percent: f64) -> Option<[String; 4]> {
+    /// The default sink (or source): its id, node and linear channel
+    /// volumes, and the loudest of them. None when the channels are level,
+    /// silent or unknown, so there is no balance to keep.
+    fn unbalanced_default(&self, output: bool) -> Option<(u64, &Value, Vec<f64>, f64)> {
         let (key, class) = if output {
             ("default.audio.sink", "Audio/Sink")
         } else {
@@ -332,17 +330,35 @@ impl AudioState {
             let props = &object["info"]["props"];
             props["media.class"] == class && props["node.name"] == name
         })?;
-        let old: Vec<f64> = node["info"]["params"]["Props"][0]["channelVolumes"]
+        let channels: Vec<f64> = node["info"]["params"]["Props"][0]["channelVolumes"]
             .as_array()?
             .iter()
             .map(Value::as_f64)
             .collect::<Option<_>>()?;
-        let loudest = old.iter().copied().reduce(f64::max)?;
-        let quietest = old.iter().copied().reduce(f64::min)?;
+        let loudest = channels.iter().copied().reduce(f64::max)?;
+        let quietest = channels.iter().copied().reduce(f64::min)?;
         // Below a thousandth is rounding, not a balance.
         if loudest <= 0.0 || loudest - quietest <= loudest * 1e-3 {
             return None;
         }
+        Some((*id, node, channels, loudest))
+    }
+
+    /// The loudest channel's level in percent when the default sink (or
+    /// source) has a balance to keep: exactly when
+    /// [`Self::balanced_volume_write`] has a write for it.
+    pub fn unbalanced_level(&self, output: bool) -> Option<f64> {
+        let (_, _, _, loudest) = self.unbalanced_default(output)?;
+        Some(loudest.cbrt() * 100.0)
+    }
+
+    /// The `pw-cli` arguments that put the default sink (or source) at
+    /// `percent` and keep its balance: every channel is scaled by the same
+    /// factor and the loudest lands on the level, as libgvc does with
+    /// `pa_cvolume_scale` (`wpctl set-volume` writes one level to all of
+    /// them). None when there is no balance to keep.
+    pub fn balanced_volume_write(&self, output: bool, percent: f64) -> Option<[String; 4]> {
+        let (id, node, old, loudest) = self.unbalanced_default(output)?;
         // PipeWire's channel volumes are linear, the slider's level cubic.
         let scale = (percent.max(0.0) / 100.0).powi(3) / loudest;
         let channels = old
@@ -372,7 +388,7 @@ impl AudioState {
                     "{{ index: {index}, device: {profile_device}, props: {props}, save: true }}"
                 ),
             ),
-            None => (*id, "Props", props),
+            None => (id, "Props", props),
         };
         Some(["set-param".into(), target.to_string(), param.into(), value])
     }

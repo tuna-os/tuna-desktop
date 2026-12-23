@@ -1316,6 +1316,9 @@ pub struct Runtime {
     /// write with when it was made (the write's grace window).
     position_setting: Option<crate::windows::OpenWindowPosition>,
     position_written: Option<(crate::windows::OpenWindowPosition, Instant)>,
+    /// The same for `center-focused-column` and Super+Shift+C.
+    centering_setting: Option<crate::windows::CenterFocusedColumn>,
+    centering_written: Option<(crate::windows::CenterFocusedColumn, Instant)>,
     /// GNOME's per-device tablet and stylus settings (owned GIO reader).
     tablet_settings: crate::tablet_settings::Reader,
     tablet_settings_status: Option<crate::night_light_settings::CacheStatus>,
@@ -2232,6 +2235,8 @@ impl Runtime {
             layout_written: None,
             position_setting: None,
             position_written: None,
+            centering_setting: None,
+            centering_written: None,
             // Tablet and stylus settings, read on their own GIO thread as
             // Mutter's meta-input-settings.c reads them in-process.
             tablet_settings: crate::tablet_settings::Reader::new(&wake),
@@ -3877,6 +3882,20 @@ impl Runtime {
                     .focus_ring_color(&self.state)
                     .map(|color| color.map(|channel| (channel * 255.0).round() as u8)),
             },
+            // The gradient drawn instead of that colour, if one is set.
+            "focus_ring_gradient": self
+                .manager
+                .focus_ring_gradient(&self.state)
+                .map(|gradient| {
+                    let rgb = |color: [f32; 3]| {
+                        color.map(|channel| (channel * 255.0).round() as u8)
+                    };
+                    serde_json::json!({
+                        "from": rgb(gradient.from),
+                        "to": rgb(gradient.to),
+                        "angle": gradient.angle,
+                    })
+                }),
             "high_contrast": self.manager.high_contrast(),
             "selection_rect": self
                 .manager
@@ -8832,11 +8851,13 @@ impl Runtime {
                         .map(crate::windows::FocusRing::from)
                         .unwrap_or_default(),
                 );
-                let center = strip
-                    .center_focused_column
-                    .as_deref()
-                    .map(crate::windows::CenterFocusedColumn::from_nick)
-                    .unwrap_or_default();
+                let center = follow_centering(
+                    strip.center_focused_column.as_deref(),
+                    self.manager.centering_mode(),
+                    &mut self.centering_setting,
+                    &mut self.centering_written,
+                    now,
+                );
                 let presets = strip
                     .preset_column_widths
                     .clone()
@@ -8968,6 +8989,17 @@ impl Runtime {
             );
             self.wm_preferences
                 .write_open_window_position(position.nick());
+        }
+        // And Super+Shift+C cycles.
+        for mode in self.manager.take_centering_writes() {
+            self.centering_setting = Some(mode);
+            self.centering_written = Some((mode, now));
+            // Greppable end-to-end signal for the CI proof.
+            eprintln!(
+                "tuna-compositor: center-focused-column written {}",
+                mode.nick()
+            );
+            self.wm_preferences.write_center_focused_column(mode.nick());
         }
         if !self.is_locked() {
             self.manager.repick_pointer_window(&mut self.state);
@@ -11275,10 +11307,10 @@ fn tile_elements(
 }
 
 /// Whether a read key the keyboard also writes (`open-window-position`,
-/// `layout-mode`) changes the manager's value, and the pending-write
-/// record to keep. A key still showing the pre-write value inside
-/// [`STRIP_WRITE_GRACE`] of a Super+Shift+W or Super+Shift+T write is
-/// stale and must not undo it.
+/// `center-focused-column`, `layout-mode`) changes the manager's value,
+/// and the pending-write record to keep. A key still showing the pre-write
+/// value inside [`STRIP_WRITE_GRACE`] of a Super+Shift+W, +C or +T write
+/// is stale and must not undo it.
 fn follow_written_key<T: Copy + PartialEq>(
     key: T,
     setting: Option<T>,
@@ -11292,6 +11324,75 @@ fn follow_written_key<T: Copy + PartialEq>(
         return (false, written);
     }
     (setting != Some(key), None)
+}
+
+/// The centering mode to apply with the other strip preferences: the read
+/// key's, or `current` while the read predates a Super+Shift+C write or
+/// the schema lacks the key.
+fn follow_centering(
+    nick: Option<&str>,
+    current: crate::windows::CenterFocusedColumn,
+    setting: &mut Option<crate::windows::CenterFocusedColumn>,
+    written: &mut Option<(crate::windows::CenterFocusedColumn, Instant)>,
+    now: Instant,
+) -> crate::windows::CenterFocusedColumn {
+    let Some(nick) = nick else {
+        return current;
+    };
+    let key = crate::windows::CenterFocusedColumn::from_nick(nick);
+    let (apply, pending) = follow_written_key(key, *setting, *written, now);
+    *written = pending;
+    if !apply {
+        return current;
+    }
+    *setting = Some(key);
+    key
+}
+
+#[cfg(test)]
+mod centering_follow_tests {
+    use super::*;
+    use crate::windows::CenterFocusedColumn as C;
+
+    #[test]
+    fn a_stale_read_does_not_undo_a_focus_mode_cycle() {
+        let now = Instant::now();
+        // Super+Shift+C just wrote `always`; the read still says `never`.
+        let (mut setting, mut written) = (Some(C::Always), Some((C::Always, now)));
+        let mut read = |nick, current, at| {
+            let mode = follow_centering(nick, current, &mut setting, &mut written, at);
+            (mode, written.is_some())
+        };
+        assert_eq!(read(Some("never"), C::Always, now), (C::Always, true));
+        // The read catches up, and a change made elsewhere applies at once.
+        assert_eq!(read(Some("always"), C::Always, now), (C::Always, false));
+        assert_eq!(
+            read(Some("on-overflow"), C::Always, now),
+            (C::OnOverflow, false)
+        );
+        // A schema without the key leaves the mode alone.
+        assert_eq!(read(None, C::Always, now), (C::Always, false));
+    }
+
+    #[test]
+    fn a_read_past_the_grace_window_sets_the_focus_mode() {
+        let now = Instant::now();
+        let (mut setting, mut written) = (Some(C::Always), Some((C::Always, now)));
+        let later = now + STRIP_WRITE_GRACE * 2;
+        assert_eq!(
+            follow_centering(Some("never"), C::Always, &mut setting, &mut written, later),
+            C::Never
+        );
+        assert_eq!((setting, written), (Some(C::Never), None));
+    }
+
+    #[test]
+    fn centering_nicks_round_trip() {
+        for mode in [C::Never, C::Always, C::OnOverflow] {
+            assert_eq!(C::from_nick(mode.nick()), mode);
+        }
+        assert_eq!(C::from_nick("bogus"), C::Never);
+    }
 }
 
 #[cfg(test)]
@@ -11667,7 +11768,7 @@ mod selection_style_tests {
 }
 
 /// niri's focus ring in scroll mode, around the focused column, in the
-/// width and colours of `org.tuna.shell.strip focus-ring-*` (#2027).
+/// width and colours or gradients of `org.tuna.shell.strip focus-ring-*` (#2027).
 fn niri_ring_elements(
     manager: &WindowManager,
     state: &State,
@@ -11677,17 +11778,25 @@ fn niri_ring_elements(
         .strip_selected()
         .and_then(|id| manager.render_geometry(id));
     match (rect, manager.focus_ring_color(state)) {
-        (Some(rect), Some(color)) => ring_elements(rect, manager.focus_ring().width, color, view),
+        (Some(rect), Some(color)) => ring_elements(
+            rect,
+            manager.focus_ring().width,
+            color,
+            manager.focus_ring_gradient(state),
+            view,
+        ),
         _ => Vec::new(),
     }
 }
 
 /// A ring `width` logical pixels wide just outside `rect`, as four
-/// solids: top, bottom, left and right.
+/// solids: top, bottom, left and right. A gradient replaces `color` and
+/// splits each of them into [`gradient_segments`].
 fn ring_elements(
     rect: Rectangle<i32, Logical>,
     width: i32,
     color: [f32; 3],
+    gradient: Option<crate::windows::Gradient>,
     view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     use smithay::backend::renderer::element::solid::SolidColorRenderElement;
@@ -11712,41 +11821,100 @@ fn ring_elements(
     let at = |x: i32, y: i32, w: i32, h: i32| -> Rectangle<i32, smithay::utils::Physical> {
         Rectangle::new((r.loc.x + x, r.loc.y + y).into(), (w, h).into())
     };
-    // Stable ids keep damage tracking quiet at rest. A new colour moves
-    // nothing, so it damages the ring only through a new commit.
+    let sides = [
+        at(0, 0, w, b),
+        at(0, h - b, w, b),
+        at(0, b, b, h - 2 * b),
+        at(w - b, b, b, h - 2 * b),
+    ];
+    let pieces: Vec<_> = match gradient {
+        None => sides.into_iter().map(|side| (side, color)).collect(),
+        Some(gradient) => sides
+            .into_iter()
+            .zip([true, true, false, false])
+            .flat_map(|(side, across)| gradient_segments(side, across, r, gradient))
+            .collect(),
+    };
+    // Stable ids per piece index keep damage tracking quiet at rest. A new
+    // colour moves nothing, so it damages the ring only through a new
+    // commit, and so does a resize that recolours a segment in place. The
+    // size is logical: outputs at different scales share the commit.
+    type Look = (
+        Color32F,
+        Option<(crate::windows::Gradient, smithay::utils::Size<i32, Logical>)>,
+    );
     thread_local! {
-        static IDS: [Id; 4] = std::array::from_fn(|_| Id::new());
-        static LAST: std::cell::RefCell<(CommitCounter, Color32F)> =
-            std::cell::RefCell::new((CommitCounter::default(), Color32F::TRANSPARENT));
+        static IDS: std::cell::RefCell<Vec<Id>> = const { std::cell::RefCell::new(Vec::new()) };
+        static LAST: std::cell::RefCell<(CommitCounter, Option<Look>)> =
+            std::cell::RefCell::new((CommitCounter::default(), None));
     }
     let commit = LAST.with(|last| {
         let (commit, last) = &mut *last.borrow_mut();
-        if *last != color {
-            *last = color;
+        let size = smithay::utils::Size::from((rect.size.w + 2 * width, rect.size.h + 2 * width));
+        let look = Some((color, gradient.map(|gradient| (gradient, size))));
+        if *last != look {
+            *last = look;
             commit.increment();
         }
         *commit
     });
     IDS.with(|ids| {
-        [
-            at(0, 0, w, b),
-            at(0, h - b, w, b),
-            at(0, b, b, h - 2 * b),
-            at(w - b, b, b, h - 2 * b),
-        ]
-        .into_iter()
-        .zip(ids.iter())
-        .map(|(geo, id)| {
-            SolidColorRenderElement::new(id.clone(), geo, commit, color, Kind::Unspecified)
-        })
-        .collect()
+        let mut ids = ids.borrow_mut();
+        while ids.len() < pieces.len() {
+            ids.push(Id::new());
+        }
+        pieces
+            .into_iter()
+            .zip(ids.iter())
+            .map(|((geo, color), id)| {
+                SolidColorRenderElement::new(id.clone(), geo, commit, color, Kind::Unspecified)
+            })
+            .collect()
+    })
+}
+
+/// One side of a ring as adjoining solids, split along x (`across`) or y,
+/// each in the colour `gradient` has at its centre within `outer`, the
+/// whole ring.
+fn gradient_segments(
+    side: Rectangle<i32, smithay::utils::Physical>,
+    across: bool,
+    outer: Rectangle<i32, smithay::utils::Physical>,
+    gradient: crate::windows::Gradient,
+) -> impl Iterator<Item = (Rectangle<i32, smithay::utils::Physical>, Color32F)> {
+    const MAX_SEGMENTS: i32 = 64;
+    let length = if across { side.size.w } else { side.size.h };
+    let count = length.min(MAX_SEGMENTS);
+    (0..count).map(move |index| {
+        let start = length * index / count;
+        let extent = length * (index + 1) / count - start;
+        let mut geo = side;
+        if across {
+            geo.loc.x += start;
+            geo.size.w = extent;
+        } else {
+            geo.loc.y += start;
+            geo.size.h = extent;
+        }
+        // The segment's centre, measured from the ring's.
+        let from_center = |loc: i32, size: i32, outer_loc: i32, outer_size: i32| {
+            f64::from(loc - outer_loc) + f64::from(size - outer_size) / 2.0
+        };
+        let center = (
+            from_center(geo.loc.x, geo.size.w, outer.loc.x, outer.size.w),
+            from_center(geo.loc.y, geo.size.h, outer.loc.y, outer.size.h),
+        );
+        let size = (f64::from(outer.size.w), f64::from(outer.size.h));
+        let [red, green, blue] = gradient.sample(center, size);
+        (geo, Color32F::new(red, green, blue, 1.0))
     })
 }
 
 #[cfg(test)]
 mod focus_ring_tests {
     use super::*;
-    use crate::windows::FocusRing;
+    use crate::windows::{FocusRing, Gradient};
+    use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::element::Element;
 
     const VIEW: View = View {
@@ -11754,13 +11922,182 @@ mod focus_ring_tests {
         scale: 2.0,
     };
 
-    fn draw(
-        ring: FocusRing,
-        active: bool,
-        urgent: bool,
-    ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    fn draw(ring: FocusRing, active: bool, urgent: bool) -> Vec<SolidColorRenderElement> {
         let rect = Rectangle::new((100, 50).into(), (300, 200).into());
-        ring_elements(rect, ring.width, ring.color(active, urgent), VIEW)
+        let gradient = ring.gradient(active, urgent);
+        ring_elements(rect, ring.width, ring.color(active, urgent), gradient, VIEW)
+    }
+
+    const RED: [f32; 3] = [1.0, 0.0, 0.0];
+    const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
+
+    /// A ring 4 wide from red to blue around a column of `size`.
+    fn red_to_blue(angle: i32, size: (i32, i32), view: View) -> Vec<SolidColorRenderElement> {
+        let rect = Rectangle::new((100, 50).into(), size.into());
+        let gradient = Gradient {
+            from: RED,
+            to: BLUE,
+            angle,
+        };
+        ring_elements(rect, 4, [0.0; 3], Some(gradient), view)
+    }
+
+    /// The colour drawn at one physical pixel; only one segment may cover it.
+    fn at(elements: &[SolidColorRenderElement], x: i32, y: i32) -> Color32F {
+        let mut covering = elements
+            .iter()
+            .filter(|element| element.geometry(1.0.into()).contains((x, y)));
+        let color = covering.next().expect("a segment here").color();
+        assert!(covering.next().is_none(), "segments overlap at {x},{y}");
+        color
+    }
+
+    #[test]
+    fn focus_ring_gradient_keys_parse_strictly() {
+        let gradient = |angle| {
+            Some(Gradient {
+                from: RED,
+                to: BLUE,
+                angle,
+            })
+        };
+        assert_eq!(Gradient::parse("#ff0000 #0000ff"), gradient(180));
+        assert_eq!(Gradient::parse("#FF0000 #0000ff 90"), gradient(90));
+        assert_eq!(Gradient::parse(" #ff0000  #0000ff -45 "), gradient(-45));
+        for malformed in [
+            "",
+            "#ff0000",
+            "#ff0000 90",
+            "red blue",
+            "#ff0000 #00f",
+            "#ff0000 #+f00+f",
+            "#ff0000#0000ff",
+            "#ff0000 #0000ff 45.5",
+            "#ff0000 #0000ff 90deg",
+            "#ff0000 #0000ff 90 1",
+        ] {
+            assert_eq!(Gradient::parse(malformed), None, "{malformed:?}");
+            let ring = FocusRing::default().with_gradients(malformed, malformed, malformed);
+            assert_eq!(ring, FocusRing::default());
+            let drawn = draw(ring, true, false);
+            assert_eq!(drawn.len(), 4);
+            let [r, g, b] = ring.active;
+            assert!(drawn
+                .iter()
+                .all(|solid| solid.color() == Color32F::new(r, g, b, 1.0)));
+        }
+    }
+
+    /// The outer ring spans x 192..808 and y 92..508.
+    #[test]
+    fn focus_ring_gradient_runs_along_its_angle() {
+        let red = |color: Color32F| color.r() > 0.95 && color.b() < 0.05;
+        let blue = |color: Color32F| color.b() > 0.95 && color.r() < 0.05;
+        let down = red_to_blue(180, (300, 200), VIEW);
+        for x in [192, 500, 807] {
+            assert!(red(at(&down, x, 92)));
+            assert!(blue(at(&down, x, 507)));
+        }
+        let middle = at(&down, 192, 300);
+        assert!((middle.r() - 0.5).abs() < 0.02 && (middle.b() - 0.5).abs() < 0.02);
+        let right = red_to_blue(90, (300, 200), VIEW);
+        for y in [92, 300, 507] {
+            assert!(red(at(&right, 192, y)));
+            assert!(blue(at(&right, 807, y)));
+        }
+        let up = red_to_blue(0, (300, 200), VIEW);
+        assert!(blue(at(&up, 500, 92)) && red(at(&up, 500, 507)));
+        // Diagonally, the ends are the corners.
+        let diagonal = red_to_blue(135, (300, 200), VIEW);
+        assert!(red(at(&diagonal, 192, 92)) && blue(at(&diagonal, 807, 507)));
+    }
+
+    /// Every ring pixel lies in one segment, and nothing lies elsewhere.
+    #[test]
+    fn focus_ring_gradient_segments_cover_each_side_exactly() {
+        // The second is too short for 64 segments a side.
+        for (size, scale) in [((301, 199), 1.25), ((30, 21), 1.0)] {
+            let view = View {
+                offset: (0, 0),
+                scale,
+            };
+            let rect = Rectangle::new((100, 50).into(), size.into());
+            let solids = ring_elements(rect, 4, RED, None, view);
+            let segments = red_to_blue(180, size, view);
+            assert_eq!(solids.len(), 4);
+            assert!(segments.len() > 4 && segments.len() <= 4 * 64);
+            let area = |elements: &[SolidColorRenderElement]| -> i32 {
+                elements
+                    .iter()
+                    .map(|element| element.geometry(1.0.into()).size)
+                    .map(|size| size.w * size.h)
+                    .sum()
+            };
+            assert_eq!(area(&segments), area(&solids));
+            for solid in &solids {
+                let side = solid.geometry(1.0.into());
+                for x in side.loc.x..side.loc.x + side.size.w {
+                    for y in side.loc.y..side.loc.y + side.size.h {
+                        at(&segments, x, y);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A segment can keep its place while its colour changes, so a new
+    /// gradient or logical size needs a new commit; a redraw, a move or
+    /// another output's scale must not damage the ring.
+    #[test]
+    fn focus_ring_gradient_damages_only_what_changes() {
+        let commit = |elements: Vec<SolidColorRenderElement>| {
+            let commit = elements[0].current_commit();
+            assert!(elements.iter().all(|e| e.current_commit() == commit));
+            commit
+        };
+        let size = (300, 200);
+        let first = red_to_blue(180, size, VIEW);
+        let still = red_to_blue(180, size, VIEW);
+        assert!(first.iter().zip(&still).all(|(a, b)| a.id() == b.id()));
+        let ids: std::collections::HashSet<_> = first.iter().map(|e| e.id().clone()).collect();
+        assert_eq!(ids.len(), first.len(), "each segment has its own id");
+        let drawn = commit(first);
+        assert_eq!(commit(still), drawn);
+        let elsewhere = View {
+            offset: (40, 0),
+            scale: 1.5,
+        };
+        assert_eq!(commit(red_to_blue(180, size, elsewhere)), drawn);
+        let turned = commit(red_to_blue(90, size, VIEW));
+        assert_ne!(turned, drawn);
+        let resized = commit(red_to_blue(90, (300, 201), VIEW));
+        assert_ne!(resized, turned);
+        // Without a gradient a resize needs no commit: the solids move.
+        let plain = |size: (i32, i32)| {
+            let rect = Rectangle::new((100, 50).into(), size.into());
+            commit(ring_elements(rect, 4, [0.0; 3], None, VIEW))
+        };
+        let solid = plain(size);
+        assert_ne!(solid, resized);
+        assert_eq!(plain((300, 201)), solid);
+    }
+
+    #[test]
+    fn focus_ring_gradient_follows_the_ring_state() {
+        let ring = FocusRing::from_keys(4, "", "", "").with_gradients(
+            "#ff0000 #ff0000",
+            "#00ff00 #00ff00",
+            "#0000ff #0000ff",
+        );
+        let color = |ring, active, urgent| at(&draw(ring, active, urgent), 192, 92);
+        assert_eq!(color(ring, true, false), Color32F::new(1.0, 0.0, 0.0, 1.0));
+        assert_eq!(color(ring, false, false), Color32F::new(0.0, 1.0, 0.0, 1.0));
+        assert_eq!(color(ring, true, true), Color32F::new(0.0, 0.0, 1.0, 1.0));
+        assert_eq!(color(ring, false, true), Color32F::new(0.0, 0.0, 1.0, 1.0));
+        // A state without a gradient keeps its colour.
+        let only_active = FocusRing::default().with_gradients("#ff0000 #0000ff", "", "");
+        assert_eq!(draw(only_active, false, false).len(), 4);
+        assert!(draw(only_active, true, false).len() > 4);
     }
 
     #[test]

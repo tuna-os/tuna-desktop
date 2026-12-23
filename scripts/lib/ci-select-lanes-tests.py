@@ -390,6 +390,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-wm-gates"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_shell_gates.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_search_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lockdown_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
@@ -824,6 +825,15 @@ class Selection(unittest.TestCase):
                 lanes = pr(f"crates/compositor/src/drm/{name}.rs", run=run)
                 self.assertIn("drm-smoke", lanes, (name, run))
                 self.assertIn("hotplug", lanes, (name, run))
+
+    def test_touchscreen_gestures_always_run_drm_smoke(self):
+        # P-DS-04, #2013: only drm-smoke's uinput touchscreen drives the
+        # stage gestures (D-TOUCH-CANCEL, D-TOUCH-STRIP).
+        for path in ("touch_gesture.rs", "runtime/touch.rs"):
+            for run in range(len(m.ROTATION)):
+                lanes = pr(f"crates/compositor/src/{path}", run=run)
+                self.assertIn("drm-smoke", lanes, (path, run))
+                self.assertTrue(set(m.CORE) <= set(lanes), (path, run))
 
     def test_touchpad_gestures_always_run_drm_smoke(self):
         # P-IN-02: D-TOUCHPAD-SWIPE is the only real-libinput proof of the
