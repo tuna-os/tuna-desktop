@@ -182,6 +182,7 @@ mod performance_trace;
 pub mod pointer_aids;
 mod pointer_grab;
 pub mod popup;
+pub mod popup_focus;
 pub mod power_save;
 pub mod privacy_screen;
 #[cfg(feature = "drm")]
@@ -359,6 +360,8 @@ pub struct State {
     /// Set when the last grabbed popup went away, so the manager hands
     /// keyboard focus back to the focused window on its next reconcile.
     pub(crate) popup_refocus: bool,
+    /// Leaves owed to the panel after its menus closed ([`popup_focus`]).
+    panel_leaves: popup_focus::PanelLeaves,
     /// Touch points delivered to a client and still down, by slot: the
     /// `wl_touch.down` serial, its surface and where it touched, so a
     /// header-bar drag begun by touch can start a move (Mutter's
@@ -834,6 +837,7 @@ impl XdgShellHandler for State {
         }
         let target = surface.wl_surface().clone();
         self.popup_grab.push(surface);
+        self.note_popup_grab_layer();
         // A new grab supersedes a pending hand-back from a popup that
         // closed earlier in the same tick (menu to menu on the panel).
         self.popup_refocus = false;
@@ -1627,6 +1631,7 @@ impl State {
             popup_grab: Vec::new(),
             lock_focus_surface: None,
             popup_refocus: false,
+            panel_leaves: popup_focus::PanelLeaves::default(),
             touch_presses: std::collections::HashMap::new(),
             held_focus: None,
             window_origins: std::collections::HashMap::new(),

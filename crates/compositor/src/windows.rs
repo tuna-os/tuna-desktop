@@ -3262,7 +3262,9 @@ impl WindowManager {
         let unlock_refocus = std::mem::take(&mut self.unlock_pointer_refocus) && !grabbed;
         if popup_refocus {
             self.restore_keyboard_owner(state);
+            state.owe_panel_leave(std::time::Instant::now());
         }
+        state.send_panel_leaves(std::time::Instant::now());
         // The grab (or the lock) held pointer focus wherever the pointer
         // went: re-deliver it where the pointer is now, so the surface it
         // left hears the leave (a panel button drops its hover).
