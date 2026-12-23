@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remains: genuine physical touchpad hardware (the emulated clickpad is libinput-real but not a physical sensor); the paired GNOME 51 swipe capture is scripted (`tests/gnome-reference/swipe-motion.js`, synthetic events into GNOME's own swipe trackers, run by `.github/workflows/gnome-motion-reference.yml`) but not yet recorded or compared; under RTL the app grid row's mirroring is unit-tested only; pinch and hold are proven on the emulated clickpad only, and their effect in real applications (zoom in Image Viewer or a browser, GTK's hold stopping a kinetic scroll) is unmeasured; owner #593
+**Owner:** Remains: genuine physical touchpad hardware (the emulated clickpad is libinput-real but not a physical sensor); the paired GNOME 51 swipe capture compares synthetic events' held progress, release target and duration, not pixels or a physical touchpad's events; under RTL the app grid row's mirroring is unit-tested only; pinch and hold are proven on the emulated clickpad only, and their effect in real applications (zoom in Image Viewer or a browser, GTK's hold stopping a kinetic scroll) is unmeasured; owner #593
 
 **Tests:**
 
@@ -24,6 +24,8 @@
 - proof:G-SWIPE-REDUCED-MOTION
 - proof:G-SWIPE-FOLLOW
 - proof:G-SWIPE-VELOCITY
+- proof:G-SWIPE-GNOME51
+- cargo:a_swipe_matches_the_gnome_51_capture
 - cargo:a_swipe_follows_the_fingers_then_finishes_on_its_velocity
 - cargo:a_flick_completes_faster_than_a_drag
 - cargo:velocity_is_the_last_150_ms_of_travel
@@ -55,6 +57,8 @@ three-finger swipe up/down toggles the overview, sideways switches workspace;
 other swipes, and every pinch and hold, reach apps;
 the overview follows a vertical three-finger swipe and settles where GNOME's swipe tracker projects the release, finishing with an out-cubic whose duration follows the fingers' velocity.
 While a swipe holds the overview part-way, the window clones keep window stacking order (workspace.js `syncStacking`), so the focused window stays over the windows below it: OV-SWIPE-STACK holds a swipe at progress 0, 0.1 and 0.5 over a focused linux-dmabuf window opened before the window under it and eases a slow release back to the same desktop (#1512).
+Four swipes are paired with a GNOME 51 capture (`tests/gnome-reference/swipe-motion-reference.json`, recorded by `.github/workflows/gnome-motion-reference.yml`): a slow one and a flick on each axis, as synthetic events handed to GNOME's own swipe trackers (`swipe-motion.js`), not libinput.
+G-SWIPE-GNOME51 replays the same events through the nested session's gesture handler and `a_swipe_matches_the_gnome_51_capture` through the trackers: held progress within 0.001, the same release target and settled state, the release duration within 1 ms, and in the unit test the strip's offset within 1 px of GNOME's on a 1280 px monitor. No pixels are paired.
 Real libinput (proof:D-TOUCHPAD-SWIPE, drm-smoke on vkms): a uinput Synaptics TM3053-004 clickpad (the rmi4 driver's capabilities, libinput's litest-device-synaptics-rmi4.c) whose kernel-timestamped finger motion libinput classifies as a touchpad and turns into GESTURE_SWIPE events.
 Through it, three fingers up hold the overview part way (0.42, then 0.77) and open it eased;
 down closes it;

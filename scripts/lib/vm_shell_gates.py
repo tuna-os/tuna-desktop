@@ -70,6 +70,10 @@ checking the same user-visible claim on the real Marlin session:
                                  left edges, Super+drag moves it without the
                                  client, and the screen edges show GNOME's tile
                                  preview and tile or maximize on drop
+  V-ACCENT-COLOR      P-ST-11    accent-color blue, red and blue again recolours
+                                 the tile preview a held left-edge drag shows,
+                                 live, and leaves the desktop beside it alone;
+                                 the accent and the window are put back
   V-A11Y-TREE         P-A11Y-01  the shell's AT-SPI tree at the panel, the
                                  overview and quick settings has the nested
                                  goldens' (tests/a11y/*.txt) frames, controls
@@ -95,12 +99,13 @@ import time
 import uuid
 from pathlib import Path
 
-from vm_desktop_gates import (GateError, Gates, HEIGHT, WIDTH, contains, fixture_window, inside, primary_output,
-                              top_bar, work_area)
+from vm_desktop_gates import (GateError, Gates, HEIGHT, REPAINT_SECONDS, WIDTH, clear_point, contains, fixture_window,
+                              inside, near_color, primary_output, top_bar, work_area)
 from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
-         "V-CAPTIVE-PORTAL", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-A11Y-TREE")
+         "V-CAPTIVE-PORTAL", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-ACCENT-COLOR",
+         "V-A11Y-TREE")
 
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
@@ -488,6 +493,30 @@ def resize_problems(before, after, grow, origin_shift=(0, 0)):
         if abs(got - origin_shift[axis]) > 2:
             problems.append(f"{name} moved {got}, not {origin_shift[axis]}")
     return problems
+
+
+def accent_preview_problems(name, blue, seen):
+    """The tile preview under accent `name`, against its first, blue frame. It
+    draws the accent at half opacity, so red #e62d42 for blue #3584e4 is +88
+    red and -81 blue whatever is under it (the nested G-ACCENT-COLOR)."""
+    if name == "red":
+        good = seen[0] - blue[0] >= 60 and blue[2] - seen[2] >= 60
+    else:
+        good = near_color(seen, blue, 6)
+    return [] if good else [f"accent-color {name} left the held tile preview at {seen}; its blue frame was {blue}"]
+
+
+def accent_desktop_problems(first, seen):
+    return [] if near_color(seen, first, 6) else [f"the desktop beside the preview went from {first} to {seen}"]
+
+
+def accent_points(scene, preview):
+    """A point of the tile preview clear of the dragged window, and a desktop
+    point outside it."""
+    x, y, w, h = preview
+    rows = range(y + h - 20, y + 20, -10)
+    return {"preview": clear_point(scene, range(x + w - 40, x + 40, -20), rows),
+            "desktop": clear_point(scene, range(WIDTH - 20, x + w + 40, -20), rows)}
 
 
 def shadow_problems(surface, rect):
@@ -1591,6 +1620,87 @@ class ShellGates(Gates):
                 "client, the left and top screen edges show the tile preview and tile or maximize on drop, and leaving "
                 "the edge cancels it (shell-gates/move-resize.json)")
 
+    # ---- V-ACCENT-COLOR ---------------------------------------------------
+    def accent_color(self):
+        """The maximized bystander leaves no desktop to compare with, so the
+        main window is carried to the empty workspace after it and back."""
+        original = self.guest("gates-appearance", "get")["accent-color"]
+        value = self.focus_main()
+        _, window = self.main(value)
+        ident, rect, home = window["id"], window["rect"], value["scene"]["active_workspace"]
+        spaces = list(value["scene"]["workspaces"] or [])
+        left, _ = half_rects(work_area(value["scene"]))
+        origin = (rect[0] + 30, rect[1] + 22)
+        evidence = {"original": original}
+
+        def previewed(v):
+            return (v["scene"].get("tile_preview") or {}).get("rect") == left
+
+        def recolour(name, label, blue):
+            self.set_appearance(accent_color=name)
+            deadline = time.monotonic() + REPAINT_SECONDS
+            while True:
+                seen = evidence[label] = self.pixels(f"accent-{label}", evidence["points"])
+                problems = accent_desktop_problems(blue["desktop"], seen["desktop"])
+                if problems:
+                    raise GateError("; ".join(problems))
+                problems = accent_preview_problems(name, blue["preview"], seen["preview"])
+                if not problems:
+                    return
+                if time.monotonic() >= deadline:
+                    raise GateError("; ".join(problems))
+                time.sleep(0.3)
+
+        def held():
+            try:
+                self.wait(previewed, 5, f"no tile preview {left}")
+                time.sleep(1)  # the preview eases in over 200 ms
+                evidence["points"] = accent_points(self.state()["scene"], left)
+                blue = evidence["blue"] = self.pixels("accent-blue", evidence["points"])
+                recolour("red", "red", blue)
+                recolour("blue", "blue-again", blue)
+                if not previewed(self.state()):
+                    raise GateError("the tile preview went while the accent changed")
+            finally:
+                # Off the edge again, so that the drop tiles nothing.
+                self.move(*origin)
+                time.sleep(0.5)
+        try:
+            self.set_appearance(accent_color="blue")
+            self.qmp.keys("meta_l", "shift", "pgdn")
+            self.wait(lambda v: v["scene"]["active_workspace"] == home + 1 and v["scene"]["focused"] == ident
+                      and self.main(v)[1].get("workspace") == home + 1, 10,
+                      f"Super+Shift+PageDown did not carry the main window to workspace {home + 1}")
+            self.popup_gone()
+            time.sleep(1)  # the switch's slide
+            self.drag(origin, (1, origin[1] + 40), during=held)
+        finally:
+            self.save("accent-color.json", evidence)
+            self.unwind(lambda: self.button(False), lambda: self.set_appearance(accent_color=original),
+                        lambda: self.return_window(ident, rect), lambda: self.put_back(ident, home))
+        self.wait(lambda v: v["scene"]["active_workspace"] == home and list(v["scene"]["workspaces"] or []) == spaces
+                  and self.main(v)[1].get("workspace") == home and near(self.main(v)[1]["rect"], rect), 10,
+                  f"the main window did not end at {rect} on workspace {home}")
+        return ("accent-color recolours the tile preview of a held left-edge drag from blue to red and back live on "
+                "the installed framebuffer; the desktop beside it does not change (shell-gates/accent-*.png, "
+                "accent-color.json)")
+
+    def return_window(self, ident, rect):
+        """The focused window back at `rect`: Super+Down out of a tile, then a
+        Super+drag, which moves a window by exactly the pointer's travel."""
+        current = window_of(self.state()["scene"], ident)["rect"]
+        if near(current, rect):
+            return
+        if not near(current[2:], rect[2:]):
+            self.qmp.keys("meta_l", "down")
+            time.sleep(1.0)
+            current = window_of(self.state()["scene"], ident)["rect"]
+        # A point on screen both before and after the move.
+        start = [max(low + 60, min(centre, high - 60)) for centre, low, high in (
+            (current[0] + current[2] // 2, max(0, current[0]), min(WIDTH, current[0] + current[2])),
+            (current[1] + current[3] // 2, max(0, current[1]), min(HEIGHT, current[1] + current[3])))]
+        self.drag(start, (start[0] + rect[0] - current[0], start[1] + rect[1] - current[1]), keys=("meta_l",))
+
     # ---- V-OVERVIEW-FOCUS -------------------------------------------------
     def overview_focus(self):
         problems = []
@@ -1839,7 +1949,7 @@ ShellGates.report_only = _report_only
 
 
 def run(qmp, agent, out, record, read_ppm):
-    """All ten gates; each records pass or fail on its own. Raises only when
+    """Every gate; each records pass or fail on its own. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
     window baseline changed."""
     gates = ShellGates(qmp, agent, out, record, read_ppm)
@@ -1859,6 +1969,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-TILING-KEYS", gates.tiling)
         gates.gate("V-WORKSPACE-KEYS", gates.workspaces)
         gates.gate("V-WINDOW-MOVE-RESIZE", gates.move_resize)
+        gates.gate("V-ACCENT-COLOR", gates.accent_color)
         gates.gate("V-OVERVIEW-FOCUS", gates.overview_focus)
         gates.gate("V-OVERVIEW-PICKER", gates.picker)
         gates.gate("V-APP-GRID", gates.app_grid)

@@ -229,6 +229,9 @@ before decoding.
   (`MAX_WEB_LOGIN_LABEL_LEN`, `MAX_WEB_LOGIN_URL_LEN`, `MAX_AUTH_TEXT_LEN`,
   an http or https URL); decoding refuses anything else, and `Debug` never
   shows its texts (#366).
+- Power off monitors (0.93): `CommandKind::PowerOffMonitors` (peers >=93)
+  turns the displays off until the next input
+  (`org.tuna.shell.keybindings power-off-monitors`, #2031).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
