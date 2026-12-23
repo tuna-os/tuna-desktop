@@ -634,6 +634,8 @@
 #   G-GSD-MPRIS    XF86AudioPlay reaches an MPRIS player as PlayPause
 #   G-GSD-LAUNCHER XF86WWW launches the default x-scheme-handler/http app
 #   G-GSD-NATIVE-RESUME with gsd-media-keys gone the native bindings return
+#   G-MEDIA-BALANCE the native amplification clamp and volume key keep an
+#                  unbalanced PipeWire null sink's channel ratio
 #   G-KEYBINDINGS  GNOME Shell's keys: Super+S quick settings, Super+V the
 #                  date menu, Super+A the app grid (and back)
 #   G-PANEL-FOCUS  Ctrl+Alt+Tab focuses the top bar (switch-panels):
@@ -895,13 +897,16 @@
 #                    (#2027)
 #   G-SCROLL-FOCUS-RING focus-ring-width and focus-ring-active-color restyle
 #                    the 'ring' indicator live (#2027)
+#   G-SCROLL-FOCUS-RING-GRADIENT focus-ring-active-gradient colours the ring
+#                    from its top to its bottom live (#2027)
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
 #                    Super+Shift+T and the Window Layout tile write it
-#   G-QS-WINDOW-LAYOUT the Window Layout tile's menu picks Mosaic, and
-#                    pressing the tile switches between Windowed and the
-#                    last other layout (#2016)
+#   G-QS-WINDOW-LAYOUT the Window Layout tile's menu picks Mosaic and
+#                    opens its settings page (#2017), and pressing
+#                    the tile switches between Windowed and the last
+#                    other layout (#2016)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
@@ -2241,8 +2246,14 @@ SOURCE_CALLS="$ARTIFACTS/source-default-calls"
 MIC_FILE="$ARTIFACTS/mic-volume"
 echo 0.50 >"$MIC_FILE"
 RECORDING_FILE="$ARTIFACTS/recording"
+# While this file exists the wpctl and pw-cli stand-ins hand over to the real
+# tools, so the shell drives the proof's private PipeWire (G-MEDIA-BALANCE).
+REAL_AUDIO="$ARTIFACTS/real-audio"
+WPCTL_REAL="$(command -v wpctl || true)"
+PW_CLI_REAL="$(command -v pw-cli || true)"
 cat >"$ARTIFACTS/bin/wpctl" <<WPCTL
 #!/bin/sh
+[ ! -e "$REAL_AUDIO" ] || exec "$WPCTL_REAL" "\$@"
 if [ -f "$ARTIFACTS/media-diagnostics-enabled" ]; then
     "$PY" "$ROOT/scripts/lib/media-causal-trace.py" "$ARTIFACTS" wpctl-enter "\$$" "\$@" || exit 125
 fi
@@ -2287,15 +2298,8 @@ fi
 WPCTL
 # Only audio monitoring uses the event fixture. Capture revocation must inspect
 # actual PipeWire nodes with the installed one-shot tool, never the endless FIFO.
+# G-GSD-* in scripts/lib/tuna-gtk-shell-proof-part-3.sh also use the real tools.
 PW_DUMP_REAL="$(command -v pw-dump || true)"
-# G-GSD-* drive a real PipeWire beside the shell's stand-ins. WPCTL_REAL
-# and PW_CLI_REAL are read by those sections, which live in the sourced
-# scripts/lib/tuna-gtk-shell-proof-part-3.sh. shellcheck analyses this file
-# on its own, so the no-op reads below mark both as used.
-WPCTL_REAL="$(command -v wpctl || true)"
-: "$WPCTL_REAL"
-PW_CLI_REAL="$(command -v pw-cli || true)"
-: "$PW_CLI_REAL"
 cat >"$ARTIFACTS/bin/pw-dump" <<PW_DUMP
 #!/bin/sh
 for arg do
@@ -2308,6 +2312,7 @@ exec "$PW_DUMP_REAL" "\$@"
 PW_DUMP
 cat >"$ARTIFACTS/bin/pw-cli" <<PW_CLI
 #!/bin/sh
+[ ! -e "$REAL_AUDIO" ] || exec "$PW_CLI_REAL" "\$@"
 printf '%s\\n' "\$*" >>"$ARTIFACTS/audio-route-calls"
 case "\$*" in
     'set-param 40 Route { index: 2, device: 0, save: true }') echo 2 >"$ARTIFACTS/audio-route" ;;

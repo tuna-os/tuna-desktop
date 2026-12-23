@@ -5204,7 +5204,17 @@ fn focus_ring_color_follows_the_settings_and_the_keyboard() {
     let mut f = three_windows();
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
-    let ring = FocusRing::from_keys(8, "#ff0000", "#00ff00", "#0000ff");
+    let ring = FocusRing::from_keys(8, "#ff0000", "#00ff00", "#0000ff").with_gradients(
+        "#ff0000 #0000ff",
+        "#00ff00 #0000ff 90",
+        "",
+    );
+    let angle = |f: &ThreeFixture| {
+        f.manager
+            .focus_ring_gradient(&f.comp.state)
+            .map(|gradient| gradient.angle)
+    };
+    assert_eq!(angle(&f), None);
     assert_eq!(
         f.manager.focus_ring_color(&f.comp.state),
         Some(FocusRing::default().active)
@@ -5215,6 +5225,7 @@ fn focus_ring_color_follows_the_settings_and_the_keyboard() {
         f.manager.focus_ring_color(&f.comp.state),
         Some([1.0, 0.0, 0.0])
     );
+    assert_eq!(angle(&f), Some(180));
 
     let (conn, mut queue, mut client, surface, layer) = shell_layer(
         &mut f.comp,
@@ -5227,6 +5238,7 @@ fn focus_ring_color_follows_the_settings_and_the_keyboard() {
         f.manager.focus_ring_color(&f.comp.state),
         Some([0.0, 1.0, 0.0])
     );
+    assert_eq!(angle(&f), Some(90));
 
     set_layer_keyboard(
         &mut f.comp,
