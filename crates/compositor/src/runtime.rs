@@ -3841,11 +3841,17 @@ impl Runtime {
             "strip_swipe_fingers": self.strip_swipe_fingers.count(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
-            // the selection reaches 10px past it).
+            // the selection reaches `selection_style.size` past it).
             "focus_indicator": match self.manager.focus_indicator() {
                 crate::windows::FocusIndicator::PaperWm => "paperwm",
                 crate::windows::FocusIndicator::Ring => "ring",
                 crate::windows::FocusIndicator::None => "none",
+            },
+            // The selection's keys (#2027): `radius` is -1 when it follows
+            // the window's corners.
+            "selection_style": {
+                "size": self.manager.selection_style().size,
+                "radius": self.manager.selection_style().radius,
             },
             // The ring's width and its colour now (#2027), drawn only when
             // it is the indicator.
@@ -8776,6 +8782,7 @@ impl Runtime {
                 ));
             let look = (
                 self.manager.focus_indicator(),
+                self.manager.selection_style(),
                 self.manager.focus_ring(),
                 self.manager.high_contrast(),
             );
@@ -8786,6 +8793,13 @@ impl Runtime {
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(
                         &strip.focus_indicator,
                     ));
+                self.manager.set_selection_style(
+                    strip
+                        .selection_style
+                        .as_ref()
+                        .map(crate::windows::SelectionStyle::from)
+                        .unwrap_or_default(),
+                );
                 self.manager.set_focus_ring(
                     strip
                         .focus_ring
@@ -8888,6 +8902,7 @@ impl Runtime {
             if look
                 != (
                     self.manager.focus_indicator(),
+                    self.manager.selection_style(),
                     self.manager.focus_ring(),
                     self.manager.high_contrast(),
                 )
@@ -11305,9 +11320,16 @@ fn focus_ring_elements(
         return Vec::new();
     }
     match manager.focus_indicator() {
-        crate::windows::FocusIndicator::PaperWm => {
-            selection_elements(manager, view, accent, manager.high_contrast())
-        }
+        crate::windows::FocusIndicator::PaperWm => match manager.selection_rect() {
+            Some(rect) => selection_elements(
+                rect,
+                manager.selection_style(),
+                accent,
+                manager.high_contrast(),
+                view,
+            ),
+            None => Vec::new(),
+        },
         crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, view),
         crate::windows::FocusIndicator::None => Vec::new(),
     }
@@ -11421,21 +11443,23 @@ mod tab_indicator_tests {
 
 /// PaperWM's selection ([`crate::focus_selection`]): the accent, half
 /// opaque with a soft edge (opaque with a plain edge in high contrast),
-/// as a rounded rectangle 10px outside the focused window, concentric
-/// with its 15px corners.
+/// as a rounded rectangle around `rect`, the focused window, in the size
+/// and corner radius of `style`.
 fn selection_elements(
-    manager: &WindowManager,
-    view: View,
+    rect: Rectangle<i32, Logical>,
+    style: crate::windows::SelectionStyle,
     accent: [f32; 3],
     high_contrast: bool,
+    view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
-    use crate::focus_selection::{pieces, FEATHER, OPACITY, PROTRUSION, WINDOW_RADIUS};
+    use crate::focus_selection::{pieces, FEATHER, OPACITY};
     use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::element::Id;
-    let Some(rect) = manager.selection_rect() else {
+    use smithay::backend::renderer::utils::CommitCounter;
+    let p = style.size;
+    if p <= 0 {
         return Vec::new();
-    };
-    let p = PROTRUSION;
+    }
     let outer = Rectangle::from_extremities(
         view.physical(f64::from(rect.loc.x - p), f64::from(rect.loc.y - p)),
         view.physical(
@@ -11443,17 +11467,31 @@ fn selection_elements(
             f64::from(rect.loc.y + rect.size.h + p),
         ),
     );
-    let radius = (WINDOW_RADIUS + f64::from(p)) * view.scale;
+    let radius = style.outer_radius() * view.scale;
     let (ramp, opacity) = if high_contrast {
         (1.0, 1.0)
     } else {
         (1.0 + FEATHER * view.scale, OPACITY)
     };
     let [r, g, b] = accent;
-    // Stable ids per piece index keep damage tracking quiet at rest.
+    // Stable ids per piece index keep damage tracking quiet at rest. A new
+    // look can leave a piece in place with another colour or coverage, so
+    // it damages the selection through a new commit.
+    type Look = (crate::windows::SelectionStyle, [f32; 3], f32);
     thread_local! {
         static IDS: std::cell::RefCell<Vec<Id>> = const { std::cell::RefCell::new(Vec::new()) };
+        static LAST: std::cell::RefCell<(CommitCounter, Option<Look>)> =
+            std::cell::RefCell::new((CommitCounter::default(), None));
     }
+    let commit = LAST.with(|last| {
+        let (commit, last) = &mut *last.borrow_mut();
+        let look = Some((style, accent, opacity));
+        if *last != look {
+            *last = look;
+            commit.increment();
+        }
+        *commit
+    });
     let pieces = pieces(outer, radius, ramp);
     IDS.with(|ids| {
         let mut ids = ids.borrow_mut();
@@ -11469,13 +11507,126 @@ fn selection_elements(
                 SolidColorRenderElement::new(
                     id.clone(),
                     geo,
-                    0usize,
+                    commit,
                     Color32F::new(r * a, g * a, b * a, a),
                     Kind::Unspecified,
                 )
             })
             .collect()
     })
+}
+
+#[cfg(test)]
+mod selection_style_tests {
+    use super::*;
+    use crate::windows::SelectionStyle;
+    use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+    use smithay::backend::renderer::element::Element;
+    use smithay::utils::Physical;
+
+    const VIEW: View = View {
+        offset: (0, 0),
+        scale: 1.0,
+    };
+    const ACCENT: [f32; 3] = [0.2, 0.4, 0.8];
+
+    fn draw(style: SelectionStyle) -> Vec<SolidColorRenderElement> {
+        let rect = Rectangle::new((100, 50).into(), (300, 200).into());
+        selection_elements(rect, style, ACCENT, false, VIEW)
+    }
+
+    /// The rectangle all the pieces fill.
+    fn extents(elements: &[SolidColorRenderElement]) -> Option<Rectangle<i32, Physical>> {
+        elements
+            .iter()
+            .map(|element| element.geometry(1.0.into()))
+            .reduce(|all, geo| all.merge(geo))
+    }
+
+    /// The opacity drawn at one pixel.
+    fn alpha(elements: &[SolidColorRenderElement], x: i32, y: i32) -> f32 {
+        elements
+            .iter()
+            .find(|element| element.geometry(1.0.into()).contains((x, y)))
+            .map_or(0.0, |element| element.color().a())
+    }
+
+    #[test]
+    fn selection_size_changes_the_drawn_extents() {
+        let sized = |size| {
+            extents(&draw(SelectionStyle {
+                size,
+                ..SelectionStyle::default()
+            }))
+        };
+        // By default 10px past the window, with 25px corners.
+        assert_eq!(SelectionStyle::default().outer_radius(), 25.0);
+        assert_eq!(
+            extents(&draw(SelectionStyle::default())),
+            Some(Rectangle::new((90, 40).into(), (320, 220).into()))
+        );
+        assert_eq!(
+            sized(14),
+            Some(Rectangle::new((86, 36).into(), (328, 228).into()))
+        );
+        assert_eq!(sized(0), None);
+    }
+
+    #[test]
+    fn selection_radius_shapes_the_drawn_corner() {
+        let square = SelectionStyle {
+            radius: 0,
+            ..SelectionStyle::default()
+        };
+        let explicit = SelectionStyle {
+            radius: 25,
+            ..SelectionStyle::default()
+        };
+        // 5px inside the outer corner at (90, 40).
+        assert_eq!(alpha(&draw(SelectionStyle::default()), 95, 45), 0.0);
+        assert_eq!(alpha(&draw(explicit), 95, 45), 0.0);
+        assert_eq!(alpha(&draw(square), 95, 45), 0.5);
+    }
+
+    /// A piece can keep its place while its colour or coverage changes, so
+    /// only a new commit repaints it.
+    #[test]
+    fn a_new_selection_style_damages_the_drawn_selection() {
+        let rect = Rectangle::new((100, 50).into(), (300, 200).into());
+        let commit = |style, accent, high_contrast| {
+            let elements = selection_elements(rect, style, accent, high_contrast, VIEW);
+            let commit = elements[0].current_commit();
+            assert!(elements.iter().all(|e| e.current_commit() == commit));
+            commit
+        };
+        let default = SelectionStyle::default();
+        let wide = SelectionStyle {
+            size: 14,
+            ..default
+        };
+        let square = SelectionStyle { radius: 0, ..wide };
+        let red = [1.0, 0.0, 0.0];
+        let mut last = commit(default, ACCENT, false);
+        for (style, accent, high_contrast) in [
+            (wide, ACCENT, false),
+            (square, ACCENT, false),
+            (square, red, false),
+            (square, red, true),
+        ] {
+            let changed = commit(style, accent, high_contrast);
+            assert_ne!(changed, last, "{style:?} {accent:?} {high_contrast}");
+            assert_eq!(commit(style, accent, high_contrast), changed);
+            last = changed;
+        }
+    }
+
+    #[test]
+    fn selection_keys_clamp_to_their_ranges() {
+        let style = |size, radius| SelectionStyle { size, radius };
+        assert_eq!(SelectionStyle::from_keys(10, -1), SelectionStyle::default());
+        assert_eq!(SelectionStyle::from_keys(-3, -9), style(0, -1));
+        assert_eq!(SelectionStyle::from_keys(500, 500), style(64, 128));
+    }
 }
 
 /// niri's focus ring in scroll mode, around the focused column, in the
