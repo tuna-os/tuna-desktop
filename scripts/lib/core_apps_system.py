@@ -228,14 +228,58 @@ def _entries_seen(expired):
             f"{[len(n.get('text') or '') for n in entries]}; focused: " + (", ".join(focused) or "nothing"))
 
 
-def _reopen_search(desktop, actor, empty):
+class _SearchBarStuck(RuntimeError):
+    """One stage of reopening System Monitor's search bar did not settle."""
+
+    def __init__(self, stage, observation, seen=""):
+        super().__init__(stage + (": " + seen if seen else ""))
+        self.stage, self.last_observation, self.seen = stage, observation, seen
+
+
+def _toggle_search(desktop, actor, label, stage, toggle, settled):
+    try:
+        toggle()
+        desktop.await_state(label, lambda: desktop.tree(actor), settled, timeout=10)
+    except TimeoutError as error:
+        raise _SearchBarStuck(stage + " wait expired", getattr(error, "last_observation", None),
+                              _entries_seen(error)) from error
+
+
+def _reopen_by_keyboard(desktop, actor, empty):
     """Close and reopen System Monitor's search bar: its Ctrl+F toggles the
     bar, and GTK clears the entry on close and focuses it on open."""
-    desktop.keys("ctrl", "f")
-    desktop.await_state("search-bar-closed", lambda: desktop.tree(actor),
-                        lambda tree: not _editable_entries(tree), timeout=10)
-    desktop.keys("ctrl", "f")
-    desktop.await_state("search-bar-reopened-empty", lambda: desktop.tree(actor), empty, timeout=10)
+    def press():
+        desktop.keys("ctrl", "f")
+    _toggle_search(desktop, actor, "search-bar-closed", "Ctrl+F close", press,
+                   lambda tree: not _editable_entries(tree))
+    _toggle_search(desktop, actor, "search-bar-reopened-empty", "Ctrl+F reopen", press, empty)
+
+
+def _reopen_by_pointer(desktop, actor, empty):
+    """The same through the header bar's Search toggle, which needs no
+    keyboard focus. A bar that is already closed takes one click."""
+    def click():
+        tree = desktop.tree(actor)
+        toggles = [n for n in _visible(tree) if n.get("role") == "toggle button"
+                   and n.get("name") == "Search" and n.get("sensitive")]
+        if len(toggles) != 1:
+            raise _SearchBarStuck(f"pointer found {len(toggles)} Search toggle buttons, expected one", tree)
+        desktop.click_path(actor, toggles[0]["path"])
+    if _editable_entries(desktop.tree(actor)):
+        _toggle_search(desktop, actor, "search-bar-pointer-closed", "pointer close", click,
+                       lambda tree: not _editable_entries(tree))
+    _toggle_search(desktop, actor, "search-bar-pointer-reopened-empty", "pointer reopen", click, empty)
+
+
+def _keyboard_facts(desktop, actor):
+    """What the compositor says of the window's keyboard, for a failure only."""
+    try:
+        focus = "yes" if _window_keyboard_focused(desktop, actor) else "no"
+    except Exception as error:
+        focus = "unknown (" + type(error).__name__ + ")"
+    scale = getattr(desktop, "scale", None)
+    return ("compositor reports actual_keyboard_focus for this window: " + focus
+            + ("" if scale is None else f"; display scale {scale:g}"))
 
 
 def _clear_entry(desktop, actor, node, reopen_search=False):
@@ -246,8 +290,9 @@ def _clear_entry(desktop, actor, node, reopen_search=False):
     # "tcsel5467e424tcsel5467e424". That cause is inferred, so the entry
     # must read empty before anything is typed. In run 51315164782 it never
     # did, probably because the click gave the entry no keyboard focus.
-    # `reopen_search` then reopens the search bar, once, and the caller types
-    # without another click.
+    # `reopen_search` then reopens the search bar, once by keyboard and, as
+    # Ctrl+F did not reach it either in run 51399409689, once by pointer; the
+    # caller types without another click.
     def empty(tree):
         entries = _editable_entries(tree)
         return len(entries) == 1 and entries[0].get("text") == ""
@@ -263,15 +308,22 @@ def _clear_entry(desktop, actor, node, reopen_search=False):
             return
         except TimeoutError as error:
             expired = error
-    message = "native entry could not be cleared before typing: " + _entries_seen(expired)
+    message, seen = "native entry could not be cleared before typing: ", _entries_seen(expired)
     if reopen_search:
-        try:
-            _reopen_search(desktop, actor, empty)
-            return
-        except TimeoutError as error:
-            expired = error
-            message += "; the search bar did not close and reopen empty: " + _entries_seen(error)
-    failure = RuntimeError(message)
+        stages = []
+        for reopen in (_reopen_by_keyboard, _reopen_by_pointer):
+            try:
+                reopen(desktop, actor, empty)
+                return
+            except _SearchBarStuck as error:
+                expired = error
+                stages.append(error)
+        # The leg report keeps 500 characters: each stage's name comes before
+        # what that stage saw.
+        message += ("the search bar did not close and reopen empty: " + ", ".join(error.stage for error in stages)
+                    + "; " + _keyboard_facts(desktop, actor) + "; first ")
+        seen += "".join("; then " + error.seen for error in stages if error.seen)
+    failure = RuntimeError(message + seen)
     # The leg's failure report can then say what was on screen.
     failure.last_observation = getattr(expired, "last_observation", None)
     raise failure from expired

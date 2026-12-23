@@ -168,16 +168,19 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_picker_locked', lambda lane, role, method: []), \
                 mock.patch.object(app.Lane, 'run_screen_size', lambda lane, multi: []), \
                 mock.patch.object(app.Lane, 'run_sandbox', lambda lane: []), \
+                mock.patch.object(app.Lane, 'run_transient', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_service_boundary', lambda lane: (['unmeasured'], {})), \
                 mock.patch.object(app.Lane, 'run_shortcuts', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
                 mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []), \
-                mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']):
+                mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']), \
+                mock.patch.object(app.Lane, 'run_ime', lambda lane: ['compose: no preedit']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
-        self.assertEqual(recorded[-3], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-2][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-1], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-4], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-3][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-2], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-1], ('V-IME', False, 'compose: no preedit'))
 
 
 class Choices(unittest.TestCase):
@@ -784,6 +787,173 @@ class Picker(unittest.TestCase):
                 self.assertIn(message, '; '.join(self.locked(broken)[0]))
 
 
+class ImeGuest:
+    """One GTK text field behind the installed IBus and the proof engine,
+    typed at through QMP. `broken` names one missing behaviour."""
+    LAYER = {'namespace': app.CANDIDATES_LAYER}
+
+    def __init__(self, broken=None):
+        self.broken, self.started, self.engine_on, self.held = broken, False, False, set()
+        self.rect, self.pointer, self.drag = [400, 300, 480, 160], [0, 0], None
+        self.text, self.buffer, self.leaked, self.clicked = '', '', '', []
+        self.caret, self.frames = None, []
+
+    # the engine and the field
+    def cursor(self):
+        if self.caret is None or self.broken != 'stale caret':
+            self.caret = [self.rect[0] + 20 + 8 * len(self.text + self.buffer), self.rect[1] + 60, 0, 18]
+        if self.broken == 'window-relative caret':
+            return [20, 60, 0, 18]
+        return self.caret
+
+    def popup(self):
+        if self.buffer != 'ni' or self.broken == 'no candidates':
+            return None
+        x, y, _, h = self.cursor()
+        off = 80 if self.broken == 'misplaced candidates' else 0
+        return {**self.LAYER, 'rect': [x - 6 + off, y + h, 120, 110]}
+
+    def commit(self, text):
+        self.text, self.buffer = self.text + text, ''
+
+    def keys(self, *names, hold_ms=80):
+        (name,) = names
+        if self.broken == 'bypassed':
+            self.text += name if len(name) == 1 else ''
+        elif len(name) == 1:
+            self.buffer += name
+        elif name == 'spc':
+            self.commit({'nihao': '你好'}[self.buffer])
+        elif name == 'f2':
+            seen = '|' + self.text + '|' + str(len(self.text))
+            self.text = (self.text if self.broken == 'no deletion' else self.text[:-1]) + seen
+
+    def cmd(self, command, **args):
+        event = args['events'][0]
+        if event['type'] == 'abs':
+            ax, ay = (e['data']['value'] for e in args['events'])
+            self.pointer = [ax * 1280 / 32767, ay * 800 / 32767]
+        elif event['type'] == 'key':
+            name, down = event['data']['key']['data'], event['data']['down']
+            (self.held.add if down else self.held.discard)(name)
+        elif event['data']['down']:
+            self.drag = list(self.pointer) if 'meta_l' in self.held else None
+            self.click()
+        elif self.drag is not None:
+            if self.broken != 'unmovable':
+                self.rect[0] += round(self.pointer[0] - self.drag[0])
+                self.rect[1] += round(self.pointer[1] - self.drag[1])
+            self.drag = None
+
+    def click(self):
+        popup = self.popup()
+        if popup is None or not app.inside(self.pointer, popup['rect']) or self.broken == 'dead candidates':
+            return
+        row = int((self.pointer[1] - popup['rect'][1] - 10) // 30)
+        self.clicked.append([row, 1, 0])
+        self.commit('你尼泥'[row])
+
+    def frame(self, path):
+        self.frames.append(Path(path).name)
+
+    def state(self):
+        window = {'id': 7, 'rect': list(self.rect), 'x11_window_id': None}
+        popup = self.popup()
+        preedit = '' if self.broken == 'no preedit' else self.buffer
+        bytes_seen = self.broken == 'byte offsets'
+        at = len(self.text.encode() if bytes_seen else self.text)
+        return {'client': {'text': self.text, 'preedit': preedit}, 'window': window,
+                'scene': {'windows': [window], 'focused': 7, 'layers': [popup] if popup else [],
+                          'outputs': [{'name': 'Virtual-1', 'primary': True, 'rect': [0, 0, 1280, 800]}],
+                          'interactive_move_window': None},
+                'engine': {'surrounding': [self.text, at, at], 'cursor': list(self.cursor()),
+                           'clicked': list(self.clicked)}}
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-ime-start':
+            self.engine_on = True
+            if self.broken == 'no engine':
+                return {'app_error': 'RuntimeError: the proof engine did not become the global engine'}
+            self.started = True
+            identity = {name: {'uid': 1000, 'exe': exe, 'exe_uid': 0, 'exe_mode': 0o755, 'package': f'{package} 1-1'}
+                        for name, (exe, package) in app.IME_BINARIES.items()}
+            if self.broken == 'foreign daemon':
+                identity['daemon']['exe'] = '/usr/local/bin/ibus-daemon'
+            return {**self.state(), 'identity': identity, 'previous_engine': None}
+        if action == 'app-ime-state':
+            return self.state()
+        if action == 'app-ime-stop':
+            self.engine_on = self.started = False
+            return {'stopped': True, 'engine': 'xkb:us::eng'}
+        if action == 'app-scene':
+            return self.state()['scene']
+        if action == 'gates-a11y':
+            if self.popup() is None:
+                return {'nodes': []}
+            return {'nodes': [{'name': c, 'toplevel': app.CANDIDATES_TITLE, 'extents': [30, 10 + 30 * i, 60, 30]}
+                              for i, c in enumerate('你尼泥')]}
+        raise AssertionError(action)
+
+    def close(self):
+        pass
+
+
+class Ime(unittest.TestCase):
+    def drive(self, broken=None):
+        guest = ImeGuest(broken)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_ime()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/ime.json').read_text())
+        # The engine never outlives the gate, whatever failed.
+        self.assertFalse(guest.started or guest.engine_on)
+        return failures, evidence, guest
+
+    def test_the_installed_input_method_composes_in_a_gtk_field(self):
+        failures, evidence, guest = self.drive()
+        self.assertEqual(failures, [])
+        self.assertEqual(guest.text, '你|你好|2尼')
+        self.assertEqual(guest.clicked, [[1, 1, 0]])
+        self.assertEqual(guest.frames, ['ime-preedit.png', 'ime-candidates.png'])
+        self.assertEqual(guest.rect[:2], [400 + app.IME_MOVE[0], 300 + app.IME_MOVE[1]])
+        self.assertEqual(evidence['preedit']['client'], {'text': '', 'preedit': 'nihao'})
+
+    def test_each_missing_behaviour_fails(self):
+        for broken, message in (('no engine', 'global engine'), ('foreign daemon', 'not the installed'),
+                                ('bypassed', 'preedit'), ('no preedit', 'preedit'),
+                                ('byte offsets', 'surrounding'), ('no deletion', 'F2'),
+                                ('window-relative caret', 'outside the window'),
+                                ('unmovable', 'did not move'), ('stale caret', 'did not follow'),
+                                ('no candidates', 'candidate popup'),
+                                ('misplaced candidates', 'not under the text cursor'),
+                                ('dead candidates', 'clicking')):
+            with self.subTest(broken):
+                self.assertIn(message, '; '.join(self.drive(broken)[0]))
+
+    def test_the_guest_reads_the_engine_log_by_its_last_values(self):
+        probe = {'__name__': 'probe', '__file__': 'probe'}
+        source = Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane/tuna-vm-app-integration'
+        with mock.patch('pwd.getpwnam', return_value=mock.Mock(pw_uid=1000)):
+            exec(compile(source.read_text(), str(source), 'exec'), probe)
+        prefix = 'tuna-ibus-test-engine: '
+        log = ''.join(prefix + line + '\n' for line in (
+            'properties registered', 'ready', 'surrounding  0 0', 'cursor 1 2 0 18', 'surrounding 你 好 3 2',
+            'cursor -5 7 0 18', 'candidate clicked 1 1 0')) + prefix + 'cursor 9 9'
+        self.assertEqual(probe['ime_engine_events'](log), {
+            'ready': True, 'surrounding': ['你 好', 3, 2], 'cursor': [-5, 7, 0, 18], 'clicked': [[1, 1, 0]]})
+        self.assertEqual(probe['ime_engine_events'](''), {
+            'ready': False, 'surrounding': None, 'cursor': None, 'clicked': []})
+
+    def test_the_vm_image_ships_the_engine_and_not_an_ibus_of_its_own(self):
+        root = Path(__file__).resolve().parents[2]
+        layer = (root / 'packaging/marlin/vm-lane/Containerfile').read_text()
+        self.assertIn('COPY scripts/lib/tuna-ibus-test-engine.py /usr/libexec/tuna-ibus-test-engine\n', layer)
+        installs = [line for line in layer.splitlines() if 'pacman -S' in line]
+        self.assertTrue(installs)
+        self.assertFalse(any('ibus' in line for line in installs))
+
+
 class X11Guest:
     """One X11 and one Wayland app under a GNOME-like window manager, driven
     by the same QMP events as the VM. `broken` names one missing behaviour."""
@@ -1158,6 +1328,134 @@ class GlobalShortcuts(unittest.TestCase):
             bad = dict(good, provider=dict(good['provider'], **change))
             self.assertTrue(app.shortcut_identity_problems(bad), change)
         self.assertTrue(app.shortcut_identity_problems(dict(good, provider=None)))
+
+
+class TransientGuest:
+    """A guest with the two Flatpaks of V-INTROSPECT-TRANSIENT.
+
+    Its portal backend caches the app state as xdg-desktop-portal-gnome 51's
+    background.c does: it asks Introspect again only when the running apps
+    change or it holds no state. Each fault breaks one rule."""
+    HOST, APP = 'org.tuna.VmSandboxHost', 'org.tuna.VmSandbox'
+
+    def __init__(self, fault=None):
+        self.fault, self.log = fault, []
+        self.clients, self.locked = set(), False
+        self.running, self.cache = {}, {}
+
+    def parented(self):
+        return {'dialog', 'host'} <= self.clients and self.fault != 'unparented'
+
+    def apps(self):
+        apps = {self.HOST: 1} if 'host' in self.clients else {}
+        if 'standalone' in self.clients and self.fault != 'standalone_missing':
+            apps[self.APP] = 1
+        if 'dialog' in self.clients and (self.fault == 'transient_listed' or 'host' not in self.clients):
+            if self.fault != 'orphan_missing':
+                apps[self.APP] = 2
+        return apps
+
+    def ask(self):
+        return None if self.locked and self.fault != 'locked_answers' else self.apps()
+
+    def sync(self):
+        """RunningApplicationsChanged, and the portal's handler for it."""
+        if self.apps() != self.running:
+            self.running = self.apps()
+            self.cache = self.ask()
+
+    def state(self):
+        if self.cache is None:
+            self.cache = self.ask()
+        return self.cache
+
+    def scene(self):
+        ids = {'host': 1, 'dialog': 2, 'standalone': 3}
+        return {'locked': self.locked, 'windows': [
+            {'id': ids[role], 'app_id': self.HOST if role == 'host' else self.APP,
+             'parent_window_id': 1 if role == 'dialog' and self.parented() else None}
+            for role in sorted(self.clients)]}
+
+    def run(self, action, *args, timeout=60):
+        self.log.append(action)
+        denied = app.DBUS_ERROR + 'AccessDenied'
+        if action == 'app-flatpak-host-install':
+            return {'installed': self.HOST}
+        if action == 'app-flatpak-host':
+            self.clients.add('host')
+        elif action == 'app-flatpak-host-handle':
+            return {'handle': 'handle-1' if 'host' in self.clients else None}
+        elif action == 'app-flatpak-dialog':
+            assert args == ('handle-1',), args
+            self.clients.add('dialog')
+        elif action == 'app-flatpak-sandboxed':
+            self.clients.add('standalone')
+        elif action == 'app-flatpak-stop':
+            self.clients.clear()
+        elif action.startswith('app-flatpak-stop-'):
+            self.clients.discard(action.removeprefix('app-flatpak-stop-'))
+        elif action in ('lock-session', 'unlock-session'):
+            self.locked = action == 'lock-session'
+        elif action == 'app-scene':
+            return self.scene()
+        elif action == 'app-background':
+            if self.state() is None:
+                return {'app_error': 'GetAppState failed'}
+            return {'raw': '', 'apps': dict(self.state())}
+        elif action == 'app-introspect-refusals':
+            return {'portal': None if self.state() is not None else app.PORTAL_REFUSED,
+                    'direct': {name: None if self.fault == 'direct_admitted' else denied
+                               for name in app.INTROSPECT_CALLS}}
+        else:
+            raise AssertionError(action)
+        self.sync()
+        return {}
+
+    def close(self):
+        pass
+
+
+class Transient(unittest.TestCase):
+    def play(self, fault=None):
+        guest = TransientGuest(fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_transient()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/introspect-transient.json').read_text())
+        # Whatever failed, nothing stays locked or running for the next gate.
+        self.assertFalse(guest.locked)
+        self.assertEqual(guest.clients, set())
+        return failures, evidence, guest
+
+    def test_a_dialog_only_app_is_absent_until_it_has_its_own_window(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual({step: evidence[step]['apps'] for step in
+                          ('transient_only', 'standalone', 'transient_again', 'orphaned')},
+                         {'transient_only': {guest.HOST: 1}, 'standalone': {guest.HOST: 1, guest.APP: 1},
+                          'transient_again': {guest.HOST: 1}, 'orphaned': {guest.APP: 2}})
+        self.assertEqual(evidence['locked_refusals']['portal'], app.PORTAL_REFUSED)
+        # The portal asks again only after the running apps change: the
+        # window must close inside the lock.
+        order = [guest.log.index(step) for step in ('lock-session', 'app-flatpak-stop-standalone', 'unlock-session')]
+        self.assertEqual(order, sorted(order))
+
+    def test_each_broken_rule_fails(self):
+        for fault, message in (('transient_listed', 'only a transient window'),
+                               ('unparented', 'never mapped as a child'),
+                               ('standalone_missing', 'standalone window'),
+                               ('locked_answers', 'while locked'),
+                               ('direct_admitted', 'was not denied'),
+                               ('orphan_missing', 'lost its parent')):
+            with self.subTest(fault=fault):
+                self.assertIn(message, '; '.join(self.play(fault)[0]))
+
+    def test_an_unanswered_control_is_not_a_denial(self):
+        good = {'portal': None, 'direct': dict.fromkeys(app.INTROSPECT_CALLS, app.DBUS_ERROR + 'AccessDenied')}
+        self.assertEqual(app.refusal_problems('unlocked', good), [])
+        for direct in ({}, dict.fromkeys(app.INTROSPECT_CALLS, app.DBUS_ERROR + 'ServiceUnknown')):
+            self.assertTrue(app.refusal_problems('unlocked', dict(good, direct=direct)))
 
 
 if __name__ == '__main__':
