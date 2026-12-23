@@ -53,11 +53,13 @@ bridge yet.
 | Super+Left / Super+Right | Tile the focused window left / right half |
 | Alt+F4 | Ask the focused window to close |
 | Super+Shift+T | Switch the session to scroll mode, or from it back to the previous layout (saved in `org.tuna.shell.wm layout-mode`, like Quick Settings › Window Layout) |
-| Super+R / Super+Shift+R | Step the focused column through width presets (strip mode) |
+| Super+R / Super+Alt+R | Strip mode: step the focused column through width presets, forward / backward |
+| Super+= / Super+- | Strip mode: grow / shrink the focused column by a tenth of the work area (PaperWM) |
 | Super+Left / Super+Right | Strip mode: select the column left / right (plus Shift: move the column). Releasing Super focuses the selected window, Escape goes back to the one you started on (PaperWM) |
 | Super+Up / Super+Down | Strip mode, in a shared column: focus the window above / below (plus Shift: move it); a lone window keeps the gnome meaning above |
-| Super+[ / Super+] | Strip mode: a lone window joins the bottom of the column on that side; a window sharing a column leaves it for a new column on that side (niri `consume-or-expel-window-left/right`) |
-| Super+, / Super+. | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`) |
+| Super+[ / Super+] | Strip mode: slide the view left / right without moving focus (PaperWM drift) |
+| Super+Shift+[ / Super+Shift+] | Strip mode: a lone window joins the bottom of the column on that side; a window sharing a column leaves it for a new column on that side (niri `consume-or-expel-window-left/right`) |
+| Super+I / Super+O | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`) |
 | Super+F / Super+C | Strip mode: give the focused column the full work-area width and back / center it (niri `maximize-column` / `center-column`) |
 | Super+Ctrl+B | Strip mode: hide the top bar on every monitor, or show it again (PaperWM). Its strip of the work area stays, so no window moves; the bar still shows in the overview, while one of its menus is open and while it has the keyboard. The choice lasts for the session |
 | Super+Ctrl+F / Super+Ctrl+C | Strip mode: widen the focused column by what the other whole columns in view leave free / center those columns as a group (niri `expand-column-to-available-width` / `center-visible-columns`) |

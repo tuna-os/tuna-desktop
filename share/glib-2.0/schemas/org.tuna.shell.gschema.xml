@@ -61,6 +61,12 @@
     <value nick="mosaic" value="1"/>
     <value nick="scrolling" value="2"/>
   </enum>
+  <enum id="org.tuna.shell.TourOffer">
+    <value nick="not-offered" value="0"/>
+    <value nick="offered" value="1"/>
+    <value nick="tour" value="2"/>
+    <value nick="skip" value="3"/>
+  </enum>
   <enum id="org.tuna.shell.MosaicOverflow">
     <value nick="transient" value="0"/>
     <value nick="new-workspace" value="1"/>
@@ -144,6 +150,24 @@
         The layout pressing the Quick Settings "Window Layout" tile
         switches to from "windowed". The shell writes it; set layout-mode
         instead.
+      </description>
+    </key>
+    <key name="scrolling-tour-offer" enum="org.tuna.shell.TourOffer">
+      <default>'not-offered'</default>
+      <summary>Whether the Scrolling tour was offered</summary>
+      <description>
+        The tour of the Scrolling layout is offered once. "offered" is an
+        offer without an answer; "tour" and "skip" are the answers. The
+        shell writes it. Nothing offers the tour yet (#2015).
+      </description>
+    </key>
+    <key name="mosaic-tour-offer" enum="org.tuna.shell.TourOffer">
+      <default>'not-offered'</default>
+      <summary>Whether the Mosaic tour was offered</summary>
+      <description>
+        The tour of the Mosaic layout is offered once. "offered" is an
+        offer without an answer; "tour" and "skip" are the answers. The
+        shell writes it. Nothing offers the tour yet (#2015).
       </description>
     </key>
     <key name="corner-tiling" type="b">

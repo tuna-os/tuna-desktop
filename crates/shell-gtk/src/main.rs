@@ -149,6 +149,9 @@ mod kbd_backlight;
 mod keybindings;
 mod launcher_entry;
 mod layout_mode;
+// The tour's window, which drives this, is a later part of #2015.
+#[cfg_attr(not(test), expect(dead_code))]
+mod layout_tour;
 mod live_apps;
 mod location;
 mod lock;

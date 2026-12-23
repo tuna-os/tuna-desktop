@@ -460,11 +460,11 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
 }
 
 /// The compositor's own scroll-mode chords
-/// (`crates/compositor/src/windows.rs` `on_workspace_key`): fixed keys,
+/// (`crates/compositor/src/windows.rs` `strip_chord`): fixed keys,
 /// active only once Super+Shift+T switched the session to scroll mode,
 /// except that toggle itself. Super+Return is the shell's own grab
 /// ([`keybindings::scroll_bindings`]).
-const SCROLL_CHORDS: [(&str, &str, bool); 17] = [
+const SCROLL_CHORDS: [(&str, &str, bool); 21] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
@@ -483,23 +483,27 @@ const SCROLL_CHORDS: [(&str, &str, bool); 17] = [
         true,
     ),
     ("Cycle the column width", "<Super>r", true),
-    ("Cycle the column width backward", "<Super><Shift>r", true),
+    ("Cycle the column width backward", "<Super><Alt>r", true),
+    ("Widen the column", "<Super>equal", true),
+    ("Narrow the column", "<Super>minus", true),
+    ("Slide the view left", "<Super>bracketleft", true),
+    ("Slide the view right", "<Super>bracketright", true),
     (
         "Move the window into or out of the column on the left",
-        "<Super>bracketleft",
+        "<Super><Shift>bracketleft",
         true,
     ),
     (
         "Move the window into or out of the column on the right",
-        "<Super>bracketright",
+        "<Super><Shift>bracketright",
         true,
     ),
     (
         "Take the next column's top window into this column",
-        "<Super>comma",
+        "<Super>i",
         true,
     ),
-    ("Move the column's bottom window out", "<Super>period", true),
+    ("Move the column's bottom window out", "<Super>o", true),
     ("Hide or show the top bar", "<Super><Control>b", true),
     ("Open a new window of the app", "<Super>Return", true),
 ];
@@ -2086,6 +2090,39 @@ mod tests {
         assert!(popular.iter().any(|e| e.title == "Show keyboard shortcuts"));
         assert!(popular.iter().any(|e| e.title == "Maximize window"));
         assert!(!popular.iter().any(|e| e.title == "Restore window"));
+    }
+
+    /// The strip chords as the compositor's `strip_chord` takes them
+    /// (docs/niri-parity.md): #1989 gave Super+, . [ ] and Super+Shift+R
+    /// PaperWM's meanings.
+    #[test]
+    fn scroll_rows_show_the_chords_the_compositor_takes() {
+        let all = entries(&Sources::default());
+        for (title, accel) in [
+            ("Cycle the column width backward", "<Super><Alt>r"),
+            ("Widen the column", "<Super>equal"),
+            ("Narrow the column", "<Super>minus"),
+            ("Slide the view left", "<Super>bracketleft"),
+            ("Slide the view right", "<Super>bracketright"),
+            (
+                "Move the window into or out of the column on the left",
+                "<Super><Shift>bracketleft",
+            ),
+            (
+                "Move the window into or out of the column on the right",
+                "<Super><Shift>bracketright",
+            ),
+            (
+                "Take the next column's top window into this column",
+                "<Super>i",
+            ),
+            ("Move the column's bottom window out", "<Super>o"),
+        ] {
+            let entry = all.iter().find(|e| e.title == title);
+            let entry = entry.unwrap_or_else(|| panic!("no row {title}"));
+            assert_eq!(entry.accels, [accel], "{title}");
+            assert!(entry.scroll_mode, "{title}");
+        }
     }
 
     #[test]
