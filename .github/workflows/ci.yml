@@ -1127,7 +1127,7 @@ jobs:
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
       - name: Install real colour capture consumers
         run: sudo apt-get install -y libegl-dev libgles-dev gdb xvfb xdotool scrot pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good python3-pil gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
-      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build
+      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/tuna-extension-memory-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build
       - run: bash -n scripts/tuna-drm-smoke scripts/lib/colord-startup.sh
       - run: python3 scripts/tests/test_colord_startup.py
       - run: python3 -m py_compile scripts/tuna-drm-dual scripts/lib/drm_dual.py scripts/lib/drm_kms_readback.py scripts/tuna-scroll-parity-proof scripts/lib/tuna-uinput-scroll.py tests/gnome-reference/scroll-logind.py
@@ -1179,6 +1179,23 @@ jobs:
           target="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug"
           dbus-run-session -- /usr/bin/python3 scripts/tuna-overview-swipe-stack-proof --bin-dir "$target" --yuv-client "$target/examples/tuna-color-yuv-client" --artifacts drm-smoke-artifacts/overview-swipe-stack
           cat drm-smoke-artifacts/overview-swipe-stack/assertions.txt >> drm-smoke-artifacts/assertions.txt
+      # D-EXTENSION-MEMORY (#1903): a memory hog is killed by its extension
+      # scope's cgroup limit and counted as one failure. Here because this
+      # job always runs on a hosted machine with systemd: the self-hosted
+      # gtk-shell containers have no user manager and a read-only cgroupfs.
+      # Lingering starts the runner's user manager without a login; a manager
+      # already running before the bus was installed needs the socket started.
+      # Last of the proofs, so the manager's services run beside none of them.
+      - name: Prove an extension's memory limit is enforced
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 install -y dbus-user-session
+          sudo loginctl enable-linger "$(id -un)"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+          timeout 30 sh -c 'until systemctl --user daemon-reload; do sleep 1; done'
+          systemctl --user start dbus.socket
+          scripts/tuna-extension-memory-proof --artifacts drm-smoke-artifacts/extension-memory --assertions drm-smoke-artifacts/assertions.txt
       - name: Classify independent native R8 DMA-BUF sampling
         if: ${{ !cancelled() }}
         run: |
