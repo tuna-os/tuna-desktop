@@ -2,7 +2,7 @@
 # (docs/extension-ports.md).
 id = "org.tuna.extensions.PowerStatus"
 name = "Power Status"
-description = "Colours the power button and shows why when a restart finishes an update or is overdue after 30 days"
+description = "Colours the power button and shows why when a restart finishes an update, or is overdue: an update waiting 7 days, or 30 days up"
 exec = "/usr/libexec/tuna-extensions/tuna-ext-power-status"
 api = 1
 capabilities = ["add-panel-menu", "decorate-shell"]
@@ -10,8 +10,8 @@ license = "GPL-3.0-or-later"
 gnome-uuid = ["power-status-color@projectbluefin.io"]
 
 # Nothing beyond the default (docs/extensions.md, "Sandbox"): the
-# restart markers under /run are only checked for existence, which
-# Landlock does not filter; `bootc status` needs root to read a
+# restart markers under /run are only checked for existence and
+# age, which Landlock does not filter; `bootc status` needs root to read a
 # deployment, so no grant would help it; the reboot goes over D-Bus.
 [sandbox]
 fs-read = []

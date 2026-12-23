@@ -859,6 +859,9 @@
 #   G-DECORATE-SHELL the Decorate sample marks the power button, names
 #                   itself in its accessible description and is cleared on
 #                   crash and disable
+#   G-EXT-POWER-STATUS an update staged just now turns the power button
+#                   yellow, one staged 8 days ago red (checked in pixels),
+#                   and a top-bar menu says why
 #   G-TAILSCALE-INDICATOR the Tailscale extension against a stand-in
 #               LocalAPI: the Tailscale logo among the system indicators
 #               while connected, the exit-node icon after it while one
@@ -920,6 +923,9 @@
 #   G-SCROLL-WS-OPEN open-on-workspace opens an app's window on its named
 #                    workspace without switching to it or taking focus
 #                    (#2006)
+#   G-SCROLL-POSITION the top bar's position bar names the focused column
+#                    and the visible range of the strip, and draws it, at
+#                    both ends of the strip (PaperWM, #2010)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still

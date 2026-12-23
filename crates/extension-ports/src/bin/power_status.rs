@@ -3,14 +3,14 @@
 //! docs/extension-ports.md).
 
 use std::io;
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use tuna_extension::protocol::{Event, Request};
 use tuna_extension::sdk::Extension;
 use tuna_extension_ports::command;
 use tuna_extension_ports::power_status::{
-    bootc_staged, decide, decoration, parse_uptime, pending_file, request, Status, ID, KEY,
+    bootc_staged, decide, decoration, parse_uptime, request, waiting_days, Status, ID, KEY,
     POWER_KEY, RESTART,
 };
 
@@ -29,8 +29,8 @@ fn bootc() -> bool {
     .is_some_and(|out| bootc_staged(&out.stdout))
 }
 
-fn uptime() -> f64 {
-    std::fs::read_to_string("/proc/uptime")
+fn uptime(root: &Path) -> f64 {
+    std::fs::read_to_string(root.join("proc/uptime"))
         .ok()
         .and_then(|t| parse_uptime(&t))
         .unwrap_or(0.0)
@@ -58,6 +58,8 @@ fn restart() {
 
 fn main() -> io::Result<()> {
     let mut ext = Extension::connect(ID)?;
+    // Where the restart markers and /proc/uptime are; tests set a fixture.
+    let root = std::env::var_os("TUNA_POWER_STATUS_ROOT").map_or("/".into(), PathBuf::from);
     let mut staged = bootc();
     let mut bootc_checked = Instant::now();
     let mut shown: Option<Status> = None;
@@ -66,7 +68,11 @@ fn main() -> io::Result<()> {
             staged = bootc();
             bootc_checked = Instant::now();
         }
-        let status = decide(uptime(), pending_file(Path::new("/")), staged);
+        let status = decide(
+            uptime(&root),
+            waiting_days(&root, SystemTime::now()),
+            staged,
+        );
         if shown != Some(status) {
             match request(status) {
                 Some(r) => ext.send(&r)?,

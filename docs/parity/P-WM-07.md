@@ -22,6 +22,12 @@
 - proof:G-SCROLL-SELECTION
 - proof:G-SCROLL-ROUNDED
 - proof:G-SCROLL-SETTING
+- proof:G-SCROLL-POSITION
+- cargo:strip_view_position_follows_the_focused_column_and_the_view
+- cargo:strip_view_spans_the_visible_part_of_an_overflowing_strip
+- cargo:strip_view_is_sent_on_change_and_to_newcomers_from_minor_94
+- cargo:strip_position_bar_draws_the_part_in_view
+- cargo:strip_position_bar_names_the_column_and_the_range
 - proof:G-SCROLL-WS-NAME
 - cargo:workspace_name_shows_in_scroll_mode_only
 - cargo:workspace_name_follows_the_names_the_layout_and_the_switch
