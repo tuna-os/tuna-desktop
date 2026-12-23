@@ -315,6 +315,8 @@ format. Architecture decisions are recorded there, not in other documents.
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
 - [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace
   GTK4 and libadwaita in the shell. Proposed.
+- [0019](adr/0019-scroll-mode-output-model.md) — scroll mode keeps a
+  strip per output on one shared workspace list. Proposed.
 
 Design proposals, not yet decisions:
 

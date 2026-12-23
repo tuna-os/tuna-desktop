@@ -9,6 +9,9 @@
 **Tests:**
 
 - proof:G-MOSAIC-SETTING
+- proof:G-QS-WINDOW-LAYOUT
+- cargo:window_layouts_map_to_the_layout_mode_values
+- cargo:window_layout_press_goes_back_to_the_last_other_layout
 - proof:G-MOSAIC-MIGRATE
 - proof:G-MOSAIC-ARRANGE
 - proof:G-MOSAIC-OVERFLOW
@@ -79,7 +82,6 @@
 - cargo:wm_preferences::tests::migration_never_overrides_a_chosen_layout_mode
 - cargo:wm_preferences::tests::layout_mode_writes_are_read_back_live
 - cargo:wm_preferences::tests::ship_schema_has_one_layout_mode_instead_of_two_enabled_keys
-- cargo:layout_mode::tests::leaving_scroll_mode_goes_back_to_the_previous_layout
 - cargo:a_window_that_does_not_fit_leaves_room_for_later_ones
 - cargo:random_inputs_always_validate
 - cargo:the_newest_window_overflows_and_the_rest_do_not_move
