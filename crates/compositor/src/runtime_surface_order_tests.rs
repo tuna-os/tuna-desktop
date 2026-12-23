@@ -604,6 +604,7 @@ fn a_mosaic_miniature_is_drawn_below_a_covering_window() {
             None,
             None,
             Ghosts::Omitted,
+            &HashSet::new(),
         );
         scene
             .elements
@@ -734,6 +735,7 @@ impl Stash {
             None,
             None,
             Ghosts::Omitted,
+            &HashSet::new(),
         );
         scene
             .elements
@@ -1005,6 +1007,7 @@ fn window_clones_keep_the_modal_dim_of_their_window() {
             None,
             None,
             Ghosts::Omitted,
+            &HashSet::new(),
         );
         scene.top = switcher_elements(
             &mut renderer,
@@ -1013,9 +1016,16 @@ fn window_clones_keep_the_modal_dim_of_their_window() {
             &s.manager,
             view,
             &thumbnails,
+            &HashSet::new(),
         );
-        let previews =
-            preview_elements(&mut renderer, &mut mipmaps, &s.manager, view, Some(&layout));
+        let previews = preview_elements(
+            &mut renderer,
+            &mut mipmaps,
+            &s.manager,
+            view,
+            Some(&layout),
+            &HashSet::new(),
+        );
         let output = Rectangle::from_size((80, 80).into());
         let mut texture: GlesTexture = renderer
             .create_buffer(Fourcc::Abgr8888, (80, 80).into())
@@ -1172,7 +1182,13 @@ fn strip_border_is_drawn_inside_the_focus_indicator() {
         ] {
             s.manager.set_focus_indicator(indicator);
             s.manager.step_strip_view(0.0);
-            let drawn = focus_ring_elements(&s.manager, &s.comp.state, view, [0.0, 0.0, 1.0]);
+            let drawn = focus_ring_elements(
+                &s.manager,
+                &s.comp.state,
+                view,
+                [0.0, 0.0, 1.0],
+                &HashSet::new(),
+            );
             let (border, mark) = drawn.split_at(solids);
             let expected = if width > 0 { around(width) } else { None };
             assert_eq!(extents(border), expected, "{indicator:?}, border {width}");
@@ -1352,6 +1368,7 @@ fn a_close_dialog_is_drawn_right_above_its_window() {
             None,
             None,
             Ghosts::Omitted,
+            &HashSet::new(),
         );
         ids(&scene.elements)
             .into_iter()
@@ -1547,4 +1564,154 @@ fn a_close_dialog_follows_its_windows_animations() {
     assert!(dx < 0);
     let slid = Rectangle::new((frame.loc.x + dx, frame.loc.y).into(), frame.size);
     assert_eq!(follows(&mut t, "sliding"), slid);
+}
+
+/// Hide from Screen Sharing (#1725): a capture draws neither the marked
+/// window nor its dialog, in the scene, the overview, the window switcher
+/// or their close effects. The screen draws all of them.
+#[cfg(feature = "drm")]
+#[test]
+fn a_window_hidden_from_captures_is_left_out_of_every_scene_but_the_screens() {
+    let Some(mut renderer) = headless_renderer() else {
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let mut s = Session::new();
+    s.comp.state.add_output("tuna-0", None, 1280, 800);
+    let base = s.app.globals.xdg_base.clone().unwrap();
+    // A window, its dialog, and another window.
+    let mut windows: Vec<(WlSurface, XdgSurface, XdgToplevel, u64)> = Vec::new();
+    for index in 0..3 {
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let toplevel = xdg.get_toplevel(&s.app.qh, ());
+        if index == 1 {
+            toplevel.set_parent(Some(&windows[0].2));
+        }
+        surface.commit();
+        let before = s.app.globals.configures;
+        s.pump(|s| s.app.globals.configures > before);
+        s.app.fill(&surface, 200, 100, [200, 160, 120, 255]);
+        s.roundtrip();
+        let server = s.app.server_surface(&s.comp, &surface);
+        let id = s
+            .manager
+            .window_ids()
+            .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
+            .unwrap();
+        windows.push((surface, xdg, toplevel, id));
+    }
+    let [marked, dialog, other] = [0, 1, 2].map(|i: usize| windows[i].3);
+    let policy = tuna_shell_control::WorkspacePolicy {
+        capture_exclusion: true,
+        ..Default::default()
+    };
+    s.manager.apply_workspace_policy(&mut s.comp.state, policy);
+    let toggle = tuna_shell_control::WindowAction::ToggleCaptureExclusion;
+    assert!(s.manager.window_action(&mut s.comp.state, marked, toggle));
+
+    let view = View {
+        offset: (0, 0),
+        scale: 1.0,
+    };
+    let rect = Rectangle::new((0, 0).into(), (32, 24).into());
+    let layout = crate::overview::OverviewLayout {
+        previews: [marked, dialog, other]
+            .map(|id| crate::overview::Preview {
+                id,
+                rect,
+                exact: rect.to_f64(),
+                scale: 0.5,
+                active: true,
+                alpha: 1.0,
+                clip: None,
+            })
+            .to_vec(),
+        ..Default::default()
+    };
+    let thumbnails = [marked, dialog, other].map(|window| tuna_shell_control::SwitcherThumbnail {
+        window,
+        x: 0,
+        y: 0,
+        width: 32,
+        height: 24,
+        opacity: 255,
+    });
+    // The scene's windows; how many clones and close effects are drawn.
+    let shown = |s: &Session, renderer: &mut GlesRenderer, excluded: &HashSet<u64>| {
+        let mut mipmaps = crate::scaled_surface::Mipmaps::default();
+        let scene = scene_elements(
+            renderer,
+            &s.manager,
+            &mut mipmaps,
+            &Default::default(),
+            &s.comp.state,
+            view,
+            true,
+            None,
+            None,
+            None,
+            Ghosts::Drawn,
+            excluded,
+        );
+        let mut ids: Vec<u64> = scene.owners.iter().copied().flatten().collect();
+        ids.sort_unstable();
+        let switcher = switcher_elements(
+            renderer,
+            &mut mipmaps,
+            &s.comp.state,
+            &s.manager,
+            view,
+            &thumbnails,
+            excluded,
+        );
+        let previews = preview_elements(
+            renderer,
+            &mut mipmaps,
+            &s.manager,
+            view,
+            Some(&layout),
+            excluded,
+        );
+        (ids, switcher.len(), previews.len(), scene.snapshots.len())
+    };
+    let step = |s: &mut Session, renderer: &mut GlesRenderer, at: u64| {
+        crate::window_lifecycle::step_frame(
+            &mut s.manager,
+            renderer,
+            &s.comp.state,
+            Duration::from_millis(at),
+            Default::default(),
+            true,
+            crate::minimize::TargetContext {
+                right_to_left: false,
+                dash_visible: false,
+            },
+        );
+    };
+    step(&mut s, &mut renderer, 0);
+    step(&mut s, &mut renderer, 1000);
+    let screen = HashSet::new();
+    let capture = s.manager.capture_excluded();
+    assert_eq!(
+        shown(&s, &mut renderer, &screen),
+        (vec![marked, dialog, other], 3, 3, 0)
+    );
+    assert_eq!(shown(&s, &mut renderer, &capture), (vec![other], 1, 1, 0));
+
+    // Closed, the dialog and then the window (which ends its dialog's effect)
+    // fade out on the screen, and are in no capture.
+    for (index, at) in [(1, 1010), (0, 1020)] {
+        let (surface, xdg, toplevel, _) = windows.remove(index);
+        toplevel.destroy();
+        xdg.destroy();
+        surface.destroy();
+        s.roundtrip();
+        s.manager.reconcile(&mut s.comp.state);
+        step(&mut s, &mut renderer, at);
+        let capture = s.manager.capture_excluded();
+        let (_, _, _, on_screen) = shown(&s, &mut renderer, &screen);
+        assert_eq!(on_screen, 1);
+        assert_eq!(shown(&s, &mut renderer, &capture), (vec![other], 1, 1, 0));
+    }
 }

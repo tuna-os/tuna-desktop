@@ -4197,12 +4197,19 @@ sleep 0.2
 printf '{"phase":"update","dy":-150,"sequence":2}\n' >"$TUNA_PROOF_SWIPE_INPUT.tmp"
 mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
 swipe_consumed 2
-cstate '.overview_progress == 0.5 and (.thumbnails | length) == 3 and any(.workspace_cards[]; (.active | not) and .alpha > 0 and .alpha < 1)' "half swipe" ||
-    fail G-SWIPE-PROGRESS "neighbour cards or thumbnails are missing mid-gesture"
+# GNOME 51 keeps a neighbour card opaque at 0.94 of the active one and
+# shrinks both from the whole work area; half way, the picker's 40 px of
+# padding is half in on top of the 24 px between workspaces (#499).
+cstate '.overview_progress == 0.5 and (.thumbnails | length) == 3 and all(.thumbnails[]; .alpha == 0.5) and
+    (([.workspace_cards[] | select(.active)][0].rect) as $a |
+    [.workspace_cards[] | select(.active | not)] | length > 0 and
+    all(.[]; .alpha == 1 and (.rect[2] - 0.94 * $a[2] | fabs) <= 2 and (.rect[3] - 0.94 * $a[3] | fabs) <= 2 and
+        (((.rect[0] + .rect[2] / 2) - ($a[0] + $a[2] / 2) | fabs) - ($a[2] + 44) | fabs) <= 3))' "half swipe" ||
+    fail G-SWIPE-PROGRESS "neighbour cards or thumbnails are missing or misplaced mid-gesture"
 sleep 0.2
 scrot "$ARTIFACTS/24f-mid-swipe-workspaces.png" >/dev/null
 snapshot_state "$CSTATE" "$ARTIFACTS/mid-swipe-state.json"
-pass G-SWIPE-PROGRESS "neighbour workspaces and thumbnails slide and fade during a held three-finger swipe"
+pass G-SWIPE-PROGRESS "neighbour workspaces shrink opaque beside the active one as GNOME 51 draws them, and thumbnails slide and fade, during a held three-finger swipe"
 printf '{"phase":"end","sequence":3}\n' >"$TUNA_PROOF_SWIPE_INPUT.tmp"
 mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
 swipe_consumed 3

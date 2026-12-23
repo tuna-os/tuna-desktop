@@ -1024,33 +1024,34 @@ separate lanes.
 
 ## Control decoder fuzzing
 
-The `control decoder fuzz` workflow runs the control decoder targets and
-the extension request-sequence target. The decoder targets exercise both
+The `control decoder fuzz` workflow runs the control decoder targets, the
+extension request-sequence target and the CUPS reply target
+(`ipp_response`). The control decoder targets exercise both
 arbitrary length-prefixed frames and mutated postcard bodies with a
 generated valid length prefix. Successful decodes must re-encode into
 another valid frame. Their seed inputs include a Hello, a truncated
 varint, and an oversized declared frame.
 
-Pull requests touching the decoder or fuzz harness run each target for
+Pull requests touching a fuzzed crate or the fuzz harness run each target for
 60 seconds; the nightly lane runs each for 600 seconds. The address
 sanitizer, five-second per-input timeout and 2 GiB RSS limit turn crashes,
 hangs and runaway allocation into failures. Logs, the resulting corpus,
 and crash artifacts are retained for 14 days. A found crash needs a small
-regression test in the protocol crate before its fix is merged. The
-third target is documented in [Extension request-sequence fuzzing](#extension-request-sequence-fuzzing).
+regression test in the crate it hit before its fix is merged. The
+`extension_sequence` target is documented in [Extension request-sequence fuzzing](#extension-request-sequence-fuzzing).
 
 To reproduce locally, install the pinned tool and toolchain, then run:
 
 ```sh
-rustup toolchain install nightly-2026-11-13
+rustup toolchain install nightly-2026-12-16
 cargo install cargo-fuzz --version 0.13.2 --locked
-cargo +nightly-2026-11-13 fuzz run control_body -- -max_total_time=60 -max_len=1048580 -timeout=5 -rss_limit_mb=2048
+cargo +nightly-2026-12-16 fuzz run control_body -- -max_total_time=60 -max_len=1048580 -timeout=5 -rss_limit_mb=2048
 ```
 
 The `ipp_response` target (#1435) runs the same way over the CUPS reply
 parsers in `crates/ipp`, `decode_response` and `parse_response_head`,
-seeded from that crate's unit-test fixtures. The workflow's matrix does
-not list it yet, so run it by hand after changing either parser.
+seeded from that crate's unit-test fixtures. The workflow runs it on pull
+requests that touch `crates/ipp` or the fuzz harness, and nightly.
 
 This covers the control decoders of #203; Wayland request handlers are
 fuzzed live by the nested stress suite's `protocol` phase.
