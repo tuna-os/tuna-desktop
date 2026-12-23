@@ -13980,6 +13980,241 @@ mod unresponsive_windows {
         assert!(f.manager.take_close_dialogs().is_empty());
     }
 
+    /// The shell's dialog surface for one window.
+    struct ShellDialog {
+        conn: Connection,
+        queue: EventQueue<Client>,
+        client: Client,
+        surface: WlSurface,
+        layer: ZwlrLayerSurfaceV1,
+    }
+
+    impl ShellDialog {
+        /// Map it as the GTK shell does: over `rect`, on the Top layer,
+        /// naming its window, with on-demand keyboard.
+        fn map(f: &mut Fixture, window: u64, rect: Rectangle<i32, Logical>) -> Self {
+            let (conn, mut queue, mut client) = connect_shell(&mut f.comp);
+            let qh = queue.handle();
+            let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+            let layer = client.layer_shell.as_ref().unwrap().get_layer_surface(
+                &surface,
+                None,
+                Layer::Top,
+                tuna_shell_control::close_dialog_namespace(window),
+                &qh,
+                (),
+            );
+            layer.set_size(rect.size.w as u32, rect.size.h as u32);
+            layer.set_anchor(Anchor::Top | Anchor::Left);
+            layer.set_margin(rect.loc.y, 0, 0, rect.loc.x);
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+            surface.commit();
+            sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+            attach_buffer(&client, &qh, &surface, (rect.size.w, rect.size.h));
+            surface.commit();
+            sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+            f.manager.reconcile(&mut f.comp.state);
+            let mut dialog = Self {
+                conn,
+                queue,
+                client,
+                surface,
+                layer,
+            };
+            dialog.sync(f);
+            dialog
+        }
+
+        fn sync(&mut self, f: &mut Fixture) {
+            sync_client(&mut f.comp, &self.conn, &mut self.queue, &mut self.client);
+        }
+
+        fn unmap(mut self, f: &mut Fixture) {
+            self.layer.destroy();
+            self.surface.destroy();
+            self.sync(f);
+            f.manager.reconcile(&mut f.comp.state);
+        }
+    }
+
+    fn sync_windows(f: &mut Fixture) {
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    }
+
+    fn click(f: &mut Fixture, pos: Point<f64, Logical>) {
+        f.manager.pointer_motion(&mut f.comp.state, pos, 6000);
+        for (pressed, time) in [(true, 6001), (false, 6002)] {
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_LEFT, pressed, time);
+        }
+    }
+
+    /// In both windows: alpha at (0,0) and beta at (50,50), 800x600 each.
+    fn shared_point() -> Point<f64, Logical> {
+        (400.0, 300.0).into()
+    }
+
+    /// closeDialog.js parents the dialog to the window actor: a window
+    /// raised over the hung one covers the dialog and gets the clicks.
+    #[test]
+    fn a_window_over_the_hung_one_covers_its_close_dialog() {
+        let mut f = two_windows();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+
+        // Beta is above alpha: its part of the dialog is beta's.
+        click(&mut f, shared_point());
+        sync_windows(&mut f);
+        dialog.sync(&mut f);
+        assert_eq!(f.client_b.pointer_buttons.len(), 2);
+        assert!(dialog.client.pointer_buttons.is_empty());
+        assert!(f
+            .manager
+            .touch_lands_on_client(&f.comp.state, shared_point()));
+
+        // Beside beta the dialog takes the click, and its window rises
+        // and takes focus with it.
+        click(&mut f, alpha_only());
+        sync_windows(&mut f);
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_buttons.len(), 2);
+        assert_eq!(dialog.client.pointer_local, Some((10.0, 10.0)));
+        assert!(f.client_a.pointer_buttons.is_empty());
+        assert_eq!(f.manager.model().focused(), Some(f.id_a));
+        assert_eq!(top(&f), Some(f.id_a));
+
+        // Now it is above beta.
+        click(&mut f, shared_point());
+        sync_windows(&mut f);
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_buttons.len(), 4);
+        assert_eq!(f.client_b.pointer_buttons.len(), 2);
+
+        // The dialog hides with its window.
+        assert!(f.manager.minimize(&mut f.comp.state, hung));
+        f.manager.reconcile(&mut f.comp.state);
+        click(&mut f, alpha_only());
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_buttons.len(), 4);
+    }
+
+    /// closeDialog.js `vfunc_focus`: the dialog has the keyboard whenever
+    /// its window has focus, without a click.
+    #[test]
+    fn the_close_dialog_takes_the_keyboard_with_its_window() {
+        let mut f = two_windows();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        sync_windows(&mut f);
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        let key = |f: &mut Fixture, dialog: &mut ShellDialog| {
+            press(&mut f.manager, &mut f.comp, KEY_A);
+            release(&mut f.manager, &mut f.comp, KEY_A);
+            sync_windows(f);
+            dialog.sync(f);
+            [&f.client_a, &f.client_b, &dialog.client].map(|client| client.keys.len())
+        };
+        // Shown over the focused window, it takes the keyboard at once.
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        assert_eq!(key(&mut f, &mut dialog), [0, 0, 2]);
+        assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+        // Focus on another window takes it away; focus back returns it.
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(key(&mut f, &mut dialog), [0, 2, 2]);
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(key(&mut f, &mut dialog), [0, 2, 4]);
+
+        // Unlocking hands it back to the dialog too.
+        f.manager.hold_lock_focus(&mut f.comp.state, None);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(key(&mut f, &mut dialog), [0, 2, 4]);
+        f.manager.unlock_input(&mut f.comp.state);
+        assert_eq!(key(&mut f, &mut dialog), [0, 2, 6]);
+
+        // Once it hides, its window has the keyboard again.
+        dialog.unmap(&mut f);
+        press(&mut f.manager, &mut f.comp, KEY_A);
+        release(&mut f.manager, &mut f.comp, KEY_A);
+        sync_windows(&mut f);
+        assert_eq!((f.client_a.keys.len(), f.client_b.keys.len()), (2, 2));
+    }
+
+    /// A workspace switch slides the dialog along with its window: the
+    /// pointer has it only where it is drawn, and gets it back at the end
+    /// without moving.
+    #[test]
+    fn a_sliding_close_dialog_takes_the_pointer_where_it_is_drawn() {
+        let mut f = two_windows();
+        f.comp.state.add_output("tuna-0", None, 1280, 800);
+        f.manager.reconcile(&mut f.comp.state);
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        let motion = tuna_shell_control::MotionPolicy::default();
+        let ms = std::time::Duration::from_millis;
+        let observe = |f: &mut Fixture, at| {
+            let active = f.manager.model().active_workspace();
+            let workspaces = f.manager.model().workspaces().to_vec();
+            let slide = f.manager.workspace_slide_mut();
+            slide.observe(active, &workspaces, 1280, motion, false, at);
+        };
+        observe(&mut f, ms(1000));
+        assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+        observe(&mut f, ms(1000));
+        f.manager.workspace_slide_mut().step(ms(2000));
+        // Back again: the window comes in from the left.
+        assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+        observe(&mut f, ms(3000));
+        assert!(f.manager.workspace_slide_mut().step(ms(3125)));
+        let dx = f.manager.slide_dx(hung);
+        assert!((-400..-20).contains(&dx), "{dx}");
+        f.manager.reconcile(&mut f.comp.state);
+
+        // Its right edge has not reached this point yet.
+        let right = f64::from(frame.loc.x + frame.size.w);
+        let pos = Point::from((right - 10.0, f64::from(frame.loc.y) + 10.0));
+        f.manager.pointer_motion(&mut f.comp.state, pos, 1);
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_local, None);
+        // Where it is, the client hears the point drawn there.
+        let drawn = Point::from((pos.x + f64::from(dx), pos.y));
+        f.manager.pointer_motion(&mut f.comp.state, drawn, 2);
+        dialog.sync(&mut f);
+        let edge = f64::from(frame.size.w) - 10.0;
+        assert_eq!(dialog.client.pointer_local, Some((edge, 10.0)));
+        f.manager.pointer_motion(&mut f.comp.state, pos, 3);
+
+        assert!(!f.manager.workspace_slide_mut().step(ms(4000)));
+        f.manager.reconcile(&mut f.comp.state);
+        for (pressed, time) in [(true, 4), (false, 5)] {
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_LEFT, pressed, time);
+        }
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_buttons.len(), 2);
+        assert_eq!(dialog.client.pointer_local, Some((edge, 10.0)));
+    }
+
+    /// A dialog that shows over a window without focus leaves the
+    /// keyboard where it is.
+    #[test]
+    fn a_close_dialog_over_an_unfocused_window_takes_no_keyboard() {
+        let mut f = two_windows();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+        sync_windows(&mut f);
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        press(&mut f.manager, &mut f.comp, KEY_A);
+        sync_windows(&mut f);
+        dialog.sync(&mut f);
+        assert_eq!(f.client_b.keys, [(KEY_A, true)]);
+        assert!(dialog.client.keys.is_empty());
+    }
+
     #[test]
     fn zero_check_alive_timeout_disables_the_check() {
         let mut f = two_windows();

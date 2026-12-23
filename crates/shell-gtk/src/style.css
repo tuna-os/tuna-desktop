@@ -1346,6 +1346,18 @@ window.tuna-close-dialog {
   background-color: rgba(0, 0, 0, 0.3);
 }
 
+/* closeDialog.js vfunc_show: the card scales in from 0.8 over 150 ms.
+   Clutter's EASE_OUT_BACK is a cubic, which this curve is exactly. GTK
+   runs no animation with animations off (motion.rs). */
+@keyframes close-dialog-in {
+  from { transform: scale(0.8); }
+  to { transform: scale(1); }
+}
+
+.tuna-close-dialog .close-dialog.opening {
+  animation: close-dialog-in 150ms cubic-bezier(0.33333, 1.56719, 0.66667, 1);
+}
+
 .tuna-close-dialog .message-dialog-description {
   color: #ffffff;
 }
