@@ -505,6 +505,7 @@ jobs:
       # resolve (#1219); a run whose event has no base, or whose base commit
       # is gone (an ejected merge group, #2143), checks against main.
       - run: python3 scripts/lib/tuna-doc-refs-tests.py
+      - run: python3 scripts/lib/tuna-icon-tone-tests.py
       - env:
           DOC_REFS_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: scripts/tuna-doc-refs --base "$DOC_REFS_BASE"

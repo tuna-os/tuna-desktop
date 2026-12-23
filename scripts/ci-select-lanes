@@ -417,6 +417,8 @@ OWNED = [
     # gates (#353) and their bell pixel reader.
     ("scripts/lib/tuna-sound-alerts-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
+    # G-EXTENSIONS reads a toned panel icon with it (#1969).
+    ("scripts/lib/tuna-icon-tone.py", ["gtk-shell", "journey"]),
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the keyring prompter gates (#1188), their client and

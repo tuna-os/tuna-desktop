@@ -297,6 +297,11 @@ popover.tuna-qs.qs-dimmed > contents {
   background-color: shade(@accent_bg_color, 1.08);
 }
 
+/* An extension's `accent` tone on a toggle that is already accent. */
+.tuna-qs .qs-toggle:checked .qs-icon.accent {
+  color: inherit;
+}
+
 .tuna-qs .qs-toggle > .qs-toggle-content {
   margin: 0 12px 0 15px;
 }
