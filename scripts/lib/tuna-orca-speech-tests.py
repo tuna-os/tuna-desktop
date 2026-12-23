@@ -3,6 +3,7 @@
 import importlib.machinery
 import importlib.util
 import io
+import os
 import re
 import subprocess
 import sys
@@ -187,6 +188,105 @@ class Report(unittest.TestCase):
         status, _, err = self.report("", "one")
         self.assertEqual(status, 1)
         self.assertIn("one", err)
+
+
+class Failures(unittest.TestCase):
+    """The proof's own fail() and calendar gate, run on a scripted Orca."""
+
+    PROOF = (ROOT / "scripts/tuna-orca-speech-proof").read_text(encoding="utf-8")
+    DAY, WEEK = "Sunday, December 6 2026", "Sunday, December 13 2026"
+    HEARD = {
+        "calendar": ["Previous month", "button."],
+        "calendar-next": ["Next month", "button."],
+        "calendar-day": [DAY, "button."],
+        "calendar-week": [WEEK, "button."],
+        "calendar-close": ["Date and Time", "menu.", "Alpha button"],
+    }
+
+    def shell(self, body, actions="true"):
+        """Run `body` after the proof's pass() and fail(); (status, stderr, assertions)."""
+        functions = self.PROOF[self.PROOF.index("\npass() {"):self.PROOF.index("\ncstate() {")]
+        with tempfile.TemporaryDirectory() as tmp:
+            # The helper, without its waits: the scripted speech is all there.
+            python = Path(tmp) / "python"
+            python.write_text(
+                '#!/bin/sh\nlib="$1"; command="$2"; shift 2\n'
+                'if [ "$command" = expect ]; then log="$1"; mark="$2"; shift 3; set -- "$log" "$mark" 0 "$@"; fi\n'
+                f'exec "{sys.executable}" "$lib" "$command" "$@"\n', encoding="utf-8")
+            python.chmod(0o755)
+            setup = (
+                'set -eu\nARTIFACTS="$1" LIB="$2" PY="$1/python"\n'
+                'ASSERTIONS="$1/assertions.txt" SPOKEN="$1/spoken.log" LOG="$1/nested.log" CSTATE="$1/state"\n'
+                ': >"$ASSERTIONS"; : >"$SPOKEN"; : >"$LOG"\n'
+                'snapshot_state() { echo snapshot >>"$LOG"; }\nsleep() { :; }\ncstate() { return "${FOCUS:-0}"; }\n')
+            done = subprocess.run(
+                ["sh", "-c", setup + functions + "\n" + body, "sh", tmp,
+                 str(ROOT / "scripts/lib/tuna-orca-speech.py")],
+                capture_output=True, encoding="utf-8",
+                env={**os.environ, "GITHUB_ACTIONS": actions, "LC_ALL": "C.UTF-8"})
+            return done.returncode, done.stderr, (Path(tmp) / "assertions.txt").read_text(encoding="utf-8")
+
+    def calendar(self, focus=0, **heard):
+        """The calendar gate when Orca says `heard` instead at those steps."""
+        spoken = {**self.HEARD, **{k.replace("_", "-"): v for k, v in heard.items()}}
+        cases = "".join(
+            f"{name}) printf '%s\\n' {' '.join(repr(line) for line in lines)} ;;\n" if lines
+            else f"{name}) ;;\n" for name, lines in spoken.items())
+        start = self.PROOF.index("# ---- G-ORCA-SPEECH-CALENDAR")
+        block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
+        said = self.PROOF[self.PROOF.index("\nsaid() {"):self.PROOF.index("\n}\n", self.PROOF.index("\nsaid() {")) + 3]
+        step = f'step() {{ {{ echo "=== $1"; case "$1" in {cases}esac; }} >>"$SPOKEN"; }}\n'
+        return self.shell(f"FOCUS={focus}\n{said}{step}{block}")
+
+    def annotations(self, stderr):
+        return [line for line in stderr.splitlines() if line.startswith("::")]
+
+    def test_a_failure_is_one_escaped_annotation(self):
+        status, err, assertions = self.shell('fail G-X "$(printf \'50%% off%%0A\\r\\nnext\')"')
+        self.assertEqual(status, 1)
+        self.assertEqual(self.annotations(err), ["::error title=G-X::50%25 off%250A%0D%0Anext"])
+        self.assertIn("tuna-orca-speech-proof: G-X FAIL: 50% off%0A", err)
+        self.assertIn("snapshot", err)
+        # The ledger reads one result per line.
+        self.assertEqual(len(assertions.splitlines()), 1)
+        self.assertTrue(assertions.startswith("G-X fail 50% off%0A"))
+
+    def test_nothing_is_annotated_outside_github_actions(self):
+        for actions in ("", "false"):
+            status, err, assertions = self.shell("fail G-X broken", actions)
+            self.assertEqual((status, self.annotations(err)), (1, []))
+            self.assertEqual(assertions, "G-X fail broken\n")
+
+    def test_the_calendar_walk_passes_as_specified(self):
+        status, err, assertions = self.calendar()
+        self.assertEqual((status, self.annotations(err)), (0, []), err)
+        self.assertTrue(assertions.startswith("G-ORCA-SPEECH-CALENDAR pass "))
+        self.assertIn(self.DAY, assertions)
+        self.assertIn(self.WEEK, assertions)
+
+    def test_every_calendar_failure_names_itself_and_lists_all_five_steps(self):
+        for heard, reason in (
+                ({"calendar": ["Clear", "button."]}, "'Previous month'"),
+                ({"calendar_next": ["button.", "Next month"]}, "'Next month'"),
+                ({"calendar_next": []}, "'Next month'"),
+                ({"calendar_day": ["06", "button."]}, "'calendar-day' Orca spoke 0 full dates"),
+                ({"calendar_day": ["button.", self.DAY]}, f"'{self.DAY}', 'button.'"),
+                ({"calendar_week": [self.DAY, "button."]}, "not the day a week after"),
+                ({"calendar_week": ["button.", self.WEEK]}, f"'{self.WEEK}', 'button.'"),
+                ({"calendar_close": ["Alpha button"]}, "'Date and Time'"),
+                ({"focus": 1}, "did not return the keyboard to Alpha")):
+            with self.subTest(heard):
+                status, err, assertions = self.calendar(**heard)
+                self.assertEqual(status, 1)
+                self.assertTrue(assertions.startswith("G-ORCA-SPEECH-CALENDAR fail "), assertions)
+                self.assertEqual(len(assertions.splitlines()), 1)
+                found = self.annotations(err)
+                self.assertEqual(len(found), 1)
+                self.assertIn(reason, found[0].split("%0A")[0])
+                spoken = {**self.HEARD, **{k.replace("_", "-"): v for k, v in heard.items() if k != "focus"}}
+                self.assertEqual(found[0].split("%0A")[1:], [
+                    line for name, lines in spoken.items()
+                    for line in (f"=== {name}", *(lines or ["(silent)"]))])
 
 
 class GnomeReferenceRecorder(unittest.TestCase):

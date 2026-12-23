@@ -25,6 +25,9 @@ Usage:
       before the first marker comes first, under "(before the first
       step)". Exits 1 when a STEP's marker is missing (shown as
       "(missing)") or when no STEP holds any speech.
+  tuna-orca-speech.py annotation TITLE
+      Print the message on stdin as one GitHub error annotation, its line
+      breaks kept.
   tuna-orca-speech.py window TITLE
       Map one GTK 4 window titled TITLE (app id org.tuna.Probe<TITLE>)
       holding a "<TITLE> button".
@@ -129,6 +132,13 @@ def week_later(log, mark, later):
     return 0
 
 
+def annotation(title, message):
+    """`message` as one GitHub error annotation; a workflow command is one line."""
+    for char, escape in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
+        message = message.replace(char, escape)
+    return f"::error title={title}::{message}"
+
+
 def report(log, steps):
     text = read(log)
     before = []
@@ -189,6 +199,10 @@ def main(argv):
         return week_later(argv[2], argv[3], argv[4])
     if len(argv) >= 4 and argv[1] == "report":
         return report(argv[2], argv[3:])
+    if len(argv) == 3 and argv[1] == "annotation":
+        # Bytes: text mode would turn a CR into a line break.
+        print(annotation(argv[2], sys.stdin.buffer.read().decode("utf-8", "replace")))
+        return 0
     if len(argv) == 3 and argv[1] == "window":
         return window(argv[2])
     print(__doc__, file=sys.stderr)
