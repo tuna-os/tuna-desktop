@@ -9122,7 +9122,7 @@ fn strip_window_height_resize_inside_column_commits_and_cancels() {
     let [a, b, _] = rects3(&f);
     assert_eq!((a.size.h, b.size.h), (720 - 200, 200));
 
-    // Back alone, A is full height and its vertical edges stay inert.
+    // Back alone, A is full height, and its bottom edge still drags.
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
     chord3(
         &mut f,
@@ -9130,9 +9130,214 @@ fn strip_window_height_resize_inside_column_commits_and_cancels() {
     );
     assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 736);
     client_resize(&mut f, id_a, (100, 300), ResizeEdge::Bottom);
-    assert!(!f.manager.grab_active());
+    assert!(f.manager.grab_active());
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, false, 29);
+}
+
+fn height_of(f: &ThreeFixture, id: u64) -> i32 {
+    f.manager.geometry(id).unwrap().size.h
+}
+
+/// Drag `id`'s bottom edge by `dy`, leaving the button held.
+fn drag_bottom(f: &mut ThreeFixture, id: u64, dy: f64) {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let pos = client_resize(f, id, (100, 40), ResizeEdge::Bottom);
+    assert!(f.manager.grab_active());
+    let time = f.press_time + 10;
+    f.manager
+        .pointer_motion(&mut f.comp.state, (pos.x, pos.y + dy).into(), time);
+}
+
+fn drop_edge(f: &mut ThreeFixture) {
+    let time = f.press_time + 20;
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, time);
+    assert!(!f.manager.grab_active());
+}
+
+const SHORTER_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, MINUS_KEYCODE];
+const TALLER_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, EQUAL_KEYCODE];
+const RESET_HEIGHT_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, R_KEYCODE];
+
+/// niri: a vertical resize shortens a window alone in its column.
+#[test]
+fn strip_lone_window_height_resizes_from_the_bottom_edge() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = strip3();
+    let id_a = f.id_a;
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    let full = rects3(&f);
+    assert_eq!((full[0].loc.y, full[0].size.h), (48, 736));
+
+    drag_bottom(&mut f, id_a, -200.0);
+    let [a, b, c] = rects3(&f);
+    assert_eq!((a.loc, a.size.w), (full[0].loc, full[0].size.w));
+    assert_eq!(a.size.h, 536);
+    assert_eq!([b, c], [full[1], full[2]]);
+    pump(&mut f.comp, &mut f.queue_a, &mut f.client_a, |c| {
+        c.configure_sizes.last() == Some(&(616, 536))
+    });
+    press(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+    assert!(!f.manager.grab_active());
+    assert_eq!(rects3(&f), full);
+    release(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+    drop_edge(&mut f);
+
+    // The release keeps it, and Escape gives a chosen height back too.
+    drag_bottom(&mut f, id_a, -200.0);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 536);
+    drag_bottom(&mut f, id_a, -100.0);
+    assert_eq!(height_of(&f, id_a), 436);
+    press(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 536);
+
+    // The top edge is the column's.
+    client_resize(&mut f, id_a, (100, 100), ResizeEdge::Top);
+    assert!(!f.manager.grab_active());
+    drop_edge(&mut f);
+
+    // The client's minimum and the interactive one are the floors.
+    set_size_limits(&mut f, id_a, (0, 300), (0, 0));
+    drag_bottom(&mut f, id_a, -500.0);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 300);
+    set_size_limits(&mut f, id_a, (0, 0), (0, 0));
+    drag_bottom(&mut f, id_a, -500.0);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 80);
+
+    // Full height is the ceiling. Grown there the window is automatic
+    // again: a window joining the column gets an even share.
+    drag_bottom(&mut f, id_a, 2000.0);
+    drop_edge(&mut f);
+    assert_eq!(rects3(&f), full);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!((height_of(&f, id_a), height_of(&f, f.id_b)), (360, 360));
+}
+
+/// The height step, preset and reset chords on a window alone in its
+/// column.
+#[test]
+fn strip_lone_window_height_follows_the_height_chords() {
+    let mut f = strip3();
+    let id_a = f.id_a;
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    let full = rects3(&f);
+    clear_three(&mut f);
+
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, id_a), 736 - 76);
+    assert_eq!(rects3(&f)[1..], full[1..]);
+    chord3(&mut f, &SHORTER_CHORD);
+    chord3(&mut f, &TALLER_CHORD);
+    assert_eq!(height_of(&f, id_a), 736 - 76);
+    // Growing stops at full height, automatic again.
+    for _ in 0..3 {
+        chord3(&mut f, &TALLER_CHORD);
+        assert_eq!(rects3(&f), full);
+    }
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!((height_of(&f, id_a), height_of(&f, f.id_b)), (360, 360));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_eq!(rects3(&f), full);
+
+    let next = [
+        SUPER_LEFT_KEYCODE,
+        CTRL_LEFT_KEYCODE,
+        SHIFT_LEFT_KEYCODE,
+        R_KEYCODE,
+    ];
+    for height in [234, 360, 485, 234] {
+        chord3(&mut f, &next);
+        assert_eq!(height_of(&f, id_a), height);
+    }
+    chord3(&mut f, &RESET_HEIGHT_CHORD);
+    assert_eq!(rects3(&f), full);
+    chord3(
+        &mut f,
+        &[
+            SUPER_LEFT_KEYCODE,
+            CTRL_LEFT_KEYCODE,
+            ALT_LEFT_KEYCODE,
+            SHIFT_LEFT_KEYCODE,
+            R_KEYCODE,
+        ],
+    );
+    assert_eq!(height_of(&f, id_a), 485);
+    chord3(&mut f, &RESET_HEIGHT_CHORD);
+    assert_eq!(rects3(&f), full);
+    sync_three(&mut f);
+    for key in [R_KEYCODE, MINUS_KEYCODE, EQUAL_KEYCODE] {
+        assert!(!f.client_a.keys.contains(&(key, true)));
+    }
+}
+
+/// A lone window's height is its own while its column moves and other
+/// columns change, and goes once it has shared a column.
+#[test]
+fn strip_lone_window_height_survives_moves_until_the_column_is_shared() {
+    let mut f = strip3();
+    let (id_a, id_b, id_c) = (f.id_a, f.id_b, f.id_c);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, id_a), 660);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, DOT_KEYCODE],
+    );
+    assert_eq!(strip_column_order(&f), vec![id_b, id_a, id_c]);
+    assert_eq!(height_of(&f, id_a), 660);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, DOT_KEYCODE],
+    );
+    assert_eq!(strip_column_order(&f), vec![id_b, id_c, id_a]);
+    // B and C join and part beside it.
+    f.manager.focus(&mut f.comp.state, Some(id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!((height_of(&f, id_b), height_of(&f, id_c)), (360, 360));
+    assert_eq!(height_of(&f, id_a), 660);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_eq!((height_of(&f, id_b), height_of(&f, id_c)), (736, 736));
+    assert_eq!(height_of(&f, id_a), 660);
+
+    // Consumed into C's column and expelled again, A is full height.
+    f.manager.focus(&mut f.comp.state, Some(id_c));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!((height_of(&f, id_c), height_of(&f, id_a)), (360, 360));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_eq!((height_of(&f, id_c), height_of(&f, id_a)), (736, 736));
+
+    // So is a short window that took another in, once that one leaves.
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, id_c), 660);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_eq!((height_of(&f, id_c), height_of(&f, id_a)), (736, 736));
+}
+
+/// Tabs share the full column height whatever height their first window
+/// has; a tabbed column of one window shows that window's own.
+#[test]
+fn strip_tabbed_column_is_full_height_unless_its_window_is_alone() {
+    let mut f = strip3();
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (284, 436));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (736, 736));
+
+    // Alone in the tabbed column.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (736, 736));
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (660, 736));
 }
 
 /// A press at `time` whose client asks to resize from `edge`, and its
@@ -9239,12 +9444,26 @@ fn strip_double_click_on_a_horizontal_edge_or_corner_resets_the_height() {
     assert!(!click_edge(&mut f, id_a, ResizeEdge::Right, 20_200));
     assert_eq!(rects3(&f), even);
 
-    // A lone window stays full height.
+    // A lone window's bottom edge drags too, and either edge gives it the
+    // full height back.
     let id_c = f.id_c;
     let c = f.manager.geometry(id_c).unwrap().size;
-    assert!(!click_edge(&mut f, id_c, ResizeEdge::Bottom, 30_000));
+    assert!(click_edge(&mut f, id_c, ResizeEdge::Bottom, 30_000));
     assert!(!click_edge(&mut f, id_c, ResizeEdge::Bottom, 30_200));
     assert_eq!(f.manager.geometry(id_c).unwrap().size, c);
+    for (edge, drags, time) in [
+        (ResizeEdge::Bottom, true, 50_000),
+        (ResizeEdge::Top, false, 60_000),
+    ] {
+        f.press_time = time - 5_000;
+        drag_bottom(&mut f, id_c, -200.0);
+        drop_edge(&mut f);
+        assert_eq!(height_of(&f, id_c), 536);
+        assert_eq!(click_edge(&mut f, id_c, edge, time), drags);
+        assert_eq!(height_of(&f, id_c), 536);
+        assert!(!click_edge(&mut f, id_c, edge, time + 200));
+        assert_eq!(f.manager.geometry(id_c).unwrap().size, c);
+    }
 }
 
 #[test]
