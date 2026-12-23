@@ -3441,6 +3441,19 @@ jobs:
           done
           test -f /usr/share/wayland-sessions/tuna.desktop
           test -f /etc/pam.d/tuna-lock-smartcard
+          # Every extension port the crate declares, with the shipped
+          # manifests and schemas (#1983).
+          {
+            sed -n 's|^name = "\(tuna-ext-[^"]*\)"$|/usr/libexec/tuna-extensions/\1|p' crates/extension-ports/Cargo.toml
+            printf '/usr/%s\n' share/tuna/extensions/*.toml share/tuna/extensions/schemas/*.gschema.xml
+            echo /usr/share/tuna/extensions/schemas/gschemas.compiled
+          } | sort > /tmp/ports-expected
+          rpm -qlp fedora-rpms/tuna-desktop-[0-9]*.x86_64.rpm | sort > /tmp/rpm-files
+          missing=$(comm -23 /tmp/ports-expected /tmp/rpm-files)
+          if [ -n "$missing" ]; then
+            printf 'The RPM lacks:\n%s\n' "$missing" >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: tuna-fedora-rpm
