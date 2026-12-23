@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# ci-apt-get — apt-get for CI jobs, with a time limit on slow mirrors.
+#
+#   scripts/ci-apt-get update [option...]
+#   scripts/ci-apt-get install [option...] package...
+#
+# The hosted runners fetch from azure.archive.ubuntu.com. It usually serves a
+# job's packages in seconds, but on 2026-12-23 it served 37 steps at 35-500 kB/s,
+# which took 5 to 44 minutes each. apt-get cannot limit that itself:
+# Acquire::http::Timeout only ends a transfer that stops completely.
+#
+# So a download that takes too long is stopped and continued from the other
+# Ubuntu archive. apt keeps what it already has. The last try has no limit, and
+# the packages are installed only after the download, so dpkg is never stopped.
+set -euo pipefail
+
+action=${1:?usage: ci-apt-get update|install [argument...]}
+shift
+case "$action" in
+  update) limits=(40 90) ;;
+  install) limits=(75 150 300) ;;
+  *) echo "ci-apt-get: unknown action: $action" >&2; exit 2 ;;
+esac
+
+apt=(apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+etc=${CI_APT_ETC:-/etc/apt}
+
+# Points every source at the archive that is not in use now.
+switch_mirror() {
+  local file from='https\?://azure\.archive\.ubuntu\.com/ubuntu' to='https://archive.ubuntu.com/ubuntu'
+  local files=()
+  for file in "$etc"/apt-mirrors.txt "$etc"/sources.list "$etc"/sources.list.d/*.list "$etc"/sources.list.d/*.sources; do
+    [[ -f "$file" ]] && files+=("$file")
+  done
+  ((${#files[@]})) || return 0
+  if ! grep -q "$from" "${files[@]}"; then
+    from='https\?://archive\.ubuntu\.com/ubuntu' to='http://azure.archive.ubuntu.com/ubuntu'
+  fi
+  echo "ci-apt-get: continuing from $to" >&2
+  sudo sed -i "s|$from|$to|g" "${files[@]}"
+}
+
+# Runs one download; the last try has no time limit.
+fetch() {
+  local limit
+  for limit in "${limits[@]}"; do
+    if sudo timeout --kill-after=10 "$limit" "${apt[@]}" "$@"; then
+      return 0
+    fi
+    echo "ci-apt-get: '$action' failed or took over ${limit}s" >&2
+    switch_mirror
+    # The package lists belong to a mirror, so the new one needs its own.
+    if [[ "$action" == install ]]; then
+      sudo timeout --kill-after=10 90 "${apt[@]}" update -qq || true
+    fi
+  done
+  sudo "${apt[@]}" "$@"
+}
+
+if [[ "$action" == update ]]; then
+  fetch update "$@"
+else
+  fetch install --download-only "$@"
+  sudo "${apt[@]}" install "$@"
+fi
