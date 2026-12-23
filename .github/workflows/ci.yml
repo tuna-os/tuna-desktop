@@ -4703,6 +4703,12 @@ jobs:
         with:
           name: journey-shots
           path: ledger-in/journey
+      # The installed-package journey's gates: G-LOCK-POWER-MENU passes only
+      # there, as the gtk-shell host's GNOME schema has no restart-enabled.
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: tuna-deb-installed-proof
+          path: ledger-in/installed
       - uses: actions/download-artifact@v8.0.2
         with:
           name: scroll-layout-settings
@@ -4808,6 +4814,7 @@ jobs:
           fi
           scripts/tuna-ledger check --tests ledger-in/test-list.txt \
             --assertions ledger-in/journey/assertions.txt \
+            --assertions ledger-in/installed/controls/assertions.txt \
             --assertions ledger-in/scroll-layout-settings/assertions.txt \
             --assertions ledger-in/corner-tiling/assertions.txt \
             --assertions ledger-in/mosaic-outputs/assertions.txt \

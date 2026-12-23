@@ -36,6 +36,17 @@ class Verdict(unittest.TestCase):
     def test_test_failed(self):self.assertFalse(wrapper.verdict(0,True,OK.replace('0 failed','1 failed')))
     def test_wrong_fixture_values(self):self.assertFalse(wrapper.verdict(0,True,OK.replace('old=0.4800','old=0.4200')))
     def test_wrong_filter_is_not_public_filter(self):self.assertEqual(wrapper.FILTER,'media_keys::completion_tests::actual_media_keys_clamp_key_completion_barrier')
+    def test_audio_stand_ins_are_private_and_pw_dump_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir=Path(tmp)
+            wrapper.write_audio_stand_ins(bin_dir)
+            fixture=path.parent/'lib/media-completion-fixture.py'
+            self.assertEqual((bin_dir/'wpctl').read_bytes(),fixture.read_bytes())
+            for name in ('wpctl','pw-dump'):self.assertEqual((bin_dir/name).stat().st_mode&0o777,0o700)
+            result=subprocess.run([str(bin_dir/'pw-dump'),'--no-colors'],capture_output=True,text=True,timeout=2)
+            self.assertEqual(result.returncode,1)
+            self.assertEqual(result.stdout,'')
+            self.assertIn('pw-dump',result.stderr)
     def test_actual_posix_shell_owner_selection_requires_one_pid(self):
         proof=proof_text(path)
         start=proof.index('MEDIA_SHELL_PID="$(pgrep -P "$COMPOSITOR_PID" -x tuna-shell-gtk)"')

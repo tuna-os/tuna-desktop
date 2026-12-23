@@ -17,6 +17,9 @@
 //! (`WORKSPACE_MIN_SPACING`) away, scaled by 0.94
 //! (`WORKSPACE_INACTIVE_SCALE`); and, as GNOME's dynamic workspaces
 //! always keep one, an empty workspace follows the last occupied one.
+//!
+//! Scroll mode stacks the same cards and thumbnails in a column, as niri
+//! does ([`WorkspaceAxis::Column`], #2004).
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
 use tuna_shell_control::MotionPolicy;
@@ -34,6 +37,37 @@ pub const PICKER_PAD_Y: i32 = 12;
 pub const WORKSPACE_SPACING: i32 = 24;
 /// Neighboring workspaces are drawn smaller (`WORKSPACE_INACTIVE_SCALE`).
 pub const INACTIVE_SCALE: f64 = 0.94;
+
+/// The way the overview's workspaces follow each other.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WorkspaceAxis {
+    /// GNOME's row: the next workspace is beside the active one.
+    #[default]
+    Row,
+    /// niri's column (scroll mode, #2004): the next workspace is below.
+    Column,
+}
+
+/// How [`layout_directed`] arranges the workspaces.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Arrangement {
+    pub axis: WorkspaceAxis,
+    /// Right-to-left text: mirrors a row, and moves a column's thumbnails
+    /// to the left edge. A column's order never changes.
+    pub rtl: bool,
+}
+
+impl Arrangement {
+    /// The arrangement of a session in `mode`: a column in scroll mode,
+    /// GNOME's row otherwise.
+    pub fn of(mode: crate::windows::SessionMode, rtl: bool) -> Self {
+        let axis = match mode {
+            crate::windows::SessionMode::Scroll => WorkspaceAxis::Column,
+            crate::windows::SessionMode::Gnome => WorkspaceAxis::Row,
+        };
+        Self { axis, rtl }
+    }
+}
 
 /// One mapped window as the overview sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -108,12 +142,14 @@ pub struct OverviewLayout {
     pub previews: Vec<Preview>,
     /// The active preview under the pointer, grown (see [`grow_hovered`]).
     pub hovered: Option<u64>,
-    /// GNOME's workspace thumbnails strip, left to right (empty below
-    /// [`THUMBNAILS_MIN_WORKSPACES`]).
+    /// GNOME's workspace thumbnails strip, in workspace order along `axis`
+    /// (empty below [`THUMBNAILS_MIN_WORKSPACES`]).
     pub thumbnails: Vec<WorkspaceCard>,
     /// The new-workspace drop slot, visible only during a window drag.
     pub placeholder: Option<(u32, Rectangle<i32, Logical>)>,
     pub allow_workspace_insertion: bool,
+    /// The way `cards` and `thumbnails` run.
+    pub axis: WorkspaceAxis,
 }
 
 /// GNOME shows the thumbnails strip once dynamic workspaces number more
@@ -327,28 +363,35 @@ pub fn drag_preview_shrinking(
 /// Insertion gaps before/between/after thumbnails. GNOME opens a slot
 /// when the pointer enters a gap rather than an existing thumbnail.
 pub fn insertion_target(layout: &OverviewLayout, pos: Point<f64, Logical>) -> Option<u32> {
+    // Along the strip, then across it.
+    let split = |x: f64, y: f64| match layout.axis {
+        WorkspaceAxis::Row => (x, y),
+        WorkspaceAxis::Column => (y, x),
+    };
+    let start = |rect: Rectangle<i32, Logical>| split(rect.loc.x.into(), rect.loc.y.into());
+    let size = |rect: Rectangle<i32, Logical>| split(rect.size.w.into(), rect.size.h.into());
+    let end = |rect| start(rect).0 + size(rect).0;
     let first = layout.thumbnails.first()?;
     let last = layout.thumbnails.last()?;
-    if pos.y < f64::from(first.rect.loc.y)
-        || pos.y >= f64::from(first.rect.loc.y + first.rect.size.h)
-    {
+    let (along, across) = split(pos.x, pos.y);
+    let (first_start, side) = start(first.rect);
+    if across < side || across >= side + size(first.rect).1 {
         return None;
     }
     let pad = f64::from(THUMBNAILS_PAD);
     const CUT: f64 = 10.0;
-    if pos.x >= f64::from(first.rect.loc.x) - pad && pos.x < f64::from(first.rect.loc.x) + CUT {
+    if along >= first_start - pad && along < first_start + CUT {
         return Some(first.workspace);
     }
     for pair in layout.thumbnails.windows(2) {
-        let left = pair[0].rect;
-        if pos.x >= f64::from(left.loc.x + left.size.w) && pos.x < f64::from(pair[1].rect.loc.x) {
+        if along >= end(pair[0].rect) && along < start(pair[1].rect).0 {
             return Some(pair[1].workspace);
         }
     }
     // The last shown thumbnail is GNOME's trailing empty workspace;
     // use its slot for an end drop rather than leaving an extra empty gap.
-    let end = f64::from(last.rect.loc.x + last.rect.size.w);
-    (pos.x >= end && pos.x <= end + pad + f64::from(last.rect.size.w)).then_some(last.workspace)
+    let past = end(last.rect);
+    (along >= past && along <= past + pad + size(last.rect).0).then_some(last.workspace)
 }
 
 /// Spread the thumbnails around a new-workspace slot, keeping their
@@ -360,46 +403,63 @@ pub fn show_placeholder(layout: &mut OverviewLayout, at: u32) {
     let Some(first) = layout.thumbnails.first() else {
         return;
     };
-    let size = first.rect.size;
-    let step = 18 + THUMBNAILS_PAD;
-    let x = layout
+    let first = first.rect;
+    let gap = 18 + THUMBNAILS_PAD;
+    let (step, slot): (Point<i32, Logical>, Size<i32, Logical>) = match layout.axis {
+        WorkspaceAxis::Row => ((gap, 0).into(), (18, first.size.h).into()),
+        WorkspaceAxis::Column => ((0, gap).into(), (first.size.w, 18).into()),
+    };
+    let loc = layout
         .thumbnails
         .iter()
         .find(|t| t.workspace >= at)
-        .map(|t| t.rect.loc.x)
+        .map(|t| t.rect.loc)
         .unwrap_or_else(|| {
-            let t = layout.thumbnails.last().unwrap();
-            t.rect.loc.x + t.rect.size.w + THUMBNAILS_PAD
+            let t = layout.thumbnails.last().unwrap().rect;
+            match layout.axis {
+                WorkspaceAxis::Row => (t.loc.x + t.size.w + THUMBNAILS_PAD, t.loc.y).into(),
+                WorkspaceAxis::Column => (t.loc.x, t.loc.y + t.size.h + THUMBNAILS_PAD).into(),
+            }
         });
-    let y = first.rect.loc.y;
     // Match each miniature against the original strip once. Moving it
     // first can otherwise place it inside the next thumbnail's old bounds.
     let original_thumbnails: Vec<_> = layout
         .thumbnails
         .iter()
         .map(|thumb| {
-            let offset = if thumb.workspace >= at { step } else { 0 };
+            let offset = if thumb.workspace >= at {
+                step
+            } else {
+                Point::default()
+            };
             (thumb.rect, offset)
         })
         .collect();
     for preview in &mut layout.previews {
         if !preview.active {
+            // A strip column scrolled off screen starts outside its own
+            // thumbnail, which its clip still names.
             if let Some((_, offset)) = original_thumbnails
                 .iter()
-                .find(|(rect, _)| rect.contains(preview.rect.loc))
+                .find(|(rect, _)| preview.clip == Some(*rect))
+                .or_else(|| {
+                    original_thumbnails
+                        .iter()
+                        .find(|(rect, _)| rect.contains(preview.rect.loc))
+                })
             {
-                preview.rect.loc.x += offset;
-                preview.exact.loc.x += f64::from(*offset);
+                preview.rect.loc += *offset;
+                preview.exact.loc += offset.to_f64();
                 if let Some(clip) = &mut preview.clip {
-                    clip.loc.x += offset;
+                    clip.loc += *offset;
                 }
             }
         }
     }
     for (thumb, (_, offset)) in layout.thumbnails.iter_mut().zip(original_thumbnails) {
-        thumb.rect.loc.x += offset;
+        thumb.rect.loc += offset;
     }
-    layout.placeholder = Some((at, Rectangle::new((x, y).into(), (18, size.h).into())));
+    layout.placeholder = Some((at, Rectangle::new(loc, slot)));
 }
 
 /// The workspace a window dropped at `pos` goes to: a thumbnail, or a
@@ -604,10 +664,23 @@ fn scale_exact_about_center(rect: Rectangle<f64, Logical>, k: f64) -> Rectangle<
     )
 }
 
-/// A thumbnail `fraction` collapsed: narrowed about its center
-/// (workspaceThumbnail.js `collapse-fraction`).
-fn collapse(rect: Rectangle<i32, Logical>, fraction: f64) -> Rectangle<i32, Logical> {
-    let w = (f64::from(rect.size.w) * (1.0 - fraction.clamp(0.0, 1.0))).round() as i32;
+/// A thumbnail `fraction` collapsed along its strip: narrowed about its
+/// center (workspaceThumbnail.js `collapse-fraction`), or flattened in a
+/// column.
+fn collapse(
+    rect: Rectangle<i32, Logical>,
+    fraction: f64,
+    axis: WorkspaceAxis,
+) -> Rectangle<i32, Logical> {
+    let keep = |size: i32| (f64::from(size) * (1.0 - fraction.clamp(0.0, 1.0))).round() as i32;
+    if axis == WorkspaceAxis::Column {
+        let h = keep(rect.size.h);
+        return Rectangle::new(
+            (rect.loc.x, rect.loc.y + (rect.size.h - h) / 2).into(),
+            (rect.size.w, h).into(),
+        );
+    }
+    let w = keep(rect.size.w);
     Rectangle::new(
         (rect.loc.x + (rect.size.w - w) / 2, rect.loc.y).into(),
         (w, rect.size.h).into(),
@@ -631,6 +704,7 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
         hovered: to.hovered,
         placeholder: to.placeholder,
         allow_workspace_insertion: to.allow_workspace_insertion,
+        axis: to.axis,
         ..Default::default()
     };
     for c in &to.cards {
@@ -666,7 +740,7 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
                     ..*t
                 },
                 None => WorkspaceCard {
-                    rect: collapse(t.rect, 1.0 - p),
+                    rect: collapse(t.rect, 1.0 - p, to.axis),
                     alpha: t.alpha * a,
                     ..*t
                 },
@@ -676,7 +750,7 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
     for o in &from.thumbnails {
         if !to.thumbnails.iter().any(|t| t.workspace == o.workspace) {
             out.thumbnails.push(WorkspaceCard {
-                rect: collapse(o.rect, p),
+                rect: collapse(o.rect, p, from.axis),
                 active: false,
                 alpha: o.alpha * (1.0 - a),
                 ..*o
@@ -1636,7 +1710,8 @@ fn lerp_exact(
 /// out of the work area (`output` below `work_top`) and each window on
 /// it glides from where it sits on the desktop into its preview.
 /// Neighbouring cards and the thumbnails slide and fade in with
-/// progress; hover growth waits for completion.
+/// progress, from the output's edge they rest nearest to along their
+/// [`WorkspaceAxis`]; hover growth waits for completion.
 ///
 /// The card shows the desktop below the bar, so it starts as that part
 /// of the output and its picture lines up with the desktop's at both
@@ -1662,17 +1737,25 @@ pub fn transition(
     );
     let slide = |card: &WorkspaceCard, thumbnail: bool| {
         let mut start = card.rect;
-        if thumbnail {
+        let column = layout.axis == WorkspaceAxis::Column;
+        if thumbnail && !column {
             start.loc.y = output.loc.y - card.rect.size.h;
-        } else if card.rect.loc.x < output.loc.x + output.size.w / 2 {
-            start.loc.x = output.loc.x - card.rect.size.w;
+        } else if thumbnail || !column {
+            start.loc.x = if card.rect.loc.x < output.loc.x + output.size.w / 2 {
+                output.loc.x - card.rect.size.w
+            } else {
+                output.loc.x + output.size.w
+            };
+        } else if card.rect.loc.y < output.loc.y + output.size.h / 2 {
+            start.loc.y = output.loc.y - card.rect.size.h;
         } else {
-            start.loc.x = output.loc.x + output.size.w;
+            start.loc.y = output.loc.y + output.size.h;
         }
         lerp_rect(start, card.rect, p)
     };
     let mut out = OverviewLayout {
         allow_workspace_insertion: layout.allow_workspace_insertion,
+        axis: layout.axis,
         cards: layout
             .cards
             .iter()
@@ -1817,12 +1900,13 @@ fn work_area(output: Rectangle<i32, Logical>, work_top: i32) -> Option<Rectangle
 
 /// The card for the workspace `offset` places from the active one: the
 /// work area (`output` below `work_top`) scaled down, neighbors one
-/// picker pitch away and shrunk about their center.
+/// picker pitch away along `axis` and shrunk about their center.
 fn card_rect(
     output: Rectangle<i32, Logical>,
     work_top: i32,
     offset: i32,
     shift: i32,
+    axis: WorkspaceAxis,
 ) -> Rectangle<i32, Logical> {
     let work_h = (output.size.h - work_top).max(1);
     let full_w = (f64::from(output.size.w) * CARD_SCALE).round();
@@ -1836,10 +1920,13 @@ fn card_rect(
     if offset == 0 {
         return Rectangle::new((x, y).into(), (w, h).into());
     }
-    let pitch = w + 2 * PICKER_PAD_X + WORKSPACE_SPACING;
+    let (dx, dy) = match axis {
+        WorkspaceAxis::Row => (offset * (w + 2 * PICKER_PAD_X + WORKSPACE_SPACING), 0),
+        WorkspaceAxis::Column => (0, offset * (h + 2 * PICKER_PAD_Y + WORKSPACE_SPACING)),
+    };
     let (cx, cy) = (
-        f64::from(x) + f64::from(w) / 2.0 + f64::from(offset * pitch),
-        f64::from(y) + f64::from(h) / 2.0,
+        f64::from(x) + f64::from(w) / 2.0 + f64::from(dx),
+        f64::from(y) + f64::from(h) / 2.0 + f64::from(dy),
     );
     let (sw, sh) = (
         (f64::from(w) * INACTIVE_SCALE).round(),
@@ -2139,14 +2226,22 @@ pub fn layout_with_policy(
     dynamic: bool,
 ) -> OverviewLayout {
     layout_directed(
-        output, work_top, workspaces, active, windows, dynamic, false,
+        output,
+        work_top,
+        workspaces,
+        active,
+        windows,
+        dynamic,
+        Arrangement::default(),
     )
 }
 
-/// [`layout_with_policy`] under the shell's text direction: with `rtl`
+/// [`layout_with_policy`] in a given [`Arrangement`]. In a row with `rtl`
 /// the previous workspace peeks in on the right and the next on the
 /// left, and the thumbnails strip runs right to left, as GNOME's
-/// workspaces view and thumbnails box mirror under an RTL locale.
+/// workspaces view and thumbnails box mirror under an RTL locale. In a
+/// column the previous workspace peeks in from above and the next from
+/// below, and the thumbnails stand beside the active card.
 pub fn layout_directed(
     output: Rectangle<i32, Logical>,
     work_top: i32,
@@ -2154,10 +2249,11 @@ pub fn layout_directed(
     active: u32,
     windows: &[OverviewWindow],
     dynamic: bool,
-    rtl: bool,
+    arrangement: Arrangement,
 ) -> OverviewLayout {
     let mut out = OverviewLayout {
         allow_workspace_insertion: dynamic,
+        axis: arrangement.axis,
         ..Default::default()
     };
     let workspaces = if dynamic {
@@ -2166,7 +2262,12 @@ pub fn layout_directed(
         workspaces.to_vec()
     };
     let index = workspaces.iter().position(|w| *w == active).unwrap_or(0);
-    let side = if rtl { -1 } else { 1 };
+    let axis = arrangement.axis;
+    let side = if arrangement.rtl && axis == WorkspaceAxis::Row {
+        -1
+    } else {
+        1
+    };
     let neighbors = [
         (index.checked_sub(1), -side),
         (Some(index + 1).filter(|i| *i < workspaces.len()), side),
@@ -2178,7 +2279,13 @@ pub fn layout_directed(
     };
     let work_h = workarea.size.h;
     let strip = workspaces.len() >= THUMBNAILS_MIN_WORKSPACES;
-    let shift = if strip { thumbnails_offset(work_h) } else { 0 };
+    // A row of thumbnails takes its height off the card; a column stands
+    // in the margin beside it.
+    let shift = if strip && axis == WorkspaceAxis::Row {
+        thumbnails_offset(work_h)
+    } else {
+        0
+    };
     if strip {
         thumbnails(
             &mut out,
@@ -2187,14 +2294,14 @@ pub fn layout_directed(
             &workspaces,
             active,
             windows,
-            rtl,
+            arrangement,
         );
     }
-    let active_card = card_rect(output, work_top, 0, shift);
+    let active_card = card_rect(output, work_top, 0, shift, axis);
     for (slot, offset) in neighbors {
         let Some(slot) = slot else { continue };
         let workspace = workspaces[slot];
-        let rect = card_rect(output, work_top, offset, shift);
+        let rect = card_rect(output, work_top, offset, shift, axis);
         let scale = f64::from(rect.size.w) / f64::from(output.size.w.max(1));
         out.cards.push(WorkspaceCard {
             workspace,
@@ -2296,7 +2403,9 @@ fn in_card(
 /// GNOME's thumbnails strip (workspaceThumbnail.js `ThumbnailsBox`):
 /// one 0.034-scale thumbnail per shown workspace, 6px apart, centered
 /// below the search entry, windows in place on each (43x26 at y 102 on
-/// 1280x800). Miniature windows go in as inactive previews.
+/// 1280x800). Miniature windows go in as inactive previews. A column has
+/// the same thumbnails one above the other, centered in the margin beside
+/// the active card: on its right, or its left under `rtl`.
 fn thumbnails(
     out: &mut OverviewLayout,
     output: Rectangle<i32, Logical>,
@@ -2304,23 +2413,47 @@ fn thumbnails(
     workspaces: &[u32],
     active: u32,
     windows: &[OverviewWindow],
-    rtl: bool,
+    arrangement: Arrangement,
 ) {
     let work_h = (output.size.h - work_top).max(1);
     let (w, h) = thumbnail_size_for(output.size.w, work_h);
     let n = workspaces.len() as i32;
-    let total = n * w + (n - 1) * THUMBNAILS_PAD;
-    let start = output.loc.x + (output.size.w - total + 1) / 2;
-    let top =
-        output.loc.y + (f64::from(output.size.h) * THUMBNAILS_TOP).round() as i32 + THUMBNAILS_PAD;
+    let rtl = arrangement.rtl;
+    let (first, step): (Point<i32, Logical>, Point<i32, Logical>) = match arrangement.axis {
+        WorkspaceAxis::Row => {
+            let total = n * w + (n - 1) * THUMBNAILS_PAD;
+            let start = output.loc.x + (output.size.w - total + 1) / 2;
+            let top = output.loc.y
+                + (f64::from(output.size.h) * THUMBNAILS_TOP).round() as i32
+                + THUMBNAILS_PAD;
+            ((start, top).into(), (w + THUMBNAILS_PAD, 0).into())
+        }
+        WorkspaceAxis::Column => {
+            let card = card_rect(output, work_top, 0, 0, WorkspaceAxis::Column);
+            let total = n * h + (n - 1) * THUMBNAILS_PAD;
+            let inset = (card.loc.x - output.loc.x - w) / 2;
+            let x = if rtl {
+                output.loc.x + inset
+            } else {
+                output.loc.x + output.size.w - inset - w
+            };
+            let y = card.loc.y + (card.size.h - total) / 2;
+            ((x, y).into(), (0, h + THUMBNAILS_PAD).into())
+        }
+    };
     let scale = f64::from(w) / f64::from(output.size.w.max(1));
     // Each thumbnail scales its work area by its own size on each axis
     // (ThumbnailsBox `roundedHScale`, `roundedVScale`).
     let scale_xy = (scale, f64::from(h) / f64::from(work_h));
     for (i, &workspace) in workspaces.iter().enumerate() {
-        let slot = if rtl { workspaces.len() - 1 - i } else { i } as i32;
+        let mirrored = rtl && arrangement.axis == WorkspaceAxis::Row;
+        let slot = if mirrored {
+            workspaces.len() - 1 - i
+        } else {
+            i
+        } as i32;
         let rect = Rectangle::new(
-            (start + slot * (w + THUMBNAILS_PAD), top).into(),
+            (first.x + slot * step.x, first.y + slot * step.y).into(),
             (w, h).into(),
         );
         out.thumbnails.push(WorkspaceCard {
@@ -2521,7 +2654,10 @@ pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFi
     if let Some((_, rect)) = layout.placeholder {
         // GNOME's workspace-placeholder.svg: a fading vertical line,
         // a radial halo and a small solid white center. CSS reserves 18px.
-        let scale = f64::from(rect.size.h) / 76.0;
+        // In a column the line lies across, along the slot.
+        let column = layout.axis == WorkspaceAxis::Column;
+        let length = if column { rect.size.w } else { rect.size.h };
+        let scale = f64::from(length) / 76.0;
         let cx = f64::from(rect.loc.x) + f64::from(rect.size.w) / 2.0;
         let cy = f64::from(rect.loc.y) + f64::from(rect.size.h) / 2.0;
         for y in rect.loc.y..rect.loc.y + rect.size.h {
@@ -2529,8 +2665,9 @@ pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFi
                 let dx = (f64::from(x) + 0.5 - cx).abs();
                 let dy = (f64::from(y) + 0.5 - cy).abs();
                 let distance = dx.hypot(dy);
-                let line = (scale + 0.5 - dx).clamp(0.0, 1.0)
-                    * (1.0 - dy / (38.0 * scale)).clamp(0.0, 1.0)
+                let (off, along) = if column { (dy, dx) } else { (dx, dy) };
+                let line = (scale + 0.5 - off).clamp(0.0, 1.0)
+                    * (1.0 - along / (38.0 * scale)).clamp(0.0, 1.0)
                     * 0.49375;
                 let glow = (1.0 - distance / (13.5 * scale)).clamp(0.0, 1.0) * 0.43125;
                 let dot = (4.57692 * scale + 0.5 - distance).clamp(0.0, 1.0);
@@ -3116,8 +3253,12 @@ mod tests {
         let x_of = |cards: &[WorkspaceCard], w| {
             cards.iter().find(|c| c.workspace == w).unwrap().rect.loc.x
         };
-        let ltr = layout_directed(output(), 24, &ws, 1, &[], false, false);
-        let rtl = layout_directed(output(), 24, &ws, 1, &[], false, true);
+        let ltr = layout_directed(output(), 24, &ws, 1, &[], false, Arrangement::default());
+        let mirrored = Arrangement {
+            rtl: true,
+            ..Default::default()
+        };
+        let rtl = layout_directed(output(), 24, &ws, 1, &[], false, mirrored);
         // The previous workspace peeks in on the left, the next on the right.
         assert!(x_of(&ltr.cards, 0) < x_of(&ltr.cards, 1));
         assert!(x_of(&ltr.cards, 1) < x_of(&ltr.cards, 2));
@@ -3151,6 +3292,176 @@ mod tests {
             layout_with_policy(output(), 24, &ws, 1, &[], false).cards,
             ltr.cards
         );
+    }
+
+    /// The overview with four workspaces and the second active.
+    fn arranged(mode: crate::windows::SessionMode, rtl: bool) -> OverviewLayout {
+        let windows = [
+            win(1, 0, 100, 100, 600, 400),
+            win(2, 1, 100, 100, 600, 400),
+            win(3, 2, 100, 100, 600, 400),
+        ];
+        let arrangement = Arrangement::of(mode, rtl);
+        layout_directed(output(), 32, &[0, 1, 2], 1, &windows, true, arrangement)
+    }
+
+    fn center(rect: Rectangle<i32, Logical>) -> Point<f64, Logical> {
+        rect.loc.to_f64() + rect.size.to_f64().downscale(2.0).to_point()
+    }
+
+    fn order(cards: &[WorkspaceCard], key: impl Fn(&WorkspaceCard) -> i32) -> Vec<u32> {
+        let mut cards = cards.to_vec();
+        cards.sort_by_key(key);
+        cards.iter().map(|c| c.workspace).collect()
+    }
+
+    use crate::windows::SessionMode;
+
+    #[test]
+    fn scroll_mode_stacks_workspaces_in_gnomes_order() {
+        let row = arranged(SessionMode::Gnome, false);
+        let column = arranged(SessionMode::Scroll, false);
+        let ids = |l: &OverviewLayout| {
+            let mut ids: Vec<_> = l.previews.iter().map(|p| (p.id, p.active)).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(&row), ids(&column), "the same windows either way");
+        assert_eq!(order(&row.cards, |c| c.rect.loc.x), [0, 1, 2]);
+        assert_eq!(order(&row.thumbnails, |c| c.rect.loc.x), [0, 1, 2, 3]);
+        assert_eq!(order(&column.cards, |c| c.rect.loc.y), [0, 1, 2]);
+        assert_eq!(order(&column.thumbnails, |c| c.rect.loc.y), [0, 1, 2, 3]);
+
+        // The strip leaves the active card GNOME's full size, and the
+        // neighbours peek in from above and below it.
+        let card = |w| column.cards.iter().find(|c| c.workspace == w).unwrap().rect;
+        let active = card(1);
+        assert_eq!(active, Rectangle::new((179, 108).into(), (922, 553).into()));
+        for neighbour in [card(0), card(2)] {
+            assert!((center(neighbour).x - center(active).x).abs() <= 1.0);
+            assert!(neighbour.overlaps(output()), "{neighbour:?} peeks in");
+            assert!(!neighbour.overlaps(active));
+        }
+        // The thumbnails line up beside the picker, clear of every card.
+        let x = column.thumbnails[0].rect.loc.x;
+        for t in &column.thumbnails {
+            assert_eq!(t.rect.loc.x, x);
+            assert!(output().contains_rect(t.rect));
+            assert!(t.rect.loc.x > active.loc.x + active.size.w + PICKER_PAD_X);
+            assert!(column.cards.iter().all(|c| !c.rect.overlaps(t.rect)));
+        }
+    }
+
+    #[test]
+    fn right_to_left_moves_a_columns_thumbnails_but_not_its_order() {
+        let ltr = arranged(SessionMode::Scroll, false);
+        let rtl = arranged(SessionMode::Scroll, true);
+        assert_eq!(ltr.cards, rtl.cards);
+        assert_eq!(order(&rtl.thumbnails, |c| c.rect.loc.y), [0, 1, 2, 3]);
+        for (l, r) in ltr.thumbnails.iter().zip(&rtl.thumbnails) {
+            assert_eq!(l.rect.loc.y, r.rect.loc.y);
+            assert_eq!(r.rect.loc.x, 1280 - l.rect.loc.x - l.rect.size.w);
+        }
+    }
+
+    #[test]
+    fn column_drops_hit_thumbnails_cards_and_the_gaps_between() {
+        let l = arranged(SessionMode::Scroll, false);
+        for t in &l.thumbnails {
+            assert_eq!(drop_target(&l, center(t.rect)), Some(t.workspace));
+            assert_eq!(hit(&l, center(t.rect)), OverviewHit::Workspace(t.workspace));
+        }
+        assert_eq!(drop_target(&l, (640.0, 40.0).into()), Some(0));
+        assert_eq!(drop_target(&l, (640.0, 730.0).into()), Some(2));
+        for pair in l.thumbnails.windows(2) {
+            let (above, below) = (pair[0].rect, pair[1].rect);
+            let bottom = f64::from(above.loc.y + above.size.h);
+            let gap = Point::from((center(above).x, bottom + 3.0));
+            assert_eq!(insertion_target(&l, gap), Some(pair[1].workspace));
+            // Beside the column, or on a thumbnail, there is no gap.
+            let beside = Point::from((f64::from(above.loc.x) - 20.0, gap.y));
+            assert_eq!(insertion_target(&l, beside), None);
+            assert_eq!(insertion_target(&l, center(below)), None);
+        }
+        let last = l.thumbnails[3].rect;
+        let after = Point::from((center(last).x, f64::from(last.loc.y + last.size.h) + 3.0));
+        assert_eq!(insertion_target(&l, after), Some(3));
+    }
+
+    #[test]
+    fn a_columns_placeholder_pushes_later_thumbnails_down() {
+        // Window 3 is a strip column scrolled off to the left: its
+        // miniature starts outside its thumbnail and must still follow.
+        let windows = [
+            win(1, 0, 100, 100, 600, 400),
+            win(3, 1, -900, 100, 600, 400),
+        ];
+        let column = Arrangement::of(SessionMode::Scroll, false);
+        let mut l = layout_directed(output(), 32, &[0, 1], 0, &windows, true, column);
+        let before = l.clone();
+        show_placeholder(&mut l, 1);
+        let step = 18 + THUMBNAILS_PAD;
+        let (at, slot) = l.placeholder.unwrap();
+        assert_eq!(at, 1);
+        assert_eq!(slot.loc, before.thumbnails[1].rect.loc);
+        assert_eq!(
+            (slot.size.w, slot.size.h),
+            (before.thumbnails[0].rect.size.w, 18)
+        );
+        for (old, new) in before.thumbnails.iter().zip(&l.thumbnails) {
+            let pushed = if old.workspace >= 1 { step } else { 0 };
+            assert_eq!(new.rect.loc, old.rect.loc + Point::from((0, pushed)));
+            assert!(!new.rect.overlaps(slot));
+        }
+        for (old, new) in before.previews.iter().zip(&l.previews) {
+            let pushed = if old.clip == Some(before.thumbnails[1].rect) {
+                step
+            } else {
+                0
+            };
+            assert_eq!(new.rect.loc, old.rect.loc + Point::from((0, pushed)));
+            assert_eq!(
+                new.clip.map(|c| c.loc.y),
+                old.clip.map(|c| c.loc.y + pushed)
+            );
+        }
+        // The marker's line runs along the slot, across the column.
+        let decor = thumbnail_decor(&l, BLUE);
+        let marked = |x: i32, y: i32| {
+            decor
+                .iter()
+                .flat_map(|(_, rects)| rects)
+                .any(|r| r.size == (1, 1).into() && r.loc == (x, y).into())
+        };
+        let middle = slot.loc.y + 9;
+        assert!(marked(slot.loc.x + 3, middle));
+        assert!(marked(slot.loc.x + slot.size.w - 4, middle));
+        assert!(!marked(slot.loc.x + slot.size.w / 2, slot.loc.y));
+    }
+
+    #[test]
+    fn a_column_opens_from_above_below_and_the_side() {
+        let l = arranged(SessionMode::Scroll, false);
+        let opening = transition(&l, 0.5, output(), 32, &[]);
+        assert_eq!(opening.axis, WorkspaceAxis::Column);
+        let rect =
+            |cards: &[WorkspaceCard], w| cards.iter().find(|c| c.workspace == w).unwrap().rect;
+        for w in [0, 2] {
+            assert_eq!(rect(&opening.cards, w).loc.x, rect(&l.cards, w).loc.x);
+        }
+        assert!(rect(&opening.cards, 0).loc.y < rect(&l.cards, 0).loc.y);
+        assert!(rect(&opening.cards, 2).loc.y > rect(&l.cards, 2).loc.y);
+        for (now, settled) in opening.thumbnails.iter().zip(&l.thumbnails) {
+            assert_eq!(now.rect.loc.y, settled.rect.loc.y);
+            assert!(now.rect.loc.x > settled.rect.loc.x);
+        }
+        // A thumbnail that joins the column grows down, not sideways.
+        let mut fewer = l.clone();
+        fewer.thumbnails.pop();
+        let joining = blend(&fewer, &l, 0.5);
+        assert_eq!(joining.axis, WorkspaceAxis::Column);
+        let (new, full) = (joining.thumbnails[3].rect, l.thumbnails[3].rect);
+        assert_eq!((new.size.w, new.size.h), (full.size.w, full.size.h / 2));
     }
 
     #[test]
@@ -3867,7 +4178,17 @@ mod tests {
     fn a_held_overview_swipe_scrolls_the_cards_the_other_way_right_to_left() {
         let strip = vec![0, 1, 2, 3];
         let held = |rtl, travel| {
-            let at = |workspace| layout_directed(output(), 32, &strip, workspace, &[], false, rtl);
+            let at = |workspace| {
+                layout_directed(
+                    output(),
+                    32,
+                    &strip,
+                    workspace,
+                    &[],
+                    false,
+                    Arrangement::of(SessionMode::Gnome, rtl),
+                )
+            };
             let mut motion = OverviewMotion::default();
             opened(&mut motion);
             motion.step_scene(0.0, &at(0), cues(false, false), None, AWAY);

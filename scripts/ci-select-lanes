@@ -201,6 +201,9 @@ CODE_OWNED = [
     ("crates/compositor/src/drm/input_event.rs", ["drm-smoke"]),
     ("crates/compositor/src/drm/input_drain.rs", ["drm-smoke"]),
     ("crates/compositor/src/drm/touch.rs", ["drm-smoke"]),
+    # The touchscreen's stage gestures (D-TOUCH-CANCEL, D-TOUCH-STRIP).
+    ("crates/compositor/src/touch_gesture.rs", ["drm-smoke"]),
+    ("crates/compositor/src/runtime/touch.rs", ["drm-smoke"]),
     ("crates/compositor/src/windows.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
@@ -354,6 +357,8 @@ OWNED = [
     ("scripts/tuna-pointer-a11y-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-pointer-a11y-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/pointer-a11y.js", ["desktop-proofs"]),
+    # What it measured: G-A11Y-DWELL-CHOOSER compares the chooser with it.
+    ("tests/gnome-reference/pointer-a11y-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
     ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
     # Tuna Desktop's side of the pair: no lane runs the capture itself; the
@@ -481,6 +486,8 @@ OWNED = [
     ("scripts/lib/tuna-x11-icon-geometry-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-modal-client.py", ["gtk-shell"]),
     ("tests/gnome-reference/motion-reference.json", ["gtk-shell"]),
+    # G-WORKSPACE-SLIDE-GNOME51 (#596).
+    ("tests/gnome-reference/workspace-motion-reference.json", ["gtk-shell"]),
     # GNOME 51's cursor sprites and their capture script: tuna-scale-proof's
     # S-CURSOR-GNOME51 (#1523).
     ("tests/gnome-reference/cursor/*", ["gtk-shell"]),

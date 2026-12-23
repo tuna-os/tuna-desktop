@@ -2553,6 +2553,11 @@ fn quick_settings_popover(
             (layout, button, ornament)
         })
         .collect();
+    layout_menu_ui.separator();
+    let (layout_settings, _) = layout_menu_ui.item(None, layout_mode::SETTINGS_TITLE);
+    layout_settings.connect_clicked(|_| {
+        extensions::open_builtin_settings(layout_mode::SETTINGS_PAGE);
+    });
     let layout_tile = qs_menu_tile(
         layout_mode::Layout::Windowed.icon(),
         layout_mode::TITLE,
@@ -2760,6 +2765,7 @@ fn quick_settings_popover(
         &bt_settings,
         &wwan_settings,
         &sound_settings,
+        &layout_settings,
     ] {
         let popover = popover.clone();
         settings.connect_clicked(move |_| popover.popdown());
@@ -3486,6 +3492,11 @@ fn build(app: &adw::Application) {
             s.settings_schema()
                 .is_some_and(|schema| schema.has_key("enable-smartcard-authentication"))
         });
+        // Web login too, by GDM's switchable authentication.
+        let switchable = settings("org.gnome.login-screen").filter(|s| {
+            s.settings_schema()
+                .is_some_and(|schema| schema.has_key("enable-switchable-authentication"))
+        });
         let port = lock::AuthPort {
             unlock: {
                 let shell = shell.clone();
@@ -3536,6 +3547,11 @@ fn build(app: &adw::Application) {
                 smartcard
                     .as_ref()
                     .is_some_and(|s| s.boolean("enable-smartcard-authentication"))
+            }),
+            web_login_enabled: Rc::new(move || {
+                switchable
+                    .as_ref()
+                    .is_some_and(|s| s.boolean("enable-switchable-authentication"))
             }),
         };
         lock::LockUi::new(

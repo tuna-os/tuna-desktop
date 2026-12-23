@@ -32,7 +32,26 @@
 - proof:G-LOCK-AUTH-SMARTCARD
 - proof:G-LOCK-AUTH-SMARTCARD-REMOVED
 - proof:G-LOCK-AUTH-CHOICE-LIST
-- cargo:the_locks_channel_enables_only_the_choice_list
+- cargo:the_locks_channel_enables_custom_json_only_with_the_setting
+- proof:G-LOCK-AUTH-WEB-LOGIN
+- cargo:a_web_login_unlocks_only_once_it_was_approved
+- cargo:a_cancelled_expired_or_stale_web_login_stays_locked
+- cargo:an_unavailable_web_login_leaves_the_password_alone
+- cargo:an_abandoned_web_login_begins_again_after_gdms_reset
+- cargo:web_login_needs_the_setting_and_gdm
+- cargo:a_json_request_on_another_service_fails_its_conversation
+- cargo:a_web_login_takes_only_done_for_its_own_offer_in_time
+- cargo:web_login_shows_beside_the_pending_password_and_unlocks
+- cargo:a_failed_web_login_stays_locked_says_so_and_starts_over
+- cargo:an_unavailable_web_login_never_shows_nor_disturbs_the_password
+- cargo:an_expired_offer_is_withdrawn_or_replaced_when_in_use
+- cargo:web_login_is_found_beside_other_mechanisms
+- cargo:requests_without_a_usable_web_login_offer_none
+- cargo:a_web_login_with_an_unreadable_timeout_is_not_offered
+- cargo:a_web_login_timeout_the_clock_cannot_hold_is_no_unlimited_offer
+- cargo:web_logins_are_appended_round_trip_and_never_debug_their_texts
+- cargo:web_logins_out_of_bounds_are_refused_on_decode
+- cargo:web_login_requires_minor92
 - cargo:a_certificate_is_chosen_from_gdms_list_before_the_pin
 - cargo:an_open_choice_list_stays_locked_without_an_offered_key
 - cargo:an_empty_choice_list_fails_the_conversation
@@ -67,4 +86,6 @@ Its proofs are emulated (ADR 0008): a pam_sss stand-in under pam_wrapper whose c
 no real sssd, card, reader or PIN pad, and not the installed stack.
 In a session GDM started, a list a PAM module offers through GDM's ChoiceList extension (which certificate of a smart card) shows on the lock prompt in the entry's place and the chosen key goes back with `SelectChoice` before the PIN is asked (shell protocol 0.88);
 proven emulated (ADR 0008) with the greeter proof's GDM mock and a card of two certificates, not with a real GDM, sssd or card, and the private helper has no such list.
-Web login (GDM `eidp`) and GNOME's "Insert smartcard" clock hint have no code on the lock screen ([#366](https://github.com/tuna-os/tuna-desktop/issues/366))
+In a session GDM started, with `org.gnome.login-screen enable-switchable-authentication` on, SSSD's web login (`eidp` on GDM's `gdm-switchable-auth`) runs beside the password (shell protocol 0.92): Login Options lists it once it is offered, its dialog shows the message, QR code, URL and code, and only GDM's completion after Done unlocks.
+That is proven emulated (ADR 0008) with the same GDM mock, not with a real GDM, sssd or identity provider.
+SSSD's passkey, smart card and password mechanisms and GNOME's "Insert smartcard" clock hint have no code on the lock screen ([#366](https://github.com/tuna-os/tuna-desktop/issues/366))

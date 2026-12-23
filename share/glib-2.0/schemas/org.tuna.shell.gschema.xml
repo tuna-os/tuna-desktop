@@ -222,6 +222,35 @@
         acts as the default.
       </description>
     </key>
+    <key name="focus-ring-active-gradient" type="s">
+      <default>''</default>
+      <summary>Focus ring gradient while the column has the keyboard</summary>
+      <description>
+        Drawn instead of focus-ring-active-color. As "#rrggbb #rrggbb
+        [angle]": the colours it runs from and to, across the whole ring,
+        and a CSS angle in whole degrees, 180 (top to bottom) when left
+        out; 90 runs left to right. Empty, the default, or any other value
+        draws the plain colour.
+      </description>
+    </key>
+    <key name="focus-ring-inactive-gradient" type="s">
+      <default>''</default>
+      <summary>Focus ring gradient while the keyboard is elsewhere</summary>
+      <description>
+        Drawn instead of focus-ring-inactive-color, in the form of
+        focus-ring-active-gradient. Empty, the default, or any other value
+        draws the plain colour.
+      </description>
+    </key>
+    <key name="focus-ring-urgent-gradient" type="s">
+      <default>''</default>
+      <summary>Focus ring gradient while the window is urgent</summary>
+      <description>
+        Drawn instead of focus-ring-urgent-color, in the form of
+        focus-ring-active-gradient. Empty, the default, or any other value
+        draws the plain colour.
+      </description>
+    </key>
     <key name="center-focused-column" enum="org.tuna.shell.CenterFocusedColumn">
       <default>'never'</default>
       <summary>How the scrolling layout centers the focused column</summary>

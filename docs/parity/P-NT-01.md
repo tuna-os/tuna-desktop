@@ -42,5 +42,4 @@ GNOME's urgency levels: low never banners (list only), the shell's own `Urgency.
 recorded against GNOME 51 in `docs/gnome-parity.md`: notification banner 0.4% off;
 on the installed Marlin image V-NOTIFY sends real notify-send banners and checks top-centre placement, one at a time, an action press with the pointer on the banner (GNOME 51 shows a banner's action buttons only expanded, gnome-shell 51 js/ui/messageList.js:628-649, and expands a shown banner under the pointer, js/ui/messageTray.js:977-997, :1105-1108), Delete and Escape close reasons and that low urgency never banners (`scripts/lib/vm_shell_gates.py`);
 a `Notify` body is read as the freedesktop `body-markup` subset (`b`, `i`, `u`, web and mail links; [limits](../notifications.md)), sanitized in `crates/shell-host/src/body_markup.rs`, with anything else shown as literal text;
-its `image-data` or `image-path` picture is drawn beside the text at 48 px in the banner and the list (`crates/shell-host/src/notification_image.rs`), never downloaded;
-per-conversation grouping is not done ([#1982](https://github.com/tuna-os/tuna-desktop/issues/1982))
+its `image-data` or `image-path` picture is drawn beside the text at 48 px in the banner and the list (`crates/shell-host/src/notification_image.rs`), never downloaded.

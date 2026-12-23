@@ -253,10 +253,19 @@ def main():
                 actual=read('brightness')
                 if actual!=expected:raise RuntimeError(f'actual brightness={actual}, expected={expected}')
                 if other_expected is not None and other_read('brightness')!=other_expected:raise RuntimeError(f'actual other brightness={other_read("brightness")}, expected={other_expected}')
+            def observe_other(expected):
+                # The primary may sit at its floor, where every policy reads
+                # the same; the other output shows the transition itself.
+                if not other_read:return
+                deadline=time.monotonic()+5
+                while other_read('brightness')!=expected and time.monotonic()<deadline:time.sleep(0.02)
+                actual=other_read('brightness');receipts[-1].update(actual_other_brightness=actual,expected_other_brightness=expected)
+                if actual!=expected:raise RuntimeError(f'actual other brightness={actual}, expected={expected}')
             # Source policy's ordinary installed idle setting, not an invented target.
             settings=Gio.Settings.new('org.gnome.settings-daemon.plugins.power');idle=settings.get_int('idle-brightness')/100
             absolute=lambda level:minimum+int((maximum-minimum)*max(0,min(1,level))+0.5)
             request('SetDimming',True);observe(absolute(min(idle,relative)))
+            observe_other(other_abs(min(idle,other_rel)) if other_abs else None)
             saved_idle=settings.get_int('idle-brightness');settings_restore=(settings,saved_idle)
             changed_idle=20 if saved_idle!=20 else 40
             if not settings.set_int('idle-brightness',changed_idle):raise RuntimeError('live idle setting refused')
@@ -270,7 +279,7 @@ def main():
             Gio.Settings.sync()
             restore_expected=absolute(min(idle,relative));restore_other=other_abs(min(idle,other_rel)) if other_abs else None
             wait_for(restore_expected,restore_other)
-            request('SetDimming',False,after_idle_restore=True);observe(baseline)
+            request('SetDimming',False,after_idle_restore=True);observe(baseline);observe_other(other_base)
             request('SetAutoBrightnessTarget',0.8);observe(absolute(0.8+relative-0.5))
             request('SetAutoBrightnessTarget',-1.0);observe(baseline)
             request('SetAutoBrightnessTarget',float('nan'),True);observe(baseline)

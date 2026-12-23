@@ -4,7 +4,7 @@
 
 **Status:** pass (nested)
 
-**Owner:** paired niri 26.04 frames and measured differences are in `docs/niri-parity.md` (the paired frames cover single-window columns only); plain wheel and touchpad scrolling reach the client and only Super+wheel acts on the strip, as niri's default binds (#1652); fullscreen requests and Super+Shift+F cover the output, hide the panel and restore the column width; maximize makes a full-width column and edge tiling keeps strip membership; strip geometry uses the primary output rather than independent strips per output; measured post-animation transient timing differences remain explicit; the dragged window keeps its slot until the drop instead of leaving the layout; windows with a parent float centered over it, above the strip, as in niri, but cannot be moved or resized by pointer there, and fixed-size windows without a parent still take a column (niri floats them); in-column moves use Super+Shift+Up/Down rather than niri's Mod+Ctrl; no `default-column-display` or `tab-indicator` options (Super+W tabs and their clickable indicator are asserted above), user floating (#1668), vertical workspaces (#1669, proposed in `docs/adr/0016-scroll-mode-vertical-workspaces.md`; per-workspace views are P-WM-17), layout options (#1671); the strip swipe stops at the strip's ends instead of overscrolling; owner #582
+**Owner:** paired niri 26.04 frames and measured differences are in `docs/niri-parity.md` (the paired frames cover single-window columns only); plain wheel and touchpad scrolling reach the client and only Super+wheel acts on the strip, as niri's default binds (#1652); fullscreen requests and Super+Shift+F cover the output, hide the panel and restore the column width; maximize makes a full-width column and edge tiling keeps strip membership; strip geometry uses the primary output rather than independent strips per output; measured post-animation transient timing differences remain explicit; the dragged window keeps its slot until the drop instead of leaving the layout; windows with a parent float centered over it, above the strip, as in niri, but cannot be moved or resized by pointer there, and fixed-size windows without a parent still take a column (niri floats them); in-column moves use Super+Shift+Up/Down rather than niri's Mod+Ctrl; no `default-column-display` or `tab-indicator` options (Super+W tabs and their clickable indicator are asserted above), user floating (#1668), the overview's workspace cards and thumbnails stack in a column, but its swipe, the switcher popup, the Activities dots and the up/down workspace keys are not vertical yet (#2004); vertical workspace slides (#1669, proposed in `docs/adr/0016-scroll-mode-vertical-workspaces.md`; per-workspace views are P-WM-17), layout options (#1671); the strip swipe stops at the strip's ends instead of overscrolling; owner #582
 
 **Tests:**
 
@@ -12,6 +12,9 @@
 - proof:G-SCROLL-COLUMNS
 - proof:G-SCROLL-WHEEL
 - proof:G-SCROLL-OVERVIEW
+- cargo:scroll_mode_stacks_workspaces_in_gnomes_order
+- cargo:column_drops_hit_thumbnails_cards_and_the_gaps_between
+- cargo:a_columns_placeholder_pushes_later_thumbnails_down
 - proof:G-SCROLL-WORKSPACES
 - proof:G-SCROLL-SWITCHER
 - proof:G-SCROLL-LAYOUTS
@@ -127,6 +130,7 @@
 - cargo:strip_double_click_on_a_horizontal_edge_or_corner_resets_the_height
 - cargo:strip_presses_that_are_no_double_click_resize_normally
 - cargo:strip_modifier_double_click_acts_on_the_pressed_edge
+- cargo:strip_counts_as_moving_until_a_stepped_height_is_drawn
 - cargo:gnome_mode_double_click_on_a_resize_edge_is_two_resizes
 - cargo:strip_drop_joins_a_column_near_a_window_edge_and_a_gap_near_a_column_edge
 - cargo:strip_columns_and_heights_survive_mode_round_trip_close_and_workspace_move
@@ -149,6 +153,12 @@
 - cargo:gnome_mode_shows_the_top_bar_and_forwards_super_ctrl_b
 - cargo:a_hidden_top_bar_leaves_the_layout_until_shown_or_in_use
 - cargo:a_menu_of_a_hidden_top_bar_fits_the_output_and_shows_the_bar
+- proof:D-TOUCH-STRIP
+- cargo:a_sideways_touch_drag_from_the_top_bar_claims_the_strip
+- cargo:taps_and_vertical_touch_drags_on_the_top_bar_stay_the_shells
+- cargo:top_bar_touch_drags_need_the_bar_and_the_scroll_mode_desktop
+- cargo:the_strip_stays_under_a_touch_from_the_top_bar
+- cargo:a_top_bar_touch_drag_cancels_the_bar_and_scrolls_the_strip
 - proof:V-STRIP-INSTALLED
 - proof:V-STRIP-EDGE-STATIONARY
 - proof:V-STRIP-COLUMN-CHORDS
@@ -164,13 +174,14 @@ pointer move (Super+drag, or a client title drag through xdg move) carries the w
 Escape, a VT switch, a shortcut-inhibitor lock and output, workspace or mode changes cancel back to the exact order and view;
 an xdg resize or the GNOME modifier resize on the pointer's outer third of a window (niri `resize_edges_under`; P-WM-09's mouse-button-modifier and resize-with-right-button choose the modifier and button, not niri's fixed Mod+RMB) changes the column width from one side, clamped to 120 px through 4× the work-area width, and a window's height from its top or bottom (not the topmost top edge), with Escape restoring every height;
 a window alone in its column shortens the same way from its bottom edge, up to the full column height, keeps that height while its column moves, gives a window that joins it an even share, and is full height again when left alone, also by a window that becomes its dialog;
-a double click on a resize edge (two presses within 400 ms) toggles the column's full width from a side and resets the window's height from its top or bottom, as in niri;
+a double click on a resize edge (two presses within 400 ms) toggles the column's full width from a side and resets the window's height from its top or bottom, as in niri (G-SCROLL-SIZES, which waits for `strip_animating` to be false before it clicks, passed in CI run 51277291603, gtk-shell-shard (3) and journey-shard (3), at `797d671d0`; #2307);
 Super+R then steps to the next larger preset;
 Super+F gives the focused column the full work-area width and back (niri `maximize-column`) and Super+C centers it within the strip's ends (niri `center-column`);
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
 Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
 Super+Ctrl+F expands it to the width the other whole columns leave, keeping them whole (`expand-column-to-available-width`), Super+Ctrl+C centers the whole columns in view as a group (`center-visible-columns`), Super+Ctrl+Shift+R steps the focused window, alone in its column or not, through the height presets and Super+Ctrl+R gives it its automatic height back, all consumed only in scroll mode;
 in scroll mode a three-finger sideways swipe moves the view with the fingers and on release projects their momentum, snaps to a column edge and focuses the furthest whole column (niri `view_offset_gesture_end`), a vertical one switches workspaces and four fingers keep GNOME's overview swipe (`org.tuna.shell.strip touchpad-swipe`, #1648), and `strip-swipe-fingers` gives the strip four-finger sideways swipes instead, or none (#2028), while `strip-swipe-sensitivity` multiplies how far a swipe moves the strip and `strip-swipe-friction` divides how far it coasts after the fingers lift, both 1.0 (niri's behaviour) by default (#2028);
+on a touchscreen one finger dragged sideways from the top bar scrolls the view 1:1 and settles on a column the same way, while a tap or a vertical drag stays with the bar (PaperWM, #2013; D-TOUCH-STRIP);
 the panel shows the active workspace's GNOME `workspace-names` entry after Activities, in scroll mode only, and `org.tuna.shell.strip keep-named-workspaces` (off by default) keeps every workspace up to the last name, plus an empty one, there (#2006);
 columns, widths and heights survive a Super+Shift+T round trip while floating rectangles restore exactly, and a window changing workspace leaves its column;
 the Marlin image built from source in CI run 38878636595 drives the strip with real QMP input across 10 installed frames, including a grip resize, a title-drag reorder and a VT cancel, and a stationary edge (V-STRIP-INSTALLED, V-STRIP-EDGE-STATIONARY; `scripts/lib/vm_strip_acceptance.py`), and #812's exact-head run 40811403179 passed 11 frames with a compositor-owned Super+drag;

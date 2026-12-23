@@ -530,6 +530,10 @@ class WriteEntryFocusControls(unittest.TestCase):
         def keys(*pressed):
             if pressed == ("ctrl", "a"):
                 return
+            if pressed == ("backspace",):
+                if window_focused:
+                    entry["text"] = ""
+                return
             raise AssertionError("unexpected keys %r" % (pressed,))
 
         def type_ascii(value):
@@ -723,12 +727,13 @@ class DisksControls(unittest.TestCase):
 
     @staticmethod
     def entry_desktop(kept):
+        state = {"text": "stale"}
         desktop = SimpleNamespace()
         desktop.click_path = lambda actor, path: None
-        desktop.keys = lambda *chord: None
-        desktop.type_ascii = lambda text: None
+        desktop.keys = lambda *chord: chord == ("backspace",) and state.update(text="")
+        desktop.type_ascii = lambda text: state.update(text=kept)
         desktop.tree = lambda actor: {"nodes": [
-            {"path": [1], "role": "text", "name": "", "text": kept,
+            {"path": [1], "role": "text", "name": "", "text": state["text"],
              "focused": True, "editable": True, "showing": True}]}
 
         def await_state(label, read, predicate, timeout=10):
@@ -779,11 +784,15 @@ class DisksControls(unittest.TestCase):
 
         def type_ascii(text):
             if state["clicks"] >= focus_lands_on_click:
-                state["text"] = text
+                state["text"] += text
+
+        def keys(*chord):
+            if chord == ("backspace",) and state["clicks"] >= focus_lands_on_click:
+                state["text"] = ""
 
         desktop = SimpleNamespace(
             click_path=lambda actor, path: state.__setitem__("clicks", state["clicks"] + 1),
-            keys=lambda *chord: None, type_ascii=type_ascii, tree=tree, await_state=await_state)
+            keys=keys, type_ascii=type_ascii, tree=tree, await_state=await_state)
         return desktop, state
 
     def test_write_entry_clicks_once_when_the_click_lands(self):
@@ -853,6 +862,68 @@ class DisksControls(unittest.TestCase):
             core_apps_system._write_entry(desktop, {"id": "monitor"}, {"path": [1]}, "tcsel")
         self.assertEqual(state["typed"], [])
         self.assertEqual(state["text"], "tcsel")
+
+    @staticmethod
+    def captured_desktop(focus_lands_on_click):
+        """System Monitor's search as `select_process` finds it again: the
+        entry holds the last query, the window has keyboard focus, and the
+        search bar appends keys typed anywhere in the window. Only an entry
+        that is itself focused takes Ctrl+A and Backspace."""
+        state = {"clicks": 0, "text": "tcsel", "selected": False, "typed": []}
+
+        def focused():
+            return state["clicks"] >= focus_lands_on_click
+
+        def keys(*chord):
+            if chord == ("ctrl", "a"):
+                state["selected"] = focused()
+            elif chord == ("backspace",) and focused():
+                state["text"] = "" if state["selected"] else state["text"][:-1]
+                state["selected"] = False
+
+        def type_ascii(text):
+            state["typed"].append(text)
+            state["text"] = text if state["selected"] else state["text"] + text
+            state["selected"] = False
+
+        def await_state(label, read, predicate, timeout=10):
+            if timeout not in (10, 30, 180):
+                raise ValueError("readiness budget must be explicitly designed")
+            for _ in range(5):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+        return SimpleNamespace(
+            click_path=lambda actor, path: state.update(clicks=state["clicks"] + 1),
+            state=lambda: {"native_keyboard_windows": [{"window_id": 32, "actual_keyboard_focus": True}]},
+            tree=lambda actor: {"nodes": [
+                {"path": [1], "role": "text", "name": "", "text": state["text"],
+                 "focused": focused(), "editable": True, "showing": True}]},
+            keys=keys, type_ascii=type_ascii, await_state=await_state), state
+
+    def write_again(self, desktop):
+        return core_apps_system._write_entry(
+            desktop, {"id": "org.gnome.SystemMonitor", "window_id": 32}, {"path": [1]}, "tcsel")
+
+    def test_write_entry_repeating_the_held_query_leaves_one_copy(self):
+        desktop, state = self.captured_desktop(1)
+        self.assertEqual(self.write_again(desktop)["text"], "tcsel")
+        # Cleared and typed again, not skipped because it already matched.
+        self.assertEqual((state["typed"], state["clicks"]), (["tcsel"], 1))
+
+    def test_write_entry_clears_again_when_the_first_clear_is_lost(self):
+        # Run 49951040899 read the query twice over in the entry.
+        desktop, state = self.captured_desktop(2)
+        self.assertEqual(self.write_again(desktop)["text"], "tcsel")
+        self.assertEqual((state["typed"], state["clicks"]), (["tcsel"], 2))
+
+    def test_write_entry_types_nothing_when_the_entry_never_clears(self):
+        desktop, state = self.captured_desktop(99)
+        with self.assertRaisesRegex(RuntimeError, "entry could not be cleared"):
+            self.write_again(desktop)
+        self.assertEqual((state["typed"], state["text"], state["clicks"]), ([], "tcsel", 2))
 
 
 class FocusedEntry(unittest.TestCase):

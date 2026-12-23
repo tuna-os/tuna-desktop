@@ -39,7 +39,13 @@ Customize Shortcuts listed none of them.
 
 gnome-settings-daemon runs these in every Tuna session: it grabs each
 binding through the shell and runs the command when it fires
-(proof:G-GSD-CUSTOM drives Ctrl+Alt+T with real keys).
+(proof:G-GSD-CUSTOM drives Ctrl+Alt+T with real keys). A shortcut added,
+edited, reset or removed as GNOME Settings writes it takes effect at once
+(proof:G-GSD-CUSTOM-SETTINGS). A chord another custom shortcut or the shell
+already holds stays with its holder until Settings' Replace unbinds it
+(proof:G-GSD-CUSTOM-CONFLICT). Custom shortcuts do not run on the lock
+screen (proof:G-GSD-CUSTOM-LOCK) or without gsd-media-keys, and a new
+gsd-media-keys runs every saved one (proof:G-GSD-CUSTOM-RESTART).
 
 | Binding | Command | Source |
 |---|---|---|
@@ -273,7 +279,7 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `calculator-static` | `XF86Calculator` |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
 | `control-center` | — |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
 | `control-center-static` | `XF86Tools` |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
-| `custom-keybindings` | — |  | gsd-media-keys (custom shortcuts below) | proof:G-GSD-CUSTOM |
+| `custom-keybindings` | — |  | gsd-media-keys (custom shortcuts above) | proof:G-GSD-CUSTOM, proof:G-GSD-CUSTOM-SETTINGS |
 | `decrease-text-size` | — |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
 | `eject` | — |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
 | `eject-static` | `XF86Eject` |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
