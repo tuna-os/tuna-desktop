@@ -243,6 +243,7 @@
 #   G-NOTIFY-LIST    the calendar lists it instead of "No Notifications"
 #   G-NOTIFY-CLEAR   Clear empties the list
 #   G-NOTIFY-SEND    GetServerInformation answers; real notify-send shows a banner
+#   G-NOTIFY-MARKUP  a body-markup body is drawn sanitized (#1982)
 #   G-NOTIFY-BLOCKED the banner hides while the date menu is open
 #   G-NOTIFY-DND     with Do Not Disturb on, no banner, but listed
 #   G-NOTIFY-GROUP   two from one app group, collapsed; pressing expands

@@ -194,6 +194,7 @@ gtk-shell	assertions.txt	G-NOTIFY-LOCK-LIVE
 gtk-shell	assertions.txt	G-NOTIFY-LOCK-MEDIA
 gtk-shell	assertions.txt	G-NOTIFY-LOCK-PIXELS
 gtk-shell	assertions.txt	G-NOTIFY-LOCK-PUSH
+gtk-shell	assertions.txt	G-NOTIFY-MARKUP
 gtk-shell	assertions.txt	G-NOTIFY-POLICY
 gtk-shell	assertions.txt	G-NOTIFY-RESTORE
 gtk-shell	assertions.txt	G-NOTIFY-SEND
@@ -1015,6 +1016,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK-LIVE
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK-MEDIA
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK-PUSH
+tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-MARKUP
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-POLICY
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-RESTORE
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-SEND
