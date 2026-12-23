@@ -1005,6 +1005,50 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// Keep the shell's effects for the runtime, or deny them, and answer
+    /// command `id`.
+    fn set_blur_effects(
+        &mut self,
+        id: u64,
+        effects: tuna_shell_control::BlurEffects,
+    ) -> Result<Handled, ControlError> {
+        let status = if effects.is_valid() {
+            self.blur_effects = Some(effects);
+            CommandStatus::Applied
+        } else {
+            CommandStatus::Denied {
+                reason: "blur effects out of range".into(),
+            }
+        };
+        let applied = matches!(status, CommandStatus::Applied);
+        self.conn
+            .write_frame(&Message::CommandResult { id, status })?;
+        Ok(Handled::CommandResult { id, applied })
+    }
+
+    /// Keep one part's style for the runtime, or deny it, and answer
+    /// command `id`.
+    fn set_blur_part_style(
+        &mut self,
+        id: u64,
+        style: tuna_shell_control::BlurPartStyle,
+    ) -> Result<Handled, ControlError> {
+        let status = if style.is_valid() {
+            // A newer style for a part replaces the one waiting.
+            self.blur_part_styles.retain(|s| s.part != style.part);
+            self.blur_part_styles.push(style);
+            CommandStatus::Applied
+        } else {
+            CommandStatus::Denied {
+                reason: "blur part style out of range".into(),
+            }
+        };
+        let applied = matches!(status, CommandStatus::Applied);
+        self.conn
+            .write_frame(&Message::CommandResult { id, status })?;
+        Ok(Handled::CommandResult { id, applied })
+    }
+
     /// Read one inbound frame and act on it:
     /// - `Command` → apply against `model` (activation commands go through
     ///   the token hook) and reply `CommandResult` with the same id. Command
@@ -1174,42 +1218,37 @@ impl<'a> Session<'a> {
                     .write_frame(&Message::CommandResult { id, status })?;
                 Ok(Handled::CommandResult { id, applied })
             }
+            // Appended in 0.91: an older peer cannot have sent them.
+            Message::Command {
+                kind:
+                    CommandKind::SetRefractedBlurEffects { .. }
+                    | CommandKind::SetRefractedBlurPartStyle { .. },
+                ..
+            } if self.peer_minor < 91 => {
+                self.conn.write_frame(&Message::Error {
+                    kind: ErrorKind::UnknownCommand,
+                    message: "blur refraction requires negotiated minor 91".into(),
+                })?;
+                Ok(Handled::ErrorSent {
+                    kind: ErrorKind::UnknownCommand,
+                })
+            }
             Message::Command {
                 id,
                 kind: CommandKind::SetBlurEffects { effects },
-            } => {
-                let status = if effects.is_valid() {
-                    self.blur_effects = Some(effects);
-                    CommandStatus::Applied
-                } else {
-                    CommandStatus::Denied {
-                        reason: "blur effects out of range".into(),
-                    }
-                };
-                let applied = matches!(status, CommandStatus::Applied);
-                self.conn
-                    .write_frame(&Message::CommandResult { id, status })?;
-                Ok(Handled::CommandResult { id, applied })
-            }
+            } => self.set_blur_effects(id, effects.into()),
+            Message::Command {
+                id,
+                kind: CommandKind::SetRefractedBlurEffects { effects },
+            } => self.set_blur_effects(id, effects),
             Message::Command {
                 id,
                 kind: CommandKind::SetBlurPartStyle { style },
-            } => {
-                let status = if style.is_valid() {
-                    // A newer style for a part replaces the one waiting.
-                    self.blur_part_styles.retain(|s| s.part != style.part);
-                    self.blur_part_styles.push(style);
-                    CommandStatus::Applied
-                } else {
-                    CommandStatus::Denied {
-                        reason: "blur part style out of range".into(),
-                    }
-                };
-                let applied = matches!(status, CommandStatus::Applied);
-                self.conn
-                    .write_frame(&Message::CommandResult { id, status })?;
-                Ok(Handled::CommandResult { id, applied })
-            }
+            } => self.set_blur_part_style(id, style.into()),
+            Message::Command {
+                id,
+                kind: CommandKind::SetRefractedBlurPartStyle { style },
+            } => self.set_blur_part_style(id, style),
             Message::Command {
                 id,
                 kind:
@@ -2237,6 +2276,8 @@ fn apply_command(
         | CommandKind::SetBlurStyle { .. }
         | CommandKind::SetBlurEffects { .. }
         | CommandKind::SetBlurPartStyle { .. }
+        | CommandKind::SetRefractedBlurEffects { .. }
+        | CommandKind::SetRefractedBlurPartStyle { .. }
         | CommandKind::WorkspaceEdge { .. }
         | CommandKind::SetOverviewBlur { .. }
         | CommandKind::SetLockBlur { .. }
@@ -4289,7 +4330,7 @@ mod auth_origin_tests {
             client
                 .write_frame(&Message::Command {
                     id,
-                    kind: CommandKind::SetBlurPartStyle { style },
+                    kind: CommandKind::SetRefractedBlurPartStyle { style },
                 })
                 .unwrap();
         };
@@ -4322,6 +4363,15 @@ mod auth_origin_tests {
         assert!(matches!(
             drain(&mut client).as_slice(),
             [(4, CommandStatus::Denied { .. })]
+        ));
+        assert!(outcome.blur_part_styles.is_empty());
+        let mut bent = style(BlurPart::Panel, 10, 600);
+        bent.effects.refraction.strength_milli = 1001;
+        send(&mut client, 5, bent);
+        let outcome = hub.poll(&mut model);
+        assert!(matches!(
+            drain(&mut client).as_slice(),
+            [(5, CommandStatus::Denied { .. })]
         ));
         assert!(outcome.blur_part_styles.is_empty());
     }

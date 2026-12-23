@@ -120,7 +120,8 @@
 #   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
 #   and G-SHELL-STABLE only.
 #   --blur-apps-only runs panel readiness, Blur my Shell's applications
-#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE, G-BLUR-STYLE;
+#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE,
+#   G-BLUR-APPS-REFRACTION, G-BLUR-STYLE;
 #   scripts/lib/tuna-blur-apps-proof.sh) and G-SHELL-STABLE only.
 #   --color-filter-only runs panel readiness, Tuna's colour-vision filter
 #   gates (G-COLOR-FILTER-OFF, G-COLOR-FILTER-MENU, G-COLOR-FILTER-PIXELS,

@@ -242,6 +242,7 @@ CODE_OWNED = [
     ("crates/compositor/src/runtime.rs", ["blur-parity"]),
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
+    ("crates/shell-gtk/src/blur_my_shell.rs", ["blur-parity"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
     # Window sessions: only session-restore-gtk drives them from a real GTK
     # app (#1631).
