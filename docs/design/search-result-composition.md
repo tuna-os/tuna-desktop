@@ -300,7 +300,16 @@ should ignore the query.
 provider answered". These are the required assertions. They are written
 as journey steps, and #1756 adds them; a smaller nested reference proof
 with deterministic providers is the recommended way to keep the same
-rules covered on every pull request:
+rules covered on every pull request.
+
+The marlin-vm lifecycle boot asserts all of them but
+`J-SEARCH-COMPOSE-COMPASS` (`scripts/lib/vm_search_gates.py`,
+[vm-lifecycle](../vm-lifecycle.md)) with deterministic fixture providers.
+There a failed activation is a bus name without an owner, and the gate
+reads its D-Bus error itself, because the shell does not log it yet
+(#1760). Still open in #1756: the same journey with the FlatPark builds of
+the five suite apps, whose sandbox activation no fixture stands in for,
+and Compass.
 
 | Assertion | What it must prove on the installed image |
 |---|---|
@@ -334,6 +343,9 @@ first default is deterministic.
   `G-SEARCH-PROVIDER` (a provider result lists), `G-SEARCH-ACTIVATE`
   (its activation reaches the provider and closes the overview),
   `G-SEARCH-VIEW`, `G-SEARCH-KEYNAV` and `G-SEARCH-LEAK`.
+- Installed image: the `J-SEARCH-COMPOSE-*` gates of
+  `scripts/lib/vm_search_gates.py`, whose harness logic
+  `scripts/tests/test_vm_search_gates.py` checks.
 - Ledger: `docs/parity/P-OV-04.md` cites these proofs.
 - Compass-side evidence lives in Compass: `shell_search_files.rs` checks
   the shipped `.ini`, and `compass-search-provider` has client and
