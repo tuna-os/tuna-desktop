@@ -1613,6 +1613,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-INSERT-HINT pass A strip move shows niri'\''s 300px insert hint, unless it is off' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-EDGE-PREVIEW pass The pointer at a screen edge previews the fully off-screen column there, and a click focuses it and scrolls it into view' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-EDGE-DWELL pass Waiting at the edge activates its preview once per visit when enabled, and live settings turn previews and their click off and scale them' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-TOUCH-VIEW pass A horizontal touchscreen Mod+drag scrolls the strip view and a vertical one moves the window' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"

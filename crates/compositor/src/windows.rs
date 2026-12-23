@@ -16,6 +16,7 @@ mod accelerators;
 mod alive;
 mod attention;
 mod edge_preview;
+pub use edge_preview::EdgePreviewSettings;
 mod modifiers;
 mod mosaic;
 pub(crate) mod mosaic_order;
@@ -1134,6 +1135,10 @@ pub struct WindowManager {
     /// The screen edge whose preview the pointer brought up
     /// ([`Self::edge_preview`]).
     edge_hover: Option<edge_preview::EdgeHover>,
+    /// The pointer's stay at a screen edge, for the dwell activation.
+    edge_visit: Option<edge_preview::EdgeVisit>,
+    /// `org.tuna.shell.strip edge-preview-*`.
+    edge_previews: EdgePreviewSettings,
     cascade: i32,
     keyboard: Option<KeyboardHandle<State>>,
     pointer: Option<PointerHandle<State>>,
@@ -1617,6 +1622,8 @@ impl WindowManager {
             focus_history: Vec::new(),
             strip_preview: Vec::new(),
             edge_hover: None,
+            edge_visit: None,
+            edge_previews: EdgePreviewSettings::default(),
             cascade: 0,
             keyboard,
             pointer,
@@ -6733,7 +6740,7 @@ impl WindowManager {
             return;
         }
         self.sticky_motion(state, travelled);
-        self.track_edge_hover(state);
+        self.track_edge_hover(state, travelled > 0.0);
         let (target, crossing) = self.pointer_pick(state, pos);
         // A held button keeps its surface, wherever that is by now.
         let held = self
@@ -6823,8 +6830,9 @@ impl WindowManager {
         if self.overview_open {
             return (None, None);
         }
-        // An edge preview is the compositor's, over the window beneath.
-        if self.on_edge_preview(state, pos) {
+        // An edge preview is the compositor's, over the window beneath,
+        // unless it takes no clicks.
+        if self.edge_preview_takes_press(state, pos) {
             return (None, None);
         }
         // Pointer focus is the window under the pointer, or nothing over
@@ -6984,8 +6992,13 @@ impl WindowManager {
     /// or popup holding input. In the scrollable strip, focus scrolls the
     /// view, so [`Self::hover_scroll_allowed`] limits it further.
     fn pointer_focus_active(&self, state: &State) -> bool {
-        self.focus_policy.mode.follows_pointer()
-            && self.grab.is_none()
+        self.focus_policy.mode.follows_pointer() && self.pointer_input_free(state)
+    }
+
+    /// Whether resting the pointer somewhere may act: no grab, strip swipe,
+    /// overview, modal shell surface or popup holds input.
+    fn pointer_input_free(&self, state: &State) -> bool {
+        self.grab.is_none()
             && !self.strip_swiping()
             && !self.overview_open
             && self.overview_held.is_none()
@@ -7153,18 +7166,21 @@ impl WindowManager {
         self.pointer_crossing(state, under);
     }
 
-    /// The next pointer-rest check or auto-raise.
+    /// The next pointer-rest check, auto-raise or edge-preview dwell.
     pub fn focus_deadline(&self) -> Option<std::time::Instant> {
         self.pointer_rest
             .map(|rest| rest.due)
             .into_iter()
             .chain(self.auto_raise.map(|(_, due)| due))
+            .chain(self.edge_dwell_deadline())
             .min()
     }
 
     /// Run the due pointer-rest check (focus_on_pointer_rest_callback) and
-    /// auto-raise (window_raise_with_delay_callback).
-    pub fn run_focus_timers(&mut self, state: &mut State, now: std::time::Instant) {
+    /// auto-raise (window_raise_with_delay_callback), and the edge preview's
+    /// dwell. Returns whether the dwell activated its preview, which needs a
+    /// frame.
+    pub fn run_focus_timers(&mut self, state: &mut State, now: std::time::Instant) -> bool {
         if let Some(mut rest) = self.pointer_rest.filter(|rest| now >= rest.due) {
             self.pointer_rest = None;
             let live = rest.window.is_none_or(|id| self.windows.contains_key(&id));
@@ -7194,6 +7210,7 @@ impl WindowManager {
                 self.raise_family(id);
             }
         }
+        self.run_edge_dwell(state, now)
     }
 
     /// Pointer button: deliver to the focused window and focus the
@@ -7203,6 +7220,9 @@ impl WindowManager {
     /// IBus's candidate window does) so panel menus take keys; the
     /// button itself follows pointer focus from the last motion.
     pub fn pointer_button(&mut self, state: &mut State, button: u32, pressed: bool, time: u32) {
+        if pressed {
+            self.cancel_edge_dwell();
+        }
         let trace = std::env::var_os("TUNA_POINTER_TRACE").is_some();
         if trace {
             // Everything that decides where a press lands, before it acts:

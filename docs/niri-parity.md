@@ -89,8 +89,16 @@ PaperWM's `edge-preview-*` does
 `crates/compositor/src/windows/edge_preview.rs`): the window at 0.15 of its
 size, level with the pointer. It stays while the pointer is on it, and a click
 focuses the column and scrolls it into view (`G-SCROLL-EDGE-PREVIEW`). A
-column partly in view gets none. PaperWM's activation by dwelling at the edge,
-and settings to turn the previews off or scale them, are not implemented.
+column partly in view gets none.
+
+With `gsettings set org.tuna.shell.strip edge-preview-timeout-enable true`,
+keeping the pointer at the edge for `edge-preview-timeout` milliseconds (800)
+does what the click does (`G-SCROLL-EDGE-DWELL`). Leaving the edge, a pressed
+button or the preview going away cancels the wait. Each visit to the edge
+activates one column; PaperWM's `edge-preview-timeout-continual`, which goes
+on to the next, is left out on purpose. `edge-preview-enable` turns the
+previews off, `edge-preview-scale` sizes them, and
+`edge-preview-click-enable` off leaves clicks to the window beneath.
 
 While Super stays held, the focus keys and wheel binds above only move the
 selection (PaperWM's navigation,

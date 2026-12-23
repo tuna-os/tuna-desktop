@@ -8930,6 +8930,12 @@ impl Runtime {
                 {
                     self.active_at = now;
                 }
+                if self
+                    .manager
+                    .set_edge_previews(strip.edge_previews.unwrap_or_default())
+                {
+                    self.active_at = now;
+                }
                 // The next tick reconciles the workspaces.
                 if self.manager.set_kept_workspaces(raw.kept_workspaces()) {
                     self.active_at = now;
@@ -9055,7 +9061,12 @@ impl Runtime {
         }
         if !self.is_locked() {
             self.manager.repick_pointer_window(&mut self.state);
-            self.manager.run_focus_timers(&mut self.state, now);
+            if self.manager.run_focus_timers(&mut self.state, now) {
+                self.active_at = now;
+            }
+        } else {
+            // Or it would activate as the session unlocks.
+            self.manager.cancel_edge_dwell();
         }
     }
 
