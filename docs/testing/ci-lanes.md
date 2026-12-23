@@ -365,6 +365,13 @@ in the real dialog and checks what the client receives and that the screen is
 dimmed. G-KEYRING-ISOLATION has a second client try to perform, stop and take
 over the first one's prompt while `dbus-monitor` watches the bus.
 `keyring-password.png` and `keyring-new.png` in DIR show the dialog.
+Then the real clients use the same dialog (#2572). G-KEYRING-GNOME-KEYRING:
+gnome-keyring-daemon unlocks a locked login keyring for `secret-tool`, after a
+wrong password, and creates a new keyring and opens it again.
+G-KEYRING-SSH-AGENT: gcr-ssh-agent signs with a passphrase-protected key.
+G-KEYRING-PINENTRY: pinentry-gnome3 returns the typed passphrase. They need
+`gnome-keyring`, `secret-tool`, gcr 4's `/usr/libexec/gcr-ssh-agent` (`gcr4` on
+Ubuntu) and `pinentry-gnome3`; `keyring-real-*.png` in DIR show their prompts.
 
 `scripts/tuna-gtk-shell-proof --clipboard-only --artifacts DIR` runs the
 clipboard history gates (#1556, `docs/design/clipboard-history.md`) with a
