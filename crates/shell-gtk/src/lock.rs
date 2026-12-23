@@ -169,6 +169,8 @@ struct Screen {
     message_wiggle: Wiggle,
     /// The clock's hint; the [`lock_curtain::HintWatch`] holds it weakly.
     _hint: Rc<lock_curtain::Hint>,
+    #[cfg(test)]
+    hint_label: gtk::Label,
     /// The unseen notifications (unlockDialog.js `NotificationsBox`).
     notifications: NotificationsBox,
     /// "Log in as another user" (unlockDialog.js `_otherUserButton`).
@@ -465,7 +467,8 @@ pub struct LockUi {
     /// GNOME's on-screen keyboard, whose lock-screen keys edit only the
     /// unlock prompt (#349).
     osk: RefCell<Option<Rc<crate::osk::Osk>>>,
-    /// What the clocks' hints follow (idle time, power save, touch-mode).
+    /// What the clocks' hints follow (idle time, power save, touch-mode,
+    /// the chosen mechanism).
     hints: Rc<lock_curtain::HintWatch>,
     /// The display's monitor list while the lock screens are up, with
     /// the `items-changed` handler that keeps one screen per monitor.
@@ -955,15 +958,25 @@ impl LockUi {
     }
 
     fn render(self: &Rc<Self>) {
-        let (view, effects, mechanisms, selected) = {
+        let (view, effects, mechanisms, selected, verifying) = {
             let mut auth = self.auth.borrow_mut();
             (
                 auth.view(),
                 auth.take_effects(),
                 auth.mechanisms(&self.port),
                 auth.selected(),
+                auth.verifying(),
             )
         };
+        // unlockDialog.js `_selectAuthMechanism`, `selectAuthHint`. Going
+        // back to the clock deselects the mechanism but, as in GNOME, keeps
+        // its hint until the next prompt begins with the password.
+        if verifying {
+            self.hints.set_auth_hint(match selected {
+                AuthService::Smartcard => Some(tuna_auth_prompt::SMARTCARD_CLOCK_HINT),
+                _ => None,
+            });
+        }
         let was_applying = self.applying.replace(true);
         {
             let screens = self.screens.borrow();
@@ -2199,6 +2212,8 @@ impl LockUi {
             _keyboard: keyboard,
             message_wiggle,
             _hint: hint_fade,
+            #[cfg(test)]
+            hint_label: hint,
             notifications,
             other_user,
             power_icon: power.clone(),
@@ -2693,6 +2708,13 @@ mod auth_transport_ui_tests {
             let (_, item) = menu.items.iter().find(|(s, _)| *s == service).unwrap();
             item.clone()
         };
+        // What every monitor's clock says.
+        let clock_hints = || -> Vec<String> {
+            let screens = ui.screens.borrow();
+            let texts = screens.iter().map(|s| s.hint_label.label().to_string());
+            texts.collect()
+        };
+        assert_eq!(clock_hints(), ["Click or press a key"]);
         let (password, fingerprint) = lift(&ui, &calls, Some('f'));
         assert!(!menu.button.is_visible(), "one method is no choice");
         calls.smartcard.set(true);
@@ -2702,11 +2724,13 @@ mod auth_transport_ui_tests {
         menu.button.emit_clicked();
         assert!(menu.list.is_visible());
         assert!(item(AuthService::Password).is_active());
+        assert_eq!(clock_hints(), ["Click or press a key"]);
         entry.password.set_text("typed-password");
         item(AuthService::Smartcard).emit_clicked();
         assert!(!menu.list.is_visible(), "choosing closes the menu");
         assert_eq!(entry.password.text(), "", "typed text went");
         assert!(!entry.current().is_sensitive(), "no PIN is asked yet");
+        assert_eq!(clock_hints(), ["Insert smartcard"]);
         let begun = calls.begins.borrow().len();
         ui.command_result(password, false);
         ui.command_result(fingerprint, false);
@@ -2740,6 +2764,44 @@ mod auth_transport_ui_tests {
         entry.password.set_text("4711");
         entry.password.emit_by_name::<()>("activate", &[]);
         assert_eq!(*calls.answers.borrow(), [(1, "4711".to_owned())]);
+        // Back at the clock the card's hint stays, on a monitor plugged in
+        // now too, until the next prompt begins with the password.
+        ui.cancel_prompt();
+        assert_eq!(ui.screens.borrow()[0].curtain.active(), Page::Clock);
+        assert_eq!(clock_hints(), ["Insert smartcard"]);
+        let _late = ui.screen(None, None);
+        assert_eq!(clock_hints(), ["Insert smartcard", "Insert smartcard"]);
+        // Both cancelled conversations end: the next prompt may begin.
+        let reader = *calls.begins.borrow().last().unwrap();
+        assert_eq!(reader.0, AuthService::Fingerprint);
+        ui.command_result(card, false);
+        ui.command_result(reader.1, false);
+        assert_eq!(clock_hints(), ["Insert smartcard", "Insert smartcard"]);
+        let (password, fingerprint) = lift(&ui, &calls, None);
+        assert!(item(AuthService::Password).is_active());
+        assert_eq!(
+            clock_hints(),
+            ["Click or press a key", "Click or press a key"]
+        );
+        // An unavailable card goes back to the password, and so does the hint.
+        ui.select_mechanism(AuthService::Smartcard);
+        assert_eq!(clock_hints(), ["Insert smartcard", "Insert smartcard"]);
+        let begun = calls.begins.borrow().len();
+        ui.command_result(password, false);
+        ui.command_result(fingerprint, false);
+        let (service, card) = calls.begins.borrow()[begun];
+        assert_eq!(service, AuthService::Smartcard);
+        ui.auth_event(card, AuthService::Smartcard, &AuthEvent::Unavailable);
+        ui.command_result(card, false);
+        assert!(pump_until(Duration::from_secs(15), || {
+            clock_hints() == ["Click or press a key", "Click or press a key"]
+        }));
+        // The next lock starts with the default text.
+        ui.hints
+            .set_auth_hint(Some(tuna_auth_prompt::SMARTCARD_CLOCK_HINT));
+        ui.release_screens();
+        let _next = ui.screen(None, None);
+        assert_eq!(clock_hints(), ["Click or press a key"]);
     }
 
     /// Web login (#366) in the entry's place: a choice only once offered, its

@@ -31,6 +31,8 @@
 - proof:G-LOCK-AUTH-NO-PRINTS
 - proof:G-LOCK-AUTH-SMARTCARD
 - proof:G-LOCK-AUTH-SMARTCARD-REMOVED
+- proof:G-LOCK-AUTH-SMARTCARD-HINT
+- cargo:the_hint_follows_touch_mode
 - proof:G-LOCK-AUTH-CHOICE-LIST
 - cargo:the_locks_channel_enables_custom_json_only_with_the_setting
 - proof:G-LOCK-AUTH-WEB-LOGIN
@@ -82,10 +84,11 @@ Nested-only and emulated (ADR 0008): controlled PAM modules (multi-prompt; pam_f
 no reader hardware, no installed pam_fprintd or published-image stack.
 The smart card is GNOME's selectable mechanism: Login Options on the lock screen offers it when `org.gnome.login-screen enable-smartcard-authentication` is on, and choosing it runs `tuna-lock-smartcard` (`share/pam.d/tuna-lock-smartcard`: pam_sss with require_cert_auth plus login's account stack), or GDM's `gdm-smartcard` in a session GDM started;
 nothing typed for the password reaches the PIN question, pulling the card cancels its conversation, and an unavailable card goes back to the password.
+Once the card is chosen the lock screen's clock says GNOME's "Insert smartcard" instead of its default hint, also after going back to the clock, until the next prompt begins with the password (emulated card, ADR 0008).
 Its proofs are emulated (ADR 0008): a pam_sss stand-in under pam_wrapper whose card is a file, and a gsd-smartcard mock;
 no real sssd, card, reader or PIN pad, and not the installed stack.
 In a session GDM started, a list a PAM module offers through GDM's ChoiceList extension (which certificate of a smart card) shows on the lock prompt in the entry's place and the chosen key goes back with `SelectChoice` before the PIN is asked (shell protocol 0.88);
 proven emulated (ADR 0008) with the greeter proof's GDM mock and a card of two certificates, not with a real GDM, sssd or card, and the private helper has no such list.
 In a session GDM started, with `org.gnome.login-screen enable-switchable-authentication` on, SSSD's web login (`eidp` on GDM's `gdm-switchable-auth`) runs beside the password (shell protocol 0.92): Login Options lists it once it is offered, its dialog shows the message, QR code, URL and code, and only GDM's completion after Done unlocks.
 That is proven emulated (ADR 0008) with the same GDM mock, not with a real GDM, sssd or identity provider.
-SSSD's passkey, smart card and password mechanisms and GNOME's "Insert smartcard" clock hint have no code on the lock screen ([#366](https://github.com/tuna-os/tuna-desktop/issues/366))
+SSSD's passkey, smart card and password mechanisms have no code on the lock screen ([#366](https://github.com/tuna-os/tuna-desktop/issues/366))

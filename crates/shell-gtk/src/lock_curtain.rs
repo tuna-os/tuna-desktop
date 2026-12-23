@@ -18,8 +18,9 @@
 //!
 //! The clock's hint ([`Hint`], `UnlockDialogClock._hint`) is hidden
 //! until the session has been idle for [`HINT_TIMEOUT_MS`], then fades
-//! in over [`CROSSFADE_MS`]; it says "Swipe up" in touch mode and "Click
-//! or press a key" otherwise ([`hint_text`]).
+//! in over [`CROSSFADE_MS`]; it says the chosen authentication mechanism's
+//! own hint if it has one, else "Swipe up" in touch mode and "Click or
+//! press a key" otherwise ([`hint_text`]).
 //!
 //! Reduced Motion keeps the fades and drops the translation and scale
 //! (as `_setTransitionProgress` does); animations off land at once; the
@@ -274,9 +275,12 @@ impl ScrollGesture {
     }
 }
 
-/// `Clock._updateHint` without an authentication mechanism's hint.
-pub fn hint_text(touch_mode: bool) -> &'static str {
-    if touch_mode {
+/// `Clock._updateHint`: the chosen authentication mechanism's hint comes
+/// before touch mode's.
+pub fn hint_text(auth_hint: Option<&'static str>, touch_mode: bool) -> &'static str {
+    if let Some(hint) = auth_hint {
+        hint
+    } else if touch_mode {
         "Swipe up"
     } else {
         "Click or press a key"
@@ -347,6 +351,8 @@ impl HintFade {
 /// clock and timed on [`crate::anim_clock`].
 pub struct Hint {
     label: gtk::Label,
+    touch_mode: Cell<bool>,
+    auth_hint: Cell<Option<&'static str>>,
     fade: Cell<HintFade>,
     ticking: Cell<bool>,
 }
@@ -357,16 +363,30 @@ impl Hint {
         label.set_opacity(0.0);
         let hint = Rc::new(Self {
             label: label.clone(),
+            touch_mode: Cell::new(touch_mode),
+            auth_hint: Cell::new(None),
             fade: Cell::new(HintFade::default()),
             ticking: Cell::new(false),
         });
-        hint.set_touch_mode(touch_mode);
+        hint.update_text();
         hint
     }
 
     /// `_updateHint` on `notify::touch-mode`.
     pub fn set_touch_mode(&self, touch_mode: bool) {
-        let text = hint_text(touch_mode);
+        self.touch_mode.set(touch_mode);
+        self.update_text();
+    }
+
+    /// `selectAuthHint`: the chosen mechanism's hint, if it has one.
+    pub fn set_auth_hint(&self, auth_hint: Option<&'static str>) {
+        self.auth_hint.set(auth_hint);
+        self.update_text();
+    }
+
+    /// Only the text: the fade goes on as it was.
+    fn update_text(&self) {
+        let text = hint_text(self.auth_hint.get(), self.touch_mode.get());
         if self.label.label() != text {
             self.label.set_label(text);
             trace(format_args!("hint text={text}"));
@@ -463,11 +483,13 @@ enum IdleWatch {
 /// What the hints follow while the lock screens are up: the core idle
 /// monitor's [`HINT_TIMEOUT_MS`] watch (`add_idle_watch`, over
 /// org.gnome.Mutter.IdleMonitor), mutter's power-save changes (the
-/// DisplayConfig `PowerSaveMode` property) and the seat's touch-mode.
+/// DisplayConfig `PowerSaveMode` property), the seat's touch-mode and the
+/// chosen authentication mechanism.
 #[derive(Default)]
 pub struct HintWatch {
     hints: RefCell<Vec<std::rc::Weak<Hint>>>,
     touch_mode: Cell<bool>,
+    auth_hint: Cell<Option<&'static str>>,
     watch: Cell<IdleWatch>,
     /// Watch ids fired before AddIdleWatch answered: a session already
     /// idle that long fires at once, as Mutter's does.
@@ -481,10 +503,11 @@ impl HintWatch {
         Rc::default()
     }
 
-    /// A lock window's hint joins: it says what touch-mode asks and
-    /// shows when the watch fires.
+    /// A lock window's hint joins: it says what the chosen mechanism and
+    /// touch-mode ask and shows when the watch fires.
     pub fn add(&self, hint: &Rc<Hint>) {
         hint.set_touch_mode(self.touch_mode.get());
+        hint.set_auth_hint(self.auth_hint.get());
         self.hints.borrow_mut().push(Rc::downgrade(hint));
     }
 
@@ -493,6 +516,15 @@ impl HintWatch {
         self.touch_mode.set(touch_mode);
         for hint in self.live() {
             hint.set_touch_mode(touch_mode);
+        }
+    }
+
+    /// A mechanism was chosen (`_selectAuthMechanism`): its hint, if any,
+    /// on every clock and on those that join later.
+    pub fn set_auth_hint(&self, auth_hint: Option<&'static str>) {
+        self.auth_hint.set(auth_hint);
+        for hint in self.live() {
+            hint.set_auth_hint(auth_hint);
         }
     }
 
@@ -618,8 +650,8 @@ impl HintWatch {
         }
     }
 
-    /// The lock screens went: drop the watch (`_onDestroy`) and the
-    /// hints.
+    /// The lock screens went: drop the watch (`_onDestroy`), the hints and
+    /// the last mechanism's text.
     pub fn disarm(&self) {
         if let IdleWatch::Armed(id) = self.watch.replace(IdleWatch::Off) {
             self.remove(id);
@@ -627,6 +659,7 @@ impl HintWatch {
         self.subscriptions.borrow_mut().clear();
         self.early.borrow_mut().clear();
         self.hints.borrow_mut().clear();
+        self.auth_hint.set(None);
     }
 }
 
@@ -1773,11 +1806,15 @@ mod tests {
         );
     }
 
-    /// `Clock._updateHint`: touch mode says swipe.
+    /// `Clock._updateHint`: touch mode says swipe, and the chosen
+    /// mechanism's own hint comes before both texts.
     #[test]
     fn the_hint_follows_touch_mode() {
-        assert_eq!(hint_text(false), "Click or press a key");
-        assert_eq!(hint_text(true), "Swipe up");
+        assert_eq!(hint_text(None, false), "Click or press a key");
+        assert_eq!(hint_text(None, true), "Swipe up");
+        let card = Some(tuna_auth_prompt::SMARTCARD_CLOCK_HINT);
+        assert_eq!(hint_text(card, false), "Insert smartcard");
+        assert_eq!(hint_text(card, true), "Insert smartcard");
     }
 
     /// `_hint.ease({opacity: 255, duration: CROSSFADE_TIME})`: Clutter's
