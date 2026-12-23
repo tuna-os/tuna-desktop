@@ -130,6 +130,7 @@ mod dock;
 mod dock_previews;
 mod events;
 mod extension_restore;
+mod extension_search;
 mod extensions;
 mod fd_watch;
 mod folder_dialog;
@@ -4281,6 +4282,9 @@ fn build(app: &adw::Application) {
         let overview = overview_ui.clone();
         extension_host.set_show_applications(move || overview::OverviewUi::show_apps(&overview));
     }
+    overview_ui
+        .borrow()
+        .attach_extension_search(extension_host.clone());
     // Tuna's opt-in Blur my Shell (org.tuna.shell.blur, off by default).
     let shell_blur = blur::ShellBlur::new(&window, &overview_ui.borrow().dash_background(), &qs);
     let switcher_ui = switcher::SwitcherUi::new(app.upcast_ref(), apps.clone());

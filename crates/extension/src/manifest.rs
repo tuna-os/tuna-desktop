@@ -45,6 +45,14 @@
 //! lists; an empty list allows none. Leaving the key out leaves the buses
 //! unfiltered.
 //!
+//! An extension that answers overview searches (`add-search-provider`)
+//! declares the word that addresses it, ending in a space. It receives
+//! only what is typed after it:
+//!
+//! ```toml
+//! search-prefix = "ts "
+//! ```
+//!
 //! Screenshots describe the extension in a listing, as an app's do in a
 //! software store. The first is the primary one. `file` is relative to
 //! the `screenshots` directory beside the manifest:
@@ -65,6 +73,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 
 use crate::capability::Capability;
+use crate::limits::{valid_search_prefix, MAX_SEARCH_PREFIX};
 use crate::tray::SupersedeRule;
 use crate::API_VERSION;
 
@@ -97,6 +106,8 @@ struct Raw {
     #[serde(default)]
     supersedes_tray_item: Vec<SupersedeRule>,
     #[serde(default)]
+    search_prefix: Option<String>,
+    #[serde(default)]
     settings: Option<SettingsSpec>,
     #[serde(default)]
     sandbox: Option<SandboxSpec>,
@@ -122,6 +133,10 @@ pub struct Manifest {
     /// them in GNOME's `enabled-extensions` carries over (migration).
     pub gnome_uuids: Vec<String>,
     pub supersedes_tray_items: Vec<SupersedeRule>,
+    /// What a search starts with for the extension to receive the rest
+    /// (`"ts "`). Set exactly when [`Capability::AddSearchProvider`] is
+    /// declared.
+    pub search_prefix: Option<String>,
     /// What the Extensions window shows as the extension's settings.
     pub settings: Option<SettingsSpec>,
     /// What the extension asks of the OS sandbox beyond the default, or
@@ -472,6 +487,20 @@ impl Manifest {
         for rule in &raw.supersedes_tray_item {
             rule.validate()?;
         }
+        match &raw.search_prefix {
+            None if capabilities.contains(&Capability::AddSearchProvider) => {
+                return Err("add-search-provider needs a search-prefix".into());
+            }
+            Some(_) if !capabilities.contains(&Capability::AddSearchProvider) => {
+                return Err("search-prefix needs the add-search-provider capability".into());
+            }
+            Some(prefix) if !valid_search_prefix(prefix) => {
+                return Err(format!(
+                    "search-prefix must be a word of 2-{MAX_SEARCH_PREFIX} lowercase letters, digits or `-`, then one space"
+                ));
+            }
+            _ => {}
+        }
         if let Some(settings) = &raw.settings {
             settings.validate()?;
         }
@@ -490,10 +519,22 @@ impl Manifest {
             url: raw.url,
             gnome_uuids: raw.gnome_uuid,
             supersedes_tray_items: raw.supersedes_tray_item,
+            search_prefix: raw.search_prefix,
             settings: raw.settings,
             sandbox: raw.sandbox,
             screenshots,
         })
+    }
+
+    /// What granting `cap` allows this extension, for the permission list:
+    /// [`Capability::describe`], naming the search prefix.
+    pub fn describe(&self, cap: Capability) -> String {
+        match (cap, &self.search_prefix) {
+            (Capability::AddSearchProvider, Some(prefix)) => {
+                format!("See what you type in search after “{prefix}”")
+            }
+            _ => cap.describe().to_owned(),
+        }
     }
 }
 
@@ -713,6 +754,49 @@ process = "tailscale"
         assert!(Manifest::parse(&bad, &path(), true)
             .unwrap_err()
             .contains("supersede-tray-items"));
+    }
+
+    #[test]
+    fn search_is_granted_only_with_a_fixed_prefix() {
+        let with = |caps: &str, prefix: &str| {
+            let text = format!(
+                "id = \"org.t.A\"\nname = \"A\"\nexec = \"/bin/a\"\napi = 1\ncapabilities = [{caps}]\n{prefix}\n"
+            );
+            Manifest::parse(&text, Path::new("/t/org.t.A.toml"), true)
+        };
+        let cap = "\"add-search-provider\"";
+        for good in ["ts ", "note-2 ", "abcdefghijklmnop "] {
+            let m = with(cap, &format!("search-prefix = \"{good}\""));
+            assert!(m.is_ok(), "{good:?}: {m:?}");
+        }
+        assert!(with(cap, "").unwrap_err().contains("search-prefix"));
+        assert!(with("", "search-prefix = \"ts \"")
+            .unwrap_err()
+            .contains("add-search-provider"));
+        // Nothing that ordinary typing would match: a whole word of at
+        // least two characters, ended by the space.
+        for bad in [
+            "",
+            " ",
+            "t ",
+            "ts",
+            " ts ",
+            "ts  ",
+            "t s ",
+            "TS ",
+            "é ",
+            "éé ",
+            "-- ",
+            "-t ",
+            "*? ",
+            "ts\\t",
+            "abcdefghijklmnopq ",
+        ] {
+            assert!(
+                with(cap, &format!("search-prefix = \"{bad}\"")).is_err(),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]
