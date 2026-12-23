@@ -484,6 +484,46 @@ impl FocusIndicator {
     }
 }
 
+/// The look of [`FocusIndicator::PaperWm`] (`org.tuna.shell.strip
+/// selection-border-*`, #2027).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionStyle {
+    /// Logical pixels past the focused window; 0 draws no selection.
+    pub size: i32,
+    /// The outer corners' radius in logical pixels: 0 is square, -1
+    /// follows the window's corners ([`Self::outer_radius`]).
+    pub radius: i32,
+}
+
+impl Default for SelectionStyle {
+    fn default() -> Self {
+        Self {
+            size: crate::focus_selection::DEFAULT_SIZE,
+            radius: -1,
+        }
+    }
+}
+
+impl SelectionStyle {
+    /// The keys' values, kept within the schema's ranges.
+    pub fn from_keys(size: i32, radius: i32) -> Self {
+        Self {
+            size: size.clamp(0, 64),
+            radius: radius.clamp(-1, 128),
+        }
+    }
+
+    /// The outer corner radius to draw, in logical pixels; concentric
+    /// with the window's corners when automatic.
+    pub fn outer_radius(&self) -> f64 {
+        if self.radius < 0 {
+            crate::focus_selection::WINDOW_RADIUS + f64::from(self.size)
+        } else {
+            f64::from(self.radius)
+        }
+    }
+}
+
 /// The look of [`FocusIndicator::Ring`] (`org.tuna.shell.strip
 /// focus-ring-*`, #2027); niri's `focus-ring` by default.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1093,6 +1133,9 @@ pub struct WindowManager {
     /// How the focused strip column is marked (`org.tuna.shell.strip
     /// focus-indicator`, #1497).
     focus_indicator: FocusIndicator,
+    /// The selection's look (`org.tuna.shell.strip selection-border-*`,
+    /// #2027).
+    selection_style: SelectionStyle,
     /// The ring's look (`org.tuna.shell.strip focus-ring-*`, #2027).
     focus_ring: FocusRing,
     /// Where scroll mode opens new windows (PaperWM `open-window-position`).
@@ -1512,6 +1555,7 @@ impl WindowManager {
             strip_hover_max_scroll: 0.0,
             center_focused_column: CenterFocusedColumn::default(),
             focus_indicator: FocusIndicator::default(),
+            selection_style: SelectionStyle::default(),
             focus_ring: FocusRing::default(),
             open_position: OpenWindowPosition::default(),
             taken: Vec::new(),
@@ -1806,6 +1850,7 @@ impl WindowManager {
             "column_animations",
             self.column_animations.contains_key(&id),
         );
+        check("mosaic_springs", self.mosaic_springs_name(id));
         check("strip_hints", self.strip_hints.contains_key(&id));
         check(
             "strip_resize_heights",
@@ -2282,7 +2327,7 @@ impl WindowManager {
                             .window(id)
                             .is_some_and(|entry| entry.workspace == active));
                 (visible.contains(&id) || animating)
-                    .then(|| (id, w.surface.clone(), self.shifted(id, w.geometry)))
+                    .then(|| (id, w.surface.clone(), self.drawn(id, w.geometry)))
             })
             .collect()
     }
@@ -2455,7 +2500,11 @@ impl WindowManager {
             return;
         }
         let new = window.geometry;
-        self.size_changes.request(id, old, new);
+        // Springing in the mosaic, it starts where it is drawn, scaled.
+        match self.mosaic_take_spring(id) {
+            Some(drawn) => self.size_changes.request_scaled(id, drawn, new),
+            None => self.size_changes.request(id, old, new),
+        }
     }
 
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
@@ -2466,7 +2515,7 @@ impl WindowManager {
             .iter()
             .filter_map(|id| {
                 let window = self.windows.get(id).filter(|_| !hidden.contains(id))?;
-                let mut geometry = self.shifted(*id, window.geometry);
+                let mut geometry = self.drawn(*id, window.geometry);
                 if !self.on_all_workspaces(*id) {
                     let workspace = self.model.window(*id)?.workspace;
                     geometry.loc.x += self.frame_slide_placement(*id, workspace)?.dx;
@@ -2659,7 +2708,14 @@ impl WindowManager {
     /// Where `id` is drawn this frame (see
     /// [`render_windows`](Self::render_windows)).
     pub fn render_geometry(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
-        self.geometry(id).map(|geometry| self.shifted(id, geometry))
+        self.geometry(id).map(|geometry| self.drawn(id, geometry))
+    }
+
+    /// Where window `id`, at `geometry`, is drawn: on its way to its place
+    /// in the mosaic, else [`shifted`](Self::shifted).
+    fn drawn(&self, id: u64, geometry: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        self.mosaic_drawn(id)
+            .unwrap_or_else(|| self.shifted(id, geometry))
     }
 
     /// `geometry` moved by the strip view's lag when `id` is a strip
@@ -4517,6 +4573,7 @@ impl WindowManager {
         }
         self.stacking.retain(|other| *other != id);
         self.scroll_dialogs.remove(&id);
+        self.mosaic_land(id);
         self.settle_strip_columns();
         self.focus_history.retain(|other| *other != id);
         let was_selected = self.strip_preview.first() == Some(&id);
@@ -5583,6 +5640,7 @@ impl WindowManager {
         }
         self.settle(id);
         self.let_go_osk_slide(id);
+        self.mosaic_land_family(id);
         if self.mode == SessionMode::Scroll {
             if let Some(owner) = self.strip_pointer_owner(state, id, button) {
                 let geometry_start = self.shifted(id, self.windows[&id].geometry);
@@ -5814,6 +5872,7 @@ impl WindowManager {
         }
         self.settle(id);
         self.let_go_osk_slide(id);
+        self.mosaic_land_family(id);
         if self.mode == SessionMode::Scroll {
             if self.strip_resize_double_click(state, id, edges, button) {
                 return;
@@ -8286,6 +8345,7 @@ impl WindowManager {
             return true;
         }
         window.minimized = true;
+        self.mosaic_land_family(id);
         // Only on being hidden: a minimized window keeps its column, and
         // navigating to that column restores it on commit.
         let parents = self.transient_parents();
@@ -8495,6 +8555,7 @@ impl WindowManager {
             if let Some(window) = self.windows.get_mut(id) {
                 window.minimized = true;
             }
+            self.mosaic_land_family(*id);
         }
         self.sync_x11_iconic();
         self.apply_focus(state, None);
@@ -9645,6 +9706,16 @@ impl WindowManager {
         self.focus_indicator
     }
 
+    /// The look of the `paperwm` focus indicator.
+    pub fn selection_style(&self) -> SelectionStyle {
+        self.selection_style
+    }
+
+    /// Apply `org.tuna.shell.strip selection-border-*`.
+    pub fn set_selection_style(&mut self, style: SelectionStyle) {
+        self.selection_style = style;
+    }
+
     /// The look of the `ring` focus indicator.
     pub fn focus_ring(&self) -> FocusRing {
         self.focus_ring
@@ -9923,6 +9994,7 @@ impl WindowManager {
     pub fn set_motion_allowed(&mut self, enabled: bool) {
         self.animations_enabled = enabled;
         if !enabled {
+            self.mosaic_land_all();
             self.snap_strip_view();
             for animation in self.column_animations.values_mut() {
                 animation.step(0.0, false);

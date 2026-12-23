@@ -336,6 +336,7 @@ fn describe(action: Action) -> (Category, String, bool) {
             format!("Open a new window of app {n} in the dash"),
             false,
         ),
+        Action::NewWindowOfFocusedApp => s(C::Tiling, "Open a new window of the app"),
         Action::ToggleMessageTray => p(C::Overview, "Show the notification list"),
         Action::ToggleClipboardHistory => s(C::Overview, "Show clipboard history"),
         Action::ToggleQuickSettings => s(C::Overview, "Open the quick settings menu"),
@@ -461,8 +462,9 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
 /// The compositor's own scroll-mode chords
 /// (`crates/compositor/src/windows.rs` `on_workspace_key`): fixed keys,
 /// active only once Super+Shift+T switched the session to scroll mode,
-/// except that toggle itself.
-const SCROLL_CHORDS: [(&str, &str, bool); 16] = [
+/// except that toggle itself. Super+Return is the shell's own grab
+/// ([`keybindings::scroll_bindings`]).
+const SCROLL_CHORDS: [(&str, &str, bool); 17] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
@@ -499,6 +501,7 @@ const SCROLL_CHORDS: [(&str, &str, bool); 16] = [
     ),
     ("Move the column's bottom window out", "<Super>period", true),
     ("Hide or show the top bar", "<Super><Control>b", true),
+    ("Open a new window of the app", "<Super>Return", true),
 ];
 
 /// The touch gestures GNOME 51 has (swipeTracker.js, keyboard.js), as
@@ -2061,6 +2064,9 @@ mod tests {
         assert!(!all.iter().any(|e| e.title == "Unbound"));
         assert!(find("Cycle the column width").scroll_mode);
         assert!(find("Hide or show the top bar").scroll_mode);
+        let new_window = find("Open a new window of the app");
+        assert_eq!(new_window.accels, ["<Super>Return"]);
+        assert!(new_window.scroll_mode);
         assert!(!find("Switch between floating and scroll mode").scroll_mode);
         // Mosaic's chords (#2034), marked as working only there.
         let focus = find("Focus the window on the left");

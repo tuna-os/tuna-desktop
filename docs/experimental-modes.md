@@ -9,9 +9,14 @@ first.
 | Scrolling (niri, PaperWM) | `scrolling` | shipped, see [niri-parity.md](niri-parity.md) |
 | Mosaic (GNOME Design) | `mosaic` | experiment, first slice |
 
-Super+Shift+T and the Quick Settings "Scrolling" toggle switch to
-scrolling, and from it back to the layout before it. The compositor keeps
-that layout in `previous-layout-mode`, so this works after a new login too.
+The Quick Settings "Window Layout" tile lists the three in its menu.
+Pressing the tile switches between Windowed and the last other layout,
+scrolling until one was used. The shell keeps that layout in
+`last-selected-layout-mode` (#2016).
+
+Super+Shift+T switches to scrolling, and from it back to the layout before
+it, which can be Mosaic. The compositor keeps that layout in
+`previous-layout-mode`. Both keys work after a new login too.
 
 `layout-mode` replaced two keys, `org.tuna.shell.strip enabled` and
 `org.tuna.shell.mosaic enabled` (#2039). When the compositor starts it
@@ -22,6 +27,8 @@ The schemas `org.tuna.shell.strip.deprecated` and
 `org.tuna.shell.mosaic.deprecated` exist only for this.
 
 ## Mosaic
+
+Choose *Mosaic* in the Window Layout tile's menu, or:
 
 ```sh
 gsettings set org.tuna.shell.wm layout-mode mosaic
@@ -460,8 +467,7 @@ output's; `outputs` has the same ones for every output, by name.
    settles.
 5. **Workspaces per monitor.** Pair the per-output layouts with a
    workspace set for each output.
-6. **Quick Settings toggle.** Add one beside Scrolling.
-7. **WindowManager split.** Move Mosaic onto the layout seam that #649
+6. **WindowManager split.** Move Mosaic onto the layout seam that #649
    creates.
 
 Tracking issue: #1685. Findings go back to GNOME Design, as the Design
