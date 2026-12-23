@@ -150,6 +150,7 @@ impl Panel {
             cmds,
             month: 0,
             unfolded: None,
+            shown: false,
             sender: Some(sender),
         };
         match self.host.open_stateful(&spec, make, view) {
@@ -188,6 +189,10 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
         }
     }
     for note in notes {
+        if let PopupNotification::Placed { id, .. } = note {
+            let shown = |m: &mut MenuState| m.shown = true;
+            changed |= panel.host.update_popup_state(id, shown);
+        }
         if let PopupNotification::Dismissed { id, .. } = note
             && panel.open.is_some_and(|(_, open)| open == id)
         {
@@ -266,11 +271,22 @@ pub struct MenuState {
     pub month: i32,
     /// The part of quick settings that is open.
     pub unfolded: Option<String>,
+    /// Not in the first frame, so that the menu moves in.
+    pub shown: bool,
     /// `None` in tests, which have no popup to close.
     pub sender: Option<PopupActionSender>,
 }
 
 impl MenuState {
+    /// The menu, which moves in once its surface is there.
+    fn unfolding(&self, menu: El) -> El {
+        let surface = col().w_full().h_full();
+        match self.shown {
+            true => surface.child(shell::unfolding(menu).enter_in_instant()),
+            false => surface,
+        }
+    }
+
     /// Makes `e` open an app and close the menu.
     fn opens(&self, e: El, app: &str) -> El {
         match &self.sender {
@@ -486,10 +502,10 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         content = menu_under(content.child(dim(line)), &keys);
     }
     let content = content.grow(1.0).min_h(0.0).scroll(ScrollSpec::default());
-    match menu {
+    m.unfolding(match menu {
         Some(_) => shell::dimmed_menu(36.0, shell::QUICK_PADDING, content),
         None => shell::menu(36.0, shell::QUICK_PADDING, content),
-    }
+    })
 }
 
 /// The battery and what doesn't fit a toggle.
@@ -631,7 +647,7 @@ pub fn date_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         .child(notices(m))
         .child(line)
         .child(calendar(m));
-    shell::menu(30.0, 6.0, content)
+    m.unfolding(shell::menu(30.0, 6.0, content))
 }
 
 fn notices(m: &MenuState) -> El {

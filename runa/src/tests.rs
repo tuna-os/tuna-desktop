@@ -132,6 +132,7 @@ fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surface<M
         cmds,
         month: 0,
         unfolded: None,
+        shown: true,
         sender: None,
     };
     Surface::new(make, view, (766.0, 489.0), s)
