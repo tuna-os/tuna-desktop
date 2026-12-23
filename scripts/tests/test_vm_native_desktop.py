@@ -140,6 +140,7 @@ class ReadinessVerdict(FakeGuestCase):
         self.assertEqual(guest.children, {})
         failed = self.retained('failed-ime-ready')
         self.assertEqual(failed['last_observation']['observation'], 2)
+        self.assertEqual(caught.exception.last_observation, failed['last_observation'])
         self.assertEqual(failed['readiness_timeout_sec'], 10)
         self.assertIn('child retired late', failed['late_observation_error'])
         poll = self.retained('failed-guest-desktop-ime-state')
