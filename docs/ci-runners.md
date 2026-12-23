@@ -499,7 +499,7 @@ It reruns a run's failed jobs only when **every** failed job is one of:
 
 Gates, the joins of sharded lanes (`gtk-shell`, `journey`) and matrix legs
 stopped by fail-fast are consequences: the job that caused them is judged
-instead. A quarantined `ci-gate` therefore never excuses a red `check`. Any
+instead. A gate is therefore never quarantined for another job's failure. Any
 other failure is treated as deterministic and needs a new commit; that
 includes a job that ran out of time in its own steps and a failed package
 download, which the job metadata cannot tell from a real one.
