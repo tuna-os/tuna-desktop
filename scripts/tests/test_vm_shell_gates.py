@@ -22,6 +22,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -461,6 +462,7 @@ class World:
         self.portal_conn, self.portal_stopped = "Wired connection 1", False
         self.scale = 1.0
         self.sound_plays, self.sound_stopped = [], False
+        self.muted, self.osd_until = False, 0.0
 
     def sound(self, sub, *args):
         if sub == "identity":
@@ -614,7 +616,17 @@ class World:
             rows.append({"namespace": "tuna-shell-appgrid", "rect": self.GRID})
         if self.banners():
             rows.append({"namespace": "tuna-shell-banners", "rect": self.BANNER})
+        if self.osd_shown():
+            rows.append({"namespace": "tuna-osd", "rect": [520, 680, 240, 61]})
         return rows
+
+    def osd_shown(self):
+        return "osd-stuck" in self.quirks and self.osd_until > 0 or time.monotonic() < self.osd_until
+
+    def press_system(self):
+        dead = ("status-gap" in self.quirks and 1236 <= self.pointer[0] <= 1244
+                or "status-dead" in self.quirks or "osd-takes-press" in self.quirks and self.osd_shown())
+        self.qs, self.ui_focus = not dead, 0
 
     def scene(self):
         windows = [{"id": i, "app_id": w["app_id"], "rect": list(w["rect"]), "workspace": w["workspace"]}
@@ -661,6 +673,9 @@ class World:
 
     def chord(self, names):
         names = tuple(names)
+        if names == ("audiomute",):
+            self.muted, self.osd_until = not self.muted, time.monotonic() + 1.5
+            return
         if names == ("meta_l",):
             if self.overview:
                 self.close_overview(restore=True)
@@ -746,8 +761,8 @@ class World:
             self.grab = {"kind": "resize", "id": ident, "start": p, "rect": rect, "edges": edges}
         elif self.role_of(ident) == "main" and p[1] < rect[1] + 46 and p[0] < rect[0] + rect[2] - 200:
             self.grab = {"kind": "move", "id": ident, "start": p, "rect": rect, "snap": True}
-        else:
-            self.fixtures[self.role_of(ident)]["presses"] += 1 if self.role_of(ident) else 0
+        elif self.role_of(ident):
+            self.fixtures[self.role_of(ident)]["presses"] += 1
 
     def motion(self):
         if self.grab is None or self.grab["kind"] == "preview":
@@ -795,7 +810,7 @@ class World:
 
     def targets(self):
         """Pointer targets the shell and the overview draw, screen rectangles first."""
-        rows = []
+        rows = [(self.panel_controls()["System"], self.press_system)]
         for note in self.banners():
             if note.get("title") == "Sign in to Network":
                 rows.append(([self.BANNER[0] + 10, self.BANNER[1] + 10, 200, 20],
@@ -1084,13 +1099,16 @@ class World:
 
 class FakeQmp:
     def __init__(self, world):
-        self.world = world
+        self.world, self.mouse = world, "QEMU Virtio Mouse"
 
     def keys(self, *names, hold_ms=80):
         self.world.chord(names)
 
     def click(self, x, y, button="left"):
-        self.world.pointer = [float(x), float(y)]
+        # Buttons follow QEMU's current mouse; "routing-loses-motion" is a guest that
+        # has not moved the pointer yet when another device's button arrives.
+        if self.mouse == "QEMU HID Tablet" or "routing-loses-motion" not in self.world.quirks:
+            self.world.pointer = [float(x), float(y)]
         self.world.press()
         self.world.release()
 
@@ -1098,6 +1116,9 @@ class FakeQmp:
         if name == "screendump":
             Path(args["filename"]).write_bytes(b"")
             return {}
+        if name == "query-mice":
+            return [{"name": mouse, "index": index, "absolute": index == 2, "current": mouse == self.mouse}
+                    for index, mouse in ((2, "QEMU HID Tablet"), (3, "QEMU Virtio Mouse"))]
         if name == "device_add":
             assert args == {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True}
             forgot = "profile-forgotten" in self.world.quirks
@@ -1598,6 +1619,76 @@ def run_panel_layout_world(quirks=()):
                                lambda _path: panel_frame(world))
         saved = json.loads(Path(out, "panel-layout", "panel-layout.json").read_text())
     return records, world, saved
+
+
+def run_status_click_world(quirks=()):
+    world, clock, records = World(quirks), Clock(), {}
+    qmp = FakeQmp(world)
+
+    def with_tablet(body):
+        before, qmp.mouse = qmp.mouse, "QEMU HID Tablet"
+        try:
+            body()
+        finally:
+            qmp.mouse = before
+    with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+            mock.patch("time.monotonic", clock.monotonic):
+        shell.run_status_click(qmp, FakeAgent(world), out,
+                               lambda name, ok, detail: records.__setitem__(name, (ok, detail)),
+                               lambda _path: panel_frame(world), with_tablet)
+        saved = json.loads(Path(out, "status-click", "status-click.json").read_text())
+    return *records[shell.STATUS_CLICK_GATE], world, saved
+
+
+class StatusClick(unittest.TestCase):
+    """V-PANEL-STATUS-CLICK (#1994): the pointer path to Quick Settings."""
+
+    def test_every_point_opens_and_the_desktop_is_put_back(self):
+        ok, detail, world, saved = run_status_click_world()
+        self.assertTrue(ok, detail)
+        self.assertIn("(1240, 12)", detail)
+        self.assertFalse(world.qs or world.muted)
+        cases = [(row["case"], row["mouse"]) for row in saved["clicks"]]
+        self.assertEqual(cases[0], ("tour-routing", "QEMU Virtio Mouse"))
+        self.assertEqual(cases[-1], ("osd-showing", "QEMU HID Tablet"))
+        for row in saved["clicks"]:
+            self.assertEqual(row["osd_showing"], row["case"] == "osd-showing", row)
+        tablet = [row["point"] for row in saved["clicks"] if row["case"] == "tablet"]
+        self.assertEqual(tablet[0], [1240, 12])
+        self.assertGreaterEqual(len(tablet), 5)
+
+    def test_a_gap_between_the_icons_fails_and_names_what_opens(self):
+        ok, detail, _, saved = run_status_click_world({"status-gap"})
+        self.assertFalse(ok)
+        self.assertIn("(1240, 12) missed 2 of 2", detail)
+        self.assertIn("(1224, 12) opened 2 of 2", detail)
+        self.assertEqual(len(saved["clicks"]), 2 + 2 * len(saved["points"]))
+
+    def test_a_dead_button_fails(self):
+        ok, detail, _, _ = run_status_click_world({"status-dead"})
+        self.assertFalse(ok)
+        self.assertIn("no point opened", detail)
+
+    def test_an_osd_or_routing_miss_is_named_without_failing_the_hit_target(self):
+        ok, detail, _, _ = run_status_click_world({"osd-takes-press"})
+        self.assertTrue(ok, detail)
+        self.assertIn("osd-showing: missed, pointer at (1240, 12)", detail)
+        ok, detail, _, _ = run_status_click_world({"routing-loses-motion"})
+        self.assertTrue(ok, detail)
+        self.assertIn("tour-routing: missed, pointer at (640, 400)", detail)
+        self.assertIn("osd-showing: opened", detail)
+
+    def test_an_osd_that_never_leaves_fails(self):
+        ok, detail, _, _ = run_status_click_world({"osd-stuck"})
+        self.assertFalse(ok)
+        self.assertIn("OSD", detail)
+
+    def test_the_lane_runs_it_after_the_tour_and_defaults_it(self):
+        lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
+        # media_volume_ok reads the boot's first five volume changes: the tour's.
+        self.assertLess(lane.index("tour_info = run_tour("), lane.index("run_status_click("))
+        self.assertIn("run_lifecycle(qmp, agent, out, serial_path, record,", lane[lane.index("run_status_click("):])
+        self.assertIn("results.setdefault(STATUS_CLICK_GATE", lane)
 
 
 class PanelLayout(unittest.TestCase):
