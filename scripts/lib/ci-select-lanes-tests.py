@@ -248,6 +248,7 @@ class Selection(unittest.TestCase):
                      "crates/compositor/src/animation_settings.rs",
                      "crates/compositor/src/spring.rs",
                      "crates/compositor/src/workspace_slide.rs",
+                     "crates/compositor/src/window_lifecycle.rs",
                      "crates/compositor/tests/windows.rs",
                      "crates/compositor/src/dnd_overview.rs",
                      "crates/compositor/src/runtime.rs",

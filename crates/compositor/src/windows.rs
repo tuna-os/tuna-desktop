@@ -2592,6 +2592,16 @@ impl WindowManager {
         &self.workspace_slide
     }
 
+    /// The strip's animation settings in Scroll mode; every other mode
+    /// keeps the defaults.
+    pub fn mode_animation_settings(&self) -> crate::animation_settings::AnimationSettings {
+        if self.mode == SessionMode::Scroll {
+            self.animation_settings
+        } else {
+            Default::default()
+        }
+    }
+
     /// Follow the active workspace once a frame
     /// ([`WorkspaceSlide::observe`](crate::workspace_slide::WorkspaceSlide::observe)).
     pub fn observe_workspace_slide(
@@ -2601,11 +2611,7 @@ impl WindowManager {
         suspended: bool,
         now: std::time::Duration,
     ) {
-        let settings = if self.mode == SessionMode::Scroll {
-            self.animation_settings
-        } else {
-            Default::default()
-        };
+        let settings = self.mode_animation_settings();
         self.workspace_slide
             .set_switch_animation(settings.workspace_switch, settings.time);
         self.workspace_slide.observe(

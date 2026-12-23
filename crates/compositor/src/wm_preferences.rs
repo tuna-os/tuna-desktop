@@ -73,6 +73,8 @@ const KEY_WORKSPACE_SWITCH_ANIMATION: &str = "workspace-switch-animation";
 const KEY_VIEW_MOVEMENT_ANIMATION: &str = "view-movement-animation";
 const KEY_WINDOW_MOVEMENT_ANIMATION: &str = "window-movement-animation";
 const KEY_WINDOW_RESIZE_ANIMATION: &str = "window-resize-animation";
+const KEY_WINDOW_OPEN_ANIMATION: &str = "window-open-animation";
+const KEY_WINDOW_CLOSE_ANIMATION: &str = "window-close-animation";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`).
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
 /// Where a window Mosaic has no room for goes (#2177).
@@ -833,6 +835,8 @@ impl GioReader {
                         (KEY_VIEW_MOVEMENT_ANIMATION, "s"),
                         (KEY_WINDOW_MOVEMENT_ANIMATION, "s"),
                         (KEY_WINDOW_RESIZE_ANIMATION, "s"),
+                        (KEY_WINDOW_OPEN_ANIMATION, "s"),
+                        (KEY_WINDOW_CLOSE_ANIMATION, "s"),
                     ],
                 )
             });
@@ -1132,6 +1136,8 @@ impl NativeReader for GioReader {
                         view_movement: text(KEY_VIEW_MOVEMENT_ANIMATION)?,
                         window_movement: text(KEY_WINDOW_MOVEMENT_ANIMATION)?,
                         window_resize: text(KEY_WINDOW_RESIZE_ANIMATION)?,
+                        window_open: text(KEY_WINDOW_OPEN_ANIMATION)?,
+                        window_close: text(KEY_WINDOW_CLOSE_ANIMATION)?,
                     })
                 } else {
                     None
@@ -1567,7 +1573,7 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 23] = [
+        const CHANGES: [(&str, &str); 25] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_FOCUS_RING_WIDTH, "8"),
             (KEY_FOCUS_RING_ACTIVE_COLOR, "'#ff0000'"),
@@ -1591,6 +1597,8 @@ mod tests {
             (KEY_VIEW_MOVEMENT_ANIMATION, "'off'"),
             (KEY_WINDOW_MOVEMENT_ANIMATION, "'off'"),
             (KEY_WINDOW_RESIZE_ANIMATION, "'off'"),
+            (KEY_WINDOW_OPEN_ANIMATION, "'off'"),
+            (KEY_WINDOW_CLOSE_ANIMATION, "'spring'"),
         ];
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
