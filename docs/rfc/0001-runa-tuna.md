@@ -3,6 +3,7 @@
 - Status: Proof of concept built, on a branch; whether to go further is open
 - Date: 2026-12-23
 - Decision: [ADR 0023](../adr/0023-runa-tuna-proof-of-concept.md)
+- Work: epic [#2570](https://github.com/tuna-os/tuna-desktop/issues/2570)
 - Specs: [docs/spec/runa](../spec/runa/README.md); code: [`runa/`](../../runa/README.md)
 
 ## Summary

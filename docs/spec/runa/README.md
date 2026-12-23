@@ -2,7 +2,8 @@
 
 Specs for the shell on Rune, a proof of concept. Why: [RFC 0001](../../rfc/0001-runa-tuna.md) and
 [ADR 0023](../../adr/0023-runa-tuna-proof-of-concept.md). How to run it:
-[runa/README.md](../../../runa/README.md).
+[runa/README.md](../../../runa/README.md). What is left to do: epic
+[#2570](https://github.com/tuna-os/tuna-desktop/issues/2570).
 
 - [architecture.md](architecture.md): threads, state, commands, surfaces and dependencies
 - [surfaces.md](surfaces.md): what each surface does, and what is missing against the GTK shell

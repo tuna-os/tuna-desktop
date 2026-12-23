@@ -1,7 +1,8 @@
 # Runa Tuna: lock screen
 
 **Not built. A maintainer has to decide how first.** This lists what a design has to answer; it
-isn't one.
+isn't one. The decision is
+[#2567](https://github.com/tuna-os/tuna-desktop/issues/2567).
 
 ## Today
 
