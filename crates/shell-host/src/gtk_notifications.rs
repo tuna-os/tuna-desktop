@@ -327,6 +327,8 @@ fn incoming(
             default_target,
             buttons,
         }),
+        // Its conversation is the prefix of the id kept above.
+        thread: None,
     }
 }
 

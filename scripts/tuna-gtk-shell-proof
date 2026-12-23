@@ -252,6 +252,8 @@
 #   G-NOTIFY-IMAGE   image-data and image-path pictures are drawn (#1982)
 #   G-NOTIFY-DND     with Do Not Disturb on, no banner, but listed
 #   G-NOTIFY-GROUP   two from one app group, collapsed; pressing expands
+#   G-NOTIFY-THREAD  two of one conversation group apart from their app's
+#                    others, with a count, and expand (#1982)
 #   G-NOTIFY-POLICY  per-app policy (#348): first notify registers the app,
 #                    disabling it keeps banners and list entries away
 #   G-NOTIFY-LOCK    while locked, allowed apps show name and count on the

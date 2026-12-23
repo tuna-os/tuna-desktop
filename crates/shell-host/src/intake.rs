@@ -30,7 +30,7 @@ use crate::gtk_notifications::{
 };
 use crate::notification_image::image_hint;
 use crate::notifications::{
-    Incoming, NotificationAction, NotificationCenter, NotificationError, Sound, Urgency,
+    Incoming, NotificationAction, NotificationCenter, NotificationError, Sound, Thread, Urgency,
 };
 
 /// Well-known notifications name (freedesktop Desktop Notifications).
@@ -108,6 +108,16 @@ fn system_scope_hint(hints: &HashMap<String, zbus::OwnedVariant>) -> bool {
     string_hint(hints, "x-gnome-privacy-scope") == "system"
 }
 
+/// The conversation the notification belongs to: Tuna's `x-tuna-thread`
+/// hint, told apart by the standard `category`. A category alone names
+/// none.
+fn thread_hint(hints: &HashMap<String, zbus::OwnedVariant>) -> Option<Thread> {
+    Thread::new(
+        string_hint(hints, "category"),
+        string_hint(hints, "x-tuna-thread"),
+    )
+}
+
 /// Run after a wire call changed the center (on a zbus thread).
 pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 
@@ -170,6 +180,7 @@ impl Notifications {
                 .map(|picture| picture.image.clone())
                 .unwrap_or_default(),
             gtk: None,
+            thread: thread_hint(&hints),
         };
         drop(hints);
         let center = self.center.clone();
@@ -220,13 +231,16 @@ impl Notifications {
     /// Server capabilities: banner actions, queue persistence and, as
     /// notificationDaemon.js 51 lists them, `body-markup`
     /// ([`crate::body_markup`]) and `sound` (banners play their
-    /// `sound-name` or `sound-file`).
+    /// `sound-name` or `sound-file`). `x-tuna-thread`, in the
+    /// specification's form for vendor capabilities, says that the hint
+    /// of that name groups a conversation ([`thread_hint`]).
     fn get_capabilities(&self) -> Vec<String> {
         vec![
             "actions".to_owned(),
             "body-markup".to_owned(),
             "persistence".to_owned(),
             "sound".to_owned(),
+            "x-tuna-thread".to_owned(),
         ]
     }
 
@@ -665,6 +679,71 @@ mod tests {
         assert!(!system_scope_hint(&hints));
     }
 
+    #[test]
+    fn a_conversation_needs_an_x_tuna_thread_hint() {
+        use zbus::Variant;
+
+        let read = |pairs: &[(&str, Variant<'static>)]| {
+            thread_hint(&wrapped_hints(pairs)).map(|t| (t.category, t.id))
+        };
+        let category = ("category", Variant::from("im.received"));
+        let id = ("x-tuna-thread", Variant::from("room-7"));
+        assert_eq!(
+            read(&[category.clone(), id.clone()]),
+            Some(("im.received".to_owned(), "room-7".to_owned()))
+        );
+        assert_eq!(
+            read(std::slice::from_ref(&id)),
+            Some((String::new(), "room-7".to_owned()))
+        );
+        assert_eq!(read(&[]), None);
+        assert_eq!(read(std::slice::from_ref(&category)), None);
+        assert_eq!(
+            read(&[category.clone(), ("x-tuna-thread", Variant::from(""))]),
+            None
+        );
+        assert_eq!(
+            read(&[category.clone(), ("x-tuna-thread", Variant::U8(7))]),
+            None
+        );
+        let long = "t".repeat(crate::notifications::MAX_NAME_BYTES + 1);
+        assert_eq!(
+            read(&[category, ("x-tuna-thread", Variant::from(long.clone()))]),
+            None
+        );
+        assert_eq!(read(&[("category", Variant::from(long)), id]), None);
+    }
+
+    #[test]
+    fn conversations_are_advertised_and_filed() {
+        use zbus::Variant;
+
+        let daemon = Notifications {
+            center: Arc::new(Mutex::new(NotificationCenter::new())),
+            on_change: None,
+            deliver_in: None,
+        };
+        assert!(daemon
+            .get_capabilities()
+            .iter()
+            .any(|c| c == "x-tuna-thread"));
+        zbus::block_on(daemon.notify(
+            "Chat".to_owned(),
+            0,
+            String::new(),
+            "Hello".to_owned(),
+            String::new(),
+            Vec::new(),
+            wrapped_hints(&[("x-tuna-thread", Variant::from("room-7"))]),
+            -1,
+        ));
+        let center = daemon.center.lock().unwrap();
+        assert_eq!(
+            center.history()[0].thread(),
+            Thread::new(String::new(), "room-7".to_owned()).as_ref()
+        );
+    }
+
     /// The image hints reach the card's image through `Notify`; a
     /// replacement updates or clears it and its old file goes.
     #[test]
@@ -884,7 +963,8 @@ mod tests {
                     "actions".to_owned(),
                     "body-markup".to_owned(),
                     "persistence".to_owned(),
-                    "sound".to_owned()
+                    "sound".to_owned(),
+                    "x-tuna-thread".to_owned()
                 ]
             );
 

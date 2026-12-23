@@ -1105,6 +1105,17 @@ window.tuna-banners {
   font-size: 1.364em;
 }
 
+/* A conversation group's count (Tuna's own, #1982), in the collapsed
+   card's header and the expanded one. */
+.message-group-count {
+  margin: 0 6px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  font-weight: bold;
+}
+
 .message-collapse-button {
   min-width: 24px;
   min-height: 24px;

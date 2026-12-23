@@ -103,7 +103,7 @@ and plans under `.spektacular/` are historical records, not current state
 - [portal-service-integration.md](portal-service-integration.md) — adding or
   changing a D-Bus interface or portal backend.
 - [notifications.md](notifications.md) — the body markup, sizes and counts
-  a notification may use.
+  a notification may use, and how it names its conversation.
 - [extensions.md](extensions.md) — the current Rhai script host and the
   planned extension architecture.
 - [extension-ports.md](extension-ports.md) — where each of Dakota's GNOME
