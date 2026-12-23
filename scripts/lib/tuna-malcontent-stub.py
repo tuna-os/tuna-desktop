@@ -8,7 +8,7 @@ system bus):
 
 - Accounts: only this user's object, and on it only
   com.endlessm.ParentalControls.SessionLimits with LimitType (0: no
-  session limits). Every read is appended to LOG timestamped
+  session limits) and DailyLimit. Every read is appended to LOG timestamped
   ("<epoch> SessionLimits.Get LimitType").
 - MalcontentTimer1: Child.GetEstimatedTimes, whose login-session entry
   ends when the proof says (appended timestamped:
@@ -16,9 +16,15 @@ system bus):
   shell asks only while limits are enabled.
 
 org.tuna.Proof.Malcontent (always owned, so the proof can call it while
-the timer name is gone) sets LimitType and the estimate, each emitting
-the signal the real service emits, and releases or reclaims the timer
-name.
+the timer name is gone):
+
+- SetLimitType and SetSessionEnd set the policy's type and the estimate,
+  each emitting the signal the real service emits.
+- EditPolicy moves the estimate's end as a parent editing the policy
+  does while timerd has exited idle: only AccountsService announces it,
+  with LimitType unchanged.
+- FailEstimates makes GetEstimatedTimes return an error, or work again.
+- TimerPresent releases or reclaims the timer name.
 
 Writes "ready" when all three names are owned.
 """
@@ -34,6 +40,7 @@ XML = """
 <node>
   <interface name="com.endlessm.ParentalControls.SessionLimits">
     <property name="LimitType" type="u" access="read"/>
+    <property name="DailyLimit" type="u" access="read"/>
   </interface>
   <interface name="org.freedesktop.MalcontentTimer1.Child">
     <method name="GetEstimatedTimes">
@@ -46,6 +53,8 @@ XML = """
   <interface name="org.tuna.Proof.Malcontent">
     <method name="SetLimitType"><arg type="u" direction="in"/></method>
     <method name="SetSessionEnd"><arg type="t" direction="in"/></method>
+    <method name="EditPolicy"><arg type="t" direction="in"/></method>
+    <method name="FailEstimates"><arg type="b" direction="in"/></method>
     <method name="TimerPresent"><arg type="b" direction="in"/></method>
   </interface>
 </node>
@@ -62,7 +71,7 @@ PROOF = "org.tuna.Proof.Malcontent"
 PROOF_PATH = "/org/tuna/Proof/Malcontent"
 PROOF_IFACE = "org.tuna.Proof.Malcontent"
 
-state = {"limit_type": 0, "session_end": 0}
+state = {"LimitType": 0, "DailyLimit": 3600, "session_end": 0, "failing": False}
 
 conn = Gio.DBusConnection.new_for_address_sync(
     os.environ["DBUS_SYSTEM_BUS_ADDRESS"],
@@ -83,21 +92,34 @@ def estimated_times(record_type):
     return {"": (False, 1, end, 0, 0)}
 
 
+def limits_changed(c, prop):
+    c.emit_signal(None, USER, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                  GLib.Variant("(sa{sv}as)", (
+                      LIMITS_IFACE, {prop: GLib.Variant("u", state[prop])}, [])))
+
+
 def method_call(c, sender, path, iface, method, params, invocation):
     args = params.unpack()
     if method == "GetEstimatedTimes":
         log(f"GetEstimatedTimes {args[0]}")
+        if state["failing"]:
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.NoReply", "timerd exited")
+            return
         invocation.return_value(GLib.Variant(
             "(ta{s(btttt)})", (int(time.time()), estimated_times(args[0]))))
         return
     if method == "SetLimitType":
-        state["limit_type"] = args[0]
-        c.emit_signal(None, USER, "org.freedesktop.DBus.Properties", "PropertiesChanged",
-                      GLib.Variant("(sa{sv}as)", (
-                          LIMITS_IFACE, {"LimitType": GLib.Variant("u", args[0])}, [])))
+        state["LimitType"] = args[0]
+        limits_changed(c, "LimitType")
     elif method == "SetSessionEnd":
         state["session_end"] = args[0]
         c.emit_signal(None, TIMER_PATH, CHILD_IFACE, "EstimatedTimesChanged", None)
+    elif method == "EditPolicy":
+        state["session_end"] = args[0]
+        state["DailyLimit"] += 60
+        limits_changed(c, "DailyLimit")
+    elif method == "FailEstimates":
+        state["failing"] = args[0]
     elif method == "TimerPresent":
         present(c, TIMER, args[0])
     invocation.return_value(None)
@@ -105,7 +127,7 @@ def method_call(c, sender, path, iface, method, params, invocation):
 
 def get_property(c, sender, path, iface, prop):
     log(f"SessionLimits.Get {prop}")
-    return GLib.Variant("u", state["limit_type"])
+    return GLib.Variant("u", state[prop])
 
 
 def request(c, name):

@@ -337,16 +337,49 @@ log_wait "$parental_return_mark" "parental state Active unlock_allowed=true" 15 
 log_wait "$parental_return_mark" "parental notice $PARENTAL_NOTICE_ID removed" 15 ||
     fail G-WELLBEING-PARENTAL "timerd's return did not remove the reached notice"
 
-# The extended limit is enforced too, and EstimatedTimesChanged extends it.
-parental_reach_mark="$(log_mark)"
-wellbeing_clock "$parental_second_deadline"
-log_wait "$parental_reach_mark" "parental-limit notice [0-9]* .*urgency=high: Session time limit reached" 15 ||
-    fail G-WELLBEING-PARENTAL "the extended limit was not reached"
-PARENTAL_NOTICE_ID="$(tail -c +"$((parental_reach_mark + 1))" "$LOG" |
-    sed -n 's/.*wellbeing: parental-limit notice \([0-9]*\) .*: Session time limit reached$/\1/p' | head -n1)"
-[ -n "$PARENTAL_NOTICE_ID" ] || fail G-WELLBEING-PARENTAL "the second reached notice has no id"
+# Move the clock to deadline $1 and wait for the reached notice.
+parental_reach() {
+    parental_reach_mark="$(log_mark)"
+    wellbeing_clock "$1"
+    log_wait "$parental_reach_mark" "parental-limit notice [0-9]* .*urgency=high: Session time limit reached" 15 ||
+        fail G-WELLBEING-PARENTAL "the extended limit was not reached"
+    PARENTAL_NOTICE_ID="$(tail -c +"$((parental_reach_mark + 1))" "$LOG" |
+        sed -n 's/.*wellbeing: parental-limit notice \([0-9]*\) .*: Session time limit reached$/\1/p' | head -n1)"
+    [ -n "$PARENTAL_NOTICE_ID" ] || fail G-WELLBEING-PARENTAL "the extended limit's reached notice has no id"
+}
+
+# The extended limit is enforced too. A parent's edit with limits still on
+# moves it, although only AccountsService announces the change.
+parental_reach "$parental_second_deadline"
+parental_third_deadline=$((parental_second_deadline + 300))
+parental_edit_mark="$(log_mark)"
+malcontent_stub EditPolicy "$parental_third_deadline"
+log_wait "$parental_edit_mark" "parental state Active unlock_allowed=true" 15 ||
+    fail G-WELLBEING-PARENTAL "a policy edit with session limits still on did not refresh the estimate"
+log_wait "$parental_edit_mark" "parental notice $PARENTAL_NOTICE_ID removed" 15 ||
+    fail G-WELLBEING-PARENTAL "the policy edit did not remove the reached notice"
+
+# A call timerd fails to answer is neither its absence nor the last word:
+# the limit stays, and the shell asks again without another signal.
+parental_reach "$parental_third_deadline"
+parental_fourth_deadline=$((parental_third_deadline + 300))
+parental_failed_mark="$(log_mark)"
+malcontent_stub FailEstimates true
+malcontent_stub EditPolicy "$parental_fourth_deadline"
+log_wait "$parental_failed_mark" "malcontent-timerd did not give an estimate" 15 ||
+    fail G-WELLBEING-PARENTAL "a failed estimate was not logged"
+sleep 1
+if tail -c +"$((parental_failed_mark + 1))" "$LOG" | grep -q "parental state \|malcontent-timerd is unavailable"; then
+    fail G-WELLBEING-PARENTAL "a failed estimate was taken for an absent timerd"
+fi
+malcontent_stub FailEstimates false
+log_wait "$parental_failed_mark" "parental state Active unlock_allowed=true" 30 ||
+    fail G-WELLBEING-PARENTAL "the shell did not ask timerd again after a failed call"
+
+# EstimatedTimesChanged extends the limit as well.
+parental_reach "$parental_fourth_deadline"
 parental_extend_mark="$(log_mark)"
-malcontent_stub SetSessionEnd "$((parental_second_deadline + 10000000))"
+malcontent_stub SetSessionEnd "$((parental_fourth_deadline + 10000000))"
 log_wait "$parental_extend_mark" "parental state Active unlock_allowed=true" 15 ||
     fail G-WELLBEING-PARENTAL "the estimated-time extension did not clear the hard lock"
 log_wait "$parental_extend_mark" "parental notice $PARENTAL_NOTICE_ID removed" 15 ||
@@ -361,7 +394,7 @@ kill "$MALCONTENT_STUB_PID" 2>/dev/null || true
 wait "$MALCONTENT_STUB_PID" 2>/dev/null || true
 MALCONTENT_STUB_PID=""
 wellbeing_clock_real
-pass G-WELLBEING-PARENTAL "over D-Bus the live shell warns across 60 seconds, reaches the parental hard-lock state, keeps it without timerd, and clears it on an extension"
+pass G-WELLBEING-PARENTAL "over D-Bus the live shell warns across 60 seconds, reaches the parental hard-lock state, keeps it without timerd, and clears it on an extension, a policy edit or a retried call"
 
 # Break reminders with correct timing: a 10 s eyesight interval shows the
 # OSD countdown, then the due notice; an idle user takes the break (fade

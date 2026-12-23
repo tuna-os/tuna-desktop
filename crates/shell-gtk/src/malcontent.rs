@@ -20,6 +20,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 #[cfg(not(test))]
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 #[cfg(not(test))]
 use gio::prelude::*;
@@ -43,6 +44,11 @@ const RECORD_TYPE: &str = "login-session";
 /// GDBus's own default: both services may have to be started first.
 #[cfg(not(test))]
 const TIMEOUT_MS: i32 = -1;
+
+/// A failed read is tried again after this long, then after twice as long
+/// each time, up to [`RETRY_MAX`].
+const RETRY_FIRST: Duration = Duration::from_secs(5);
+const RETRY_MAX: Duration = Duration::from_secs(300);
 
 /// The signature of a `GetEstimatedTimes` reply: timerd's current time, and
 /// for each identifier (limit reached, current session start and estimated
@@ -87,25 +93,102 @@ fn decode_estimate(reply: &glib::Variant) -> Option<Estimate> {
     })
 }
 
+/// How a policy read ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LimitsReply {
+    Enabled(bool),
+    /// Asking again would say the same: AccountsService or its SessionLimits
+    /// interface is missing, access is denied, or `LimitType` is unreadable.
+    Unsupported,
+    /// The call failed in a way that may pass.
+    Failed,
+}
+
+impl LimitsReply {
+    fn from_error(error: &glib::Error) -> Self {
+        use gio::DBusError as E;
+        let unsupported = [
+            E::ServiceUnknown,
+            E::NameHasNoOwner,
+            E::UnknownObject,
+            E::UnknownInterface,
+            E::UnknownMethod,
+            E::InvalidArgs,
+            E::AccessDenied,
+        ];
+        if unsupported.iter().any(|kind| error.matches(*kind)) {
+            Self::Unsupported
+        } else {
+            Self::Failed
+        }
+    }
+}
+
+/// How an estimate read ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EstimateReply {
+    Times(Estimate),
+    /// timerd is not running and the bus cannot start it.
+    Absent,
+    /// timerd did not answer this call: a timeout, an exit in mid-call, a
+    /// failed start, an error of its own. That says nothing about the limit.
+    Failed,
+}
+
+impl EstimateReply {
+    fn from_error(error: &glib::Error) -> Self {
+        if error.matches(gio::DBusError::ServiceUnknown)
+            || error.matches(gio::DBusError::NameHasNoOwner)
+        {
+            Self::Absent
+        } else {
+            Self::Failed
+        }
+    }
+}
+
 /// What a finished policy read asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LimitsChange {
-    /// Limits became enabled: timerd has to be asked.
+    /// Limits are on: timerd has to be asked.
     FetchEstimate,
-    /// Limits are off.
+    /// Limits were turned off.
     Apply(MalcontentTimerSnapshot),
+    /// Read the policy again after this long.
+    Retry(Duration),
+}
+
+/// What a finished estimate read asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct EstimateChange {
+    /// The snapshot to apply; `None` keeps the last one.
+    apply: Option<MalcontentTimerSnapshot>,
+    /// Ask timerd again after this long.
+    retry: Option<Duration>,
+}
+
+/// The delay before the next try, given the failures in a row so far; counts
+/// this one.
+fn next_retry(failures: &mut u32) -> Duration {
+    let delay = RETRY_FIRST.saturating_mul(2u32.saturating_pow(*failures));
+    *failures = failures.saturating_add(1);
+    delay.min(RETRY_MAX)
 }
 
 /// The feed's bookkeeping, apart from the bus: which replies still count and
-/// when the estimate has to be read again.
+/// when the policy or the estimate has to be read again.
 #[derive(Debug, Default)]
 struct FeedState {
     /// The last successful policy read; `None` before the first.
     enabled: Option<bool>,
     limits_request: u64,
+    limits_failures: u32,
     estimate_request: u64,
+    estimate_failures: u32,
+    /// Whether the last snapshot applied carries an estimate from timerd.
+    has_estimate: bool,
     next_start_secs: Option<i64>,
-    refetched_start_secs: Option<i64>,
+    asked_start_secs: Option<i64>,
 }
 
 impl FeedState {
@@ -119,22 +202,36 @@ impl FeedState {
         self.limits_request
     }
 
-    /// Take a policy read's answer, `None` for a failed read. A failure
-    /// changes nothing: limits stay off before the first success, and a
-    /// reached limit is not released by losing AccountsService.
-    fn finish_limits(&mut self, request: u64, enabled: Option<bool>) -> Option<LimitsChange> {
+    /// Take a policy read's answer. A failure changes nothing: limits stay
+    /// off before the first success, and a reached limit is not released by
+    /// losing AccountsService.
+    ///
+    /// Every read that finds limits on asks timerd again, also when they were
+    /// on before: the daily limit, the schedule or an extension may be what
+    /// changed, and a timerd that has exited idle does not announce it.
+    fn finish_limits(&mut self, request: u64, reply: LimitsReply) -> Option<LimitsChange> {
         if request != self.limits_request {
             return None;
         }
-        let enabled = enabled?;
-        if self.enabled.replace(enabled) == Some(enabled) {
-            return None;
-        }
+        let enabled = match reply {
+            LimitsReply::Enabled(enabled) => enabled,
+            LimitsReply::Unsupported => return None,
+            LimitsReply::Failed => {
+                return Some(LimitsChange::Retry(next_retry(&mut self.limits_failures)));
+            }
+        };
+        self.limits_failures = 0;
+        let before = self.enabled.replace(enabled);
         if enabled {
             return Some(LimitsChange::FetchEstimate);
         }
+        if before == Some(false) {
+            return None;
+        }
         // An estimate still on its way was asked for under the old policy.
         self.estimate_request += 1;
+        self.estimate_failures = 0;
+        self.has_estimate = false;
         self.next_start_secs = None;
         // timerd has no say in limits a parent has turned off, so its
         // absence must not hold the lock.
@@ -154,39 +251,51 @@ impl FeedState {
         Some(self.estimate_request)
     }
 
-    /// Take an estimate read's answer, `None` when timerd is absent or the
-    /// call failed.
-    fn finish_estimate(
-        &mut self,
-        request: u64,
-        estimate: Option<Estimate>,
-    ) -> Option<MalcontentTimerSnapshot> {
+    /// Take an estimate read's answer. Only an absent timerd takes a known
+    /// estimate away; any other failure keeps it. Both are tried again, so
+    /// neither a lifted limit nor one kept past its reset lasts.
+    fn finish_estimate(&mut self, request: u64, reply: EstimateReply) -> EstimateChange {
         if request != self.estimate_request || !self.enabled() {
-            return None;
+            return EstimateChange::default();
         }
-        if let Some(estimate) = estimate {
-            self.next_start_secs = estimate.next_start_secs;
-        }
-        Some(MalcontentTimerSnapshot {
-            timerd_available: estimate.is_some(),
+        let snapshot = |timerd_available, limit_at_secs| MalcontentTimerSnapshot {
+            timerd_available,
             session_limits_enabled: true,
-            limit_at_secs: estimate.and_then(|estimate| estimate.limit_at_secs),
-        })
+            limit_at_secs,
+        };
+        if let EstimateReply::Times(estimate) = reply {
+            self.estimate_failures = 0;
+            self.has_estimate = true;
+            self.next_start_secs = estimate.next_start_secs;
+            return EstimateChange {
+                apply: Some(snapshot(true, estimate.limit_at_secs)),
+                retry: None,
+            };
+        }
+        if reply == EstimateReply::Absent {
+            self.has_estimate = false;
+        }
+        EstimateChange {
+            // With no estimate to keep, timerd is as good as absent.
+            apply: (!self.has_estimate).then(|| snapshot(false, None)),
+            retry: Some(next_retry(&mut self.estimate_failures)),
+        }
     }
 
-    /// The next session start that has not been answered with a new read.
+    /// The next session start that timerd has not been asked about.
     fn pending_start(&self) -> Option<i64> {
         self.next_start_secs
             .filter(|_| self.enabled())
-            .filter(|start| self.refetched_start_secs != Some(*start))
+            .filter(|start| self.asked_start_secs != Some(*start))
     }
 
     /// Whether the clock has reached the next session start: true once for
-    /// each distinct start.
+    /// each distinct start. If the read this asks for fails, its retries
+    /// carry on until one succeeds, not the clock.
     fn take_due_start(&mut self, now_secs: i64) -> bool {
         let due = self.pending_start().filter(|start| now_secs >= *start);
         if due.is_some() {
-            self.refetched_start_secs = due;
+            self.asked_start_secs = due;
         }
         due.is_some()
     }
@@ -273,9 +382,9 @@ impl MalcontentFeed {
         );
         let weak = Rc::downgrade(self);
         crate::services::watch_name(bus, ACCOUNTS, move |owned| {
+            // With limits on, this asks timerd again too.
             if let Some(me) = weak.upgrade().filter(|_| owned) {
                 me.read_limits();
-                me.read_estimate();
             }
         });
         let weak = Rc::downgrade(self);
@@ -313,20 +422,32 @@ impl MalcontentFeed {
             let Some(me) = weak.upgrade() else {
                 return;
             };
-            let enabled = match &reply {
-                Ok(reply) => decode_limits_enabled(reply),
-                Err(_) => None,
+            let reply = match reply {
+                Ok(reply) => match decode_limits_enabled(&reply) {
+                    Some(enabled) => LimitsReply::Enabled(enabled),
+                    None => {
+                        me.log_unreadable("LimitType has an unexpected type");
+                        LimitsReply::Unsupported
+                    }
+                },
+                Err(e) => {
+                    me.log_unreadable(&e.to_string());
+                    LimitsReply::from_error(&e)
+                }
             };
-            if enabled.is_none() {
-                me.log_unreadable(&match reply {
-                    Ok(_) => "LimitType has an unexpected type".to_owned(),
-                    Err(e) => e.to_string(),
-                });
-            }
-            let change = me.state.borrow_mut().finish_limits(request, enabled);
+            let change = me.state.borrow_mut().finish_limits(request, reply);
             match change {
                 Some(LimitsChange::FetchEstimate) => me.read_estimate(),
                 Some(LimitsChange::Apply(snapshot)) => (me.apply)(snapshot),
+                Some(LimitsChange::Retry(delay)) => {
+                    drop(me);
+                    glib::timeout_future(delay).await;
+                    // A read started meanwhile has taken over.
+                    let current = |me: &Rc<Self>| me.state.borrow().limits_request == request;
+                    if let Some(me) = weak.upgrade().filter(current) {
+                        me.read_limits();
+                    }
+                }
                 None => {}
             }
         });
@@ -353,18 +474,47 @@ impl MalcontentFeed {
                     TIMEOUT_MS,
                 )
                 .await;
-            let estimate = reply.ok().as_ref().and_then(decode_estimate);
-            Self::estimate_read(&weak, request, estimate);
+            let reply = match reply {
+                Ok(reply) => decode_estimate(&reply)
+                    .map(EstimateReply::Times)
+                    .ok_or_else(|| "the reply has an unexpected type".to_owned()),
+                Err(e) => match EstimateReply::from_error(&e) {
+                    EstimateReply::Failed => Err(e.to_string()),
+                    absent => Ok(absent),
+                },
+            };
+            Self::estimate_read(&weak, request, reply).await;
         });
     }
 
-    fn estimate_read(weak: &Weak<Self>, request: u64, estimate: Option<Estimate>) {
+    /// Apply an estimate read's answer (`Err` is why it failed), and ask
+    /// again later if it was not an estimate.
+    async fn estimate_read(weak: &Weak<Self>, request: u64, reply: Result<EstimateReply, String>) {
         let Some(me) = weak.upgrade() else {
             return;
         };
-        let snapshot = me.state.borrow_mut().finish_estimate(request, estimate);
-        if let Some(snapshot) = snapshot {
+        let first_failure = me.state.borrow().estimate_failures == 0;
+        let change = me
+            .state
+            .borrow_mut()
+            .finish_estimate(request, *reply.as_ref().unwrap_or(&EstimateReply::Failed));
+        if let (Err(reason), Some(_), true) = (&reply, change.retry, first_failure) {
+            eprintln!(
+                "tuna-shell-gtk: wellbeing: malcontent-timerd did not give an estimate; keeping the last one and asking again: {reason}"
+            );
+        }
+        if let Some(snapshot) = change.apply {
             (me.apply)(snapshot);
+        }
+        let Some(delay) = change.retry else {
+            return;
+        };
+        drop(me);
+        glib::timeout_future(delay).await;
+        // A read started meanwhile has taken over.
+        let current = |me: &Rc<Self>| me.state.borrow().estimate_request == request;
+        if let Some(me) = weak.upgrade().filter(current) {
+            me.read_estimate();
         }
     }
 
@@ -395,14 +545,16 @@ impl MalcontentFeed {
                     gio::DBusCallFlags::NONE,
                     TIMEOUT_MS,
                 )
-                .await
-                .ok()
-                .and_then(|reply| reply.get::<(Vec<String>,)>())
-                .is_some_and(|(names,)| names.iter().any(|name| name == TIMER));
-            if !activatable {
-                // Dropped if timerd came back and was asked meanwhile.
-                Self::estimate_read(&weak, request, None);
-            }
+                .await;
+            let reply = match activatable {
+                Ok(reply) => match reply.get::<(Vec<String>,)>() {
+                    Some((names,)) if names.iter().any(|name| name == TIMER) => return,
+                    _ => Ok(EstimateReply::Absent),
+                },
+                Err(e) => Err(e.to_string()),
+            };
+            // Dropped if timerd came back and was asked meanwhile.
+            Self::estimate_read(&weak, request, reply).await;
         });
     }
 
@@ -461,12 +613,28 @@ mod tests {
         })
     }
 
+    fn times(limit_at_secs: i64, next_start_secs: Option<i64>) -> EstimateReply {
+        EstimateReply::Times(until(limit_at_secs, next_start_secs).unwrap())
+    }
+
+    /// Ask timerd and take `reply` as its answer.
+    fn answer(feed: &mut FeedState, reply: EstimateReply) -> EstimateChange {
+        let request = feed.begin_estimate().unwrap();
+        feed.finish_estimate(request, reply)
+    }
+
+    const NO_TIMERD: MalcontentTimerSnapshot = MalcontentTimerSnapshot {
+        timerd_available: false,
+        session_limits_enabled: true,
+        limit_at_secs: None,
+    };
+
     /// A feed that has read an enabled policy.
     fn enabled_feed() -> FeedState {
         let mut feed = FeedState::default();
         let request = feed.begin_limits();
         assert_eq!(
-            feed.finish_limits(request, Some(true)),
+            feed.finish_limits(request, LimitsReply::Enabled(true)),
             Some(LimitsChange::FetchEstimate)
         );
         feed
@@ -542,21 +710,31 @@ mod tests {
         let mut feed = FeedState::default();
         let old = feed.begin_limits();
         let new = feed.begin_limits();
-        assert_eq!(feed.finish_limits(old, Some(true)), None);
+        assert_eq!(feed.finish_limits(old, LimitsReply::Enabled(true)), None);
         assert!(!feed.enabled());
-        assert!(feed.finish_limits(new, Some(true)).is_some());
+        assert!(feed
+            .finish_limits(new, LimitsReply::Enabled(true))
+            .is_some());
 
         let old = feed.begin_estimate().unwrap();
         let new = feed.begin_estimate().unwrap();
-        assert_eq!(feed.finish_estimate(old, until(10, None)), None);
-        let snapshot = feed.finish_estimate(new, until(20, None)).unwrap();
+        assert_eq!(
+            feed.finish_estimate(old, times(10, None)),
+            EstimateChange::default()
+        );
+        let snapshot = feed.finish_estimate(new, times(20, None)).apply.unwrap();
         assert_eq!(snapshot.limit_at_secs, Some(20));
 
         // An estimate asked for before the parent turned limits off.
         let pending = feed.begin_estimate().unwrap();
         let request = feed.begin_limits();
-        assert!(feed.finish_limits(request, Some(false)).is_some());
-        assert_eq!(feed.finish_estimate(pending, until(30, None)), None);
+        assert!(feed
+            .finish_limits(request, LimitsReply::Enabled(false))
+            .is_some());
+        assert_eq!(
+            feed.finish_estimate(pending, times(30, None)),
+            EstimateChange::default()
+        );
     }
 
     #[test]
@@ -564,14 +742,14 @@ mod tests {
         let mut feed = FeedState::default();
         assert_eq!(feed.begin_estimate(), None);
         let request = feed.begin_limits();
-        assert_eq!(feed.finish_limits(request, None), None);
+        assert_eq!(feed.finish_limits(request, LimitsReply::Unsupported), None);
         assert_eq!(feed.begin_estimate(), None, "a failed first read is off");
 
         let mut feed = enabled_feed();
         assert!(feed.begin_estimate().is_some());
         let request = feed.begin_limits();
         assert_eq!(
-            feed.finish_limits(request, Some(false)),
+            feed.finish_limits(request, LimitsReply::Enabled(false)),
             Some(LimitsChange::Apply(MalcontentTimerSnapshot {
                 timerd_available: true,
                 session_limits_enabled: false,
@@ -585,29 +763,148 @@ mod tests {
     fn malcontent_feed_keeps_the_policy_when_a_later_read_fails() {
         let mut feed = enabled_feed();
         let request = feed.begin_limits();
-        assert_eq!(feed.finish_limits(request, None), None);
+        assert_eq!(feed.finish_limits(request, LimitsReply::Unsupported), None);
+        assert!(feed.enabled());
+        let request = feed.begin_limits();
+        feed.finish_limits(request, LimitsReply::Failed);
         assert!(feed.enabled());
     }
 
+    /// A daily limit, a schedule or an extension changes without `LimitType`
+    /// becoming zero in between.
     #[test]
-    fn malcontent_feed_reports_a_failed_estimate_as_no_timerd() {
+    fn malcontent_feed_refetches_when_the_policy_changes_with_limits_on() {
         let mut feed = enabled_feed();
-        let request = feed.begin_estimate().unwrap();
+        answer(&mut feed, times(100, None));
+        let request = feed.begin_limits();
         assert_eq!(
-            feed.finish_estimate(request, None),
-            Some(MalcontentTimerSnapshot {
-                timerd_available: false,
-                session_limits_enabled: true,
-                limit_at_secs: None,
+            feed.finish_limits(request, LimitsReply::Enabled(true)),
+            Some(LimitsChange::FetchEstimate)
+        );
+        let change = answer(&mut feed, times(200, None));
+        assert_eq!(change.apply.unwrap().limit_at_secs, Some(200));
+    }
+
+    #[test]
+    fn malcontent_feed_retries_a_policy_read_that_may_succeed_later() {
+        let mut feed = FeedState::default();
+        let request = feed.begin_limits();
+        assert_eq!(
+            feed.finish_limits(request, LimitsReply::Failed),
+            Some(LimitsChange::Retry(RETRY_FIRST))
+        );
+        let old = feed.begin_limits();
+        let request = feed.begin_limits();
+        assert_eq!(feed.finish_limits(old, LimitsReply::Failed), None);
+        assert_eq!(
+            feed.finish_limits(request, LimitsReply::Enabled(true)),
+            Some(LimitsChange::FetchEstimate)
+        );
+        let request = feed.begin_limits();
+        assert_eq!(
+            feed.finish_limits(request, LimitsReply::Failed),
+            Some(LimitsChange::Retry(RETRY_FIRST)),
+            "a success starts the delays again"
+        );
+    }
+
+    #[test]
+    fn malcontent_errors_tell_a_missing_service_from_a_failed_call() {
+        use gio::DBusError as E;
+        for kind in [E::ServiceUnknown, E::NameHasNoOwner] {
+            let error = glib::Error::new(kind, "");
+            assert_eq!(EstimateReply::from_error(&error), EstimateReply::Absent);
+            assert_eq!(LimitsReply::from_error(&error), LimitsReply::Unsupported);
+        }
+        for kind in [E::NoReply, E::Timeout, E::SpawnFailed, E::Failed] {
+            let error = glib::Error::new(kind, "");
+            assert_eq!(EstimateReply::from_error(&error), EstimateReply::Failed);
+            assert_eq!(LimitsReply::from_error(&error), LimitsReply::Failed);
+        }
+        let timed_out = glib::Error::new(gio::IOErrorEnum::TimedOut, "");
+        assert_eq!(EstimateReply::from_error(&timed_out), EstimateReply::Failed);
+        assert_eq!(LimitsReply::from_error(&timed_out), LimitsReply::Failed);
+        for kind in [E::UnknownInterface, E::InvalidArgs, E::AccessDenied] {
+            let error = glib::Error::new(kind, "");
+            assert_eq!(LimitsReply::from_error(&error), LimitsReply::Unsupported);
+            assert_eq!(EstimateReply::from_error(&error), EstimateReply::Failed);
+        }
+    }
+
+    #[test]
+    fn malcontent_feed_reports_an_absent_timerd_and_asks_again() {
+        let mut feed = enabled_feed();
+        answer(&mut feed, times(100, None));
+        let absent = answer(&mut feed, EstimateReply::Absent);
+        assert_eq!(absent.apply, Some(NO_TIMERD));
+        assert_eq!(absent.retry, Some(RETRY_FIRST));
+        // The estimate is gone, so a failed call has none to keep.
+        assert_eq!(
+            answer(&mut feed, EstimateReply::Failed).apply,
+            Some(NO_TIMERD)
+        );
+    }
+
+    #[test]
+    fn malcontent_feed_keeps_the_estimate_when_a_read_before_the_deadline_fails() {
+        let mut feed = enabled_feed();
+        assert_eq!(
+            answer(&mut feed, EstimateReply::Failed).apply,
+            Some(NO_TIMERD),
+            "nothing to keep yet"
+        );
+        answer(&mut feed, times(100, Some(500)));
+        assert_eq!(
+            answer(&mut feed, EstimateReply::Failed),
+            EstimateChange {
+                apply: None,
+                retry: Some(RETRY_FIRST),
+            }
+        );
+        assert_eq!(feed.pending_start(), Some(500));
+    }
+
+    #[test]
+    fn malcontent_feed_retries_a_failed_read_at_the_next_session_start() {
+        let mut feed = enabled_feed();
+        answer(&mut feed, times(100, Some(500)));
+        assert!(feed.take_due_start(500));
+        for reply in [EstimateReply::Failed, EstimateReply::Absent] {
+            assert!(answer(&mut feed, reply).retry.is_some(), "{reply:?}");
+            // The retry's delay paces the next read, not the clock.
+            assert_eq!(feed.pending_start(), None);
+            assert!(!feed.take_due_start(501));
+        }
+        let change = answer(&mut feed, times(700, Some(900)));
+        assert_eq!(change.apply.unwrap().limit_at_secs, Some(700));
+        assert_eq!(change.retry, None);
+        assert_eq!(feed.pending_start(), Some(900));
+    }
+
+    #[test]
+    fn malcontent_feed_retry_delays_grow_to_a_bound() {
+        let mut feed = enabled_feed();
+        let delays: Vec<u64> = (0..40)
+            .map(|_| {
+                answer(&mut feed, EstimateReply::Failed)
+                    .retry
+                    .unwrap()
+                    .as_secs()
             })
+            .collect();
+        assert_eq!(delays[..8], [5, 10, 20, 40, 80, 160, 300, 300]);
+        assert_eq!(delays[39], 300);
+        answer(&mut feed, times(100, None));
+        assert_eq!(
+            answer(&mut feed, EstimateReply::Failed).retry,
+            Some(RETRY_FIRST)
         );
     }
 
     #[test]
     fn malcontent_feed_refetches_once_at_each_next_session_start() {
         let mut feed = enabled_feed();
-        let request = feed.begin_estimate().unwrap();
-        feed.finish_estimate(request, until(100, Some(500)));
+        answer(&mut feed, times(100, Some(500)));
         assert_eq!(feed.pending_start(), Some(500));
         assert!(!feed.take_due_start(499));
         assert!(feed.take_due_start(500));
@@ -615,12 +912,10 @@ mod tests {
         assert_eq!(feed.pending_start(), None, "no wakeup is left behind");
 
         // timerd answers with the same start: no loop.
-        let request = feed.begin_estimate().unwrap();
-        feed.finish_estimate(request, until(100, Some(500)));
+        answer(&mut feed, times(100, Some(500)));
         assert!(!feed.take_due_start(502));
 
-        let request = feed.begin_estimate().unwrap();
-        feed.finish_estimate(request, until(700, Some(900)));
+        answer(&mut feed, times(700, Some(900)));
         assert!(!feed.take_due_start(899));
         assert!(feed.take_due_start(905));
         assert!(!feed.take_due_start(906));
