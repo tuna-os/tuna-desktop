@@ -1,10 +1,10 @@
 # P-WM-15
 
-**Behavior:** Niri scroll-layout preferences: focused-column centering, gaps, preset column widths, default column width, struts, the focus ring's width and colours, the PaperWM selection's size and corner radius, the focus-follows-mouse scroll limit and animations
+**Behavior:** Niri scroll-layout preferences: focused-column centering, gaps, preset column widths, default column width, struts, the focus ring's width, colours and gradients, the PaperWM selection's size and corner radius, the focus-follows-mouse scroll limit and animations
 
 **Status:** partial
 
-**Owner:** niri's negative struts are not accepted; window open and close animations and PaperWM's `drift-speed` in #2025. The border, gradients and separate top and bottom selection radii are tracked in #2027.
+**Owner:** niri's negative struts are not accepted; window open and close animations and PaperWM's `drift-speed` in #2025. niri's border (with its own gradients) and separate top and bottom selection radii are tracked in #2027.
 
 **Tests:**
 
@@ -16,6 +16,13 @@
 - proof:G-SCROLL-FOCUS-RING
 - cargo:focus_ring_width_changes_the_drawn_ring
 - cargo:focus_ring_colors_change_and_damage_the_drawn_ring
+- proof:G-SCROLL-FOCUS-RING-GRADIENT
+- cargo:focus_ring_gradient_keys_parse_strictly
+- cargo:focus_ring_gradient_runs_along_its_angle
+- cargo:focus_ring_gradient_segments_cover_each_side_exactly
+- cargo:focus_ring_gradient_damages_only_what_changes
+- cargo:focus_ring_gradient_follows_the_ring_state
+- cargo:a_schema_without_ring_gradients_keeps_the_ring_keys
 - cargo:focus_ring_color_follows_the_settings_and_the_keyboard
 - cargo:focus_ring_is_urgent_while_the_focused_window_asks_for_attention
 - cargo:actual_gio_watch_delivers_live_strip_layout_setting_changes_on_owned_context

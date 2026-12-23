@@ -32,8 +32,19 @@ The ring takes niri's `focus-ring` options from the same schema, live:
 (`#505050`, while a shell menu holds the keyboard) and
 `focus-ring-urgent-color` (`#9b0000`, while the focused window asks for
 attention). As in niri, the ring marks only the focused column, so other
-urgent windows get none. niri's `border` and gradients, and PaperWM's
-separate top and bottom selection radii, have no setting yet
+urgent windows get none.
+
+`focus-ring-active-gradient`, `focus-ring-inactive-gradient` and
+`focus-ring-urgent-gradient` replace the matching colour with a gradient,
+as `#rrggbb #rrggbb [angle]`: from, to and a CSS angle in whole degrees
+(180, top to bottom, when left out). Empty, the default, or a malformed
+value draws the plain colour. The gradient always spans the ring itself
+and is interpolated in plain sRGB, in up to 64 steps a side: niri's
+`relative-to="workspace-view"` and its other colour spaces (`in`) are not
+supported.
+
+niri's `border`, with its own gradients, and PaperWM's separate top and
+bottom selection radii have no setting yet
 ([#2027](https://github.com/tuna-os/tuna-desktop/issues/2027)).
 
 In the strip:
@@ -479,7 +490,20 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel, kept while empty with `keep-named-workspaces` (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
 | Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for per-output strips (#1669), whose output model [ADR 0019](adr/0019-scroll-mode-output-model.md) proposes | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
 | Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot, 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag scrolls sideways or moves; floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
-| Overview | zoomed-out workspaces | GNOME's overview | by design |
+| Overview | zoomed-out workspaces, stacked vertically | GNOME's overview, with the workspace cards and thumbnails in a column (see [Overview](#overview)); its workspace swipe, the switcher popup, the Activities dots and the up/down workspace keys are not vertical yet | [#2004](https://github.com/tuna-os/tuna-desktop/issues/2004) |
+
+### Overview
+
+In scroll mode the overview stacks workspaces as niri does: the previous
+workspace peeks in above the active one and the next below. From three
+workspaces on, the thumbnails stand in a column beside the active card, on
+the right, or on the left in a right-to-left locale. Dropping a window on a
+thumbnail, on a neighbouring card or between two thumbnails works as in
+GNOME's row. The other layouts keep that row, with the same workspaces in
+the same order. The app grid keeps its row of small cards in every layout:
+there is only room for one row above the icons. A sideways three-finger
+swipe still changes workspace in the overview, though the cards now move up
+or down.
 
 To reproduce without compiling a local GTK shell:
 

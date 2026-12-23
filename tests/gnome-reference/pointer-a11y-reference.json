@@ -1,0 +1,477 @@
+{
+ "gnome": {
+  "gnome_shell": "51.2",
+  "monitor": "1280x800",
+  "accent_color": "blue",
+  "dwell_time_ms": 2000,
+  "image": [
+   "image",
+   "11d306713f88e3a54ef6a82beb710caf7a186d2d7fa2d2536d1c94fd7cb5a08d",
+   "gnome-shell-51.2-1.fc45.x86_64",
+   "mutter-51.2-1.fc45.x86_64",
+   "gtk4-4.24.2-2.fc45.x86_64",
+   "mesa-dri-drivers-26.3.3-1.fc45.x86_64",
+   "orca-51.2-1.fc45.noarch",
+   "speech-dispatcher-0.12.1-9.fc45.x86_64",
+   "at-spi2-core-2.62.2-1.fc45.x86_64"
+  ],
+  "pointer_a11y_js_sha256": "b2764d15555a25d8674755c7c7039b8ee67bdcebf37d176f49acdfeac6adc0ac",
+  "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/pointerA11yTimeout.js"
+ },
+ "pie": {
+  "input": "pointer",
+  "pointer": [
+   640,
+   400
+  ],
+  "style": {
+   "border_width": 3,
+   "border_color": "#3584e4ff",
+   "background_color": "#e8f1fc4c"
+  },
+  "timeout": {
+   "duration_ms": 2000,
+   "transitions": [
+    {
+     "property": "opacity",
+     "duration_ms": 500,
+     "mode": "EASE_IN_QUAD"
+    },
+    {
+     "property": "angle",
+     "duration_ms": 2000,
+     "mode": "LINEAR"
+    }
+   ],
+   "samples": [
+    {
+     "fraction": 0,
+     "t_ms": 0,
+     "x": 610,
+     "y": 370,
+     "width": 60,
+     "height": 60,
+     "opacity": 0,
+     "scale_x": 1,
+     "scale_y": 1,
+     "angle": 0,
+     "pivot": [
+      0.5,
+      0.5
+     ],
+     "rect": [
+      610,
+      370,
+      60,
+      60
+     ],
+     "centre_offset": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "fraction": 0.25,
+     "t_ms": 500,
+     "x": 610,
+     "y": 370,
+     "width": 60,
+     "height": 60,
+     "opacity": 255,
+     "scale_x": 1,
+     "scale_y": 1,
+     "angle": 1.5708,
+     "pivot": [
+      0.5,
+      0.5
+     ],
+     "rect": [
+      610,
+      370,
+      60,
+      60
+     ],
+     "centre_offset": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "fraction": 0.5,
+     "t_ms": 1000,
+     "x": 610,
+     "y": 370,
+     "width": 60,
+     "height": 60,
+     "opacity": 255,
+     "scale_x": 1,
+     "scale_y": 1,
+     "angle": 3.14159,
+     "pivot": [
+      0.5,
+      0.5
+     ],
+     "rect": [
+      610,
+      370,
+      60,
+      60
+     ],
+     "centre_offset": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "fraction": 0.75,
+     "t_ms": 1500,
+     "x": 610,
+     "y": 370,
+     "width": 60,
+     "height": 60,
+     "opacity": 255,
+     "scale_x": 1,
+     "scale_y": 1,
+     "angle": 4.71239,
+     "pivot": [
+      0.5,
+      0.5
+     ],
+     "rect": [
+      610,
+      370,
+      60,
+      60
+     ],
+     "centre_offset": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "fraction": 1,
+     "t_ms": 2000,
+     "x": 610,
+     "y": 370,
+     "width": 60,
+     "height": 60,
+     "opacity": 255,
+     "scale_x": 1,
+     "scale_y": 1,
+     "angle": 6.28319,
+     "pivot": [
+      0.5,
+      0.5
+     ],
+     "rect": [
+      610,
+      370,
+      60,
+      60
+     ],
+     "centre_offset": [
+      0.0,
+      0.0
+     ]
+    }
+   ]
+  },
+  "success": {
+   "duration_ms": 150,
+   "transitions": [
+    {
+     "property": "scale-x",
+     "duration_ms": 150,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "property": "scale-y",
+     "duration_ms": 150,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "property": "opacity",
+     "duration_ms": 150,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "fraction": 0,
+     "t_ms": 0,
+     "x": 610,
+     "y": 370,
+     "width": 60,
+     "height": 60,
+     "opacity": 255,
+     "scale_x": 1,
+     "scale_y": 1,
+     "angle": 6.28319,
+     "pivot": [
+      0.5,
+      0.5
+     ],
+     "rect": [
+      610,
+      370,
+      60,
+      60
+     ],
+     "centre_offset": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "fraction": 0.25,
+     "t_ms": 38,
+     "x": 610,
+     "y": 370,
+     "width": 60,
+     "height": 60,
+     "opacity": 142,
+     "scale_x": 1.44249,
+     "scale_y": 1.44249,
+     "angle": 6.28319,
+     "pivot": [
+      0.5,
+      0.5
+     ],
+     "rect": [
+      596.72656,
+      356.72656,
+      86.54688,
+      86.54688
+     ],
+     "centre_offset": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "fraction": 0.5,
+     "t_ms": 75,
+     "x": 610,
+     "y": 370,
+     "width": 60,
+     "height": 60,
+     "opacity": 63,
+     "scale_x": 1.75,
+     "scale_y": 1.75,
+     "angle": 6.28319,
+     "pivot": [
+      0.5,
+      0.5
+     ],
+     "rect": [
+      587.5,
+      347.5,
+      105,
+      105
+     ],
+     "centre_offset": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "fraction": 0.75,
+     "t_ms": 113,
+     "x": 610,
+     "y": 370,
+     "width": 60,
+     "height": 60,
+     "opacity": 15,
+     "scale_x": 1.93916,
+     "scale_y": 1.93916,
+     "angle": 6.28319,
+     "pivot": [
+      0.5,
+      0.5
+     ],
+     "rect": [
+      581.82422,
+      341.82422,
+      116.35156,
+      116.35156
+     ],
+     "centre_offset": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "fraction": 1,
+     "t_ms": 150,
+     "x": 610,
+     "y": 370,
+     "width": 60,
+     "height": 60,
+     "opacity": 0,
+     "scale_x": 2,
+     "scale_y": 2,
+     "angle": 6.28319,
+     "pivot": [
+      0.5,
+      0.5
+     ],
+     "rect": [
+      580,
+      340,
+      120,
+      120
+     ],
+     "centre_offset": [
+      0.0,
+      0.0
+     ]
+    }
+   ]
+  }
+ },
+ "corner": {
+  "input": "pointer",
+  "pointer": [
+   10,
+   10
+  ],
+  "fraction": 0.5,
+  "t_ms": 1000,
+  "x": -20,
+  "y": -20,
+  "width": 60,
+  "height": 60,
+  "opacity": 255,
+  "scale_x": 1,
+  "scale_y": 1,
+  "angle": 3.14159,
+  "pivot": [
+   0.5,
+   0.5
+  ],
+  "rect": [
+   -20,
+   -20,
+   60,
+   60
+  ],
+  "centre_offset": [
+   0.0,
+   0.0
+  ]
+ },
+ "chooser": {
+  "button": {
+   "icon": "pointer-primary-click-symbolic",
+   "accessible_name": "Dwell Click",
+   "rect": [
+    1172,
+    0,
+    60,
+    32
+   ],
+   "icon_rect": [
+    1188,
+    0,
+    28,
+    32
+   ]
+  },
+  "menu_rect": [
+   1054,
+   38,
+   220,
+   162
+  ],
+  "rows": [
+   {
+    "label": "Single Click",
+    "icon": "pointer-primary-click-symbolic",
+    "rect": [
+     1061,
+     45,
+     206,
+     37
+    ],
+    "label_rect": [
+     1095,
+     54,
+     83,
+     19
+    ],
+    "icon_rect": [
+     1073,
+     54,
+     16,
+     19
+    ]
+   },
+   {
+    "label": "Double Click",
+    "icon": "pointer-double-click-symbolic",
+    "rect": [
+     1061,
+     82,
+     206,
+     37
+    ],
+    "label_rect": [
+     1095,
+     91,
+     90,
+     19
+    ],
+    "icon_rect": [
+     1073,
+     91,
+     16,
+     19
+    ]
+   },
+   {
+    "label": "Drag",
+    "icon": "pointer-drag-symbolic",
+    "rect": [
+     1061,
+     119,
+     206,
+     37
+    ],
+    "label_rect": [
+     1095,
+     128,
+     34,
+     19
+    ],
+    "icon_rect": [
+     1073,
+     128,
+     16,
+     19
+    ]
+   },
+   {
+    "label": "Secondary Click",
+    "icon": "pointer-secondary-click-symbolic",
+    "rect": [
+     1061,
+     156,
+     206,
+     37
+    ],
+    "label_rect": [
+     1095,
+     165,
+     114,
+     19
+    ],
+    "icon_rect": [
+     1073,
+     165,
+     16,
+     19
+    ]
+   }
+  ]
+ }
+}

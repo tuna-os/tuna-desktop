@@ -527,6 +527,52 @@ impl SelectionStyle {
     }
 }
 
+/// A linear gradient (`org.tuna.shell.strip focus-ring-*-gradient`,
+/// #2027), interpolated in plain sRGB across the shape it fills.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gradient {
+    /// The colour it starts from.
+    pub from: [f32; 3],
+    /// The colour it ends in.
+    pub to: [f32; 3],
+    /// A CSS angle in degrees: 0 runs upwards, 90 to the right.
+    pub angle: i32,
+}
+
+impl Gradient {
+    /// niri's default angle: top to bottom.
+    const DEFAULT_ANGLE: i32 = 180;
+
+    /// `#rrggbb #rrggbb [angle]`; `None` for anything else.
+    pub fn parse(text: &str) -> Option<Self> {
+        let color = |word: &str| {
+            let hex = word.strip_prefix('#')?;
+            // `parse_color` takes a sign for a digit.
+            hex.bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+                .then(|| crate::wallpaper::parse_color(word))?
+        };
+        let mut words = text.split_whitespace();
+        let from = color(words.next()?)?;
+        let to = color(words.next()?)?;
+        let angle = match words.next() {
+            Some(word) => word.parse().ok()?,
+            None => Self::DEFAULT_ANGLE,
+        };
+        words.next().is_none().then_some(Self { from, to, angle })
+    }
+
+    /// The colour at `(x, y)` from the centre of a `w` by `h` rectangle.
+    /// As in CSS, the ends lie where the corners farthest along the angle
+    /// project onto it.
+    pub fn sample(&self, (x, y): (f64, f64), (w, h): (f64, f64)) -> [f32; 3] {
+        let (sin, cos) = f64::from(self.angle).to_radians().sin_cos();
+        let length = (w * sin).abs() + (h * cos).abs();
+        let t = ((x * sin - y * cos) / length + 0.5).clamp(0.0, 1.0) as f32;
+        std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * t)
+    }
+}
+
 /// The look of [`FocusIndicator::Ring`] (`org.tuna.shell.strip
 /// focus-ring-*`, #2027); niri's `focus-ring` by default.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -539,6 +585,12 @@ pub struct FocusRing {
     pub inactive: [f32; 3],
     /// While the window it marks is urgent.
     pub urgent: [f32; 3],
+    /// Drawn instead of `active`.
+    pub active_gradient: Option<Gradient>,
+    /// Drawn instead of `inactive`.
+    pub inactive_gradient: Option<Gradient>,
+    /// Drawn instead of `urgent`.
+    pub urgent_gradient: Option<Gradient>,
 }
 
 impl Default for FocusRing {
@@ -549,6 +601,9 @@ impl Default for FocusRing {
             active: rgb([0x7f, 0xc8, 0xff]),
             inactive: rgb([0x50, 0x50, 0x50]),
             urgent: rgb([0x9b, 0x00, 0x00]),
+            active_gradient: None,
+            inactive_gradient: None,
+            urgent_gradient: None,
         }
     }
 }
@@ -563,17 +618,45 @@ impl FocusRing {
             active: parse_color(active).unwrap_or(default.active),
             inactive: parse_color(inactive).unwrap_or(default.inactive),
             urgent: parse_color(urgent).unwrap_or(default.urgent),
+            ..default
         }
     }
 
-    /// The colour to draw, in niri's order: urgent, then active.
+    /// With the gradient keys' values; one that is not a gradient leaves
+    /// the plain colour.
+    pub fn with_gradients(self, active: &str, inactive: &str, urgent: &str) -> Self {
+        Self {
+            active_gradient: Gradient::parse(active),
+            inactive_gradient: Gradient::parse(inactive),
+            urgent_gradient: Gradient::parse(urgent),
+            ..self
+        }
+    }
+
+    /// The colour to draw where [`Self::gradient`] has none.
     pub fn color(&self, active: bool, urgent: bool) -> [f32; 3] {
+        Self::pick(active, urgent, [self.urgent, self.active, self.inactive])
+    }
+
+    /// The gradient to draw instead of [`Self::color`], if one is set.
+    pub fn gradient(&self, active: bool, urgent: bool) -> Option<Gradient> {
+        let gradients = [
+            self.urgent_gradient,
+            self.active_gradient,
+            self.inactive_gradient,
+        ];
+        Self::pick(active, urgent, gradients)
+    }
+
+    /// One of `[urgent, active, inactive]`, in niri's order: urgent, then
+    /// active.
+    fn pick<T>(active: bool, urgent: bool, [on_urgent, on_active, otherwise]: [T; 3]) -> T {
         if urgent {
-            self.urgent
+            on_urgent
         } else if active {
-            self.active
+            on_active
         } else {
-            self.inactive
+            otherwise
         }
     }
 }
@@ -6281,8 +6364,8 @@ impl WindowManager {
 
     /// End the grab on button release. A move dropped at the top edge
     /// maximizes; at a side edge it tiles that half (GNOME snapping); on a
-    /// Mosaic slot it takes that slot, unless the grab was `cancelled`
-    /// rather than let go.
+    /// Mosaic slot or miniature it takes that slot or swaps with that window,
+    /// unless the grab was `cancelled` rather than let go.
     fn end_grab(&mut self, state: &mut State, cancelled: bool) {
         let point = self.grab_point();
         let Some(grab) = self.grab.take() else {
@@ -6316,7 +6399,13 @@ impl WindowManager {
             }
             return;
         }
-        if let PointerGrab::Move { id, keyboard, .. } = grab {
+        if let PointerGrab::Move {
+            id,
+            pointer_start,
+            keyboard,
+            ..
+        } = grab
+        {
             self.move_edges = None;
             // A user move picks the output the window returns to.
             self.note_preferred_output(state, id);
@@ -6336,7 +6425,7 @@ impl WindowManager {
                 // Not a drop: a click that ends a keyboard move, wherever
                 // the pointer is, or a touch the device cancelled.
                 None if keyboard || cancelled => {}
-                None => self.mosaic_drop(state, id, point),
+                None => self.mosaic_drop(state, id, pointer_start, point),
             }
         }
     }
@@ -6357,8 +6446,8 @@ impl WindowManager {
 
     /// GNOME's tile preview while a moved window is over a snap edge:
     /// the dragged window and the area it would fill on release (the
-    /// work area, or one half of it). Over a Mosaic slot, it is where the
-    /// window lands in the new order. A strip move shows niri's insert
+    /// work area, or one half of it). Over a Mosaic slot or miniature, it is
+    /// where the window lands in the new order. A strip move shows niri's insert
     /// hint instead ([`strip_insert_hint`](Self::strip_insert_hint)),
     /// unless `org.tuna.shell.strip insert-hint` is off.
     pub fn tile_preview(&self, state: &State) -> Option<(u64, Rectangle<i32, Logical>)> {
@@ -6374,7 +6463,13 @@ impl WindowManager {
         if self.move_snapping {
             return None;
         }
-        let Some(PointerGrab::Move { id, keyboard, .. }) = self.grab else {
+        let Some(PointerGrab::Move {
+            id,
+            pointer_start,
+            keyboard,
+            ..
+        }) = self.grab
+        else {
             return None;
         };
         if self.is_launcher(id) {
@@ -6387,7 +6482,7 @@ impl WindowManager {
                 return None;
             }
             return self
-                .mosaic_drop_preview(state, id, point)
+                .mosaic_drop_preview(state, id, pointer_start, point)
                 .map(|rect| (id, rect));
         };
         let work = self
@@ -9772,7 +9867,25 @@ impl WindowManager {
         self.strip_shown
     }
 
-    /// Whether the strip view is still moving toward its target.
+    /// Where each visible strip window's column animation heads, in strip
+    /// coordinates.
+    fn strip_column_targets(&self) -> Vec<(u64, Rectangle<i32, Logical>)> {
+        self.visible_entries()
+            .into_iter()
+            .filter(|(id, _, _)| self.window_layout(*id) == Some(WindowLayout::Strip))
+            .map(|(id, _, mut rect)| {
+                // The layout's own rounding: a view scrolled by part of a
+                // pixel must not move the target and restart an easing.
+                rect.loc.x += self.strip_column_layout_offset(id);
+                (id, rect)
+            })
+            .collect()
+    }
+
+    /// Whether the strip is still moving: its view, or a window whose
+    /// column is not drawn where the layout puts it. A new layout counts
+    /// before the first frame that heads for it, since the pointer picks
+    /// windows where they are drawn (#2307).
     pub fn strip_animating(&self) -> bool {
         self.mode == SessionMode::Scroll
             && (self.strip_pointer_edge_pressure() != 0.0
@@ -9781,7 +9894,12 @@ impl WindowManager {
                     .column_animations
                     .values()
                     .any(crate::animation::ColumnSpring::running)
-                || self.selection_moving())
+                || self.selection_moving()
+                || self.strip_column_targets().iter().any(|(id, rect)| {
+                    self.column_animations
+                        .get(id)
+                        .is_some_and(|animation| animation.to != *rect)
+                }))
     }
 
     /// How the focused column is marked.
@@ -9809,19 +9927,32 @@ impl WindowManager {
         self.focus_ring = ring;
     }
 
-    /// The ring's colour now: inactive while another surface (a shell
-    /// menu) holds the keyboard. A seat focus of none is a change under
+    /// The ring's colour now, drawn unless [`Self::focus_ring_gradient`]
+    /// replaces it.
+    pub fn focus_ring_color(&self, state: &State) -> Option<[f32; 3]> {
+        let (active, urgent) = self.focus_ring_state(state)?;
+        Some(self.focus_ring.color(active, urgent))
+    }
+
+    /// The ring's gradient now, if one is set for its state.
+    pub fn focus_ring_gradient(&self, state: &State) -> Option<Gradient> {
+        let (active, urgent) = self.focus_ring_state(state)?;
+        self.focus_ring.gradient(active, urgent)
+    }
+
+    /// Whether the ring is active and urgent now: inactive while another
+    /// surface (a shell menu) holds the keyboard. A seat focus of none is a change under
     /// way or an X11 client that takes the input focus itself, so the
     /// ring does not dim for it. Nor does it while strip navigation has
     /// moved it to a window that Super's release will focus; that window's
     /// urgency is the one shown.
-    pub fn focus_ring_color(&self, state: &State) -> Option<[f32; 3]> {
+    fn focus_ring_state(&self, state: &State) -> Option<(bool, bool)> {
         let id = self.strip_selected()?;
         let keyboard = state.keyboard_focus_root();
         let focused = self.model.focused().and_then(|id| self.surface_of(id));
         let active = keyboard.is_none() || keyboard == focused;
         let urgent = self.is_urgent(id) || self.demands_attention(id);
-        Some(self.focus_ring.color(active, urgent))
+        Some((active, urgent))
     }
 
     /// Where scroll mode opens new windows.
@@ -10309,17 +10440,7 @@ impl WindowManager {
         if matches!(self.grab, Some(PointerGrab::StripResize { .. })) {
             self.snap_strip_columns();
         }
-        let columns: Vec<_> = self
-            .visible_entries()
-            .into_iter()
-            .filter(|(id, _, _)| self.window_layout(*id) == Some(WindowLayout::Strip))
-            .map(|(id, _, mut rect)| {
-                // The layout's own rounding: a view scrolled by part of a
-                // pixel must not move the target and restart an easing.
-                rect.loc.x += self.strip_column_layout_offset(id);
-                (id, rect)
-            })
-            .collect();
+        let columns = self.strip_column_targets();
         self.column_animations
             .retain(|id, _| columns.iter().any(|(other, _)| id == other));
         for (id, rect) in columns {

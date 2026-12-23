@@ -395,9 +395,13 @@ impl ProtocolVersion {
     /// `CommandKind::SetRefractedBlurPartStyle`: the 0.83 and 0.86 blur
     /// commands with the lens and tint of Blur my Shell's refraction effect
     /// (#2244). The older two keep their bytes, for 0.90 peers.
+    /// `0.92` appends `AuthService::WebLogin` and `AuthEvent::WebLogin`:
+    /// logging in online from the lock screen through GDM (SSSD's `eidp`),
+    /// answered with an empty `AnswerQuery` (#366).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 91,
+        minor: 92,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1347,6 +1351,10 @@ pub enum AuthService {
     /// conversation's relay and its Slot, so it excludes the password
     /// service while it runs.
     Smartcard,
+    /// Since 0.92: web login through an identity provider (SSSD's `eidp` on
+    /// GDM's `gdm-switchable-auth`), only in a session GDM started. It runs
+    /// beside the password, as the fingerprint does.
+    WebLogin,
 }
 
 /// Longest PAM prompt, message or answer text on the wire.
@@ -1370,9 +1378,33 @@ pub fn auth_choices_valid(prompt: &str, choices: &[(String, String)]) -> bool {
         })
 }
 
+/// Longest button label or login code of [`AuthEvent::WebLogin`], bytes.
+pub const MAX_WEB_LOGIN_LABEL_LEN: usize = 256;
+
+/// Longest URL of [`AuthEvent::WebLogin`], bytes: it still fits a QR code.
+pub const MAX_WEB_LOGIN_URL_LEN: usize = 2048;
+
+/// Whether a web login may be shown: every text within its bound, and an
+/// http or https URL without spaces or control characters.
+pub fn web_login_valid(button: Option<&str>, message: &str, url: &str, code: Option<&str>) -> bool {
+    let web = ["https://", "http://"].iter().any(|scheme| {
+        url.len() > scheme.len()
+            && url
+                .get(..scheme.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
+    web && url.len() <= MAX_WEB_LOGIN_URL_LEN
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+        && message.len() <= MAX_AUTH_TEXT_LEN
+        && [button, code]
+            .into_iter()
+            .flatten()
+            .all(|text| text.len() <= MAX_WEB_LOGIN_LABEL_LEN)
+}
+
 /// Since 0.44: one step of an authentication conversation (GDM's
-/// UserVerifier signals).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// UserVerifier signals). `Debug` leaves out [`Self::WebLogin`]'s texts.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthEvent {
     /// An informational message (`PAM_TEXT_INFO`, GDM `Info`).
     Info { text: String },
@@ -1402,6 +1434,59 @@ pub enum AuthEvent {
         prompt: String,
         choices: Vec<(String, String)>,
     },
+    /// Since 0.92: a web login is offered: `button`'s label when a button
+    /// comes before the dialog, then the message, the URL to open on
+    /// another device and the code to enter there. "Done" answers it with
+    /// [`CommandKind::AnswerQuery`] and an empty answer; it carries no
+    /// credential and unlocks nothing by itself. Always
+    /// [`web_login_valid`].
+    WebLogin {
+        sequence: u32,
+        button: Option<String>,
+        message: String,
+        url: String,
+        code: Option<String>,
+    },
+}
+
+/// The derived form, but a web login's texts are the login: they never
+/// reach a log.
+impl std::fmt::Debug for AuthEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Info { text } => f.debug_struct("Info").field("text", text).finish(),
+            Self::Problem { text } => f.debug_struct("Problem").field("text", text).finish(),
+            Self::Query {
+                sequence,
+                question,
+                secret,
+            } => f
+                .debug_struct("Query")
+                .field("sequence", sequence)
+                .field("question", question)
+                .field("secret", secret)
+                .finish(),
+            Self::FingerprintScan { swipe } => f
+                .debug_struct("FingerprintScan")
+                .field("swipe", swipe)
+                .finish(),
+            Self::Unavailable => f.write_str("Unavailable"),
+            Self::ChoiceQuery {
+                sequence,
+                prompt,
+                choices,
+            } => f
+                .debug_struct("ChoiceQuery")
+                .field("sequence", sequence)
+                .field("prompt", prompt)
+                .field("choices", choices)
+                .finish(),
+            Self::WebLogin { sequence, .. } => f
+                .debug_struct("WebLogin")
+                .field("sequence", sequence)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Most buttons, rings, strips or grouped pads one pad OSD message carries.
@@ -3489,8 +3574,24 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 postcard::Error::DeserializeBadEncoding,
             ));
         }
+        Message::AuthEvent {
+            event:
+                AuthEvent::WebLogin {
+                    button,
+                    message,
+                    url,
+                    code,
+                    ..
+                },
+            ..
+        } if !web_login_valid(button.as_deref(), message, url, code.as_deref()) => {
+            return Err(DecodeError::Malformed(
+                postcard::Error::DeserializeBadEncoding,
+            ));
+        }
         Message::AuthEvent { event, .. } => {
             let text = match event {
+                AuthEvent::WebLogin { message, .. } => message.as_str(),
                 AuthEvent::ChoiceQuery { prompt, .. } => prompt.as_str(),
                 AuthEvent::Info { text } | AuthEvent::Problem { text } => text.as_str(),
                 AuthEvent::Query { question, .. } => question.as_str(),
@@ -4010,11 +4111,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_91() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 91));
-        // A 0.90 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 90).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 92).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_92() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 92));
+        // A 0.91 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 91).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 93).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5362,6 +5463,8 @@ mod auth_conversation_wire_tests {
         assert_eq!(index(AuthService::Password), 0);
         assert_eq!(index(AuthService::Fingerprint), 1);
         assert_eq!(index(AuthService::Smartcard), 2);
+        // 0.92 appends web login.
+        assert_eq!(index(AuthService::WebLogin), 3);
     }
 
     #[test]
@@ -5518,6 +5621,73 @@ mod auth_conversation_wire_tests {
             .map(|i| (format!("{i}{exact}"), format!("{i}{exact}")))
             .collect();
         let fits = choice_query(&"x".repeat(MAX_AUTH_TEXT_LEN), full);
+        assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
+    }
+
+    fn web_login(button: Option<&str>, message: &str, url: &str, code: Option<&str>) -> Message {
+        Message::AuthEvent {
+            request: 9,
+            service: AuthService::WebLogin,
+            event: AuthEvent::WebLogin {
+                sequence: 2,
+                button: button.map(str::to_owned),
+                message: message.into(),
+                url: url.into(),
+                code: code.map(str::to_owned),
+            },
+        }
+    }
+
+    #[test]
+    fn web_logins_are_appended_round_trip_and_never_debug_their_texts() {
+        let index = |message: &Message| {
+            let Message::AuthEvent { event, .. } = message else {
+                unreachable!()
+            };
+            let mut buffer = [0_u8; 256];
+            postcard::to_slice(event, &mut buffer).unwrap()[0]
+        };
+        let url = "https://idp.example/device";
+        let message = web_login(Some("Log In"), "Log in online", url, Some("1234-5678"));
+        // 0.92 sits after 0.88's choice list.
+        let list = choice_query("p", vec![("k".into(), "l".into())]);
+        assert_eq!(index(&message), index(&list) + 1);
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        let bare = web_login(None, "", "http://a", None);
+        assert_eq!(decode_frame(&encode_frame(&bare)).unwrap(), bare);
+        let debug = format!("{message:?}");
+        assert!(debug.contains("WebLogin"));
+        for text in ["idp.example", "1234-5678", "Log in online"] {
+            assert!(!debug.contains(text), "{debug}");
+        }
+    }
+
+    #[test]
+    fn web_logins_out_of_bounds_are_refused_on_decode() {
+        let url = "https://idp.example/device";
+        let label = "x".repeat(MAX_WEB_LOGIN_LABEL_LEN + 1);
+        let text = "x".repeat(MAX_AUTH_TEXT_LEN + 1);
+        let long_url = format!("https://{}", "x".repeat(MAX_WEB_LOGIN_URL_LEN - 7));
+        for (what, message) in [
+            ("button", web_login(Some(&label), "m", url, None)),
+            ("message", web_login(None, &text, url, None)),
+            ("url", web_login(None, "m", &long_url, None)),
+            ("code", web_login(None, "m", url, Some(&label))),
+            ("scheme", web_login(None, "m", "file:///etc/passwd", None)),
+            ("no address", web_login(None, "m", "https://", None)),
+            (
+                "control",
+                web_login(None, "m", "https://a.example/\nb", None),
+            ),
+        ] {
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
+        let fits = web_login(
+            Some(&label[1..]),
+            &text[1..],
+            &long_url[..MAX_WEB_LOGIN_URL_LEN],
+            Some(&label[1..]),
+        );
         assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
     }
 

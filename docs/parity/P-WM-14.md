@@ -12,6 +12,8 @@
 - proof:G-QS-WINDOW-LAYOUT
 - cargo:window_layouts_map_to_the_layout_mode_values
 - cargo:window_layout_press_goes_back_to_the_last_other_layout
+- cargo:window_layout_settings_open_their_extensions_page
+- cargo:actual_gtk_rows_write_the_keys_the_shell_watches
 - proof:G-MOSAIC-MIGRATE
 - proof:G-MOSAIC-ARRANGE
 - proof:G-MOSAIC-OVERFLOW
@@ -19,6 +21,7 @@
 - proof:G-MOSAIC-RELAYOUT
 - proof:G-MOSAIC-REORDER
 - proof:G-MOSAIC-DROP-PREVIEW
+- proof:G-MOSAIC-SWAP
 - proof:G-MOSAIC-SHRINK
 - proof:G-MOSAIC-GROW
 - proof:G-MOSAIC-ORDER
@@ -56,7 +59,12 @@
 - cargo:mosaic_relaunched_window_takes_its_place_with_its_app_on_another_workspace
 - cargo:mosaic_reopened_window_leaves_minimized_and_newer_windows_their_places
 - cargo:mosaic_window_moved_to_another_output_joins_as_the_newest
-- cargo:mosaic_drop_of_an_overflowing_window_keeps_the_order
+- cargo:mosaic_drop_of_the_transient_on_a_slot_swaps_and_persists_across_relaunch
+- cargo:mosaic_swapped_out_window_is_the_transient_in_front
+- cargo:mosaic_drop_on_a_miniature_swaps_with_it
+- cargo:mosaic_refused_swap_keeps_the_order_and_shows_no_preview
+- cargo:mosaic_nudge_of_the_transient_over_a_slot_does_not_swap
+- cargo:mosaic_new_workspace_policy_does_not_swap
 - cargo:mosaic_snapping_move_over_a_slot_keeps_the_order
 - cargo:mosaic_drop_on_a_slot_reorders_without_edge_tiling
 - cargo:mosaic_click_ending_a_keyboard_move_keeps_the_order
@@ -69,6 +77,10 @@
 - cargo:a_drop_takes_the_targets_slot
 - cargo:a_drop_never_makes_a_tiled_window_overflow
 - cargo:a_drop_that_would_push_a_tiled_window_out_is_refused
+- cargo:a_swap_puts_the_transient_in_the_tiled_windows_place
+- cargo:a_swap_that_would_push_another_tiled_window_out_is_refused
+- cargo:a_swap_with_a_transient_that_does_not_fit_is_refused
+- cargo:a_swap_needs_a_transient_and_a_tiled_window
 - cargo:mosaic_transient_policy_keeps_overflow_on_its_workspace
 - cargo:mosaic_new_workspace_policy_moves_overflow_and_returns_it_when_it_fits
 - cargo:mosaic_new_workspace_policy_moves_maximized_and_fullscreen_windows
@@ -129,6 +141,8 @@
 centred-shelf layout as a pure, deterministic function (`crates/compositor/src/mosaic_layout.rs`), applied by `crates/compositor/src/windows/mosaic.rs`;
 overflow follows the 2026-12-03 transient-windows mockup by default, including scaled bottom-edge stash slots and one foreground transient, the 2023 new-workspace rule by choice;
 maximized and fullscreen windows hold the arrangement until restored;
-a tiled window dropped with the pointer on another's slot takes that slot, an order kept by app id across relaunches, and the tile preview shows where it will land;
-remaining slices: no swap with a transient window, no animation;
+a tiled window dropped with the pointer on another's slot takes that slot, an order kept by app id across relaunches;
+the transient in front dropped on a tiled window's slot, or a tiled window dropped on a miniature, swaps the two, the tiled one becoming the transient in front (not under `new-workspace`);
+the tile preview shows where the dropped window will land;
+remaining slices: no tiling into free space, no animation;
 each output has its own work area, order and overflow, kept across hotplug ([experimental-modes.md](../experimental-modes.md))

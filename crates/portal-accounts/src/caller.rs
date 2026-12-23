@@ -44,12 +44,20 @@ fn is_app_id(id: &str) -> bool {
 }
 
 /// Identify the process `pid`. A sandbox whose `.flatpak-info` exists but
-/// is unreadable or malformed is an error, never `Host`.
+/// is unreadable or malformed is an error, never `Host`. A missing
+/// `.flatpak-info` means `Host` only while the process's `root` can still
+/// be stat'ed; otherwise the file may be missing because the process has
+/// exited, and the caller is an error too.
 pub fn identify(proc_root: &Path, pid: u32) -> Result<Caller, String> {
-    let path = proc_root.join(pid.to_string()).join("root/.flatpak-info");
+    let root = proc_root.join(pid.to_string()).join("root");
+    let path = root.join(".flatpak-info");
     let file = match File::open(&path) {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Caller::Host),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return std::fs::metadata(&root)
+                .map(|_| Caller::Host)
+                .map_err(|e| format!("cannot identify the caller: {}: {e}", root.display()));
+        }
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
     let mut text = String::new();
@@ -81,13 +89,20 @@ mod tests {
         assert_eq!(parse_flatpak_info("[Instance]\nname=a.b\n"), None);
     }
 
-    #[test]
-    fn identifies_sandbox_and_host() {
+    /// A path for a fake proc root, unique to one test in one run.
+    fn fake_proc(test: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let dir =
-            std::env::temp_dir().join(format!("tuna-portal-caller-{}-{nanos}", std::process::id()));
+        std::env::temp_dir().join(format!(
+            "tuna-portal-caller-{test}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn identifies_sandbox_and_host() {
+        let dir = fake_proc("identify");
         let root = dir.join("7/root");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(dir.join("8/root")).unwrap();
@@ -104,5 +119,23 @@ mod tests {
         std::fs::write(root.join(".flatpak-info"), "garbage").unwrap();
         assert!(identify(&dir, 7).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_process_that_is_gone_is_not_the_host() {
+        let dir = fake_proc("gone");
+        std::fs::create_dir_all(&dir).unwrap();
+        let caller = identify(&dir, 7);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(caller.is_err(), "{caller:?}");
+    }
+
+    #[test]
+    fn a_process_without_a_root_is_not_the_host() {
+        let dir = fake_proc("rootless");
+        std::fs::create_dir_all(dir.join("7")).unwrap();
+        let caller = identify(&dir, 7);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(caller.is_err(), "{caller:?}");
     }
 }
