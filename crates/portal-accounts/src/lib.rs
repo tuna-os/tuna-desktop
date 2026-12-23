@@ -19,6 +19,8 @@
 pub mod caller;
 pub mod core;
 pub mod host;
+mod lifetime;
 pub mod service;
 
+pub use lifetime::until_disconnected;
 pub use service::{BUS_NAME, INTERFACE, OBJECT_PATH};

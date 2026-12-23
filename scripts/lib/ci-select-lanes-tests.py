@@ -1576,6 +1576,32 @@ class WorkflowSync(unittest.TestCase):
                 self.assertEqual(step["env"]["CARGO_TARGET_DIR"], steps[build]["env"]["CARGO_TARGET_DIR"])
         self.assertLessEqual({"app-content-shots", "scroll-proof-shots"}, set(m._upload_names(job)))
 
+    def test_the_accounts_portal_introspection_cannot_hang(self):
+        # The bus activates the portal with the step's stdout and stderr. One
+        # that outlives its bus must not hold the arch-package job open (#1015).
+        run = next(step["run"] for step in self.jobs["arch-package"]["steps"]
+                   if "gdbus introspect" in str(step.get("run", "")))
+        start = run.index("# The first call starts the Accounts portal")
+        snippet = run[start:run.index("# The login screen ships inactive")]
+        methods = "GetIdentity(); ResolveCollaborators(); SignIn();"
+        cases = {
+            "orphan": (f"sleep 30 &\necho '{methods}'", 0, ""),
+            "missing method": ("echo 'GetIdentity(); SignIn();'", 1, "lacks ResolveCollaborators"),
+            "failure": (f"echo '{methods}'; echo 'no such name' >&2; exit 7", 1, "no such name"),
+        }
+        for name, (bus, status, message) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                stub = Path(tmp) / "dbus-run-session"
+                stub.write_text(f"#!/bin/sh\n{bus}\n")
+                stub.chmod(0o755)
+                env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "RUNNER_TEMP": tmp}
+                # The job container's default shell is `sh -e`.
+                done = subprocess.run(["sh", "-e", "-c", snippet], env=env, timeout=15,
+                                      capture_output=True, text=True)
+                self.assertEqual(done.returncode, status, done.stderr)
+                self.assertIn(message, done.stderr)
+        self.assertIn("timeout --kill-after=10 60 dbus-run-session", snippet)
+
     def test_the_accounts_portal_proof_reaches_the_ledger(self):
         job = self.jobs["desktop-proofs"]
         step = next(s for s in job["steps"] if "tuna-accounts-portal-proof" in str(s.get("run", "")))
