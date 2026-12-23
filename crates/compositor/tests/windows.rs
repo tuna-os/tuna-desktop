@@ -10805,6 +10805,146 @@ fn strip_drop_joins_a_column_near_a_window_edge_and_a_gap_near_a_column_edge() {
     assert_eq!((a.loc.y, a.size.h), (48, 736));
 }
 
+/// Three half-width columns, the view at the strip's start: A and B are
+/// whole on screen and C is just past the right edge.
+fn edge_preview_strip() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    f.manager.step_strip_view(0.0);
+    let [a, b, c] = rects3(&f);
+    assert_eq!((a.loc.x, b.loc.x, c.loc.x), (16, 648, 1280));
+    f
+}
+
+/// Move the pointer to `at` and return the edge preview then shown.
+fn edge_preview_at(f: &mut ThreeFixture, at: (f64, f64)) -> Option<(u64, (i32, i32, i32, i32))> {
+    f.manager.pointer_motion(&mut f.comp.state, at.into(), 7000);
+    let preview = f.manager.edge_preview(&f.comp.state)?;
+    let r = preview.rect;
+    Some((preview.id, (r.loc.x, r.loc.y, r.size.w, r.size.h)))
+}
+
+fn left_click(f: &mut ThreeFixture) {
+    for (pressed, time) in [(true, 7001), (false, 7002)] {
+        f.manager.on_input(
+            &mut f.comp.state,
+            ManagerInput::Button {
+                button: BTN_LEFT,
+                pressed,
+                time,
+            },
+        );
+    }
+}
+
+/// PaperWM's edge preview (`stackoverlay.js`): the window at 0.15 of its
+/// size, flush with the edge and level with the pointer, inside the work
+/// area.
+#[test]
+fn strip_edge_preview_shows_the_off_screen_column_at_the_edge() {
+    let mut f = edge_preview_strip();
+    let (a, c) = (f.id_a, f.id_c);
+    // C is 616x736: 92.4x110.4 at PaperWM's scale.
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 400.0)),
+        Some((c, (1188, 345, 92, 110)))
+    );
+    // Kept inside the work area at its top and bottom.
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 40.0)),
+        Some((c, (1188, 32, 92, 110)))
+    );
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 798.0)),
+        Some((c, (1188, 690, 92, 110)))
+    );
+    // It stays while the pointer is on it, and goes when the pointer leaves.
+    assert!(edge_preview_at(&mut f, (1200.0, 720.0)).is_some());
+    assert_eq!(edge_preview_at(&mut f, (1100.0, 720.0)), None);
+    assert_eq!(edge_preview_at(&mut f, (1200.0, 720.0)), None);
+    // The strip starts at the left edge: nothing is before A.
+    assert_eq!(edge_preview_at(&mut f, (0.0, 400.0)), None);
+
+    // At the strip's end A is the one off screen.
+    f.manager.focus(&mut f.comp.state, Some(c));
+    f.manager.step_strip_view(0.0);
+    assert_eq!(rects3(&f)[0].loc.x, -616);
+    assert_eq!(
+        edge_preview_at(&mut f, (0.0, 400.0)),
+        Some((a, (0, 345, 92, 110)))
+    );
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+}
+
+#[test]
+fn strip_edge_preview_is_only_for_fully_off_screen_columns_in_the_strip() {
+    let mut f = edge_preview_strip();
+    // C partly in view is its own preview.
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 100.0));
+    assert_eq!(rects3(&f)[2].loc.x, 1180);
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+    // A is still partly in view too.
+    assert_eq!(edge_preview_at(&mut f, (0.0, 400.0)), None);
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, -100.0));
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    // The overview, a strip move and a fullscreen window show none.
+    f.manager.set_overview_open(true);
+    assert_eq!(f.manager.edge_preview(&f.comp.state), None);
+    f.manager.set_overview_open(false);
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    let id_a = f.id_a;
+    start_strip_drag(&mut f, id_a);
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    let chord = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, F_KEYCODE];
+    chord3(&mut f, &chord);
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+    chord3(&mut f, &chord);
+    // Outside scroll mode there is no strip.
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+}
+
+/// A press on the preview, at the edge or elsewhere on it, focuses its
+/// column, scrolls it into view and reaches no client.
+#[test]
+fn strip_edge_preview_click_focuses_and_scrolls_to_its_column() {
+    let mut f = edge_preview_strip();
+    let (a, c) = (f.id_a, f.id_c);
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    // Over B, but on the preview.
+    assert!(edge_preview_at(&mut f, (1220.0, 400.0)).is_some());
+    left_click(&mut f);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert_eq!(rects3(&f)[2].loc.x, 648, "C is whole in view");
+    assert_eq!(f.manager.edge_preview(&f.comp.state), None);
+
+    assert!(edge_preview_at(&mut f, (0.0, 400.0)).is_some());
+    left_click(&mut f);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert_eq!(rects3(&f)[0].loc.x, 16, "A is whole in view");
+
+    // The focused column scrolled away comes back the same way.
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 632.0));
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert!(edge_preview_at(&mut f, (0.0, 400.0)).is_some());
+    left_click(&mut f);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(rects3(&f)[0].loc.x, 16, "A is back in view");
+
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    sync_client(&mut f.comp, &f.conn_c, &mut f.queue_c, &mut f.client_c);
+    assert!(f.client_a.pointer_buttons.is_empty());
+    assert!(f.client_b.pointer_buttons.is_empty());
+    assert!(f.client_c.pointer_buttons.is_empty());
+}
+
 /// The insert hint shown with the pointer at `at` during a strip move.
 fn insert_hint_at(f: &mut ThreeFixture, at: (i32, i32)) -> (i32, i32, i32, i32) {
     let at = (f64::from(at.0), f64::from(at.1)).into();

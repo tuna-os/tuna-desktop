@@ -69,6 +69,16 @@ In the strip:
 | Super+Ctrl+F | Widen the focused column by what the other columns whole in view leave free, keeping them whole; alone in view, full width (niri `expand-column-to-available-width`) |
 | Super+Ctrl+C | Center the columns whole in view as one group, as far as the strip's ends allow (niri `center-visible-columns`) |
 
+When the next or previous column is fully off screen, moving the pointer to
+that edge of the screen shows a small preview of its window there, as
+PaperWM's `edge-preview-*` does
+([#2011](https://github.com/tuna-os/tuna-desktop/issues/2011),
+`crates/compositor/src/windows/edge_preview.rs`): the window at 0.15 of its
+size, level with the pointer. It stays while the pointer is on it, and a click
+focuses the column and scrolls it into view (`G-SCROLL-EDGE-PREVIEW`). A
+column partly in view gets none. PaperWM's activation by dwelling at the edge,
+and settings to turn the previews off or scale them, are not implemented.
+
 While Super stays held, the focus keys and wheel binds above only move the
 selection (PaperWM's navigation,
 [#2024](https://github.com/tuna-os/tuna-desktop/issues/2024)): the view, the

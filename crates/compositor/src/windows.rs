@@ -15,6 +15,7 @@
 mod accelerators;
 mod alive;
 mod attention;
+mod edge_preview;
 mod modifiers;
 mod mosaic;
 pub(crate) mod mosaic_order;
@@ -1028,6 +1029,9 @@ pub struct WindowManager {
     /// they were until Super's release commits; empty when none is under
     /// way.
     strip_preview: Vec<u64>,
+    /// The screen edge whose preview the pointer brought up
+    /// ([`Self::edge_preview`]).
+    edge_hover: Option<edge_preview::EdgeHover>,
     cascade: i32,
     keyboard: Option<KeyboardHandle<State>>,
     pointer: Option<PointerHandle<State>>,
@@ -1504,6 +1508,7 @@ impl WindowManager {
             stacking: Vec::new(),
             focus_history: Vec::new(),
             strip_preview: Vec::new(),
+            edge_hover: None,
             cascade: 0,
             keyboard,
             pointer,
@@ -6569,6 +6574,7 @@ impl WindowManager {
             return;
         }
         self.sticky_motion(state, travelled);
+        self.track_edge_hover(state);
         let (target, crossing) = self.pointer_pick(state, pos);
         if let Some(pointer) = self.pointer.clone() {
             let before = pointer.current_focus();
@@ -6642,6 +6648,10 @@ impl WindowManager {
             return (Some((surface, origin.to_f64())), crossing);
         }
         if self.overview_open {
+            return (None, None);
+        }
+        // An edge preview is the compositor's, over the window beneath.
+        if self.on_edge_preview(state, pos) {
             return (None, None);
         }
         // Pointer focus is the window under the pointer, or nothing over
@@ -7091,11 +7101,13 @@ impl WindowManager {
         if pressed && !strip_owned && self.x11_grab_press(state, button, time) {
             return;
         }
-        // The strip's tab indicators are the compositor's own.
+        // The strip's edge previews and tab indicators are the
+        // compositor's own.
         if pressed
             && button == crate::focus_policy::BUTTON_LEFT
             && !strip_owned
-            && self.press_tab(state, self.pointer_pos)
+            && (self.press_edge_preview(state, self.pointer_pos)
+                || self.press_tab(state, self.pointer_pos))
         {
             self.swallowed_button = Some(button);
             return;
@@ -7337,7 +7349,9 @@ impl WindowManager {
         pos: Point<f64, Logical>,
         time: u32,
     ) -> bool {
-        if self.grab.is_none() && self.press_tab(state, pos) {
+        if self.grab.is_none()
+            && (self.press_edge_preview(state, pos) || self.press_tab(state, pos))
+        {
             return true;
         }
         let on_popup = self.popup_at(state, pos).is_some();

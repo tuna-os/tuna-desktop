@@ -3841,6 +3841,15 @@ impl Runtime {
                     })
                 })
                 .collect::<Vec<_>>(),
+            // The off-screen column's window shown small at the edge the
+            // pointer is on.
+            "edge_preview": self.manager.edge_preview(&self.state).map(|preview| {
+                let r = preview.rect;
+                serde_json::json!({
+                    "window": preview.id,
+                    "rect": [r.loc.x, r.loc.y, r.size.w, r.size.h],
+                })
+            }),
             "strip_swipe": self.manager.strip_swiping(),
             "strip_swipe_fingers": self.strip_swipe_fingers.count(),
             "strip_swipe_sensitivity": self.strip_swipe_tuning.sensitivity,
@@ -12242,6 +12251,13 @@ fn scene_elements(
                 .element(ghost, renderer, view)
                 .map(|e| (elements.len(), e, 1.0)),
         );
+    }
+    // The strip's edge preview, over the windows and under the shell.
+    // Its window counts as off screen, so these elements have no owner.
+    if let Some(preview) = manager.edge_preview(state) {
+        let front = previews_to_elements(renderer, mipmaps, manager, view, &[preview]);
+        elements.extend(front.into_iter().rev());
+        owners.resize(elements.len(), None);
     }
     // Unmanaged X11 windows (menus, tooltips) sit above every window and
     // the shell's Top layer (the top bar), below its Overlay layer, where
