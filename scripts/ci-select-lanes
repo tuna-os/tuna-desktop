@@ -586,6 +586,8 @@ OWNED = [
     ("crates/portal-accounts/*", ["arch-package", "desktop-proofs"]),
     ("scripts/tuna-accounts-portal-proof", ["desktop-proofs"]),
     ("scripts/tuna-accounts-flatpak-proof", ["desktop-proofs"]),
+    # The pinned Playwright whose Chromium that proof opens.
+    ("scripts/lib/playwright-requirements.txt", ["desktop-proofs"]),
     ("share/dbus-1/services/org.tunaos.portal.Accounts.service", ["arch-package"]),
     ("share/systemd/user/tuna-portal-accounts.service", ["arch-package"]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),

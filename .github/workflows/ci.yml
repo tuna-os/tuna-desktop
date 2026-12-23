@@ -1576,7 +1576,8 @@ jobs:
           cargo build --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host \
             -p tuna-wallpaper-svg -p tuna-x11-frames -p tuna-portal-accounts
           python3 -m venv "$RUNNER_TEMP/accounts-pw"
-          "$RUNNER_TEMP/accounts-pw/bin/pip" install --quiet playwright
+          "$RUNNER_TEMP/accounts-pw/bin/pip" install --quiet --require-hashes --only-binary=:all: \
+            -r scripts/lib/playwright-requirements.txt
           "$RUNNER_TEMP/accounts-pw/bin/python" -m playwright install --with-deps chromium
           browser="$("$RUNNER_TEMP/accounts-pw/bin/python" -c 'from playwright.sync_api import sync_playwright
           with sync_playwright() as p: print(p.chromium.executable_path)')"
