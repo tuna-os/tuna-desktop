@@ -214,7 +214,6 @@ state records its state observation next to its stills and clips.
 | P-WM-16 | Scroll-mode client drag-and-drop | `unproven` | No adequate capture | edge scrolling and hover activation are proof-gated (G-SCROLL-DND-EDGE, G-SCROLL-DND-HOVER); no visual-capture stage collects them yet |
 | P-WM-17 | Scroll-mode view position per workspace | `unproven` | No adequate capture | the restored offset is proof-gated (G-SCROLL-WORKSPACE-VIEW); no visual-capture stage collects it yet |
 | P-WM-18 | Quarter tiling at work-area corners (opt-in) | `unproven` | No adequate capture | the previews and quarter geometry are proof-gated (G-CORNER-TILING); no visual-capture stage collects them yet |
-| P-WM-20 | Mosaic layout animation (opt-in experiment) | `unproven` | No adequate capture | the springs and the snap without motion are proof-gated (G-MOSAIC-ANIMATE, G-MOSAIC-MOTION-OFF); no visual-capture stage collects them yet |
 | P-WM-19 | Windows return to the work area when Mosaic is turned off | `unproven` | No adequate capture | the restored sizes and places are proof-gated (G-MOSAIC-OFF); no visual-capture stage collects them yet |
 | P-WM-22 | Scroll-mode insert hint | `unproven` | No adequate capture | the hint areas and turning them off are proof-gated (G-SCROLL-INSERT-HINT); no visual-capture stage collects them yet |
 | P-WM-23 | Float a window above the Mosaic tiling and tile it again (opt-in experiment) | `unproven` | No adequate capture | the toggle is proof-gated (G-MOSAIC-FLOAT); no visual-capture stage collects it yet |

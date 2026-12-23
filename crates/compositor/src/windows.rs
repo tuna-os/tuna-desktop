@@ -90,7 +90,6 @@ use smithay::{
 use wayland_protocols::xdg::shell::server::xdg_toplevel;
 
 use crate::{
-    popup::SurfacePlacement,
     state::{StateModel, WindowUpdate},
     xdg_session::{ToplevelState, WindowState},
     State, WindowRequest,
@@ -1119,10 +1118,6 @@ pub struct WindowManager {
     /// Window-model and scene changes since the last completed pointer repick.
     pointer_scene_revision: u64,
     pointer_scene_dirty: std::cell::Cell<bool>,
-    /// Windows sprung on in the mosaic since the last completed repick.
-    pointer_scene_moved: std::cell::Cell<bool>,
-    /// Where on the surface under it the client last heard the pointer is.
-    pointer_local: Option<Point<f64, Logical>>,
     sticky_focus: Option<StickyFocus>,
     pointer_rest: Option<PointerRest>,
     /// Pending auto-raise `(window, due)`.
@@ -1501,8 +1496,6 @@ impl WindowManager {
             pointer_window: None,
             pointer_scene_revision: u64::MAX,
             pointer_scene_dirty: std::cell::Cell::new(true),
-            pointer_scene_moved: Default::default(),
-            pointer_local: None,
             sticky_focus: None,
             pointer_rest: None,
             auto_raise: None,
@@ -2115,7 +2108,7 @@ impl WindowManager {
         None
     }
 
-    /// Where window `id`'s surface is drawn and takes input, for diagnostic
+    /// Where window `id`'s surface lies and takes input, for diagnostic
     /// journeys, never authority: the rectangle of its buffer (the
     /// window's rectangle grown by its client-side shadow) and the
     /// bounding box of what its input region adds, both in global logical
@@ -2125,7 +2118,9 @@ impl WindowManager {
     /// and the X11 window that carries its surface next).
     pub fn surface_input_state(&self, id: u64) -> Option<([i32; 4], Option<[i32; 4]>)> {
         use smithay::wayland::compositor::{RectangleKind, SurfaceAttributes};
-        let (surface, placement) = self.drawn_surface(id)?;
+        let window = self.windows.get(&id)?;
+        let surface = window.surface.wl_surface()?;
+        let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
         let size = buffer_size(&surface)?;
         let input = with_states(&surface, |states| {
             states
@@ -2145,11 +2140,12 @@ impl WindowManager {
                 })
         });
         let global = |rect: Rectangle<i32, Logical>| {
-            let corner = |at: Point<i32, Logical>| -> Point<i32, Logical> {
-                placement.to_global(at.to_f64()).to_i32_round()
-            };
-            let (from, to) = (corner(rect.loc), corner(rect.loc + rect.size.to_point()));
-            [from.x, from.y, to.x - from.x, to.y - from.y]
+            [
+                origin.x + rect.loc.x,
+                origin.y + rect.loc.y,
+                rect.size.w,
+                rect.size.h,
+            ]
         };
         Some((global(Rectangle::from_size(size)), input.map(global)))
     }
@@ -2227,7 +2223,7 @@ impl WindowManager {
                             .window(id)
                             .is_some_and(|entry| entry.workspace == active));
                 (visible.contains(&id) || animating)
-                    .then(|| (id, w.surface.clone(), self.shifted(id, w.geometry)))
+                    .then(|| (id, w.surface.clone(), self.drawn(id, w.geometry)))
             })
             .collect()
     }
@@ -2383,23 +2379,28 @@ impl WindowManager {
     }
 
     /// Queue GNOME's size-change transition for a layout change that
-    /// moved `id` off where it was drawn before, `old`: only for a placed, shown, ordinary window
+    /// moved `id` off `old`: only for a placed, shown, ordinary window
     /// (GNOME animates `NORMAL` windows only) outside the strip.
-    fn note_size_change(&mut self, id: u64, old: Option<mosaic::DrawnBefore>) {
+    fn note_size_change(&mut self, id: u64, old: Rectangle<i32, Logical>) {
         if self.mode == SessionMode::Scroll || self.transient_parent(id).is_some() {
             return;
         }
-        let (Some(window), Some(old)) = (self.windows.get(&id), old) else {
+        let Some(window) = self.windows.get(&id) else {
             return;
         };
         let shown = self
             .visible_entries()
             .iter()
             .any(|(other, _, _)| *other == id);
-        if window.unplaced || !shown || window.geometry == old.frame() {
+        if window.unplaced || !shown || window.geometry == old {
             return;
         }
-        self.mosaic_hand_over(id, old);
+        let new = window.geometry;
+        // Springing in the mosaic, it starts where it is drawn, scaled.
+        match self.mosaic_take_spring(id) {
+            Some(drawn) => self.size_changes.request_scaled(id, drawn, new),
+            None => self.size_changes.request(id, old, new),
+        }
     }
 
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
@@ -2410,7 +2411,7 @@ impl WindowManager {
             .iter()
             .filter_map(|id| {
                 let window = self.windows.get(id).filter(|_| !hidden.contains(id))?;
-                let mut geometry = self.shifted(*id, window.geometry);
+                let mut geometry = self.drawn(*id, window.geometry);
                 if !self.on_all_workspaces(*id) {
                     let workspace = self.model.window(*id)?.workspace;
                     geometry.loc.x += self.frame_slide_placement(*id, workspace)?.dx;
@@ -2603,59 +2604,14 @@ impl WindowManager {
     /// Where `id` is drawn this frame (see
     /// [`render_windows`](Self::render_windows)).
     pub fn render_geometry(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
-        self.geometry(id).map(|geometry| self.shifted(id, geometry))
+        self.geometry(id).map(|geometry| self.drawn(id, geometry))
     }
 
-    /// Where window `id`'s `surface` is drawn with the window at `frame`:
-    /// up-left of it by the client-side shadow, both scaled while the
-    /// window springs to its place in the mosaic.
-    pub(crate) fn surface_placement(
-        &self,
-        id: u64,
-        surface: &WlSurface,
-        frame: Rectangle<i32, Logical>,
-    ) -> SurfacePlacement {
-        let shadow = crate::popup::window_geometry_loc(surface);
-        let scale = self
-            .mosaic_springs(id)
-            .then(|| committed_size(surface).or(self.geometry(id).map(|g| g.size)))
-            .flatten()
-            .and_then(|committed| self.mosaic_scale(id, frame.size, committed))
-            .unwrap_or((1.0, 1.0));
-        SurfacePlacement {
-            origin: (
-                f64::from(frame.loc.x) - f64::from(shadow.x) * scale.0,
-                f64::from(frame.loc.y) - f64::from(shadow.y) * scale.1,
-            )
-                .into(),
-            scale,
-        }
-    }
-
-    /// Window `id`'s surface, and where it is drawn this frame: input goes
-    /// to the client as that has it.
-    fn drawn_surface(&self, id: u64) -> Option<(WlSurface, SurfacePlacement)> {
-        let surface = self.surface_of(id)?;
-        let placement = self.drawn_placement(id, &surface)?;
-        Some((surface, placement))
-    }
-
-    /// Where window `id`'s `surface` is drawn this frame: in its slot of
-    /// Mosaic's stash, else at [`Self::render_geometry`].
-    fn drawn_placement(&self, id: u64, surface: &WlSurface) -> Option<SurfacePlacement> {
-        self.mosaic_stash_placement(id, surface)
-            .or_else(|| Some(self.surface_placement(id, surface, self.render_geometry(id)?)))
-    }
-
-    /// The popups of window `id`'s `surface`, with the window at `frame`.
-    pub(crate) fn window_popups(
-        &self,
-        id: u64,
-        surface: &WlSurface,
-        frame: Rectangle<i32, Logical>,
-    ) -> Vec<crate::popup::PlacedPopup> {
-        let scale = self.surface_placement(id, surface, frame).scale;
-        crate::popup::placed_popups_scaled(surface, frame.loc, scale)
+    /// Where window `id`, at `geometry`, is drawn: on its way to its place
+    /// in the mosaic, else [`shifted`](Self::shifted).
+    fn drawn(&self, id: u64, geometry: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        self.mosaic_drawn(id)
+            .unwrap_or_else(|| self.shifted(id, geometry))
     }
 
     /// `geometry` moved by the strip view's lag when `id` is a strip
@@ -2678,9 +2634,6 @@ impl WindowManager {
                     .saturating_add(drawn.loc.y.saturating_sub(target.loc.y));
             }
             return geometry;
-        }
-        if let Some(drawn) = self.mosaic_drawn(id, geometry) {
-            return drawn;
         }
         let mut geometry = self.strip_shifted(id, geometry);
         if let Some(PointerGrab::StripMove {
@@ -4110,7 +4063,7 @@ impl WindowManager {
                         .and_then(|window| window.surface.wl_surface())
                         .as_deref()
             })
-            .map(|start| self.pressed_point(state, start.focus, start.location))
+            .map(|start| start.location)
         else {
             return;
         };
@@ -4526,7 +4479,7 @@ impl WindowManager {
         }
         self.stacking.retain(|other| *other != id);
         self.scroll_dialogs.remove(&id);
-        self.mosaic_forget(id);
+        self.mosaic_land(id);
         if let Some(column) = column {
             self.settle_strip_column(column);
         }
@@ -4617,7 +4570,6 @@ impl WindowManager {
                     self.set_fullscreen(state, id, false);
                 }
                 WindowRequest::Move(serial, origin) if self.grab.is_none() => {
-                    let origin = self.drag_origin(state, serial, origin);
                     if let Some(slot) = state.touch_press(serial).map(|press| press.slot) {
                         self.begin_touch_grab(state, slot, |manager, state| {
                             manager.begin_move_owned(state, id, origin, None);
@@ -4628,7 +4580,6 @@ impl WindowManager {
                     }
                 }
                 WindowRequest::Resize(edges, serial, origin) if self.grab.is_none() => {
-                    let origin = self.drag_origin(state, serial, origin);
                     if let Some(slot) = state.touch_press(serial).map(|press| press.slot) {
                         self.begin_touch_grab(state, slot, |manager, state| {
                             manager.begin_resize_owned(state, id, edges, origin, None);
@@ -4671,9 +4622,9 @@ impl WindowManager {
                     // Relative to the surface (Mutter adds it to the
                     // buffer origin), not the window geometry: GTK's
                     // shadow margin is part of it.
-                    if let Some((_, placement)) = self.drawn_surface(id) {
-                        let at = placement.to_global(Point::from((x, y)).to_f64());
-                        let at = at.to_i32_round::<i32>();
+                    let local = Point::from((f64::from(x), f64::from(y)));
+                    if let Some(at) = self.surface_point(id, &wl, local) {
+                        let at = at.to_i32_round();
                         self.menu_requests.push((id, at.x, at.y));
                     }
                 }
@@ -5499,7 +5450,7 @@ impl WindowManager {
         }
         self.settle(id);
         self.let_go_osk_slide(id);
-        self.mosaic_let_go(id);
+        self.mosaic_land_family(id);
         if self.mode == SessionMode::Scroll {
             if let Some(owner) = self.strip_pointer_owner(state, id, button) {
                 let geometry_start = self.shifted(id, self.windows[&id].geometry);
@@ -5731,7 +5682,7 @@ impl WindowManager {
         }
         self.settle(id);
         self.let_go_osk_slide(id);
-        self.mosaic_let_go(id);
+        self.mosaic_land_family(id);
         if self.mode == SessionMode::Scroll {
             if self.strip_resize_double_click(state, id, edges, button) {
                 return;
@@ -6218,7 +6169,8 @@ impl WindowManager {
             }
             let geometry = self.shifted(id, geometry);
             if let Some(surface) = window.wl_surface() {
-                out.extend(self.window_popups(id, &surface, geometry));
+                let origin = crate::popup::surface_origin(&surface, geometry.loc);
+                out.extend(crate::popup::placed_popups(&surface, origin, true));
             }
         }
         for (surface, (x, y), _) in crate::layer::layer_layout(state) {
@@ -6289,7 +6241,7 @@ impl WindowManager {
                                 return contains(self.shifted(*id, slot), pos);
                             }
                             let frame = self.shifted(*id, w.geometry);
-                            contains(frame, pos) || self.border_takes_input(*id, frame, pos)
+                            contains(frame, pos) || Self::border_takes_input(w, frame, pos)
                         })
                 })
             })
@@ -6298,21 +6250,28 @@ impl WindowManager {
     /// The origin to report for window `id`'s `surface` with an input
     /// event at `pos`, so that `pos` minus it is the point of the surface
     /// under the pointer, touch point or tablet tool. That is where the
-    /// surface is drawn: up-left of the window's rectangle by the
-    /// client-side shadow. A window drawn scaled, in a Mosaic stash slot or
-    /// springing to its place, undoes the scale instead.
+    /// surface is: its window rect is the xdg geometry, and the surface
+    /// starts up-left of it by the client-side shadow. A window drawn
+    /// scaled in a Mosaic stash slot undoes the scale instead.
     pub fn input_origin(
         &self,
         id: u64,
         surface: &WlSurface,
         pos: Point<f64, Logical>,
     ) -> Point<f64, Logical> {
-        self.drawn_placement(id, surface)
-            .map(|placement| placement.focus(pos))
+        if let Some((slot, scale)) = self.mosaic_stash(id) {
+            let slot = self.shifted(id, slot).loc.to_f64();
+            let geometry = crate::popup::window_geometry_loc(surface).to_f64();
+            return pos - ((pos - slot).upscale(1.0 / scale) + geometry);
+        }
+        self.windows
+            .get(&id)
+            .map(|window| crate::popup::surface_origin(surface, window.geometry.loc))
             .unwrap_or_default()
+            .to_f64()
     }
 
-    /// Whether `pos`, outside the rectangle `frame` of window `id`, is on
+    /// Whether `pos`, outside the rectangle `frame` of `window`, is on
     /// the part of its surface that takes pointer input: the resize
     /// handles a client-decorated window (every GTK4 and libadwaita
     /// application, an X11 window's frame) keeps in the invisible border
@@ -6325,16 +6284,18 @@ impl WindowManager {
     /// takes input all over, as the protocol says; one with an empty
     /// region takes none outside its rectangle.
     fn border_takes_input(
-        &self,
-        id: u64,
+        window: &ManagedWindow,
         frame: Rectangle<i32, Logical>,
         pos: Point<f64, Logical>,
     ) -> bool {
-        let Some(surface) = self.surface_of(id) else {
+        let Some(surface) = window.surface.wl_surface() else {
             return false;
         };
-        let local = self.surface_placement(id, &surface, frame).to_local(pos);
-        let local = Point::<i32, Logical>::from((local.x.floor() as i32, local.y.floor() as i32));
+        let origin = crate::popup::surface_origin(&surface, frame.loc);
+        let local = Point::<i32, Logical>::from((
+            (pos.x - f64::from(origin.x)).floor() as i32,
+            (pos.y - f64::from(origin.y)).floor() as i32,
+        ));
         buffer_size(&surface).is_some_and(|size| Rectangle::from_size(size).contains(local))
             && crate::layer::accepts_input(&surface, (local.x, local.y))
     }
@@ -6388,20 +6349,6 @@ impl WindowManager {
         }
         self.sticky_motion(state, travelled);
         let (target, crossing) = self.pointer_pick(state, pos);
-        // A held button keeps its surface, wherever that is by now.
-        let held = self
-            .pointer
-            .as_ref()
-            .and_then(crate::pointer_grab::HeldGrab::surface);
-        state.held_focus = held
-            .as_ref()
-            .and_then(|surface| Some((surface.clone(), self.surface_focus(state, surface, pos)?)));
-        let heard = if held.is_some() {
-            &state.held_focus
-        } else {
-            &target
-        };
-        self.pointer_local = heard.as_ref().map(|(_, origin)| pos - *origin);
         if let Some(pointer) = self.pointer.clone() {
             let before = pointer.current_focus();
             pointer.motion(
@@ -6487,10 +6434,10 @@ impl WindowManager {
             // An attached modal dialog blocks pointer input to its parent,
             // even where the parent's content is exposed beside the dialog.
             .filter(|id| self.modal_target(*id) == *id)
-            .and_then(|id| {
-                // Where the window is drawn, which is where it was hit.
-                let (surface, placement) = self.drawn_surface(id)?;
-                let focus = placement.focus(pos);
+            .and_then(|id| self.windows.get(&id).map(|window| (id, window)))
+            .and_then(|(id, window)| {
+                let surface = window.surface.wl_surface()?.into_owned();
+                let origin = self.input_origin(id, &surface, pos);
                 // A mapped subsurface whose input region holds the point
                 // takes it, as Mutter picks the topmost surface of the
                 // tree: GTK 4 draws Connections' address popover in a
@@ -6500,15 +6447,15 @@ impl WindowManager {
                 // offload) leave the point to the window as before.
                 if let Some((sub, at)) = smithay::desktop::utils::under_from_surface_tree(
                     &surface,
-                    placement.to_local(pos),
+                    pos - origin,
                     (0, 0),
                     smithay::desktop::WindowSurfaceType::SUBSURFACE,
                 )
                 .filter(|(under, _)| *under != surface)
                 {
-                    return Some((sub, focus + at.to_f64()));
+                    return Some((sub, origin + at.to_f64()));
                 }
-                Some((surface, focus))
+                Some((surface, origin))
             });
         (target, Some(under))
     }
@@ -6567,15 +6514,7 @@ impl WindowManager {
             if let Some(pointer) = self.pointer.clone() {
                 let pos = self.pointer_pos;
                 let (target, _) = self.pointer_pick(state, pos);
-                let local = target.as_ref().map(|(_, origin)| pos - *origin);
-                // The client's window springs along under the pointer: it
-                // hears where the pointer is on it now.
-                let moved = self.pointer_scene_moved.take() && local != self.pointer_local;
-                if moved
-                    || pointer.current_focus().as_ref()
-                        != target.as_ref().map(|(surface, _)| surface)
-                {
-                    self.pointer_local = local;
+                if pointer.current_focus().as_ref() != target.as_ref().map(|(surface, _)| surface) {
                     pointer.motion(
                         state,
                         target,
@@ -7064,9 +7003,6 @@ impl WindowManager {
                     },
                 },
             );
-            if pressed {
-                crate::pointer_grab::HeldGrab::take_over(state, &pointer, serial);
-            }
             // wl_seat v5+: clients act on pointer events only at a
             // frame boundary (GTK4 drops unframed clicks).
             pointer.frame(state);
@@ -7157,8 +7093,10 @@ impl WindowManager {
         let id = self
             .window_at(pos)
             .filter(|id| self.modal_target(*id) == *id)?;
-        let (surface, placement) = self.drawn_surface(id)?;
-        Some((surface, placement.focus(pos)))
+        let window = self.windows.get(&id)?;
+        let surface = window.surface.wl_surface()?.into_owned();
+        let origin = self.input_origin(id, &surface, pos);
+        Some((surface, origin))
     }
 
     /// A touch begin is a primary press for focus
@@ -7351,14 +7289,6 @@ impl WindowManager {
             // under the point is for a touch drag-and-drop, whose target
             // follows the finger (`meta_wayland_drag_grab` on touch).
             let under = self.touch_target(state, pos);
-            state.held_focus = state
-                .touch_presses
-                .get(&slot)
-                .map(|press| press.surface.clone())
-                .and_then(|surface| {
-                    let origin = self.surface_focus(state, &surface, pos)?;
-                    Some((surface, origin))
-                });
             touch.motion(
                 state,
                 under,
@@ -8140,7 +8070,7 @@ impl WindowManager {
             return true;
         }
         window.minimized = true;
-        self.mosaic_land(id);
+        self.mosaic_land_family(id);
         if self
             .model
             .focused()
@@ -8257,7 +8187,7 @@ impl WindowManager {
             WindowAction::ShowMenu => {
                 // Mutter opens the keyboard window menu at the frame's
                 // corner.
-                let Some(loc) = self.render_geometry(id).map(|frame| frame.loc) else {
+                let Some(loc) = self.windows.get(&id).map(|w| w.geometry.loc) else {
                     return false;
                 };
                 self.menu_requests.push((id, loc.x, loc.y));
@@ -8344,7 +8274,7 @@ impl WindowManager {
             if let Some(window) = self.windows.get_mut(id) {
                 window.minimized = true;
             }
-            self.mosaic_land(*id);
+            self.mosaic_land_family(*id);
         }
         self.sync_x11_iconic();
         self.apply_focus(state, None);
@@ -8469,7 +8399,6 @@ impl WindowManager {
         let Some(old) = self.geometry(id) else {
             return false;
         };
-        let before = self.drawn_before(id);
         let entry = self.partial_maximized.entry(id).or_default();
         let mut geometry = old;
         let axis = if vertical {
@@ -8507,7 +8436,7 @@ impl WindowManager {
             window.geometry = geometry;
         }
         self.configure(id, self.model.focused() == Some(id));
-        self.note_size_change(id, before);
+        self.note_size_change(id, old);
         true
     }
 
@@ -11126,14 +11055,16 @@ impl WindowManager {
         let changed = self
             .window_layout(id)
             .is_some_and(|layout| layout != WindowLayout::Floating);
-        let before = self.drawn_before(id);
+        let old = self.geometry(id);
         if !self.restore_layout(id) {
             return false;
         }
         self.configure(id, self.model.focused() == Some(id));
         if changed {
             eprintln!("tuna-compositor: window {id} Floating");
-            self.note_size_change(id, before);
+            if let Some(old) = old {
+                self.note_size_change(id, old);
+            }
         }
         true
     }
@@ -11206,7 +11137,6 @@ impl WindowManager {
             },
             WindowLayout::Strip => self.strip_column_area(state, id),
         };
-        let before = self.drawn_before(id);
         let Some(window) = self.windows.get_mut(&id) else {
             return false;
         };
@@ -11223,7 +11153,7 @@ impl WindowManager {
             eprintln!("tuna-compositor: window {id} {layout:?}");
         }
         if layout != WindowLayout::Strip {
-            self.note_size_change(id, before);
+            self.note_size_change(id, old);
         }
         true
     }
@@ -13079,23 +13009,21 @@ impl WindowManager {
             {
                 continue;
             }
-            let placement = self
+            let window = self
                 .windows
                 .iter()
                 .find(|(_, w)| w.surface.wl_surface().is_some_and(|s| *s == surface))
-                .and_then(|(id, _)| Some(self.drawn_surface(*id)?.1))
-                .or_else(|| {
-                    crate::layer::layer_layout(state)
-                        .into_iter()
-                        .find(|(s, _, _)| *s == surface)
-                        .map(|(_, (x, y), _)| {
-                            SurfacePlacement::at((f64::from(x), f64::from(y)).into())
-                        })
-                });
-            let Some(placement) = placement else {
+                .map(|(id, _)| *id);
+            let pos = match window {
+                Some(id) => self.surface_point(id, &surface, local),
+                None => crate::layer::layer_layout(state)
+                    .into_iter()
+                    .find(|(s, _, _)| *s == surface)
+                    .map(|(_, (x, y), _)| Point::from((f64::from(x), f64::from(y))) + local),
+            };
+            let Some(pos) = pos else {
                 continue;
             };
-            let pos = placement.to_global(local);
             let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
             self.pointer_motion(state, pos, time);
         }
@@ -13113,8 +13041,8 @@ impl WindowManager {
             return;
         };
         let focus = pointer.current_focus().map(|surface| {
-            let origin = self.surface_focus(state, &surface, self.pointer_pos);
-            (surface, origin.unwrap_or_default())
+            let origin = self.surface_origin_of(state, &surface);
+            (surface, origin)
         });
         pointer.relative_motion(
             state,
@@ -13128,26 +13056,23 @@ impl WindowManager {
         pointer.frame(state);
     }
 
-    /// Resolve where the compositor actually draws `surface`, including
-    /// layers on outputs whose logical origin is not the global origin,
-    /// and the surface-local rectangle its window or popup covers.
+    /// Resolve the compositor's actual placed geometry, including layers
+    /// on outputs whose logical origin is not the global origin.
     fn constrained_surface_geometry(
         &self,
         state: &State,
         surface: &WlSurface,
-    ) -> Option<(SurfacePlacement, Rectangle<i32, Logical>)> {
-        if let Some((id, window)) = self
+    ) -> Option<(Point<f64, Logical>, Rectangle<i32, Logical>)> {
+        if let Some(window) = self
             .windows
-            .iter()
-            .find(|(_, window)| window.surface.wl_surface().as_deref() == Some(surface))
+            .values()
+            .find(|window| window.surface.wl_surface().as_deref() == Some(surface))
         {
-            let (_, placement) = self.drawn_surface(*id)?;
-            // Scaled, all that the client last drew is on screen.
-            let size = committed_size(surface)
-                .filter(|_| placement.is_scaled())
-                .unwrap_or(window.geometry.size);
-            let shadow = crate::popup::window_geometry_loc(surface);
-            return Some((placement, Rectangle::new(shadow, size)));
+            let origin = crate::popup::surface_origin(surface, window.geometry.loc);
+            return Some((
+                origin.to_f64(),
+                Rectangle::new(window.geometry.loc - origin, window.geometry.size),
+            ));
         }
         if let Some((_, (x, y), _)) = crate::layer::layer_layout(state)
             .into_iter()
@@ -13155,7 +13080,7 @@ impl WindowManager {
         {
             let size = crate::layer::placed_size(state, surface)?;
             return Some((
-                SurfacePlacement::at((f64::from(x), f64::from(y)).into()),
+                (f64::from(x), f64::from(y)).into(),
                 Rectangle::from_size(size),
             ));
         }
@@ -13164,88 +13089,36 @@ impl WindowManager {
             .find(|popup| &popup.surface == surface)
             .map(|popup| {
                 (
-                    SurfacePlacement::at(popup.origin.to_f64()),
+                    popup.origin.to_f64(),
                     Rectangle::new(popup.rect.loc - popup.origin, popup.rect.size),
                 )
             })
     }
 
-    /// Where `surface` is drawn: that of a window, layer or popup, or a
-    /// mapped subsurface of one.
-    fn placed_surface(&self, state: &State, surface: &WlSurface) -> Option<SurfacePlacement> {
-        use smithay::backend::renderer::utils::with_renderer_surface_state;
-        let mut root = surface.clone();
-        let mut offset = Point::<i32, Logical>::default();
-        while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
-            offset += with_renderer_surface_state(&root, |state| state.view())??.offset;
-            root = parent;
+    /// The origin of `surface` for an event at the pointer's position.
+    fn surface_origin_of(&self, state: &State, surface: &WlSurface) -> Point<f64, Logical> {
+        if self.mosaic_stashed_surface(surface) {
+            // Scaled in its slot: the origin the last pick reported.
+            if let (Some((picked, origin)), _) = self.pointer_pick(state, self.pointer_pos) {
+                if picked == *surface {
+                    return origin;
+                }
+            }
         }
-        let (placement, _) = self.constrained_surface_geometry(state, &root)?;
-        Some(SurfacePlacement {
-            origin: placement.to_global(offset.to_f64()),
-            ..placement
-        })
-    }
-
-    /// The origin to hand Smithay with an event at `pos` for `surface`, as
-    /// that is drawn now.
-    fn surface_focus(
-        &self,
-        state: &State,
-        surface: &WlSurface,
-        pos: Point<f64, Logical>,
-    ) -> Option<Point<f64, Logical>> {
-        Some(self.placed_surface(state, surface)?.focus(pos))
-    }
-
-    /// Where a drag a client asks for with the press or touch `serial`, at
-    /// `location`, starts: [`Self::pressed_point`].
-    fn drag_origin(
-        &self,
-        state: &State,
-        serial: smithay::utils::Serial,
-        location: Point<f64, Logical>,
-    ) -> Point<f64, Logical> {
-        let focus = if state.touch_press(serial).is_some() {
-            let touch = state.seat.get_touch();
-            touch
-                .and_then(|touch| touch.sequence_start_data(serial))
-                .and_then(|start| start.focus)
-        } else {
-            let pointer = state.seat.get_pointer();
-            pointer
-                .and_then(|pointer| pointer.grab_start_data())
-                .and_then(|start| start.focus)
-        };
-        self.pressed_point(state, focus, location)
-    }
-
-    /// Where the point of a surface pressed at `location` is by now, for a
-    /// drag its client asks for after the press: the window may have sprung
-    /// on in between (#2035), and what was pressed stays under the pointer.
-    /// `focus` is the surface and its origin at the press. In scroll mode a
-    /// drag goes by how far the pointer travelled, not by the strip's view.
-    fn pressed_point(
-        &self,
-        state: &State,
-        focus: Option<(WlSurface, Point<f64, Logical>)>,
-        location: Point<f64, Logical>,
-    ) -> Point<f64, Logical> {
-        focus
-            .filter(|_| self.mode != SessionMode::Scroll)
-            .and_then(|(surface, origin)| {
-                let placement = self.placed_surface(state, &surface)?;
-                Some(placement.to_global(location - origin))
-            })
-            .unwrap_or(location)
+        self.constrained_surface_geometry(state, surface)
+            .map(|(origin, _)| origin)
+            .unwrap_or_default()
     }
 
     fn effective_constraint_region(
         &self,
         state: &State,
         surface: &WlSurface,
-    ) -> Option<(SurfacePlacement, crate::constraint_motion::EffectiveRegion)> {
-        let (placement, extent) = self.constrained_surface_geometry(state, surface)?;
+    ) -> Option<(
+        Point<f64, Logical>,
+        crate::constraint_motion::EffectiveRegion,
+    )> {
+        let (origin, extent) = self.constrained_surface_geometry(state, surface)?;
         let (input, over_budget) = smithay::wayland::compositor::with_states(surface, |states| {
             let mut attributes = states
                 .cached_state
@@ -13268,7 +13141,7 @@ impl WindowManager {
             )
         });
         Some((
-            placement,
+            origin,
             crate::constraint_motion::EffectiveRegion {
                 extent,
                 input,
@@ -13302,9 +13175,9 @@ impl WindowManager {
         with_pointer_constraint(&surface, pointer, |constraint| {
             if let Some(constraint) = constraint {
                 owns_motion = constraint.is_active()
-                    || snapshot.is_none_or(|(placement, region)| {
+                    || snapshot.is_none_or(|(origin, region)| {
                         let region = region.with_constraint(constraint.region());
-                        !region.bounded() || region.contains(placement.to_local(self.pointer_pos))
+                        !region.bounded() || region.contains(self.pointer_pos - origin)
                     });
             }
         });
@@ -13338,7 +13211,7 @@ impl WindowManager {
         let snapshot = self.effective_constraint_region(state, &surface);
         with_pointer_constraint(&surface, pointer, |constraint| {
             let Some(constraint) = constraint else { return };
-            let Some((placement, region)) = snapshot else {
+            let Some((origin, region)) = snapshot else {
                 // A constraint on unresolved geometry cannot broaden motion.
                 position = None;
                 return;
@@ -13348,7 +13221,7 @@ impl WindowManager {
                 position = None;
                 return;
             }
-            let current = placement.to_local(self.pointer_pos);
+            let current = self.pointer_pos - origin;
             if !region.contains(current) {
                 if constraint.is_active() {
                     constraint.deactivate();
@@ -13361,20 +13234,7 @@ impl WindowManager {
             position = match &*constraint {
                 PointerConstraint::Locked(_) => None,
                 PointerConstraint::Confined(_) => {
-                    Some(if placement.is_scaled() {
-                        // Confined on the surface, then put where that is
-                        // drawn; a rounding over the edge stays put.
-                        let zero = Point::default();
-                        let end = placement.to_local(pos);
-                        let to = placement.to_global(region.confine_global(zero, current, end));
-                        if region.contains(placement.to_local(to)) {
-                            to
-                        } else {
-                            self.pointer_pos
-                        }
-                    } else {
-                        region.confine_global(placement.origin, self.pointer_pos, pos)
-                    })
+                    Some(region.confine_global(origin, self.pointer_pos, pos))
                 }
             };
         });

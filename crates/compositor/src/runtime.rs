@@ -8329,19 +8329,16 @@ impl Runtime {
             || self.in_motion(Instant::now(), self.animation_clock.now())
         {
             let strip_was_animating = self.manager.strip_animating();
-            let mosaic_was_animating = self.manager.mosaic_animating();
             self.render()?;
-            // Rendering advances the strip's and Mosaic's springs. Publish
-            // the terminal frame before the motion scheduler goes idle; the
-            // pre-render snapshot can otherwise retain the previous frame's
-            // residual indefinitely. With motion disabled, publish the instant
+            // Rendering advances the strip's springs. Publish the terminal
+            // frame before the motion scheduler goes idle; the pre-render
+            // snapshot can otherwise retain the previous frame's residual
+            // indefinitely. With motion disabled, publish the instant
             // frame's actual render count too.
             let strip_lands_immediately = self.manager.session_mode()
                 == crate::windows::SessionMode::Scroll
                 && !self.input_settings.motion.allows_motion();
-            if (strip_was_animating || strip_lands_immediately) && !self.manager.strip_animating()
-                || mosaic_was_animating && !self.manager.mosaic_animating()
-            {
+            if (strip_was_animating || strip_lands_immediately) && !self.manager.strip_animating() {
                 self.publish_state();
             }
             self.screencast_tick();
@@ -11855,25 +11852,29 @@ fn scene_elements(
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
-            // A window springing to its place in the mosaic is scaled with
-            // its shadow, its frame's corner where the spring has it.
-            let placement = manager.surface_placement(id, &surface, geometry);
+            let origin = crate::popup::surface_origin(&surface, geometry.loc);
             let committed_width = window.geometry().size.w;
-            let scale = if manager.session_mode() == crate::windows::SessionMode::Scroll
+            let (at, scale) = if manager.session_mode() == crate::windows::SessionMode::Scroll
                 && committed_width > 0
             {
-                (f64::from(geometry.size.w) / f64::from(committed_width), 1.0)
+                let sx = f64::from(geometry.size.w) / f64::from(committed_width);
+                (origin, (sx, 1.0))
+            } else if let Some(scale) = crate::windows::committed_size(&surface)
+                .and_then(|committed| manager.mosaic_scale(id, committed))
+            {
+                // Springing to its place in the mosaic.
+                let at = crate::popup::scaled_surface_origin(&surface, geometry.loc, scale);
+                (at.to_i32_round(), scale)
             } else {
                 // An unmapped tree has no committed bounds to scale yet.
-                placement.scale
+                (origin, (1.0, 1.0))
             };
             // Below 1 only while a fade-only workspace switch crossfades.
             let alpha = manager.render_alpha(&window);
-            let at = placement.origin.to_i32_round();
             tree(renderer, &mut elements, &surface, at, scale, alpha, clip);
-            // Popups (#88) right above their window at their anchors, or
-            // above the miniatures while there is a stash (`stack_layers`).
-            for popup in manager.window_popups(id, &surface, geometry) {
+            // Popups (#88) right above their window, or above the
+            // miniatures while there is a stash (`stack_layers`).
+            for popup in crate::popup::placed_popups(&surface, origin, true) {
                 tree(
                     renderer,
                     if has_stash {

@@ -56,12 +56,6 @@ Gates (assertions.txt):
   G-MOSAIC-COVER-WORKSPACE  under new-workspace a maximized, then a fullscreen
                      window moves alone to a new workspace, and returns to
                      its tile at its own size when restored (#2177)
-  G-MOSAIC-ANIMATE   closing a tiled window springs the one left: with the
-                     animation clock frozen it is drawn at its old place, 60 ms
-                     on between that and its new one, then lands (#2035)
-  G-MOSAIC-MOTION-OFF  under Reduced Motion, then with enable-animations off,
-                     the same close draws it at its new place while the clock
-                     stands still, without one spring frame
 Exits nonzero on any failure. Screenshots land in the artifacts dir.
 """
 import argparse
@@ -98,8 +92,6 @@ runtime.mkdir(mode=0o700, exist_ok=True)
 os.chmod(runtime, 0o700)
 state = art / "state.json"
 state.unlink(missing_ok=True)
-clock = art / "clock"
-clock.unlink(missing_ok=True)
 (art / "assertions.txt").unlink(missing_ok=True)
 SOCKET = "mosaic-proof"
 bin_dir = a.bin_dir.resolve()
@@ -122,7 +114,6 @@ manifest = {
 env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(art / "config"),
            XDG_DATA_HOME=str(art / "data"), XDG_STATE_HOME=str(art / "state"),
            GSETTINGS_BACKEND="keyfile", TUNA_COMPOSITOR_STATE=str(state), TUNA_XWAYLAND="0",
-           TUNA_ANIMATION_CLOCK=str(clock),
            LIBGL_ALWAYS_SOFTWARE="1", ADW_DISABLE_PORTAL="1", GSK_RENDERER="cairo")
 env.pop("DISPLAY", None)
 env.pop("WAYLAND_DISPLAY", None)
@@ -176,13 +167,6 @@ def wait(check, label, timeout=30):
 
 def screenshot(name):
     subprocess.run(["scrot", "-o", str(art / f"{name}.png")], env=env, check=False)
-
-
-def move_clock(ms):
-    """Freeze animation time `ms` after the moment it was first frozen."""
-    staged = clock.with_suffix(".tmp")
-    staged.write_text(str(ms))
-    os.replace(staged, clock)
 
 
 def request(title, kind, generation):
@@ -253,19 +237,12 @@ def dump(label, press=None):
     return json.loads(out.read_text())
 
 
-def rest(d):
-    """No window is drawn away from its place."""
-    return not d["mosaic"]["drawn"]
-
-
-def settled(count, landed=True):
-    """`count` windows mapped, the last layout covers all of them and, with
-    `landed`, none is still springing to its place."""
+def settled(count):
+    """`count` windows mapped and the last layout covers all of them."""
     def check(d):
         m = d["mosaic"]
         ids = {w["id"] for w in d["windows"]}
-        return (len(ids) == count and set(m["tiled"]) | set(m["overflow"]) == ids
-                and (not landed or rest(d)))
+        return len(ids) == count and set(m["tiled"]) | set(m["overflow"]) == ids
     return check
 
 
@@ -300,15 +277,8 @@ try:
     schemas = art / "schemas"
     schemas.mkdir(exist_ok=True)
     shutil.copy(root / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
-    if subprocess.run(["gsettings", "range", "org.gnome.desktop.a11y.interface", "reduced-motion"],
-                      env=env, capture_output=True).returncode:
-        shutil.copy(root / "tests/settings/gnome51-a11y-interface.gschema.xml", schemas)
     subprocess.run(["glib-compile-schemas", str(schemas)], check=True)
     env["GSETTINGS_SCHEMA_DIR"] = str(schemas)
-    subprocess.run(["gsettings", "set", "org.gnome.desktop.a11y.interface", "reduced-motion", "no-preference"],
-                   env=env, check=True)
-    subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", "true"],
-                   env=env, check=True)
 
     def setting(schema, key):
         return subprocess.check_output(["gsettings", "get", schema, key], env=env, text=True).strip().strip("'")
@@ -745,78 +715,6 @@ try:
         wait(home, f"ws-{restore}-settled", timeout=5)
     results.append(f"G-MOSAIC-COVER-WORKSPACE pass window {whiskey} maximized, then fullscreen, on a workspace "
                    f"of its own; restored, it is back at {tile}")
-
-    # Layout changes spring (#2035), and snap without motion. Each round
-    # tiles two windows and closes one; the other moves to the centre.
-    for title in list(clients):
-        stop(clients.pop(title))
-    wait(lambda d: not d["windows"], "empty-motion")
-
-    def close_beside(label):
-        """Close one of two tiled windows with animation time frozen. The id
-        of the one left, then the state before the close and once the close
-        has laid it out: a spring would hold it there, however slow CI is."""
-        clients["Mike"] = open_window("Mike", (400, 320), colors[0], fixed=True)
-        wait(settled(1), f"{label}-one")
-        clients["November"] = open_window("November", (500, 320), colors[1], fixed=True)
-
-        def tiled_two(d):
-            return settled(2)(d) and len(d["mosaic"]["tiled"]) == 2 and rest(d)
-        wait(tiled_two, f"{label}-two")
-        time.sleep(1)
-        wait(tiled_two, f"{label}-two-settled")
-        move_clock(0)
-        before = wait(lambda d: d["animation_clock_manual"] and tiled_two(d), f"{label}-frozen")
-        mike = places(before)["mike"][0]
-        stop(clients.pop("November"))
-
-        def moved(d):
-            return settled(1, landed=False)(d) and rects(d)[mike] != rects(before)[mike]
-        wait(moved, f"{label}-closed")
-        # Time to draw it: a spring that has begun cannot end meanwhile.
-        time.sleep(1)
-        return mike, before, wait(moved, f"{label}-closed-drawn")
-
-    def finish(label):
-        """Let animation time run again and close the window left."""
-        clock.unlink()
-        landed = wait(lambda d: not d["animation_clock_manual"] and settled(1)(d) and rest(d), f"{label}-landed")
-        stop(clients.pop("Mike"))
-        wait(lambda d: not d["windows"], f"{label}-empty")
-        return landed
-
-    wait(lambda d: d["motion_policy"] == "full", "motion-full")
-    mike, before, closed = close_beside("animate")
-    old, new = rects(before)[mike], rects(closed)[mike]
-    held = closed["mosaic"]["drawn"].get(str(mike))
-    assert held == old, f"at the close the window is drawn at {held}, not at its old place {old}"
-    move_clock(60)
-    midway = wait(lambda d: d["mosaic"]["drawn"].get(str(mike), old) != old, "animate-midway")
-    drawn = midway["mosaic"]["drawn"][str(mike)]
-    low, high = sorted((old[0], new[0]))
-    assert low < drawn[0] < high, f"60 ms on the window is drawn at {drawn}, not between {old} and {new}"
-    screenshot("08-spring-midway")
-    landed = finish("animate")
-    assert rects(landed)[mike] == new, f"the window landed at {rects(landed)[mike]}, not {new}"
-    results.append(f"G-MOSAIC-ANIMATE pass the window left springs {old} -> {new}: held at the close, "
-                   f"at {drawn} 60 ms on, then landed")
-
-    snapped = []
-    for schema, key, value, back, policy in (
-            ("org.gnome.desktop.a11y.interface", "reduced-motion", "reduce", "no-preference", "fade-only"),
-            ("org.gnome.desktop.interface", "enable-animations", "false", "true", "off")):
-        subprocess.run(["gsettings", "set", schema, key, value], env=env, check=True)
-        wait(lambda d: d["motion_policy"] == policy, f"motion-{policy}")
-        mike, before, closed = close_beside(policy)
-        old, new = rects(before)[mike], rects(closed)[mike]
-        frames = closed["mosaic"]["spring_frames"] - before["mosaic"]["spring_frames"]
-        assert frames == 0 and rest(closed), (
-            f"{key}={value}: {frames} spring frames, drawn at {closed['mosaic']['drawn']}")
-        finish(policy)
-        snapped.append(f"{key}={value}")
-        subprocess.run(["gsettings", "set", schema, key, back], env=env, check=True)
-        wait(lambda d: d["motion_policy"] == "full", f"motion-back-{policy}")
-    results.append(f"G-MOSAIC-MOTION-OFF pass the same close snaps {old} -> {new} under {' and '.join(snapped)}")
 
     log = (art / "compositor.log").read_text(errors="replace")
     assert "panicked" not in log, "compositor panicked"

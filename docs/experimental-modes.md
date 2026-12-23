@@ -243,32 +243,6 @@ and windows never focused come last. Focus alone does not resize anything,
 so a click never resizes a window under the pointer: the ranks are read
 again when the set of windows, their order or one of their sizes changes.
 
-Moves and resizes are animated with scroll mode's springs
-(`crate::animation::ColumnSpring`). A window's geometry and its configure
-are at the target at once. Only where it is drawn, and where the pointer
-hits it, trails behind. Pointer, touch and tablet input reach the client at
-the point of its surface that is drawn there, also while a button, finger or
-pen is held down and the window moves on. A client's own drag keeps the point
-that was pressed under the pointer. Popups stay at their anchors.
-
-- When a window opens, closes, changes size or overflows, the windows
-  already in the mosaic spring to their new places. Their contents are
-  scaled until they land. A target that keeps changing, as when a client
-  animates its own size, is followed without a pause.
-- A window that joins (opened, or restored from minimized) appears in its
-  place. So do all windows when Mosaic is turned on or the workspace
-  changes.
-- A window that goes into the stash (below) appears in its slot. One that
-  comes forward springs from its miniature.
-- A dialog moves with its parent.
-- A window grabbed on its way stops where it is drawn, its dialogs over it.
-  A dialog grabbed while its parent moves stops too, and no longer follows.
-- A window maximized, tiled or made fullscreen on its way changes size from
-  where it is drawn.
-- A window hidden on its way (minimized, by Show Desktop, or moved to a
-  workspace out of view) lands at once, and comes back in its place.
-- Under Reduced Motion, or with `enable-animations` off, windows snap.
-
 A window is centred over the work area when it starts to overflow. The
 focused overflowing window (else the last one in front, else the newest)
 is the transient in front. The others are drawn scaled into about-256 px
@@ -355,10 +329,8 @@ The compositor logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `active`, `work_area`, `tiled`, `overflow`, `front` and `stash` (each
 stashed window's id, slot and scale), with
 `overflow_policy` and `moved` (each window `new-workspace` moved, and the
-workspace it returns to). `drawn` has the rectangle of each window still on
-its way, and `spring_frames` counts the frames drawn with one. The
-layout fields there are the primary output's; `outputs` has the same ones
-for every output, by name.
+workspace it returns to). The layout fields there are the primary
+output's; `outputs` has the same ones for every output, by name.
 
 ### Proofs
 
@@ -369,9 +341,7 @@ for every output, by name.
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
     overflow window, and does nothing in scroll mode. Dialogs move with
-    their parent. The springs are covered on open, close, resize and
-    overflow, with a change of target on the way and the snap without motion.
-    Two outputs are laid out separately, through hotplug and
+    their parent. Two outputs are laid out separately, through hotplug and
     a change of primary; CI's `desktop-proofs` job records those tests as
     `G-MOSAIC-OUTPUTS` and `G-MOSAIC-HOTPLUG`, and the one for shrinking
     the least recently used window first as `G-MOSAIC-LRU`. Both
@@ -411,12 +381,6 @@ for every output, by name.
   The script's header docstring explains every gate, `G-MOSAIC-STASH` and
   `G-MOSAIC-FREEZE` included.
 
-  For the springs it then closes one of two windows with animations on,
-  under Reduced Motion, and with `enable-animations` off, and records
-  `G-MOSAIC-ANIMATE` and `G-MOSAIC-MOTION-OFF`. It freezes animation time
-  for each close (`TUNA_ANIMATION_CLOCK`), so a slow machine cannot miss
-  the spring.
-
 ### Limits of the first slice
 
 - Dropping a tiled window on a transient window, or into free space, does
@@ -425,6 +389,7 @@ for every output, by name.
   the slots do not follow the order, so a drop may not land where it was
   aimed.
 - The keyboard cannot move windows within the mosaic.
+- Windows snap to their new positions with no animation.
 - Dropping a tiled window on a slot of another output does not take that
   slot: the window joins that output's layout as the newest.
 - Several outputs are proven on synthetic outputs only, not yet in a live
@@ -440,15 +405,17 @@ for every output, by name.
 1. **More drops.** Dropping a window on a transient window swaps them, as
    in the 2026-12 mockup. Dropping it into free space tiles it there. Show
    where the drop will land.
-2. **Lone oversized windows.** Maximize a window that is too large for a
+2. **Spring animations.** Reuse scroll mode's springs (`crate::animation`)
+   for the moves.
+3. **Lone oversized windows.** Maximize a window that is too large for a
    workspace of its own.
-3. **Smarter shrinking.** The least recently used windows already shrink
+4. **Smarter shrinking.** The least recently used windows already shrink
    first. Use the app's preferred width range (mutter!5520) too, once it
    settles.
-4. **Workspaces per monitor.** Pair the per-output layouts with a
+5. **Workspaces per monitor.** Pair the per-output layouts with a
    workspace set for each output.
-5. **Quick Settings toggle.** Add one beside Scrolling.
-6. **WindowManager split.** Move Mosaic onto the layout seam that #649
+6. **Quick Settings toggle.** Add one beside Scrolling.
+7. **WindowManager split.** Move Mosaic onto the layout seam that #649
    creates.
 
 Tracking issue: #1685. Findings go back to GNOME Design, as the Design

@@ -315,12 +315,15 @@ impl<T> SizeChanges<T> {
     /// Queue a layout change. Several before one frame fold into one:
     /// the first old geometry, the last new one.
     pub fn request(&mut self, id: u64, old: Rect, new: Rect) {
-        self.request_from(id, old, new, false);
+        self.queue(id, old, new, false);
     }
 
-    /// [`request`](Self::request) for a window drawn at `old`, `scaled` to
-    /// its size or not.
-    pub fn request_from(&mut self, id: u64, old: Rect, new: Rect, scaled: bool) {
+    /// [`request`](Self::request) for a window drawn scaled to `old`.
+    pub fn request_scaled(&mut self, id: u64, old: Rect, new: Rect) {
+        self.queue(id, old, new, true);
+    }
+
+    fn queue(&mut self, id: u64, old: Rect, new: Rect, scaled: bool) {
         if let Some(pending) = self.requests.iter_mut().find(|r| r.id == id) {
             pending.new = new;
         } else {
@@ -971,7 +974,7 @@ mod tests {
     fn a_scaled_window_starts_at_the_size_it_is_drawn() {
         let mut changes = SizeChanges::<()>::default();
         changes.request(1, floating(), maximized());
-        changes.request_from(2, floating(), maximized(), true);
+        changes.request_scaled(2, floating(), maximized());
         let taken = changes.take_requests();
         assert_eq!(taken[0].from(size(500, 320)), rect(300, 200, 500, 320));
         assert_eq!(taken[1].from(size(500, 320)), floating());

@@ -36,13 +36,6 @@ use wayland_protocols::wp::{
         zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
         zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
     },
-    tablet::zv2::client::{
-        zwp_tablet_manager_v2::ZwpTabletManagerV2,
-        zwp_tablet_pad_v2::ZwpTabletPadV2,
-        zwp_tablet_seat_v2::{self, ZwpTabletSeatV2},
-        zwp_tablet_tool_v2::{self, ZwpTabletToolV2},
-        zwp_tablet_v2::ZwpTabletV2,
-    },
     text_input::zv3::client::{
         zwp_text_input_manager_v3::ZwpTextInputManagerV3,
         zwp_text_input_v3::{self, ZwpTextInputV3},
@@ -118,9 +111,6 @@ struct Client {
     confined_events: usize,
     unconfined_events: usize,
     relative_raw: Vec<(f64, f64, f64, f64, u64)>,
-    tablet_manager: Option<ZwpTabletManagerV2>,
-    /// Where a tablet tool last was on its surface.
-    tool_local: Option<(f64, f64)>,
 }
 
 impl Dispatch<WlRegistry, ()> for Client {
@@ -154,9 +144,6 @@ impl Dispatch<WlRegistry, ()> for Client {
                 }
                 "zwp_relative_pointer_manager_v1" => {
                     state.relative_manager = Some(registry.bind(name, 1, qh, ()))
-                }
-                "zwp_tablet_manager_v2" => {
-                    state.tablet_manager = Some(registry.bind(name, 1, qh, ()))
                 }
                 "zwp_pointer_constraints_v1" => {
                     state.constraints = Some(registry.bind(name, 1, qh, ()))
@@ -415,42 +402,6 @@ impl Dispatch<ZwpRelativePointerV1, ()> for Client {
     }
 }
 
-impl Dispatch<ZwpTabletSeatV2, ()> for Client {
-    fn event(
-        _: &mut Self,
-        _: &ZwpTabletSeatV2,
-        _: zwp_tablet_seat_v2::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-
-    wayland_client::event_created_child!(Client, ZwpTabletSeatV2, [
-        zwp_tablet_seat_v2::EVT_TABLET_ADDED_OPCODE => (ZwpTabletV2, ()),
-        zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (ZwpTabletToolV2, ()),
-        zwp_tablet_seat_v2::EVT_PAD_ADDED_OPCODE => (ZwpTabletPadV2, ()),
-    ]);
-}
-
-impl Dispatch<ZwpTabletToolV2, ()> for Client {
-    fn event(
-        state: &mut Self,
-        _: &ZwpTabletToolV2,
-        event: zwp_tablet_tool_v2::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let zwp_tablet_tool_v2::Event::Motion { x, y } = event {
-            state.tool_local = Some((x, y));
-        }
-    }
-}
-
-wayland_client::delegate_noop!(Client: ignore ZwpTabletManagerV2);
-wayland_client::delegate_noop!(Client: ignore ZwpTabletV2);
-wayland_client::delegate_noop!(Client: ignore ZwpTabletPadV2);
 wayland_client::delegate_noop!(Client: ignore WlCompositor);
 wayland_client::delegate_noop!(Client: ignore WlSurface);
 wayland_client::delegate_noop!(Client: ignore XdgToplevel);
@@ -873,141 +824,6 @@ fn a_locked_pointer_stays_put_while_relative_motion_flows() {
     assert_eq!(game.client.relative, [(12.0, -5.0)]);
 }
 
-/// A window sprung by another opening below it, which pushes it up: both
-/// clients, the window and its surface.
-fn springing_mosaic_window(
-    comp: &mut TestCompositor,
-    manager: &mut WindowManager,
-) -> (Peer, Peer, u64, WlSurface) {
-    comp.state.set_output_size(1280, 800);
-    manager.set_mosaic(true);
-    let mut game = connect(comp);
-    pump(comp, manager, &mut [&mut game]);
-    let surface = window(&mut game);
-    pump(comp, manager, &mut [&mut game]);
-    let id = manager.model().focused().unwrap();
-    assert!(manager.resize_window(id, 300, 200));
-    manager.reconcile(&mut comp.state);
-    while manager.step_mosaic(1.0 / 60.0) {}
-    let mut other = connect(comp);
-    pump(comp, manager, &mut [&mut game, &mut other]);
-    window(&mut other);
-    pump(comp, manager, &mut [&mut game, &mut other]);
-    let beside = manager.window_ids().find(|w| *w != id).unwrap();
-    assert!(manager.resize_window(beside, 700, 200));
-    manager.reconcile(&mut comp.state);
-    let drawn = manager.render_geometry(id).unwrap();
-    let target = manager.geometry(id).unwrap();
-    assert!(target.loc.y < drawn.loc.y, "{drawn:?} to {target:?}");
-    (game, other, id, surface)
-}
-
-/// A pen held down on a window springing to its place in the mosaic stays
-/// on the point of its surface it is over as that moves on (#2035).
-#[test]
-fn a_pen_held_on_a_springing_mosaic_window_follows_its_surface() {
-    use smithay::backend::input::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
-    use smithay::wayland::tablet_manager::TabletDescriptor;
-    use tuna_compositor::tablet::{TabletEvent, ToolAxes};
-    let mut comp = TestCompositor::new();
-    let mut manager = comp.window_manager();
-    let (mut game, mut other, id, _surface) = springing_mosaic_window(&mut comp, &mut manager);
-    let qh = game.queue.handle();
-    let (tablets, seat) = (&game.client.tablet_manager, &game.client.seat);
-    let _seat = tablets
-        .as_ref()
-        .unwrap()
-        .get_tablet_seat(seat.as_ref().unwrap(), &qh, ());
-    let tablet = TabletDescriptor {
-        name: "tablet".into(),
-        usb_id: None,
-        syspath: None,
-    };
-    let tool = TabletToolDescriptor {
-        tool_type: TabletToolType::Pen,
-        hardware_serial: 1,
-        hardware_id_wacom: 0,
-        capabilities: TabletToolCapabilities::empty(),
-    };
-    manager.tablet_input(
-        &mut comp.state,
-        TabletEvent::TabletAdded(tablet.clone()),
-        None,
-    );
-    pump(&mut comp, &mut manager, &mut [&mut game, &mut other]);
-    let drawn = manager.render_geometry(id).unwrap();
-    let pos = (drawn.loc + Point::from((30, 40))).to_f64();
-    let down = [
-        TabletEvent::ProximityIn {
-            tablet: tablet.clone(),
-            tool: tool.clone(),
-            pos,
-            axes: ToolAxes::default(),
-            time: 1,
-        },
-        TabletEvent::Tip {
-            tablet: tablet.clone(),
-            tool: tool.clone(),
-            down: true,
-            pos,
-            time: 2,
-        },
-    ];
-    for event in down {
-        manager.tablet_input(&mut comp.state, event, None);
-    }
-    pump(&mut comp, &mut manager, &mut [&mut game, &mut other]);
-    assert_eq!(game.client.tool_local, Some((30.0, 40.0)));
-
-    while manager.step_mosaic(1.0 / 60.0) {}
-    let landed = manager.render_geometry(id).unwrap().loc;
-    assert_ne!(landed, drawn.loc);
-    let pos = pos + Point::from((1.0, 0.0));
-    let motion = TabletEvent::Motion {
-        tablet,
-        tool,
-        pos,
-        axes: ToolAxes::default(),
-        time: 3,
-    };
-    manager.tablet_input(&mut comp.state, motion, None);
-    pump(&mut comp, &mut manager, &mut [&mut game, &mut other]);
-    let at = pos - landed.to_f64();
-    assert_eq!(game.client.tool_local, Some((at.x, at.y)));
-}
-
-/// A constraint on a window springing to its place in the mosaic holds
-/// where the window is drawn: there the pointer is on it (#2035).
-#[test]
-fn a_lock_holds_on_a_springing_mosaic_window_where_it_is_drawn() {
-    let mut comp = TestCompositor::new();
-    let mut manager = comp.window_manager();
-    let (mut game, _other, id, surface) = springing_mosaic_window(&mut comp, &mut manager);
-    let drawn = manager.render_geometry(id).unwrap();
-    let target = manager.geometry(id).unwrap();
-    // On the window as drawn, off the place it is going to.
-    let at: Point<f64, Logical> =
-        (drawn.loc + Point::from((drawn.size.w - 5, drawn.size.h - 5))).to_f64();
-    assert!(!target.to_f64().contains(at));
-    assert!(manager.focus(&mut comp.state, Some(id)));
-    let motion = |pos, time| ManagerInput::Motion { pos, time };
-    manager.on_input(&mut comp.state, motion(at, 1));
-    pump(&mut comp, &mut manager, &mut [&mut game]);
-    assert_eq!(
-        game.client.pointer_local,
-        Some((f64::from(drawn.size.w - 5), f64::from(drawn.size.h - 5)))
-    );
-    let qh = game.queue.handle();
-    let pointer = game.client.pointer.clone().unwrap();
-    let constraints = game.client.constraints.as_ref().unwrap();
-    let _lock = constraints.lock_pointer(&surface, &pointer, None, Lifetime::Persistent, &qh, ());
-    surface.commit();
-    pump(&mut comp, &mut manager, &mut [&mut game]);
-    assert!(manager.pointer_constraint_owns_motion(&comp.state));
-    manager.on_input(&mut comp.state, motion(at + Point::from((-50.0, 0.0)), 2));
-    assert_eq!(manager.pointer_pos(), at, "the locked pointer did not move");
-}
-
 /// Mutter folds a frame's motions and sums their relative deltas
 /// (clutter-stage.c, clutter_stage_compress_motion): a locked pointer's
 /// client gets one relative event carrying every delta exactly, with
@@ -1325,11 +1141,9 @@ fn mosaic_miniatures_hold_no_pointer_constraint() {
         let local = app.client.pointer_local.unwrap();
         assert!((local.0 - 110.0 / scale).abs() < 0.01, "{local:?}");
 
-        // In front, once it has sprung there from its miniature, the same
-        // constraint works; stashed again it ends.
+        // In front the same constraint works; stashed again it ends.
         assert!(manager.focus(&mut comp.state, Some(stashed)));
         manager.reconcile(&mut comp.state);
-        while manager.step_mosaic(1.0 / 60.0) {}
         manager.repick_pointer_window(&mut comp.state);
         pump(&mut comp, &mut manager, &mut [&mut app]);
         let middle: Point<f64, Logical> = (640.0, 300.0).into();
