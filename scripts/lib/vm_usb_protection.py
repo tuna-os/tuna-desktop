@@ -147,8 +147,8 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
 
     def guest(action, *arguments, timeout=30):
         result = agent.run(action, *arguments, timeout=timeout)
-        if "usbguard_error" in result:
-            raise RuntimeError(f"{action}: {result['usbguard_error']}")
+        if "fixture_error" in result:
+            raise RuntimeError(f"{action}: {result['fixture_error']}")
         return result
 
     def observe(step, serial=None):

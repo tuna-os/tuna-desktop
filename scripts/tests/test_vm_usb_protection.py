@@ -73,7 +73,7 @@ class Session:
         if action == "usbguard-start":
             self.running = True
             if self.fault == "start-fails":
-                return {"usbguard_error": "systemctl start usbguard.service exited 1: usbguard did not start"}
+                return {"fixture_error": "systemctl start usbguard.service exited 1: usbguard did not start"}
             return {"version": "usbguard 1.1.4-14", "shipped": self.fault == "shipped",
                     "available_before": False, "active_before": [], "stock_authorized": False,
                     "baseline": [dict(TABLET)], **self.observation()}

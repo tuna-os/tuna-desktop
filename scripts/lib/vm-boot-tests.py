@@ -4658,7 +4658,8 @@ class FixtureLoginSession(unittest.TestCase):
         # Containerfile.colour layer installs it from the native colour overlay.
         # The Core app modules serve only the native-core-apps row, whose
         # separate layer (Containerfile.core-apps, #1004) installs them over
-        # the ordinary fixture.
+        # the ordinary fixture. V-RETENTION's timer shim (#356) serves only the
+        # current build's lifecycle.
         colour = "/usr/libexec/tuna-vm-colour"
         explicit_sync = "/usr/libexec/tuna-vm-explicit-sync"
         self.assertIn("COPY native-colour-overlay/usr/ /usr/", self.fixture("Containerfile.colour"))
@@ -4671,6 +4672,7 @@ class FixtureLoginSession(unittest.TestCase):
                   "Containerfile.published": {"/usr/libexec/tuna-vm-gdm-trace",
                                               "/usr/libexec/tuna-native-session",
                                               "/usr/libexec/tuna-vm-app-integration",
+                                              "/usr/libexec/tuna-vm-retention-tick.so",
                                               colour, explicit_sync} | core}
         # Orca's token-gated test presenter (orca-speech-trigger) reads the
         # runtime token this user environment generator writes.
@@ -7054,6 +7056,9 @@ class FakePowerGuest(FakeEndSessionGuest):
         self.logged_in = self.locked_down = True
         self.prompt = self.typed = self.monitored = False
         self.exit_code = None
+        self.poisoned = False
+        self.privacy = {"disable-camera": "false", "disable-microphone": "false",
+                        "old-files-age": "uint32 30", "remove-old-trash-files": "false"}
 
     @classmethod
     def whole_receipt(cls, method):
@@ -7155,13 +7160,27 @@ class FakePowerGuest(FakeEndSessionGuest):
         if action in ("power-button-start", "power-button-stop"):
             self.monitored = action == "power-button-start"
             return {}
+        if action.startswith("privacy-persist-"):
+            assert self.logged_in, "the privacy keys belong to a session"
+            if self.fault == "privacy-probe-hangs":
+                self.poisoned = True
+                raise TimeoutError("privacy probe")
+            if action == "privacy-persist-set":
+                self.privacy.update(value.split("=", 1) for value in arguments)
+                return {}
+            return {"boot_id": f"boot-{self.boot}", "settings": dict(self.privacy), "backend": "tuna-shell-gtk",
+                    "lockdown": {key: self.privacy[key] == "true" for key in ("disable-camera", "disable-microphone")}}
+        assert not self.poisoned, "a poisoned guest agent connection was used again"
         return super().run(action, *arguments)
 
 
 class ConfirmedPowerGates(unittest.TestCase):
     """#1210: V-RESTART and V-POWER-OFF, from the state V-LOCKDOWN leaves."""
 
-    def drive(self, fault=None, receipt=None):
+    def drive(self, fault=None, receipt=None, published=False):
+        def connect(_path):
+            guest.poisoned = False
+            return guest
         with tempfile.TemporaryDirectory() as out:
             os.mkdir(os.path.join(out, "lifecycle"))
             serial = os.path.join(out, "serial.log")
@@ -7172,11 +7191,12 @@ class ConfirmedPowerGates(unittest.TestCase):
                 self.assertNotIn(gate, recorded, "one verdict per gate")
                 recorded[gate] = (ok, detail)
             with patch.object(lane, "time", guest), \
-                    patch.object(lane.guest_agent, "GuestAgent", lambda _path: guest), \
+                    patch.object(lane.guest_agent, "GuestAgent", connect), \
                     patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)):
-                lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record)
+                lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record, published=published)
             evidence = json.loads(Path(out, "lifecycle", "confirmed-power.json").read_text())
-        self.assertEqual(set(recorded), set(lane.CONFIRMED_POWER_GATES))
+        self.assertEqual(set(recorded),
+                         set(lane.CONFIRMED_POWER_GATES) | (set() if published else {"V-PRIVACY-PERSIST"}))
         return guest, recorded, evidence
 
     def test_both_gates_pass_from_the_session_lockdown_left_logged_in(self):
@@ -7185,6 +7205,22 @@ class ConfirmedPowerGates(unittest.TestCase):
         self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
         self.assertEqual(evidence, {"lane_boot": "boot-1", "before_restart": "boot-2",
                                     "after_restart": "boot-3", "qemu_exit": 0})
+
+    def test_privacy_keys_are_read_back_after_the_restart_and_restored(self):
+        """#356: on the source-built image only."""
+        guest, recorded, _ = self.drive()
+        self.assertTrue(recorded["V-PRIVACY-PERSIST"][0], recorded)
+        self.assertIn("boot-2 -> boot-3", recorded["V-PRIVACY-PERSIST"][1])
+        self.assertEqual(guest.privacy, FakePowerGuest(None).privacy)
+        _, recorded, _ = self.drive(published=True)
+        self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
+
+    def test_a_failed_privacy_probe_costs_neither_power_gate_its_verdict(self):
+        _, recorded, _ = self.drive("privacy-probe-hangs")
+        self.assertFalse(recorded["V-PRIVACY-PERSIST"][0])
+        self.assertIn("TimeoutError", recorded["V-PRIVACY-PERSIST"][1])
+        self.assertTrue(recorded["V-RESTART"][0], recorded)
+        self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
 
     def test_a_logind_receipt_split_across_serial_records_still_counts(self):
         """One eprintln! can reach the serial console in pieces, with the

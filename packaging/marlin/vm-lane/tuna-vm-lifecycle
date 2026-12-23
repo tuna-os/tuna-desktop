@@ -812,6 +812,19 @@ USBGUARD_POLKIT_RULE = """polkit.addRule(function(action, subject) {
         return polkit.Result.YES;
 });
 """
+PRIVACY_SCHEMA = "org.gnome.desktop.privacy"
+# V-RETENTION (#356): retention-start and retention-stop bracket the only use
+# of the timer shim (tuna-vm-retention-tick.c), which a runtime drop-in loads
+# into gsd-housekeeping alone.
+HOUSEKEEPING = "org.gnome.SettingsDaemon.Housekeeping"
+RETENTION_KEYS = ("old-files-age", "remove-old-trash-files")
+RETENTION_STATE = pathlib.Path("/run/tuna-vm-retention.json")
+RETENTION_SHIM = "/usr/libexec/tuna-vm-retention-tick.so"
+RETENTION_LOG = pathlib.Path(RUNTIME, "tuna-vm-retention.log")
+RETENTION_DROPIN = pathlib.Path(RUNTIME, "systemd/user", HOUSEKEEPING + ".service.d", "90-tuna-vm-retention.conf")
+# V-PRIVACY-PERSIST (#356).
+LOCKDOWN_BACKEND = "org.freedesktop.impl.portal.desktop.tuna"
+PRIVACY_PERSIST_KEYS = ("disable-camera", "disable-microphone", *RETENTION_KEYS)
 # gsd-media-keys' GrabAccelerators/AcceleratorActivated exchange with the
 # org.gnome.Shell key grabber, gnome-session's Shutdown entry point (and the
 # power menu's Suspend, Reboot and Logout, GNOME Shell 51 systemActions.js)
@@ -1304,6 +1317,165 @@ def usbguard_stop():
     return {"restored": not errors, "errors": errors, "devices": usb_devices()}
 
 
+def privacy_get(key):
+    return call("gsettings", "get", PRIVACY_SCHEMA, key, user=True)
+
+
+def privacy_set(key, value):
+    call("gsettings", "set", PRIVACY_SCHEMA, key, value, user=True)
+    if privacy_get(key) != value:
+        raise RuntimeError(f"{key} did not persist")
+
+
+def write_as_owner(path, text):
+    """Write `text` as the session user, creating the user's directories."""
+    call("sh", "-c", 'umask 077; mkdir -p "$(dirname "$1")" && printf %s "$2" > "$1"', "sh", str(path), text,
+         user=True)
+
+
+def retention_paths(name, trash=None):
+    trash = trash or pathlib.Path(OWNER.pw_dir, ".local/share/Trash")
+    return {"file": trash / "files" / name, "info": trash / "info" / f"{name}.trashinfo"}
+
+
+def retention_plant(name, days):
+    """One trashed file, deleted `days` ago. Its .trashinfo comes first, as
+    the Trash specification asks: gvfs reads the deletion date when the file
+    appears, and gsd falls back to the file's ctime without one."""
+    paths = retention_paths(name)
+    deleted = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - days * 86400))
+    write_as_owner(paths["info"], f"[Trash Info]\nPath={OWNER.pw_dir}/{name}\nDeletionDate={deleted}\n")
+    write_as_owner(paths["file"], f"{name}\n")
+
+
+def retention_ticks(text, pid):
+    """The shim's log for one plugin process: what it intercepted and how
+    many purge calls have returned."""
+    rows = [line.split(" ", 2) for line in text.splitlines()]
+    rows = [row for row in rows if len(row) == 3 and row[0] == str(pid)]
+    return {"intercepted": [row[2] for row in rows if row[1] == "intercepted"],
+            "ticks": sum(row[1] == "tick" for row in rows)}
+
+
+def retention_observe():
+    """The plugin process and its purge timer, the settings it read when it
+    started, and the fixtures on disk."""
+    saved = json.loads(RETENTION_STATE.read_text())
+    plugin = gsd_plugin_row("Housekeeping")
+    pid = plugin["owner"][1] if plugin["owner"] else None
+    log = RETENTION_LOG.read_text() if RETENTION_LOG.exists() else ""
+    return {"pid": pid, "genuine": plugin["ok"],
+            "shim": pid is not None and RETENTION_SHIM in pathlib.Path(f"/proc/{pid}/maps").read_text(),
+            "settings": {key: privacy_get(key) for key in RETENTION_KEYS},
+            "items": {role: {part: path.exists() for part, path in retention_paths(name).items()}
+                      for role, name in saved["names"].items()}} | retention_ticks(log, pid)
+
+
+def restart_housekeeping():
+    old = restart_gsd_plugin(HOUSEKEEPING)["old_owner"]
+    await_fixture(lambda: (owner := bus_owner(HOUSEKEEPING)) is not None and owner != old, 15,
+                  "a restarted gsd-housekeeping")
+
+
+def retention_start(age, old_days, recent_days):
+    """Trash two uniquely named files as the session user and set the age."""
+    if RETENTION_STATE.exists():
+        raise RuntimeError("retention fixture already started")
+    nonce = uuid.uuid4().hex
+    names = {"old": f"tuna-retention-old-{nonce}", "recent": f"tuna-retention-recent-{nonce}"}
+    settings = {key: privacy_get(key) for key in RETENTION_KEYS}
+    RETENTION_STATE.write_text(json.dumps({"names": names, "settings": settings}))
+    for role, days in (("old", old_days), ("recent", recent_days)):
+        retention_plant(names[role], int(days))
+    privacy_set("old-files-age", f"uint32 {int(age)}")
+    # gsd purges what gvfs lists at trash:///, so gvfs must know both first.
+    await_fixture(lambda: set(names.values()) <= set(call("gio", "list", "trash:///", user=True).splitlines()), 15,
+                  "gvfs to list both fixtures at trash:///")
+    return {"version": call("pacman", "-Q", "gnome-settings-daemon"), "names": names, "settings": settings}
+
+
+def retention_plugin(timer, purge):
+    """Restart gsd-housekeeping, which reads the privacy keys only when it
+    starts, with its hourly timer `shortened` by the shim or `stock`."""
+    if timer not in ("shortened", "stock") or purge not in ("true", "false"):
+        raise ValueError("retention-plugin takes shortened or stock, then true or false")
+    privacy_set("remove-old-trash-files", purge)
+    if timer == "shortened":
+        write_as_owner(RETENTION_DROPIN, "[Service]\n"
+                       f"Environment=LD_PRELOAD={RETENTION_SHIM} TUNA_VM_RETENTION_LOG={RETENTION_LOG}\n")
+    else:
+        RETENTION_DROPIN.unlink(missing_ok=True)
+    call("systemctl", "--user", "daemon-reload", user=True)
+    restart_housekeeping()
+    return {"timer": timer}
+
+
+def retention_empty():
+    """The call behind Settings' Empty Trash button."""
+    call("busctl", "--user", "call", HOUSEKEEPING, "/org/gnome/SettingsDaemon/Housekeeping", HOUSEKEEPING,
+         "EmptyTrash", user=True)
+    return {"called": "EmptyTrash"}
+
+
+def retention_stop():
+    """Undo retention-start and retention-plugin, whatever point they reached."""
+    if not RETENTION_STATE.exists():
+        # Nothing was changed before the state was written.
+        return {"restored": True, "errors": []}
+    saved, errors = json.loads(RETENTION_STATE.read_text()), []
+
+    def attempt(step, *args, **kwargs):
+        try:
+            return step(*args, **kwargs)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            errors.append(f"{type(error).__name__}: {error}")
+    attempt(RETENTION_DROPIN.unlink, missing_ok=True)
+    if RETENTION_DROPIN.parent.exists():
+        attempt(RETENTION_DROPIN.parent.rmdir)
+    attempt(call, "systemctl", "--user", "daemon-reload", user=True)
+    for name in saved["names"].values():
+        for path in retention_paths(name).values():
+            attempt(path.unlink, missing_ok=True)
+    for key, value in saved["settings"].items():
+        attempt(privacy_set, key, value)
+    attempt(restart_housekeeping)
+    attempt(await_fixture, lambda: gsd_plugin_row("Housekeeping")["ok"], 15, "gsd-housekeeping under its own unit")
+    final = attempt(retention_observe)
+    if final is not None and final["shim"]:
+        errors.append("gsd-housekeeping still runs with the timer shim")
+    attempt(RETENTION_LOG.unlink, missing_ok=True)
+    if not errors:
+        RETENTION_STATE.unlink()
+    return {"restored": not errors, "errors": errors, "final": final}
+
+
+def privacy_persist_observe():
+    """The boot, the stored privacy keys and what Tuna's Lockdown backend
+    tells the portal. busctl's own property reader refuses the hyphenated
+    names, so this is a plain Properties.Get."""
+    owner = bus_owner(LOCKDOWN_BACKEND)
+    lockdown = {}
+    for key in ("disable-camera", "disable-microphone"):
+        reply = call("busctl", "--user", "call", LOCKDOWN_BACKEND, "/org/freedesktop/portal/desktop",
+                     "org.freedesktop.DBus.Properties", "Get", "ss", "org.freedesktop.impl.portal.Lockdown", key,
+                     user=True, check=False) if owner else ""
+        lockdown[key] = {"v b true": True, "v b false": False}.get(reply)
+    return {"boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "settings": {key: privacy_get(key) for key in PRIVACY_PERSIST_KEYS},
+            "backend": os.path.basename(os.readlink(f"/proc/{owner[1]}/exe")) if owner else None,
+            "lockdown": lockdown}
+
+
+def privacy_persist_set(*pairs):
+    """Store KEY=VALUE for the persistence gate's keys only."""
+    values = dict(pair.split("=", 1) for pair in pairs)
+    if not values or not set(values) <= set(PRIVACY_PERSIST_KEYS):
+        raise ValueError("privacy-persist-set takes the gate's own keys")
+    for key, value in values.items():
+        privacy_set(key, value)
+    return {"stored": values}
+
+
 def power_button_chassis(mode):
     saved = json.loads(POWER_BUTTON_STATE.read_text())
     machine_info = pathlib.Path("/etc/machine-info")
@@ -1456,20 +1628,24 @@ def await_fixture(predicate, timeout, what):
         time.sleep(0.1)
 
 
-def usbguard_action(action, *arguments):
-    """One V-USB-PROTECTION operation. A failed command reports itself and
-    its stderr, which the guest agent's exit status alone would lose; none
-    of these commands sees a credential."""
+def fixture_action(action, *arguments):
+    """One V-USB-PROTECTION, V-RETENTION or V-PRIVACY-PERSIST operation. A
+    failed command reports itself and its stderr, which the guest agent's exit
+    status alone would lose; none of these commands sees a credential."""
     try:
-        return USBGUARD_ACTIONS[action](*arguments)
+        return FIXTURE_ACTIONS[action](*arguments)
     except subprocess.CalledProcessError as error:
-        return {"usbguard_error": f"{' '.join(error.cmd[-4:])} exited {error.returncode}: {error.stderr.strip()[-600:]}"}
+        return {"fixture_error": f"{' '.join(error.cmd[-4:])} exited {error.returncode}: {error.stderr.strip()[-600:]}"}
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
-        return {"usbguard_error": f"{type(error).__name__}: {error}"[:800]}
+        return {"fixture_error": f"{type(error).__name__}: {error}"[:800]}
 
 
-USBGUARD_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguard_observe,
-                    "usbguard-protection": usbguard_protection, "usbguard-stop": usbguard_stop}
+FIXTURE_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguard_observe,
+                   "usbguard-protection": usbguard_protection, "usbguard-stop": usbguard_stop,
+                   "retention-start": retention_start, "retention-plugin": retention_plugin,
+                   "retention-observe": retention_observe, "retention-empty": retention_empty,
+                   "retention-stop": retention_stop,
+                   "privacy-persist-observe": privacy_persist_observe, "privacy-persist-set": privacy_persist_set}
 
 
 def solid_png(size, rgb):
@@ -4199,8 +4375,8 @@ print(json.dumps(result))
             "--compositor-pid",str(compositor["pid"]),"--compositor-start",str(compositor["start_ticks"]),
             "--session-id",original["session"]["Id"],user=True))
         result["original_session_inventory"]=original
-    elif action in USBGUARD_ACTIONS:
-        result = usbguard_action(action, *sys.argv[2:])
+    elif action in FIXTURE_ACTIONS:
+        result = fixture_action(action, *sys.argv[2:])
     elif action == "gsd-plugins":
         result = gsd_plugins()
     elif action == "datetime":

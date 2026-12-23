@@ -48,6 +48,9 @@
 #   - usbguard, installed but never enabled: the image does not ship it, and
 #     only V-USB-PROTECTION (scripts/lib/vm_usb_protection.py) starts it, then
 #     stops it, to prove gsd's usb-protection plugin for users who install it;
+#   - tuna-vm-retention-tick.so, a preload that shortens one hourly timer; only
+#     V-RETENTION (scripts/lib/vm_retention.py) loads it, through a runtime
+#     drop-in on gsd-housekeeping's unit that it removes again;
 #   - the image's updaters masked: uupd's daily 04:00 timer ran a failing
 #     update in the guest and its critical banner broke the gates
 #     (marlin-vm run 46218930518). The lane tests Tuna Desktop, not the
@@ -64,6 +67,7 @@ COPY packaging/marlin/vm-lane/tuna-vm-constraints-build /build/tuna-vm-constrain
 COPY packaging/marlin/vm-lane/tuna-vm-sandbox-client.c /build/tuna-vm-sandbox-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-flatpak-build /build/tuna-vm-flatpak-build
 COPY scripts/lib/tuna-service-identity-probe.c /build/tuna-service-identity-probe.c
+COPY packaging/marlin/vm-lane/tuna-vm-retention-tick.c /build/tuna-vm-retention-tick.c
 RUN pacman -S --needed --noconfirm gcc pkgconf wayland wayland-protocols flatpak ostree \
     && TUNA_CI_ONLY=1 /build/tuna-vm-constraints-build \
     && TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build
@@ -71,6 +75,7 @@ RUN pacman -S --needed --noconfirm gcc pkgconf wayland wayland-protocols flatpak
 FROM ${BASE_IMAGE}
 COPY --from=constraint-builder /usr/libexec/tuna-vm-constraints /usr/libexec/tuna-vm-constraints
 COPY --from=constraint-builder /usr/libexec/tuna-vm-identity-probe.so /usr/libexec/tuna-vm-identity-probe.so
+COPY --from=constraint-builder /usr/libexec/tuna-vm-retention-tick.so /usr/libexec/tuna-vm-retention-tick.so
 COPY --from=constraint-builder /usr/share/tuna-vm-constraints /usr/share/tuna-vm-constraints
 # V-PICKER / V-INTROSPECT fixtures: GTK file-chooser callers, the Introspect
 # ScreenSize subscriber, the root probe, and the sandbox client with its
