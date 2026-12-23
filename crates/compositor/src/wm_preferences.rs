@@ -62,6 +62,8 @@ const KEY_STRUT_TOP: &str = "strut-top";
 const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_SELECTION_BORDER_SIZE: &str = "selection-border-size";
+const KEY_SELECTION_BORDER_RADIUS: &str = "selection-border-radius";
 const KEY_FOCUS_RING_WIDTH: &str = "focus-ring-width";
 const KEY_FOCUS_RING_ACTIVE_COLOR: &str = "focus-ring-active-color";
 const KEY_FOCUS_RING_INACTIVE_COLOR: &str = "focus-ring-inactive-color";
@@ -156,11 +158,28 @@ impl From<&RawFocusRing> for crate::windows::FocusRing {
     }
 }
 
+/// `org.tuna.shell.strip selection-border-*` as read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RawSelectionStyle {
+    /// `selection-border-size`.
+    pub(crate) size: i32,
+    /// `selection-border-radius`.
+    pub(crate) radius: i32,
+}
+
+impl From<&RawSelectionStyle> for crate::windows::SelectionStyle {
+    fn from(raw: &RawSelectionStyle) -> Self {
+        Self::from_keys(raw.size, raw.radius)
+    }
+}
+
 /// `org.tuna.shell.strip` as read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RawStripSettings {
     /// `focus-indicator`'s nick.
     pub(crate) focus_indicator: String,
+    /// The `selection-border-*` keys; `None` when the schema lacks them.
+    pub(crate) selection_style: Option<RawSelectionStyle>,
     /// The `focus-ring-*` keys; `None` when the schema lacks them.
     pub(crate) focus_ring: Option<RawFocusRing>,
     /// `touchpad-swipe`'s nick; `None` when the schema lacks the key.
@@ -624,6 +643,8 @@ struct GioReader {
     layout: Option<gio::Settings>,
     /// `org.tuna.shell.strip`, when installed with `focus-indicator`.
     strip: Option<gio::Settings>,
+    /// Whether `strip` has the `selection-border-*` keys (integers).
+    selection_style: bool,
     /// Whether `strip` has the `focus-ring-*` keys (an integer, strings).
     focus_ring: bool,
     /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
@@ -793,6 +814,16 @@ impl GioReader {
         self.strip = strip
             .filter(|schema| schema_matches(schema, &[(KEY_FOCUS_INDICATOR, "s")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
+        self.selection_style = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_SELECTION_BORDER_SIZE, "i"),
+                        (KEY_SELECTION_BORDER_RADIUS, "i"),
+                    ],
+                )
+            });
         self.focus_ring = self.strip.is_some()
             && strip.is_some_and(|schema| {
                 schema_matches(
@@ -904,6 +935,7 @@ impl GioReader {
             wayland,
             layout: None,
             strip: None,
+            selection_style: false,
             focus_ring: false,
             touchpad_swipe: false,
             strip_swipe_fingers: false,
@@ -1054,6 +1086,15 @@ impl NativeReader for GioReader {
                     .value(KEY_FOCUS_INDICATOR)
                     .get::<String>()
                     .ok_or_else(error)?,
+                selection_style: if self.selection_style {
+                    let pixels = |key| strip.value(key).get::<i32>().ok_or_else(error);
+                    Some(RawSelectionStyle {
+                        size: pixels(KEY_SELECTION_BORDER_SIZE)?,
+                        radius: pixels(KEY_SELECTION_BORDER_RADIUS)?,
+                    })
+                } else {
+                    None
+                },
                 focus_ring: if self.focus_ring {
                     let color = |key| strip.value(key).get::<String>().ok_or_else(error);
                     Some(RawFocusRing {
@@ -1625,8 +1666,10 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 25] = [
+        const CHANGES: [(&str, &str); 27] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
+            (KEY_SELECTION_BORDER_SIZE, "14"),
+            (KEY_SELECTION_BORDER_RADIUS, "0"),
             (KEY_FOCUS_RING_WIDTH, "8"),
             (KEY_FOCUS_RING_ACTIVE_COLOR, "'#ff0000'"),
             (KEY_FOCUS_RING_INACTIVE_COLOR, "'#00ff00'"),
@@ -1699,6 +1742,16 @@ mod tests {
             before = after;
         }
         let last = before.unwrap();
+        // The selection's size and radius each read their own key.
+        assert_eq!(
+            last.selection_style
+                .as_ref()
+                .map(crate::windows::SelectionStyle::from),
+            Some(crate::windows::SelectionStyle {
+                size: 14,
+                radius: 0,
+            })
+        );
         // Each part of the ring reads its own key.
         assert_eq!(
             last.focus_ring

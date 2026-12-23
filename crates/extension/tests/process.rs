@@ -125,6 +125,20 @@ fn sample_runs_reacts_and_exits_on_shutdown() {
         }
         other => panic!("{other:?}"),
     }
+    // Its switch row reports, and the answer moves the switch and the bar.
+    let row = |h: &Harness, id: &str| {
+        let toggle = serde_json::to_value(h.session.contribution("toggle").unwrap()).unwrap();
+        let rows = toggle["Toggle"]["items"].as_array().unwrap().clone();
+        rows.into_iter().find(|r| r["id"] == id).unwrap()
+    };
+    assert_eq!(row(&h, "loud")["checked"], false);
+    assert_eq!(row(&h, "loudness")["fraction"], 0.25);
+    let choose = h.session.menu_item("toggle", "loud", None).unwrap();
+    h.send(&choose);
+    let (_, fault) = h.run(Duration::from_millis(800), Duration::from_secs(60));
+    assert_eq!(fault, None);
+    assert_eq!(row(&h, "loud")["checked"], true);
+    assert_eq!(row(&h, "loudness")["fraction"], 1.0);
     // Shutdown: the process exits by itself.
     h.send(&Event::Shutdown);
     let deadline = Instant::now() + Duration::from_secs(5);

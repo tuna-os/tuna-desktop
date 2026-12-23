@@ -58,6 +58,7 @@ pub struct Extension {
     frames: FrameReader,
     sender: Sender,
     granted: Vec<Capability>,
+    features: Vec<String>,
 }
 
 impl Extension {
@@ -89,10 +90,16 @@ impl Extension {
             frames: FrameReader::new(),
             sender,
             granted: Vec::new(),
+            features: Vec::new(),
         };
         ext.reader.set_read_timeout(Some(Duration::from_secs(10)))?;
         match ext.read_event()? {
-            Some(Event::Welcome { granted, .. }) => ext.granted = granted,
+            Some(Event::Welcome {
+                granted, features, ..
+            }) => {
+                ext.granted = granted;
+                ext.features = features;
+            }
             Some(other) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -113,6 +120,12 @@ impl Extension {
     /// Whether `cap` is granted (the shell refuses the rest).
     pub fn granted(&self, cap: Capability) -> bool {
         self.granted.contains(&cap)
+    }
+
+    /// Whether the shell draws the API 1 addition `feature`, such as
+    /// [`FEATURE_MENU_ITEM_KINDS`](crate::protocol::FEATURE_MENU_ITEM_KINDS).
+    pub fn has_feature(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
     }
 
     pub fn send(&self, request: &Request) -> io::Result<()> {
@@ -202,7 +215,7 @@ mod tests {
     use super::*;
     use crate::broker::{Outcome, Session};
     use crate::manifest::Manifest;
-    use crate::protocol::FrameReader;
+    use crate::protocol::{FrameReader, FEATURE_MENU_ITEM_KINDS};
     use std::collections::BTreeSet;
     use std::path::Path;
 
@@ -240,6 +253,8 @@ mod tests {
         let mut ext = Extension::over(ext, "org.example.Sdk").unwrap();
         assert!(ext.granted(Capability::AddIndicator));
         assert!(!ext.granted(Capability::SendNotification));
+        assert!(ext.has_feature(FEATURE_MENU_ITEM_KINDS));
+        assert!(!ext.has_feature("window-borders"));
         ext.send(&Request::SetIndicator {
             key: "cell".into(),
             icon: "face-smile-symbolic".into(),
@@ -273,6 +288,7 @@ mod tests {
                 &Event::Welcome {
                     api: API_VERSION,
                     granted: vec![],
+                    features: vec![],
                 },
             )
             .unwrap();
@@ -309,6 +325,7 @@ mod tests {
                 &Event::Welcome {
                     api: API_VERSION,
                     granted: vec![],
+                    features: vec![],
                 },
             )
             .unwrap();

@@ -329,15 +329,16 @@ This matches Mutter 51's initial-focus path:
 and [drag focus sends the destination its offer while restricting source-less drags to the origin client](https://github.com/GNOME/mutter/blob/51.0/src/wayland/meta-wayland-data-device.c#L337-L397).
 
 `scripts/tuna-gtk-shell-proof --app-menu-only --artifacts DIR` runs
-G-FAVORITES-IMPORT, G-APP-MENU, G-APP-MENU-FLATPAK, G-UPDATES, G-DASH-PIN-DND
-and G-FAVORITES-LIVE (#1182, #1183, #1708, #1713): the old `tuna-shell/favorites.json` pins, seeded before the shell
+G-FAVORITES-IMPORT, G-APP-MENU, G-SCROLL-NEW-WINDOW, G-APP-MENU-FLATPAK,
+G-UPDATES, G-DASH-PIN-DND and G-FAVORITES-LIVE (#1182, #1183, #1708, #1713, #2019): the old `tuna-shell/favorites.json` pins, seeded before the shell
 starts with `favorite-apps` unset, imported once into the key and shown in the
 dash; the app-icon
 menu from a right click, a long press and Shift+F10 or Menu (rows pressed
 through AT-SPI, GPU rows from a switcheroo-control stub on the private system
 bus, App Details from a GNOME Software stub), pinning by dragging from the
-grid, reordering and unpinning on Show Apps with real pointer drags, and
-`gsettings set favorite-apps` reaching the dash without a restart.
+grid, reordering and unpinning on Show Apps with real pointer drags,
+`gsettings set favorite-apps` reaching the dash without a restart, and
+Super+Return opening one window of the focused app in scroll mode only.
 
 The GTK proof's focused slices (`--*-only`) run one at a time. A new slice
 adds its usage line above `# end of --help` in the script's header (`--help`
@@ -580,7 +581,11 @@ sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
 `sigma` 30 blurs with radius 60). G-BLUR-APPS-PIPELINE gives the
 applications part a half-red pipeline of its own, live: red leads green by
 more than 60 behind the window, and by under 10 before it and with a
-pipeline that does not exist.
+pipeline that does not exist. G-BLUR-APPS-REFRACTION gives it a pipeline of
+refraction alone and raises its strength from 0 to 1, live: the 12 pixels
+inside the window's left edge at mid-height change by more than 40 grey
+levels on average, its centre (60 px or more from every edge) by under 4,
+and the stripes stay sharp.
 
 `scripts/tuna-gtk-shell-proof --color-filter-only --artifacts DIR` maps a
 window of three bands (red, green, blue) and reads them back from the
@@ -2421,11 +2426,11 @@ after the lane merges what they wrote:
 - `gtk-shell-shard` 1 to 4 each start their own nested session and run one
   part of `scripts/tuna-gtk-shell-proof` (`--shard N` sources
   `scripts/lib/tuna-gtk-shell-proof-part-1.sh` to `-part-4.sh` alone);
-  shard 5 runs no part. The
-  job's other steps (the slices, the native and standalone proofs, the
-  Python suites) are spread over the five so each takes about the same
-  time. The `gtk-shell` job downloads the five `gtk-shell-shard-N`
-  artifacts, merges them into one `gtk-shell` artifact laid out as the
+  shard 5 runs no part. A failed gate is also reported as a GitHub error
+  annotation titled with the gate id. The job's other steps (the slices, the
+  native and standalone proofs, the Python suites) are spread over the five
+  so each takes about the same time. The `gtk-shell` job downloads the five
+  `gtk-shell-shard-N` artifacts, merges them into one `gtk-shell` artifact laid out as the
   single job's was, seals the walkthrough and exposes the same
   `proof_artifact_id`, so `parity-ledger` and `docs-shots` read it
   unchanged. It also builds the admitted GTK test executable

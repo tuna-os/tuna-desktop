@@ -41,6 +41,9 @@ pub enum Action {
     SwitchToApplication(u8),
     /// Open a new window of the nth dash app.
     OpenNewWindow(u8),
+    /// Open another window of the focused app (PaperWM's `new-window`,
+    /// Super+Return, #2019); bound only in scroll mode.
+    NewWindowOfFocusedApp,
     ShowScreenshotUi,
     /// The screenshot UI in screencast mode, or the recording stopped.
     ShowScreenRecordingUi,
@@ -768,6 +771,8 @@ impl Action {
             Action::ToggleMagnifier | Action::ToggleScreenReader => {
                 tuna_shell_control::GRAB_IGNORE_AUTOREPEAT
             }
+            // Holding the chord opens one window.
+            Action::NewWindowOfFocusedApp => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
             // META_KEY_BINDING_IGNORE_AUTOREPEAT in mutter 51's
             // keybindings.c: holding the chord acts once.
             Action::Window(
@@ -848,6 +853,45 @@ pub fn bindings(
         .filter(|binding| !taken.contains(&binding.accelerator.to_ascii_lowercase()))
         .chain(clipboard)
         .collect()
+}
+
+/// The shell's bindings that exist only in scroll mode: PaperWM's
+/// `new-window` on Super+Return.
+pub fn scroll_bindings(scrolling: bool) -> Vec<Binding> {
+    let action = Action::NewWindowOfFocusedApp;
+    scrolling
+        .then(|| Binding {
+            action,
+            accelerator: "<Super>Return".to_owned(),
+            modes: MODE_NORMAL,
+            flags: action.grab_flags(),
+        })
+        .into_iter()
+        .collect()
+}
+
+/// Add [`scroll_bindings`] to `list`. While they are active they win over
+/// any other binding of the same accelerator, as the clipboard chord does
+/// in [`bindings`].
+pub fn add_scroll_bindings(list: &mut Vec<Binding>, scrolling: bool) {
+    let ours = scroll_bindings(scrolling);
+    list.retain(|binding| {
+        !ours
+            .iter()
+            .any(|own| own.accelerator.eq_ignore_ascii_case(&binding.accelerator))
+    });
+    list.extend(ours);
+}
+
+/// The app [`Action::NewWindowOfFocusedApp`] opens a window of: the
+/// focused window's, unless no desktop file claims it or it has a single
+/// main window.
+pub fn new_window_app<'a>(
+    apps: &'a tuna_shell_host::apps::AppProvider,
+    focused_app_id: Option<&str>,
+) -> Option<&'a tuna_shell_host::apps::AppEntry> {
+    crate::providers::provider_app(apps, focused_app_id?)
+        .filter(|entry| entry.can_open_new_window())
 }
 
 /// Whether a fired binding runs while Ctrl+Alt+Tab holds the bar's
@@ -1432,6 +1476,71 @@ mod tests {
             }
         }
         assert!(checked > 100, "{checked}");
+    }
+
+    #[test]
+    fn super_return_opens_a_new_window_in_scroll_mode_only() {
+        assert!(scroll_bindings(false).is_empty());
+        let on = scroll_bindings(true);
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].action, Action::NewWindowOfFocusedApp);
+        assert_eq!(on[0].accelerator, "<Super>Return");
+        assert_eq!(on[0].modes, MODE_NORMAL);
+        assert_eq!(on[0].flags, tuna_shell_control::GRAB_IGNORE_AUTOREPEAT);
+        assert!(crate::shell_dbus::parse_accelerator(&on[0].accelerator).is_some());
+    }
+
+    #[test]
+    fn scroll_mode_takes_super_return_from_other_bindings() {
+        let other = |accelerator: &str| Binding {
+            action: Action::RunDialog,
+            accelerator: accelerator.to_owned(),
+            modes: MODE_NORMAL,
+            flags: 0,
+        };
+        let before = vec![other("<super>return"), other("<Alt>F2")];
+        let mut list = before.clone();
+        add_scroll_bindings(&mut list, false);
+        assert_eq!(list, before);
+        add_scroll_bindings(&mut list, true);
+        let bound: Vec<_> = list
+            .iter()
+            .map(|b| (b.action, b.accelerator.as_str()))
+            .collect();
+        assert_eq!(
+            bound,
+            [
+                (Action::RunDialog, "<Alt>F2"),
+                (Action::NewWindowOfFocusedApp, "<Super>Return"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_window_needs_a_focused_app_that_can_open_one() {
+        let entry = |app_id: &str, single_main_window| tuna_shell_host::apps::AppEntry {
+            app_id: app_id.to_owned(),
+            name: app_id.to_owned(),
+            generic_name: None,
+            keywords: Vec::new(),
+            argv: Vec::new(),
+            icon: None,
+            categories: Vec::new(),
+            new_window: tuna_shell_host::apps::NewWindow {
+                single_main_window,
+                action_argv: None,
+            },
+            terminal: false,
+        };
+        let apps = tuna_shell_host::apps::AppProvider::new(vec![
+            entry("org.example.Many", None),
+            entry("org.example.Solo", Some(true)),
+        ]);
+        let opens = |app_id| new_window_app(&apps, app_id).map(|e| e.app_id.as_str());
+        assert_eq!(opens(Some("org.example.Many")), Some("org.example.Many"));
+        assert_eq!(opens(Some("org.example.Solo")), None);
+        assert_eq!(opens(Some("org.example.Missing")), None);
+        assert_eq!(opens(None), None);
     }
 
     #[test]
