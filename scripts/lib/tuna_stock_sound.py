@@ -51,6 +51,14 @@ def slider_percent(volumes):
     return max(volumes) ** (1 / 3) * 100
 
 
+def same_balance(left, right, tolerance=.02):
+    """Whether two stereo readings have the same left/right ratio, on the
+    cubic scale the sliders use; silence has none."""
+    if min(len(left), len(right)) != 2 or len(left) != len(right) or min(*left, *right) <= 0:
+        return False
+    return abs((left[0] / left[1]) ** (1 / 3) - (right[0] / right[1]) ** (1 / 3)) <= tolerance
+
+
 def same_volumes(left, right, tolerance=1e-4):
     """Whether two readings agree on every channel (or on the absence)."""
     if left is None or right is None:

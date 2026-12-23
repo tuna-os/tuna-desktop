@@ -316,6 +316,67 @@ impl AudioState {
         snapshot
     }
 
+    /// The `pw-cli` arguments that put the default sink (or source) at
+    /// `percent` and keep its balance: every channel is scaled by the same
+    /// factor and the loudest lands on the level, as libgvc does with
+    /// `pa_cvolume_scale` (`wpctl set-volume` writes one level to all of
+    /// them). None when there is no balance to keep.
+    pub fn balanced_volume_write(&self, output: bool, percent: f64) -> Option<[String; 4]> {
+        let (key, class) = if output {
+            ("default.audio.sink", "Audio/Sink")
+        } else {
+            ("default.audio.source", "Audio/Source")
+        };
+        let name = self.default_name(key)?;
+        let (id, node) = self.objects.iter().find(|(_, object)| {
+            let props = &object["info"]["props"];
+            props["media.class"] == class && props["node.name"] == name
+        })?;
+        let old: Vec<f64> = node["info"]["params"]["Props"][0]["channelVolumes"]
+            .as_array()?
+            .iter()
+            .map(Value::as_f64)
+            .collect::<Option<_>>()?;
+        let loudest = old.iter().copied().reduce(f64::max)?;
+        let quietest = old.iter().copied().reduce(f64::min)?;
+        // Below a thousandth is rounding, not a balance.
+        if loudest <= 0.0 || loudest - quietest <= loudest * 1e-3 {
+            return None;
+        }
+        // PipeWire's channel volumes are linear, the slider's level cubic.
+        let scale = (percent.max(0.0) / 100.0).powi(3) / loudest;
+        let channels = old
+            .iter()
+            .map(|volume| format!("{:.12}", volume * scale))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let props = format!("{{ channelVolumes: [ {channels} ] }}");
+        // A device with a route owns its nodes' volumes and restores them.
+        let node_props = &node["info"]["props"];
+        let route = number(&node_props["device.id"])
+            .zip(number(&node_props["card.profile.device"]))
+            .and_then(|(device, profile_device)| {
+                let routes = &self.objects.get(&device)?["info"]["params"]["Route"];
+                let index = routes
+                    .as_array()?
+                    .iter()
+                    .find(|route| number(&route["device"]) == Some(profile_device))
+                    .and_then(|route| number(&route["index"]))?;
+                Some((device, index, profile_device))
+            });
+        let (target, param, value) = match route {
+            Some((device, index, profile_device)) => (
+                device,
+                "Route",
+                format!(
+                    "{{ index: {index}, device: {profile_device}, props: {props}, save: true }}"
+                ),
+            ),
+            None => (*id, "Props", props),
+        };
+        Some(["set-param".into(), target.to_string(), param.into(), value])
+    }
+
     /// Ports of one sink or source node: one entry per available route of
     /// its device in `direction`, or the bare node when it has none.
     fn ports(
@@ -453,6 +514,102 @@ mod tests {
             let (percent, _) = node_level(&node).unwrap();
             assert!((percent - 70.0).abs() < 0.000001, "{channels}: {percent}");
         }
+    }
+
+    /// A default sink (48) and source (49) with these channel volumes; the
+    /// sink belongs to device 40, whose active routes are `routes`.
+    fn mixer(sink: Value, source: Value, routes: Value) -> AudioState {
+        let mut state = AudioState::default();
+        feed(
+            &mut state,
+            json!([
+                {"id":20,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[
+                    {"subject":0,"key":"default.audio.sink","value":{"name":"main"}},
+                    {"subject":0,"key":"default.audio.source","value":{"name":"mic"}}]},
+                {"id":40,"info":{"props":{},"params":{"Route":routes}}},
+                {"id":47,"info":{"props":{"media.class":"Audio/Sink","node.name":"other"},"params":{"Props":[{"channelVolumes":[0.9,0.1]}]}}},
+                {"id":48,"info":{"props":{"media.class":"Audio/Sink","node.name":"main","device.id":"40","card.profile.device":7},"params":{"Props":[{"channelVolumes":sink}]}}},
+                {"id":49,"info":{"props":{"media.class":"Audio/Source","node.name":"mic"},"params":{"Props":[{"channelVolumes":source}]}}}
+            ]),
+        );
+        state
+    }
+    fn written(write: &[String; 4]) -> Vec<f64> {
+        let (_, list) = write[3].split_once("channelVolumes: [ ").unwrap();
+        let (list, _) = list.split_once(" ]").unwrap();
+        list.split(", ").map(|v| v.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_volume_write_keeps_the_balance_of_an_unbalanced_sink() {
+        for old in [[0.117649_f64, 0.343], [0.343, 0.117649]] {
+            let state = mixer(json!(old), json!([0.1]), json!([]));
+            for percent in [1.0, 35.0, 70.0, 100.0, 150.0] {
+                let new = written(&state.balanced_volume_write(true, percent).unwrap());
+                let level = new[0].max(new[1]).cbrt() * 100.0;
+                assert!((level - percent).abs() < 0.001, "{percent}: {new:?}");
+                let ratio = (new[0] / new[1]).cbrt();
+                let kept = (old[0] / old[1]).cbrt();
+                assert!((ratio - kept).abs() < 0.0001, "{percent}: {new:?}");
+            }
+            let silent = state.balanced_volume_write(true, 0.0).unwrap();
+            assert_eq!(written(&silent), [0.0, 0.0]);
+        }
+    }
+
+    #[test]
+    fn balanced_mono_and_silent_nodes_have_no_balance_to_keep() {
+        for channels in [
+            json!([0.343, 0.343]),
+            json!([0.343, 0.34299]),
+            json!([0.343]),
+            json!([0.0, 0.0]),
+            json!([]),
+            json!(null),
+        ] {
+            let state = mixer(channels.clone(), channels.clone(), json!([]));
+            assert_eq!(state.balanced_volume_write(true, 50.0), None, "{channels}");
+            assert_eq!(state.balanced_volume_write(false, 50.0), None, "{channels}");
+        }
+        assert_eq!(
+            AudioState::default().balanced_volume_write(true, 50.0),
+            None
+        );
+    }
+
+    #[test]
+    fn a_balanced_write_targets_the_active_route_else_the_node() {
+        let volumes = "channelVolumes: [ 0.125000000000, 0.031250000000 ]";
+        let write = |routes| {
+            mixer(json!([0.8, 0.2]), json!([0.1]), routes)
+                .balanced_volume_write(true, 50.0)
+                .unwrap()
+        };
+        let routes = json!([{"index":3,"device":1},{"index":5,"device":7}]);
+        assert_eq!(
+            write(routes),
+            [
+                "set-param",
+                "40",
+                "Route",
+                &format!("{{ index: 5, device: 7, props: {{ {volumes} }}, save: true }}"),
+            ]
+        );
+        // No active route for this node's profile device.
+        for routes in [json!([]), json!([{"index":3,"device":1}])] {
+            assert_eq!(
+                write(routes),
+                ["set-param", "48", "Props", &format!("{{ {volumes} }}")]
+            );
+        }
+    }
+
+    #[test]
+    fn a_microphone_write_targets_the_default_source() {
+        let state = mixer(json!([0.8, 0.2]), json!([0.2, 0.4]), json!([]));
+        let write = state.balanced_volume_write(false, 50.0).unwrap();
+        assert_eq!(write[1..3], ["49", "Props"]);
+        assert_eq!(written(&write), [0.0625, 0.125]);
     }
 
     fn feed(state: &mut AudioState, mut value: Value) {

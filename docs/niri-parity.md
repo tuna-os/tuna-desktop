@@ -11,13 +11,19 @@ the choice is kept across logins;
 `gsettings set org.tuna.shell.wm layout-mode scrolling` works too. The mode applies to the whole session, not to one workspace.
 
 The focused column is marked as PaperWM marks it: a translucent rounded
-rectangle in the accent colour, 10px outside the window and behind it,
-with a soft edge. It springs to a newly focused column, jumps under
+rectangle in the accent colour, 10px outside the window by default and
+behind it, with a soft edge. It springs to a newly focused column, jumps under
 reduced motion and turns opaque under high contrast. Columns keep
 libadwaita's rounded corners and shadows, as niri's default
 configuration does (no tiled states, unlike `prefer-no-csd`).
 `org.tuna.shell.strip focus-indicator` picks `paperwm` (the default),
 `ring` (niri's focus ring) or `none` (#1497).
+
+The selection takes PaperWM's size and corner radius from the same
+schema, live: `selection-border-size` (10 logical pixels; 0 draws none)
+and `selection-border-radius`, the radius of all four outer corners in
+logical pixels (0 is square; -1, the default, keeps them concentric with
+the window's 15px corners).
 
 The ring takes niri's `focus-ring` options from the same schema, live:
 `focus-ring-width` (4 logical pixels; 0 draws none) and, as `#rrggbb`,
@@ -26,7 +32,7 @@ The ring takes niri's `focus-ring` options from the same schema, live:
 `focus-ring-urgent-color` (`#9b0000`, while the focused window asks for
 attention). As in niri, the ring marks only the focused column, so other
 urgent windows get none. niri's `border` and gradients, and PaperWM's
-selection size and corner radius, have no setting yet
+separate top and bottom selection radii, have no setting yet
 ([#2027](https://github.com/tuna-os/tuna-desktop/issues/2027)).
 
 In the strip:
@@ -49,6 +55,7 @@ In the strip:
 | Super+Ctrl+Up / Super+Ctrl+Down | Move the window within its column |
 | Super+Ctrl+Shift+F | Windowed fullscreen: the app is told it is fullscreen while its window stays the same column, for sharing a presentation or video (niri `toggle-windowed-fullscreen`); again, the app leaving fullscreen, the window becoming a dialog or leaving scroll mode ends it |
 | Super+Shift+F | Fullscreen |
+| Super+Return | Open another window of the focused app (PaperWM `new-window`); nothing for an app with a single main window or no desktop file |
 | Super+Backspace | Close the window |
 | Super+Ctrl+B | Hide the top bar, or show it again (PaperWM); windows keep their place, and the overview and an open top-bar menu still show it |
 | Super+Up / Super+Down | Focus the window above or below in a shared column (with Shift: move it) |
