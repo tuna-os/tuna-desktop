@@ -783,13 +783,15 @@ fn run_gdm_job(
                     continue;
                 }
                 Step::WebLogin(offer) => {
+                    let Ok(expires) = web_login_expiry(Instant::now(), offer.timeout) else {
+                        declined = true;
+                        break 'drive None;
+                    };
                     let web_login = crate::pam_conversation::WebLogin {
                         button: offer.button,
                         url: offer.url,
                         code: offer.code,
-                        expires: (offer.timeout > 0)
-                            .then(|| Instant::now().checked_add(Duration::from_secs(offer.timeout)))
-                            .flatten(),
+                        expires,
                     };
                     let done = job.relay.as_mut().is_some_and(|relay| {
                         relay
@@ -867,6 +869,19 @@ fn run_gdm_job(
     true
 }
 
+/// When a web login offered at `now` with SSSD's `timeout` (seconds, 0 for
+/// no limit) can no longer be answered. A limit the clock cannot hold is an
+/// error, never no limit: the offer is then not made.
+fn web_login_expiry(now: Instant, timeout: u64) -> Result<Option<Instant>, ()> {
+    match timeout {
+        0 => Ok(None),
+        seconds => now
+            .checked_add(Duration::from_secs(seconds))
+            .map(Some)
+            .ok_or(()),
+    }
+}
+
 fn supported_messages(
     messages: &[crate::pam_helper::Message],
     secret: bool,
@@ -901,6 +916,16 @@ fn supported_styles(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_web_login_timeout_the_clock_cannot_hold_is_no_unlimited_offer() {
+        let now = Instant::now();
+        assert_eq!(web_login_expiry(now, 0), Ok(None));
+        assert_eq!(
+            web_login_expiry(now, 300),
+            Ok(Some(now + Duration::from_secs(300)))
+        );
+        assert_eq!(web_login_expiry(now, u64::MAX), Err(()));
+    }
     #[test]
     fn owned_reply_wake_observes_publication_disconnect_and_no_idle_spin() {
         let (notice, source) = crate::wake::Wake::new().unwrap();

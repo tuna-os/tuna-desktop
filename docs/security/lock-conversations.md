@@ -109,7 +109,10 @@ helper for it, and nothing in `share/pam.d` changes.
 - **Timeout.** After SSSD's `timeout` the offer cannot be answered, which the
   runtime and the backend each check. The shell is told `Unavailable`: it starts
   over if web login is on screen, and otherwise drops the choice until the next
-  begin.
+  begin. Only an absent, null or zero `timeout` means no limit of SSSD's (the
+  relay's own inactivity and total bounds still hold). One that is no whole
+  number of seconds, or that the clock cannot hold, makes the web login
+  `Unavailable`; it is never read as no limit.
 - **Privacy.** The URL, code and JSON never reach a log or `TUNA_LOCK_TRACE`:
   the types that carry them have no or a redacted `Debug`, and the shell does
   not trace the text of web login's messages. The lock screen shows the URL as
@@ -413,7 +416,8 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   `a_web_login_unlocks_only_once_it_was_approved`;
   `a_cancelled_expired_or_stale_web_login_stays_locked`;
   `an_unavailable_web_login_leaves_the_password_alone` (no `Cancel`, no second
-  begin); `an_abandoned_web_login_begins_again_after_gdms_reset`;
+  begin, an unusable `timeout` among the cases);
+  `an_abandoned_web_login_begins_again_after_gdms_reset`;
   `web_login_needs_the_setting_and_gdm`;
   `a_json_request_on_another_service_fails_its_conversation`. The runtime's own
   check is `a_web_login_takes_only_done_for_its_own_offer_in_time`.

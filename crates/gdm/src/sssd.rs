@@ -67,6 +67,9 @@ pub struct Switchable {
     pub uri: Option<String>,
     pub code: Option<String>,
     pub timeout: u64,
+    /// A `timeout` was sent that is no whole number of seconds; `timeout`
+    /// is then 0, which alone would read as no limit.
+    pub timeout_unreadable: bool,
     /// Never SSSD's: a client marks a mechanism whose `timeout` passed.
     pub needs_refresh: bool,
     pub key_connected: bool,
@@ -149,6 +152,8 @@ pub fn parse_selection(json: &str) -> Option<(Vec<Switchable>, Vec<String>)> {
                         .collect()
                 })
                 .unwrap_or_default();
+            let timeout = m.get("timeout").filter(|t| !t.is_null());
+            let seconds = timeout.and_then(Value::as_u64);
             Some(Switchable {
                 id: id.clone(),
                 role,
@@ -159,7 +164,8 @@ pub fn parse_selection(json: &str) -> Option<(Vec<Switchable>, Vec<String>)> {
                 link_prompt: text(m, "linkPrompt").filter(|p| !p.is_empty()),
                 uri: text(m, "uri").filter(|u| !u.is_empty()),
                 code: text(m, "code").filter(|c| !c.is_empty()),
-                timeout: m.get("timeout").and_then(Value::as_u64).unwrap_or(0),
+                timeout: seconds.unwrap_or(0),
+                timeout_unreadable: timeout.is_some() && seconds.is_none(),
                 needs_refresh: false,
                 key_connected: m
                     .get("keyConnected")
@@ -217,8 +223,9 @@ impl std::fmt::Debug for WebLogin {
 }
 
 /// The first web login of SSSD's request that can be shown: it has a
-/// message (`linkPrompt`) and an http or https `uri`. `None` for anything
-/// else, an oversized or malformed request too.
+/// message (`linkPrompt`), an http or https `uri` and no `timeout` that
+/// cannot be read. `None` for anything else, an oversized or malformed
+/// request too.
 pub fn web_login(json: &str) -> Option<WebLogin> {
     if json.len() > MAX_REQUEST_LEN {
         return None;
@@ -226,7 +233,7 @@ pub fn web_login(json: &str) -> Option<WebLogin> {
     let (mechanisms, _) = parse_selection(json)?;
     mechanisms
         .into_iter()
-        .filter(|m| m.role == Role::WebLogin)
+        .filter(|m| m.role == Role::WebLogin && !m.timeout_unreadable)
         .find_map(|m| {
             Some(WebLogin {
                 message: m.link_prompt?,
@@ -294,6 +301,24 @@ mod tests {
         }
         let found = web_login(&request(json!({ "eidp": bare }))).unwrap();
         assert_eq!((found.button, found.code, found.timeout), (None, None, 0));
+    }
+
+    /// Only an absent, null or zero `timeout` is no limit: one that cannot
+    /// be read must not become an offer without an end.
+    #[test]
+    fn a_web_login_with_an_unreadable_timeout_is_not_offered() {
+        let with = |timeout: &str| {
+            let json = request(json!({ "eidp": eidp() }));
+            let changed = json.replace("300", timeout);
+            assert_ne!(json, changed);
+            web_login(&changed).map(|found| found.timeout)
+        };
+        for timeout in ["1e30", "18446744073709551616", "-1", "0.5", "\"300\"", "[]"] {
+            assert_eq!(with(timeout), None, "{timeout}");
+        }
+        for (timeout, seconds) in [("null", 0), ("0", 0), ("18446744073709551615", u64::MAX)] {
+            assert_eq!(with(timeout), Some(seconds), "{timeout}");
+        }
     }
 
     #[test]

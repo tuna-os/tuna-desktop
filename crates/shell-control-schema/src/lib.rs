@@ -3991,7 +3991,7 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_90() {
+    fn current_version_is_0_91() {
         assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 91));
         // A 0.90 shell still negotiates; a newer minor does not.
         assert!(ProtocolVersion::new(0, 90).is_compatible_with(&CURRENT_VERSION));

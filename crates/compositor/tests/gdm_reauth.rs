@@ -779,7 +779,7 @@ const WEB_REPLY: &str =
     r#"Reply(gdm-switchable-auth, {"authSelection":{"idp1":{},"status":"Ok"}})"#;
 
 /// SSSD's request with a password and a web login.
-fn web_request(timeout: u64) -> String {
+fn web_request(timeout: impl std::fmt::Display) -> String {
     format!(
         r#"{{"authSelection": {{"mechanisms": {{
             "password": {{"name": "Password", "role": "password", "prompt": "Password"}},
@@ -943,6 +943,11 @@ fn an_unavailable_web_login_leaves_the_password_alone() {
         ("oversized", Some(oversized)),
         ("a long code", Some(unbounded)),
         ("no web address", Some(file)),
+        // A limit that cannot be kept is never taken for no limit.
+        ("a timeout past the clock", Some(web_request(u64::MAX))),
+        ("a timeout past u64", Some(web_request("1e30"))),
+        ("a negative timeout", Some(web_request(-1))),
+        ("a timeout in words", Some(web_request("\"soon\""))),
     ] {
         let web = Web::start(json, true);
         let mut typed = conversation(&web.password, 1);
