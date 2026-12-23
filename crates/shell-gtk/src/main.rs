@@ -121,6 +121,7 @@ mod cli;
 mod clipboard;
 mod clipboard_consent;
 mod close_dialog;
+mod cloud_drives;
 mod compass_windows;
 mod ctrl_alt_tab;
 mod dash_motion;
@@ -2618,6 +2619,29 @@ fn quick_settings_popover(
         icons.caffeine,
         caffeine_menu_ui.section.clone(),
     );
+    // Cloud Drives follows the cloud drive service, and stays hidden
+    // without one (cloud_drives.rs).
+    let cloud_menu_ui = QsMenu::new(cloud_drives::ICON, cloud_drives::TITLE);
+    let cloud_tile = qs_menu_tile(
+        cloud_drives::ICON,
+        cloud_drives::TITLE,
+        None,
+        &cloud_menu_ui,
+    );
+    let cloud_drives = {
+        let popover = popover.clone();
+        cloud_drives::CloudDrives::new(cloud_tile.clone(), &cloud_menu_ui.section, move || {
+            popover.popdown()
+        })
+    };
+    {
+        let cloud_drives = cloud_drives.clone();
+        cloud_menu_ui.revealer.connect_visible_notify(move |r| {
+            if r.is_visible() {
+                cloud_drives.read_folders();
+            }
+        });
+    }
     // Location services: the GeoClue2 agent behind the panel's in-use
     // indicator. GNOME puts the master switch in Settings, not quick
     // settings, so there is no tile: Settings (and the proof) writes
@@ -2715,6 +2739,13 @@ fn quick_settings_popover(
         caffeine::TITLE,
         &caffeine_tile,
         Some(&caffeine_menu_ui),
+    );
+    grid.add(
+        "cloud-drives",
+        "Connectivity",
+        cloud_drives::TITLE,
+        &cloud_tile,
+        Some(&cloud_menu_ui),
     );
     // The update indicator's tile: present only while updates wait, and
     // pressing it opens the store (updates.rs).
@@ -2959,6 +2990,7 @@ fn quick_settings_popover(
     }));
     keyboard.attach();
     airplane.attach();
+    cloud_drives.attach();
     // The toggle and its settings live for the session.
     std::mem::forget(caffeine);
     std::mem::forget(updates);
@@ -3888,6 +3920,8 @@ fn build(app: &adw::Application) {
                 .is_none_or(|c| !c.input_method_actions_allowed())
         })
     });
+    // IBus input sources: their engines' names, and the global engine.
+    input_sources.connect_ibus(&ibus_properties);
     let input = ibus_properties.button.clone();
     // Escape inside a tray popover: the popover's grab delivers the key
     // to the popover, never to our window controller — each tray menu
@@ -4655,7 +4689,8 @@ fn build(app: &adw::Application) {
     };
 
     // GNOME Shell is the session's polkit agent.
-    polkit::start(app.upcast_ref());
+    let polkit_agent = polkit::start(app.upcast_ref());
+    lock_ui.host_polkit(&polkit_agent);
     // GNOME's NetworkManager secret agent (Wi-Fi passwords).
     network_agent::start(app.upcast_ref());
     // GNOME's keyring system prompter (components/keyring.js): password
@@ -5981,6 +6016,7 @@ fn build(app: &adw::Application) {
                 lock_ui.sync_connection_generation(auth_generation);
                 if let Some(locked) = authoritative_lock {
                     lock_ui.sync(locked);
+                    polkit_agent.set_locked(locked);
                     lock_ui.resume_verification();
                 }
                 // GNOME runs automount and autorun only in the `user`

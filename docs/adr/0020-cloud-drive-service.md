@@ -301,12 +301,16 @@ Later slices of #1979:
 - Limits: the pause is kept in memory only, so it ends with the service. And
   `SetPaused(false)` starts no sync, because nothing schedules syncs yet.
 
-**Shell integration (#1978).** Nothing in the shell uses this yet. Later slices,
-in order:
+**Shell integration (#1978).** The Quick Settings tile uses this; items 2 to 4
+are later slices, in order:
 
-1. A "Cloud drives" row in Quick Settings, with Pause/Resume and Open folder.
-   It is hidden while no service owns the bus name or the service lists no
-   folder. Proved in the nested shell against a stub service.
+1. Done: a "Cloud Drives" tile in Quick Settings, with Pause/Resume and Open
+   folder (`crates/shell-gtk/src/cloud_drives.rs`). It is hidden while no service
+   owns the bus name, the service lists no folder or its status is not known, so
+   users do not see it before a service is installed. No signal tells that the
+   folders changed: the tile reads them when the service appears, when its menu
+   opens and, while it knows of none, at each `StatusChanged`. Proved in the
+   nested shell against a stub service.
 2. Notifications for conflicts, with Show conflict, and for errors. Sign in
    again waits for the GOA slice.
 3. Automatic pause on metered connections and in power-saver mode, with an
@@ -416,6 +420,8 @@ For the service itself:
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
   plugin's own functions with PyGObject; only the launcher and the clipboard are
   stand-ins.
+- `scripts/tuna-gtk-shell-proof --cloud-drives-only`: the Quick Settings tile
+  against a stub service, as `G-QS-CLOUD-DRIVES` and `G-QS-CLOUD-DRIVES-ABSENT`.
 - `scripts/tests/test_nautilus_clouddrive.py`: when the menu items show, that
   building the menu calls nothing, refused addresses, and each failure message.
 - `crates/clouddrive/tests/webdav.rs`: the WebDAV engine under a drive, against

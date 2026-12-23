@@ -212,6 +212,9 @@ CODE_OWNED = [
     # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
     # back from a kernel.
     ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
+    # libinput on its own thread, behind the same flag: only D-INPUT-THREAD
+    # runs it on real devices.
+    ("crates/compositor/src/drm/input_thread.rs", ["drm-smoke"]),
     # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
     ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
     # libinput events as owned records and device settings and keyboard LEDs
@@ -430,7 +433,7 @@ OWNED = [
     # gates (#353) and their bell pixel reader.
     ("scripts/lib/tuna-sound-alerts-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
-    # G-EXTENSIONS reads a toned panel icon with it (#1969).
+    # G-EXTENSIONS reads toned icons with it (#1969, #2576).
     ("scripts/lib/tuna-icon-tone.py", ["gtk-shell", "journey"]),
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
@@ -536,6 +539,9 @@ OWNED = [
     ("scripts/tuna-auto-brightness-proof", ["gtk-shell"]),
     # G-MAGSCROLL-* (#1727): magnifier scroll zoom and its write-back.
     ("scripts/tuna-magnifier-scroll-proof", ["gtk-shell"]),
+    # G-CAPEXCL-* (#1725): windows hidden from screen sharing.
+    ("scripts/tuna-capture-exclusion-proof", ["gtk-shell"]),
+    ("scripts/lib/tuna-portal-cast-probe.c", ["gtk-shell"]),
     # G-BATGAUGE-* (#1724): the battery gauge in the top bar and the pill.
     ("scripts/tuna-battery-gauge-proof", ["gtk-shell"]),
     # G-THUNDERBOLT-* (#1208): thunderbolt.js against boltd over umockdev.
@@ -544,6 +550,9 @@ OWNED = [
     # G-STARTUP-ANIM-* (#1452): GNOME 51 runStartupAnimation pixel proof.
     ("scripts/tuna-startup-animation-proof", ["gtk-shell"]),
     ("scripts/lib/startup_anim_proof.py", ["gtk-shell"]),
+    # G-SCREENSHOT-FLASH-* (#492): GNOME 51's Flashspot by nested pixels.
+    ("scripts/tuna-screenshot-flash-proof", ["gtk-shell"]),
+    ("scripts/lib/tuna-screenshot-flash-client.py", ["gtk-shell"]),
     # G-LAUNCHER-* (#1686): launcher placement rule against wp_security_context_v1.
     ("scripts/tuna-launcher-proof", ["gtk-shell"]),
     ("crates/compositor/examples/tuna-launcher-bridge.rs", ["gtk-shell"]),
@@ -611,6 +620,10 @@ OWNED = [
     # G-QS-KBD-BACKLIGHT, P-PN-05) and its gsd-rfkill/gsd-power stand-in.
     ("scripts/lib/tuna-airplane-kbd-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-gsd-rfkill-kbd-stub.py", ["gtk-shell"]),
+    # Sourced by it: the --cloud-drives-only slice (G-QS-CLOUD-DRIVES*,
+    # P-EX-CLOUDDRIVE) and its cloud drive service stand-in.
+    ("scripts/lib/tuna-cloud-drives-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-clouddrive-stub.py", ["gtk-shell"]),
     # Shared by G-PANEL-LAYOUT / G-DASH-FAVORITES-RUNNING and installed V-PANEL-LAYOUT (#1198, #1199).
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell", "marlin-vm"]),
     # G-NIGHT-LIGHT-PIXELS rendered tint and cursor pixel gate. Only gtk-shell
@@ -820,6 +833,8 @@ OWNED = [
     ("tests/a11y/*.txt", [*CORE, "marlin-vm"]),
     # The nested tray proof's stub, also V-TRAY's fixture in the VM images.
     ("scripts/lib/tuna-tray-item-stub.py", ["gtk-shell", "journey", "marlin-vm"]),
+    # The nested G-IME proof's IBus engine, also V-IME's in the VM image.
+    ("scripts/lib/tuna-ibus-test-engine.py", ["gtk-shell", "journey", "marlin-vm"]),
     # Both marlin images ship it as /usr/libexec/tuna-datetime-proof; the
     # VM lane's G-DATETIME-* gates run it in the guest.
     ("scripts/lib/tuna-datetime-proof.py", ["marlin-image", "marlin-vm"]),

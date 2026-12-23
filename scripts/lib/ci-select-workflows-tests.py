@@ -77,6 +77,7 @@ class Selection(unittest.TestCase):
                 self.assertIn("corral-tools", m.select([path]))
         self.assertIn("actions-security", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select([".github/workflows/fuzz.yml"]))
+        self.assertIn("fuzz", m.select(["crates/ipp/src/lib.rs"]))
 
     def test_the_selector_edit_runs_every_workflow(self):
         self.assertEqual(m.select(["scripts/ci-select-workflows"]), list(m.WORKFLOWS))

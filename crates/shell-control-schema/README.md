@@ -267,8 +267,11 @@ before decoding.
   the active workspace's columns, left to right, with their windows, width and
   which one is focused, on every change; `None` outside scroll mode and while
   locked. `StripLayout::is_valid` bounds it (`MAX_STRIP_WINDOWS`) (#2014).
-- Resize popup (0.100): `Message::ResizePopup { popup: Option<ResizePopup> }`
-  (appended, peers >=100) carries the client area of an X11 window with resize
+- Hide from Screen Sharing (0.100): appends `WorkspacePolicy::capture_exclusion`,
+  `WindowAction::ToggleCaptureExclusion` and `Message::WindowMenu`'s
+  `capture_excluded`, `None` while the setting is off (peers >=100, #1725).
+- Resize popup (0.101): `Message::ResizePopup { popup: Option<ResizePopup> }`
+  (appended, peers >=101) carries the client area of an X11 window with resize
   increments while it is resized, and its size in them (a terminal's columns
   and rows); `None` once the resize ends. Decoding bounds the rectangle as
   `ShowCloseDialog`'s and refuses a negative count (#1946).

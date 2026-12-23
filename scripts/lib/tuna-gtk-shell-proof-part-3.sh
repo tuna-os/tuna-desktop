@@ -1628,6 +1628,113 @@ PY_IBUS_PHASE
     [ "$(cat "$XIM_OUT" 2>/dev/null)" = 你好 ] || fail G-IME-XIM "X11 field did not compose through XIM: $(cat "$XIM_OUT" 2>/dev/null)"
     kill "$XIM_WINDOW" 2>/dev/null || true
     pass G-IME-XIM "the X11 field composes through XIM on the private XWayland display"
+    # IBus input sources switch like XKB ones (#346, keyboard.js
+    # activateInputSource): choosing one sets IBus's global engine, choosing
+    # an XKB source the pass-through one. The test engine is still running
+    # and the IME window has its field.
+    ibus_engine() {
+        env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
+            timeout 5 ibus engine "$@" 2>/dev/null
+    }
+    # Wait for IBus's global engine $1 and the saved order $2.
+    ibus_source_wait() {
+        end=$(($(date +%s) + 15))
+        until { [ "$(ibus_engine)" = "$1" ] &&
+            [ "$(gsettings get org.gnome.desktop.input-sources mru-sources)" = "$2" ]; } ||
+            [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+        [ "$(ibus_engine)" = "$1" ] ||
+            fail G-INPUT-SOURCE-IBUS "$3: IBus's engine is $(ibus_engine), not $1"
+        [ "$(gsettings get org.gnome.desktop.input-sources mru-sources)" = "$2" ] ||
+            fail G-INPUT-SOURCE-IBUS "$3: mru-sources is $(gsettings get org.gnome.desktop.input-sources mru-sources), not $2"
+    }
+    # The switcher is gone and the field has the keyboard and its input
+    # method again. The bridge's focus report is advisory, as in
+    # G-IME-CANDIDATES; what the typing leaves in the field decides.
+    ibus_source_field() {
+        cstate '.focused_app_id == "tuna-ime" and (.layers | all(.namespace != "tuna-input-source-switcher"))' "IME field after $1" ||
+            fail G-INPUT-SOURCE-IBUS "$1: the IME window does not have the keyboard"
+        end=$(($(date +%s) + 5))
+        until [ "$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG")" -gt \
+                "$(grep -c 'tuna-ibus-bridge: text field left' "$LOG")" ] ||
+            [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+        xdotool key End
+    }
+    # Type "nihao " and wait for the field to hold $1.
+    ibus_source_type() {
+        xdotool type --delay 100 nihao
+        xdotool key space
+        end=$(($(date +%s) + 10))
+        until [ "$(cat "$IME_OUT")" = "$1" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+        [ "$(cat "$IME_OUT")" = "$1" ] ||
+            fail G-INPUT-SOURCE-IBUS "$2: the field holds '$(cat "$IME_OUT")', not '$1'"
+    }
+    ibus_sources_before="$(gsettings get org.gnome.desktop.input-sources sources)"
+    ibus_mru_before="$(gsettings get org.gnome.desktop.input-sources mru-sources)"
+    ibus_engine_before="$(ibus_engine)" || fail G-INPUT-SOURCE-IBUS "IBus names no global engine"
+    ibus_keyboard_before="$(jq -c '[.keyboard.layouts, .keyboard.layout]' "$CSTATE")"
+    cstate '.windows | any(.app_id == "tuna-xim") | not' "XIM window gone" ||
+        fail G-INPUT-SOURCE-IBUS "the XIM window did not close"
+    # Click the field, as G-IME-CANDIDATES does, and empty it.
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-ime "$ARTIFACTS/a11y-ibus-source-field.json" 20 ||
+        fail G-INPUT-SOURCE-IBUS "entry dump failed"
+    read -r ime_x ime_y <<EOF
+$(jq -r '.windows[] | select(.app_id == "tuna-ime") | .rect | "\(.[0]) \(.[1])"' "$CSTATE")
+EOF
+    read -r ex ey ew eh <<EOF
+$(jq -r '[.[] | select(.name == "IME Field") | .bounds] | .[0] | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$ARTIFACTS/a11y-ibus-source-field.json")
+EOF
+    { [ "$ex" = null ] || [ -z "$ex" ]; } && fail G-INPUT-SOURCE-IBUS "no IME Field bounds to click"
+    [ -n "$ime_y" ] || fail G-INPUT-SOURCE-IBUS "the IME window is gone"
+    xdotool mousemove --window "$WID" $((ime_x + ex + ew / 2)) $((ime_y + ey + eh / 2)) click 1
+    ibus_source_field "clicking the field"
+    xdotool key ctrl+a
+    xdotool key BackSpace
+    end=$(($(date +%s) + 10))
+    until [ ! -s "$IME_OUT" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    [ ! -s "$IME_OUT" ] || fail G-INPUT-SOURCE-IBUS "the field did not empty: $(cat "$IME_OUT")"
+    # One source first, so that English (US) is the most recent of three.
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
+    cstate '.keyboard.layouts == ["English (US)"]' "one source before IBus" ||
+        fail G-INPUT-SOURCE-IBUS "the source list did not become one"
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de'), ('ibus', 'tuna-test')]"
+    # The keymap holds the XKB sources only.
+    cstate '.keyboard.layouts == ["English (US)", "German"] and .keyboard.layout == "English (US)"' "two layouts, three sources" ||
+        fail G-INPUT-SOURCE-IBUS "the XKB sources did not become the keymap"
+    # An XKB source is current: the shell takes the test engine, which made
+    # itself global, off the field.
+    ibus_source_wait xkb:us::eng "$ibus_mru_before" "with English (US) current"
+    ibus_source_field "the new sources"
+    ibus_source_type "nihao " "with English (US) current"
+    # Held: the third most recent source is the engine, by its name.
+    xdotool keydown Super_L
+    xdotool key space
+    cstate '.layers | any(.namespace == "tuna-input-source-switcher")' "held switcher" ||
+        { xdotool keyup Super_L; fail G-INPUT-SOURCE-IBUS "Super+Space did not open the switcher"; }
+    xdotool key space
+    a11y_until "$ARTIFACTS/a11y-ibus-source-popup.json" 'any(.[]; .name == "Tuna Desktop Test" and .showing)' ||
+        { xdotool keyup Super_L; fail G-INPUT-SOURCE-IBUS "the held switcher did not list Tuna Desktop Test"; }
+    scrot -o "$ARTIFACTS/ibus-source-popup.png" >/dev/null
+    xdotool keyup Super_L
+    ibus_source_wait tuna-test "[('ibus', 'tuna-test'), ('xkb', 'us'), ('xkb', 'de')]" "after the held switch"
+    jq -e '.keyboard.layout == "English (US)"' "$CSTATE" >/dev/null ||
+        fail G-INPUT-SOURCE-IBUS "the engine's us layout is not active"
+    ibus_source_field "the held switch"
+    ibus_source_type "nihao 你好" "with the IBus source current"
+    # A tap flips back to the source before it.
+    xdotool key super+space
+    ibus_source_wait xkb:us::eng "[('xkb', 'us'), ('ibus', 'tuna-test'), ('xkb', 'de')]" "after the tap back"
+    ibus_source_field "the tap back"
+    ibus_source_type "nihao 你好nihao " "back on English (US)"
+    # As it was: without an IBus source the shell sets the pass-through
+    # engine once more and then leaves IBus alone.
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "$ibus_sources_before"
+    cstate "[.keyboard.layouts, .keyboard.layout] == $ibus_keyboard_before" "keymap restored" ||
+        fail G-INPUT-SOURCE-IBUS "the keymap did not return to $ibus_keyboard_before"
+    tuna_gsettings_set org.gnome.desktop.input-sources mru-sources "$ibus_mru_before"
+    ibus_source_wait xkb:us::eng "$ibus_mru_before" "with the sources restored"
+    ibus_engine "$ibus_engine_before" >/dev/null || true
+    ibus_source_wait "$ibus_engine_before" "$ibus_mru_before" "with the engine restored"
+    pass G-INPUT-SOURCE-IBUS "Super+Space switches to an IBus source and back: its engine composes 你好 between Latin text, the held switcher shows its name, and mru-sources keeps it"
     # shellcheck disable=SC2086 # two pids
     kill $IME_PIDS 2>/dev/null || true
     IME_PIDS=""
@@ -4090,12 +4197,19 @@ sleep 0.2
 printf '{"phase":"update","dy":-150,"sequence":2}\n' >"$TUNA_PROOF_SWIPE_INPUT.tmp"
 mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
 swipe_consumed 2
-cstate '.overview_progress == 0.5 and (.thumbnails | length) == 3 and any(.workspace_cards[]; (.active | not) and .alpha > 0 and .alpha < 1)' "half swipe" ||
-    fail G-SWIPE-PROGRESS "neighbour cards or thumbnails are missing mid-gesture"
+# GNOME 51 keeps a neighbour card opaque at 0.94 of the active one and
+# shrinks both from the whole work area; half way, the picker's 40 px of
+# padding is half in on top of the 24 px between workspaces (#499).
+cstate '.overview_progress == 0.5 and (.thumbnails | length) == 3 and all(.thumbnails[]; .alpha == 0.5) and
+    (([.workspace_cards[] | select(.active)][0].rect) as $a |
+    [.workspace_cards[] | select(.active | not)] | length > 0 and
+    all(.[]; .alpha == 1 and (.rect[2] - 0.94 * $a[2] | fabs) <= 2 and (.rect[3] - 0.94 * $a[3] | fabs) <= 2 and
+        (((.rect[0] + .rect[2] / 2) - ($a[0] + $a[2] / 2) | fabs) - ($a[2] + 44) | fabs) <= 3))' "half swipe" ||
+    fail G-SWIPE-PROGRESS "neighbour cards or thumbnails are missing or misplaced mid-gesture"
 sleep 0.2
 scrot "$ARTIFACTS/24f-mid-swipe-workspaces.png" >/dev/null
 snapshot_state "$CSTATE" "$ARTIFACTS/mid-swipe-state.json"
-pass G-SWIPE-PROGRESS "neighbour workspaces and thumbnails slide and fade during a held three-finger swipe"
+pass G-SWIPE-PROGRESS "neighbour workspaces shrink opaque beside the active one as GNOME 51 draws them, and thumbnails slide and fade, during a held three-finger swipe"
 printf '{"phase":"end","sequence":3}\n' >"$TUNA_PROOF_SWIPE_INPUT.tmp"
 mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
 swipe_consumed 3

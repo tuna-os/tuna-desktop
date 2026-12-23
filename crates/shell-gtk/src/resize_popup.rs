@@ -100,6 +100,34 @@ mod tests {
         assert_eq!(text("%d mal %d", 132, 43), "132 mal 43");
     }
 
+    /// `.resize-popup` is `%osd_panel` alone (`_osd.scss`): 12px of padding
+    /// all round in the interface font's weight, not `.osd-window`'s 18px
+    /// sides and bold text.
+    #[test]
+    fn the_popup_is_gnomes_plain_osd_panel() {
+        let css = include_str!("style.css");
+        let rule = css
+            .split_once("window.tuna-resize-popup .resize-popup {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(body, _)| body)
+            .unwrap();
+        let declarations: Vec<_> = rule
+            .split(';')
+            .map(str::trim)
+            .filter(|declaration| !declaration.is_empty())
+            .collect();
+        assert_eq!(
+            declarations,
+            [
+                "color: #ffffff",
+                "background-color: #2e2e33",
+                "border: 1px solid rgba(255, 255, 255, 0.02)",
+                "border-radius: 999px",
+                "padding: 12px",
+            ]
+        );
+    }
+
     #[test]
     fn the_label_is_centred_over_the_window() {
         let popup = ResizePopup {

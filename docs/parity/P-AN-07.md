@@ -13,6 +13,11 @@
 - proof:G-OV-APPGRID
 - proof:G-DASH-MOTION
 - proof:G-DASH-DRAG-FADE
+- proof:G-SWIPE-PROGRESS
+- proof:G-SWIPE-GNOME51
+- cargo:opening_and_closing_match_the_gnome_51_capture
+- cargo:neighbouring_cards_carry_their_windows_through_the_transition
+- cargo:a_swipe_matches_the_gnome_51_capture
 - cargo:swipe_release_projects_velocity_like_gnome
 - cargo:the_app_grid_swap_morphs_out_sine_over_250_ms
 - cargo:hover_grows_over_200_ms_out_quad
@@ -54,5 +59,8 @@ a redisplay during the overview's own open/close animation still animates (GNOME
 Not implemented: `_adjustIconSize` (the dash keeps 64 px icons, so no icon-size animation), and drag-and-drop placeholders.
 The window-drag dash fade follows `dash.js` `_onWindowDragBegin`/`_onWindowDragEnd`: wire 0.67 `OverviewWindowDrag` (the compositor's press-past-threshold drag state) dims the dash to opacity 128 and back over 125 ms ease-out-quad (a fade, so Reduced Motion keeps it; animations off lands at once), verified by G-DASH-DRAG-FADE on the frozen proof clock with pixel and trace checks across full motion, Reduced Motion and animations off.
 The open and close of the overview are measured on GNOME 51.2 at fixed delays: transition durations and easing, and the workspace card's rectangle, corner clip radius and `box-shadow` (`tests/gnome-reference/overview-motion-reference.json`, taken with `scripts/tuna-gnome-reference --overview-motion`, [#1748](https://github.com/tuna-os/tuna-desktop/issues/1748));
-[#1111](https://github.com/tuna-os/tuna-desktop/issues/1111) matches the shell to it.
-Paired gesture captures remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499))
+`opening_and_closing_match_the_gnome_51_capture` holds Tuna to that capture at every sampled delay, both ways: duration, easing and the measured card, which is the neighbouring workspace's, within 2.25 px (the settled card is itself 1.4 px off).
+A neighbouring card starts one workspace pitch from the active one at 0.94 of the whole work area and shrinks with it, opaque, its windows in place on it (workspacesView.js `_updateWorkspacesState`, `vfunc_allocate`); G-SWIPE-PROGRESS checks it at a held half swipe.
+[#1111](https://github.com/tuna-os/tuna-desktop/issues/1111) matches the card's corner radius and shadow to it, which that test does not compare.
+The gesture release is paired with GNOME 51's own swipe trackers (`tests/gnome-reference/swipe-motion-reference.json`): G-SWIPE-GNOME51 and `a_swipe_matches_the_gnome_51_capture` compare held progress, release target and duration on synthetic events, not pixels or a physical touchpad.
+Paired GNOME 51 captures of the picker and app grid, hover, thumbnails, drag, search, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499))

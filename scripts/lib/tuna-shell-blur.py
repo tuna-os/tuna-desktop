@@ -342,13 +342,14 @@ GRID_INCREMENT, GRID_START = (10, 20), (80, 20)
 
 
 def resize_strips(rect):
-    """(inside, outside) of the resize popup's pill: its side padding, 18px
-    that no glyph reaches (style.css), and as wide a strip of the window
-    beside each. Only the middle rows, clear of the round ends."""
+    """(inside, outside) of the resize popup's pill: its side padding, 12px
+    inside a 1px border that no glyph reaches (style.css), and as wide a
+    strip of the window beside each. Only the middle rows, where the round
+    ends stay within the 4px region_stats leaves out at each edge."""
     x, y, width, height = rect
     top = y + height // 2 - 10
-    return ([[x + 2, top, 18, 20], [x + width - 20, top, 18, 20]],
-            [[x - 22, top, 18, 20], [x + width + 4, top, 18, 20]])
+    return ([[x + 1, top, 12, 20], [x + width - 13, top, 12, 20]],
+            [[x - 16, top, 12, 20], [x + width + 4, top, 12, 20]])
 
 
 def judge_resize(on_meta, off_meta, on, off):

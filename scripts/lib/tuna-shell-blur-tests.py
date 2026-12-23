@@ -269,19 +269,20 @@ class ScreenshotPanel(unittest.TestCase):
 
 
 GRID_WINDOW = [-200, -130, 1000, 500]
-PILL = [246, 98, 108, 44]
+PILL = [252, 98, 96, 44]
 
 
 def resize_frame(pill, outside=None):
     """The striped window, with the resize popup's pill, whose background is
-    pill(stripe) and whose glyphs stay inside its 18px padding."""
+    pill(stripe) and whose glyphs stay inside its 12px padding
+    and 1px border."""
     x0, y0, w, h = PILL
     image = Image.new("L", (W, H))
     for x in range(W):
         for y in range(H):
             stripe = 255 * (x % 2)
             if x0 <= x < x0 + w and y0 <= y < y0 + h:
-                glyph = x0 + 19 <= x < x0 + w - 19 and x % 8 < 4
+                glyph = x0 + 13 <= x < x0 + w - 13 and x % 8 < 4
                 value = 255 if glyph else pill(stripe)
             else:
                 value = stripe if outside is None else outside

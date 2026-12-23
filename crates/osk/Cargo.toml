@@ -9,7 +9,8 @@ description = "GNOME 51's on-screen keyboard drawn with GTK, shared by the Tuna 
 gtk4 = { workspace = true, features = ["v4_14"] }
 glib.workspace = true
 gio.workspace = true
-# The session keyboard's layer surface and its compositor wire (session.rs).
+# The session keyboard's layer surface and its compositor wire (session.rs),
+# and the popups' motion policy (boxpointer.rs).
 gtk4-layer-shell.workspace = true
 tuna-shell-control = { path = "../shell-control-schema", version = "0.1.0" }
 # xkeyboard-config's layout names (xkb.rs).

@@ -1,6 +1,6 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
-V-SCALE-MIXED, V-PICKER-OUTPUTS).
+V-SCALE-MIXED, V-PICKER-OUTPUTS, V-IME).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
@@ -51,6 +51,17 @@ SHORTCUT_CASES = {"unidentified": ("refused",),
                   **{role: ("cancel", "add", "rebind", "app-restart", "service-restart") for role in SHORTCUT_KEYS}}
 SHORTCUT_BINARIES = {"frontend": "xdg-desktop-portal", "backend": "xdg-desktop-portal-gnome",
                      "provider": "gnome-control-center-global-shortcuts-provider"}
+
+# V-IME: the shell's candidate popup (its layer namespace,
+# tuna_shell_control::IBUS_CANDIDATES_NAMESPACE, and window title), GNOME's
+# distance under the caret (crates/shell-gtk/src/ibus_panel.rs ARROW_RISE) and
+# the shadow's room inside its surface (SHADOW), how far the window is
+# dragged, and the installed programs the text goes through.
+CANDIDATES_LAYER, CANDIDATES_TITLE = "tuna-ibus-candidates", "Input Method Candidates"
+CANDIDATES = ("你", "尼", "泥")
+POPUP_RISE, POPUP_SHADOW = 6, 6
+IME_MOVE = (65, 45)
+IME_BINARIES = {"daemon": ("/usr/bin/ibus-daemon", "ibus"), "bridge": ("/usr/bin/tuna-ibus-bridge", "tuna-desktop")}
 
 
 class AppError(RuntimeError):
@@ -262,6 +273,34 @@ def shortcut_identity_problems(rows):
     return problems
 
 
+def ime_identity_problems(rows):
+    """The session's IBus daemon and Tuna's bridge are each the session user's
+    one process, running the root-owned executable its package installed."""
+    problems = []
+    for name, (exe, package) in IME_BINARIES.items():
+        row = rows.get(name)
+        if not row:
+            problems.append(f"the session does not run exactly one IBus {name}")
+        elif (not row["uid"] or row["exe"] != exe or row["exe_uid"] != 0 or row["exe_mode"] & 0o022
+              or (row["package"] or "").split(" ")[0] != package):
+            problems.append(f"the {name} is not the installed {exe} of {package}: {row}")
+    return problems
+
+
+def candidates_problem(value):
+    """Why the candidate popup is not open under the text cursor, or None:
+    ibusCandidatePopup.js opens its box pointer at the caret's left edge."""
+    popups = [layer["rect"] for layer in value["scene"].get("layers") or ()
+              if layer.get("namespace") == CANDIDATES_LAYER]
+    if len(popups) != 1:
+        return f"{len(popups)} candidate popups open, not one"
+    x, y, _, height = value["engine"]["cursor"]
+    expected = (x - POPUP_SHADOW, y + height + POPUP_RISE - POPUP_SHADOW)
+    if any(abs(have - want) > 4 for have, want in zip(popups[0][:2], expected)):
+        return f"the candidate popup {popups[0]} is not under the text cursor {value['engine']['cursor']}"
+    return None
+
+
 def focus_is(nodes, name):
     """The focused node is called `name`, or is the row whose label says it."""
     for index, node in enumerate(nodes):
@@ -278,6 +317,8 @@ def focus_is(nodes, name):
 
 
 class Lane:
+    ime_key = ""
+
     def __init__(self, qmp, connect, out, record, display_bus):
         self.qmp, self.connect, self.out, self.record = qmp, connect, out, record
         self.display_bus = display_bus
@@ -1159,6 +1200,87 @@ class Lane:
             self.save("introspect-sandbox.json", steps)
         return failures
 
+    # ---- V-INTROSPECT transient-only apps and refused callers ----------
+    def run_transient(self):
+        """An app whose only window is a dialog on another app's window is not
+        running for the portal; run_sandbox has installed that app. Introspect
+        refuses an ordinary caller always and the portal while locked."""
+        app, host = "org.tuna.VmSandbox", "org.tuna.VmSandboxHost"
+        failures, steps = [], {}
+        lock_requested = False
+
+        def apps_are(expected, message, timeout=30):
+            """Exactly these of the two apps, as Background.GetAppState has them."""
+            return wait_for(lambda: (lambda v: v if {app, host} & set(v["apps"]) == expected else None)(
+                self.app("app-background")), timeout, message)
+
+        def child():
+            scene = self.app("app-scene")
+            parents = {w["id"] for w in scene["windows"] if w.get("app_id") == host}
+            return scene if any(w.get("app_id") == app and w.get("parent_window_id") in parents
+                                for w in scene["windows"]) else None
+
+        def is_locked():
+            return self.app("app-scene").get("locked")
+
+        def refusals(where):
+            answer = steps[f"{where}_refusals"] = self.app("app-introspect-refusals", timeout=150)
+            failures.extend(refusal_problems(where, answer))
+        try:
+            steps["install"] = self.app("app-flatpak-host-install", timeout=400)
+            self.app("app-flatpak-host")
+            steps["handle"] = wait_for(lambda: self.app("app-flatpak-host-handle")["handle"], 60,
+                                       "the parent app never exported its window")
+            steps["parent_only"] = apps_are({host}, "Background.GetAppState never reported the parent app alone")
+            self.app("app-flatpak-dialog", steps["handle"])
+            steps["dialog_scene"] = wait_for(child, 60, "the dialog never mapped as a child of the parent app's window")
+            time.sleep(3)  # a wrong listing would arrive with the map
+            steps["transient_only"] = self.app("app-background")
+            if app in steps["transient_only"]["apps"]:
+                failures.append("Background.GetAppState reports an app with only a transient window")
+            if host not in steps["transient_only"]["apps"]:
+                failures.append("Background.GetAppState dropped the parent app under its dialog")
+            refusals("unlocked")
+            self.app("app-flatpak-sandboxed")
+            steps["standalone"] = apps_are({app, host}, "the app was not reported with a standalone window", 60)
+            lock_requested = True
+            self.app("lock-session")
+            wait_for(lambda: is_locked() is True, 15, "session never locked")
+            # The backend caches its answer until the running apps change
+            # (xdg-desktop-portal-gnome 51 src/background.c), so one must
+            # change inside the lock for it to ask Introspect again.
+            self.app("app-flatpak-stop-standalone")
+            time.sleep(3)
+            refusals("locked")
+            if is_locked() is not True:
+                failures.append("the session was not locked throughout the locked calls")
+            self.app("unlock-session")
+            wait_for(lambda: is_locked() is False, 15, "session never unlocked")
+            lock_requested = False
+            steps["transient_again"] = apps_are({host}, "after unlocking, with its standalone window closed, the app "
+                                                "is not absent beside its parent app")
+            if not child():
+                failures.append("the dialog did not outlive the app's standalone window")
+            self.app("app-flatpak-stop-host")
+            steps["orphaned"] = apps_are({app}, "the app was not reported alone after its dialog lost its parent")
+            self.app("app-flatpak-stop-dialog")
+            steps["stopped"] = apps_are(set(), "an app is still reported after both exited")
+        except AppError as error:
+            failures.append(str(error))
+        finally:
+            if lock_requested:
+                try:
+                    self.app("unlock-session")
+                    wait_for(lambda: is_locked() is False, 15, "session never unlocked")
+                except AppError as error:
+                    failures.append(f"unlock cleanup: {error}")
+            try:
+                self.app("app-flatpak-stop")
+            except AppError:
+                pass
+            self.save("introspect-transient.json", steps)
+        return failures
+
     # ---- V-GLOBAL-SHORTCUTS ---------------------------------------------
     def shortcuts(self, action, *args, timeout=60):
         return self.app(f"app-shortcuts-{action}", *args, timeout=timeout)
@@ -1521,6 +1643,127 @@ class Lane:
             except AppError as error:
                 failures.append(f"unplug: {error}")
             self.save("switch-monitor.json", evidence)
+        return failures
+
+    # ---- V-IME -----------------------------------------------------------
+    def ime_state(self):
+        return self.app("app-ime-state", self.ime_key)
+
+    def ime_wait(self, steps, name, predicate, message, timeout=10):
+        """The first state for which `predicate` holds, kept as steps[name];
+        a failure reports what the field and the engine last held."""
+        def reached():
+            steps[name] = value = self.ime_state()
+            return value if predicate(value) else None
+        try:
+            return wait_for(reached, timeout, message, interval=0.3)
+        except AppError as error:
+            last = steps.get(name) or {}
+            raise AppError(f"{error} (field {last.get('client')}, engine {last.get('engine')})") from error
+
+    def ime_compose(self, steps):
+        """Pinyin waits in the field's preedit; Space commits the hanzi."""
+        # The caret reaches IBus once the field's input method is active.
+        # The keys below decide, so a miss here is only recorded.
+        try:
+            self.ime_wait(steps, "active", lambda v: v["engine"]["cursor"] is not None
+                          and inside(v["engine"]["cursor"][:2], v["window"]["rect"]), "no caret yet")
+        except AppError as error:
+            steps["inactive"] = str(error)
+        for letter in "nihao":
+            self.qmp.keys(letter)
+        self.ime_wait(steps, "preedit", lambda v: (v["client"]["preedit"], v["client"]["text"]) == ("nihao", ""),
+                      "typed pinyin did not wait in the field's preedit")
+        self.frame("ime-preedit.png")
+        self.qmp.keys("spc")
+        self.ime_wait(steps, "committed", lambda v: (v["client"]["preedit"], v["client"]["text"]) == ("", "你好"),
+                      "Space did not commit 你好")
+
+    def ime_surrounding(self, steps):
+        """The engine reads the field in characters and deletes from it."""
+        self.ime_wait(steps, "surrounding", lambda v: v["engine"]["surrounding"] == ["你好", 2, 2],
+                      "the engine never got the surrounding text 你好 with the cursor after 2 characters")
+        self.qmp.keys("f2")
+        self.ime_wait(steps, "deleted", lambda v: v["client"]["text"] == "你|你好|2"
+                      and v["engine"]["surrounding"] == ["你|你好|2", 6, 6],
+                      "F2 did not delete the character before the cursor and commit what the engine read")
+
+    def ime_caret(self, steps):
+        """IBus's caret is global and follows the window without typing."""
+        before = steps["placed"] = self.ime_state()
+        caret, rect = before["engine"]["cursor"], before["window"]["rect"]
+        if caret is None or not inside(caret[:2], rect) or caret[3] <= 0:
+            raise AppError(f"IBus has the text cursor at {caret}, outside the window {rect}")
+        x, y = center(rect)
+        self.super_drag((x, y), (x + IME_MOVE[0], y + IME_MOVE[1]), stage_extents(before["scene"]))
+
+        def moved(value):
+            # The tablet's rounding may cost a pixel; the caret may not.
+            by = [now - then for now, then in zip(value["window"]["rect"][:2], rect[:2])]
+            return by if all(abs(have - want) <= 2 for have, want in zip(by, IME_MOVE)) else None
+        after = self.ime_wait(steps, "dragged", moved, f"the window at {rect} did not move by {IME_MOVE}")
+        dx, dy = moved(after)
+        expected = [caret[0] + dx, caret[1] + dy, *caret[2:]]
+        self.ime_wait(steps, "followed", lambda v: v["engine"]["cursor"] == expected,
+                      f"IBus's text cursor did not follow the window to {expected}")
+
+    def ime_candidate(self):
+        """The three candidates as the shell shows them, by name; None while
+        any is missing or the popup is not in the accessibility tree yet."""
+        try:
+            nodes = self.app("gates-a11y", CANDIDATES_TITLE)["nodes"]
+        except AppError:
+            return None
+        rows = {n["name"]: n["extents"] for n in nodes if n["name"] in CANDIDATES}
+        return rows if len(rows) == len(CANDIDATES) else None
+
+    def ime_candidates(self, steps):
+        """The shell draws the engine's candidates; a click commits one."""
+        for letter in "ni":
+            self.qmp.keys(letter)
+        try:
+            value = self.ime_wait(steps, "candidates", lambda v: v["client"]["preedit"] == "ni"
+                                  and candidates_problem(v) is None, "no candidate popup under the text cursor")
+        except AppError as error:
+            raise AppError(f"{candidates_problem(steps['candidates'])}: {error}") from error
+        rows = steps["rows"] = wait_for(self.ime_candidate, 15, f"the candidate popup never showed {CANDIDATES}")
+        self.frame("ime-candidates.png")
+        popup = next(layer["rect"] for layer in value["scene"]["layers"] if layer["namespace"] == CANDIDATES_LAYER)
+        x, y = center(rows["尼"])
+        self.tablet_click(popup[0] + x, popup[1] + y, stage_extents(value["scene"]))
+        done = self.ime_wait(
+            steps, "chosen", lambda v: v["client"]["text"] == "你|你好|2尼"
+            and not any(layer.get("namespace") == CANDIDATES_LAYER for layer in v["scene"]["layers"] or ()),
+            "clicking 尼 did not commit it and close the popup")
+        if [click[:2] for click in done["engine"]["clicked"]] != [[1, 1]]:
+            raise AppError(f"the engine heard clicks {done['engine']['clicked']}, not one of candidate 1 with button 1")
+        if done["scene"]["focused"] != done["window"]["id"]:
+            raise AppError("clicking a candidate took the focus from the text field")
+
+    def run_ime(self):
+        """The installed IBus composes in a GTK app: each step types into the
+        field the one before left, so the first failure ends the gate."""
+        self.ime_key = secrets.token_hex(8)
+        failures, steps = [], {}
+        try:
+            steps["started"] = self.app("app-ime-start", self.ime_key, timeout=110)
+            failures.extend(ime_identity_problems(steps["started"]["identity"]))
+            for name, step in (("compose", self.ime_compose), ("surrounding", self.ime_surrounding),
+                               ("caret", self.ime_caret), ("candidates", self.ime_candidates)):
+                try:
+                    step(steps)
+                except AppError as error:
+                    failures.append(f"{name}: {error}")
+                    self.frame("ime-failure.png")
+                    break
+        except (AppError, KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
+            failures.append(f"{type(error).__name__}: {error}")
+        finally:
+            try:
+                steps["stopped"] = self.app("app-ime-stop", self.ime_key, timeout=80)
+            except AppError as error:
+                failures.append(f"stop: {error}")
+            self.save("ime.json", steps)
         return failures
 
     # ---- V-SCALE-MIXED ---------------------------------------------------
@@ -2025,8 +2268,8 @@ X11_APP_GATES = {
                      "(app-integration/x11-apps.json)",
 }
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
-         "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR",
-         "V-SCALE-MIXED", "V-PICKER-OUTPUTS")
+         "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-SERVICE-BOUNDARY", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR",
+         "V-SCALE-MIXED", "V-PICKER-OUTPUTS", "V-IME")
 
 
 DBUS_ERROR = "org.freedesktop.DBus.Error."
@@ -2043,6 +2286,24 @@ BOUNDARY_CASES = {"typed-0": "InvalidArgs", "typed-4": "InvalidArgs", "tag-1025"
                   "slot-release": None}
 FORGED_NAMES = ("org.freedesktop.impl.portal.desktop.gnome", "org.gnome.Settings.GlobalShortcutsProvider",
                 "org.gnome.Nautilus")
+
+
+# V-INTROSPECT-TRANSIENT: tuna-vm-app-integration's introspect_refusals calls,
+# and GetAppState's error once Introspect refuses the portal backend.
+INTROSPECT_CALLS = tuple(f"{dest} {method}" for dest in ("org.gnome.Shell", "org.gnome.Shell.Introspect")
+                         for method in ("GetRunningApplications", "GetWindows"))
+PORTAL_REFUSED = "org.freedesktop.portal.Error.Failed"
+
+
+def refusal_problems(where, answer):
+    """Introspect denied the ordinary caller every list, and the portal
+    backend its own only while locked."""
+    problems = [f"{where}: ordinary caller's {call} was not denied: {answer['direct'].get(call, 'not run')}"
+                for call in INTROSPECT_CALLS if answer["direct"].get(call) != DBUS_ERROR + "AccessDenied"]
+    expected = PORTAL_REFUSED if where == "locked" else None
+    if answer["portal"] != expected:
+        problems.append(f"Background.GetAppState while {where} ended in {answer['portal']}, not {expected}")
+    return problems
 
 
 def control_problems(where, rows):
@@ -2163,6 +2424,7 @@ def run(qmp, connect, out, record, display_bus):
         multi = []
         size = lane.run_screen_size(multi)
         sandbox = lane.run_sandbox()
+        transient = lane.run_transient()
         record("V-INTROSPECT-SCREEN", not size,
                "; ".join(size)[:900] if size else
                "Introspect ScreenSize equals the union of Mutter logical monitors and notifies once per "
@@ -2176,6 +2438,12 @@ def run(qmp, connect, out, record, display_bus):
                "; ".join(sandbox)[:900] if sandbox else
                "xdg-desktop-portal-gnome Background.GetAppState reports the Flatpak-sandboxed app, not an "
                "unsandboxed client claiming its app ID, and drops it on exit (app-integration/introspect-sandbox.json)")
+        record("V-INTROSPECT-TRANSIENT", not transient,
+               "; ".join(transient)[:900] if transient else
+               "Background.GetAppState omits a Flatpak app whose only window is a dialog on another app's window, "
+               "reports it once it has a standalone window or its dialog loses the parent, and fails while the "
+               "session is locked; Introspect denies the user's ordinary caller GetWindows and "
+               "GetRunningApplications under both names, unlocked and locked (app-integration/introspect-transient.json)")
         boundary, report = lane.run_service_boundary()
         record("V-SERVICE-BOUNDARY", not boundary,
                "; ".join(boundary)[:900] if boundary else boundary_detail(report))
@@ -2210,5 +2478,14 @@ def run(qmp, connect, out, record, display_bus):
                "X11 and native Wayland callers on a hotplugged 125% output beside the 100% primary one: Nautilus "
                "OpenFile/SaveFile cancel/accept dialogs open on the caller's output, centred and stacked above it; "
                "exposed-parent clicks blocked, focus and input returned (app-integration/picker-outputs.json)")
+        # Last: it changes the session's global IBus engine for its duration.
+        ime = lane.run_ime()
+        record("V-IME", not ime,
+               "; ".join(ime)[:900] if ime else
+               "the installed ibus-daemon and tuna-ibus-bridge with a proof engine: real keys in a GTK 4 entry wait "
+               "as preedit and Space commits 你好; the engine reads the surrounding text in characters and deletes "
+               "before the cursor; IBus's global text cursor is in the field's window and follows a real drag; the "
+               "shell's popup shows 你 尼 泥 under it and a real click commits 尼 without taking the focus "
+               "(app-integration/ime.json, ime-preedit.png, ime-candidates.png)")
     finally:
         lane.close()
