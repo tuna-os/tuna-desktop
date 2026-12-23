@@ -2599,9 +2599,10 @@ release's duration and target, and the settled state, with a frame per hold and
 per settled state. `scripts/tuna-swipe-motion-reference` distils it to
 `swipe-motion-reference.json` and rejects a failed or incomplete capture, a hold
 that never moved and a swipe that ended in the wrong place. The manual
-`gnome-motion-reference` workflow runs both and prints the distilled JSON in its
-log. No reference has been recorded yet and no gate compares Tuna Desktop with
-one.
+`gnome-motion-reference` workflow runs both, prints the distilled JSON in its
+log and also publishes it as a job notice (one per swipe if it is too long for a
+single notice) and in the step summary. No reference has been recorded yet and
+no gate compares Tuna Desktop with one.
 
 ## Rounded background blur parity
 

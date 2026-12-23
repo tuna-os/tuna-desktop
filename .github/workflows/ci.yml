@@ -1569,6 +1569,7 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_zero_lets_the_window_choose -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows scroll_view_offset_is_restored_per_workspace -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_insert_hint >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_edge_preview >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_touch_mod_drag >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_struts >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_never_focuses_in_click_mode -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
@@ -1588,6 +1589,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-INSERT-HINT pass A strip move shows niri'\''s 300px insert hint, unless it is off' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-EDGE-PREVIEW pass The pointer at a screen edge previews the fully off-screen column there, and a click focuses it and scrolls it into view' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-TOUCH-VIEW pass A horizontal touchscreen Mod+drag scrolls the strip view and a vertical one moves the window' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1647,7 +1649,7 @@ jobs:
           name: mosaic-outputs
           path: ${{ runner.temp }}/mosaic-outputs/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
-      # The cloud drive contract (#1977, ADR 0017): org.tuna.CloudDrive1 on a
+      # The cloud drive contract (#1977, ADR 0020): org.tuna.CloudDrive1 on a
       # private dbus-daemon, over a mock remote. No real engine exists yet.
       - name: Verify the cloud drive D-Bus contract
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
@@ -1659,12 +1661,14 @@ jobs:
             a_placeholder_is_online_only_over_the_bus \
             pin_keeps_content_offline_and_free_up_space_drops_it_over_the_bus \
             a_two_sided_change_keeps_both_files_and_signals_over_the_bus \
+            a_pin_survives_a_service_restart_over_the_bus \
             an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-CONFLICT pass A two-sided change keeps both files and signals the conflict' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-RESTART pass A pin survives a service restart and follows a remote update without a conflict copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
             exit 1
@@ -2152,6 +2156,8 @@ jobs:
       - run: python3 scripts/lib/cursor-proof-theme-tests.py
         if: matrix.shard == 5
       - run: python3 scripts/lib/cursor-pixels-tests.py
+        if: matrix.shard == 5
+      - run: /usr/bin/python3 scripts/lib/icon-block-tests.py
         if: matrix.shard == 5
       - run: /usr/bin/python3 scripts/lib/cursor-gnome51-tests.py
         if: matrix.shard == 5
@@ -4334,13 +4340,23 @@ jobs:
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   sound-feedback-report:
-    name: sound-feedback-report (report-only)
+    name: ${{ matrix.report }}-report (report-only)
     needs: [select-lanes, marlin-vm]
     if: ${{ !cancelled() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.marlin-vm.result != 'skipped' }}
     runs-on: *runner-light
     timeout-minutes: 10
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - report: sound-feedback
+            gate: V-SOUND-FEEDBACK
+          - report: sound-profile
+            gate: V-SOUND-PROFILE
+          - report: sound-profile-restart
+            gate: V-SOUND-PROFILE-RESTART
     steps:
       # marlin-vm can fail before it uploads its artifact; the report step
       # then says that the result file is missing.
@@ -4355,8 +4371,8 @@ jobs:
       # annotation and a step summary line instead.
       - name: Report gate result
         env:
-          REPORT: sound-feedback
-          GATE: V-SOUND-FEEDBACK
+          REPORT: ${{ matrix.report }}
+          GATE: ${{ matrix.gate }}
         run: |
           mkdir -p report-artifact
           result_file=$(find report-artifact -type f -path "*/shell-gates/$REPORT-result.json" -print -quit)
