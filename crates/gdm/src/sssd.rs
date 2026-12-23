@@ -52,6 +52,8 @@ pub struct Certificate {
     pub label: String,
     pub instruction: String,
     pub pin_prompt: String,
+    /// The PIN is typed on the reader's own keypad (SSSD 2.13.3).
+    pub uses_keypad: bool,
 }
 
 /// One mechanism of SSSD's `authSelection`.
@@ -148,6 +150,10 @@ pub fn parse_selection(json: &str) -> Option<(Vec<Switchable>, Vec<String>)> {
                             label: text(c, "label").unwrap_or_default(),
                             instruction: text(c, "certInstruction").unwrap_or_default(),
                             pin_prompt: text(c, "pinPrompt").unwrap_or_default(),
+                            uses_keypad: c
+                                .get("usesKeypad")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
                         })
                         .collect()
                 })
