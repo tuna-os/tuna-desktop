@@ -1395,7 +1395,15 @@ swipe follows under reduced motion and with animations off.
 `D-TOUCHPAD-PINCH-HOLD` uses the same session: two resting fingers reach
 the GTK 4 client as a hold, and two- and three-finger pinches reach it
 with their finger count and a growing scale. The shell takes neither, as
-in GNOME 51. The emulator also runs on its own and reads commands
+in GNOME 51. A second client (`scripts/lib/tuna-touchpad-client.py
+--effects`) then shows what they do in a toolkit widget. A fast two-finger
+scroll leaves its `GtkScrolledWindow` coasting; the same scroll with two
+fingers put back down must stop within 50 ms of the hold's begin, while the
+first, the control, was still moving at that time after its lift
+(`scripts/lib/drm_touchpad_fling.py`, tested by
+`scripts/tests/test_drm_input_startup.py`). Its `GtkGestureZoom` must pass
+a scale of 1.2 as the fingers spread and fall below 0.8 as they close. The
+emulator also runs on its own and reads commands
 (`down N`, `move DX DY MS`, `spread D MS`, `hold MS`, `up`,
 `swipe N DX DY MS [PAUSE]`, `scroll`, `pinch N D MS`, `tap`, `click`)
 on stdin, in millimetres and milliseconds. Other phases can import `create_touchpad()` from it.

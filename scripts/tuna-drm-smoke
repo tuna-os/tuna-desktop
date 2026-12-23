@@ -139,7 +139,10 @@
 #   D-TOUCHPAD-PINCH-HOLD the same clickpad's resting fingers (a hold)
 #              and two- and three-finger pinches reach the GTK 4 client
 #              with their finger count and scale, and the shell takes
-#              neither (Mutter 51's pointer-gestures forwarding)
+#              neither (Mutter 51's pointer-gestures forwarding); in a
+#              GtkScrolledWindow a hold stops the kinetic scroll that a
+#              control fling keeps up, and GtkGestureZoom's scale grows
+#              and shrinks with the pinches
 #   D-OVERVIEW-EXIT Escape from the overview a session starts in (a
 #              uinput keyboard), with no further input: the slowed exit
 #              draws its own frames past the input's linger, settles and
@@ -3181,6 +3184,76 @@ for fingers in 2 3; do
     at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-PINCH-HOLD "a $fingers-finger pinch moved the shell"
 done
 pass D-TOUCHPAD-PINCH-HOLD "two resting fingers reached the GTK client as a hold; two- and three-finger pinches reached it with their scale; the shell took neither"
+
+# What the same gestures do in a GTK 4 widget: a tall GtkScrolledWindow
+# with kinetic scrolling and a GtkGestureZoom. The first client owns the
+# application id, so it must be gone before the second starts.
+kill "$TOUCHPAD_CLIENT_PID" 2>/dev/null || true
+wait "$TOUCHPAD_CLIENT_PID" 2>/dev/null || true
+CLIENT_LOG="$ARTIFACTS/touchpad-effects-client.jsonl"
+env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-touchpad GDK_BACKEND=wayland \
+    python3 "$ROOT/scripts/lib/tuna-touchpad-client.py" --effects >"$CLIENT_LOG" 2>"$ARTIFACTS/touchpad-effects-client.stderr" &
+TOUCHPAD_CLIENT_PID=$!
+client_mark=0
+client "r['event'] == 'ready' and W == $MODE_W" 20 ||
+    fail D-TOUCHPAD-PINCH-HOLD "the scrolled window never mapped fullscreen: $(tail -3 "$ARTIFACTS/touchpad-effects-client.stderr")"
+mark
+tp down 1
+tp move 5 5 200
+tp up
+client "r['event'] == 'motion'" || fail D-TOUCHPAD-PINCH-HOLD "the pointer is not on the scrolled window"
+# A gentle scroll first: the window scrolls, and has drawn doing so. One
+# still busy with its first frames gets a whole scroll as a single merged
+# event, which has no speed to coast on.
+tp scroll 0 -5 300
+client "r['event'] == 'offset'" ||
+    fail D-TOUCHPAD-PINCH-HOLD "a two-finger scroll did not move the scrolled window: $(tail -3 "$CLIENT_LOG")"
+sleep 3
+# fling: two fingers scroll 25 mm in 200 ms and lift moving. They start
+# low on the pad, which is 53 mm tall. GTK then coasts for well over a
+# second (its friction takes the speed down by e every 250 ms).
+fling() {
+    mark
+    tp down 2 0.5 0.75
+    tp hold 30
+    tp move 0 -25 200
+    tp up
+}
+fling
+control_mark="$client_mark"
+client "r['event'] == 'scroll-stop'" ||
+    fail D-TOUCHPAD-PINCH-HOLD "lifting did not end the control fling's scroll: $(tail -3 "$CLIENT_LOG")"
+# Until friction has stopped it.
+sleep 4
+fling
+# The fingers come back at once and rest past libinput's hold timeout.
+tp down 2
+tp hold 600
+tp up
+# A fling that resumed on lifting would show here.
+sleep 0.5
+fling_result="$(python3 "$ROOT/scripts/lib/drm_touchpad_fling.py" "$CLIENT_LOG" "$control_mark" "$client_mark")" ||
+    fail D-TOUCHPAD-PINCH-HOLD "a hold did not stop GTK's kinetic scroll: $fling_result"
+at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-PINCH-HOLD "the flings or the hold moved the shell"
+# zoomed DISTANCE CONDITION: a two-finger pinch by DISTANCE mm begins a
+# GtkGestureZoom, takes its scale to CONDITION and ends it. Fingers land
+# 15 mm apart, so they can close by 10.
+zoomed() {
+    mark
+    tp pinch 2 "$1" 300
+    client "r['event'] == 'zoom-begin'" ||
+        fail D-TOUCHPAD-PINCH-HOLD "a $1 mm pinch did not begin a GtkGestureZoom: $(tail -3 "$CLIENT_LOG")"
+    client "r['event'] == 'zoom-scale' and r['scale'] $2" ||
+        fail D-TOUCHPAD-PINCH-HOLD "a $1 mm pinch did not zoom to a scale $2: $(grep zoom- "$CLIENT_LOG" | tail -3)"
+    client "r['event'] == 'zoom-end'" ||
+        fail D-TOUCHPAD-PINCH-HOLD "a $1 mm pinch did not end its zoom: $(tail -3 "$CLIENT_LOG")"
+    zoom_scale="$(grep '"zoom-scale"' "$CLIENT_LOG" | tail -1 | jq .scale)"
+}
+zoomed 15 '> 1.2'
+zoomed_in="$zoom_scale"
+zoomed -10 '< 0.8'
+at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-PINCH-HOLD "a zooming pinch moved the shell"
+pass D-TOUCHPAD-PINCH-HOLD "in a GTK 4 scrolled window a hold stopped the kinetic scroll ($fling_result); GtkGestureZoom followed a spreading pinch to $zoomed_in and a closing one to $zoom_scale; the shell stayed at rest"
 
 kill "$TOUCHPAD_CLIENT_PID" 2>/dev/null || true
 TOUCHPAD_CLIENT_PID=""

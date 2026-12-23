@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remains: genuine physical touchpad hardware (the emulated clickpad is libinput-real but not a physical sensor); the paired GNOME 51 swipe capture compares synthetic events' held progress, release target and duration, not pixels or a physical touchpad's events; pinch and hold are proven on the emulated clickpad only, and their effect in real applications (zoom in Image Viewer or a browser, GTK's hold stopping a kinetic scroll) is unmeasured; owner #593
+**Owner:** Remains: genuine physical touchpad hardware (the emulated clickpad is libinput-real but not a physical sensor); the paired GNOME 51 swipe capture compares synthetic events' held progress, release target and duration, not pixels or a physical touchpad's events; pinch and hold are proven on the emulated clickpad only, their GTK 4 toolkit effects (a hold stopping a kinetic scroll, GtkGestureZoom's scale) included, and pinch and hold in a shipped application such as Image Viewer or a browser are unmeasured; owner #593
 
 **Tests:**
 
@@ -71,6 +71,7 @@ natural-scroll off reverses scrolling and both gestures;
 reduced motion keeps following and the eased release;
 animations off follow and land at once.
 Two resting fingers reach the GTK 4 client as a hold (begin, then end on lifting), and two- and three-finger pinches reach it with their finger count and a growing scale, while the shell stays at rest (proof:D-TOUCHPAD-PINCH-HOLD).
+The same gate measures their effect in GTK 4 widgets: a hold stops a GtkScrolledWindow's kinetic scroll within 50 ms of its begin, at a time after the lift when the same fling without a hold is still coasting, and a GtkGestureZoom's scale passes 1.2 as two fingers spread and falls below 0.8 as they close.
 GNOME 51's shell takes no pinch or hold: its swipe trackers read only TOUCHPAD_SWIPE (swipeTracker.js:120-204), and Mutter forwards TOUCHPAD_PINCH and TOUCHPAD_HOLD at every finger count to the client under the pointer through pointer-gestures (meta-wayland-pointer.c:999-1005 at 51.0).
 A pinch cut by a pointer focus change ends cancelled on the surface it began on, as in `meta_wayland_pointer_client_maybe_cancel_gesture` (meta-wayland-pointer.c:237-256);
 while the session is locked no client hears a pinch or hold.
