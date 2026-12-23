@@ -18,19 +18,6 @@
         "reis"
       ],
       "dependencyDashboardApproval": true
-    },
-    {
-      "description": "The Arch image digest in ci.yml's gdm51-native-package step must equal probe_images x86_64 for the arch target in manifests/package-factory.yaml at the tunaos-packages commit pinned beside it; bumping the digest alone fails the job. Change both together by hand.",
-      "matchManagers": [
-        "custom.regex"
-      ],
-      "matchFileNames": [
-        ".github/workflows/ci.yml"
-      ],
-      "matchPackageNames": [
-        "docker.io/library/archlinux"
-      ],
-      "enabled": false
     }
   ],
   "customManagers": [
