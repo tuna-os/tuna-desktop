@@ -1476,6 +1476,18 @@ cstate() {
     return 1
 }
 
+# Dump the shell's accessibility tree into $1 until the jq filter $2 holds;
+# give up after ${3:-10} s. Here and not in part 1: part 3 uses it too, and
+# --shard runs a part without the ones before it.
+a11y_until() {
+    a11y_end=$(($(date +%s) + ${3:-10}))
+    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$1" 20 >/dev/null &&
+        jq -e "$2" "$1" >/dev/null 2>&1; do
+        [ "$(date +%s)" -lt "$a11y_end" ] || return 1
+        sleep 0.1
+    done
+}
+
 # Select the rendered icon through actual accessibility bounds, including
 # the descendant button; distribution app catalogs change grid allocation.
 grid_origin() {
