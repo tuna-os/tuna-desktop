@@ -2207,7 +2207,8 @@ pass G-GRID-ACTIVATE-RUNNING "a running app's grid tile raises its window withou
 # label fades in above it over 150 ms after DASH_ITEM_HOVER_TIMEOUT
 # 300 ms and out over 100 ms. The shell reads this proof's animation
 # clock, so its traced frames (TUNA_DASH_TRACE) are sampled at exact
-# delays. Test windows are window-backed dash items.
+# delays. Delta has a desktop entry and shows as that app; Epsilon has
+# none and shows as its windows.
 motion_policy Full
 xdotool key Super_L
 cstate '.overview_open and .overview_progress == 1' "overview for the dash" ||
@@ -2232,6 +2233,7 @@ dash_window() {
         fail G-DASH-MOTION "$1 never mapped"
     dash_app="tuna-test-$(echo "$1" | tr '[:upper:]' '[:lower:]')"
     dash_key="windows:$dash_app"
+    [ ! -f "$XDG_DATA_HOME/applications/$dash_app.desktop" ] || dash_key="app:$dash_app"
     cstate '.overview_open' "overview kept" || fail G-DASH-MOTION "mapping $1 closed the overview"
 }
 dash_close() {
@@ -2243,6 +2245,7 @@ dash_mark="$(log_mark)"
 dash_window Delta '#c061cb'
 delta_pid=$dash_pid
 delta_key=$dash_key
+delta_name="Tuna Desktop Test delta"
 log_wait "$dash_mark" "dash item $delta_key show start from=0.0000,0.0000 ms=200 motion=full clock=manual" ||
     fail G-DASH-MOTION "a new running app did not start GNOME's 200 ms zoom in on the frozen clock"
 dash_after 100
@@ -2258,7 +2261,7 @@ log_wait "$dash_mark" "dash item $delta_key settle scale=1.0000 opacity=1.0000" 
 cstate '.layers | any(.namespace == "tuna-shell-dash")' "dash layer" || fail G-DASH-MOTION "dash layer missing"
 dash_ox="$(jq '.layers[] | select(.namespace == "tuna-shell-dash") | .rect[0]' "$CSTATE")"
 dash_oy="$(jq '.layers[] | select(.namespace == "tuna-shell-dash") | .rect[1]' "$CSTATE")"
-dash_point="$(frame_point "$ARTIFACTS/a11y-dash-motion.json" Dash tuna-test-delta "$dash_ox" "$dash_oy")" ||
+dash_point="$(frame_point "$ARTIFACTS/a11y-dash-motion.json" Dash "$delta_name" "$dash_ox" "$dash_oy")" ||
     fail G-DASH-MOTION "the new dash item has no bounds"
 dash_mark="$(log_mark)"
 # shellcheck disable=SC2086
@@ -2279,10 +2282,10 @@ log_wait "$dash_mark" "dash label $delta_key settle opacity=1.0000" ||
     fail G-DASH-MOTION "accessibility dump failed"
 # The label shows as a plain label (GNOME's chrome St.Label); the item's
 # button stays the one control carrying the name.
-jq -e 'any(.[]; .showing and .role == "label" and .name == "tuna-test-delta")' \
+jq -e --arg name "$delta_name" 'any(.[]; .showing and .role == "label" and .name == $name)' \
     "$ARTIFACTS/a11y-dash-label.json" >/dev/null ||
     fail G-DASH-MOTION "the hovered item's label did not show"
-[ "$(jq '[.[] | select(.showing and .role != "label" and .name == "tuna-test-delta")] | length' "$ARTIFACTS/a11y-dash-label.json")" = 1 ] ||
+[ "$(jq --arg name "$delta_name" '[.[] | select(.showing and .role != "label" and .name == $name)] | length' "$ARTIFACTS/a11y-dash-label.json")" = 1 ] ||
     fail G-DASH-MOTION "the label added a second control named like the item"
 dash_mark="$(log_mark)"
 xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 3))
@@ -2327,7 +2330,7 @@ log_wait "$dash_mark" "dash item $delta_key settle scale=0.0000 opacity=0.0000" 
     fail G-DASH-MOTION "the closed app's item did not leave in 200 ms"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dash-removed.json" 20 ||
     fail G-DASH-MOTION "accessibility dump failed"
-showing "$ARTIFACTS/a11y-dash-removed.json" tuna-test-delta &&
+showing "$ARTIFACTS/a11y-dash-removed.json" "$delta_name" &&
     fail G-DASH-MOTION "the removed item stayed in the dash"
 # Reduced Motion: the item keeps its size and only fades.
 motion_policy FadesOnly
