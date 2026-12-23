@@ -109,7 +109,10 @@ tests. GTK (`gtk-shell`) and grid-cancel comparison
 require the successful current-run `check`, so those two jobs need it;
 the ledger also consumes its test list, and image publication waits for
 it. Package and screenshot consumers still wait for their producing proof
-jobs.
+jobs. On a pull request, `marlin-vm` and the native Core consumer
+(`core-apps-image` and its legs) start only after the three check jobs
+(`check`, `check-scripts` and `check-lint`) pass; on other events they wait
+for those jobs but run whatever the result.
 
 The `ci-gate` job requires both infrastructure jobs to succeed and fails
 when any selected job fails or is cancelled. Only unselected proof lanes may
@@ -202,6 +205,11 @@ The existing `orca-speech` artifact retains `native-orca-factory.log` and
 `native-orca-package.txt` (factory commit, source epoch, DEB SHA-256, installed
 version and application-script package ownership). This is nested speech-proof
 evidence, not package or image qualification.
+
+`G-ORCA-SPEECH-PANEL-INACTIVE` reads the accessibility bus, not speech: once
+Super+S and Super+V each close on Escape, no frame of the shell may keep the
+AT-SPI active state and the focused window's frame must have it. A new Orca
+starts reading at the active frame.
 
 The proof's last two gates kill Orca (`G-ORCA-SPEECH-CRASH`) and restart the
 session (`G-ORCA-SPEECH-RESTART`). Each needs a new Orca without a key press
@@ -1573,7 +1581,9 @@ old behaviour produces:
   workspaces, three fingers moving right hold A's window shifted right
   and switch to the next workspace, and fingers moving left come back;
   the overview's cards and thumbnails run right to left and a held swipe
-  moves them right;
+  moves them right; three fingers up settle on the app grid, whose row of
+  four workspace cards runs right to left, and down come back to the
+  window picker;
 - `D-SCALE-MIXED` (P-SY-03): a GNOME `monitors.xml` gives A a fractional
   scale and B scale 2 in the smallest mode Mutter allows both in; a GTK
   window Alt-dragged to span them gets B's scale over

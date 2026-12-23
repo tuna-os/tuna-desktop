@@ -19,6 +19,7 @@ use crate::focus_policy::{RawFocusSettings, MUTTER_SCHEMA, WM_SCHEMA};
 use crate::night_light::ReadError;
 use crate::night_light_settings::CacheStatus;
 use crate::wake::Wake;
+use crate::window_rules::RawRule;
 use crate::windows::LayoutMode;
 use gio::{glib, prelude::*};
 use std::cell::RefCell;
@@ -87,6 +88,7 @@ const KEY_FOCUS_RING_ACTIVE_GRADIENT: &str = "focus-ring-active-gradient";
 const KEY_FOCUS_RING_INACTIVE_GRADIENT: &str = "focus-ring-inactive-gradient";
 const KEY_FOCUS_RING_URGENT_GRADIENT: &str = "focus-ring-urgent-gradient";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
+const KEY_WINDOW_RULES: &str = "window-rules";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
 const KEY_ANIMATION_TIME: &str = "animation-time";
 const KEY_WORKSPACE_SWITCH_ANIMATION: &str = "workspace-switch-animation";
@@ -275,6 +277,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) open_on_workspace: Option<HashMap<String, String>>,
     /// `default-column-width`; `None` when the schema lacks it.
     pub(crate) default_column_width: Option<f64>,
+    /// `window-rules`, unparsed; `None` when the schema lacks it.
+    pub(crate) window_rules: Option<Vec<RawRule>>,
     /// `focus-follows-mouse-max-scroll`; `None` when the schema lacks it.
     pub(crate) focus_follows_mouse_max_scroll: Option<f64>,
     /// The animation keys; `None` when the schema lacks any of them.
@@ -770,6 +774,8 @@ struct GioReader {
     strip_open_on: bool,
     /// Whether `strip` has `default-column-width` (a double).
     strip_default_width: bool,
+    /// Whether `strip` has `window-rules` (an array of dictionaries).
+    window_rules: bool,
     /// Whether `strip` has `focus-follows-mouse-max-scroll` (a double).
     strip_hover_max_scroll: bool,
     /// Whether `strip` has every animation key (added together, #2025).
@@ -1035,6 +1041,8 @@ impl GioReader {
         self.strip_default_width = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_DEFAULT_COLUMN_WIDTH, "d")]));
+        self.window_rules = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_WINDOW_RULES, "aa{sv}")]));
         self.strip_hover_max_scroll = self.strip.is_some()
             && strip.is_some_and(|schema| {
                 schema_matches(schema, &[(KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "d")])
@@ -1117,6 +1125,7 @@ impl GioReader {
             strip_keep_named: false,
             strip_open_on: false,
             strip_default_width: false,
+            window_rules: false,
             strip_hover_max_scroll: false,
             strip_animations: false,
             a11y: None,
@@ -1449,6 +1458,16 @@ impl NativeReader for GioReader {
                         strip
                             .value(KEY_DEFAULT_COLUMN_WIDTH)
                             .get::<f64>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                window_rules: if self.window_rules {
+                    Some(
+                        strip
+                            .value(KEY_WINDOW_RULES)
+                            .get::<Vec<RawRule>>()
                             .ok_or_else(error)?,
                     )
                 } else {
@@ -2009,6 +2028,10 @@ mod tests {
             (KEY_KEEP_NAMED_WORKSPACES, "true"),
             (KEY_OPEN_ON_WORKSPACE, "{'org.gnome.Geary': 'Mail'}"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
+            (
+                KEY_WINDOW_RULES,
+                "[{'app-id': <'a'>, 'default-column-width': <0.75>}]",
+            ),
             (KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "0.25"),
             (KEY_OPEN_WINDOW_POSITION, "'left'"),
             (KEY_TOUCHPAD_SWIPE, "'gnome'"),
@@ -2101,6 +2124,11 @@ mod tests {
                 urgent_gradient: gradient([0.0, 0.0, 1.0], [1.0; 3], 45),
             })
         );
+        // The rules reach the matcher in the shape the schema stores.
+        let (rules, skipped) =
+            crate::window_rules::WindowRules::from_raw(last.window_rules.as_ref().unwrap());
+        assert!(skipped.is_empty());
+        assert_eq!(rules.default_column_width(Some("a"), ""), Some(0.75));
         // Each edge reads its own key.
         assert_eq!(
             last.struts,

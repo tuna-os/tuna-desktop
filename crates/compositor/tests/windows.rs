@@ -24,6 +24,7 @@ use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::strip_swipe::SwipeTuning;
 use tuna_compositor::tablet::TabletEvent;
+use tuna_compositor::window_rules::WindowRules;
 use tuna_compositor::windows::{
     AxisStop, CenterFocusedColumn, EdgePreviewSettings, FocusIndicator, FocusRing, LayoutMode,
     ManagerInput, MosaicOverflow, OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide,
@@ -8173,6 +8174,109 @@ fn consumed_modifier_release_updates_the_next_forwarded_key_without_focus_change
     assert_eq!(f.manager.model().focused(), Some(f.id_a));
 }
 
+/// The shell sets the layout by index (#346): from any layout, however the
+/// compositor got there, and an index the keymap lacks changes nothing.
+#[test]
+fn the_shell_sets_the_input_source_from_any_layout() {
+    let mut f = two_windows();
+    let settings = tuna_shell_control::InputSettings {
+        xkb_layout: "us,de,fr".into(),
+        ..Default::default()
+    };
+    f.manager
+        .apply_keyboard_settings(&mut f.comp.state, &settings);
+    let names = ["English (US)", "German", "French"];
+    for from in 0..3 {
+        for to in 0..3 {
+            f.manager.set_input_source(&mut f.comp.state, from);
+            assert_eq!(
+                f.manager.input_source_differs(&mut f.comp.state, to),
+                from != to
+            );
+            f.manager.set_input_source(&mut f.comp.state, to);
+            assert_eq!(
+                f.manager.keyboard_summary(&mut f.comp.state)["layout"],
+                names[to as usize],
+                "from {from} to {to}"
+            );
+            assert!(!f.manager.input_source_differs(&mut f.comp.state, 3));
+            f.manager.set_input_source(&mut f.comp.state, 3);
+            assert_eq!(
+                f.manager.keyboard_summary(&mut f.comp.state)["layout"],
+                names[to as usize],
+                "layout 3 does not exist"
+            );
+            assert_eq!(
+                f.manager.take_input_source_change(&mut f.comp.state),
+                None,
+                "the shell's own command is not reported"
+            );
+        }
+    }
+}
+
+/// An XKB group toggle is reported to the shell once; the shell's commands,
+/// keymap reloads and a group held for a moment are not (#346).
+#[test]
+fn a_group_toggle_reports_the_input_source_once() {
+    const CAPS_LOCK_KEYCODE: u32 = 58;
+    const LEFT_ALT_KEYCODE: u32 = 56;
+    let mut f = two_windows();
+    let mut settings = tuna_shell_control::InputSettings {
+        xkb_layout: "us,de,fr".into(),
+        xkb_options: "grp:caps_toggle,grp:lswitch".into(),
+        ..Default::default()
+    };
+    f.manager
+        .apply_keyboard_settings(&mut f.comp.state, &settings);
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+
+    let toggle = |f: &mut Fixture| {
+        press(&mut f.manager, &mut f.comp, CAPS_LOCK_KEYCODE);
+        release(&mut f.manager, &mut f.comp, CAPS_LOCK_KEYCODE);
+    };
+    toggle(&mut f);
+    assert_eq!(
+        f.manager.take_input_source_change(&mut f.comp.state),
+        Some(1)
+    );
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+
+    // Left Alt switches the group only while it is held.
+    press(&mut f.manager, &mut f.comp, LEFT_ALT_KEYCODE);
+    assert_eq!(
+        f.manager.keyboard_summary(&mut f.comp.state)["layout"],
+        "French"
+    );
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+    release(&mut f.manager, &mut f.comp, LEFT_ALT_KEYCODE);
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+
+    // A command that lands on a toggle wins over it, unreported.
+    toggle(&mut f);
+    f.manager.set_input_source(&mut f.comp.state, 1);
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+
+    // A reload does not swallow a toggle the shell has not heard of...
+    toggle(&mut f);
+    settings.xkb_options = "grp:caps_toggle".into();
+    f.manager
+        .apply_keyboard_settings(&mut f.comp.state, &settings);
+    assert_eq!(
+        f.manager.take_input_source_change(&mut f.comp.state),
+        Some(2)
+    );
+    // ...nor report the layout it fell back to itself.
+    settings.xkb_layout = "us,de".into();
+    f.manager
+        .apply_keyboard_settings(&mut f.comp.state, &settings);
+    assert_eq!(
+        f.manager.keyboard_summary(&mut f.comp.state)["layout"],
+        "English (US)"
+    );
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+}
+
 /// GNOME's input sources and remembered Num Lock (#346): a keymap reload
 /// (new options, a changed source list) keeps Num Lock and the active
 /// layout as mutter does, falling back to the first layout only when the
@@ -13700,6 +13804,128 @@ mod client_resize {
         assert_eq!(size(&f, d).0, 300);
         assert_eq!(size(&f, c).0, 932);
         assert_eq!(size(&f, f.id_a).0, 616);
+    }
+
+    /// `org.tuna.shell.strip window-rules`, in GVariant text.
+    fn set_rules(f: &mut Fixture, text: &str) {
+        let rules = gio::glib::VariantTy::new("aa{sv}").unwrap();
+        let value = gio::glib::Variant::parse(Some(rules), text).unwrap();
+        let (rules, skipped) = WindowRules::from_raw(&value.get::<Vec<_>>().unwrap());
+        assert!(skipped.is_empty(), "{skipped:?}");
+        f.manager.set_window_rules(rules);
+    }
+
+    /// [`open_column`], with an app id.
+    fn open_app(
+        f: &mut Fixture,
+        title: &str,
+        app_id: &str,
+    ) -> (Connection, EventQueue<Client>, Client, u64) {
+        let (conn, mut queue, mut client) = connect(&mut f.comp);
+        map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, title);
+        client
+            .toplevel
+            .as_ref()
+            .unwrap()
+            .set_app_id(app_id.to_owned());
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        let id = id_of(f, title);
+        (conn, queue, client, id)
+    }
+
+    fn id_of(f: &Fixture, title: &str) -> u64 {
+        let model = f.manager.model();
+        let entry = model.windows().find(|window| window.title == title);
+        entry.unwrap().id
+    }
+
+    #[test]
+    fn strip_window_rule_sets_the_width_of_matching_windows_only() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        set_rules(
+            &mut f,
+            "[{'app-id': <'org.tuna.Wide'>, 'default-column-width': <0.75>},
+              {'title': <'/^log/'>, 'default-column-width': <0.25>}]",
+        );
+        let (_conn_c, _queue_c, client_c, wide) = open_app(&mut f, "gamma", "org.tuna.Wide");
+        assert_eq!(size(&f, wide), (932, 736));
+        assert_eq!(client_c.configure_sizes.last(), Some(&(932, 736)));
+        let (_conn_d, _queue_d, _client_d, log) = open_app(&mut f, "logs", "org.tuna.Other");
+        assert_eq!(size(&f, log).0, 300);
+        let (_conn_e, _queue_e, _client_e, other) = open_app(&mut f, "blog", "org.tuna.Other");
+        assert_eq!(size(&f, other).0, 616, "no rule matches: the default");
+        assert_eq!(size(&f, f.id_a).0, 616);
+
+        // Like the default width, only for columns opened afterwards.
+        set_rules(&mut f, "[]");
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, wide).0, 932);
+        let (_conn_g, _queue_g, _client_g, again) = open_app(&mut f, "delta", "org.tuna.Wide");
+        assert_eq!(size(&f, again).0, 616);
+    }
+
+    #[test]
+    fn strip_window_rule_zero_lets_only_the_matching_window_choose() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        set_rules(
+            &mut f,
+            "[{'title': <'gamma'>, 'default-column-width': <0.0>}]",
+        );
+        let (conn_c, mut queue_c, mut client_c, c) = open_column(&mut f, "gamma");
+        assert_eq!(client_c.configure_sizes.last(), Some(&(0, 736)));
+        draw(
+            &mut f.comp,
+            &conn_c,
+            &mut queue_c,
+            &mut client_c,
+            (437, 736),
+        );
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, c), (437, 736));
+        let (_conn_d, _queue_d, client_d, _) = open_column(&mut f, "delta");
+        assert_eq!(client_d.configure_sizes.last(), Some(&(616, 736)));
+    }
+
+    /// The compositor may see a new toplevel before the requests naming it:
+    /// what the window is called at its first commit decides.
+    #[test]
+    fn strip_window_rule_matches_an_app_id_sent_before_the_first_commit() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        set_rules(
+            &mut f,
+            "[{'app-id': <'org.tuna.Wide'>, 'default-column-width': <0.75>}]",
+        );
+        let (conn, mut queue, mut client) = connect(&mut f.comp);
+        let qh = queue.handle();
+        let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let base = client.xdg_base.as_ref().unwrap();
+        let xdg_surface = base.get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg_surface.get_toplevel(&qh, ());
+        client.xdg_surface = Some(xdg_surface);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+
+        toplevel.set_title("gamma".to_owned());
+        toplevel.set_app_id("org.tuna.Wide".to_owned());
+        surface.commit();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        let id = id_of(&f, "gamma");
+        assert_eq!(size(&f, id), (932, 736));
+        assert_eq!(client.configure_sizes.last(), Some(&(932, 736)));
+
+        // An open window that renames itself keeps its width.
+        toplevel.set_app_id("org.tuna.Other".to_owned());
+        surface.commit();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, id).0, 932);
     }
 
     #[test]
