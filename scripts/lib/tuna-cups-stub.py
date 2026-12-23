@@ -2,7 +2,7 @@
 """A minimal CUPS/IPP stub for the printers proof gates.
 
 Speaks just enough IPP-over-HTTP for the shell's client
-(`crates/shell-gtk/src/printers.rs`): CUPS-Get-Printers, CUPS-Get-Default,
+(`crates/ipp/src/lib.rs`): CUPS-Get-Printers, CUPS-Get-Default,
 Get-Jobs, Cancel-Job and Print-Job. Tag, operation and status numbers are
 those of cups/ipp.h in OpenPrinting/cups (RFC 8011), so the proof also
 validates the client's wire compatibility.
