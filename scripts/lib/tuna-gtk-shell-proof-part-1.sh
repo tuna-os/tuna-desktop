@@ -111,6 +111,7 @@ pass G-WALLPAPER-URI "spaces, Unicode and literal percent escapes identify the a
 
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     gnome_xml_wallpaper_gate
+    wallpaper_colors_gate
 fi
 
 # The comparison slice runs old binaries that publish no damage bounds.
@@ -239,14 +240,15 @@ qs_editor_proof() {
         fail G-QS-EDIT "Quick Settings did not stay open on its grid after editing"
     pass G-QS-EDIT "Quick Settings editing stays off by default; accessible controls remove, restore and reorder toggles, and the grid follows the saved layout"
 }
-# The saved layout across one deliberate shell restart, which
-# shell_stable_gate admits by its log range.
+# The saved layout, and the background colours, across one deliberate shell
+# restart, which shell_stable_gate admits by its log range.
 qs_editor_restart_proof() {
     tuna_gsettings_set org.tuna.shell.quick-settings editable true
     tuna_gsettings_set org.tuna.shell.quick-settings hidden "['wifi']"
     tuna_gsettings_set org.tuna.shell.quick-settings layout "['dark-style', 'night-light']"
     QS_RESTART_FROM="$(wc -c <"$LOG")"
     old_shell="$(a11y_shell_pid)" || fail G-QS-EDIT-RESTART "expected exactly one owned shell"
+    wallpaper_colors_restart_prepare
     kill -TERM "$old_shell"
     end=$(($(date +%s) + 20))
     while :; do
@@ -258,6 +260,7 @@ qs_editor_restart_proof() {
     cstate '.layers | any(.namespace == "tuna-panel")' "panel after the Quick Settings restart" 20 ||
         fail G-QS-EDIT-RESTART "the restarted shell did not map its panel"
     QS_RESTART_TO="$(wc -c <"$LOG")"
+    wallpaper_colors_restart_check
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     # Wired showing means the network tiles have loaded: only then does a
     # missing Wi-Fi toggle mean it is hidden.
