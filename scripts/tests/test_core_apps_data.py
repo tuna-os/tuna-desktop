@@ -361,30 +361,51 @@ class ContactsInAppImportCancel(unittest.TestCase):
     action, so the leg drives that path: menu, chooser, consent dialog
     showing the contact's name, Cancel, and EDS unchanged."""
 
-    def test_import_goes_through_the_menu_and_chooser_not_a_default_handler(self):
-        name = "Edited Contact nonce"
-        uid = "uid-1"
-        nodes = [node("Main Menu", "button", [0, 1]),
-                 node("Import…", "menu item", [0, 2]),
-                 node("Cancel", "push button", [0, 3])]
-        calls = []
+    NAME = "Edited Contact nonce"
+    UID = "uid-1"
+    ITEM = "Import From File\N{HORIZONTAL ELLIPSIS}"
+
+    def run_import(self, item=ITEM, item_reads=1, consent_name=NAME, eds_uid=UID):
+        """Drive the step against Contacts 51.0's names. The menu item shows
+        from the `item_reads`th read after the menu opens; the main window
+        behind the dialog lists the contact and has a Cancel of its own."""
+        case = self
+        calls = self.calls = []
+        name = self.NAME
+        main = [node("Main Menu", "button", [0, 1]), node(name, "label", [0, 2]),
+                node("Cancel", "push button", [0, 3])]
+        dialog = [node("Import Contacts", "dialog", [0, 4]),
+                  node("Cancel", "push button", [0, 4, 0]),
+                  node("Import", "push button", [0, 4, 1]),
+                  node(consent_name, "label", [0, 4, 2])]
 
         class Desktop:
             fixture = "/fixture"
+            stage, reads = "main", 0
 
             def tree(self, actor):
-                return {"nodes": nodes}
+                if self.stage == "menu":
+                    self.reads += 1
+                    if self.reads >= item_reads:
+                        return {"nodes": main + [node(item, "menu item", [0, 5])]}
+                return {"nodes": main + (dialog if self.stage == "consent" else [])}
 
             def press(self, actor, name, role=None):
                 calls.append(("press", name, role))
+                if name == "Main Menu":
+                    self.stage = "menu"
+
+            def press_observed(self, actor, tree, node):
+                case.assertIn(node, tree["nodes"])
+                calls.append(("press_observed", node["name"], node["path"]))
 
             def choose_file(self, actor, path, cancel_first=False):
                 calls.append(("choose_file", path, cancel_first))
+                self.stage = "consent"
                 return {"chooser": "picked"}
 
             def observe(self, label, actor):
-                return {"nodes": [node("Continue Import?", "dialog", [0, 1]),
-                                  node(name, "label", [0, 2])]}
+                return self.tree(actor)
 
             def select(self, actor):
                 calls.append(("select",))
@@ -393,25 +414,49 @@ class ContactsInAppImportCancel(unittest.TestCase):
                 calls.append(("guest", domain, operation, kwargs))
                 return {"available": True, "service": {"available": True},
                         "registry": {"available": True},
-                        "records": [{"full_name": name, "uid": uid, "payload": "FN:" + name}]}
+                        "records": [{"full_name": name, "uid": eds_uid, "payload": "FN:" + name}]}
 
             def await_state(self, label, read, predicate, timeout=10):
-                value = read()
-                if not predicate(value):
-                    raise TimeoutError(label)
-                return value
+                case.assertIn(timeout, (10, 30, 180))
+                for _ in range(5):
+                    value = read()
+                    if predicate(value):
+                        return value
+                raise TimeoutError(label)
 
-        desktop = Desktop()
-        result = core_apps_data._contacts_in_app_import_cancel(
-            desktop, {"id": "org.gnome.Contacts"}, "data/contacts-export.vcf",
-            "contacts", name, "system-address-book", uid)
+        return core_apps_data._contacts_in_app_import_cancel(
+            Desktop(), {"id": "org.gnome.Contacts"}, "data/contacts-export.vcf",
+            "contacts", name, "system-address-book", self.UID)
+
+    def test_import_goes_through_the_menu_and_chooser_not_a_default_handler(self):
+        result = self.run_import()
         self.assertEqual(result["import_path"], "in-app")
-        self.assertEqual(calls[0], ("press", "Main Menu", "button"))
-        self.assertEqual(calls[1], ("press", "Import…", "menu item"))
-        self.assertEqual(calls[2], ("choose_file", "/fixture/data/contacts-export.vcf", False))
-        self.assertEqual(calls[-2], ("select",))
-        self.assertTrue(any(call == ("press", "Cancel", "push button") for call in calls))
-        self.assertTrue(any(call[0] == "guest" and call[1:3] == ("data", "eds") for call in calls))
+        self.assertEqual(self.calls[:5], [
+            ("press", "Main Menu", "button"),
+            ("press", self.ITEM, "menu item"),
+            ("choose_file", "/fixture/data/contacts-export.vcf", False),
+            # The dialog's Cancel, not the one in the window behind it.
+            ("press_observed", "Cancel", [0, 4, 0]),
+            ("select",)])
+        self.assertEqual(self.calls[5][:3], ("guest", "data", "eds"))
+
+    def test_menu_item_mapped_only_on_a_later_read_is_awaited(self):
+        self.run_import(item_reads=3)
+        self.assertIn(("press", self.ITEM, "menu item"), self.calls)
+
+    def test_the_old_import_name_alone_fails(self):
+        with self.assertRaisesRegex(TimeoutError, "contacts-import-menu-item"):
+            self.run_import(item="Import\N{HORIZONTAL ELLIPSIS}")
+        self.assertEqual(self.calls, [("press", "Main Menu", "button")])
+
+    def test_consent_must_name_the_contact_inside_the_dialog(self):
+        with self.assertRaisesRegex(TimeoutError, "contacts-real-default-import-consent"):
+            self.run_import(consent_name="Somebody Else")
+        self.assertFalse(any(call[0] == "press_observed" for call in self.calls))
+
+    def test_a_changed_address_book_after_cancel_fails(self):
+        with self.assertRaisesRegex(TimeoutError, "contacts-default-import-cancel-unchanged"):
+            self.run_import(eds_uid="uid-2")
 
 
 if __name__ == '__main__':
