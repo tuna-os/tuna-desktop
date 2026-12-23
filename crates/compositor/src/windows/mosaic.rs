@@ -176,6 +176,8 @@ pub(super) struct Mosaic {
     pending: Vec<Pending>,
     /// The windows drawn on their way to where Mosaic put them.
     springs: HashMap<u64, WindowSpring>,
+    /// Frames drawn with a window on its way, for the state file.
+    spring_frames: u64,
 }
 
 /// A window drawn on its way to its place.
@@ -1030,7 +1032,9 @@ impl WindowManager {
                 spring.retarget(window.geometry);
                 std::mem::take(fresh) || spring.step(dt, true)
             });
-        !self.mosaic.springs.is_empty()
+        let animating = !self.mosaic.springs.is_empty();
+        self.mosaic.spring_frames += u64::from(animating);
+        animating
     }
 
     /// Where `id` is drawn while it springs to its place; `None` when it
@@ -1139,6 +1143,16 @@ impl WindowManager {
             .iter()
             .map(|(id, (w, h))| (id.to_string(), serde_json::json!([w, h])))
             .collect();
+        let drawn: serde_json::Map<_, _> = self
+            .mosaic
+            .springs
+            .keys()
+            .filter_map(|id| {
+                let r = self.render_geometry(*id)?;
+                let rect = [r.loc.x, r.loc.y, r.size.w, r.size.h];
+                Some((id.to_string(), serde_json::json!(rect)))
+            })
+            .collect();
         let connected: serde_json::Map<_, _> = outputs
             .iter()
             .filter(|(_, layout)| !layout.last.is_empty())
@@ -1154,6 +1168,11 @@ impl WindowManager {
             ("moved", serde_json::json!(moved)),
             ("floated", serde_json::json!(self.mosaic.floated)),
             ("own_sizes", own_sizes.into()),
+            ("drawn", drawn.into()),
+            (
+                "spring_frames",
+                serde_json::json!(self.mosaic.spring_frames),
+            ),
             ("outputs", connected.into()),
         ] {
             summary.insert(key.to_owned(), value);

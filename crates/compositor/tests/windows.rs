@@ -12967,6 +12967,43 @@ fn mosaic_snaps_without_motion() {
     }
 }
 
+/// The state file tells where each springing window is drawn and counts the
+/// frames that drew one, for `scripts/tuna-mosaic-proof` (#2035); without
+/// motion there is neither.
+#[test]
+fn mosaic_state_reports_where_springing_windows_are_drawn() {
+    let mut f = mosaic_row();
+    let rect = |r: smithay::utils::Rectangle<i32, smithay::utils::Logical>| {
+        serde_json::json!([r.loc.x, r.loc.y, r.size.w, r.size.h])
+    };
+    let key = f.id_a.to_string();
+    let state = f.manager.mosaic_summary();
+    assert_eq!(state["drawn"], serde_json::json!({}));
+    assert_eq!(state["spring_frames"], serde_json::json!(0));
+
+    let start = drawn(&f, f.id_a);
+    assert!(f.manager.resize_window(f.id_b, 400, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_summary()["drawn"][&key], rect(start));
+    f.manager.step_mosaic(0.0);
+    assert!(f.manager.step_mosaic(0.05));
+    let state = f.manager.mosaic_summary();
+    assert_ne!(drawn(&f, f.id_a), start);
+    assert_eq!(state["drawn"][&key], rect(drawn(&f, f.id_a)));
+    assert_eq!(state["spring_frames"], serde_json::json!(2));
+
+    mosaic_land(&mut f);
+    let landed = f.manager.mosaic_summary();
+    assert_eq!(landed["drawn"], serde_json::json!({}));
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.step_mosaic(0.05);
+    let snapped = f.manager.mosaic_summary();
+    assert_eq!(snapped["drawn"], serde_json::json!({}));
+    assert_eq!(snapped["spring_frames"], landed["spring_frames"]);
+}
+
 /// A window hidden on its way lands (#2035): nothing unseen keeps the
 /// frame loop awake, and it comes back in its place.
 #[test]

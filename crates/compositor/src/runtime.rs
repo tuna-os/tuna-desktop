@@ -8330,16 +8330,19 @@ impl Runtime {
             || self.in_motion(Instant::now(), self.animation_clock.now())
         {
             let strip_was_animating = self.manager.strip_animating();
+            let mosaic_was_animating = self.manager.mosaic_animating();
             self.render()?;
-            // Rendering advances the strip's springs. Publish the terminal
-            // frame before the motion scheduler goes idle; the pre-render
-            // snapshot can otherwise retain the previous frame's residual
-            // indefinitely. With motion disabled, publish the instant
-            // frame's actual render count too.
+            // Rendering advances the strip's and Mosaic's springs. Publish
+            // the terminal frame before the motion scheduler goes idle; the
+            // pre-render snapshot can otherwise retain the previous frame's
+            // residual indefinitely. With motion disabled, publish the
+            // instant frame's actual render count too.
             let strip_lands_immediately = self.manager.session_mode()
                 == crate::windows::SessionMode::Scroll
                 && !self.input_settings.motion.allows_motion();
-            if (strip_was_animating || strip_lands_immediately) && !self.manager.strip_animating() {
+            if (strip_was_animating || strip_lands_immediately) && !self.manager.strip_animating()
+                || mosaic_was_animating && !self.manager.mosaic_animating()
+            {
                 self.publish_state();
             }
             self.screencast_tick();

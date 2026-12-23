@@ -292,6 +292,28 @@ While the user moves or resizes a window with the pointer, Mosaic waits.
 When the grab ends it arranges again, and a resized window is laid out at
 its new size.
 
+#### Animation
+
+Moves and resizes run on scroll mode's springs
+(`crate::animation::ColumnSpring`, #2035). A window's geometry and its
+configure are at the target at once; only where it is drawn trails behind,
+its contents scaled to the size it has on the way.
+
+- When a window opens, closes, changes size or overflows, the windows
+  already arranged spring to their new places. A target that changes on the
+  way is followed from where the window is drawn, at its current speed.
+- A window that joins (opened, or restored from minimized) appears in its
+  place.
+- A stashed window coming forward springs from its miniature. One sent to
+  the stash is in its slot at once.
+- A dialog springs in step with the window it is over.
+- A window maximized, tiled or made fullscreen on its way starts that
+  transition from where it is drawn.
+- A window grabbed or hidden on its way (minimized, or by Show Desktop)
+  lands at its target at once, with its dialogs.
+- Under Reduced Motion, or with `enable-animations` off, everything snaps, a
+  move already on its way included.
+
 #### Drag to rearrange
 
 A tiled window dropped with the pointer over another tiled window's slot
@@ -334,8 +356,10 @@ The compositor logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `active`, `work_area`, `tiled`, `overflow`, `front` and `stash` (each
 stashed window's id, slot and scale), with
 `overflow_policy` and `moved` (each window `new-workspace` moved, and the
-workspace it returns to). The layout fields there are the primary
-output's; `outputs` has the same ones for every output, by name.
+workspace it returns to). `drawn` has the rectangle each window still on its
+way is drawn at, by id, and `spring_frames` counts the frames drawn with one.
+The layout fields there are the primary output's; `outputs` has the same ones
+for every output, by name.
 
 ### Proofs
 
@@ -355,7 +379,9 @@ output's; `outputs` has the same ones for every output, by name.
     and take input only in their slot. A tiled window dropped on another's
     slot takes it, lands where the preview showed, and the order survives a
     relaunch. The overview glides
-    miniatures between their slot and preview.
+    miniatures between their slot and preview. The springs are covered on
+    open, close, resize, overflow and coming out of the stash, with a target
+    that changes on the way, and the snap without motion.
   - `cargo test -p tuna-compositor --lib mosaic_`: drawn frames, where
     surfaceless EGL is available: a miniature minimizes, restores, opens,
     closes and maximizes from its slot.
@@ -374,15 +400,19 @@ output's; `outputs` has the same ones for every output, by name.
   land, and relaunches it. Then it opens the evaluation's eight
   windows (one fixed-size), which all tile shrunk, and closes five so the
   rest grow back, then opens the four windows of #1721 forward and in
-  reverse, and turns Mosaic off with a shrunk window open. Last, it
+  reverse, and turns Mosaic off with a shrunk window open. Next, it
   sets `overflow` to `new-workspace`: a window that does
   not fit, then a maximized and a fullscreen one, each go to their own
-  workspace and come back. It starts from a profile with both old
+  workspace and come back. Last, it closes one of two windows to prove the
+  springs: with animations on, under Reduced Motion, and with `enable-animations` off,
+  each time with animation time frozen (`TUNA_ANIMATION_CLOCK`), so a slow
+  machine cannot miss them. It starts from a profile with both old
   `enabled` keys on. It records `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
   `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-FLOAT`, `G-MOSAIC-RELAYOUT`,
   `G-MOSAIC-REORDER`, `G-MOSAIC-DROP-PREVIEW`,
   `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
-  `G-MOSAIC-NEW-WORKSPACE`, `G-MOSAIC-OFF` and `G-MOSAIC-COVER-WORKSPACE` in
+  `G-MOSAIC-NEW-WORKSPACE`, `G-MOSAIC-OFF`, `G-MOSAIC-COVER-WORKSPACE`,
+  `G-MOSAIC-ANIMATE` and `G-MOSAIC-MOTION-OFF` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
   window-lifecycle proof.
   The script's header docstring explains every gate, `G-MOSAIC-STASH` and
@@ -396,7 +426,10 @@ output's; `outputs` has the same ones for every output, by name.
   the slots do not follow the order, so a drop may not land where it was
   aimed.
 - The keyboard cannot move windows within the mosaic.
-- Windows snap to their new positions with no animation.
+- Pointer, touch and tablet input go by a window's target while it springs,
+  not by where it is drawn.
+- An open popup is drawn at the corner of the springing window, unscaled, but
+  takes input at the target.
 - Dropping a tiled window on a slot of another output does not take that
   slot: the window joins that output's layout as the newest.
 - Several outputs are proven on synthetic outputs only, not yet in a live
@@ -411,8 +444,8 @@ output's; `outputs` has the same ones for every output, by name.
 
 1. **More drops.** Dropping a window on a transient window swaps them, as
    in the 2026-12 mockup. Dropping it into free space tiles it there.
-2. **Spring animations.** Reuse scroll mode's springs (`crate::animation`)
-   for the moves.
+2. **Input and popups on the springs.** Pointer, touch and tablet input,
+   menus and popups follow a window while it moves (#2035).
 3. **Lone oversized windows.** Maximize a window that is too large for a
    workspace of its own.
 4. **Smarter shrinking.** The least recently used windows already shrink
