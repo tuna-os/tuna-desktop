@@ -1690,15 +1690,17 @@ jobs:
             pin_keeps_content_offline_and_free_up_space_drops_it_over_the_bus \
             a_two_sided_change_keeps_both_files_and_signals_over_the_bus \
             a_pin_survives_a_service_restart_over_the_bus \
+            a_new_local_file_is_uploaded_and_synced_over_the_bus \
             a_web_address_is_returned_without_a_download_over_the_bus \
             a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus \
             an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-CONFLICT pass A two-sided change keeps both files and signals the conflict' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-RESTART pass A pin survives a service restart and follows a remote update without a conflict copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-NEWFILE pass A new file saved in the drive folder is uploaded by a sync and is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without creating a file' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
@@ -2154,6 +2156,13 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk extensions::tests::headless_host -- --include-ignored --test-threads=1 --nocapture
+      # The brightness row without a system bus (#2247): hidden without a
+      # backlight, shown and following one with it, on real GTK widgets.
+      - name: Prove the brightness row without a system bus
+        if: matrix.shard == 1
+        run: |
+          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk --no-run
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_BRIGHTNESS_ROW_TEST=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk services::brightness_row_tests -- --test-threads=1 --nocapture
       # Extension sandbox (#1903): an extension that declares `dbus-talk`
       # reaches only the names it lists, through a real xdg-dbus-proxy on
       # a private bus, and the proxy ends with it.

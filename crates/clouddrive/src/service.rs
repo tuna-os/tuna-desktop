@@ -61,7 +61,7 @@ impl From<DriveError> for Error {
             DriveError::NoWebUrl => Self::NoWebUrl(text),
             DriveError::WebOnly => Self::WebOnly(text),
             DriveError::Engine(EngineError::Offline) => Self::Offline(text),
-            DriveError::Engine(_) | DriveError::Local(_) => Self::Failed(text),
+            DriveError::Held | DriveError::Engine(_) | DriveError::Local(_) => Self::Failed(text),
         }
     }
 }

@@ -1,8 +1,9 @@
 # ADR 0020: One cloud drive service, with a replaceable engine
 
-- Status: Accepted for the contract, mock and record store slices, as directed
-  on [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977). The mechanism
-  is revisable, and the D-Bus contract is unstable until a real engine ships.
+- Status: Accepted for the contract, mock, record store and new local files
+  slices, as directed on
+  [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977). The mechanism is
+  revisable, and the D-Bus contract is unstable until a real engine ships.
 - Date: 2026-12-23. First numbered 0017, which the Google Drive ADR keeps.
 - Owner: project
 - Related: [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977),
@@ -33,7 +34,8 @@ talks to a storage service sits behind a Rust trait and can be replaced.
   name, the local one `name (conflicted copy).ext`, with a number if that name
   is taken. If a file is saved twice while its local content is being dropped,
   the later save has the original name and the earlier one is the copy. Every
-  conflict copy is signalled and uploaded by the next sync.
+  conflict copy is signalled and uploaded by the next sync, unless it is held
+  (below).
 - Disabling an account must never discard unsynced local changes without
   asking. The slice that adds accounts must implement this.
 - Remote names are untrusted. Absolute paths, `..`, empty components and NUL
@@ -72,20 +74,64 @@ Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
 - `FreeUpSpace` needs the local content to equal the last synced content and
   the remote to confirm that revision, so it does not work offline.
 - A missing local file becomes a placeholder. It does not delete the remote
-  file.
+  file. A renamed file is therefore a new file, and a placeholder at the old
+  name; a pinned one is downloaded there again.
 - If the remote file is deleted, an unchanged local copy goes too; a changed
   one is uploaded again.
 - A temporary file left by a crash is never deleted automatically, because it
   may hold the user's content.
 
+**New local files.** Each `Drive::sync` lists the remote and then scans the
+drive's folder. A file without a record is uploaded as one that must not exist
+on the remote yet, so a file created there meanwhile is a conflict and both are
+kept. Offline, nothing is scanned, and the next sync does it. No other
+operation scans.
+
+- The scan follows no symlink and opens only folders. It does not enter another
+  mounted file system, and follows folders as deep as the remote listing does
+  (128 levels).
+- It leaves out, without a report: symlinks, devices, pipes and sockets; the
+  core's own temporary files (`.tuna-clouddrive-*.tmp`); and names starting
+  with `.goutputstream-`, GLib's temporary files. Other hidden files are
+  ordinary files.
+- It reports in `SyncReport::skipped`, and goes on after: a name that is not
+  UTF-8, a folder that cannot be read, is too deep or is on another file
+  system. What vanishes during the scan is not reported.
+- Empty folders are not synced.
+- A new or changed file is not uploaded where the remote has a folder, or below
+  a path where the remote has a file. It is reported as failed, and both sides
+  stay as they are.
+
+**Held local files.** Without a trusted store the core cannot tell whose files
+are in the folder. They may be another account's, and a scan would upload all of
+them to this one. So a drive opened over a folder that is not empty, with no
+store or a rejected one, holds new local files.
+
+- A local file is of known origin once it was synced with this remote, or if it
+  is a conflict copy of such a file. Those sync as usual, and so do
+  placeholders.
+- Any other local file is held. If the remote has the same content at its path,
+  it is recorded as synced. Otherwise nothing is uploaded, replaced or renamed,
+  and `SyncReport::held` lists it. This includes a file the remote has with
+  other content: a conflict copy of it would be uploaded by the next sync.
+- `Pin` of a held file fails with `Failed` and uploads nothing, so the hold
+  cannot be passed one file at a time over D-Bus.
+- A file saved at a placeholder's path during its download becomes a conflict
+  copy, which is held too.
+- To compare a held file, each sync downloads the remote one without storing it.
+- `Drive::accept_local_files` lifts the hold, once that is saved. The service
+  must ask the user first; how is left to the slice that adds accounts.
+- A drive that starts with an empty folder holds nothing. If the core cannot
+  tell whether the folder is empty, the drive does not open.
+
 **Stored records.** `Drive::with_store` keeps what must survive a restart in
 one JSON file. The caller chooses the file, and an identity for the account
 and remote that is not a secret.
 
-- The file holds a format version, the identity, the drive's root and, for
-  each path, the pin and the base: the revision and SHA-256 digest both sides
-  last agreed on. A conflict copy not uploaded yet is listed without a base.
-  Credentials and error texts are never stored.
+- The file holds a format version (now 2), the identity, the drive's root,
+  whether local files are held and, for each path, the pin and the base: the
+  revision and SHA-256 digest both sides last agreed on. A conflict copy not uploaded
+  yet is listed without a base. Credentials and error texts are never stored.
 - The file must be outside the drive, with symlinks in its folder resolved.
   It has mode 0600 and is replaced in one rename, with the file and its folder
   synced to disk.
@@ -96,6 +142,9 @@ and remote that is not a secret.
   its old place with `.rejected-1` (or the next free number) added to its
   name, and `Drive::rejected_store` tells the caller. If it cannot be read or
   moved, the drive does not open.
+- Without a trusted store, opening the drive writes a new one, so that a restart
+  neither loses the hold nor adds one to a drive that started empty. Version 1
+  was never deployed and is rejected like any unknown version.
 - A stored record without a local file is a placeholder, downloaded again if
   it is pinned. It never deletes the remote file.
 - `Pin`, `FreeUpSpace`, open and sync save once before they return, also when
@@ -134,7 +183,8 @@ The engine says which items are like that; the core knows no provider's types.
   so an item that changes kind after the listing is just as safe.
 - A local file already at that path is never overwritten, deleted, renamed or
   uploaded. Its state is `error`, each sync reports it, and `FreeUpSpace` is
-  refused.
+  refused. This is so for a held file too.
+- As with any remote file, nothing is uploaded below its path.
 - If the item becomes an ordinary file, it syncs again by the usual rules, with
   the pin it had before. `FreeUpSpace` drops such an old pin.
 - The store does not hold the kind: the next listing tells it again.
@@ -150,7 +200,8 @@ Later slices:
 5. Send to a cloud folder from the share portal.
 
 **So far.** `crates/clouddrive` is a library with the contract, the `Engine`
-trait, the sync core and its store, tested against an in-memory remote.
+trait, the sync core with its store and its scan for new local files, tested
+against an in-memory remote.
 Nothing is installed or started. A placeholder is a record and an explicit
 open call, not a file on disk.
 
@@ -159,8 +210,9 @@ open call, not a file on disk.
 1. An rclone engine behind the `Engine` trait, tested against a local remote
    served by rclone. First answer how it gives revisions and refuses stale
    uploads.
-2. Noticing local changes and new files.
-3. GOA accounts, and what happens to unsynced changes when one is disabled.
+2. When to sync: noticing local changes by a watch or a timer.
+3. GOA accounts, what happens to unsynced changes when one is disabled, and
+   asking about held local files.
 4. Placeholders on disk, and the document portal.
 5. The Files menu, emblems and conflict notifications.
 
@@ -198,8 +250,8 @@ None of these has been verified. For the rclone slice:
 
 For the service itself:
 
-- How are local changes and new files noticed (a watch, a scan, or FUSE)?
-  Today the core looks at the files it knows when it is asked to sync.
+- When does a sync run: on a watch, a timer, or both? Each sync scans for local
+  changes and new files, but nothing starts one yet.
 - Should deleting a local file delete the remote one, and how is that told
   apart from a lost or unmounted folder?
 
@@ -210,6 +262,7 @@ For the service itself:
 - An engine must provide a revision for each file and refuse a stale upload.
   A service without conditional uploads needs a check in its engine, and has a
   race that the engine must document.
+- Each sync walks the whole folder, and reads and hashes every file in it.
 - `GetState` reads and hashes a downloaded file. Emblems for large folders
   will need a cheaper check first.
 - The exchange rename needs `RENAME_EXCHANGE` from the file system. Without
@@ -218,13 +271,17 @@ For the service itself:
 ## Evidence
 
 - `crates/clouddrive/tests/sync.rs`: states, pinning, free up space,
-  conflicts, races, hostile names, symlinks, web addresses and web-only items.
+  conflicts, races, hostile names, symlinks, new local files, what the scan
+  leaves out or reports, clashes of a file with a folder, web addresses and
+  web-only items.
+- `crates/clouddrive/src/tree.rs`: the scan's limits on depth, unreadable
+  folders and other file systems.
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
-  stores, and failed saves.
+  stores, held local files, and failed saves.
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
-  `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-WEB-URL` and
-  `G-CLOUDDRIVE-WEB-ONLY` for ledger row
+  `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
+  `G-CLOUDDRIVE-WEB-URL` and `G-CLOUDDRIVE-WEB-ONLY` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
 - Open: a real engine, accounts, Files integration, notifications and the
   Flatpak portal journey.
