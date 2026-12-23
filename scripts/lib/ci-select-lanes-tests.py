@@ -1914,7 +1914,8 @@ class WorkflowSync(unittest.TestCase):
     def test_the_identity_binding_proof_reaches_the_ledger(self):
         job = self.jobs["desktop-proofs"]
         step = next(s for s in job["steps"] if "-p tuna-identityd" in str(s.get("run", "")))
-        for gate in ("G-IDENTITY-DEVICE-SIGNED pass", "G-IDENTITY-TAMPER pass"):
+        for gate in ("G-IDENTITY-DEVICE-SIGNED pass", "G-IDENTITY-TAMPER pass",
+                     "G-IDENTITY-ACCOUNT pass"):
             self.assertIn(gate, step["run"])
         self.assertIn("identity", m._upload_names(job))
         ledger = self.jobs["parity-ledger"]["steps"]
