@@ -9044,7 +9044,7 @@ impl Runtime {
                 }
                 // Read when the next strip move starts: nothing to redraw.
                 self.manager
-                    .set_move_leaves_layout(strip.move_leaves_layout.unwrap_or(false));
+                    .set_move_leaves_layout(strip.move_leaves_layout.unwrap_or(true));
                 let rules = strip.window_rules.clone().unwrap_or_default();
                 if self.window_rules != rules {
                     let (parsed, skipped) = crate::window_rules::WindowRules::from_raw(&rules);

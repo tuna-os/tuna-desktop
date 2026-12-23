@@ -1216,7 +1216,7 @@ impl NativeReader for GioReader {
             }
             if self.strip_move_leaves_layout {
                 strip
-                    .set_boolean(KEY_MOVE_LEAVES_LAYOUT, true)
+                    .set_boolean(KEY_MOVE_LEAVES_LAYOUT, false)
                     .expect("set the move-leaves-layout fixture");
             }
             if self.strip_edge_previews {
@@ -1823,7 +1823,7 @@ mod tests {
         <key name='gaps' type='i'><default>16</default></key>\
         <key name='preset-column-widths' type='ad'><default>[0.3333333333, 0.5, 0.6666666667]</default></key>\
         <key name='insert-hint' type='b'><default>true</default></key>\
-        <key name='move-leaves-layout' type='b'><default>false</default></key>\
+        <key name='move-leaves-layout' type='b'><default>true</default></key>\
         <key name='edge-preview-enable' type='b'><default>true</default></key>\
         <key name='edge-preview-scale' type='d'><range min='0.05' max='0.5'/><default>0.15</default></key>\
         <key name='edge-preview-click-enable' type='b'><default>true</default></key>\
@@ -1986,7 +1986,7 @@ mod tests {
                 .strip
                 .as_ref()
                 .and_then(|strip| strip.move_leaves_layout),
-            Some(false)
+            Some(true)
         );
         assert_eq!(
             first
@@ -2081,7 +2081,7 @@ mod tests {
                 .strip
                 .as_ref()
                 .and_then(|strip| strip.move_leaves_layout),
-            Some(true)
+            Some(false)
         );
         assert_eq!(
             changed
@@ -2142,7 +2142,7 @@ mod tests {
             (KEY_STRUT_BOTTOM, "30"),
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
             (KEY_INSERT_HINT, "false"),
-            (KEY_MOVE_LEAVES_LAYOUT, "true"),
+            (KEY_MOVE_LEAVES_LAYOUT, "false"),
             (KEY_EDGE_PREVIEW_ENABLE, "false"),
             (KEY_EDGE_PREVIEW_SCALE, "0.3"),
             (KEY_EDGE_PREVIEW_CLICK_ENABLE, "false"),
@@ -2200,7 +2200,11 @@ mod tests {
         let poll_at = Instant::now();
         let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
         let mut before = completed(&reader, &mut loop_, poll_at).strip;
-        assert!(before.is_some());
+        assert_eq!(
+            before.as_ref().and_then(|strip| strip.move_leaves_layout),
+            Some(true),
+            "a dragged window leaves the strip by default, as in niri"
+        );
         for &(key, value) in CHANGES {
             // Names the key if the wait below fails.
             eprintln!("changing only {key}");

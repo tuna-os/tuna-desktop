@@ -375,12 +375,14 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
   false` turns it off (niri's `insert-hint { off }`). It is drawn as GNOME's
   tile preview in the accent colour; niri's `color` and `gradient` have no
   setting here.
-- With `gsettings set org.tuna.shell.strip move-leaves-layout true` (off by
-  default) the window leaves the layout during the move, as in niri: once it
-  has been dragged 8px the other columns close up, a window left alone in its
-  column fills it, and the hint, the drop and the edge scroll go by the
-  closed-up strip. The dragged window keeps its size until the drop. Escape
-  restores the columns, heights and view. A change applies from the next move.
+- The window leaves the layout during the move, as in niri: once it has been
+  dragged 8px the other columns close up, a window left alone in its column
+  fills it, and the hint, the drop and the edge scroll go by the closed-up
+  strip. The dragged window keeps its size until the drop. Escape restores the
+  columns, heights and view. With
+  `gsettings set org.tuna.shell.strip move-leaves-layout false` the window
+  keeps its slot until the drop instead, and both sides of that slot name it.
+  A change applies from the next move.
 - On a touchscreen, a finger put down on a tiled window with the
   window-action modifier held focuses it, and after 8px either scrolls or
   moves: sideways first, the view follows the finger 1:1 and settles on a
@@ -424,10 +426,9 @@ to put the focused column at an edge.
 
 Remaining differences: centering stops at the strip's ends, and so does the
 `edge` focus mode, which leaves a lone window at the strip's start (PaperWM
-centers it); by default the
-dragged window keeps its slot until the drop, so both sides of that slot name
-it, and with `move-leaves-layout` on it leaves the layout after 8px rather than
-niri's longer start distance with its rubber band; a move cannot toggle the
+centers it); a dragged
+window leaves the layout after 8px rather than niri's longer start distance
+with its rubber band; a move cannot toggle the
 window to floating ([#1668](https://github.com/tuna-os/tuna-desktop/issues/1668));
 dialogs cannot
 be moved or resized by pointer in scroll mode and fixed-size windows without
@@ -611,7 +612,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
 | Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel, kept while empty with `keep-named-workspaces`, and apps opened on them with `open-on-workspace` (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
 | Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for per-output strips (#1669), whose output model [ADR 0019](adr/0019-scroll-mode-output-model.md) proposes | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
-| Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot by default; with `move-leaves-layout` on (off by default) leaves the layout after 8px rather than at niri's start distance; 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag scrolls sideways or moves; floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
+| Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | leaves the layout after 8px, without niri's longer start distance and rubber band (`move-leaves-layout` off keeps its slot); 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag scrolls sideways or moves; floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
 | Overview | zoomed-out workspaces, stacked vertically | GNOME's overview, with the workspace cards and thumbnails in a column (see [Overview](#overview)), a vertical workspace swipe, a vertical switcher popup and working up/down workspace keys; a sideways swipe still switches workspaces, where niri scrolls the hovered workspace's columns | [#2004](https://github.com/tuna-os/tuna-desktop/issues/2004) |
 
 ### Overview

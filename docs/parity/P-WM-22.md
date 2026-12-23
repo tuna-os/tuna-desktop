@@ -33,5 +33,5 @@
 
 A window dragged along the strip shows niri 26.04's 300px insert hint (`insert_hint_area`) where it would drop: across the gap a new column would take, or at the boundary between two windows of a column;
 `org.tuna.shell.strip insert-hint` turns it off live.
-With `org.tuna.shell.strip move-leaves-layout` on (opt-in, off by default), the window leaves the strip once dragged 8px: the other columns close up, the drop goes by the closed-up columns, and Escape restores the layout and the view. By default the window keeps its slot until the drop.
+By default (`org.tuna.shell.strip move-leaves-layout`) the window leaves the strip once dragged 8px: the other columns close up, the drop goes by the closed-up columns, and Escape restores the layout and the view. With the setting off, the window keeps its slot until the drop.
 A finger on a tiled window with the window-action modifier held scrolls the view 1:1 when it goes sideways first, and otherwise moves the window (`strip_touch_motion`, `crates/compositor/src/windows.rs`).

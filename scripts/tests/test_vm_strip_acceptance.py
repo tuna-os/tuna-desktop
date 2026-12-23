@@ -347,42 +347,113 @@ class Tests(unittest.TestCase):
         with self.assertRaises(proof.NotReady):
             proof.colored_frame(frame, proof.clear_of_hint([1140, 48, 200, 736], hint), proof.COLORS['delta'])
 
+    @staticmethod
+    def strip(order, widths, offset, *, held=None):
+        """One strip sample at `offset`: `order`'s columns, laid out without
+        `held`, whose own rectangle stays where the lift found it."""
+        ids = {'alpha': 1, 'beta': 2, 'gamma': 3, 'delta': 4}
+        windows, x = [], 16 - offset
+        for role in order:
+            if role == held:
+                windows.append({'id': ids[role], 'workspace': 0, 'rect': [300, 60, widths[role], 400]})
+                continue
+            windows.append({'id': ids[role], 'workspace': 0, 'rect': [x, 48, widths[role], 736]})
+            x += widths[role] + proof.STRIP_GAP
+        # Another workspace's window is never a column here.
+        windows.append({'id': 9, 'workspace': 1, 'rect': [16, 48, 616, 736]})
+        state = {'windows': windows, 'strip_offset': float(offset)}
+        return ({'inventory': {'state': state}},
+                {role: window for role, window in zip(order, windows)})
+
     def test_actual_drag_targets_choose_the_intended_gaps(self):
         # Geometry of the installed proof after its grip step widened (+53)
-        # or narrowed (-53) Alpha, for the title reorder, VT cancellation
-        # and Super+drag targets the proof computes.
+        # or narrowed (-53) Alpha, with Alpha lifted out of the strip: the
+        # title reorder, then VT cancellation and Super+drag from after Beta.
         for alpha_w in (669, 563):
-            with self.subTest(alpha_w=alpha_w):
-                beta_x = 16 + alpha_w + 16
-                state = {'windows': [
-                    {'id': 1, 'workspace': 0, 'rect': [16, 48, alpha_w, 736]},
-                    {'id': 2, 'workspace': 0, 'rect': [beta_x, 48, 616, 736]},
-                    {'id': 3, 'workspace': 0, 'rect': [beta_x + 632, 48, 616, 736]},
-                    {'id': 9, 'workspace': 1, 'rect': [16, 48, 616, 736]}]}
-                value = {'inventory': {'state': state}}
-                found = {'alpha': state['windows'][0], 'beta': state['windows'][1]}
-                columns = proof.remaining_columns(value, found, 'alpha')
-                self.assertEqual([tiles[0][0] for tiles in columns], [beta_x, beta_x + 632])
-                target = (min(1260, beta_x + 3 * 616 // 4), 48 + 736 // 2)
-                after = proof.drop_slot(value, found, 'alpha', 'beta') + 1
-                self.assertEqual(proof.strip_insert(columns, *target), ('column', after))
-                # The superseded centre-based target, at title height, would
-                # now join Beta's column instead.
-                old = (min(1260, beta_x + 616 // 2 + 30), 48 + 20)
-                self.assertEqual(proof.strip_insert(columns, *old)[0], 'tile')
-                # Reordered: [Beta, Alpha, Gamma] with Alpha focused and whole.
-                offset = max(0, 632 + alpha_w + 32 - 1280)
-                beta_x = 16 - offset
-                alpha_x = beta_x + 632
-                state['windows'][0]['rect'] = [alpha_x, 48, alpha_w, 736]
-                state['windows'][1]['rect'] = [beta_x, 48, 616, 736]
-                state['windows'][2]['rect'] = [alpha_x + alpha_w + 16, 48, 616, 736]
-                columns = proof.remaining_columns(value, found, 'alpha')
-                target = (max(20, beta_x + 616 // 4), 48 + 736 // 2)
-                before = proof.drop_slot(value, found, 'alpha', 'beta')
-                self.assertEqual(before, 0)
-                self.assertEqual(proof.strip_insert(columns, *target), ('column', before))
+            for roles in (proof.ROLES, proof.EDGE_ROLES):
+                widths = dict.fromkeys(roles, 616) | {'alpha': alpha_w}
+                rest = [role for role in roles if role != 'alpha']
+                end = max(0, len(rest) * 632 + 16 - 1280)
+                reordered = ('beta', 'alpha', *rest[1:])
+                # [Beta, Alpha, ...] with Alpha focused and whole; the lift
+                # keeps that view only where the shorter strip still reaches.
+                view = max(0, 632 + alpha_w + 32 - 1280)
+                kept = min(view, end)
+                alpha_x = 16 - view + 632
+                grab_x = min(1250, alpha_x + alpha_w - 24)
+                for drag, order, offset, press, side, slot in (
+                        ('title reorder', roles, 0, (40, 68), 'after', 1),
+                        ('VT cancel', reordered, kept, (grab_x, 68), 'before', 0),
+                        ('Super+drag', reordered, kept, (grab_x, 416), 'before', 0)):
+                    with self.subTest(alpha_w=alpha_w, roles=len(roles), drag=drag):
+                        value, found = self.strip(order, widths, offset, held='alpha')
+                        columns = proof.remaining_columns(value, found, 'alpha')
+                        self.assertEqual([tiles[0][0] for tiles in columns],
+                                         [16 - offset + index * 632 for index in range(len(rest))])
+                        self.assertTrue(proof.strip_closed_up(value, columns))
+                        x, y = proof.lifted_drop_target(value, found, 'alpha', 'beta', side, press)
+                        self.assertEqual(proof.strip_insert(columns, x, y), ('column', slot))
+                        self.assertTrue(0 <= x < 1280)
+                        # The remaining column's middle, not lifted Alpha's.
+                        self.assertEqual(y, 48 + 736 // 2)
+                        # At title height the drop would join Beta's column.
+                        self.assertEqual(proof.strip_insert(columns, 16 - offset + 338, 68)[0], 'tile')
 
+    def test_a_target_from_before_the_lift_is_wrong_or_refused(self):
+        for alpha_w in (669, 563):
+            widths = {'alpha': alpha_w, 'beta': 616, 'gamma': 616}
+            with self.subTest(alpha_w=alpha_w):
+                # Alpha first: the later columns touch each other, but the
+                # strip does not start at its start.
+                before, found = self.strip(proof.ROLES, widths, 0)
+                kept = proof.remaining_columns(before, found, 'alpha')
+                beta_x = found['beta']['rect'][0]
+                stale = min(1260, beta_x + 3 * 616 // 4), 416
+                self.assertEqual(proof.strip_insert(kept, *stale), ('column', 1))
+                lifted, held = self.strip(proof.ROLES, widths, 0, held='alpha')
+                closed = proof.remaining_columns(lifted, held, 'alpha')
+                self.assertEqual(proof.strip_insert(closed, *stale), ('column', 2))
+                self.assertFalse(proof.strip_closed_up(before, kept))
+                with self.assertRaisesRegex(RuntimeError, 'did not close up'):
+                    proof.lifted_drop_target(before, found, 'alpha', 'beta', 'after', (40, 68))
+                # Alpha between two columns leaves its gap there.
+                before, found = self.strip(('beta', 'alpha', 'gamma'), widths, 0)
+                self.assertFalse(proof.strip_closed_up(before, proof.remaining_columns(before, found, 'alpha')))
+                with self.assertRaisesRegex(RuntimeError, 'did not close up'):
+                    proof.lifted_drop_target(before, found, 'alpha', 'beta', 'before', (1200, 68))
+
+    def test_drop_target_must_be_on_the_output_and_off_the_press(self):
+        widths = {'alpha': 669, 'beta': 616, 'gamma': 616}
+        value, found = self.strip(proof.ROLES, widths, 0, held='alpha')
+        x, y = proof.lifted_drop_target(value, found, 'alpha', 'beta', 'after', (40, 68))
+        with self.assertRaisesRegex(RuntimeError, 'within 8px'):
+            proof.lifted_drop_target(value, found, 'alpha', 'beta', 'after', (x + 5, y - 5))
+        self.assertEqual(proof.lifted_drop_target(value, found, 'alpha', 'beta', 'after', (x + 8, y)), (x, y))
+        # Beta wholly past either side: the clamped point is not beside it.
+        for offset, side in ((640, 'after'), (-1300, 'before')):
+            value, found = self.strip(proof.ROLES, widths, offset, held='alpha')
+            with self.subTest(offset=offset), self.assertRaises(RuntimeError):
+                proof.lifted_drop_target(value, found, 'alpha', 'beta', side, (40, 68))
+        with self.assertRaisesRegex(RuntimeError, 'invalid drop side'):
+            proof.lifted_drop_target(value, found, 'alpha', 'beta', 'over', (40, 68))
+
+    def test_each_drag_aims_only_after_the_strip_closed_up(self):
+        import inspect
+        source = inspect.getsource(proof.prove_installed_strip)
+        self.assertEqual(source.count('lifted_drop_target('), 3)
+        # press, see it land, first motion, settled lift, target, then go.
+        steps = [' '.join(step.split()) for step in source.split('button(True)\n')]
+        for sample, start in (('dragging', "move(origin_x + 12"), ('lifted', "move(grab_x - 12, rect[1] + 20)"),
+                              ('lifted', "move(grab_x - 12, grab_y)")):
+            step = next(part for part in steps if start in part)
+            order = ["ready('scroll'", start, f"{sample} = ready('scroll'", f'lifted_drop_target( {sample}, ',
+                     'move(target_x, target_y)']
+            places = [step.index(order[0])]
+            for text in order[1:]:
+                places.append(step.index(text, places[-1] + 1))
+            self.assertEqual(places, sorted(places))
+        # The proof runs the shipped default; it never turns the lift off.
+        self.assertNotIn('move-leaves-layout', source)
 
 
 class EndpointEvidence(unittest.TestCase):

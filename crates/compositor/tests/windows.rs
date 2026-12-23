@@ -13025,8 +13025,8 @@ fn strip_move_leaves_layout_consistent_when_the_window_closes() {
     assert_eq!(f.manager.strip_offset(), 0.0);
 }
 
-/// Off (the default), the slot stays reserved; a change waits for the
-/// next move.
+/// Off (a bare manager's state; the setting is on by default), the slot
+/// stays reserved; a change waits for the next move.
 #[test]
 fn strip_move_leaves_layout_only_when_set_before_the_move() {
     let mut f = three_windows();
