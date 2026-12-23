@@ -300,6 +300,7 @@ OWNED = [
     ("crates/extension/src/bin/broker.rs", ["gtk-shell"]),
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     ("crates/extension/src/link.rs", ["gtk-shell"]),
+    ("crates/extension/src/scope.rs", ["gtk-shell"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
     # workspace-swipe and close-dialog scripts and the workspace-motion distiller are tested

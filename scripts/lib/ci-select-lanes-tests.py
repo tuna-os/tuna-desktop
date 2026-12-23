@@ -242,7 +242,8 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("docs/walkthrough.tsv"), ["gtk-shell"])
         # The extension broker's gate (G-EXTENSION-BROKER) needs no other lane.
         for path in ("crates/extension/src/bin/broker.rs", "crates/extension/src/bin/hello.rs",
-                     "crates/extension/src/link.rs", "crates/extension/tests/broker.rs"):
+                     "crates/extension/src/link.rs", "crates/extension/src/scope.rs",
+                     "crates/extension/tests/broker.rs"):
             with self.subTest(path=path):
                 self.assertEqual(pr(path), ["gtk-shell"])
         # The shard manifest also lists the gates journey checks.
