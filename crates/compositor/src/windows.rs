@@ -60,7 +60,6 @@ fn media_trace_enabled() -> bool {
 }
 
 #[cfg(feature = "xwayland")]
-use crate::window_rules::WindowRules;
 use crate::xwayland::{
     map_x11_identity, x11_wants_frame, X11Frame, X11ManagerEvent, X11_FRAME_WAIT,
 };
@@ -95,6 +94,7 @@ use wayland_protocols::xdg::shell::server::xdg_toplevel;
 
 use crate::{
     state::{StateModel, WindowUpdate},
+    window_rules::WindowRules,
     xdg_session::{ToplevelState, WindowState},
     State, WindowRequest,
 };
