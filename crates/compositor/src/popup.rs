@@ -160,8 +160,10 @@ fn anchor_point(popup: &PopupKind) -> Option<Point<i32, Logical>> {
     };
     with_states(popup.wl_surface(), |states| {
         let data = states.data_map.get::<XdgPopupSurfaceData>()?;
-        let positioner = data.lock().unwrap().current.positioner;
-        Some(positioner.get_anchor_point())
+        let data = data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(data.current.positioner.get_anchor_point())
     })
 }
 
