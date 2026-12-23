@@ -2088,6 +2088,19 @@ mod tests {
         assert!(!all.iter().any(|e| e.title == "Unbound"));
         assert!(find("Cycle the column width").scroll_mode);
         assert!(find("Hide or show the top bar").scroll_mode);
+        for (title, accel) in [
+            (
+                "Move the column to the next workspace",
+                "<Super><Control>Page_Down",
+            ),
+            (
+                "Move the column to the previous workspace",
+                "<Super><Control>Page_Up",
+            ),
+        ] {
+            assert_eq!(find(title).accels, [accel]);
+            assert!(find(title).scroll_mode);
+        }
         let new_window = find("Open a new window of the app");
         assert_eq!(new_window.accels, ["<Super>Return"]);
         assert!(new_window.scroll_mode);
