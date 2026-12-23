@@ -1738,9 +1738,13 @@ The Overview search leg has its own VM journey: the report-only
 `marlin-vm-suite-search` leg types the title of a real document into the
 overview and opens it from the section of the FlatPark build of Letters, Tables
 or Decks ([vm-lifecycle](vm-lifecycle.md#report-only-flatpark-suite-search),
-#1756). It is **not yet run**; it runs on schedule and dispatch only, cannot
-fail `marlin-vm`, and is not a ledger input. Its logic is tested without a
-guest by `python3 scripts/tests/test_vm_suite_search.py`.
+#1756). It first ran in
+[run 51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699),
+where no provider was started: the journey lacked the opt-in that Flatpak's
+`DefaultDisabled` requires, which it now makes. **A passing run is still owed.**
+It runs on schedule and dispatch only, cannot fail `marlin-vm`, and is not a
+ledger input. Its logic is tested without a guest by
+`python3 scripts/tests/test_vm_suite_search.py`.
 
 ## GNOME Core applications: installed-image evidence
 
