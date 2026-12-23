@@ -2058,6 +2058,9 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     if not published:
         from vm_usb_protection import run as prove_usb_protection
         prove_usb_protection(qmp, agent, evidence, record, password_unlock, usb_bus_from_qtree)
+        # Purge ages and Empty Trash (#356), with the test layer's timer shim.
+        from vm_retention import run as prove_retention
+        prove_retention(agent, evidence, record)
 
     # The lock screen verifies through GDM's reauthentication channel in this
     # GDM session, as GNOME 51's does, so the login service's pam_faillock
@@ -4453,10 +4456,26 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
     V-LOCKDOWN leaves its session logged in, started under a locked
     disable-log-out that hides these very rows. The guest is first rebooted
     through its agent, so both gates start from a fresh greeter whatever ran
-    before; V-RESTART counts only the boot after that one."""
+    before; V-RESTART counts only the boot after that one.
+
+    On the source-built image V-PRIVACY-PERSIST (#356) sets privacy keys in
+    the session that Restart… ends and reads them back in the next one."""
+    from vm_retention import PrivacyPersist
+    persist = None if published else PrivacyPersist(os.path.join(out, "lifecycle"), record)
     scratch_ppm = os.path.join(out, "confirmed-power-greeter.ppm")
     result, agent = {}, None
     gate = "V-RESTART"
+
+    def privacy(step):
+        nonlocal agent
+        if persist is None:
+            return
+        getattr(persist, step)(agent)
+        # A probe that timed out leaves its connection unusable; the power
+        # gates go on with a fresh one.
+        if getattr(agent, "poisoned", False):
+            agent.close()
+            agent = guest_agent.GuestAgent(agent_path)
     try:
         agent = guest_agent.GuestAgent(agent_path)
         result["lane_boot"] = agent.run("greeter")["boot_id"]
@@ -4468,6 +4487,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         # Report-only and never raises: the first new session since V-SOUND-PROFILE's reboot.
         from vm_shell_gates import run_sound_profile_restart
         run_sound_profile_restart(qmp, agent, out)
+        privacy("before")
         confirm_end_session(qmp, agent, serial_path, "restart", "Restart", "Reboot")
         agent.close()
         agent, result["after_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["before_restart"],
@@ -4476,6 +4496,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
                            f"guest ({result['before_restart']} -> {result['after_restart']}) to a painted GDM greeter")
         gate = "V-POWER-OFF"
         log_in_again(qmp, agent, out, serial_path, "power-off")
+        privacy("after")
         confirm_end_session(qmp, agent, serial_path, "power-off", "Power Off", "PowerOff")
         agent.close()
         result["qemu_exit"] = vm.wait(timeout=90)
@@ -4487,6 +4508,8 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         if gate == "V-RESTART":
             record("V-POWER-OFF", False, "not run: V-RESTART failed")
     finally:
+        if persist is not None:
+            persist.finish()
         if agent is not None:
             agent.close()
         with open(os.path.join(out, "lifecycle", "confirmed-power.json"), "w") as stream:
@@ -6150,6 +6173,11 @@ def main():
         for gate in ("V-QUERY-END-SESSION", "V-END-SESSION-ACCOUNTS", "V-END-SESSION-USERS",
                      *CONFIRMED_POWER_GATES):
             results.setdefault(gate, (False, "the lifecycle never reached the end-session gates"))
+
+        if not a.published:
+            from vm_retention import GATE as RETENTION_GATE, PERSIST_GATE
+            for gate in (RETENTION_GATE, PERSIST_GATE):
+                results.setdefault(gate, (False, "the lifecycle never reached the privacy retention gates"))
 
         results.setdefault(PANEL_LAYOUT_GATE, (False, "the tour never reached the installed panel layout gate"))
         results.setdefault(STATUS_CLICK_GATE, (False, "the tour never reached the status area click gate"))
