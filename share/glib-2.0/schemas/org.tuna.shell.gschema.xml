@@ -123,18 +123,27 @@
         overflow says what happens to a window that does not fit.
         "scrolling" arranges every window as a column of one horizontally
         scrolling strip, as niri and PaperWM do; org.tuna.shell.strip has
-        its options. Super+Shift+T and the Quick Settings "Scrolling"
-        toggle switch between "scrolling" and the layout before it, and
-        change this key, so the choice is kept across logins.
+        its options. Super+Shift+T switches between "scrolling" and the
+        layout before it, and the Quick Settings "Window Layout" tile
+        picks any of the three. Both change this key, so the choice is
+        kept across logins.
       </description>
     </key>
     <key name="previous-layout-mode" enum="org.tuna.shell.LayoutMode">
       <default>'windowed'</default>
       <summary>Layout to return to from scrolling</summary>
       <description>
-        The layout in use before "scrolling", which Super+Shift+T and the
-        Quick Settings "Scrolling" toggle go back to. The compositor
-        writes it; set layout-mode instead.
+        The layout in use before "scrolling", which Super+Shift+T goes
+        back to. The compositor writes it; set layout-mode instead.
+      </description>
+    </key>
+    <key name="last-selected-layout-mode" enum="org.tuna.shell.LayoutMode">
+      <default>'scrolling'</default>
+      <summary>Last layout other than windowed</summary>
+      <description>
+        The layout pressing the Quick Settings "Window Layout" tile
+        switches to from "windowed". The shell writes it; set layout-mode
+        instead.
       </description>
     </key>
     <key name="corner-tiling" type="b">
@@ -154,6 +163,63 @@
         "paperwm" draws PaperWM's selection: a translucent rounded
         rectangle in the accent colour just outside the focused window.
         "ring" draws niri's thin focus ring. "none" draws nothing.
+      </description>
+    </key>
+    <key name="selection-border-size" type="i">
+      <range min="0" max="64"/>
+      <default>10</default>
+      <summary>Size of PaperWM's selection, in logical pixels</summary>
+      <description>
+        How far the selection reaches past the focused window when
+        focus-indicator is "paperwm". 0 draws no selection. What reaches
+        past the gap lies beneath the neighbouring columns.
+      </description>
+    </key>
+    <key name="selection-border-radius" type="i">
+      <range min="-1" max="128"/>
+      <default>-1</default>
+      <summary>Corner radius of PaperWM's selection, in logical pixels</summary>
+      <description>
+        The radius of the selection's four outer corners when
+        focus-indicator is "paperwm". 0 makes them square. -1 follows the
+        window's own corners: their radius, 15, plus
+        selection-border-size.
+      </description>
+    </key>
+    <key name="focus-ring-width" type="i">
+      <range min="0" max="1024"/>
+      <default>4</default>
+      <summary>Width of the focus ring, in logical pixels</summary>
+      <description>
+        How far the ring reaches outside the focused column when
+        focus-indicator is "ring". 0 draws no ring. What reaches past the
+        gap lies beneath the neighbouring columns.
+      </description>
+    </key>
+    <key name="focus-ring-active-color" type="s">
+      <default>'#7fc8ff'</default>
+      <summary>Focus ring colour while the column has the keyboard</summary>
+      <description>
+        As "#rrggbb". Any other value acts as the default.
+      </description>
+    </key>
+    <key name="focus-ring-inactive-color" type="s">
+      <default>'#505050'</default>
+      <summary>Focus ring colour while the keyboard is elsewhere</summary>
+      <description>
+        Used while a part of the shell, such as an open menu, holds the
+        keyboard instead of the focused column. As "#rrggbb". Any other
+        value acts as the default.
+      </description>
+    </key>
+    <key name="focus-ring-urgent-color" type="s">
+      <default>'#9b0000'</default>
+      <summary>Focus ring colour while the window is urgent</summary>
+      <description>
+        Used while the focused window asks for attention, whoever holds
+        the keyboard. Like niri's, the ring marks only the focused
+        column, never other urgent windows. As "#rrggbb". Any other value
+        acts as the default.
       </description>
     </key>
     <key name="center-focused-column" enum="org.tuna.shell.CenterFocusedColumn">
@@ -291,6 +357,30 @@
         "niri".
       </description>
     </key>
+    <key name="strip-swipe-sensitivity" type="d">
+      <range min="0.1" max="10.0"/>
+      <default>1.0</default>
+      <summary>How far a swipe moves the strip of columns</summary>
+      <description>
+        Multiplies how far the strip moves for the same finger travel. 1
+        is niri's distance: 1200 touchpad units move the strip by the
+        work area's width. 2 moves it twice as far. This multiplies
+        Tuna's default; it is not the raw number of PaperWM's
+        swipe-sensitivity. Used only while touchpad-swipe is "niri".
+      </description>
+    </key>
+    <key name="strip-swipe-friction" type="d">
+      <range min="0.1" max="10.0"/>
+      <default>1.0</default>
+      <summary>How quickly the strip of columns stops after a swipe</summary>
+      <description>
+        How strongly the strip slows once the fingers lift. 1 is niri's
+        deceleration; 2 coasts half as far. The strip still settles on a
+        column. Movement while the fingers are down does not change. This
+        multiplies Tuna's default; it is not the raw number of PaperWM's
+        swipe-friction. Used only while touchpad-swipe is "niri".
+      </description>
+    </key>
     <key name="animation-time" type="d">
       <range min="0.0" max="10.0"/>
       <default>0.25</default>
@@ -421,11 +511,12 @@
         Blur my Shell's popup component does: the top bar's and the dash's
         menus, the date menu, notification banners, on-screen displays,
         the Alt+Tab switcher, the shell's dialogs and the dimmed screen
-        behind them, IBus candidates and the on-screen keyboard. Each
+        behind them, IBus candidates, the on-screen keyboard and the
+        screenshot UI's panel. Each
         follows Blur my Shell's own switch for it (blur-menus,
         blur-calendar, blur-notifications, blur-osds, blur-switchers,
         blur-dialogs, blur-behind-dialogs, blur-candidates,
-        blur-keyboard).
+        blur-keyboard, blur-screenshot).
       </description>
     </key>
     <key name="app-folder" type="b">
@@ -551,9 +642,9 @@
         Blur my Shell's pipelines, by id: each a name and a list of
         effects. When any are set, each part's blur radius and brightness
         come from the first blur effect (dual_kawase_blur, or a gaussian)
-        of the pipeline that part uses, followed by its color, noise and
-        luminosity effects, and sigma and brightness above are not read,
-        as Blur my Shell 2 and later ignore them. Refraction and wave are
+        of the pipeline that part uses, followed by its color, noise,
+        luminosity and refraction effects, and sigma and brightness above
+        are not read, as Blur my Shell 2 and later ignore them. Wave is
         not drawn yet.
         Empty by default: Tuna's own look.
       </description>
@@ -674,6 +765,18 @@
     <key name="blur-keyboard" type="b">
       <default>true</default>
       <summary>Blur behind the on-screen keyboard</summary>
+    </key>
+    <key name="blur-screenshot" type="b">
+      <default>true</default>
+      <summary>Blur behind the screenshot UI's panel</summary>
+    </key>
+    <key name="screenshot-corner-radius" type="i">
+      <default>32</default>
+      <summary>Corner radius of the blurred screenshot UI panel</summary>
+      <description>
+        In logical pixels, drawn between 0 and 84 (half the panel's
+        height). Without the blur the panel keeps GNOME's 32.
+      </description>
     </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.appfolder" path="/org/gnome/shell/extensions/blur-my-shell/appfolder/">

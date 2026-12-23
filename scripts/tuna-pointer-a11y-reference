@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Distil a GNOME 51 hover-click capture into tests/gnome-reference/pointer-a11y-reference.json.
 
-Usage: tuna-pointer-a11y-reference [--capture DIR] [--out FILE]
+Usage: tuna-pointer-a11y-reference [--capture DIR] [--out FILE] [--notices]
 
 DIR is the output of `scripts/tuna-gnome-reference --pointer-a11y`
 (pointer-a11y.json, its frames and image.txt; default
@@ -13,6 +13,8 @@ and rows. centre_offset is the drawn pie's centre minus the pointer.
 Input with a missing sample, frame or field, or whose pie never changes, is
 rejected, so a partial or unanimated capture cannot become the measured
 reference. Stdout is the reference as one line of JSON, for the CI job log.
+--notices adds the same reference as GitHub notices, one per part, to read a
+run without downloading its artifact.
 """
 import argparse
 import hashlib
@@ -26,6 +28,7 @@ FRACTIONS = [0, 0.25, 0.5, 0.75, 1]
 CORNER_FRACTION = 0.5
 INPUTS = ("pointer", "signal")
 PIE_NUMBERS = ("x", "y", "width", "height", "opacity", "scale_x", "scale_y", "angle")
+NOTICE_LIMIT = 4000
 
 
 def fail(message):
@@ -176,10 +179,32 @@ def build_reference(capture, image, directory):
     })
 
 
+def notices(reference):
+    """The reference as GitHub notices; merging their JSON gives it back."""
+    pie = reference["pie"]
+    style = {name: value for name, value in pie.items() if name not in ("timeout", "success")}
+    lines = []
+    for title, part in (
+            ("gnome and pie style", {"gnome": reference["gnome"], "pie": style}),
+            ("timeout", {"pie": {"timeout": pie["timeout"]}}),
+            ("success", {"pie": {"success": pie["success"]}}),
+            ("corner", {"corner": reference["corner"]}),
+            ("chooser", {"chooser": reference["chooser"]})):
+        message = json.dumps(part, separators=(",", ":"))
+        # A workflow command reads % as an escape and ends at a line break.
+        message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        line = f"::notice title=GNOME 51 pointer a11y {title}::{message}"
+        if len(line) >= NOTICE_LIMIT:
+            fail(f"the {title} notice is {len(line)} characters, expected under {NOTICE_LIMIT}")
+        lines.append(line)
+    return lines
+
+
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-pointer-a11y")
     p.add_argument("--out", type=Path, default=root / "tests/gnome-reference/pointer-a11y-reference.json")
+    p.add_argument("--notices", action="store_true", help="also print the reference as GitHub notices")
     a = p.parse_args(argv)
     try:
         capture = json.loads((a.capture / "pointer-a11y.json").read_text())
@@ -194,6 +219,8 @@ def main(argv):
     a.out.write_text(json.dumps(reference, indent=1) + "\n")
     print(f"tuna-pointer-a11y-reference: GNOME {capture['gnome_shell']} hover click -> {a.out}", file=sys.stderr)
     print(json.dumps(reference, separators=(",", ":")))
+    if a.notices:
+        print("\n".join(notices(reference)))
 
 
 main(sys.argv[1:])

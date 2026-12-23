@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --pointer-a11y | --close-dialog | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --pointer-a11y | --close-dialog | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -28,11 +28,17 @@
 # target/gnome-reference-workspace-swipe);
 # scripts/tuna-workspace-motion-reference --swipe turns them into
 # tests/gnome-reference/workspace-swipe-reference.json.
+# --swipe-motion runs swipe-motion.js: three-finger overview and workspace
+# swipes, as synthetic events into GNOME's own swipe trackers, held and
+# released, into DIR/swipe-motion.json and frames (default DIR
+# target/gnome-reference-swipe-motion); scripts/tuna-swipe-motion-reference
+# turns them into tests/gnome-reference/swipe-motion-reference.json.
 # --pointer-a11y runs pointer-a11y.js: the hover-click pie timer sampled at
 # fixed times and the click-type chooser, into DIR/pointer-a11y.json and frames
 # (default DIR target/gnome-reference-pointer-a11y);
 # scripts/tuna-pointer-a11y-reference turns them into
-# tests/gnome-reference/pointer-a11y-reference.json.
+# tests/gnome-reference/pointer-a11y-reference.json. A complete record is kept,
+# with a warning, when GNOME Shell then exits non-zero while shutting down.
 # --close-dialog runs close-dialog.js: the "not responding" dialog over a
 # client held with SIGSTOP, as DIR/24-close-dialog.png, .json and .state.json.
 # DIR stays target/gnome-reference, where scripts/tuna-parity-capture
@@ -57,10 +63,11 @@ while [ $# -gt 0 ]; do
         --overview-motion) SCRIPT=overview-motion.js; DONE='GREF overview motion done'; shift ;;
         --workspace-motion) SCRIPT=workspace-motion.js; DONE='GREF workspace motion done'; shift ;;
         --workspace-swipe) SCRIPT=workspace-swipe.js; DONE='GREF workspace swipe done'; shift ;;
+        --swipe-motion) SCRIPT=swipe-motion.js; DONE='GREF swipe motion done'; shift ;;
         --pointer-a11y) SCRIPT=pointer-a11y.js; DONE='GREF pointer a11y done'; shift ;;
         --close-dialog) SCRIPT=close-dialog.js; DONE='GREF close dialog done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,47p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,53p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -70,6 +77,7 @@ if [ -z "$OUT" ]; then
         overview-motion.js) OUT="$ROOT/target/gnome-reference-overview-motion" ;;
         workspace-motion.js) OUT="$ROOT/target/gnome-reference-workspace-motion" ;;
         workspace-swipe.js) OUT="$ROOT/target/gnome-reference-workspace-swipe" ;;
+        swipe-motion.js) OUT="$ROOT/target/gnome-reference-swipe-motion" ;;
         pointer-a11y.js) OUT="$ROOT/target/gnome-reference-pointer-a11y" ;;
         orca.js) OUT="$ROOT/target/gnome-reference-orca" ;;
         *) OUT="$ROOT/target/gnome-reference" ;;
@@ -109,6 +117,31 @@ capture() {
         -v "$ROOT/scripts/lib:/proof-lib:ro,Z" \
         -v "$OUT:/out:Z" \
         "$IMAGE" /gref/run.sh >"$OUT/$log" 2>&1
+}
+# The exit status run.sh logged for the session of log $1; empty without one.
+session_status() {
+    local line
+    line="$(grep -aoE 'gnome-shell session exit status: [0-9]+' "$1" | tail -n 1)"
+    printf '%s' "${line##* }"
+}
+# Whether attempt log $1, whose container exited with $2, still holds a
+# complete pointer-a11y capture: its done marker, printed once the record is
+# saved, and a readable record without an error. GNOME Shell then failed only
+# while shutting down. scripts/tuna-pointer-a11y-reference judges the record.
+keep_record() {
+    local log="$OUT/$1" status
+    [ "$SCRIPT" = pointer-a11y.js ] && grep -aqF "$DONE" "$log" || return 1
+    python3 -I - "$OUT/pointer-a11y.json" 2>/dev/null <<'PY' || return 1
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    record = json.load(source)
+sys.exit(not isinstance(record, dict) or "error" in record)
+PY
+    status="$(session_status "$log")"
+    printf '::warning title=GNOME 51 reference capture::%s: GNOME Shell failed after the complete record was saved (session exit %s); keeping the record\n' \
+        "$SCRIPT" "${status:-$2}" >&2
 }
 show_log_tail() {
     printf '::group::gnome-shell.log tail\n' >&2
@@ -160,7 +193,7 @@ show_logs() {
 # error lines of each gnome-shell log without GNOME's D-Bus noise, and the
 # stage and error the capture script records when it fails.
 show_failure_summary() {
-    local f json="${SCRIPT%.js}.json" record stage="" error=""
+    local f json="${SCRIPT%.js}.json" record stage="" error="" log=gnome-shell.log status=""
     for f in gnome-shell.1.log gnome-shell.log; do
         [ -f "$OUT/$f" ] || continue
         echo "----- errors in $f -----" >&2
@@ -191,11 +224,14 @@ PY
     for f in gnome-shell.log gnome-shell.1.log; do
         [ -z "$error" ] && [ -f "$OUT/$f" ] || continue
         error="$(grep -aE 'GREF|JS ERROR' "$OUT/$f" | tail -n 1 | tr '[:cntrl:]' ' ' | sed 's/ *$//')"
+        [ -z "$error" ] || log="$f"
     done
+    # The exit status of the attempt quoted, or of the last one.
+    [ ! -f "$OUT/$log" ] || status="$(session_status "$OUT/$log")"
     error="${error:-no GREF line}"
     # A workflow command reads % as an escape.
-    printf '::error title=GNOME 51 reference capture::%s stage=%s: %s\n' \
-        "$SCRIPT" "${stage:-unknown}" "${error//%/%25}" >&2
+    printf '::error title=GNOME 51 reference capture::%s stage=%s: %s%s\n' \
+        "$SCRIPT" "${stage:-unknown}" "${error//%/%25}" "${status:+ (session exit $status)}" >&2
 }
 # The steps tests/gnome-reference/orca.js marks in spoken.log, in order
 # (scripts/lib/tuna-orca-speech-tests.py keeps the two lists equal).
@@ -256,9 +292,9 @@ publish_orca_report() {
     return "$status"
 }
 # A headless gnome-shell occasionally stalls at startup; one retry.
-if capture gnome-shell.1.log; then
+if capture gnome-shell.1.log || keep_record gnome-shell.1.log "$?"; then
     cp "$OUT/gnome-shell.1.log" "$OUT/gnome-shell.log"
-elif ! capture gnome-shell.log; then
+elif ! { capture gnome-shell.log || keep_record gnome-shell.log "$?"; }; then
     show_log_tail
     show_logs
     show_failure_summary

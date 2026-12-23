@@ -11,6 +11,7 @@ gtk-shell	app-menu/assertions.txt	G-APP-MENU-FLATPAK
 gtk-shell	app-menu/assertions.txt	G-DASH-PIN-DND
 gtk-shell	app-menu/assertions.txt	G-FAVORITES-IMPORT
 gtk-shell	app-menu/assertions.txt	G-FAVORITES-LIVE
+gtk-shell	app-menu/assertions.txt	G-SCROLL-NEW-WINDOW
 gtk-shell	app-menu/assertions.txt	G-SHELL-CAIRO
 gtk-shell	app-menu/assertions.txt	G-SHELL-STABLE
 gtk-shell	app-menu/assertions.txt	G-UPDATES
@@ -193,6 +194,7 @@ gtk-shell	assertions.txt	G-NOTIFY-DND
 gtk-shell	assertions.txt	G-NOTIFY-EXPANDED
 gtk-shell	assertions.txt	G-NOTIFY-EXPIRE
 gtk-shell	assertions.txt	G-NOTIFY-GROUP
+gtk-shell	assertions.txt	G-NOTIFY-IMAGE
 gtk-shell	assertions.txt	G-NOTIFY-LIST
 gtk-shell	assertions.txt	G-NOTIFY-LOCK
 gtk-shell	assertions.txt	G-NOTIFY-LOCK-LIVE
@@ -268,6 +270,7 @@ gtk-shell	assertions.txt	G-QS-VOLUME
 gtk-shell	assertions.txt	G-QS-VOLUME-FEEDBACK
 gtk-shell	assertions.txt	G-QS-WIFI
 gtk-shell	assertions.txt	G-QS-WIFI-MENU
+gtk-shell	assertions.txt	G-QS-WINDOW-LAYOUT
 gtk-shell	assertions.txt	G-QS-WIRED
 gtk-shell	assertions.txt	G-QS-WWAN
 gtk-shell	assertions.txt	G-QS-WWAN-ABSENT
@@ -288,15 +291,18 @@ gtk-shell	assertions.txt	G-SCREENSHOT-WINDOWS-DENY
 gtk-shell	assertions.txt	G-SCROLL
 gtk-shell	assertions.txt	G-SCROLL-COLUMNS
 gtk-shell	assertions.txt	G-SCROLL-DIALOG
+gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING
 gtk-shell	assertions.txt	G-SCROLL-FULL-CENTER
 gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
 gtk-shell	assertions.txt	G-SCROLL-ROUNDED
 gtk-shell	assertions.txt	G-SCROLL-SELECTION
+gtk-shell	assertions.txt	G-SCROLL-SELECTION-STYLE
 gtk-shell	assertions.txt	G-SCROLL-SETTING
 gtk-shell	assertions.txt	G-SCROLL-SIZES
 gtk-shell	assertions.txt	G-SCROLL-SWIPE
 gtk-shell	assertions.txt	G-SCROLL-SWIPE-FINGERS
+gtk-shell	assertions.txt	G-SCROLL-SWIPE-TUNING
 gtk-shell	assertions.txt	G-SCROLL-SWITCHER
 gtk-shell	assertions.txt	G-SCROLL-TABS
 gtk-shell	assertions.txt	G-SCROLL-TOP-BAR
@@ -356,6 +362,8 @@ gtk-shell	assertions.txt	G-TRAY-X11
 gtk-shell	assertions.txt	G-UNLOCK
 gtk-shell	assertions.txt	G-VALENT-QS
 gtk-shell	assertions.txt	G-VISUAL-BELL
+gtk-shell	assertions.txt	G-WALLPAPER-COLORS
+gtk-shell	assertions.txt	G-WALLPAPER-COLORS-RESTART
 gtk-shell	assertions.txt	G-WALLPAPER-CROSSFADE
 gtk-shell	assertions.txt	G-WALLPAPER-GNOME-XML
 gtk-shell	assertions.txt	G-WALLPAPER-URI
@@ -424,6 +432,7 @@ gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-LIST
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFF
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFFLOAD
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-PIPELINE
+gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-REFRACTION
 gtk-shell	blur-apps/assertions.txt	G-BLUR-OVERVIEW
 gtk-shell	blur-apps/assertions.txt	G-BLUR-PIPELINE
 gtk-shell	blur-apps/assertions.txt	G-BLUR-STYLE
@@ -614,6 +623,7 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-DROP-PREVIEW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-FREEZE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-KEYS
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-KEYS-SAVED
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-MIGRATE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-NEW-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-FLOAT
@@ -1025,6 +1035,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-DND
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-EXPANDED
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-EXPIRE
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-GROUP
+tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-IMAGE
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LIST
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK-LIVE
@@ -1099,6 +1110,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-QS-VOLUME
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-VOLUME-FEEDBACK
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WIFI
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WIFI-MENU
+tuna-deb-installed-proof	controls/assertions.txt	G-QS-WINDOW-LAYOUT
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WIRED
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WWAN
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WWAN-ABSENT
@@ -1119,15 +1131,18 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-WINDOWS-DENY
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-COLUMNS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-DIALOG
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FULL-CENTER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-ROUNDED
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION-STYLE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SETTING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SIZES
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE-FINGERS
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE-TUNING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWITCHER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TABS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TOP-BAR
@@ -1186,6 +1201,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-TRAY-X11
 tuna-deb-installed-proof	controls/assertions.txt	G-UNLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-VALENT-QS
 tuna-deb-installed-proof	controls/assertions.txt	G-VISUAL-BELL
+tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-COLORS
 tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-CROSSFADE
 tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-GNOME-XML
 tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-URI

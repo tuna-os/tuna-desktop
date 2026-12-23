@@ -329,7 +329,7 @@ impl MediaKeys {
     }
 }
 
-type AudioCommand = (Vec<String>, Box<dyn FnOnce(Option<String>)>);
+type AudioCommand = (&'static str, Vec<String>, Box<dyn FnOnce(Option<String>)>);
 thread_local! {
     static COMMANDS: RefCell<VecDeque<AudioCommand>> = const { RefCell::new(VecDeque::new()) };
     static NEXT_INSTANCE: Cell<u64> = const { Cell::new(0) };
@@ -342,12 +342,25 @@ thread_local! {
 /// Serialize slider writes with key mutations and the live policy clamp: an
 /// older amplified slider write must finish before a policy clamp reads it.
 pub(crate) fn wpctl(args: &[&str], done: impl FnOnce(Option<String>) + 'static) {
+    audio_command("wpctl", args, done);
+}
+
+/// Run `program` in the same queue as [`wpctl`]'s commands.
+pub(crate) fn audio_command(
+    program: &'static str,
+    args: &[&str],
+    done: impl FnOnce(Option<String>) + 'static,
+) {
     if COMMANDS.with_borrow(|queue| queue.len() >= 128) {
         done(None);
         return;
     }
     COMMANDS.with_borrow_mut(|queue| {
-        queue.push_back((args.iter().map(|s| s.to_string()).collect(), Box::new(done)))
+        queue.push_back((
+            program,
+            args.iter().map(|s| s.to_string()).collect(),
+            Box::new(done),
+        ))
     });
     next_command();
 }
@@ -356,7 +369,7 @@ fn next_command() {
     if COMMAND_BUSY.get() {
         return;
     }
-    let Some((args, done)) = COMMANDS.with_borrow_mut(VecDeque::pop_front) else {
+    let Some((program, args, done)) = COMMANDS.with_borrow_mut(VecDeque::pop_front) else {
         // This runs after communicate completion, done(), busy release and
         // next scheduling. A fixture child exit/set-volume write is earlier.
         OBSERVERS.with_borrow_mut(|observers| {
@@ -373,15 +386,15 @@ fn next_command() {
     };
     COMMAND_BUSY.set(true);
     let argv: Vec<_> = args.iter().map(String::as_str).collect();
-    run_wpctl(&argv, move |result| {
+    run_command(program, &argv, move |result| {
         done(result);
         COMMAND_BUSY.set(false);
         next_command();
     });
 }
 
-fn run_wpctl(args: &[&str], done: impl FnOnce(Option<String>) + 'static) {
-    let mut argv = vec![std::ffi::OsStr::new("wpctl")];
+fn run_command(program: &str, args: &[&str], done: impl FnOnce(Option<String>) + 'static) {
+    let mut argv = vec![std::ffi::OsStr::new(program)];
     argv.extend(args.iter().map(std::ffi::OsStr::new));
     let launcher = gio::SubprocessLauncher::new(
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,

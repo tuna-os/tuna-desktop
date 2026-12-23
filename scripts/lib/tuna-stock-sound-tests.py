@@ -57,6 +57,14 @@ class GraphTests(unittest.TestCase):
         self.assertAlmostEqual(sound.slider_percent([.027, .343]), 70)
         self.assertAlmostEqual(sound.slider_percent([.343, .027]), 70)
 
+    def test_same_balance_refuses_one_level_on_every_channel(self):
+        before = [.117649, .343]
+        self.assertTrue(sound.same_balance(before, [volume * .6 for volume in before]))
+        self.assertFalse(sound.same_balance(before, [.216, .216]))
+        self.assertFalse(sound.same_balance(before, before[::-1]))
+        self.assertFalse(sound.same_balance(before, [0, 0]))
+        self.assertFalse(sound.same_balance(before, [.216]))
+
     def test_same_volumes(self):
         self.assertTrue(sound.same_volumes([.1, .2], [.10001, .2]))
         self.assertFalse(sound.same_volumes([.1, .2], [.1, .21]))
@@ -68,6 +76,44 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(sound.summary(copy.deepcopy(GRAPH), ('first', 'gone')),
                          {'sink': 'second', 'source': 'mic',
                           'volumes': {'first': [.027, .027], 'gone': None}})
+
+    def test_node_state(self):
+        playing = node('music', [1.0])
+        playing['info']['state'] = 'running'
+        self.assertEqual(sound.node_state([playing], 'music'), 'running')
+        self.assertIsNone(sound.node_state([playing], 'radio'))
+
+
+def record(role, name, ancestors, showing=True):
+    return {'role': role, 'name': name, 'ancestors': ancestors, 'showing': showing}
+
+
+ROWS = [
+    record('list', '', []),
+    record('list item', '', [0]),
+    record('label', 'Music', [0, 1]), record('slider', 'Output Volume', [0, 1]),
+    record('list item', '', [0]),
+    record('label', 'Radio', [0, 4]), record('slider', 'Output Volume', [0, 4])]
+
+
+class RowTests(unittest.TestCase):
+    def test_the_slider_is_the_one_in_the_named_row(self):
+        self.assertEqual(sound.row_control(ROWS, 'Music', 'slider'), 3)
+        self.assertEqual(sound.row_control(ROWS, 'Radio', 'slider'), 6)
+
+    def test_a_missing_row_or_control_is_none(self):
+        self.assertIsNone(sound.row_control(ROWS, 'Video', 'slider'))
+        self.assertIsNone(sound.row_control(ROWS, 'Music', 'button'))
+
+    def test_hidden_rows_do_not_count(self):
+        hidden = [{**item, 'showing': index not in (2, 3)} for index, item in enumerate(ROWS)]
+        self.assertIsNone(sound.row_control(hidden, 'Music', 'slider'))
+
+    def test_an_ambiguous_row_is_refused(self):
+        twice = ROWS + [record('list item', '', [0]), record('label', 'Music', [0, 7]),
+                        record('slider', 'Output Volume', [0, 7])]
+        with self.assertRaisesRegex(ValueError, '2 showing slider controls'):
+            sound.row_control(twice, 'Music', 'slider')
 
 
 if __name__ == '__main__':

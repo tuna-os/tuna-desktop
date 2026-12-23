@@ -29,6 +29,12 @@ def named_node(graph, name):
     return nodes[0] if nodes else None
 
 
+def node_state(graph, name):
+    """The node's state, such as `running`, or None without the node."""
+    node = named_node(graph, name)
+    return None if node is None else node['info'].get('state')
+
+
 def channel_volumes(graph, name):
     """The node's linear per-channel volumes, or None without the node."""
     node = named_node(graph, name)
@@ -45,6 +51,14 @@ def slider_percent(volumes):
     return max(volumes) ** (1 / 3) * 100
 
 
+def same_balance(left, right, tolerance=.02):
+    """Whether two stereo readings have the same left/right ratio, on the
+    cubic scale the sliders use; silence has none."""
+    if min(len(left), len(right)) != 2 or len(left) != len(right) or min(*left, *right) <= 0:
+        return False
+    return abs((left[0] / left[1]) ** (1 / 3) - (right[0] / right[1]) ** (1 / 3)) <= tolerance
+
+
 def same_volumes(left, right, tolerance=1e-4):
     """Whether two readings agree on every channel (or on the absence)."""
     if left is None or right is None:
@@ -57,3 +71,22 @@ def summary(graph, names):
     return {'sink': default_node(graph, DEFAULT_SINK),
             'source': default_node(graph, DEFAULT_SOURCE),
             'volumes': {name: channel_volumes(graph, name) for name in names}}
+
+
+def row_control(records, label, role):
+    """The index of the one showing `role` in the list row labelled `label`.
+
+    Every application's slider has the same accessible name, so only its
+    row's label tells which stream it belongs to.
+    """
+    found = set()
+    for text in records:
+        if not (text['showing'] and text['role'] == 'label' and text['name'] == label):
+            continue
+        rows = [index for index in text['ancestors'] if records[index]['role'] == 'list item']
+        if rows:
+            found.update(index for index, record in enumerate(records)
+                         if record['showing'] and record['role'] == role and rows[-1] in record['ancestors'])
+    if len(found) > 1:
+        raise ValueError(f'{len(found)} showing {role} controls are in rows labelled {label}')
+    return found.pop() if found else None

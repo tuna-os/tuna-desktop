@@ -12,8 +12,11 @@
 //!   look Tuna can draw is the pipeline's blur: its radius and brightness
 //!   (`effects/blur/dual_kawase_params.js`), then its colour (`color`
 //!   and `blend_mode`), noise and luminosity (`saturation_multiplicator`)
-//!   effects, sent for each part (`SetBlurPartStyle`); refraction and
-//!   wave are not drawn. A pipeline the part names that does not exist is
+//!   effects, sent for each part (`SetBlurPartStyle`), and its
+//!   `refraction`: a lens along the edge (`strength`, `edge_size`), a tint
+//!   (`tint`, `tint_color`) and a blur of its own (`blur_radius`), with
+//!   the extension's defaults. Its other parameters are ignored, and wave
+//!   is not drawn. A pipeline the part names that does not exist is
 //!   `pipeline_default`, as the extension's settings updater repairs it
 //!   (`queue_missing_pipeline_references`).
 //!   The root `sigma` and `brightness` are read only without pipelines,
@@ -21,7 +24,7 @@
 //!   sigma (`migrate_dynamic_blur_pipelines`).
 
 use gio::prelude::*;
-use tuna_shell_control::BlurEffects;
+use tuna_shell_control::{BlurEffects, BlurRefraction};
 
 /// Blur my Shell's blur effects: the current dual Kawase blur and the
 /// gaussian blurs of earlier pipelines.
@@ -39,7 +42,7 @@ pub struct PipelineBlur {
     pub radius: f64,
     /// What the blurred backdrop is multiplied by, 0 to 1.
     pub brightness: f64,
-    /// The pipeline's colour, noise and luminosity effects, for
+    /// The pipeline's colour, noise, luminosity and refraction effects, for
     /// `SetBlurPartStyle` (the bar's also for `SetBlurEffects`); neutral
     /// when it has none.
     pub effects: BlurEffects,
@@ -71,7 +74,8 @@ fn number(value: &glib::Variant) -> Option<f64> {
 
 /// A colour effect's `color`, an RGBA tuple of doubles, in thousandths.
 fn color_milli(value: &glib::Variant) -> Option<[u32; 4]> {
-    if value.n_children() != 4 {
+    // `n_children` panics on anything but a container.
+    if !value.is_container() || value.n_children() != 4 {
         return None;
     }
     let mut out = [0; 4];
@@ -86,11 +90,15 @@ fn milli(value: f64, max: f64) -> u32 {
     (value.clamp(0.0, max) * 1000.0).round() as u32
 }
 
+/// Blur my Shell's default refraction `tint_color`.
+const REFRACTION_TINT: [u32; 4] = [714, 714, 714, 1000];
+
 /// The blur of pipeline `id` in `pipelines` (Blur my Shell's
 /// `a{sa{sv}}`): its first blur effect's `unscaled_radius` (or `radius`)
 /// and `brightness`, with the extension's defaults (30, 0.6) for one it
 /// leaves out. A pipeline with no blur effect draws none: radius 0,
-/// brightness 1. `None` when there is no such pipeline.
+/// brightness 1. A refraction effect's `blur_radius` adds to the radius
+/// as gaussians do, by the root of the squares. `None` when there is no such pipeline.
 pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur> {
     if !pipelines.is_container() {
         return None;
@@ -109,6 +117,8 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
     let mut undrawn = Vec::new();
     let mut effects_out = BlurEffects::NEUTRAL;
     let (mut has_color, mut has_noise, mut has_luminosity) = (false, false, false);
+    // The first refraction effect's `blur_radius`.
+    let mut glass_blur = None;
     for effect in effects.iter().flat_map(|effects| effects.iter()) {
         let effect = effect.as_variant().unwrap_or(effect);
         if !effect.is_type(glib::VariantTy::VARDICT) {
@@ -130,7 +140,7 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
                 .and_then(|p| p.lookup_value(name, None))
                 .and_then(|v| number(&v))
         };
-        // The first colour, noise and luminosity effect are drawn.
+        // The first of each of these effects is drawn.
         match kind.as_str() {
             "color" if !has_color => {
                 has_color = true;
@@ -160,6 +170,24 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
                 }
                 continue;
             }
+            "refraction" if glass_blur.is_none() => {
+                let or = |name: &str, default: f64| param(name).unwrap_or(default);
+                glass_blur = Some(or("blur_radius", 3.0).clamp(0.0, 48.0));
+                let [r, g, b, a] = params
+                    .as_ref()
+                    .and_then(|p| p.lookup_value("tint_color", None))
+                    .and_then(|v| color_milli(&v))
+                    .unwrap_or(REFRACTION_TINT);
+                let tint = or("tint", 0.1).clamp(0.0, 1.0);
+                effects_out.refraction = BlurRefraction {
+                    strength_milli: milli(or("strength", 1.0), 1.0),
+                    edge_size: or("edge_size", 32.0)
+                        .clamp(1.0, f64::from(BlurRefraction::MAX_EDGE_SIZE))
+                        .round() as u32,
+                    tint_rgba_milli: [r, g, b, (f64::from(a) * tint).round() as u32],
+                };
+                continue;
+            }
             _ => {}
         }
         if !BLUR_EFFECTS.contains(&kind.as_str()) || blur.is_some() {
@@ -176,7 +204,7 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
     }
     let (radius, brightness) = blur.unwrap_or((0.0, 1.0));
     Some(PipelineBlur {
-        radius,
+        radius: radius.hypot(glass_blur.unwrap_or(0.0)).min(100.0),
         brightness,
         effects: effects_out,
         undrawn,
@@ -251,6 +279,17 @@ pub fn dash_transparent(dash: Option<&gio::Settings>) -> bool {
     dash.is_some_and(|d| has_key(d, "style-dash-to-dock") && d.int("style-dash-to-dock") == 0)
 }
 
+/// Blur my Shell's `screenshot-corner-radius`, the screenshot UI panel's,
+/// or its default without the key.
+pub fn screenshot_radius(popup: Option<&gio::Settings>) -> i32 {
+    match popup {
+        Some(popup) if has_key(popup, "screenshot-corner-radius") => {
+            popup.int("screenshot-corner-radius")
+        }
+        _ => 32,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,20 +346,119 @@ mod tests {
             }
         );
         assert!(dark.effects.is_valid());
-        // No blur effect: nothing blurred; saturation and noise drawn,
-        // refraction not.
+        // No blur effect: only the refraction's own blur, at its default
+        // radius 3; saturation, noise and the lens are drawn.
         let glass = pipeline_blur(&pipelines, "pipeline_liquid_glass").unwrap();
-        assert_eq!((glass.radius, glass.brightness), (0.0, 1.0));
-        assert_eq!(glass.undrawn, ["refraction"]);
+        assert_eq!((glass.radius, glass.brightness), (3.0, 1.0));
+        assert!(glass.undrawn.is_empty(), "{:?}", glass.undrawn);
         assert_eq!(
             glass.effects,
             BlurEffects {
                 noise_milli: 100,
                 saturation_milli: 1100,
+                refraction: BlurRefraction {
+                    strength_milli: 1000,
+                    edge_size: 32,
+                    tint_rgba_milli: [714, 714, 714, 0],
+                },
                 ..BlurEffects::NEUTRAL
             }
         );
         assert!(pipeline_blur(&pipelines, "pipeline_missing").is_none());
+    }
+
+    /// A pipeline `p` of `effects`, each a type and its params.
+    fn pipeline_of(effects: &[(&str, &str)]) -> glib::Variant {
+        let effects: Vec<String> = effects
+            .iter()
+            .map(|(kind, params)| format!("<{{'type': <'{kind}'>, 'params': <{params}>}}>"))
+            .collect();
+        glib::Variant::parse(
+            Some(glib::VariantTy::new("a{sa{sv}}").unwrap()),
+            &format!("{{'p': {{'effects': <[{}]>}}}}", effects.join(", ")),
+        )
+        .expect("the pipeline parses")
+    }
+
+    #[test]
+    fn a_refraction_effect_has_the_extensions_defaults_and_bounds() {
+        let glass = |params: &str| {
+            let blur = pipeline_blur(&pipeline_of(&[("refraction", params)]), "p").unwrap();
+            assert!(blur.undrawn.is_empty());
+            assert!(blur.effects.is_valid(), "{params}: {blur:?}");
+            assert_eq!(blur.brightness, 1.0);
+            (blur.radius, blur.effects.refraction)
+        };
+        let refraction = |strength_milli, edge_size, tint_rgba_milli| BlurRefraction {
+            strength_milli,
+            edge_size,
+            tint_rgba_milli,
+        };
+        let default = (3.0, refraction(1000, 32, [714, 714, 714, 100]));
+        assert_eq!(glass("@a{sv} {}"), default);
+        // Parameters Tuna does not draw change nothing.
+        assert_eq!(
+            glass("{'falloff': <2.0>, 'rgb_fringing': <1.0>, 'gloss': <1.0>}"),
+            default
+        );
+        // The tint colour's own alpha counts too.
+        assert_eq!(
+            glass(
+                "{'strength': <0.5>, 'edge_size': <20>, 'blur_radius': <0>, \
+                 'tint': <0.5>, 'tint_color': <(1.0, 0.0, 0.25, 0.4)>}"
+            ),
+            (0.0, refraction(500, 20, [1000, 0, 250, 200]))
+        );
+        assert_eq!(
+            glass(
+                "{'strength': <7.0>, 'edge_size': <9000>, 'blur_radius': <900.0>, \
+                 'tint': <3>, 'tint_color': <(2.0, -1.0, 0.0, 5.0)>}"
+            ),
+            (48.0, refraction(1000, 500, [1000, 0, 0, 1000]))
+        );
+        assert_eq!(
+            glass("{'strength': <-1.0>, 'edge_size': <-4>, 'blur_radius': <-1>, 'tint': <-1>}"),
+            (0.0, refraction(0, 1, [714, 714, 714, 0]))
+        );
+        // Values of another type, or not finite, are the defaults.
+        assert_eq!(
+            glass(
+                "{'strength': <'much'>, 'edge_size': <true>, 'blur_radius': <[1.0]>, \
+                 'tint': <nan>, 'tint_color': <'grey'>}"
+            ),
+            default
+        );
+    }
+
+    #[test]
+    fn a_refractions_blur_adds_to_the_pipelines_and_the_first_one_is_drawn() {
+        let blur = |effects: &[(&str, &str)]| pipeline_blur(&pipeline_of(effects), "p").unwrap();
+        let both = blur(&[
+            (
+                "dual_kawase_blur",
+                "{'unscaled_radius': <30>, 'brightness': <0.6>}",
+            ),
+            ("refraction", "{'blur_radius': <40>, 'strength': <0.25>}"),
+            ("refraction", "{'blur_radius': <10>, 'strength': <1.0>}"),
+            ("wave", "@a{sv} {}"),
+        ]);
+        assert_eq!((both.radius, both.brightness), (50.0, 0.6));
+        assert_eq!(both.effects.refraction.strength_milli, 250);
+        assert_eq!(both.undrawn, ["refraction", "wave"]);
+        let capped = blur(&[
+            ("refraction", "{'blur_radius': <48>}"),
+            ("gaussian_blur", "{'radius': <100>}"),
+        ]);
+        assert_eq!((capped.radius, capped.wire().0), (100.0, 50));
+    }
+
+    #[test]
+    fn a_malformed_colour_draws_none_instead_of_panicking() {
+        for color in ["'red'", "1.0", "(1.0, 0.0, 0.0)", "('a', 'b', 'c', 'd')"] {
+            let params = format!("{{'color': <{color}>}}");
+            let blur = pipeline_blur(&pipeline_of(&[("color", &params)]), "p").unwrap();
+            assert_eq!(blur.effects, BlurEffects::NEUTRAL, "{color}");
+        }
     }
 
     #[test]
@@ -506,6 +644,25 @@ mod tests {
         assert!(switch(Some(&popup), "blur-behind-dialogs"));
         popup.set_boolean("blur-behind-dialogs", false).unwrap();
         assert!(!switch(Some(&popup), "blur-behind-dialogs"));
+    }
+
+    #[test]
+    fn the_screenshot_keys_match_the_extension() {
+        let fixture = fixture();
+        let popup = fixture.settings("org.tuna.shell.blur-my-shell.popup");
+        let schema = popup.settings_schema().unwrap();
+        assert!(schema.has_key("blur-screenshot"));
+        let key = schema.key("blur-screenshot");
+        assert_eq!(key.value_type().as_str(), "b");
+        assert_eq!(key.default_value().get::<bool>(), Some(true));
+        assert!(schema.has_key("screenshot-corner-radius"));
+        let key = schema.key("screenshot-corner-radius");
+        assert_eq!(key.value_type().as_str(), "i");
+        assert_eq!(key.default_value().get::<i32>(), Some(32));
+        assert_eq!(screenshot_radius(Some(&popup)), 32);
+        assert_eq!(screenshot_radius(None), 32);
+        popup.set_int("screenshot-corner-radius", 12).unwrap();
+        assert_eq!(screenshot_radius(Some(&popup)), 12);
     }
 
     #[test]

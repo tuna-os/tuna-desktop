@@ -79,6 +79,14 @@ forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@wire", "@media
 reason = """The Accounts portal answers Flatpak apps over D-Bus (#1548); consent UI and the
 permission store sit behind traits, so the core links no toolkit, compositor or wire protocol."""
 
+[[rule]]
+name = "cloud-drive"
+crates = ["tuna-clouddrive"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@wire", "@media", "@kms", "@x11"]
+reason = """The cloud drive service (#1977, ADR 0017) speaks to the shell and apps only over D-Bus and
+to a storage service only through its Engine trait, so it links no toolkit, compositor, wire protocol
+or other workspace crate."""
+
 # --- Wire protocol ----------------------------------------------------------
 
 [[rule]]
@@ -274,7 +282,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
           "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent",
-          "tuna-portal-accounts"]
+          "tuna-portal-accounts", "tuna-clouddrive"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""

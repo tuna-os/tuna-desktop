@@ -2,11 +2,13 @@ name: gnome-motion-reference
 
 # Records GNOME 51's own motion with scripts/tuna-gnome-reference: the
 # keyboard workspace switch (--workspace-motion, P-AN-05, #596), held and
-# released workspace swipes (--workspace-swipe, P-AN-05, #596), window
+# released workspace swipes (--workspace-swipe, P-AN-05, #596), three-finger
+# overview and workspace swipes (--swipe-motion, P-IN-02, #593), window
 # effects (--motion) and overview open/close (--overview-motion), and uploads
-# each output directory. The last steps validate the workspace captures with
-# scripts/tuna-workspace-motion-reference and print the distilled references
-# in the job log, ready to commit; a rejected capture fails the job.
+# each output directory. The last steps validate the workspace and swipe
+# captures with scripts/tuna-workspace-motion-reference and
+# scripts/tuna-swipe-motion-reference and print the distilled references in
+# the job log, ready to commit; a rejected capture fails the job.
 # Manual, and gates no pull request.
 on:
   workflow_dispatch:
@@ -41,6 +43,16 @@ jobs:
           name: gnome-reference-workspace-swipe
           path: gnome-reference-workspace-swipe
           if-no-files-found: warn
+      - name: Record GNOME 51 touchpad swipes
+        id: swipe-motion
+        if: always()
+        run: PODMAN="sudo -n podman" scripts/tuna-gnome-reference --swipe-motion --out "$PWD/gnome-reference-swipe-motion"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gnome-reference-swipe-motion
+          path: gnome-reference-swipe-motion
+          if-no-files-found: warn
       - name: Record GNOME 51 window motion
         if: always()
         continue-on-error: true
@@ -69,3 +81,6 @@ jobs:
       - name: Distil and publish the GNOME 51 workspace switch
         if: always() && steps.workspace-switch.outcome == 'success'
         run: scripts/tuna-workspace-motion-reference --capture "$PWD/gnome-reference-workspace-motion" --out "$RUNNER_TEMP/workspace-motion-reference.json" --publish
+      - name: Distil and publish the GNOME 51 touchpad swipes
+        if: always() && steps.swipe-motion.outcome == 'success'
+        run: scripts/tuna-swipe-motion-reference --capture "$PWD/gnome-reference-swipe-motion" --out "$RUNNER_TEMP/swipe-motion-reference.json" --publish

@@ -161,6 +161,8 @@ pub enum FuzzMenuItemKind {
     Slider,
     Segment,
     Gauge,
+    Switch,
+    Progress,
 }
 
 #[derive(Debug, Clone, Arbitrary)]
@@ -177,6 +179,9 @@ pub struct FuzzMenuItem {
     pub parent: String,
     /// A slider's or a gauge's level.
     pub value: u8,
+    pub subtitle: String,
+    /// A progress row's fraction, out of range and NaN included.
+    pub fraction: Option<f64>,
 }
 
 impl From<FuzzArea> for IndicatorArea {
@@ -210,6 +215,8 @@ impl From<FuzzMenuItemKind> for MenuItemKind {
             FuzzMenuItemKind::Slider => MenuItemKind::Slider,
             FuzzMenuItemKind::Segment => MenuItemKind::Segment,
             FuzzMenuItemKind::Gauge => MenuItemKind::Gauge,
+            FuzzMenuItemKind::Switch => MenuItemKind::Switch,
+            FuzzMenuItemKind::Progress => MenuItemKind::Progress,
         }
     }
 }
@@ -229,6 +236,8 @@ impl From<&FuzzMenuItem> for MenuItem {
             value: item.value,
             copy: String::new(),
             show_applications: false,
+            subtitle: item.subtitle.clone(),
+            fraction: item.fraction,
         }
     }
 }
@@ -486,7 +495,7 @@ impl Model {
         };
         let frame = serde_json::to_vec(&hello).expect("hello serializes");
         match session.handle_frame(&frame, self.now) {
-            Ok(Outcome::Welcome(Event::Welcome { api, granted })) => {
+            Ok(Outcome::Welcome(Event::Welcome { api, granted, .. })) => {
                 assert_eq!(api, API_VERSION);
                 let expected: BTreeSet<Capability> = manifest
                     .capabilities
@@ -788,6 +797,8 @@ fn check_items(items: &[MenuItem]) {
         assert!(valid_text(&item.detail, MAX_TEXT, false));
         assert!(item.icon.is_empty() || valid_icon_name(&item.icon));
         assert!(item.detail_icon.is_empty() || valid_icon_name(&item.detail_icon));
+        assert!(valid_text(&item.subtitle, MAX_TEXT, false));
+        assert!(item.fraction.is_none_or(|f| (0.0..=1.0).contains(&f)));
         assert!(item.value <= 100, "a slider or gauge level is 0 to 100");
         if !matches!(item.kind, MenuItemKind::Header | MenuItemKind::Separator) {
             assert!(valid_key(&item.id), "menu row ids are valid keys");
@@ -864,6 +875,8 @@ mod tests {
                             detail_icon: String::new(),
                             parent: String::new(),
                             value: 0,
+                            subtitle: String::new(),
+                            fraction: None,
                         }],
                         placement: Some(FuzzPlacement {
                             panel_box: PanelBox::Right,

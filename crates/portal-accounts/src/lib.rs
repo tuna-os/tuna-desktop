@@ -12,8 +12,9 @@
 //! filling in the signed-in user needs the same grant as `GetIdentity`.
 //! The Arch and Fedora packages install it D-Bus activated, through
 //! `tuna-portal-accounts.service`.
+//! `scripts/tuna-accounts-portal-proof` calls it as a sandboxed app.
 //! Follow-ups: the Settings → Apps revocation row (in tuna-os/ohio) and the
-//! Flatpak test-app proof journey.
+//! proposal to xdg-desktop-portal.
 
 pub mod caller;
 pub mod core;

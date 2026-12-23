@@ -94,7 +94,7 @@ impl Runtime {
         for output in outputs {
             match output {
                 Output::Claim(gesture) => {
-                    self.manager.cancel_client_touches(&mut self.state);
+                    self.manager.claim_touches(&mut self.state);
                     self.cancel_touch_overview();
                     self.touch.last = Some(gesture);
                     match gesture {
@@ -138,7 +138,7 @@ impl Runtime {
     /// The lock engaged or released: every touch is taken from whoever
     /// had it, and recognized gestures cancel.
     pub(super) fn reset_touch_ownership(&mut self) {
-        self.manager.cancel_client_touches(&mut self.state);
+        self.manager.claim_touches(&mut self.state);
         self.cancel_touch_overview();
         let time = self.touch.time;
         let outputs = self.touch.gestures.cancel(time);
