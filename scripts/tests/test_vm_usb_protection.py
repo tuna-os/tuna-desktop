@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 from unittest.mock import patch
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,10 +30,9 @@ class Session:
         self.locked = self.protection = self.running = False
         self.sticks, self.nodes, self.actions, self.inputs, self.plugs = {}, set(), [], [], []
         self.stopped = 0
-        # What gsd-power left when the gate's steps ended, and a script of
-        # what happens to the session after them.
-        self.power_save_mode = 3 if fault == "blanked" else 0
-        self.looks = 0
+        self.dark = fault in ("blanked", "blanks-again", "stays-dark")
+        # The inventory after which a "slow-unlock" password takes effect.
+        self.looks, self.unlocks_at = 0, None
         # gsd missed its one attempt to open the policy; a restart is another.
         self.opened = fault not in ("opens-after-restart", "never-opens", "restart-fails", "diagnose-fails")
 
@@ -78,6 +78,10 @@ class Session:
                 "locked": self.locked, "screensaver_active": self.locked,
                 "power_save_mode": self.power_save_mode}
 
+    @property
+    def power_save_mode(self):
+        return 3 if self.dark else 0
+
     def run(self, action, *arguments, timeout=30):
         self.actions.append(action)
         if action == "usbguard-start":
@@ -104,10 +108,12 @@ class Session:
             return {}
         if action == "usbguard-stop":
             self.running, self.stopped = False, self.stopped + 1
-            if self.fault in ("left-dark", "stays-dark"):
-                self.power_save_mode = 3
-            if self.fault == "left-locked":
-                self.locked, self.power_save_mode = True, 3
+            if self.fault == "left-dark":
+                self.dark = True
+            if self.fault in ("left-locked", "slow-unlock"):
+                self.locked = True
+            if self.fault == "left-locked-dark":
+                self.locked = self.dark = True
             return {"restored": self.fault != "not-restored", "errors": []}
         if action == "lock-session":
             self.locked = True
@@ -127,26 +133,36 @@ class Session:
         state = {"locked": self.locked, "power_save_mode": self.power_save_mode, "rendered_frames": self.looks}
         if self.fault == "locks-again" and self.looks == 1:
             self.locked = True
+        if self.unlocks_at == self.looks:
+            self.locked = False
         return {"state": state}
 
-    def keys(self, *keys):
+    def keys(self, *names):
+        assert not self.locked, "a wake key never reaches the lock screen"
         self.actions.append("input")
-        self.inputs.append(keys)
-        if self.fault != "stays-dark":
-            self.power_save_mode = 0
+        self.inputs.append(names)
+        # "blanks-again": gsd-power's late blank lands right after the first key.
+        if self.fault != "stays-dark" and not (self.fault == "blanks-again" and len(self.inputs) == 1):
+            self.dark = False
+        if self.fault == "locks-on-key" and len(self.inputs) == 1:
+            self.locked = True
 
     def password_unlock(self):
         assert self.locked, "the password is never typed into an unlocked session"
         self.actions.append("input")
         self.inputs.append("password")
-        self.locked, self.power_save_mode = False, 0
+        if self.fault == "slow-unlock":
+            self.unlocks_at = self.looks + 3
+        else:
+            self.locked = False
 
 
 def bus_from_qtree(text):
     return re.search(r"bus: (\S+)", text).group(1)
 
 
-FAST = dict(POLL=0.005, HOLD=0.01, LOCK_TIMEOUT=0.1, POLICY_TIMEOUT=0.1, DEVICE_TIMEOUT=0.1, RECOVER_TIMEOUT=0.1)
+FAST = dict(POLL=0.005, HOLD=0.01, LOCK_TIMEOUT=0.1, POLICY_TIMEOUT=0.1, DEVICE_TIMEOUT=0.1, RECOVER_TIMEOUT=0.2,
+            WAKE_INTERVAL=0.04)
 
 
 @patch.multiple(gate, **FAST)
@@ -167,6 +183,10 @@ class Drive(unittest.TestCase):
         self.assertFalse(session.locked)
         return records[0][1], records[0][2], written, error
 
+    @staticmethod
+    def recovery(written):
+        return [(value["locked"], value["power_save_mode"], value["sent"]) for value in written["recovery"]]
+
     def fails(self, fault, text):
         ok, detail, written, error = self.drive(Session(fault))
         self.assertFalse(ok)
@@ -186,7 +206,8 @@ class Drive(unittest.TestCase):
         self.assertGreater(session.actions.index("input"), session.actions.index("usbguard-stop"))
         self.assertIsNone(written["error"])
         self.assertTrue(all(value["power_save_mode"] == 0 for value in written["samples"]))
-        self.assertIsNone(written["recovery"]["note"])
+        self.assertEqual(self.recovery(written), [(False, 0, None), (False, 0, "ctrl"), (False, 0, None)])
+        self.assertIsNone(written["recovery_note"])
         self.assertNotIn("note:", detail)
         self.assertNotIn("usbguard-restart-plugin", session.actions)
         self.assertNotIn("usbguard-diagnose", session.actions)
@@ -255,11 +276,10 @@ class Drive(unittest.TestCase):
         self.assertEqual(session.inputs, [("ctrl",)])
         note = "the session was unlocked but dark before recovery input"
         self.assertIn("note: " + note, detail)
-        self.assertIn(note, written["recovery"]["note"])
-        first, last = written["recovery"]["samples"][0], written["recovery"]["samples"][-1]
-        self.assertEqual((first["step"], first["locked"], first["power_save_mode"]), ("before-input", False, 3))
-        self.assertEqual((last["step"], last["locked"], last["power_save_mode"]), ("attempt-1", False, 0))
-        self.assertEqual(set(first), {"step", "elapsed", "locked", "power_save_mode", "rendered_frames"})
+        self.assertIn(note, written["recovery_note"])
+        self.assertEqual(self.recovery(written), [(False, 3, None), (False, 3, "ctrl"), (False, 0, None)])
+        self.assertEqual(set(written["recovery"][0]),
+                         {"elapsed", "locked", "power_save_mode", "rendered_frames", "sent"})
 
     def test_a_locked_session_is_unlocked_by_password(self):
         session = Session("left-locked")
@@ -267,33 +287,34 @@ class Drive(unittest.TestCase):
         self.assertTrue(ok, detail)
         self.assertIsNone(error)
         self.assertEqual(session.inputs, ["password"])
-        self.assertIs(written["recovery"]["samples"][0]["locked"], True)
-        self.assertIsNone(written["recovery"]["note"])
+        self.assertEqual(self.recovery(written), [(True, 0, None), (True, 0, "password"), (False, 0, None)])
+        self.assertIsNone(written["recovery_note"])
 
-    def test_a_session_that_locks_after_the_first_sample_is_recovered_by_the_second_attempt(self):
-        session = Session("locks-again")
+    def test_a_session_that_locks_after_the_first_sample_is_unlocked_by_password(self):
+        for fault, inputs in (("locks-again", ["password"]), ("locks-on-key", [("ctrl",), "password"])):
+            with self.subTest(fault):
+                session = Session(fault)
+                ok, detail, written, error = self.drive(session)
+                self.assertTrue(ok, detail)
+                self.assertIsNone(error)
+                self.assertEqual(session.inputs, inputs)
+                self.assertEqual(self.recovery(written)[0], (False, 0, None))
+                self.assertEqual(self.recovery(written)[-1], (False, 0, None))
+
+    def test_a_password_still_being_checked_is_not_typed_again(self):
+        session = Session("slow-unlock")
         ok, detail, written, error = self.drive(session)
         self.assertTrue(ok, detail)
         self.assertIsNone(error)
-        self.assertEqual(session.inputs, [("ctrl",), "password"])
-        self.assertEqual(written["recovery"]["samples"][-1]["step"], "attempt-2")
-
-    def test_a_session_that_stays_dark_stops_the_tour_with_its_last_state(self):
-        session = Session("stays-dark")
-        ok, _, written, error = self.drive(session)
-        self.assertTrue(ok)
-        self.assertEqual(session.inputs, [("ctrl",), ("ctrl",)])
-        last = written["recovery"]["samples"][-1]
-        self.assertEqual((last["step"], last["locked"], last["power_save_mode"]), ("attempt-2", False, 3))
-        self.assertIn("did not come back unlocked and lit", str(error))
-        self.assertIn(str(last), str(error))
+        self.assertEqual(session.inputs, ["password"])
+        self.assertEqual(self.recovery(written)[-3:], [(True, 0, None), (True, 0, None), (False, 0, None)])
 
     def test_a_failed_first_sample_still_records_one_verdict_and_recovers(self):
         session = Session("first-look-fails")
         ok, detail, written, error = self.drive(session)
         self.assertTrue(ok, detail)
         self.assertIsNone(error)
-        self.assertIn("state-parse", written["recovery"]["note"])
+        self.assertIn("state-parse", written["recovery_note"])
         self.assertIn("note: ", detail)
         self.assertEqual(session.inputs, [("ctrl",)])
 
@@ -319,15 +340,38 @@ class Drive(unittest.TestCase):
 
     def test_a_blanked_output_is_lit_again_for_the_rest_of_the_tour(self):
         session = Session("blanked")
-        ok, detail, _, error = self.drive(session)
+        ok, detail, written, error = self.drive(session)
         self.assertTrue(ok, detail)
         self.assertIsNone(error)
         self.assertEqual(session.inputs, [("ctrl",)])
+        self.assertEqual(self.recovery(written), [(False, 3, None), (False, 3, "ctrl"), (False, 0, None)])
+
+    def test_a_blank_that_lands_after_the_first_key_is_lit_again(self):
+        session = Session("blanks-again")
+        ok, detail, written, error = self.drive(session)
+        self.assertTrue(ok, detail)
+        self.assertIsNone(error)
+        self.assertEqual(session.inputs, [("ctrl",), ("ctrl",)])
+        self.assertEqual(self.recovery(written)[-1], (False, 0, None))
+        sent = [value["elapsed"] for value in written["recovery"] if value["sent"]]
+        self.assertGreaterEqual(sent[1] - sent[0], 0.02, "keys are spaced, not sent on every poll")
+
+    def test_an_output_still_dark_after_the_password_is_lit_again(self):
+        session = Session("left-locked-dark")
+        ok, detail, written, error = self.drive(session)
+        self.assertTrue(ok, detail)
+        self.assertIsNone(error)
+        self.assertEqual(session.inputs, ["password", ("ctrl",)])
+        self.assertEqual(self.recovery(written),
+                         [(True, 3, None), (True, 3, "password"), (False, 3, "ctrl"), (False, 0, None)])
 
     def test_an_output_that_stays_dark_stops_the_tour_and_says_so(self):
-        _, _, _, error = self.drive(Session("stays-dark"))
+        ok, detail, written, error = self.drive(Session("stays-dark"))
+        self.assertTrue(ok, detail)
         self.assertIn("did not come back unlocked and lit", str(error))
         self.assertIn("locked=False at PowerSaveMode 3", str(error))
+        self.assertIn("'power_save_mode': 3", str(error))
+        self.assertEqual(self.recovery(written)[-1][:2], (False, 3))
 
     def test_an_unrestored_guest_fails_and_stops_the_tour(self):
         _, error = self.fails("not-restored", "not restored")
@@ -408,6 +452,19 @@ class Guest(unittest.TestCase):
                       await_fixture=lambda predicate, timeout, what: steps.append(predicate()))
         scope["usbguard_restart_plugin"]()
         self.assertEqual(steps, ["restart", True])
+
+    def test_the_bridge_is_ready_only_once_the_daemon_answers_through_it(self):
+        # usbguard-dbus owns its name before it reaches the daemon.
+        refused = subprocess.CalledProcessError(1, "busctl", stderr="NoServer: not connected to the daemon")
+        for answer, ready in ((refused, False), ("", False), ('s "apply-policy"', True)):
+            call = mock.Mock(side_effect=[answer])
+            scope = guest("usbguard_bridge_ready", call=call, subprocess=subprocess)
+            self.assertIs(scope["usbguard_bridge_ready"](), ready)
+
+    def test_gsd_restarts_after_the_bridge_is_ready(self):
+        source = (ROOT / "packaging/marlin/vm-lane/tuna-vm-lifecycle").read_text()
+        start = source[source.index("def usbguard_start("):source.index("def usbguard_protection(")]
+        self.assertLess(start.index("usbguard_bridge_ready"), start.index("restart_usb_protection()"))
 
     def test_sysfs_devices_are_read_and_their_authorization_restored(self):
         with tempfile.TemporaryDirectory() as temporary:

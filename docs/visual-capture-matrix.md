@@ -227,6 +227,7 @@ state records its state observation next to its stills and clips.
 | P-ST-15 | Parental-controls session limits | `unproven` | No adequate capture | the warning and the lock at the limit are proof-gated in the nested session (G-WELLBEING-PARENTAL); no visual-capture stage collects them yet |
 | P-SY-18 | GPU reset recovery | `unsupported-in-nested` | No adequate capture | needs the DRM backend; D-GPU-RESET injects the reset under vkms and checks the recovery |
 | P-EX-15 | Editable Quick Settings (opt-in) | `unproven` | No adequate capture | the editor and its restart persistence are proof-gated in the nested session (G-QS-EDIT, G-QS-EDIT-RESTART); no visual-capture stage collects it yet |
+| P-EX-16 | Key to turn off the displays (opt-in) | `nonvisual` | No adequate capture | a blank display has nothing to capture; the key, the release and the wake are proof-gated in the nested session (G-POWER-OFF-KEY) |
 
 ## Walkthrough states
 

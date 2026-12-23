@@ -25,12 +25,11 @@ use crate::tablet::{TabletEvent, ToolAxes};
 use crate::State;
 
 use smithay::reexports::wayland_server::Resource as _;
-use smithay::wayland::seat::WaylandFocus as _;
 /// One tool in proximity.
 #[derive(Debug)]
 struct ToolFocus {
     handle: TabletToolHandle,
-    /// The surface the tip went down on and its origin, until it lifts.
+    /// The surface the tip went down on and its origin then, until it lifts.
     grab: Option<(WlSurface, Point<f64, Logical>)>,
 }
 
@@ -90,8 +89,7 @@ impl WindowManager {
         if self.modal_target(id) != id {
             return None;
         }
-        let window = self.windows.get(&id)?;
-        let surface = window.surface.wl_surface()?.into_owned();
+        let surface = self.surface_of(id)?;
         let origin = self.input_origin(id, &surface, pos);
         Some((surface, origin))
     }
@@ -247,7 +245,8 @@ impl WindowManager {
                     return;
                 };
                 let target = match self.tablet.tools.get(&tool).and_then(|t| t.grab.clone()) {
-                    Some(grab) => Some(grab),
+                    // Where it is now: a window may spring on under the pen.
+                    Some(grab) => Some(self.held_focus(state, &grab.0, pos).unwrap_or(grab)),
                     None => self.tablet_target(state, pos, lock),
                 };
                 Self::tablet_cursor(state, &tool, pos, target.is_some());

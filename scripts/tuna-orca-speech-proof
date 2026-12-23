@@ -55,6 +55,13 @@
 #                         each announce the password field and speak exactly
 #                         one bullet per character, never plaintext, then
 #                         unlock through real PAM (pam_wrapper)
+#   G-ORCA-SPEECH-CRASH    Orca killed outright (SIGKILL) comes back by
+#                         itself, owns the KeyboardMonitor again and reads
+#                         learn mode and the top bar
+#   G-ORCA-SPEECH-RESTART  the session ends (SIGTERM to the compositor) and
+#                         takes Orca with it; the next one starts Orca from
+#                         the saved screen-reader-enabled, with no key
+#                         pressed, and it reads learn mode and the top bar
 # Writes assertions.txt for the parity ledger.
 set -eu
 
@@ -81,7 +88,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,57p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,65p' "$0"; exit 0 ;;
         *) echo "tuna-orca-speech-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -124,16 +131,14 @@ BIN_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
 LIB="$ROOT/scripts/lib/tuna-orca-speech.py"
 
 OWNED_XVFB=""
+SPEECHD_PID=""
 COMPOSITOR_PID=""
 PROBE_PIDS=""
 cleanup() {
     for pid in $PROBE_PIDS; do kill "$pid" 2>/dev/null || true; done
     if [ -n "$COMPOSITOR_PID" ]; then kill "$COMPOSITOR_PID" 2>/dev/null || true; fi
     if [ -n "$COMPOSITOR_PID" ]; then wait "$COMPOSITOR_PID" 2>/dev/null || true; fi
-    # speech-dispatcher was autospawned on this private bus and runtime dir.
-    if [ -s "$RUN_PRIV/speech-dispatcher/pid/speech-dispatcher.pid" ]; then
-        kill "$(cat "$RUN_PRIV/speech-dispatcher/pid/speech-dispatcher.pid")" 2>/dev/null || true
-    fi
+    if [ -n "$SPEECHD_PID" ]; then kill "$SPEECHD_PID" 2>/dev/null || true; fi
     if [ -n "$OWNED_XVFB" ]; then kill "$OWNED_XVFB" 2>/dev/null || true; fi
     rm -rf "$RUN_PRIV"
 }
@@ -187,6 +192,98 @@ said() {
     sleep 1
 }
 
+# gone PID: PID has exited and been reaped; 10 s at most.
+gone() {
+    for _ in $(seq 1 100); do
+        kill -0 "$1" 2>/dev/null || return 0
+        sleep 0.1
+    done
+    return 1
+}
+# start_session GATE: start the nested session, wait for its top bar and
+# give its window the keyboard. Its output is appended to the log.
+start_session() {
+    # A state file left by an earlier session would answer for this one.
+    rm -f "$CSTATE"
+    # TUNA_LOCK_TRACE: the shell logs the lock prompt's PAM steps (no
+    # credentials), so the proof types only once the password is asked for.
+    RUST_BACKTRACE=1 TUNA_LOCK_TRACE=1 LD_PRELOAD="$PAM_WRAPPER_LIB" PAM_WRAPPER=1 \
+        PAM_WRAPPER_SERVICE_DIR="$ARTIFACTS/pam/services" \
+        "$BIN_DIR/tuna-compositor" --backend winit --socket "$SOCKET" --screen-reader \
+        --width "$WIDTH" --height "$HEIGHT" --shell-bin "$BIN_DIR/tuna-shell-gtk" >>"$LOG" 2>&1 &
+    COMPOSITOR_PID=$!
+    WID=""
+    for _ in $(seq 1 60); do
+        kill -0 "$COMPOSITOR_PID" 2>/dev/null || fail "$1" "compositor exited during startup"
+        WID="$(xdotool search --name Smithay 2>/dev/null | head -1 || true)"
+        [ -n "$WID" ] && break
+        sleep 1
+    done
+    [ -n "$WID" ] || fail "$1" "no nested window"
+    xdotool windowfocus --sync "$WID"
+    cstate '.layers | any(.namespace == "tuna-panel" and .rect == [0, 0, 1280, 32])' "panel" 180 ||
+        fail "$1" "the top bar never mapped"
+}
+# new_reader GATE OLD: the compositor's Orca is active with the
+# KeyboardMonitor owned, is not pid OLD, and screen-reader-enabled is still
+# true; sets READER_PID. The caller pressed no key.
+new_reader() {
+    cstate ".screen_reader_state == \"active\" and .screen_reader_pid != null
+        and .screen_reader_pid != $2 and .a11y_keyboard.owner != null" \
+        "a new Orca owning the KeyboardMonitor" 90 ||
+        fail "$1" "no new Orca (was pid $2) with the KeyboardMonitor: $(jq -c \
+            '[.screen_reader_state, .screen_reader_pid, .a11y_keyboard.owner]' "$CSTATE" 2>&1 || true)"
+    READER_PID="$(jq -r '.screen_reader_pid' "$CSTATE")"
+    [ "$(gsettings get org.gnome.desktop.a11y.applications screen-reader-enabled)" = true ] ||
+        fail "$1" "screen-reader-enabled did not stay true"
+}
+# ask GATE STEP KEYS LINE...: press KEYS until Orca says every LINE after
+# one press, in order and exactly: 8 tries of 8 s, marked STEP-1, STEP-2...
+# Escape after a failed try returns to where it began. Sets `try`.
+ask() {
+    ask_gate="$1"
+    ask_step="$2"
+    ask_keys="$3"
+    shift 3
+    for try in 1 2 3 4 5 6 7 8; do
+        step "$ask_step-$try" "$ask_keys"
+        if "$PY" "$LIB" expect "$SPOKEN" "$ask_step-$try" 8 "$@" >/dev/null 2>"$ARTIFACTS/said.err"; then
+            sleep 1
+            return 0
+        fi
+        step "$ask_step-reset-$try" Escape
+        sleep 1
+    done
+    # Every try failed: report all of their steps.
+    set --
+    for asked in 1 2 3 4 5 6 7 8; do
+        set -- "$@" "$ask_step-$asked" "$ask_step-reset-$asked"
+    done
+    fail "$ask_gate" "$(sed 's/; it said:$//;q' "$ARTIFACTS/said.err") (nor in $((try - 1)) tries before)
+$("$PY" "$LIB" report "$SPOKEN" "$@" 2>/dev/null || true)"
+}
+# reader_speaks GATE STEP: a new Orca reads learn mode and the top bar, as
+# in G-ORCA-SPEECH-LEARN and G-ORCA-SPEECH-PANEL. Two steps are asked again
+# when Orca misses them. Insert+H: the compositor reports Orca active before
+# it listens, and a restarted Orca does not always say "Screen reader on.".
+# Ctrl+Alt+Tab: Orca reads the window ("Top Bar"), then interrupts itself
+# for the focused button, sometimes before the title was spoken. After a
+# panel menu closed on Escape the title is also missing once: the top bar's
+# frame keeps its active state while a window has the keyboard, so a new
+# Orca starts on the top bar and hears no change (open in #352).
+reader_speaks() {
+    ask "$1" "$2-learn" Insert+h "Entering learn mode."
+    learn_try="$try"
+    step "$2-learn-exit" Escape
+    said "$1" "$2-learn-exit" "Exiting learn mode."
+    ask "$1" "$2-panel" ctrl+alt+Tab "Top Bar" "Activities" "toggle button not pressed."
+    panel_try="$try"
+    step "$2-panel-next" Right
+    said "$1" "$2-panel-next" "Date and Time" "menu."
+    step "$2-panel-leave" Escape
+    sleep 1
+}
+
 # These ASCII fixtures test every character echo, not typing speed. Orca
 # cancels pending speech on each press (KeyboardEvent._present); a fixed
 # xdotool delay races speech-dispatcher/sd_generic under load. Run 41148163143
@@ -226,8 +323,8 @@ for tool in orca speech-dispatcher xdotool jq; do
     command -v "$tool" >/dev/null 2>&1 || fail G-ORCA-SPEECH-TOGGLE "$tool is required"
 done
 
-# speech-dispatcher, autospawned by Orca with this configuration: one
-# generic module whose "synthesis" appends the utterance to spoken.log.
+# speech-dispatcher, started below with this configuration: one generic
+# module whose "synthesis" appends the utterance to spoken.log.
 # UTF-8 throughout (sd_generic otherwise recodes to ISO-8859-1, turning
 # the password bullets into '?'); no audio device is needed.
 cat >"$CONF_PRIV/speech-dispatcher/speechd.conf" <<CONF
@@ -301,25 +398,18 @@ RUSTUP_HOME="${RUSTUP_HOME:-$ORIG_HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$ORIG
     echo "source $(git -C "$ROOT" rev-parse HEAD) $(git -C "$ROOT" status --short | head -c 200)"
     sha256sum "$BIN_DIR/tuna-compositor" "$BIN_DIR/tuna-shell-gtk"
 } >"$ARTIFACTS/manifest.txt" 2>&1 || fail G-ORCA-SPEECH-TOGGLE "build identity failed"
+# speech-dispatcher outlives each Orca, as the systemd user service does on
+# a real system. Autospawned, it would share Orca's process group, which
+# the compositor kills when it stops Orca.
+speech-dispatcher --run-single --timeout 0 >"$ARTIFACTS/speechd-server.log" 2>&1 &
+SPEECHD_PID=$!
+for _ in $(seq 1 100); do [ -S "$RUN_PRIV/speech-dispatcher/speechd.sock" ] && break; sleep 0.2; done
+[ -S "$RUN_PRIV/speech-dispatcher/speechd.sock" ] ||
+    fail G-ORCA-SPEECH-TOGGLE "speech-dispatcher opened no socket: $(tail -3 "$ARTIFACTS/speechd-server.log")"
+
 SOCKET="tuna-orca-$$"
-# TUNA_LOCK_TRACE: the shell logs the lock prompt's PAM steps (no
-# credentials), so the proof types only once the password is asked for.
-RUST_BACKTRACE=1 TUNA_LOCK_TRACE=1 LD_PRELOAD="$PAM_WRAPPER_LIB" PAM_WRAPPER=1 \
-    PAM_WRAPPER_SERVICE_DIR="$ARTIFACTS/pam/services" \
-    "$BIN_DIR/tuna-compositor" --backend winit --socket "$SOCKET" --screen-reader \
-    --width "$WIDTH" --height "$HEIGHT" --shell-bin "$BIN_DIR/tuna-shell-gtk" >"$LOG" 2>&1 &
-COMPOSITOR_PID=$!
-WID=""
-for _ in $(seq 1 60); do
-    kill -0 "$COMPOSITOR_PID" 2>/dev/null || fail G-ORCA-SPEECH-TOGGLE "compositor exited during startup"
-    WID="$(xdotool search --name Smithay 2>/dev/null | head -1 || true)"
-    [ -n "$WID" ] && break
-    sleep 1
-done
-[ -n "$WID" ] || fail G-ORCA-SPEECH-TOGGLE "no nested window"
-xdotool windowfocus --sync "$WID"
-cstate '.layers | any(.namespace == "tuna-panel" and .rect == [0, 0, 1280, 32])' "panel" 180 ||
-    fail G-ORCA-SPEECH-TOGGLE "the top bar never mapped"
+: >"$LOG"
+start_session G-ORCA-SPEECH-TOGGLE
 cstate '.screen_reader_state == "disabled"' "no reader at start" ||
     fail G-ORCA-SPEECH-TOGGLE "a screen reader ran before Super+Alt+S"
 sleep 2
@@ -334,6 +424,7 @@ cstate '.screen_reader_state == "active" and .screen_reader_pid != null and .a11
 "$PY" "$LIB" expect "$SPOKEN" toggle-on 60 "Screen reader on." >/dev/null 2>"$ARTIFACTS/said.err" ||
     fail G-ORCA-SPEECH-TOGGLE "$(tr '\n' ' ' <"$ARTIFACTS/said.err")"
 READER_PID="$(jq -r '.screen_reader_pid' "$CSTATE")"
+FIRST_READER_PID="$READER_PID"
 sleep 3
 
 # ---- G-ORCA-SPEECH-LEARN: Orca's Insert-modified keys reach Orca.
@@ -660,6 +751,35 @@ for variant in dbus super-l; do
 done
 pass G-ORCA-SPEECH-LOCK "D-Bus after Escape and Super+L both spoke one bullet per character with the same original reader"
 
+# ---- G-ORCA-SPEECH-CRASH: the compositor starts a crashed Orca again.
+old_reader="$READER_PID"
+[ "$(jq -r '.screen_reader_pid' "$CSTATE")" = "$old_reader" ] ||
+    fail G-ORCA-SPEECH-CRASH "Orca (pid $old_reader) was replaced before the crash"
+mark crash
+kill -KILL "$old_reader" || fail G-ORCA-SPEECH-CRASH "Orca (pid $old_reader) could not be killed"
+new_reader G-ORCA-SPEECH-CRASH "$old_reader"
+gone "$old_reader" || fail G-ORCA-SPEECH-CRASH "the killed Orca (pid $old_reader) is still there"
+reader_speaks G-ORCA-SPEECH-CRASH crash
+pass G-ORCA-SPEECH-CRASH "SIGKILL to Orca (pid $old_reader): a new one (pid $READER_PID) with the KeyboardMonitor and no key pressed; Insert+H: 'Entering learn mode.' (try $learn_try); Escape: 'Exiting learn mode.'; Ctrl+Alt+Tab: 'Top Bar', 'Activities', 'toggle button not pressed.' (try $panel_try); Right: 'Date and Time', 'menu.'"
+
+# ---- G-ORCA-SPEECH-RESTART: the next session starts Orca by itself. The
+# probe windows end with the first one.
+old_reader="$READER_PID"
+mark restart
+kill -TERM "$COMPOSITOR_PID"
+gone "$COMPOSITOR_PID" || fail G-ORCA-SPEECH-RESTART "the compositor outlived SIGTERM"
+wait "$COMPOSITOR_PID" || fail G-ORCA-SPEECH-RESTART "the compositor exited with status $? on SIGTERM"
+COMPOSITOR_PID=""
+gone "$old_reader" || fail G-ORCA-SPEECH-RESTART "Orca (pid $old_reader) outlived its session"
+for pid in $PROBE_PIDS; do kill "$pid" 2>/dev/null || true; done
+PROBE_PIDS=""
+[ "$(gsettings get org.gnome.desktop.a11y.applications screen-reader-enabled)" = true ] ||
+    fail G-ORCA-SPEECH-RESTART "screen-reader-enabled did not outlive the session"
+start_session G-ORCA-SPEECH-RESTART
+new_reader G-ORCA-SPEECH-RESTART "$old_reader"
+reader_speaks G-ORCA-SPEECH-RESTART restart
+pass G-ORCA-SPEECH-RESTART "SIGTERM ended the session and its Orca (pid $old_reader); the next session started Orca (pid $READER_PID) from screen-reader-enabled with the KeyboardMonitor and no key pressed; Insert+H: 'Entering learn mode.' (try $learn_try); Escape: 'Exiting learn mode.'; Ctrl+Alt+Tab: 'Top Bar', 'Activities', 'toggle button not pressed.' (try $panel_try); Right: 'Date and Time', 'menu.'"
+
 # ---- G-ORCA-SPEECH-TOGGLE (off)
 step toggle-off super+alt+s
 cstate '.screen_reader_state == "disabled" and .screen_reader_pid == null' "Orca stopped" 30 ||
@@ -674,7 +794,7 @@ done
 if kill -0 "$READER_PID" 2>/dev/null; then
     fail G-ORCA-SPEECH-TOGGLE "Orca (pid $READER_PID) outlived Super+Alt+S"
 fi
-pass G-ORCA-SPEECH-TOGGLE "Super+Alt+S started Orca (pid $READER_PID, KeyboardMonitor owned): 'Screen reader on.'; pressed again it set screen-reader-enabled off and Orca exited"
+pass G-ORCA-SPEECH-TOGGLE "Super+Alt+S started Orca (pid $FIRST_READER_PID, KeyboardMonitor owned): 'Screen reader on.'; pressed again it set screen-reader-enabled off and Orca (pid $READER_PID) exited"
 
 snapshot_state "$CSTATE" "$ARTIFACTS/final-state.json"
 grep -qi panicked "$LOG" && fail G-ORCA-SPEECH-NOPANIC "panic in nested log"

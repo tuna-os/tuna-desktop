@@ -11,6 +11,7 @@ ARG TUNA_PKG_SHA256
 COPY ${TUNA_PKG} /tmp/tuna.pkg.tar.zst
 COPY --chmod=0755 packaging/marlin/vm-lane/tuna-vm-published-pacman /usr/libexec/tuna-vm-published-pacman
 COPY --chmod=0755 packaging/marlin/vm-lane/tuna-vm-gnome-reference /usr/libexec/tuna-vm-gnome-reference
+COPY --chmod=0755 packaging/marlin/vm-lane/tuna-vm-input-aids /usr/libexec/tuna-vm-input-aids
 COPY packaging/marlin/vm-lane/journald.conf /usr/lib/systemd/journald.conf.d/90-tuna-vm-lane.conf
 COPY packaging/marlin/vm-lane/kargs.toml /usr/lib/bootc/kargs.d/90-tuna-vm-lane.toml
 RUN case "$REFERENCE_SESSION" in gnome|tuna) ;; *) exit 1 ;; esac \

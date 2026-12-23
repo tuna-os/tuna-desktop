@@ -34,6 +34,7 @@
 - proof:G-SCROLL-SWIPE
 - proof:G-SCROLL-SWIPE-FINGERS
 - proof:G-SCROLL-SWIPE-TUNING
+- proof:G-SCROLL-WORKSPACE-SWIPE-FINGERS
 - proof:G-SCROLL-FULL-CENTER
 - proof:G-SCROLL-SIZES
 - proof:G-SCROLL-INSERT-HINT
@@ -49,6 +50,7 @@
 - cargo:strip_navigation_ends_when_the_starting_window_is_chosen_again
 - cargo:strip_swipe_fingers_choose_which_swipe_scrolls_the_strip
 - cargo:touchpad_swipe::tests::strip_swipe_fingers_pick_the_sideways_swipe_that_scrolls_the_strip
+- cargo:touchpad_swipe::tests::workspace_swipe_fingers_pick_the_vertical_swipe_that_switches_workspaces
 - cargo:three_finger_strip_swipe_follows_snaps_and_focuses_like_niri
 - cargo:strip_swipe_friction_decides_where_a_flick_lands
 - cargo:strip_swipe::tests::sensitivity_scales_held_travel_and_the_release
@@ -98,6 +100,7 @@
 - cargo:super_wheel_switches_workspaces_with_niris_cooldown
 - cargo:super_ctrl_home_and_end_move_the_column_to_the_ends
 - cargo:super_ctrl_wheel_moves_the_column_like_niri
+- cargo:super_ctrl_page_keys_move_the_whole_column_between_workspaces
 - cargo:super_ctrl_wheel_moves_the_column_between_workspaces
 - cargo:super_ctrl_wheel_moves_a_column_to_its_dialogs_workspace
 - cargo:super_ctrl_wheel_moves_a_dialogs_column_to_its_parents_workspace
@@ -153,6 +156,12 @@
 - cargo:gnome_mode_shows_the_top_bar_and_forwards_super_ctrl_b
 - cargo:a_hidden_top_bar_leaves_the_layout_until_shown_or_in_use
 - cargo:a_menu_of_a_hidden_top_bar_fits_the_output_and_shows_the_bar
+- proof:D-TOUCH-STRIP
+- cargo:a_sideways_touch_drag_from_the_top_bar_claims_the_strip
+- cargo:taps_and_vertical_touch_drags_on_the_top_bar_stay_the_shells
+- cargo:top_bar_touch_drags_need_the_bar_and_the_scroll_mode_desktop
+- cargo:the_strip_stays_under_a_touch_from_the_top_bar
+- cargo:a_top_bar_touch_drag_cancels_the_bar_and_scrolls_the_strip
 - proof:V-STRIP-INSTALLED
 - proof:V-STRIP-EDGE-STATIONARY
 - proof:V-STRIP-COLUMN-CHORDS
@@ -174,7 +183,8 @@ Super+F gives the focused column the full work-area width and back (niri `maximi
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
 Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
 Super+Ctrl+F expands it to the width the other whole columns leave, keeping them whole (`expand-column-to-available-width`), Super+Ctrl+C centers the whole columns in view as a group (`center-visible-columns`), Super+Ctrl+Shift+R steps the focused window, alone in its column or not, through the height presets and Super+Ctrl+R gives it its automatic height back, all consumed only in scroll mode;
-in scroll mode a three-finger sideways swipe moves the view with the fingers and on release projects their momentum, snaps to a column edge and focuses the furthest whole column (niri `view_offset_gesture_end`), a vertical one switches workspaces and four fingers keep GNOME's overview swipe (`org.tuna.shell.strip touchpad-swipe`, #1648), and `strip-swipe-fingers` gives the strip four-finger sideways swipes instead, or none (#2028), while `strip-swipe-sensitivity` multiplies how far a swipe moves the strip and `strip-swipe-friction` divides how far it coasts after the fingers lift, both 1.0 (niri's behaviour) by default (#2028);
+in scroll mode a three-finger sideways swipe moves the view with the fingers and on release projects their momentum, snaps to a column edge and focuses the furthest whole column (niri `view_offset_gesture_end`), a vertical one switches workspaces and four fingers keep GNOME's overview swipe (`org.tuna.shell.strip touchpad-swipe`, #1648), and `strip-swipe-fingers` gives the strip four-finger sideways swipes instead, or none (#2028), `workspace-swipe-fingers` does the same for the up and down swipes that switch workspaces, leaving the others to the overview (#2028), while `strip-swipe-sensitivity` multiplies how far a swipe moves the strip and `strip-swipe-friction` divides how far it coasts after the fingers lift, both 1.0 (niri's behaviour) by default (#2028);
+on a touchscreen one finger dragged sideways from the top bar scrolls the view 1:1 and settles on a column the same way, while a tap or a vertical drag stays with the bar (PaperWM, #2013; D-TOUCH-STRIP);
 the panel shows the active workspace's GNOME `workspace-names` entry after Activities, in scroll mode only, and `org.tuna.shell.strip keep-named-workspaces` (off by default) keeps every workspace up to the last name, plus an empty one, there (#2006);
 columns, widths and heights survive a Super+Shift+T round trip while floating rectangles restore exactly, and a window changing workspace leaves its column;
 the Marlin image built from source in CI run 38878636595 drives the strip with real QMP input across 10 installed frames, including a grip resize, a title-drag reorder and a VT cancel, and a stationary edge (V-STRIP-INSTALLED, V-STRIP-EDGE-STATIONARY; `scripts/lib/vm_strip_acceptance.py`), and #812's exact-head run 40811403179 passed 11 frames with a compositor-owned Super+drag;
