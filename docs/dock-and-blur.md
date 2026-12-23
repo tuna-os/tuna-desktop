@@ -179,8 +179,8 @@ G-DOCK-INDICATOR, G-DOCK-BADGE, G-DOCK-PLACES, G-DOCK-ANIMATION
 The shell blur (`crates/shell-gtk/src/blur.rs`) makes the top bar, the
 dash (and with it the dock), quick settings, the shell's menus, the date
 menu, notification banners, OSDs, the Alt+Tab switcher, the shell's
-dialogs, IBus candidates, the on-screen keyboard and app folders
-translucent over a CSS `backdrop-filter`, and has the compositor draw the
+dialogs, IBus candidates, the on-screen keyboard, the resize popup and app
+folders translucent over a CSS `backdrop-filter`, and has the compositor draw the
 overview's backdrop as the wallpaper blurred (`SetOverviewBlur`, control
 protocol 0.81). GTK 4.24 sends that as an ext-background-effect-v1 blur
 region, and the compositor blurs behind it as Mutter 51 does
@@ -217,7 +217,7 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | `panel unblur-in-overview` | Always: the bar is see-through in the overview, as GNOME draws it |
 | `dash-to-dock blur` | `dash`: the overview's dash and the dock outside the overview |
 | `popup blur-quick-settings` | `quick-settings` (and `popup blur`) |
-| `popup blur`, `blur-menus`, `blur-calendar`, `blur-notifications`, `blur-osds`, `blur-switchers`, `blur-dialogs`, `blur-behind-dialogs`, `blur-candidates`, `blur-keyboard`, `blur-screenshot` | `popups`: each pop-up is blurred while `popups`, the extension's `popup blur` and its own `blur-*` switch are all on. Includes the IBus candidate popup, on-screen keyboard and the screenshot UI's panel. `blur-behind-dialogs` blurs the whole dimmed screen behind the shell's modal dialogs, `blur-dialogs` their cards, each with the other off too; Tuna has no separate `pipeline_backdrop`, so the backdrop is blurred with the pop-ups' own look (the popup pipeline, or the root `sigma` and `brightness`). Not yet: the window switcher's full-screen vignette, and the resize popup (`blur-resize-popups`): Tuna has no resize popup to blur yet |
+| `popup blur`, `blur-menus`, `blur-calendar`, `blur-notifications`, `blur-osds`, `blur-switchers`, `blur-dialogs`, `blur-behind-dialogs`, `blur-candidates`, `blur-keyboard`, `blur-screenshot`, `blur-resize-popups` | `popups`: each pop-up is blurred while `popups`, the extension's `popup blur` and its own `blur-*` switch are all on. Includes the IBus candidate popup, on-screen keyboard, the screenshot UI's panel and the resize popup (a window's columns and rows while it is resized; as in GNOME only an X11 window with resize increments, such as xterm's, has one). `blur-behind-dialogs` blurs the whole dimmed screen behind the shell's modal dialogs, `blur-dialogs` their cards, each with the other off too; Tuna has no separate `pipeline_backdrop`, so the backdrop is blurred with the pop-ups' own look (the popup pipeline, or the root `sigma` and `brightness`). Not yet: the window switcher's full-screen vignette |
 | `popup screenshot-corner-radius` | The corner radius of the screenshot UI's panel while it is blurred, 32 by default and drawn between 0 and 84 (half its height); unblurred, the panel keeps GNOME's 32. Except in screencast mode the screenshot UI paints the frozen screen in its own window, so GTK blurs that picture there, not the compositor: the panel's look does not follow the popup pipeline (nor the root `sigma` and `brightness`), and its tint stays at 80% whatever the brightness, to keep white text at 4.5:1 |
 | `panel blur`, `dash-to-dock blur`, `appfolder blur`, `overview blur` | Read at the extension's paths with Tuna's keys: a part is blurred when both are on (`crates/shell-gtk/src/blur_my_shell.rs`) |
 | `dash-to-dock style-dash-to-dock` | 0 (transparent): the dock keeps only the tint its running dots need for 3:1. Other styles keep the dash's tint |
@@ -259,8 +259,10 @@ switches are unit-tested, including
 `blur::tests::candidate_and_keyboard_rules_follow_switches_and_keep_wcag_contrast`,
 `blur::tests::the_dialog_backdrop_follows_its_own_switch_and_adds_no_colour`,
 `blur::tests::the_screenshot_panel_follows_its_switch_and_corner_radius`,
+`blur::tests::the_resize_popup_follows_its_switch_and_keeps_wcag_contrast`,
 `blur_my_shell::tests::candidate_and_keyboard_popup_switches_match_the_extension`,
-`blur_my_shell::tests::the_dialog_backdrop_switch_matches_the_extension`
+`blur_my_shell::tests::the_dialog_backdrop_switch_matches_the_extension`,
+`blur_my_shell::tests::the_resize_popup_switch_matches_the_extension`
 and `blur_my_shell::tests::the_screenshot_keys_match_the_extension`;
 their blur regions need GTK 4.24, which the gtk-shell lane does not have.
 The blur-parity lane's shell capture (`tests/blur-reference/run-shell.sh`,
@@ -274,7 +276,11 @@ it and smooths the dimmed stripes, white text keeps 4.5:1 on the card, and
 `blur-my-shell/popup blur-behind-dialogs false` leaves only the card's
 region), G-SHELL-BLUR-SCREENSHOT (the screenshot UI's panel smooths the
 frozen stripes behind it, by pixels alone, white text keeps 4.5:1, and
-`blur-my-shell/popup blur-screenshot false` leaves it opaque), and
+`blur-my-shell/popup blur-screenshot false` leaves it opaque),
+G-SHELL-BLUR-RESIZE (resizing an X11 window with resize increments shows its
+columns and rows in the middle of it, the popup's layer commits a region,
+white text keeps 4.5:1, and `blur-my-shell/popup blur-resize-popups false`
+removes the region), and
 G-SHELL-BLUR-OSK (the `tuna-osk` layer commits a region, white text keeps
 4.5:1, and `blur-my-shell/popup blur-keyboard false` or disabling the blur live
 removes it). G-SHELL-BLUR-LOCK there proves the lock screen: GNOME's look

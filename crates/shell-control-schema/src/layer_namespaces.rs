@@ -94,3 +94,6 @@ pub const OSK_NAMESPACE: &str = "tuna-osk";
 /// GTK close dialog over a window that stopped answering pings
 /// (gnome-shell's CloseDialog, "“%s” Is Not Responding").
 pub const CLOSE_DIALOG_NAMESPACE: &str = "tuna-close-dialog";
+/// GTK popup with the size of a window being resized (gnome-shell's
+/// ResizePopup); click-through, never takes the keyboard.
+pub const RESIZE_POPUP_NAMESPACE: &str = "tuna-resize-popup";

@@ -21,8 +21,8 @@
 //! Blur my Shell's popup, appfolder and overview components are built in
 //! too: the shell's menus, date menu, notification banners, OSDs, Alt+Tab
 //! switcher, dialogs and the dimmed screen behind them, IBus candidates,
-//! on-screen keyboard and the screenshot UI's panel (`popups`), the app
-//! folder dialog (`app-folder`)
+//! on-screen keyboard, the screenshot UI's panel and the size shown over a
+//! window being resized (`popups`), the app folder dialog (`app-folder`)
 //! and the overview's backdrop, the wallpaper blurred (`overview`, drawn
 //! by the compositor from `SetOverviewBlur`). Blur my Shell's own
 //! switches and pipelines apply as well (blur_my_shell.rs). Its lockscreen
@@ -267,7 +267,8 @@ const BANNER_TINT: Tint = Tint {
     rgb: [0x54, 0x54, 0x5a],
     alpha: 0.85,
 };
-/// OSDs' and the Alt+Tab switcher's #2e2e33 (%osd_panel), at 80%.
+/// OSDs', the resize popup's and the Alt+Tab switcher's #2e2e33
+/// (%osd_panel), at 80%.
 const OSD_TINT: Tint = Tint {
     rgb: [0x2e, 0x2e, 0x33],
     alpha: 0.8,
@@ -428,6 +429,11 @@ popover.tuna-qs.tuna-blur.qs-dimmed > contents {{ background-color: {qs_dimmed};
         KEYBOARD_TINT.over_brightness(look.popup),
     );
     rule(
+        popups.resize,
+        "window.tuna-resize-popup .resize-popup",
+        OSD_TINT.over_brightness(look.popup),
+    );
+    rule(
         blurred.app_folder,
         "window.tuna-folder-dialog .app-folder-dialog",
         FOLDER_TINT.over_brightness(look.app_folder),
@@ -489,6 +495,8 @@ pub struct Popups {
     pub keyboard: bool,
     /// The screenshot UI's panel (`blur-screenshot`).
     pub screenshot: bool,
+    /// The size over a window being resized (`blur-resize-popups`).
+    pub resize: bool,
 }
 
 impl Popups {
@@ -503,6 +511,7 @@ impl Popups {
         candidates: true,
         keyboard: true,
         screenshot: true,
+        resize: true,
     };
     pub const NONE: Self = Self {
         menus: false,
@@ -515,6 +524,7 @@ impl Popups {
         candidates: false,
         keyboard: false,
         screenshot: false,
+        resize: false,
     };
 
     fn and(self, on: bool) -> Self {
@@ -529,6 +539,7 @@ impl Popups {
             candidates: on && self.candidates,
             keyboard: on && self.keyboard,
             screenshot: on && self.screenshot,
+            resize: on && self.resize,
         }
     }
 }
@@ -666,6 +677,7 @@ impl Prefs {
                 candidates: self.popups.candidates && switch(popup, "blur-candidates"),
                 keyboard: self.popups.keyboard && switch(popup, "blur-keyboard"),
                 screenshot: self.popups.screenshot && switch(popup, "blur-screenshot"),
+                resize: self.popups.resize && switch(popup, "blur-resize-popups"),
             }
             .and(popups),
             app_folder: self.app_folder && switch(bms.appfolder.as_ref(), "blur"),
@@ -1629,6 +1641,56 @@ mod tests {
         }
     }
 
+    /// `blur-resize-popups` turns the resize popup's rule alone off.
+    #[test]
+    fn the_resize_popup_follows_its_switch_and_keeps_wcag_contrast() {
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let popup = fixture.settings(POPUP_SCHEMA);
+        let bms = BlurMyShell {
+            popup: Some(popup.clone()),
+            ..BlurMyShell::default()
+        };
+        let css = |prefs: Prefs, now: Conditions| {
+            css_for(
+                &blurred(prefs.with_blur_my_shell(&bms), now),
+                Look::default(),
+            )
+        };
+        let selector = "window.tuna-resize-popup .resize-popup {";
+        let rule = format!(
+            "{selector} background-color: rgba(46, 46, 51, 0.8); backdrop-filter: blur(24px); }}\n"
+        );
+        let on = css(ON, SUPPORTED);
+        assert!(on.contains(&rule), "{on}");
+        popup.set_boolean("blur-resize-popups", false).unwrap();
+        assert_eq!(css(ON, SUPPORTED), on.replace(&rule, ""));
+        popup.set_boolean("blur-resize-popups", true).unwrap();
+        assert_eq!(css(ON, SUPPORTED), on);
+        let disabled = Prefs {
+            enabled: false,
+            ..ON
+        };
+        let high_contrast = Conditions {
+            high_contrast: true,
+            ..SUPPORTED
+        };
+        assert!(!css(disabled, SUPPORTED).contains(selector));
+        assert!(!css(ON, high_contrast).contains(selector));
+        popup.set_boolean("blur", false).unwrap();
+        assert!(!css(ON, SUPPORTED).contains(selector));
+
+        for step in 0..=20 {
+            let brightness = f64::from(step) / 20.0;
+            let ratio = contrast(
+                WHITE,
+                tinted(OSD_TINT.over_brightness(brightness), [brightness; 3]),
+            );
+            assert!(ratio >= 4.5, "brightness {brightness}: {ratio}");
+        }
+    }
+
     /// The screenshot UI's panel follows `blur-screenshot` and keeps one
     /// tint whatever the popup pipeline's brightness: it blurs its own
     /// window's frozen picture, which no pipeline darkens.
@@ -1719,10 +1781,11 @@ mod tests {
             "window.tuna-ibus-candidates .candidate-popup-content {",
             "window.tuna-osk #keyboard {",
             "window.tuna-screenshot-ui .screenshot-ui-panel {",
+            "window.tuna-resize-popup .resize-popup {",
         ] {
             assert!(all.contains(selector), "{selector}");
         }
-        assert_eq!(all.matches("backdrop-filter: blur(24px);").count(), 14);
+        assert_eq!(all.matches("backdrop-filter: blur(24px);").count(), 15);
         let no_candidates = css_for(
             &Blurred {
                 popups: Popups {
@@ -1999,6 +2062,10 @@ mod tests {
                     (
                         "window.tuna-osk #keyboard",
                         KEYBOARD_TINT.over_brightness(popup),
+                    ),
+                    (
+                        "window.tuna-resize-popup .resize-popup",
+                        OSD_TINT.over_brightness(popup),
                     ),
                     (
                         "window.tuna-folder-dialog .app-folder-dialog",

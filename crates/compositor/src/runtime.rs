@@ -4030,6 +4030,11 @@ impl Runtime {
             // Blur my Shell's lock background (`SetLockBlur`), or null for
             // GNOME's own.
             "lock_blur": lock_blur_json,
+            "resize_popup": self.control.resize_popup().map(|popup| serde_json::json!({
+                "rect": [popup.x, popup.y, popup.width, popup.height],
+                "columns": popup.columns,
+                "rows": popup.rows,
+            })),
             // GNOME's controls state: 0 desktop, 1 window picker, 2 app grid.
             "overview_state": self.overview_motion.controls_state(self.overview_app_grid),
             "workspace_cards": workspace_cards,
@@ -7129,6 +7134,15 @@ impl Runtime {
         self.control.set_window_near_panel(near);
     }
 
+    /// The size of an X11 window being resized, for gnome-shell's resize
+    /// popup (`ResizePopup`); never while locked.
+    fn publish_resize_popup(&mut self) {
+        let popup = (!self.is_locked())
+            .then(|| self.manager.resize_popup(&self.state))
+            .flatten();
+        self.control.set_resize_popup(popup);
+    }
+
     /// Which windows reach each GTK dash surface (`DockOverlap`), for
     /// Dash to Dock's intellihide; and when what layer surfaces reserve
     /// on the primary output changed (a fixed dock), maximized and tiled
@@ -8381,6 +8395,7 @@ impl Runtime {
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
+        self.publish_resize_popup();
         self.publish_dock_overlap();
         let blurred = self.manager.blurred_windows(&self.blur_policy);
         self.state

@@ -10,8 +10,10 @@ RUN dnf -y --enablerepo=updates-testing install gnome-shell mesa-dri-drivers \
       gstreamer1-plugins-good xorg-x11-server-Xvfb xdotool scrot jq \
       gcc pkgconf-pkg-config wayland-devel wayland-protocols-devel \
     && dnf clean all
-# The candidate compositor's own libraries and winit's X11/EGL ones, and
-# its GTK shell's layer-shell library (run-shell.sh).
+# The candidate compositor's own libraries and winit's X11/EGL ones, its GTK
+# shell's layer-shell library, and XWayland with GTK 3 for the X11 window
+# run-shell.sh resizes.
 RUN dnf -y --setopt=install_weak_deps=False install libseat libinput libwacom libxkbcommon-x11 libXcursor libXi \
       libX11-xcb libglvnd-egl libglvnd-gles gtk4-layer-shell \
+      xorg-x11-server-Xwayland gtk3 \
     && dnf clean all

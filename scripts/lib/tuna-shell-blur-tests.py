@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Unit tests for tuna-shell-blur.py: G-SHELL-BLUR-PART-STYLES' colours, and
-the judges of G-SHELL-BLUR-OSK, G-SHELL-BLUR-DIALOG, G-SHELL-BLUR-SCREENSHOT
-and G-SHELL-BLUR-LOCK on synthetic captures, one-pixel stripes behind a
-keyboard of opaque keys, behind a modal dialog's vignette and card, behind the
-screenshot UI's panel, and blurred on the lock screen."""
+the judges of G-SHELL-BLUR-OSK, G-SHELL-BLUR-DIALOG, G-SHELL-BLUR-SCREENSHOT,
+G-SHELL-BLUR-RESIZE and G-SHELL-BLUR-LOCK on synthetic captures, one-pixel
+stripes behind a keyboard of opaque keys, behind a modal dialog's vignette and
+card, behind the screenshot UI's panel, behind the resize popup, and blurred on
+the lock screen."""
 import importlib.util
 import re
 import unittest
@@ -265,6 +266,80 @@ class ScreenshotPanel(unittest.TestCase):
 
     def test_a_panel_too_light_for_white_text_fails(self):
         self.assertFalse(self.verdict(on=screenshot_frame(lambda _: 150)))
+
+
+GRID_WINDOW = [-200, -130, 1000, 500]
+PILL = [246, 98, 108, 44]
+
+
+def resize_frame(pill, outside=None):
+    """The striped window, with the resize popup's pill, whose background is
+    pill(stripe) and whose glyphs stay inside its 18px padding."""
+    x0, y0, w, h = PILL
+    image = Image.new("L", (W, H))
+    for x in range(W):
+        for y in range(H):
+            stripe = 255 * (x % 2)
+            if x0 <= x < x0 + w and y0 <= y < y0 + h:
+                glyph = x0 + 19 <= x < x0 + w - 19 and x % 8 < 4
+                value = 255 if glyph else pill(stripe)
+            else:
+                value = stripe if outside is None else outside
+            image.putpixel((x, y), round(value))
+    return image
+
+
+def resize_meta(region=True, shown=True, rect=PILL, columns=100, rows=25):
+    layer = {"namespace": "tuna-resize-popup", "rect": rect,
+             "blur_region": [[0, 0, rect[2], rect[3]]] if region else None}
+    return {"layers": [layer] if shown else [],
+            "resize_popup": {"rect": GRID_WINDOW, "columns": columns, "rows": rows}}
+
+
+RESIZE_ON = resize_frame(lambda _: tinted(127))
+RESIZE_OFF = resize_frame(lambda _: TINT)
+
+
+class ResizePopup(unittest.TestCase):
+    def verdict(self, on=RESIZE_ON, off=RESIZE_OFF, on_meta=None, off_meta=None):
+        return shell_blur.judge_resize(on_meta or resize_meta(),
+                                       off_meta or resize_meta(region=False), on, off)[0]
+
+    def test_a_blurred_popup_that_turns_opaque_passes(self):
+        self.assertTrue(self.verdict())
+
+    def test_stripes_seen_through_the_tint_fail(self):
+        self.assertFalse(self.verdict(on=resize_frame(tinted)))
+
+    def test_an_opaque_popup_in_both_captures_fails(self):
+        self.assertFalse(self.verdict(on=RESIZE_OFF))
+
+    def test_a_popup_without_a_region_fails(self):
+        self.assertFalse(self.verdict(on_meta=resize_meta(region=False)))
+
+    def test_a_popup_still_blurred_with_the_switch_off_fails(self):
+        self.assertFalse(self.verdict(off_meta=resize_meta()))
+        self.assertFalse(self.verdict(off=RESIZE_ON))
+
+    def test_a_popup_missing_from_either_capture_fails(self):
+        self.assertFalse(self.verdict(on_meta=resize_meta(shown=False)))
+        self.assertFalse(self.verdict(off_meta=resize_meta(shown=False)))
+        self.assertFalse(self.verdict(on_meta={"layers": resize_meta()["layers"], "resize_popup": None}))
+
+    def test_a_wrong_or_unchanged_size_fails(self):
+        self.assertFalse(self.verdict(on_meta=resize_meta(columns=1000, rows=500)))
+        start = resize_meta(columns=80, rows=20)
+        start["resize_popup"]["rect"] = [-100, -80, 800, 400]
+        self.assertFalse(self.verdict(on_meta=start))
+
+    def test_a_popup_away_from_the_windows_middle_fails(self):
+        self.assertFalse(self.verdict(on_meta=resize_meta(rect=[250, *PILL[1:]])))
+
+    def test_a_window_smooth_around_the_popup_fails(self):
+        self.assertFalse(self.verdict(on=resize_frame(lambda _: tinted(127), outside=127)))
+
+    def test_a_popup_too_light_for_white_text_fails(self):
+        self.assertFalse(self.verdict(on=resize_frame(lambda _: 150)))
 
 
 def lock_frame(brightness, blurred=True):

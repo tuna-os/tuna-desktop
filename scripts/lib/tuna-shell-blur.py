@@ -6,7 +6,7 @@ Usage: tuna-shell-blur.py OUT
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
 off-overview, on, overview, near, on-again, parts, parts-menu and off-again
 (run-shell.sh), plus datemenu, banner, banner-off, dialog, dialog-off,
-screenshot, screenshot-off, osk, osk-off, osk-disabled, lock, lock-pipeline and lock-off, shell-compositor.log (with the shell's WAYLAND_DEBUG=client
+screenshot, screenshot-off, resize, resize-off, osk, osk-off, osk-disabled, lock, lock-pipeline and lock-off, shell-compositor.log (with the shell's WAYLAND_DEBUG=client
 requests) and shell-off.offset (its size when the key was set). The
 wallpaper is one-pixel black and white columns at scale 1, so a bar pixel
 shows whether the blur covers it: unblurred, neighbours differ by the
@@ -46,6 +46,12 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       blur-screenshot false it is opaque. By pixels alone:
                       GTK blurs that picture inside the window, so there
                       may be no blur region
+  G-SHELL-BLUR-RESIZE resizing an X11 window with resize increments shows its
+                      columns and rows in the middle of it; the popup's layer
+                      commits a region and the window's stripes behind it are
+                      smoothed, while those beside it stay sharp, with white
+                      text at 4.5:1; blur-resize-popups false removes the
+                      region and leaves the popup showing, opaque
   G-SHELL-BLUR-OSK    the tuna-osk layer commits a region and the stripes
                       behind its keyless margins are blurred, with white
                       text at 4.5:1; blur-keyboard false, and disabling the
@@ -103,7 +109,8 @@ def mean_step(image, columns, rows):
 # ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
 TEXT_CONTRAST = 4.5
 EXTRA = ("on-again", "datemenu", "banner", "banner-off", "parts", "parts-menu",
-         "dialog", "dialog-off", "screenshot", "screenshot-off", "osk", "osk-off", "osk-disabled",
+         "dialog", "dialog-off", "screenshot", "screenshot-off",
+         "resize", "resize-off", "osk", "osk-off", "osk-disabled",
          "lock", "lock-pipeline", "lock-off")
 
 
@@ -329,6 +336,63 @@ def judge_screenshot(on_meta, off_meta, on, off):
     return ok, report, text
 
 
+# The increments of tests/blur-reference/x11-grid-client.py, and the columns
+# and rows it starts with.
+GRID_INCREMENT, GRID_START = (10, 20), (80, 20)
+
+
+def resize_strips(rect):
+    """(inside, outside) of the resize popup's pill: its side padding, 18px
+    that no glyph reaches (style.css), and as wide a strip of the window
+    beside each. Only the middle rows, clear of the round ends."""
+    x, y, width, height = rect
+    top = y + height // 2 - 10
+    return ([[x + 2, top, 18, 20], [x + width - 20, top, 18, 20]],
+            [[x - 22, top, 18, 20], [x + width + 4, top, 18, 20]])
+
+
+def judge_resize(on_meta, off_meta, on, off):
+    """G-SHELL-BLUR-RESIZE: (passed, report, text) from the resize and
+    resize-off layers, popup states and frames. The popup is over the
+    striped window, so its padding is held to the stripes beside it."""
+    layers = [[layer for layer in meta["layers"] if layer["namespace"] == "tuna-resize-popup"]
+              for meta in (on_meta, off_meta)]
+    shown = [len(found) == 1 for found in layers]
+    region = regions_of(on_meta, "tuna-resize-popup")
+    region_off = regions_of(off_meta, "tuna-resize-popup")
+    popup = on_meta.get("resize_popup") or {}
+    size = (popup.get("columns", 0), popup.get("rows", 0))
+    rect = layers[0][0]["rect"] if shown[0] else None
+    inside, outside = resize_strips(rect) if rect else ([], [])
+    counted = centred = False
+    if popup and rect:
+        x, y, width, height = popup["rect"]
+        counted = size == (width // GRID_INCREMENT[0], height // GRID_INCREMENT[1]) \
+            and size[0] > GRID_START[0] and size[1] > GRID_START[1]
+        centred = abs(2 * rect[0] + rect[2] - 2 * x - width) <= 2 \
+            and abs(2 * rect[1] + rect[3] - 2 * y - height) <= 2
+    step, grey = region_stats(on, inside)
+    beside_step, _ = region_stats(on, outside)
+    off_step, off_grey = region_stats(off, inside)
+    report = {"shown": shown[0], "shown_when_off": shown[1], "resize_popup": popup, "rect": rect,
+              "counted": counted, "centred": centred, "regions": region,
+              "regions_when_off": region_off, "strips": inside, "strips_beside": outside,
+              "mean_step": step, "median_grey": grey, "beside_mean_step": beside_step,
+              "off_mean_step": off_step, "off_median_grey": off_grey}
+    ok = all(shown) and counted and centred and bool(region) and not region_off \
+        and step is not None and beside_step > SHARP and step < SMOOTH \
+        and off_step < 1 and grey > off_grey \
+        and (1.05 / (luminance(grey) + 0.05)) >= TEXT_CONTRAST
+    text = (f"resizing an X11 window with resize increments shows its size, {size[0]} by {size[1]}, "
+            f"in the middle of it (counted {counted}, centred {centred}); the popup commits a blur "
+            f"region ({len(region)} rectangles), the window's stripes behind it are blurred (mean "
+            f"step {round(step or 0, 2)} against {round(beside_step or 0, 2)} beside it), white "
+            f"text keeps {TEXT_CONTRAST}:1 (median grey {grey}), and blur-resize-popups false "
+            f"removes the region from the popup still showing (shown {shown[1]}, opaque grey "
+            f"{off_grey})")
+    return ok, report, text
+
+
 # GNOME 51's lock-screen brightness (tuna_wallpaper::LOCK_BRIGHTNESS), the
 # lockscreen pipeline's in run-shell.sh, and how far a brightness measured
 # from the captures may be from either.
@@ -537,6 +601,10 @@ def main():
         extra_meta["screenshot"], extra_meta["screenshot-off"],
         extra_img["screenshot"], extra_img["screenshot-off"])
     verdict("G-SHELL-BLUR-SCREENSHOT", shot_ok, shot_text)
+    resize_ok, report["resize"], resize_text = judge_resize(
+        extra_meta["resize"], extra_meta["resize-off"],
+        extra_img["resize"], extra_img["resize-off"])
+    verdict("G-SHELL-BLUR-RESIZE", resize_ok, resize_text)
     osk_ok, report["osk"], osk_text = judge_osk(
         extra_meta["osk"], extra_meta["osk-off"], extra_meta["osk-disabled"],
         extra_img["osk"], extra_img["osk-off"], extra_img["osk-disabled"],

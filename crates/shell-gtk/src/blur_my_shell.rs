@@ -673,6 +673,20 @@ mod tests {
     }
 
     #[test]
+    fn the_resize_popup_switch_matches_the_extension() {
+        let fixture = fixture();
+        let popup = fixture.settings("org.tuna.shell.blur-my-shell.popup");
+        let schema = popup.settings_schema().unwrap();
+        assert!(schema.has_key("blur-resize-popups"));
+        let key = schema.key("blur-resize-popups");
+        assert_eq!(key.value_type().as_str(), "b");
+        assert_eq!(key.default_value().get::<bool>(), Some(true));
+        assert!(switch(Some(&popup), "blur-resize-popups"));
+        popup.set_boolean("blur-resize-popups", false).unwrap();
+        assert!(!switch(Some(&popup), "blur-resize-popups"));
+    }
+
+    #[test]
     fn the_screenshot_keys_match_the_extension() {
         let fixture = fixture();
         let popup = fixture.settings("org.tuna.shell.blur-my-shell.popup");

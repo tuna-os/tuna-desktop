@@ -19,6 +19,7 @@ mod edge_preview;
 mod modifiers;
 mod mosaic;
 pub(crate) mod mosaic_order;
+mod resize_popup;
 pub use mosaic::stash_buffer;
 mod switcher;
 mod tablet_input;

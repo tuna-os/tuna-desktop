@@ -2687,7 +2687,7 @@ columns, changes the key live through dconf, and
 `scripts/lib/tuna-shell-blur.py` appends to `assertions.txt`
 (`shell-report.json`, `shell-<step>.png` for off, off-overview, on,
 overview, near, on-again, parts, parts-menu, dialog, dialog-off,
-screenshot, screenshot-off, osk, osk-off, osk-disabled, off-again, lock,
+screenshot, screenshot-off, resize, resize-off, osk, osk-off, osk-disabled, off-again, lock,
 lock-pipeline and lock-off):
 
 - G-SHELL-BLUR-OFF: with the key unset, GNOME 51's default, no shell
@@ -2722,6 +2722,15 @@ lock-pipeline and lock-off):
   `screenshot-off`, reopened with `popup blur-screenshot false`, the
   panel is flat and opaque. Its judge is unit-tested by
   `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-RESIZE: Alt+F8 and the pointer resize a striped X11 window
+  with 10×20 resize increments (`tests/blur-reference/x11-grid-client.py`, on
+  XWayland) from 80 by 20 to 100 by 25; `tuna-resize-popup` shows in the
+  middle of it (`resize_popup` in the state snapshot holds the count) and
+  commits a blur region. The window's stripes in the popup's side padding,
+  which holds no glyph, are smooth (mean step under 16) with 4.5:1 for white
+  text, those beside it sharp (over 128). `popup blur-resize-popups false`
+  removes the region and leaves the popup showing, flat and opaque. Its judge
+  is unit-tested by `scripts/lib/tuna-shell-blur-tests.py`.
 - G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a tap into a GTK
   entry (`GTK_DEBUG=touch-ui`: GTK 4.24 does not ask for the keyboard on a
   mouse click) opens `tuna-osk`, whose layer commits a blur region; the stripes

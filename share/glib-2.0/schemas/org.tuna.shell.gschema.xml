@@ -551,12 +551,12 @@
         Blur my Shell's popup component does: the top bar's and the dash's
         menus, the date menu, notification banners, on-screen displays,
         the Alt+Tab switcher, the shell's dialogs and the dimmed screen
-        behind them, IBus candidates, the on-screen keyboard and the
-        screenshot UI's panel. Each
-        follows Blur my Shell's own switch for it (blur-menus,
+        behind them, IBus candidates, the on-screen keyboard, the
+        screenshot UI's panel and the size shown while a window is
+        resized. Each follows Blur my Shell's own switch for it (blur-menus,
         blur-calendar, blur-notifications, blur-osds, blur-switchers,
         blur-dialogs, blur-behind-dialogs, blur-candidates,
-        blur-keyboard, blur-screenshot).
+        blur-keyboard, blur-screenshot, blur-resize-popups).
       </description>
     </key>
     <key name="app-folder" type="b">
@@ -809,6 +809,10 @@
     <key name="blur-screenshot" type="b">
       <default>true</default>
       <summary>Blur behind the screenshot UI's panel</summary>
+    </key>
+    <key name="blur-resize-popups" type="b">
+      <default>true</default>
+      <summary>Blur behind the size shown while a window is resized</summary>
     </key>
     <key name="screenshot-corner-radius" type="i">
       <default>32</default>

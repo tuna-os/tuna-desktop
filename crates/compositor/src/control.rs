@@ -39,8 +39,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 
 use tuna_shell_control::{
     decode_frame, encode_frame, framing, ActivationToken, CommandKind, CommandStatus, DecodeError,
-    ErrorKind, Message, OutputInfo, ProtocolVersion, StateOp, SwitcherAction, WorkspaceInfo,
-    CURRENT_VERSION,
+    ErrorKind, Message, OutputInfo, ProtocolVersion, ResizePopup, StateOp, SwitcherAction,
+    WorkspaceInfo, CURRENT_VERSION,
 };
 
 use crate::lockdown::{LockdownPolicy, RestrictedAction};
@@ -930,6 +930,17 @@ impl<'a> Session<'a> {
             can_switch: state.can_switch,
             has_builtin: state.has_builtin,
             current: state.current,
+        })
+    }
+
+    /// Send what the resize popup shows (#1946). Peers older than 0.93
+    /// cannot decode it and receive nothing.
+    pub fn send_resize_popup(&mut self, popup: &Option<ResizePopup>) -> Result<(), ControlError> {
+        if self.peer_minor < 93 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::ResizePopup {
+            popup: popup.clone(),
         })
     }
 
@@ -2002,6 +2013,7 @@ impl<'a> Session<'a> {
             | Message::RemoteAccess { .. }
             | Message::OskGesture { .. }
             | Message::MonitorSwitch { .. }
+            | Message::ResizePopup { .. }
             | Message::Error { .. } => {
                 let _ = self.conn.write_frame(&Message::Error {
                     kind: ErrorKind::UnknownCommand,
@@ -2079,6 +2091,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::RemoteAccess { .. } => "RemoteAccess",
         Message::OskGesture { .. } => "OskGesture",
         Message::MonitorSwitch { .. } => "MonitorSwitch",
+        Message::ResizePopup { .. } => "ResizePopup",
     }
 }
 
@@ -2631,6 +2644,10 @@ pub struct ControlHub {
     /// runtime, and the value every live session holds.
     panel_near: bool,
     panel_near_sent: Option<bool>,
+    /// What the resize popup shows, as last set by the runtime, and the
+    /// value every live session holds (#1946).
+    resize_popup: Option<ResizePopup>,
+    resize_popup_sent: Option<ResizePopup>,
     /// A window preview is being dragged in the overview (0.67).
     window_drag: bool,
     window_drag_sent: bool,
@@ -2771,6 +2788,8 @@ impl ControlHub {
             // message.
             panel_near: false,
             panel_near_sent: Some(false),
+            resize_popup: None,
+            resize_popup_sent: None,
             window_drag: false,
             window_drag_sent: false,
             attention: Default::default(),
@@ -2965,6 +2984,7 @@ impl ControlHub {
             || self.osk_shift != self.osk_shift_sent
             || self.touch_mode_sent != Some(self.touch_mode)
             || self.panel_near_sent != Some(self.panel_near)
+            || self.resize_popup_sent != self.resize_popup
             || self.window_drag_sent != self.window_drag
             || self.attention != self.attention_sent
             || self.docks != self.docks_sent
@@ -3065,6 +3085,17 @@ impl ControlHub {
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_window_near_panel(&mut self, near: bool) {
         self.panel_near = near;
+    }
+
+    /// What the resize popup shows, for the state snapshot.
+    pub fn resize_popup(&self) -> Option<&ResizePopup> {
+        self.resize_popup.as_ref()
+    }
+
+    /// Refresh what the resize popup shows (#1946); the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_resize_popup(&mut self, popup: Option<ResizePopup>) {
+        self.resize_popup = popup;
     }
 
     /// Refresh whether an overview window drag is running; the next
@@ -3751,6 +3782,17 @@ impl ControlHub {
                 self.panel_near_sent = Some(self.panel_near);
             }
         }
+        if self.resize_popup_sent != self.resize_popup {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_resize_popup(&self.resize_popup).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.resize_popup_sent = self.resize_popup.clone();
+            }
+        }
         if self.window_drag_sent != self.window_drag {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -3989,6 +4031,9 @@ impl ControlHub {
                 }
                 if self.panel_near {
                     let _ = session.send_window_near_panel(true);
+                }
+                if self.resize_popup.is_some() {
+                    let _ = session.send_resize_popup(&self.resize_popup);
                 }
                 if self.window_drag {
                     let _ = session.send_overview_window_drag(true);
