@@ -318,6 +318,10 @@ Two marlin-vm lifecycle gates cover this on the source-built image
   restart, and that the Lockdown backend reports both switches true in the
   next session.
 
+Both gates passed on the source-built image in the `marlin-vm` leg of
+[ci.yml run 51377597370](https://github.com/tuna-os/tuna-desktop/actions/runs/51377597370)
+at `ecc26ec44`.
+
 ## Installed image (2026-10-30)
 
 Corral evidence on the published `marlin:tuna` image and with main

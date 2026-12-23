@@ -39,6 +39,7 @@ For users who install it, V-USB-PROTECTION runs usbguard sideloaded in the marli
 Tuna's session manager does not serve `SessionIsLocked`, so unlike GNOME 51 the plugin does not admit a keyboard or mouse plugged in while locked.
 Retention is gnome-settings-daemon's housekeeping plugin, in the same lane: V-RETENTION shows trash older than `old-files-age` purged only while `remove-old-trash-files` is on (the plugin's hourly purge timer shortened to 4 s by a test-layer preload) and its `EmptyTrash` D-Bus call, the one behind Settings' button, emptying the trash;
 V-PRIVACY-PERSIST shows the camera, microphone and trash keys, and the Lockdown backend's answers, kept over a real restart.
+Both gates passed on the source-built image in the marlin-vm leg of [ci.yml run 51377597370](https://github.com/tuna-os/tuna-desktop/actions/runs/51377597370) at `ecc26ec44`.
 `remove-old-temp-files` deletes nothing under systemd, by gsd's own design.
 The published-image rerun (beta.4 or later) is not yet run.
 `privacy-screen` is consumed by the compositor's DRM backend as mutter 51 does: KMS `privacy-screen sw-state` is switched on unlocked connectors, hw-state changes (the hotkey) write the setting back, and `GetCurrentState` reports `privacy-screen-state` `(bb)` (`crates/compositor/src/privacy_screen.rs`);
