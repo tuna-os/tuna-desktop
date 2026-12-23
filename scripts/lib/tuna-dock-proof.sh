@@ -411,8 +411,7 @@ PY
         dock_group_pids="$dock_group_pids $!"
     done
     dock_group_fail() {
-        # shellcheck disable=SC2086
-        kill $dock_group_pids 2>/dev/null || true
+        echo "$dock_group_pids" | xargs kill 2>/dev/null || true
         fail G-DOCK-GROUP "$1"
     }
     cstate '[.windows[] | select(.app_id == "tuna-test-grouped" or .app_id == "tuna-test-orphan")] | length == 4' "two windows of each app" ||
@@ -429,8 +428,7 @@ PY
             dock_group_fail "the dock does not have exactly one $dock_name item"
     done
     dock_frame group
-    # shellcheck disable=SC2086
-    kill $dock_group_pids 2>/dev/null || true
+    echo "$dock_group_pids" | xargs kill 2>/dev/null || true
     cstate '[.windows[] | select(.app_id == "tuna-test-grouped" or .app_id == "tuna-test-orphan")] | length == 0' "group windows gone" ||
         fail G-DOCK-GROUP "the group test windows did not close"
     tuna_gsettings_reset org.tuna.shell.dock running-indicator-style
