@@ -5965,6 +5965,7 @@ dependencies = [
  "smithay",
  "tempfile",
  "tuna-background",
+ "tuna-extension",
  "tuna-gdm",
  "tuna-magnifier",
  "tuna-output",

@@ -510,6 +510,9 @@ gtk-shell	dock/assertions.txt	G-DOCK-VISIBLE
 gtk-shell	dock/assertions.txt	G-SHELL-CAIRO
 gtk-shell	dock/assertions.txt	G-SHELL-STABLE
 gtk-shell	end-session-users/assertions.txt	END-SESSION-USERS-PROMPT
+gtk-shell	extension-broker/assertions.txt	G-EXTENSION-BROKER-SHELL
+gtk-shell	extension-broker/assertions.txt	G-SHELL-CAIRO
+gtk-shell	extension-broker/assertions.txt	G-SHELL-STABLE
 gtk-shell	greeter/assertions.txt	G-GREETER-A11Y-MENU
 gtk-shell	greeter/assertions.txt	G-GREETER-ACCESS-DENIED
 gtk-shell	greeter/assertions.txt	G-GREETER-CAPS-LOCK
