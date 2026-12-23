@@ -439,6 +439,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_input_aids.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-input-aids"),
                          ["arch-package", "marlin-image", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_settings_probe.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-settings-probe"),
+                         ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The goldens the nested gtk-shell proof checks are the installed V-A11Y-TREE's
@@ -1666,6 +1669,22 @@ class WorkflowSync(unittest.TestCase):
             self.assertIn("matrix.profile == 'suite-search'", by_id[name]["if"], name)
         self.assertNotIn("suite-search", json.dumps(self.jobs["parity-ledger"]))
         self.assertEqual(self.jobs["marlin-vm"]["permissions"], {"contents": "read", "actions": "read"})
+
+    def test_the_settings_probe_records_and_gates_nothing(self):
+        # #1206: a second boot on the automatic-timezone leg, after its required
+        # one, that can neither fail the leg nor reach the ledger.
+        steps = self.jobs["marlin-vm"]["steps"]
+        runs = [str(step.get("run", "")) for step in steps]
+        (index,) = [i for i, run in enumerate(runs) if "--settings-probe" in run]
+        self.assertGreater(index, next(i for i, run in enumerate(runs) if "--profile autotz" in run))
+        self.assertLess(index, next(i for i, step in enumerate(steps)
+                                    if "actions/upload-artifact" in str(step.get("uses", ""))))
+        probe = steps[index]
+        self.assertEqual(probe["if"], "${{ !cancelled() && matrix.profile == 'autotz' }}")
+        self.assertIs(probe["continue-on-error"], True)
+        self.assertLessEqual(probe["timeout-minutes"], 15)
+        self.assertIn("--out vm-lane-artifacts/settings-probe", probe["run"])
+        self.assertNotIn("settings-probe", json.dumps(self.jobs["parity-ledger"]))
 
     def test_vm_matrix_names_the_artifacts_the_vm_job_uploads(self):
         uploads = m._upload_names(self.jobs["marlin-vm"])

@@ -588,6 +588,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_suite_search.py
       - run: python3 scripts/tests/test_vm_lockdown_gates.py
       - run: python3 scripts/tests/test_vm_input_aids.py
+      - run: python3 scripts/tests/test_vm_settings_probe.py
       # The service-identity probe must compile under the strict -std=c11
       # -Werror flags the image build uses (#1793 merge groups).
       - run: python3 scripts/tests/test_vm_identity_probe_build.py
@@ -4439,6 +4440,22 @@ jobs:
           --disk /mnt/vm/disk.raw --out vm-lane-artifacts
           --strip-image vm-lane-artifacts/strip-image.json
           --meta "base_image=ghcr.io/tuna-os/marlin:gnome@$(cat /mnt/vm/base-digest)"
+          --meta "test_image_id=$(cat /mnt/vm/image-id)"
+          --meta "commit=$PRODUCT_COMMIT"
+      # #1206: records what GNOME Settings shows for P-ST-10's panels, for the
+      # V-SETTINGS gates to be written against. It gates nothing: the step may
+      # fail, and its output is not the ledger's. It boots the same disk again
+      # (-snapshot left it pristine) on a leg with only one other boot.
+      - name: Record the GNOME Settings panels (non-gating probe)
+        if: ${{ !cancelled() && matrix.profile == 'autotz' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          PRODUCT_COMMIT: ${{ steps.fresh-product.outputs.product_commit }}
+        run: >-
+          test -f /mnt/vm/disk.raw &&
+          scripts/tuna-vm-lane --settings-probe --require-kvm
+          --disk /mnt/vm/disk.raw --out vm-lane-artifacts/settings-probe
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
           --meta "commit=$PRODUCT_COMMIT"
       # Schedule and dispatch only (scripts/ci-select-lanes VM_REPORT_ONLY).

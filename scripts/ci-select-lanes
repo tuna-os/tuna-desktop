@@ -806,6 +806,8 @@ OWNED = [
     ("scripts/lib/vm_suite_search.py", ["marlin-vm"]),
     ("scripts/lib/vm_lockdown_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_input_aids.py", ["marlin-vm"]),
+    # The GNOME Settings panel probe (tuna-vm-lane --settings-probe).
+    ("scripts/lib/vm_settings_probe.py", ["marlin-vm"]),
     # The nested AT-SPI goldens are also V-A11Y-TREE's baseline on the installed image.
     ("tests/a11y/*.txt", [*CORE, "marlin-vm"]),
     # The nested tray proof's stub, also V-TRAY's fixture in the VM images.
