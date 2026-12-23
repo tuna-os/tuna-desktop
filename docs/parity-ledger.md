@@ -41,6 +41,13 @@ This is nested runtime/control propagation evidence, not physical VT/S3,
 libseat fd revocation, KMS scanout or libinput recovery qualification;
 those still require a native seat/DRM proof. No row status is upgraded.
 
+## Inline reply goes beyond GNOME
+
+GNOME 51 takes no typed reply in a notification. Tuna advertises the
+freedesktop `inline-reply` extension and answers with `NotificationReplied`
+([P-EX-17](parity/P-EX-17.md), [notifications.md](notifications.md#inline-reply)).
+It is a deliberate addition, not a parity claim.
+
 ## Tests column
 
 References, one per line, checked by `scripts/tuna-ledger` in CI
