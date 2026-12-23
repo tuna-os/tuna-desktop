@@ -60,7 +60,8 @@ pub struct SignInHint {
     /// The app's own OAuth authorization request, already carrying
     /// `login_hint`: this is what the browser opens.
     pub authorization_url: String,
-    /// `mxid:@user:server`, the MSC4198 form.
+    /// `mxid:@user:server`, the MSC4198 form, or an account address as it
+    /// is.
     pub login_hint: String,
 }
 
@@ -179,12 +180,15 @@ impl<B: Backend> Portal<B> {
         } else {
             hint.to_owned()
         };
-        if !valid_user_id(&user) {
+        let login_hint = if valid_user_id(&user) {
+            format!("mxid:{user}")
+        } else if valid_address(&user) {
+            user
+        } else {
             return Err(PortalError::Failed(
-                "the hint is not a Matrix user id".into(),
+                "the hint is not a Matrix user id or an account address".into(),
             ));
-        }
-        let login_hint = format!("mxid:{user}");
+        };
         self.backend
             .open_sign_in(SignInHint {
                 app_id,
@@ -293,6 +297,20 @@ fn valid_user_id(id: &str) -> bool {
         && id.starts_with('@')
         && id.contains(':')
         && !id.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// Whether `text` is `user@domain`, the address a person's accounts are
+/// grouped under (docs/design/accounts-sso.md).
+fn valid_address(text: &str) -> bool {
+    let Some((user, domain)) = text.split_once('@') else {
+        return false;
+    };
+    text.len() <= 254
+        && !user.is_empty()
+        && !user.chars().any(|c| c.is_control() || c.is_whitespace())
+        && domain.split('.').all(|label| {
+            !label.is_empty() && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+        })
 }
 
 #[cfg(test)]
@@ -508,6 +526,56 @@ pub(crate) mod tests {
                 "mxid:@carol:example.org"
             );
             assert_eq!(*portal.backend.asked.lock().unwrap(), 0);
+        }
+    }
+
+    /// The address a person's accounts are grouped under is a hint too. It
+    /// goes to the server as it is: `mxid:` is for Matrix ids only.
+    #[test]
+    fn sign_in_takes_an_account_address_as_the_apps_own_hint() {
+        for address in ["alice@example.org", "a.b+c@mail.example.org"] {
+            let portal = Portal::new(Fake {
+                no_account: true,
+                ..Default::default()
+            });
+            run(portal.sign_in(&app(), AUTH_URL, address)).unwrap();
+            let opened = portal.backend.opened.lock().unwrap().pop().unwrap();
+            assert_eq!(opened.login_hint, address);
+            assert_eq!(
+                opened.authorization_url,
+                format!("{AUTH_URL}&login_hint={}", percent_encode(address))
+            );
+            assert_eq!(*portal.backend.asked.lock().unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn sign_in_refuses_a_hint_that_is_neither_a_user_id_nor_an_address() {
+        let label = "a".repeat(63);
+        let long = format!("alice@{label}.{label}.{label}.{label}");
+        for hint in [
+            "alice",
+            "@alice",
+            "alice@",
+            "@example.org",
+            "alice@example.org@evil.example",
+            "alice@.example.org",
+            "alice@example..org",
+            "alice@example.org/path",
+            "ali ce@example.org",
+            "alice@example.org\n",
+            "mxid:@alice:example.org",
+            &long,
+        ] {
+            let portal = Portal::new(Fake::default());
+            assert!(
+                matches!(
+                    run(portal.sign_in(&app(), AUTH_URL, hint)),
+                    Err(PortalError::Failed(_))
+                ),
+                "{hint:?}"
+            );
+            assert!(portal.backend.opened.lock().unwrap().is_empty(), "{hint:?}");
         }
     }
 
