@@ -97,8 +97,9 @@ portal's documented order, where a button without a `target` leaves it out:
 
 A sandboxed app that sends through the portal does not get the field with a
 stock backend: xdg-desktop-portal removes `purpose` unless its backend reports
-version 2 of the interface, and xdg-desktop-portal-gnome 51 does not. That
-needs a downstream patch to the backend, which is not part of this repository.
+version 2 of the interface, and xdg-desktop-portal-gnome 51 does not. The
+downstream patch to that backend, which belongs in tuna-os/tunaos-packages, is
+what remains of [#1981](https://github.com/tuna-os/tuna-desktop/issues/1981).
 A direct `org.gtk.Notifications` caller needs no patch.
 
 ## Conversations

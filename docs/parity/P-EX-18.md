@@ -4,7 +4,7 @@
 
 **Status:** deviation
 
-**Owner:** Deliberate addition; only a sender that offers an `inline-reply` action or an `im.reply-with-text` button gets it. Limit: a sandboxed app going through the portal gets it only with a downstream backend patch, because xdg-desktop-portal removes `purpose` unless the backend reports interface version 2 and xdg-desktop-portal-gnome 51 does not; a direct `org.gtk.Notifications` caller gets it now. Not yet: KDE's `x-kde-reply-*` hints. Owner: shell; tracked in [#1981](https://github.com/tuna-os/tuna-desktop/issues/1981)
+**Owner:** Deliberate addition; only a sender that offers an `inline-reply` action or an `im.reply-with-text` button gets it. A direct `org.gtk.Notifications` caller gets it now. Not yet: sandboxed apps going through the portal, because xdg-desktop-portal removes `purpose` unless the backend reports interface version 2 and xdg-desktop-portal-gnome 51 does not, so the downstream backend patch (tuna-os/tunaos-packages) and a reply proven through the portal remain; KDE's `x-kde-reply-*` hints. Owner: shell; tracked in [#1981](https://github.com/tuna-os/tuna-desktop/issues/1981)
 
 **Tests:**
 
