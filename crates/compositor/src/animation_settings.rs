@@ -18,6 +18,8 @@ pub const MAX_SECONDS: f64 = 10.0;
 /// niri's default `workspace-switch` stiffness; the other springs use
 /// [`crate::spring::VIEW_STIFFNESS`].
 const SWITCH_STIFFNESS: f64 = 1000.0;
+/// The value of the window open and close keys that keeps GNOME's effect.
+const GNOME_EFFECT: &str = "default";
 
 /// niri's easing curves (without `cubic-bezier`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +132,9 @@ pub struct AnimationKeys {
     pub view_movement: String,
     pub window_movement: String,
     pub window_resize: String,
+    /// `default` (GNOME's effect) or an animation, as is `window_close`.
+    pub window_open: String,
+    pub window_close: String,
 }
 
 impl Default for AnimationKeys {
@@ -141,6 +146,8 @@ impl Default for AnimationKeys {
             view_movement: "spring".into(),
             window_movement: "spring".into(),
             window_resize: "spring".into(),
+            window_open: GNOME_EFFECT.into(),
+            window_close: GNOME_EFFECT.into(),
         }
     }
 }
@@ -156,6 +163,11 @@ pub struct AnimationSettings {
     pub view_movement: Animation,
     pub window_movement: Animation,
     pub window_resize: Animation,
+    /// The timing of [`crate::window_lifecycle`]'s map effect; `None`
+    /// keeps GNOME's.
+    pub window_open: Option<Animation>,
+    /// The same for its destroy effect.
+    pub window_close: Option<Animation>,
 }
 
 impl Default for AnimationSettings {
@@ -171,6 +183,8 @@ impl Default for AnimationSettings {
             view_movement: spring,
             window_movement: spring,
             window_resize: spring,
+            window_open: None,
+            window_close: None,
         }
     }
 }
@@ -186,6 +200,19 @@ impl AnimationSettings {
             invalid.push("animation-time");
             ANIMATION_TIME
         };
+        let stiffness = crate::spring::VIEW_STIFFNESS;
+        let mut effect = |name, text: &str| {
+            if text.trim() == GNOME_EFFECT {
+                return None;
+            }
+            let animation = Animation::parse(text, time, stiffness);
+            if animation.is_none() {
+                invalid.push(name);
+            }
+            animation
+        };
+        let window_open = effect("window-open-animation", &keys.window_open);
+        let window_close = effect("window-close-animation", &keys.window_close);
         let defaults = AnimationKeys::default();
         let mut parse = |name, text: &str, default: &str, stiffness| {
             Animation::parse(text, time, stiffness).unwrap_or_else(|| {
@@ -193,7 +220,6 @@ impl AnimationSettings {
                 Animation::parse(default, time, stiffness).unwrap_or(Animation::Off)
             })
         };
-        let stiffness = crate::spring::VIEW_STIFFNESS;
         let settings = Self {
             time,
             workspace_switch: parse(
@@ -220,6 +246,8 @@ impl AnimationSettings {
                 &defaults.window_resize,
                 stiffness,
             ),
+            window_open,
+            window_close,
         };
         (settings, invalid)
     }
@@ -331,6 +359,7 @@ mod tests {
             view_movement: "easing".into(),
             window_movement: "easing curve=linear duration-ms=400".into(),
             window_resize: " spring  damping-ratio=0.5 stiffness=300 epsilon=0.001 ".into(),
+            ..AnimationKeys::default()
         });
         assert!(invalid.is_empty(), "{invalid:?}");
         // niri's workspace-switch spring is stiffer than the others.
@@ -386,6 +415,62 @@ mod tests {
         });
         assert_eq!(settings, AnimationSettings::default());
         assert_eq!(invalid, ["animation-time"]);
+    }
+
+    #[test]
+    fn strip_window_animation_keys_default_to_gnomes_effect_and_parse_like_the_others() {
+        let read = |open: &str, close: &str| {
+            let (settings, invalid) = AnimationSettings::from_keys(&AnimationKeys {
+                time: 0.4,
+                window_open: open.into(),
+                window_close: close.into(),
+                ..AnimationKeys::default()
+            });
+            (settings.window_open, settings.window_close, invalid)
+        };
+        assert_eq!(read("default", " default "), (None, None, vec![]));
+        assert_eq!(
+            read("spring", "easing"),
+            (
+                Some(Animation::spring(800.0)),
+                Some(Animation::Easing {
+                    seconds: 0.4,
+                    curve: Curve::EaseOutCubic
+                }),
+                vec![]
+            )
+        );
+        assert_eq!(
+            read("easing duration-ms=80 curve=linear", "off"),
+            (
+                Some(Animation::Easing {
+                    seconds: 0.08,
+                    curve: Curve::Linear
+                }),
+                Some(Animation::Off),
+                vec![]
+            )
+        );
+        for bad in [
+            "",
+            "bounce",
+            "default duration-ms=80",
+            "spring curve=linear",
+        ] {
+            assert_eq!(
+                read(bad, bad),
+                (
+                    None,
+                    None,
+                    vec!["window-open-animation", "window-close-animation"]
+                ),
+                "{bad:?}"
+            );
+        }
+        // Only these two keys take `default`.
+        let (settings, invalid) = AnimationSettings::from_keys(&keys("default"));
+        assert_eq!(settings, AnimationSettings::default());
+        assert_eq!(invalid, ["workspace-switch-animation"]);
     }
 
     #[test]
