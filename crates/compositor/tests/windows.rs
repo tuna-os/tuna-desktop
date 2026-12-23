@@ -7875,6 +7875,109 @@ fn consumed_modifier_release_updates_the_next_forwarded_key_without_focus_change
     assert_eq!(f.manager.model().focused(), Some(f.id_a));
 }
 
+/// The shell sets the layout by index (#346): from any layout, however the
+/// compositor got there, and an index the keymap lacks changes nothing.
+#[test]
+fn the_shell_sets_the_input_source_from_any_layout() {
+    let mut f = two_windows();
+    let settings = tuna_shell_control::InputSettings {
+        xkb_layout: "us,de,fr".into(),
+        ..Default::default()
+    };
+    f.manager
+        .apply_keyboard_settings(&mut f.comp.state, &settings);
+    let names = ["English (US)", "German", "French"];
+    for from in 0..3 {
+        for to in 0..3 {
+            f.manager.set_input_source(&mut f.comp.state, from);
+            assert_eq!(
+                f.manager.input_source_differs(&mut f.comp.state, to),
+                from != to
+            );
+            f.manager.set_input_source(&mut f.comp.state, to);
+            assert_eq!(
+                f.manager.keyboard_summary(&mut f.comp.state)["layout"],
+                names[to as usize],
+                "from {from} to {to}"
+            );
+            assert!(!f.manager.input_source_differs(&mut f.comp.state, 3));
+            f.manager.set_input_source(&mut f.comp.state, 3);
+            assert_eq!(
+                f.manager.keyboard_summary(&mut f.comp.state)["layout"],
+                names[to as usize],
+                "layout 3 does not exist"
+            );
+            assert_eq!(
+                f.manager.take_input_source_change(&mut f.comp.state),
+                None,
+                "the shell's own command is not reported"
+            );
+        }
+    }
+}
+
+/// An XKB group toggle is reported to the shell once; the shell's commands,
+/// keymap reloads and a group held for a moment are not (#346).
+#[test]
+fn a_group_toggle_reports_the_input_source_once() {
+    const CAPS_LOCK_KEYCODE: u32 = 58;
+    const LEFT_ALT_KEYCODE: u32 = 56;
+    let mut f = two_windows();
+    let mut settings = tuna_shell_control::InputSettings {
+        xkb_layout: "us,de,fr".into(),
+        xkb_options: "grp:caps_toggle,grp:lswitch".into(),
+        ..Default::default()
+    };
+    f.manager
+        .apply_keyboard_settings(&mut f.comp.state, &settings);
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+
+    let toggle = |f: &mut Fixture| {
+        press(&mut f.manager, &mut f.comp, CAPS_LOCK_KEYCODE);
+        release(&mut f.manager, &mut f.comp, CAPS_LOCK_KEYCODE);
+    };
+    toggle(&mut f);
+    assert_eq!(
+        f.manager.take_input_source_change(&mut f.comp.state),
+        Some(1)
+    );
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+
+    // Left Alt switches the group only while it is held.
+    press(&mut f.manager, &mut f.comp, LEFT_ALT_KEYCODE);
+    assert_eq!(
+        f.manager.keyboard_summary(&mut f.comp.state)["layout"],
+        "French"
+    );
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+    release(&mut f.manager, &mut f.comp, LEFT_ALT_KEYCODE);
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+
+    // A command that lands on a toggle wins over it, unreported.
+    toggle(&mut f);
+    f.manager.set_input_source(&mut f.comp.state, 1);
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+
+    // A reload does not swallow a toggle the shell has not heard of...
+    toggle(&mut f);
+    settings.xkb_options = "grp:caps_toggle".into();
+    f.manager
+        .apply_keyboard_settings(&mut f.comp.state, &settings);
+    assert_eq!(
+        f.manager.take_input_source_change(&mut f.comp.state),
+        Some(2)
+    );
+    // ...nor report the layout it fell back to itself.
+    settings.xkb_layout = "us,de".into();
+    f.manager
+        .apply_keyboard_settings(&mut f.comp.state, &settings);
+    assert_eq!(
+        f.manager.keyboard_summary(&mut f.comp.state)["layout"],
+        "English (US)"
+    );
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+}
+
 /// GNOME's input sources and remembered Num Lock (#346): a keymap reload
 /// (new options, a changed source list) keeps Num Lock and the active
 /// layout as mutter does, falling back to the first layout only when the

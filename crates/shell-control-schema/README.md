@@ -229,6 +229,11 @@ before decoding.
   (`MAX_WEB_LOGIN_LABEL_LEN`, `MAX_WEB_LOGIN_URL_LEN`, `MAX_AUTH_TEXT_LEN`,
   an http or https URL); decoding refuses anything else, and `Debug` never
   shows its texts (#366).
+- Input source by index (0.93): `CommandKind::SetInputSource { index }` locks
+  the keymap's layout `index` (one outside the keymap changes nothing), and
+  `Message::InputSourceChanged { index }` (both appended, peers >=93) reports
+  a layout an XKB group toggle locked, never the shell's own commands or a
+  keymap reload. `SwitchInputSource` keeps its bytes for the greeter (#346).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

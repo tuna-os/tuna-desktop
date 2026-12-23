@@ -150,6 +150,7 @@ gtk-shell	assertions.txt	G-IME-XIM
 gtk-shell	assertions.txt	G-INPUT-PANEL
 gtk-shell	assertions.txt	G-INPUT-PER-WINDOW
 gtk-shell	assertions.txt	G-INPUT-SOURCE-MRU
+gtk-shell	assertions.txt	G-INPUT-SOURCE-SYNC
 gtk-shell	assertions.txt	G-INTROSPECT-MOTION
 gtk-shell	assertions.txt	G-INTROSPECT-SIZE
 gtk-shell	assertions.txt	G-INTROSPECT-TYPES
@@ -996,6 +997,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-IME-XIM
 tuna-deb-installed-proof	controls/assertions.txt	G-INPUT-PANEL
 tuna-deb-installed-proof	controls/assertions.txt	G-INPUT-PER-WINDOW
 tuna-deb-installed-proof	controls/assertions.txt	G-INPUT-SOURCE-MRU
+tuna-deb-installed-proof	controls/assertions.txt	G-INPUT-SOURCE-SYNC
 tuna-deb-installed-proof	controls/assertions.txt	G-INSTALLED-RECOVERY
 tuna-deb-installed-proof	controls/assertions.txt	G-INSTALLED-STABLE
 tuna-deb-installed-proof	controls/assertions.txt	G-INSTALLED-START

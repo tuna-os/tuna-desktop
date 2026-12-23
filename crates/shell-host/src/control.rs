@@ -102,6 +102,12 @@ pub enum Handled {
     ShortcutConsent(Option<(u64, String)>),
     /// Show or dismiss the clipboard-history access consent dialog (#1651).
     ClipboardConsent(Option<(u64, String)>),
+    /// An XKB group toggle made this layout of the keymap the active one
+    /// (#346).
+    InputSourceChanged(u32),
+    /// An `InputSourceChanged` that a later
+    /// [`ControlClient::set_input_source`] has already replaced: ignore it.
+    InputSourceOvertaken,
     /// Show GNOME's display-change confirmation with this countdown in
     /// seconds; a newer one replaces an open dialog.
     ConfirmDisplayChange(u32),
@@ -387,6 +393,9 @@ pub struct ControlClient {
     /// [`declare_bus_name`](Self::declare_bus_name), declared again on
     /// every redial: the compositor forgets it with the old session.
     bus_name: Option<String>,
+    /// The latest `SetInputSource` without a result yet: a layout change
+    /// read before that result predates the command.
+    input_source_pending: Option<u64>,
 }
 
 impl ControlClient {
@@ -437,6 +446,7 @@ impl ControlClient {
             wellbeing_pending: None,
             closed: false,
             bus_name: None,
+            input_source_pending: None,
         })
     }
 
@@ -1271,14 +1281,15 @@ impl ControlClient {
         Ok(id)
     }
 
-    /// Switch to the next (or previous) keyboard input source. Returns
-    /// the request id.
-    pub fn switch_input_source(&mut self, backward: bool) -> Result<u64, ControlError> {
+    /// Make the keymap's layout `index` the active one, whichever is
+    /// active now. Returns the request id.
+    pub fn set_input_source(&mut self, index: u32) -> Result<u64, ControlError> {
         let id = self.alloc_request_id();
         self.write_message(&Message::Command {
             id,
-            kind: CommandKind::SwitchInputSource { backward },
+            kind: CommandKind::SetInputSource { index },
         })?;
+        self.input_source_pending = Some(id);
         Ok(id)
     }
 
@@ -1539,6 +1550,9 @@ impl ControlClient {
                 Ok(Handled::Changes { to_revision })
             }
             Message::CommandResult { id, status } => {
+                if self.input_source_pending == Some(id) {
+                    self.input_source_pending = None;
+                }
                 if let Some((pending_id, pair, _)) = self.wellbeing_pending {
                     if pending_id == id {
                         self.wellbeing_pending = None;
@@ -1610,6 +1624,11 @@ impl ControlClient {
             }
             Message::ShortcutConsent { request } => Ok(Handled::ShortcutConsent(request)),
             Message::ClipboardConsent { request } => Ok(Handled::ClipboardConsent(request)),
+            Message::InputSourceChanged { index } => Ok(if self.input_source_pending.is_some() {
+                Handled::InputSourceOvertaken
+            } else {
+                Handled::InputSourceChanged(index)
+            }),
             Message::ConfirmDisplayChange { timeout_secs } => {
                 Ok(Handled::ConfirmDisplayChange(timeout_secs))
             }
@@ -1888,6 +1907,7 @@ impl ControlClient {
         self.peer_minor = None;
         self.closed = false;
         self.auth_needs_snapshot = true;
+        self.input_source_pending = None;
         self.wellbeing_applied = None;
         self.wellbeing_pending = None;
         self.read_buf.clear();
@@ -2043,6 +2063,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
+        Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",
@@ -3934,6 +3955,42 @@ mod tests {
         // lands through the normal poll path.
         assert!(client.needs_snapshot());
         assert_eq!(client.revision(), None);
+    }
+
+    /// A group toggle's report that crossed a newer command on the wire
+    /// must not put the shell back on the layout the command replaced.
+    #[test]
+    fn an_input_source_change_counts_only_with_no_command_outstanding() {
+        let (mut client, mut peer) = handshook();
+        let changed = |index| Message::InputSourceChanged { index };
+        let applied = |id| Message::CommandResult {
+            id,
+            status: CommandStatus::Applied,
+        };
+        server_write(&mut peer, &changed(1));
+        assert_eq!(client.poll().unwrap(), Handled::InputSourceChanged(1));
+
+        let first = client.set_input_source(2).unwrap();
+        let second = client.set_input_source(0).unwrap();
+        for (id, index) in [(first, 2), (second, 0)] {
+            assert_eq!(
+                server_read(&mut peer),
+                Message::Command {
+                    id,
+                    kind: CommandKind::SetInputSource { index }
+                }
+            );
+        }
+        server_write(&mut peer, &changed(1));
+        assert_eq!(client.poll().unwrap(), Handled::InputSourceOvertaken);
+        server_write(&mut peer, &applied(first));
+        client.poll().unwrap();
+        server_write(&mut peer, &changed(1));
+        assert_eq!(client.poll().unwrap(), Handled::InputSourceOvertaken);
+        server_write(&mut peer, &applied(second));
+        client.poll().unwrap();
+        server_write(&mut peer, &changed(1));
+        assert_eq!(client.poll().unwrap(), Handled::InputSourceChanged(1));
     }
 
     /// The shell's bus name reaches the compositor, and a redialed session

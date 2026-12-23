@@ -300,6 +300,8 @@ struct Drained {
     menus: Vec<tuna_shell_host::control::WindowMenuRequest>,
     consent: Option<Option<(u64, String)>>,
     clipboard_consent: Option<Option<(u64, String)>>,
+    /// Layouts XKB group toggles made active, in order (wire 0.93, #346).
+    input_sources: Vec<u32>,
     /// The latest display-change confirmation countdown, in seconds.
     display_change: Option<u32>,
     /// Close dialogs over windows that stopped answering pings, in order.
@@ -451,6 +453,7 @@ fn drain(
             Handled::WindowMenu(request) => out.menus.push(request),
             Handled::ShortcutConsent(request) => out.consent = Some(request),
             Handled::ClipboardConsent(request) => out.clipboard_consent = Some(request),
+            Handled::InputSourceChanged(index) => out.input_sources.push(index),
             Handled::ConfirmDisplayChange(secs) => out.display_change = Some(secs),
             Handled::ShowCloseDialog(request) => {
                 out.close_dialogs.push(close_dialog::Update::Show(request));
@@ -3800,14 +3803,14 @@ fn build(app: &adw::Application) {
     bar.set_center_widget(Some(&panel_center));
     // GNOME's input-source policy (#346): MRU switching with its popup,
     // per-window sources, saved order. It drives the compositor's keymap
-    // layouts with relative SwitchInputSource steps.
+    // layouts by index and adopts the ones XKB group toggles choose.
     let input_sources = {
         let shell = shell.clone();
         input_sources::InputSources::new(
             app.upcast_ref(),
-            Rc::new(move |backward| {
+            Rc::new(move |index| {
                 if let Some(control) = shell.borrow_mut().control.as_mut() {
-                    let _ = control.switch_input_source(backward);
+                    let _ = control.set_input_source(index);
                 }
             }),
         )
@@ -5320,16 +5323,11 @@ fn build(app: &adw::Application) {
                 out.shake_to_find =
                     tuna_shell_control::gsettings::shake_to_find(pointer.as_ref().as_ref());
                 motion::set(out.motion);
-                let keymap = (
-                    out.xkb_layout.clone(),
-                    out.xkb_variant.clone(),
-                    out.xkb_options.clone(),
-                );
                 if let Some(control) = shell.borrow_mut().control.as_mut() {
                     let _ = control.set_input_settings(out);
                 }
                 // After the keymap it may have changed: MRU, per-window.
-                input_sources.sync(keymap);
+                input_sources.sync();
             })
         };
         send();
@@ -5711,6 +5709,7 @@ fn build(app: &adw::Application) {
                     menus,
                     consent,
                     clipboard_consent: clipboard_consent_update,
+                    input_sources: input_source_changes,
                     display_change,
                     close_dialogs: close_dialog_updates,
                     popups,
@@ -5819,6 +5818,12 @@ fn build(app: &adw::Application) {
                     })
                     .unwrap_or_default();
                 drop(shell);
+                // A group toggle belongs to the window it was made in, so
+                // before the focus moves on.
+                for index in input_source_changes {
+                    input_sources.adopt(index);
+                }
+                input_sources.sync_connection(auth_generation);
                 input_sources.focus(holder);
                 for (window, demands_attention, urgent) in attention_updates {
                     window_attention.update(window, demands_attention, urgent);

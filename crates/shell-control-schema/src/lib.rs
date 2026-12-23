@@ -399,9 +399,14 @@ impl ProtocolVersion {
     /// logging in online from the lock screen through GDM (SSSD's `eidp`),
     /// answered with an empty `AnswerQuery` (#366).
     /// Positional postcard peers must ship together.
+    /// `0.93` appends `CommandKind::SetInputSource` and
+    /// `Message::InputSourceChanged`: the keyboard layout by index, both
+    /// ways, so the shell and the compositor cannot drift apart (#346).
+    /// `SwitchInputSource` keeps its bytes, for the greeter.
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 92,
+        minor: 93,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -845,6 +850,11 @@ pub enum CommandKind {
     /// Since 0.91: `SetBlurPartStyle` with a [`BlurRefraction`] (#2244).
     /// Each of the two replaces what the other set for that part.
     SetRefractedBlurPartStyle { style: BlurPartStyle },
+    /// Since 0.93: make the keyboard layout at `index` of the keymap (the
+    /// XKB `sources` in settings order) the locked one, whichever is active
+    /// now (#346). An index outside the keymap changes nothing. Tokenless,
+    /// like `SwitchInputSource`.
+    SetInputSource { index: u32 },
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -2264,6 +2274,13 @@ pub enum Message {
     /// `read-clipboard-history` access for `app_id`, or dismiss (`None`).
     /// Sent only to peers advertising minor >= 82 (#1651).
     ClipboardConsent { request: Option<(u64, String)> },
+    /// Since 0.93: the seat keymap's locked layout became `index` without
+    /// the shell asking: an XKB group toggle such as `grp:caps_toggle`
+    /// (#346). Never sent for the shell's own commands, a keymap reload or
+    /// a momentary group switch; only to peers advertising minor >= 93.
+    /// One read before the result of a later `SetInputSource` is overtaken
+    /// by that command.
+    InputSourceChanged { index: u32 },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -3809,6 +3826,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             request: Some((_, app_id)),
         } => check_title(app_id)?,
         Message::ClipboardConsent { request: None } => {}
+        Message::InputSourceChanged { .. } => {}
     }
     Ok(())
 }
@@ -4111,11 +4129,38 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_92() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 92));
-        // A 0.91 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 91).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 93).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_93() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 93));
+        // A 0.92 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 92).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 94).is_compatible_with(&CURRENT_VERSION));
+    }
+
+    #[test]
+    fn input_source_by_index_is_appended_and_round_trips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 512];
+        // 0.93 sits after 0.91's last command and 0.82's last message.
+        let style = CommandKind::SetRefractedBlurPartStyle {
+            style: BlurPartStyle {
+                part: BlurPart::Panel,
+                sigma: 0,
+                brightness_milli: 1000,
+                effects: BlurEffects::default(),
+            },
+        };
+        let last = tag(postcard::to_slice(&style, &mut buffer).unwrap());
+        let set = CommandKind::SetInputSource { index: 2 };
+        let bytes = postcard::to_slice(&set, &mut buffer).unwrap();
+        assert_eq!(bytes, [last + 1, 2]);
+        let consent = Message::ClipboardConsent { request: None };
+        let last = tag(postcard::to_slice(&consent, &mut buffer).unwrap());
+        let changed = Message::InputSourceChanged { index: 1 };
+        let bytes = postcard::to_slice(&changed, &mut buffer).unwrap();
+        assert_eq!(bytes, [last + 1, 1]);
+        for message in [changed, Message::Command { id: 7, kind: set }] {
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
     }
 
     #[test]

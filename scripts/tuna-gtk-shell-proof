@@ -408,6 +408,9 @@
 #                  list, and mru-sources keeps the order (#346)
 #   G-INPUT-PER-WINDOW per-window: each window restores its own source on
 #                  focus, new windows start on the first (#346)
+#   G-INPUT-SOURCE-SYNC a grp:caps_toggle layout switch becomes the shell's
+#                  current source, saves mru-sources, and the next
+#                  Super+Space starts from it (#346)
 #   G-NUMLOCK      Num Lock changes save numlock-state only while
 #                  remember-numlock-state is set; a keymap reload keeps
 #                  the lock and the active source (#346)
