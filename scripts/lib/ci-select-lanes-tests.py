@@ -104,7 +104,9 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-pointer-a11y-reference-tests.py",
                      "tests/gnome-reference/pointer-a11y.js",
                      "tests/gnome-reference/close-dialog.js",
-                     "scripts/lib/tuna-close-dialog-compare"):
+                     "scripts/lib/tuna-close-dialog-compare",
+                     "scripts/tuna-parity-capture",
+                     "scripts/lib/tuna-parity-close-dialog.sh"):
             for run in (0, 4):
                 self.assertEqual(pr(path, run=run), ["desktop-proofs"], path)
 

@@ -336,6 +336,10 @@ OWNED = [
     ("tests/gnome-reference/pointer-a11y.js", ["desktop-proofs"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
     ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
+    # Tuna Desktop's side of the pair: no lane runs the capture itself; the
+    # same tests run its close-dialog helpers.
+    ("scripts/tuna-parity-capture", ["desktop-proofs"]),
+    ("scripts/lib/tuna-parity-close-dialog.sh", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
     # It also lists the gates journey checks in its own artifacts.
     ("scripts/lib/tuna-proof-shards.manifest", ["gtk-shell", "journey"]),

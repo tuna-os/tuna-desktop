@@ -61,6 +61,23 @@ cleanup() {
     rm -rf "$WORK"
 }
 trap cleanup EXIT INT TERM
+# capture_fail <cause>: exit 1, naming the cause.
+capture_fail() {
+    [ "$CLOSE_DIALOG_ONLY" = 0 ] || close_dialog_fail "$1"
+    echo "tuna-parity-capture: $1" >&2
+    exit 1
+}
+if [ "$CLOSE_DIALOG_ONLY" = 1 ]; then
+    # shellcheck source=scripts/lib/tuna-parity-close-dialog.sh
+    . "$ROOT/scripts/lib/tuna-parity-close-dialog.sh"
+    # An earlier run's files would pass for this one's.
+    rm -f "$OUT/nested.log" "$OUT/window-Hung.log" "$OUT/compositor-state.json" "$OUT/close-dialog-failure.png"
+    # Exit on a signal: cleanup then runs once, from the EXIT trap.
+    trap 'close_dialog_exit $?' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+fi
 
 # The session's sockets and runtime files (wallpaper, control socket,
 # AT-SPI bus) are fixed names below XDG_RUNTIME_DIR; a private one keeps
@@ -73,7 +90,7 @@ export XDG_RUNTIME_DIR
     3>"$WORK/xvfb-display" >"$WORK/xvfb.log" 2>&1 &
 PIDS="$PIDS $!"
 for _ in $(seq 1 30); do [ -s "$WORK/xvfb-display" ] && break; sleep 0.5; done
-[ -s "$WORK/xvfb-display" ] || { echo "tuna-parity-capture: Xvfb did not allocate a display" >&2; exit 1; }
+[ -s "$WORK/xvfb-display" ] || capture_fail "Xvfb did not allocate a display"
 DISPLAY=":$(cat "$WORK/xvfb-display")"
 export DISPLAY
 for _ in $(seq 1 30); do xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.5; done
@@ -198,11 +215,11 @@ for _ in $(seq 1 60); do
     [ -n "$WID" ] && break
     sleep 1
 done
-[ -n "$WID" ] || { echo "tuna-parity-capture: no nested window" >&2; exit 1; }
+[ -n "$WID" ] || capture_fail "no nested window"
 xdotool windowfocus --sync "$WID"
 xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$WORK/a11y.json" 60 >/dev/null ||
-    { echo "tuna-parity-capture: shell never came up" >&2; exit 1; }
+    capture_fail "shell never came up"
 SOCKET_NAME="$(sed -n 's/.*nested session on \([^ ]*\) .*/\1/p' "$LOG" | head -1)"
 
 shot() {
@@ -238,38 +255,27 @@ state_wait() {
         jq -e "$1" "$TUNA_COMPOSITOR_STATE" >/dev/null 2>&1 && return 0
         sleep 0.3
     done
-    echo "tuna-parity-capture: $2" >&2
-    exit 1
+    capture_fail "$2"
 }
 if [ "$CLOSE_DIALOG_ONLY" = 1 ]; then
-    # Exit on a signal: cleanup then runs once, from the EXIT trap.
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    sleep 3
-    xdotool key Escape
+    close_dialog_close_overview
     park
     state_wait '(.overview_open | not) and (.windows | length) == 0' "the startup overview did not close"
     WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Hung '#1a5fb4' \
         >"$OUT/window-Hung.log" 2>&1 &
     HUNG_PID=$!
-    state_wait '.focused_app_id == "tuna-test-hung"' "the Hung window never took focus"
+    close_dialog_wait_focus
+    CLOSE_DIALOG_STEP="stopping the Hung window's process"
     sleep 2
     kill -STOP "$HUNG_PID"
-    # Pointer motion over the window pings it, as in Mutter; the ping goes
-    # unanswered for check-alive-timeout (5 s).
-    hung_xy="$(jq -er '.focused_rect | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$TUNA_COMPOSITOR_STATE")"
-    for step in 0 5 9; do
-        xdotool mousemove --window "$WID" $((${hung_xy% *} + step)) "${hung_xy#* }"
-        sleep 0.5
-    done
-    dialog_shown='any(.layers[]; .namespace == "tuna-close-dialog")'
-    state_wait "$dialog_shown" "no close dialog for the stopped window"
+    hung_xy="$(jq -er '.focused_rect | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$TUNA_COMPOSITOR_STATE")" ||
+        capture_fail "the stopped Hung window has no focused rectangle"
+    close_dialog_provoke "${hung_xy% *}" "${hung_xy#* }"
+    CLOSE_DIALOG_STEP="taking the close dialog's frame"
     park
     shot 24-close-dialog
-    jq -e "$dialog_shown" "$OUT/24-close-dialog.json" >/dev/null || {
-        echo "tuna-parity-capture: the close dialog went away before its frame" >&2; exit 1;
-    }
+    jq -e 'any(.layers[]; .namespace == "tuna-close-dialog")' "$OUT/24-close-dialog.json" >/dev/null ||
+        capture_fail "the close dialog went away before its frame"
     echo "tuna-parity-capture: close dialog frame in $OUT"
     exit 0
 fi

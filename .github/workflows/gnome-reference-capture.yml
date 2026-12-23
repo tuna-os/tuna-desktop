@@ -149,7 +149,7 @@ jobs:
           for file in target/gnome-reference/{24-close-dialog.*,image.txt,failure-summary.txt,*.log}; do
             if [ -f "$file" ]; then cp "$file" "$pair/gnome/"; fi
           done
-          for file in target/tuna-parity/{24-close-dialog.*,compositor-state.json,*.log}; do
+          for file in target/tuna-parity/{24-close-dialog.*,close-dialog-failure.png,compositor-state.json,*.log}; do
             if [ -f "$file" ]; then cp "$file" "$pair/tuna/"; fi
           done
           for file in target/parity-compare/*; do
