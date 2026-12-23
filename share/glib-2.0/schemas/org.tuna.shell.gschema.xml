@@ -1006,6 +1006,50 @@
       <default>[]</default>
       <summary>Focus the eleventh column</summary>
     </key>
+    <key name="focus-workspace-previous" type="as">
+      <default>[]</default>
+      <summary>Focus the workspace used before this one</summary>
+    </key>
+    <key name="move-column-to-workspace-previous" type="as">
+      <default>[]</default>
+      <summary>Move the column to the workspace used before this one</summary>
+    </key>
+    <key name="move-column-to-workspace-1" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 1</summary>
+    </key>
+    <key name="move-column-to-workspace-2" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 2</summary>
+    </key>
+    <key name="move-column-to-workspace-3" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 3</summary>
+    </key>
+    <key name="move-column-to-workspace-4" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 4</summary>
+    </key>
+    <key name="move-column-to-workspace-5" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 5</summary>
+    </key>
+    <key name="move-column-to-workspace-6" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 6</summary>
+    </key>
+    <key name="move-column-to-workspace-7" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 7</summary>
+    </key>
+    <key name="move-column-to-workspace-8" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 8</summary>
+    </key>
+    <key name="move-column-to-workspace-9" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 9</summary>
+    </key>
   </schema>
   <!-- The keys org.tuna.shell.wm layout-mode replaced, at their old
        paths. The compositor migrates a value set here when it starts, then
