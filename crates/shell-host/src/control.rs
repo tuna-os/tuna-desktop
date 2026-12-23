@@ -373,6 +373,9 @@ pub struct ControlClient {
     /// Overview previews and the hovered one, from the compositor.
     overview_previews: (Vec<tuna_shell_control::PreviewInfo>, Option<u64>),
     connection_generation: u64,
+    /// The minor the compositor's compatible `Hello` offered on this
+    /// connection; `None` until it arrives.
+    peer_minor: Option<u16>,
     auth_needs_snapshot: bool,
     input_method_admission: InputMethodAdmission,
     wellbeing_applied: Option<(bool, bool)>,
@@ -427,6 +430,7 @@ impl ControlClient {
             environment: Vec::new(),
             overview_previews: (Vec::new(), None),
             connection_generation: 0,
+            peer_minor: None,
             auth_needs_snapshot: true,
             input_method_admission: InputMethodAdmission::AwaitHello,
             wellbeing_applied: None,
@@ -558,6 +562,7 @@ impl ControlClient {
         match self.read_frame()? {
             Message::Hello { version } => {
                 if version.is_compatible_with(&CURRENT_VERSION) {
+                    self.peer_minor = Some(version.minor);
                     self.input_method_admission = InputMethodAdmission::AwaitSnapshot;
                     Ok(())
                 } else {
@@ -836,31 +841,51 @@ impl ControlClient {
         Ok(id)
     }
 
-    /// Send the colour, noise and saturation effects of Blur my Shell's
-    /// pipeline (0.83). Returns the request id.
+    /// Send the effects of Blur my Shell's pipeline. A compositor older
+    /// than 0.91 cannot decode the refraction and gets the rest.
+    /// `WouldBlock` until the compositor's `Hello` says which it is: send
+    /// again after it. Returns the request id.
     pub fn set_blur_effects(
         &mut self,
         effects: tuna_shell_control::BlurEffects,
     ) -> Result<u64, ControlError> {
+        let kind = if self.peer_draws_refraction()? {
+            CommandKind::SetRefractedBlurEffects { effects }
+        } else {
+            CommandKind::SetBlurEffects {
+                effects: effects.without_refraction(),
+            }
+        };
         let id = self.alloc_request_id();
-        self.write_message(&Message::Command {
-            id,
-            kind: CommandKind::SetBlurEffects { effects },
-        })?;
+        self.write_message(&Message::Command { id, kind })?;
         Ok(id)
     }
 
-    /// Send one shell part's blur style (0.86). Returns the request id.
+    /// Send one shell part's blur style, as
+    /// [`set_blur_effects`](Self::set_blur_effects) sends the effects.
+    /// Returns the request id.
     pub fn set_blur_part_style(
         &mut self,
         style: tuna_shell_control::BlurPartStyle,
     ) -> Result<u64, ControlError> {
+        let kind = if self.peer_draws_refraction()? {
+            CommandKind::SetRefractedBlurPartStyle { style }
+        } else {
+            CommandKind::SetBlurPartStyle {
+                style: style.without_refraction(),
+            }
+        };
         let id = self.alloc_request_id();
-        self.write_message(&Message::Command {
-            id,
-            kind: CommandKind::SetBlurPartStyle { style },
-        })?;
+        self.write_message(&Message::Command { id, kind })?;
         Ok(id)
+    }
+
+    /// Whether the compositor takes the refracted blur commands (0.91);
+    /// `WouldBlock` while its minor is unknown.
+    fn peer_draws_refraction(&self) -> Result<bool, ControlError> {
+        self.peer_minor
+            .map(|minor| minor >= 91)
+            .ok_or(ControlError::WouldBlock)
     }
 
     /// Blur my Shell's overview: the wallpaper blurred with `sigma` and
@@ -1449,6 +1474,7 @@ impl ControlClient {
         match msg {
             Message::Hello { version } => {
                 if version.is_compatible_with(&CURRENT_VERSION) {
+                    self.peer_minor = Some(version.minor);
                     self.input_method_admission = InputMethodAdmission::AwaitSnapshot;
                     Ok(Handled::Hello)
                 } else {
@@ -1820,6 +1846,19 @@ impl ControlClient {
             Ok(()) => Ok(()),
             Err(e) if is_dead_peer(&e) && self.socket_path.is_some() => {
                 self.reconnect()?;
+                // Chosen for the old peer's minor; the new one may differ.
+                if matches!(
+                    msg,
+                    Message::Command {
+                        kind: CommandKind::SetRefractedBlurEffects { .. }
+                            | CommandKind::SetRefractedBlurPartStyle { .. }
+                            | CommandKind::SetBlurEffects { .. }
+                            | CommandKind::SetBlurPartStyle { .. },
+                        ..
+                    }
+                ) {
+                    return Err(ControlError::WouldBlock);
+                }
                 self.stream.write_all(&frame)?;
                 Ok(())
             }
@@ -1846,6 +1885,7 @@ impl ControlClient {
         stream.set_nonblocking(true)?;
         self.stream = stream;
         self.connection_generation = self.connection_generation.wrapping_add(1);
+        self.peer_minor = None;
         self.closed = false;
         self.auth_needs_snapshot = true;
         self.wellbeing_applied = None;
@@ -4060,6 +4100,82 @@ mod tests {
         assert!(client.locked());
         assert_eq!(client.revision(), Some(12));
         assert_eq!(client.next_request_id, INITIAL_REQUEST_ID);
+    }
+
+    /// The blur commands follow the compositor's minor: a 0.90 one cannot
+    /// decode the refracted ones, and nothing goes out before its `Hello`,
+    /// also when the send itself redials.
+    #[test]
+    fn blur_commands_follow_the_compositors_minor() {
+        use tuna_shell_control::{BlurEffects, BlurPart, BlurPartStyle, BlurRefraction};
+        let effects = BlurEffects {
+            refraction: BlurRefraction {
+                strength_milli: 1000,
+                edge_size: 32,
+                tint_rgba_milli: [714, 714, 714, 100],
+            },
+            ..BlurEffects::NEUTRAL
+        };
+        let style = BlurPartStyle {
+            part: BlurPart::Applications,
+            sigma: 15,
+            brightness_milli: 600,
+            effects,
+        };
+        let refracted = [
+            CommandKind::SetRefractedBlurEffects { effects },
+            CommandKind::SetRefractedBlurPartStyle { style },
+        ];
+        let plain = [
+            CommandKind::SetBlurEffects {
+                effects: effects.without_refraction(),
+            },
+            CommandKind::SetBlurPartStyle {
+                style: style.without_refraction(),
+            },
+        ];
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (path, listener) = listener_at(&dir);
+        let mut client = ControlClient::connect(&path).expect("connect");
+        client.send_hello().expect("hello");
+        for (minor, expected) in [(91, refracted), (90, plain)] {
+            let (mut server, _) = listener.accept().expect("accept");
+            assert!(matches!(server_read(&mut server), Message::Hello { .. }));
+            assert!(matches!(
+                client.set_blur_effects(effects),
+                Err(ControlError::WouldBlock)
+            ));
+            assert!(matches!(
+                client.set_blur_part_style(style),
+                Err(ControlError::WouldBlock)
+            ));
+            server_write(
+                &mut server,
+                &Message::Hello {
+                    version: ProtocolVersion::new(CURRENT_VERSION.major, minor),
+                },
+            );
+            assert!(matches!(client.poll(), Ok(Handled::Hello)));
+            let ids = [
+                client.set_blur_effects(effects).expect("effects"),
+                client.set_blur_part_style(style).expect("part style"),
+            ];
+            for (id, kind) in ids.into_iter().zip(expected) {
+                assert_eq!(server_read(&mut server), Message::Command { id, kind });
+            }
+            // The next send meets a dead peer and redials.
+            server
+                .shutdown(std::net::Shutdown::Both)
+                .expect("peer shutdown");
+            drop(server);
+            let generation = client.connection_generation();
+            assert!(matches!(
+                client.set_blur_part_style(style),
+                Err(ControlError::WouldBlock)
+            ));
+            assert_eq!(client.connection_generation(), generation.wrapping_add(1));
+        }
     }
 
     #[test]

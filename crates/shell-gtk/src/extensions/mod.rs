@@ -25,6 +25,7 @@
 
 pub mod crash_guard;
 mod dev;
+mod menu_rows;
 pub mod registry;
 mod watch;
 
@@ -131,8 +132,8 @@ enum Drawn {
         widget: gtk::Widget,
         image: gtk::Image,
         label: gtk::Label,
-        /// The menu rows' box, for panel menus.
-        list: Option<gtk::Box>,
+        /// The menu's rows, for panel menus.
+        list: Option<menu_rows::MenuList>,
         popover: Option<gtk::Popover>,
         /// Where a panel menu asked to go.
         placement: Option<PanelPlacement>,
@@ -140,7 +141,7 @@ enum Drawn {
     Toggle {
         tile: services::Tile,
         menu: Option<crate::QsMenu>,
-        list: Option<gtk::Box>,
+        list: Option<menu_rows::MenuList>,
         title: String,
     },
     /// An icon among the system indicators, in the extension's box.
@@ -155,6 +156,8 @@ struct Conn {
     /// What containment the process launched with; the Extensions window
     /// will list it. Until then it is named in fault logs.
     sandbox: tuna_extension::sandbox::Status,
+    /// Its D-Bus filter; it must live as long as the process.
+    proxy: Option<tuna_extension::bus_proxy::BusProxy>,
     out: mpsc::SyncSender<Vec<u8>>,
     drawn: BTreeMap<String, Drawn>,
     /// Its system indicators, GNOME's one `SystemIndicator` per
@@ -781,6 +784,7 @@ impl Host {
                 session: Session::new(manifest, &revoked, Instant::now()),
                 child: Some(launched.child),
                 sandbox: launched.sandbox,
+                proxy: launched.proxy,
                 out: out_tx,
                 drawn: BTreeMap::new(),
                 status: None,
@@ -828,7 +832,10 @@ impl Host {
         let _ = conn.out.try_send(encode(&Event::Shutdown));
         drop(conn.out);
         if let Some(mut child) = conn.child.take() {
+            let proxy = conn.proxy.take();
             std::thread::spawn(move || {
+                // Its buses stay up until it has ended.
+                let _proxy = proxy;
                 // A grace period to exit on Shutdown, then SIGKILL.
                 for _ in 0..20 {
                     if matches!(child.try_wait(), Ok(Some(_))) {
@@ -1302,6 +1309,7 @@ impl Host {
                 let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
                 list.add_css_class("popup-menu-content");
                 popover.set_child(Some(&list));
+                let list = menu_rows::MenuList::new(list);
                 let name = if label.is_empty() { &tooltip } else { &label };
                 let button = crate::panel_menu_button(&content, name, &popover);
                 set_panel(button.upcast_ref(), &image, &text, &icon, &label, &tooltip);
@@ -1336,7 +1344,7 @@ impl Host {
                         &menu_title
                     };
                     let menu = crate::QsMenu::new(&icon, heading);
-                    let list = menu.list();
+                    let list = menu_rows::MenuList::new(menu.list());
                     let tile = crate::qs_menu_tile(&icon, &title, sub, &menu);
                     self.fill_menu(&list, id, key, &items, None, Some(&menu));
                     (tile, Some(menu), Some(list))
@@ -1362,21 +1370,23 @@ impl Host {
     /// (Re)fill a menu's rows.
     fn fill_menu(
         self: &Rc<Self>,
-        list: &gtk::Box,
+        list: &menu_rows::MenuList,
         id: &str,
         key: &str,
         items: &[MenuItem],
         popover: Option<&gtk::Popover>,
         qs_menu: Option<&crate::QsMenu>,
     ) {
-        while let Some(child) = list.first_child() {
-            list.remove(&child);
+        if list.update(items) {
+            return;
         }
+        list.clear(items);
         let menu = Menu {
             host: self,
             id,
             key,
             popover,
+            rows: list,
             class: if qs_menu.is_some() {
                 "qs-menu-item"
             } else {
@@ -1388,7 +1398,7 @@ impl Host {
                 "popup-separator-menu-item-separator"
             },
         };
-        menu.fill(list, items, "");
+        menu.fill(&list.list, items, "");
     }
 
     fn press(self: &Rc<Self>, id: &str, key: &str, active: bool) {
@@ -1504,6 +1514,7 @@ impl Host {
                         "fs_read": sandbox.fs_read,
                         "fs_write": sandbox.fs_write,
                         "net_connect": sandbox.net_connect,
+                        "dbus_talk": sandbox.dbus_talk,
                     })),
                     "sandbox_status": sandbox_status,
                     // Who owns each decoratable anchor, for extensions
@@ -1610,6 +1621,7 @@ struct Menu<'a> {
     id: &'a str,
     key: &'a str,
     popover: Option<&'a gtk::Popover>,
+    rows: &'a menu_rows::MenuList,
     class: &'static str,
     separator: &'static str,
 }
@@ -1634,6 +1646,18 @@ impl Menu<'_> {
                 }
                 MenuItemKind::Action | MenuItemKind::Check | MenuItemKind::Radio => {
                     list.append(&self.row(item));
+                }
+                MenuItemKind::Switch => {
+                    let (button, live) = menu_rows::switch(item, self.class);
+                    let choose = self.choose(item);
+                    button.connect_clicked(move |_| choose());
+                    list.append(&button);
+                    self.rows.keep(&item.id, live);
+                }
+                MenuItemKind::Progress => {
+                    let (row, live) = menu_rows::progress(item);
+                    list.append(&row);
+                    self.rows.keep(&item.id, live);
                 }
                 MenuItemKind::Submenu => self.submenu(list, items, item),
                 MenuItemKind::Slider => list.append(&self.slider(item)),
@@ -1687,10 +1711,7 @@ impl Menu<'_> {
             icon.add_css_class("popup-menu-icon");
             row.append(&icon);
         }
-        let label = gtk::Label::new(Some(&item.label));
-        label.set_xalign(0.0);
-        label.set_hexpand(true);
-        row.append(&label);
+        row.append(&menu_rows::text(item));
         if !item.detail_icon.is_empty() {
             let icon = gtk::Image::from_icon_name(&item.detail_icon);
             icon.add_css_class("popup-menu-icon");
@@ -1719,6 +1740,7 @@ impl Menu<'_> {
             format!("{}, {}", item.label, item.detail)
         };
         button.update_property(&[gtk::accessible::Property::Label(&name)]);
+        menu_rows::describe(&button, item);
         if matches!(item.kind, MenuItemKind::Check | MenuItemKind::Radio) {
             button.update_state(&[gtk::accessible::State::Checked(if item.checked {
                 gtk::AccessibleTristate::True
@@ -1739,10 +1761,7 @@ impl Menu<'_> {
             icon.add_css_class("popup-menu-icon");
             row.append(&icon);
         }
-        let label = gtk::Label::new(Some(&item.label));
-        label.set_xalign(0.0);
-        label.set_hexpand(true);
-        row.append(&label);
+        row.append(&menu_rows::text(item));
         // The row chooses nothing: it only opens.
         let arrow = gtk::Image::from_icon_name("pan-end-symbolic");
         row.append(&arrow);
@@ -1750,6 +1769,7 @@ impl Menu<'_> {
         button.add_css_class(self.class);
         button.set_sensitive(item.sensitive);
         button.update_property(&[gtk::accessible::Property::Label(&item.label)]);
+        menu_rows::describe(&button, item);
         let children = gtk::Box::new(gtk::Orientation::Vertical, 0);
         children.add_css_class("tuna-extension-submenu");
         self.fill(&children, items, &item.id);
@@ -2169,6 +2189,7 @@ mod tests {
                 session,
                 child: None,
                 sandbox: tuna_extension::sandbox::Status::default(),
+                proxy: None,
                 out: tx,
                 drawn: BTreeMap::new(),
                 status: None,
@@ -2212,7 +2233,10 @@ mod tests {
         let plain_id = "org.tuna.extensions.PlainList";
         let sandboxed = sandbox_manifest(
             sandboxed_id,
-            Some("fs-read = [\"~/Documents\"]\nnet-connect = [\"127.0.0.1:8384\"]"),
+            Some(
+                "fs-read = [\"~/Documents\"]\nnet-connect = [\"127.0.0.1:8384\"]\n\
+                 dbus-talk = [\"org.freedesktop.UPower\"]",
+            ),
         );
         let stopped = sandbox_manifest(
             stopped_id,
@@ -2250,6 +2274,7 @@ mod tests {
             .sandbox = tuna_extension::sandbox::Status {
             filesystem: true,
             network: true,
+            dbus: tuna_extension::sandbox::Dbus::Filtered,
         };
 
         let listed: serde_json::Value =
@@ -2266,11 +2291,12 @@ mod tests {
                 "fs_read": ["~/Documents"],
                 "fs_write": [],
                 "net_connect": ["127.0.0.1:8384"],
+                "dbus_talk": ["org.freedesktop.UPower"],
             })
         );
         assert_eq!(
             sandboxed["sandbox_status"],
-            "filesystem confined, network denied"
+            "filesystem confined, network denied, D-Bus filtered"
         );
         let stopped = listed
             .as_array()
@@ -2284,6 +2310,7 @@ mod tests {
                 "fs_read": ["~/Documents"],
                 "fs_write": [],
                 "net_connect": ["127.0.0.1:8384"],
+                "dbus_talk": null,
             })
         );
         assert_eq!(stopped["sandbox_status"], "not sandboxed");
@@ -2401,6 +2428,150 @@ mod tests {
         assert_list_json_sandbox_fields();
         renders_indicator_menu_and_toggle_updates();
         keeps_contribution_and_menu_bounds_under_a_hostile_sequence();
+        draws_subtitles_switches_and_progress_in_both_menus();
+        an_indeterminate_bar_moves_only_while_it_is_on_screen();
+    }
+
+    /// Every descendant of `root` of type `T`, in order.
+    fn all<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> Vec<T> {
+        let mut found = Vec::new();
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            found.extend(widget.downcast_ref::<T>().cloned());
+            found.extend(all::<T>(&widget));
+            child = widget.next_sibling();
+        }
+        found
+    }
+
+    fn shown_text(root: &impl IsA<gtk::Widget>) -> Vec<String> {
+        all::<gtk::Label>(root)
+            .iter()
+            .filter(|l| l.get_visible())
+            .map(|l| l.text().to_string())
+            .collect()
+    }
+
+    fn an_indeterminate_bar_moves_only_while_it_is_on_screen() {
+        let _dispatch = crate::test_dispatch_guard();
+        let context = glib::MainContext::default();
+        let rows = |done| [MenuItem::progress("p", "Copying", done)];
+        let list = menu_rows::MenuList::new(gtk::Box::new(gtk::Orientation::Vertical, 0));
+        list.clear(&rows(None));
+        let (row, live) = menu_rows::progress(&rows(None)[0]);
+        list.list.append(&row);
+        list.keep("p", live);
+        assert!(!list.pulsing("p"), "not on screen yet");
+        let window = gtk::Window::new();
+        window.set_child(Some(&list.list));
+        window.present();
+        dispatch_until(&context, || list.pulsing("p"));
+        assert!(list.update(&rows(Some(0.5))));
+        assert!(!list.pulsing("p"), "a known fraction stands still");
+        assert!(list.update(&rows(None)));
+        assert!(list.pulsing("p"));
+        window.set_visible(false);
+        assert!(!list.pulsing("p"), "a closed menu costs nothing");
+        window.destroy();
+    }
+
+    fn draws_subtitles_switches_and_progress_in_both_menus() {
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless();
+        host.attach_quick_settings(QsHooks {
+            add: Rc::new(|_, _, _, _| {}),
+            remove: Rc::new(|_| {}),
+        });
+        let id = "org.fuzz.Kinds";
+        let events = connected(
+            &host,
+            id,
+            &[Capability::AddPanelMenu, Capability::AddQuickSettingsToggle],
+        );
+        let rows = |on: bool, done: Option<f64>, step: &str| {
+            vec![
+                MenuItem::action("a", "Open").with_subtitle("In a window"),
+                MenuItem::switch("s", "Share", on).with_subtitle("3 devices"),
+                MenuItem::progress("p", "Copying", done).with_subtitle(step),
+            ]
+        };
+        let panel = |items: Vec<MenuItem>| {
+            let mut request = menu("k", None);
+            if let Request::SetPanelMenu { items: old, .. } = &mut request {
+                *old = items;
+            }
+            request
+        };
+        type Draw<'a> = &'a dyn Fn(Vec<MenuItem>) -> Request;
+        let hosts: [(&str, &str, Draw); 2] = [
+            ("k", "popup-menu-item", &panel),
+            ("t", "qs-menu-item", &|items| toggle("t", "Kinds", items)),
+        ];
+        for (key, class, request) in hosts {
+            let list = || match &host.conns.borrow()[id].drawn[key] {
+                Drawn::Panel { list, .. } | Drawn::Toggle { list, .. } => {
+                    list.as_ref().unwrap().list.clone()
+                }
+                Drawn::Status { .. } => panic!("no menu"),
+            };
+            render(&host, id, &request(rows(false, Some(0.25), "1 of 4")));
+            let drawn = list();
+            assert_eq!(
+                shown_text(&drawn),
+                [
+                    "Open",
+                    "In a window",
+                    "Share",
+                    "3 devices",
+                    "Copying",
+                    "1 of 4"
+                ],
+                "{key}"
+            );
+            let buttons = all::<gtk::Button>(&drawn);
+            assert_eq!(buttons.len(), 2, "{key}: progress is not a button");
+            assert!(buttons.iter().all(|b| b.has_css_class(class)), "{key}");
+            assert_eq!(buttons[1].accessible_role(), gtk::AccessibleRole::Switch);
+            let switch = all::<gtk::Switch>(&drawn).remove(0);
+            let bar = all::<gtk::ProgressBar>(&drawn).remove(0);
+            assert!(!switch.is_active() && !switch.can_target(), "{key}");
+            assert_eq!(bar.fraction(), 0.25, "{key}");
+
+            // Choosing the switch reports it; the extension's answer moves it.
+            buttons[1].emit_clicked();
+            let event = tuna_extension::protocol::decode_event(&events.try_recv().unwrap()[4..]);
+            assert_eq!(
+                event.unwrap(),
+                Event::MenuItem {
+                    key: key.into(),
+                    item: "s".into(),
+                    value: None
+                }
+            );
+            assert!(!switch.is_active(), "{key}: only the extension says so");
+            render(&host, id, &request(rows(true, Some(0.5), "2 of 4")));
+            assert!(switch.is_active(), "{key}");
+            assert_eq!(bar.fraction(), 0.5, "{key}");
+            assert!(shown_text(&drawn).contains(&"2 of 4".to_owned()), "{key}");
+            // The same widgets, so an open menu keeps its focus.
+            assert_eq!(all::<gtk::Button>(&list()), buttons, "{key}");
+            assert_eq!(all::<gtk::ProgressBar>(&list()).len(), 1, "{key}");
+            assert_eq!(all::<gtk::ProgressBar>(&list())[0], bar, "{key}");
+
+            // Indeterminate and back, still in place.
+            render(&host, id, &request(rows(true, None, "")));
+            assert!(!shown_text(&drawn).contains(&"2 of 4".to_owned()), "{key}");
+            render(&host, id, &request(rows(true, Some(1.0), "")));
+            assert_eq!(bar.fraction(), 1.0, "{key}");
+            assert_eq!(all::<gtk::ProgressBar>(&list())[0], bar, "{key}");
+
+            // Another row's change rebuilds the menu.
+            let mut more = rows(true, Some(1.0), "");
+            more.push(MenuItem::action("b", "Close"));
+            render(&host, id, &request(more));
+            assert_eq!(all::<gtk::Button>(&list()).len(), 3, "{key}");
+            assert_ne!(all::<gtk::Button>(&list())[0], buttons[0], "{key}");
+        }
     }
 
     fn renders_indicator_menu_and_toggle_updates() {

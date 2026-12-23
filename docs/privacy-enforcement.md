@@ -249,11 +249,41 @@ baseline image does not ship it either, and GNOME Settings hides the row
 when USBGuard is absent, so shipped behaviour matches the baseline; a
 default-on USB policy daemon would be a new security behaviour on every
 variant. `usb-protection` and `usb-protection-level` stay with
-gnome-settings-daemon's plugin for users who install USBGuard. Still to
-do: qualify that path once with usbguard sideloaded in the marlin-vm lane
-(lock-time policy), plus the retention gates (purge ages, restart
-persistence, Empty Trash) and a published-image rerun once `marlin:tuna`
-ships beta.4 or later. Unclassified virtual camera providers remain a
+gnome-settings-daemon's plugin for users who install USBGuard.
+
+The marlin-vm lifecycle leg covers that path in `V-USB-PROTECTION`
+(`scripts/lib/vm_usb_protection.py`). Its test layer installs Arch's
+`usbguard` without enabling it, and the gate fails if the shipped image
+carries the package. It runs the real daemon and hotplugs a USB disk from
+QEMU: admitted while locked with `usb-protection` off; with it on at
+`lockscreen`, the lock sets `InsertedDevicePolicy` to `block` and the disk
+stays unauthorized in the kernel; the unlock restores `apply-policy`, and the
+disk is admitted once plugged in again.
+
+What a user who installs USBGuard needs to know, from the
+[gsd 51.1](https://github.com/GNOME/gnome-settings-daemon/blob/51.1/plugins/usb-protection/gsd-usb-protection-manager.c)
+and USBGuard 1.1.4 sources:
+
+- Generate a policy (`usbguard generate-policy`) before starting the daemon:
+  the packaged empty rule set with `ImplicitPolicyTarget=block` blocks
+  devices already plugged in.
+- USBGuard's polkit actions `setParameter` and `appendRule` default to
+  `auth_admin`, and the plugin calls them without allowing interaction, so
+  they are refused until a polkit rule grants them. The gate installs one for
+  the `wheel` group.
+- The plugin does not find a daemon started after login; log in again.
+
+Known gap: the plugin reads `SessionIsLocked` from
+`org.gnome.SessionManager` to admit a keyboard, mouse or hub plugged in while
+locked, and to notify about blocked devices. gnome-session 51 serves it from
+logind's `LockedHint`; Tuna's session manager
+(`crates/compositor/src/session_manager.rs`) does not. With USBGuard installed, a
+keyboard plugged in while locked therefore stays blocked until the session
+is unlocked and it is plugged in again. The gate does not cover this.
+
+Still to do: `SessionIsLocked`, the `always` level, the retention gates
+(purge ages, restart persistence, Empty Trash) and a published-image rerun
+once `marlin:tuna` ships beta.4 or later. Unclassified virtual camera providers remain a
 recorded coverage gap; physical camera and privacy-screen hardware go to
 #1049.
 

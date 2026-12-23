@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for tuna-shell-blur.py: G-SHELL-BLUR-PART-STYLES' colours, and
-the judges of G-SHELL-BLUR-OSK, G-SHELL-BLUR-DIALOG and G-SHELL-BLUR-LOCK on
-synthetic captures, one-pixel stripes behind a keyboard of opaque keys,
-behind a modal dialog's vignette and card, and blurred on the lock screen."""
+the judges of G-SHELL-BLUR-OSK, G-SHELL-BLUR-DIALOG, G-SHELL-BLUR-SCREENSHOT
+and G-SHELL-BLUR-LOCK on synthetic captures, one-pixel stripes behind a
+keyboard of opaque keys, behind a modal dialog's vignette and card, behind the
+screenshot UI's panel, and blurred on the lock screen."""
 import importlib.util
 import re
 import unittest
@@ -198,6 +199,72 @@ class DialogBackdrop(unittest.TestCase):
 
     def test_a_card_too_light_for_white_text_fails(self):
         self.assertFalse(self.verdict(on=dialog_frame(True, card=150)))
+
+
+PANEL = [155, 13, 329, 168]
+
+
+def screenshot_frame(panel, shade=0.5, outside=None):
+    """The striped wallpaper under the selection's shade, with the
+    screenshot UI's panel, whose background is panel(shaded stripe) and
+    whose glyphs stay inside its 18px padding."""
+    x0, y0, w, h = PANEL
+    image = Image.new("L", (W, H))
+    for x in range(W):
+        for y in range(H):
+            shaded = shade * 255 * (x % 2)
+            if x0 <= x < x0 + w and y0 <= y < y0 + h:
+                glyph = x0 + 19 <= x < x0 + w - 19 and x % 8 < 4
+                value = 255 if glyph else panel(shaded)
+            else:
+                value = shaded if outside is None else outside
+            image.putpixel((x, y), round(value))
+    return image
+
+
+def screenshot_meta(shown=True, region=None):
+    layer = {"namespace": "tuna-screenshot-ui", "rect": SCREEN, "blur_region": region}
+    return {"layers": [layer] if shown else []}
+
+
+SHOT_ON = screenshot_frame(lambda _: tinted(64))
+SHOT_OFF = screenshot_frame(lambda _: TINT)
+
+
+class ScreenshotPanel(unittest.TestCase):
+    def verdict(self, on=SHOT_ON, off=SHOT_OFF, on_meta=None, off_meta=None):
+        return shell_blur.judge_screenshot(on_meta or screenshot_meta(),
+                                           off_meta or screenshot_meta(), on, off)[0]
+
+    def test_a_blurred_panel_that_turns_opaque_passes(self):
+        self.assertTrue(self.verdict())
+
+    def test_a_region_is_reported_but_decides_nothing(self):
+        meta = screenshot_meta(region=[PANEL])
+        ok, report, _ = shell_blur.judge_screenshot(meta, screenshot_meta(), SHOT_ON, SHOT_OFF)
+        self.assertTrue(ok)
+        self.assertEqual(report["regions"], [PANEL])
+
+    def test_stripes_seen_through_the_tint_fail(self):
+        for shade in (0.5, 1):
+            self.assertFalse(self.verdict(on=screenshot_frame(tinted, shade)))
+
+    def test_an_opaque_panel_in_both_captures_fails(self):
+        self.assertFalse(self.verdict(on=SHOT_OFF))
+
+    def test_a_panel_still_blurred_or_translucent_with_the_switch_off_fails(self):
+        self.assertFalse(self.verdict(off=SHOT_ON))
+        self.assertFalse(self.verdict(off=screenshot_frame(tinted)))
+
+    def test_a_missing_layer_in_either_capture_fails(self):
+        self.assertFalse(self.verdict(on_meta=screenshot_meta(shown=False)))
+        self.assertFalse(self.verdict(off_meta=screenshot_meta(shown=False)))
+
+    def test_a_scene_smooth_around_the_panel_fails(self):
+        self.assertFalse(self.verdict(on=screenshot_frame(lambda _: tinted(64), outside=64)))
+
+    def test_a_panel_too_light_for_white_text_fails(self):
+        self.assertFalse(self.verdict(on=screenshot_frame(lambda _: 150)))
 
 
 def lock_frame(brightness, blurred=True):

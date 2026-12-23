@@ -38,7 +38,36 @@ case "$1" in
                     printf 'script %s\nGREF pointer a11y done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
                 fi
+                # Shutdown failures, as run.sh reports them: a-b-c is record
+                # a (good, none, error or broken), marker b (done or stall)
+                # and the attempt c that has them (the others only stall).
+                if [[ "$TUNA_GREF_TEST_MODE" = shutdown-* ]]; then
+                    IFS=- read -r _ record marker on <<<"$TUNA_GREF_TEST_MODE"
+                    if [ "$attempt" = "$on" ]; then
+                        for arg in "$@"; do
+                            case "$arg" in *:/out:Z) json="${arg%:/out:Z}/pointer-a11y.json" ;; esac
+                        done
+                        case "$record" in
+                            good) printf '{"gnome_shell":"fake"}\n' >"$json" ;;
+                            error) printf '{"stage":"chooser","error":"fake boom"}\n' >"$json" ;;
+                            broken) printf '{"gnome_shell":\n' >"$json" ;;
+                        esac
+                        [ "$marker" != done ] || printf 'GREF pointer a11y done\n'
+                        printf 'gnome-shell session exit status: 139 (124 means timeout)\n'
+                        exit 139
+                    fi
+                    printf 'gnome-shell session exit status: 124 (124 means timeout)\n'
+                    exit 124
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = motion-shutdown ]; then
+                    printf 'GREF workspace motion done\n'
+                    printf 'gnome-shell session exit status: 139 (124 means timeout)\n'
+                    exit 139
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = swipe-error ]; then
+                    printf 'GREF overview showing stage=drag-next stack=show@overview.js:501 <- fake_caller@fake.js:7\n'
+                    # Only the failure summary can still show the line above.
+                    for _ in $(seq 200); do printf 'fake D-Bus noise\n'; done
                     for arg in "$@"; do
                         case "$arg" in
                             *:/out:Z) printf '{"stage":"drag-next","error":"fake swipe boom"}\n' >"${arg%:/out:Z}/workspace-swipe.json" ;;
@@ -172,8 +201,219 @@ check_failure_log success 'GREF workspace motion done' --workspace-swipe
 grep -Fq "capture incomplete (no 'GREF workspace swipe done')" "$TMP/success.stderr"
 check_failure_log swipe-error 'workspace-swipe.json: stage=drag-next error=fake swipe boom' --workspace-swipe
 check_annotation swipe-error 'workspace-swipe.js stage=drag-next: fake swipe boom'
+# What opened the overview reaches the summary, on the line that says it opened.
+grep -Fxq 'GREF overview showing stage=drag-next stack=show@overview.js:501 <- fake_caller@fake.js:7' \
+    "$TMP/swipe-error.stderr"
 # The container plays motion only for scripts run.sh lists.
 [ "$(grep -c 'workspace-swipe\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+
+# workspace-swipe.js itself, run against a fake GNOME: its imports become
+# arguments and sleeping advances the fake overview. Only the swipe is stubbed.
+cat >"$TMP/workspace-swipe-tests.mjs" <<'NODE'
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const source = readFileSync(process.argv[2], 'utf8')
+    .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
+
+// overview: the state GNOME starts in, and how many hide() calls it ignores.
+// stubs: functions of the script to replace.
+function load({overview: initial = {}, stubs = {}} = {}) {
+    const events = [], stderr = [], windows = [], handlers = new Map();
+    let active = 1, saved = null, stepsLeft = 0, nextHandler = 1;
+    const emit = name => [...handlers.values()].filter(h => h.name === name).forEach(h => h.callback());
+    const overview = {
+        visible: false, visibleTarget: false, animationInProgress: false, ignoredHides: 0, ...initial,
+        hide() {
+            events.push(this.animationInProgress ? 'hide-while-animating' : 'hide');
+            if (this.ignoredHides-- > 0 || !this.visibleTarget || this.animationInProgress)
+                return;
+            this.visibleTarget = false;
+            this.animationInProgress = true;
+            stepsLeft = 3;
+        },
+        show() {
+            this.visible = this.visibleTarget = this.animationInProgress = true;
+            stepsLeft = 3;
+            emit('showing');
+        },
+        connect(name, callback) {
+            handlers.set(nextHandler, {name, callback});
+            return nextHandler++;
+        },
+        disconnect: id => assert(handlers.delete(id), `handler ${id} is not connected`),
+    };
+    if (overview.animationInProgress)
+        stepsLeft = 3;
+    const sleep = async () => {
+        if (stepsLeft > 0 && --stepsLeft === 0) {
+            overview.animationInProgress = false;
+            if (!overview.visibleTarget) {
+                overview.visible = false;
+                emit('hidden');
+            }
+        }
+    };
+    const workspace = index => ({index: () => index, activate: () => (active = index)});
+    const device = type => {
+        events.push(type);
+        return {notify_absolute_motion: (_time, x, y) => events.push(`pointer ${x},${y}`)};
+    };
+    const fakes = {
+        Clutter: {
+            AnimationMode: {},
+            InputDeviceType: {KEYBOARD_DEVICE: 'keyboard', POINTER_DEVICE: 'pointer'},
+        },
+        Gio: {
+            _promisify() {},
+            SubprocessFlags: {NONE: 0},
+            SubprocessLauncher: class {
+                setenv() {}
+                spawnv() {
+                    events.push('client');
+                    const window = {
+                        workspace: 0,
+                        get_title: () => 'Lifecycle',
+                        get_workspace: () => workspace(window.workspace),
+                        change_workspace_by_index: index => (window.workspace = index),
+                    };
+                    windows.push(window);
+                    return {get_if_exited: () => false, force_exit: () => events.push('client-exit')};
+                }
+            },
+            Settings: class {
+                set_boolean(key, value) { events.push(`${key}=${value}`); }
+                get_boolean() { return true; }
+            },
+        },
+        GLib: {
+            getenv: () => null,
+            get_tmp_dir: () => '/fake',
+            get_monotonic_time: () => 0,
+            file_set_contents: (path, text) => {
+                if (path.endsWith('/workspace-swipe.json'))
+                    saved = JSON.parse(text);
+            },
+        },
+        Shell: {Screenshot: class {}},
+        Config: {PACKAGE_VERSION: 'fake'},
+        Main: {overview},
+        Scripting: {sleep, disableHelperAutoExit: async () => {}},
+        global: {
+            get_current_time: () => 0,
+            get_window_actors: () => windows.map(w => ({meta_window: w})),
+            workspace_manager: {
+                n_workspaces: 3,
+                get_active_workspace_index: () => active,
+                get_workspace_by_index: workspace,
+            },
+            stage: {context: {get_backend: () => ({get_default_seat: () => ({create_virtual_device: device})})}},
+        },
+        print: line => events.push(line),
+        printerr: line => stderr.push(line),
+        stubs,
+    };
+    const replaced = Object.keys(stubs).map(name => `${name} = stubs.${name};`).join('\n');
+    const script = new Function(...Object.keys(fakes),
+        `"use strict";\n${source}\n${replaced}\nreturn {run, closeOverview, startOnFirstWorkspace};`)(...Object.values(fakes));
+    return {script, overview, events, stderr, handlers, active: () => active, saved: () => saved,
+        hides: () => events.filter(e => e.startsWith('hide'))};
+}
+
+const OPEN = {visible: true, visibleTarget: true};
+const tests = {
+    async 'a closed overview is left alone'() {
+        const fake = load();
+        await fake.script.closeOverview('here');
+        assert.deepEqual(fake.hides(), []);
+    },
+    async 'hide() waits for a running animation, and for its own'() {
+        const fake = load({overview: {...OPEN, animationInProgress: true}});
+        await fake.script.closeOverview('here');
+        assert.deepEqual(fake.hides(), ['hide']);
+        assert.equal(fake.overview.visible, false);
+        assert.equal(fake.overview.animationInProgress, false);
+    },
+    async 'hide() is retried until the overview closes'() {
+        const fake = load({overview: {...OPEN, ignoredHides: 2}});
+        await fake.script.closeOverview('here');
+        assert.deepEqual(fake.hides(), ['hide', 'hide', 'hide']);
+        assert.equal(fake.overview.visible, false);
+    },
+    async 'an overview that stays open fails after three tries'() {
+        const fake = load({overview: {...OPEN, ignoredHides: Infinity}});
+        await assert.rejects(fake.script.closeOverview('here'), {message: 'here: the overview did not close ' +
+            '(overview_visible=true visibleTarget=true animationInProgress=false)'});
+        assert.equal(fake.hides().length, 3);
+    },
+    async 'no swipe starts over an open overview, whatever closeOverview says'() {
+        const fake = load({stubs: {closeOverview: async () => {}}});
+        await fake.script.run().catch(() => {});
+        fake.overview.show();
+        await assert.rejects(fake.script.startOnFirstWorkspace('here'), /the overview is open/);
+    },
+    async 'run() closes the overview at startup and again before each swipe'() {
+        const swipes = [];
+        const fake = load({overview: OPEN, stubs: {
+            recordSwipe: async ({name}) => {
+                assert.equal(fake.overview.visible, false, `${name}: overview open`);
+                assert.equal(fake.active(), 0, `${name}: not on the first workspace`);
+                swipes.push(name);
+                if (name === 'drag-next')
+                    (function fakeOpener() { fake.overview.show(); })();
+                return {name};
+            },
+        }});
+        await fake.script.run();
+        assert.deepEqual(swipes, ['drag-next', 'drag-back', 'flick-next']);
+        assert.deepEqual(fake.saved().swipes.map(s => s.name), swipes);
+        assert.equal(fake.saved().error, undefined);
+        assert.equal(fake.hides().length, 2);
+        assert(fake.events.includes('GREF workspace swipe done'));
+
+        // Anything the settings and devices set off precedes the first close.
+        assert.deepEqual(fake.events.filter(e => !e.startsWith('GREF')).slice(0, 5),
+            ['enable-hot-corners=false', 'keyboard', 'pointer', 'pointer 640,400', 'hide']);
+        assert(fake.events.indexOf('hide') < fake.events.indexOf('client'));
+
+        const showing = fake.stderr.filter(l => l.startsWith('GREF overview showing '));
+        assert.equal(showing.length, 1);
+        assert.match(showing[0], /^GREF overview showing stage=drag-next stack=.* <- .*fakeOpener/);
+        assert(!showing[0].includes('\n'));
+        assert.deepEqual(fake.stderr.filter(l => l.startsWith('GREF overview hidden ')),
+            ['GREF overview hidden stage=fixture', 'GREF overview hidden stage=drag-back']);
+        const fixtures = fake.stderr.filter(l => l.startsWith('GREF workspace swipe fixture: '));
+        assert.deepEqual(fixtures.map(l => l.match(/ at=(\S+)/)[1]),
+            ['first-close', 'client-0', 'client-1', 'second-moved', ...swipes]);
+        assert(fixtures[3].endsWith(' active=1 n_workspaces=3 window_workspaces=0,1 ' +
+            'overview_visible=false visibleTarget=false animationInProgress=false'), fixtures[3]);
+        // The line is printed before the overview is closed again.
+        assert.match(fixtures[5], / overview_visible=true /);
+        assert.equal(fake.handlers.size, 0);
+    },
+    async 'run() records the failure when the overview does not close'() {
+        const fake = load({overview: {...OPEN, ignoredHides: Infinity}, stubs: {
+            recordSwipe: () => assert.fail('swiped over an open overview'),
+        }});
+        await assert.rejects(fake.script.run(), /^Error: fixture: the overview did not close /);
+        assert.equal(fake.saved().stage, 'fixture');
+        assert.match(fake.saved().error, /^fixture: the overview did not close /);
+        assert(!fake.events.includes('GREF workspace swipe done'));
+        assert.equal(fake.handlers.size, 0);
+    },
+};
+let failed = 0;
+for (const [name, test] of Object.entries(tests)) {
+    try {
+        await test();
+    } catch (error) {
+        failed++;
+        console.error(`FAIL workspace-swipe.js: ${name}\n${error.stack}`);
+    }
+}
+process.exitCode = failed ? 1 : 0;
+NODE
+node "$TMP/workspace-swipe-tests.mjs" "$ROOT/tests/gnome-reference/workspace-swipe.js"
 
 # --swipe-motion likewise.
 mkdir -p "$TMP/swipe-motion"
@@ -201,6 +441,47 @@ rm -f "$TMP/success/attempts"
 check_failure_log success 'GREF workspace motion done' --pointer-a11y
 grep -Fq "capture incomplete (no 'GREF pointer a11y done')" "$TMP/success.stderr"
 [ "$(grep -c 'pointer-a11y\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+if grep -q '^::' "$TMP/pointer-a11y.stderr"; then
+    echo 'a clean pointer-a11y capture must not be annotated' >&2
+    exit 1
+fi
+
+# A complete pointer-a11y record outlives a GNOME Shell that fails while
+# shutting down: kept with one warning, from whichever attempt has it.
+for attempt in 1 2; do
+    mode="shutdown-good-done-$attempt"
+    mkdir -p "$TMP/$mode"
+    if ! TUNA_GREF_TEST_MODE="$mode" TUNA_GREF_TEST_DIR="$TMP/$mode" \
+        PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+            --pointer-a11y --out "$TMP/out-$mode" >"$TMP/$mode.stdout" 2>"$TMP/$mode.stderr"; then
+        echo "$mode: a complete record must be kept" >&2
+        exit 1
+    fi
+    [ "$(cat "$TMP/$mode/attempts")" = "$attempt" ]
+    [ "$(grep -c '^::' "$TMP/$mode.stderr")" = 1 ]
+    grep '^::warning title=GNOME 51 reference capture::' "$TMP/$mode.stderr" | grep -Fq 'session exit 139'
+    grep -Fxq "fake GNOME diagnostic from attempt $attempt" "$TMP/out-$mode/gnome-shell.log"
+done
+
+# Without the marker, or a readable record free of errors, it still fails.
+check_failure_log shutdown-none-done-1 'fake GNOME diagnostic from attempt 2' --pointer-a11y
+# The status is that of the attempt whose line is quoted.
+check_annotation shutdown-none-done-1 'pointer-a11y.js stage=unknown: GREF pointer a11y done (session exit 139)'
+check_failure_log shutdown-none-done-2 'GREF pointer a11y done' --pointer-a11y
+check_annotation shutdown-none-done-2 'pointer-a11y.js stage=unknown: GREF pointer a11y done (session exit 139)'
+check_failure_log shutdown-broken-done-2 'GREF pointer a11y done' --pointer-a11y
+check_failure_log shutdown-error-done-2 'GREF pointer a11y done' --pointer-a11y
+check_annotation shutdown-error-done-2 'pointer-a11y.js stage=chooser: fake boom (session exit 139)'
+check_failure_log shutdown-good-stall-2 'session exit status: 139' --pointer-a11y
+check_annotation shutdown-good-stall-2 'pointer-a11y.js stage=unknown: no GREF line (session exit 139)'
+# Every other mode fails on a non-zero exit, marker or not.
+check_failure_log motion-shutdown 'GREF workspace motion done'
+check_annotation motion-shutdown 'workspace-motion.js stage=unknown: GREF workspace motion done (session exit 139)'
+if grep -q '^::warning ' "$TMP"/shutdown-{none,broken,error}-*.stderr "$TMP/shutdown-good-stall-2.stderr" \
+    "$TMP/motion-shutdown.stderr"; then
+    echo 'a rejected capture must not be reported as kept' >&2
+    exit 1
+fi
 
 # --close-dialog runs its own script and needs its own marker.
 mkdir -p "$TMP/close-dialog"
@@ -316,6 +597,161 @@ grep -Fq 'calendar-tab' "$TMP/orca-missing.stderr"
 grep -Fq 'recording is incomplete' "$TMP/orca-missing.stderr"
 grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.stdout"
 grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.summary"
+
+# Tuna Desktop's side of the close-dialog pair (P-WM-11, #1035): the script's
+# own helpers against a stubbed xdotool and a compositor state file.
+cd_bin="$TMP/close-dialog-bin"
+mkdir -p "$cd_bin"
+cat >"$cd_bin/xdotool" <<'STUB'
+#!/usr/bin/env bash
+# Logs each call. Escape closes the overview on its CD_ESCAPE_WORKS-th press,
+# Super_L toggles it if CD_SUPER_WORKS=1, and the dialog's layer appears after
+# CD_DIALOG_MOVES pointer moves (0: never).
+set -eu
+printf '%s\n' "$*" >>"$CD_DIR/xdotool.log"
+edit() { jq "$1" "$TUNA_COMPOSITOR_STATE" >"$CD_DIR/state.tmp" && mv "$CD_DIR/state.tmp" "$TUNA_COMPOSITOR_STATE"; }
+count() { grep -c "^$1" "$CD_DIR/xdotool.log" || true; }
+case "$*" in
+    'key Escape') [ "$(count 'key Escape')" != "$CD_ESCAPE_WORKS" ] || edit '.overview_open = false' ;;
+    'key Super_L') [ "$CD_SUPER_WORKS" != 1 ] || edit '.overview_open |= not' ;;
+    mousemove*) [ "$(count mousemove)" != "$CD_DIALOG_MOVES" ] || edit '.layers += [{"namespace":"tuna-close-dialog"}]' ;;
+esac
+STUB
+printf '#!/bin/sh\nfor out; do :; done\necho frame >"$out"\n' >"$cd_bin/scrot"
+chmod +x "$cd_bin/xdotool" "$cd_bin/scrot"
+cat >"$cd_bin/run" <<'RUN'
+# Usage: run STATEMENTS, as scripts/tuna-parity-capture would after its setup.
+set -eu
+OUT="$CD_DIR/out" WID=7 HUNG_PID=""
+cleanup() {
+    if [ -n "$HUNG_PID" ]; then
+        kill -CONT "$HUNG_PID" 2>/dev/null || true
+        kill -KILL "$HUNG_PID" 2>/dev/null || true
+    fi
+    echo cleaned >"$CD_DIR/cleaned"
+}
+. "$CD_LIB"
+CLOSE_DIALOG_WAIT=${CD_WAIT:-20} CLOSE_DIALOG_KEY_WAIT=1 CLOSE_DIALOG_STARTUP_WAIT=1
+trap 'close_dialog_exit $?' EXIT
+eval "$1"
+RUN
+
+# Usage: close_dialog_case NAME EXPECTED_STATUS OVERVIEW_OPEN STATEMENTS
+# (CD_* from the environment).
+close_dialog_case() {
+    export CD_DIR="$TMP/cd-$1"
+    mkdir -p "$CD_DIR/out"
+    : >"$CD_DIR/xdotool.log"
+    if [ "$3" != none ]; then
+        printf '{"overview_open":%s,"focused_app_id":null,"focused_rect":null,"windows":%s,"layers":[]}\n' \
+            "$3" "${CD_WINDOWS:-[]}" >"$CD_DIR/out/compositor-state.json"
+    fi
+    for n in $(seq 70); do echo "nested line $n"; done >"$CD_DIR/out/nested.log"
+    got=0
+    CD_LIB="$ROOT/scripts/lib/tuna-parity-close-dialog.sh" \
+        CD_ESCAPE_WORKS="${CD_ESCAPE_WORKS:-1}" CD_SUPER_WORKS="${CD_SUPER_WORKS:-0}" \
+        CD_DIALOG_MOVES="${CD_DIALOG_MOVES:-0}" CD_WAIT="${CD_WAIT:-20}" \
+        TUNA_COMPOSITOR_STATE="$CD_DIR/out/compositor-state.json" \
+        GITHUB_ACTIONS="${CD_ACTIONS-true}" PATH="$cd_bin:$PATH" \
+        sh "$cd_bin/run" "$4" >"$CD_DIR/log" 2>&1 || got=$?
+    if [ "$got" != "$2" ]; then
+        echo "close-dialog $1: exit $got, expected $2" >&2
+        cat "$CD_DIR/log" >&2
+        exit 1
+    fi
+    [ -f "$CD_DIR/cleaned" ] || { echo "close-dialog $1: cleanup did not run" >&2; exit 1; }
+}
+keys() { grep '^key ' "$CD_DIR/xdotool.log" | sort | uniq -c | awk '{print $3 "=" $1}' | paste -sd' '; }
+expect() { [ "$1" = "$2" ] || { printf 'close-dialog: expected %s, got %s\n' "$2" "$1" >&2; exit 1; }; }
+
+# An Escape the overview misses is sent again, to the refocused window.
+CD_ESCAPE_WORKS=3 close_dialog_case retry 0 true close_dialog_close_overview
+expect "$(keys)" 'Escape=3'
+expect "$(grep -c '^windowfocus --sync 7' "$CD_DIR/xdotool.log")" 2
+# An overview that is already closed gets no key: Super would open it.
+close_dialog_case closed 0 false close_dialog_close_overview
+expect "$(keys)" ''
+# Super_L is the fallback, once.
+CD_ESCAPE_WORKS=0 CD_SUPER_WORKS=1 close_dialog_case super 0 true close_dialog_close_overview
+expect "$(keys)" 'Escape=4 Super_L=1'
+expect "$(jq .overview_open "$CD_DIR/out/compositor-state.json")" false
+
+# A failure prints the logs, the state and one annotation naming the cause,
+# last, and keeps its exit status.
+CD_ESCAPE_WORKS=0 close_dialog_case stuck 1 true \
+    'close_dialog_close_overview; echo "::error::from the app" >"$OUT/window-Hung.log"; close_dialog_fail "100% stuck"'
+cause='100% stuck (overview_open=true focused_app_id=null windows=0)'
+expect "$(tail -n 2 "$CD_DIR/log" | head -n 1)" "tuna-parity-capture: $cause"
+expect "$(grep '^::' "$CD_DIR/log")" "::error title=tuna-parity-capture::${cause/\%/%25}"
+grep -Fxq '  | nested line 11' "$CD_DIR/log"
+! grep -Fxq '  | nested line 10' "$CD_DIR/log" || exit 1
+grep -Fxq '  | ::error::from the app' "$CD_DIR/log"
+grep -Fq '"overview_open":true' "$CD_DIR/log"
+[ -s "$CD_DIR/out/close-dialog-failure.png" ]
+
+# Outside GitHub Actions the cause is the last line; no state is no obstacle.
+CD_ACTIONS='' close_dialog_case no-state 1 none close_dialog_close_overview
+expect "$(tail -n 1 "$CD_DIR/log")" 'tuna-parity-capture: the compositor never wrote its state (overview_open=unknown focused_app_id=unknown windows=unknown)'
+if grep -q '^::' "$CD_DIR/log"; then echo 'annotation outside GitHub Actions' >&2; exit 1; fi
+
+# A command that fails on its own is named by its step, with its status.
+close_dialog_case unexpected 3 false 'CLOSE_DIALOG_STEP="taking the frame"; (exit 3)'
+grep -Fq '::taking the frame failed with exit status 3 (' "$CD_DIR/log"
+
+# A Hung window whose process is gone fails at once, not after the bound.
+SECONDS=0
+close_dialog_case exited 1 false '(exit 9) & HUNG_PID=$!; close_dialog_wait_focus'
+[ "$SECONDS" -lt 10 ]
+grep -Fq "::the Hung window's process exited with status 9 before the window took focus (" "$CD_DIR/log"
+CD_WAIT=1 CD_WINDOWS='[{"app_id":"tuna-test-hung","rect":[1,2,3,4]}]' close_dialog_case unfocused 1 false \
+    'sleep 60 & HUNG_PID=$!; echo $! >"$CD_DIR/pid"; kill -STOP $!; close_dialog_wait_focus'
+grep -Fq '::the Hung window is mapped but never took focus (overview_open=false focused_app_id=null windows=1)' "$CD_DIR/log"
+# The stopped client is gone (or a zombie its new parent has yet to reap).
+state="$(sed 's/.*) //; s/ .*//' "/proc/$(cat "$CD_DIR/pid")/stat" 2>/dev/null || true)"
+case "$state" in ''|Z|X) ;; *) echo "the stopped client survived: $state" >&2; exit 1 ;; esac
+
+# The pointer keeps moving until the dialog appears, or the bound expires.
+CD_DIALOG_MOVES=5 close_dialog_case dialog 0 false 'close_dialog_provoke 100 200'
+expect "$(grep -c '^mousemove --window 7 1[0-9]* 200$' "$CD_DIR/xdotool.log")" 5
+CD_WAIT=2 close_dialog_case no-dialog 1 false 'close_dialog_provoke 100 200'
+grep -Fq '::no close dialog for the stopped window (' "$CD_DIR/log"
+
+# The script itself, failing before it has a session: nothing an earlier run
+# left passes for this one's, and the other modes leave the directory alone.
+stale_bin="$TMP/stale-bin"
+mkdir -p "$stale_bin"
+cat >"$stale_bin/mkdir" <<'STUB'
+#!/bin/sh
+# Fails for the private runtime directory, the script's first setup step.
+[ "$1" != -m ] || exit 4
+PATH="${PATH#*:}"
+exec mkdir "$@"
+STUB
+chmod +x "$stale_bin/mkdir"
+stale_files="24-close-dialog.json 24-close-dialog.png close-dialog-failure.png compositor-state.json nested.log window-Hung.log"
+# Usage: stale_run MODE: which stale files a failed run in MODE keeps.
+stale_run() {
+    stale_out="$TMP/stale$1"
+    mkdir -p "$stale_out"
+    for file in $stale_files; do echo stale >"$stale_out/$file"; done
+    got=0
+    TUNA_PARITY_PRIVATE_BUS=1 GITHUB_ACTIONS=true PATH="$stale_bin:$cd_bin:$PATH" \
+        "$ROOT/scripts/tuna-parity-capture" "$1" --out "$stale_out" >"$stale_out.stdout" 2>"$stale_out.stderr" || got=$?
+    expect "$got" 4
+    (cd "$stale_out" && grep -lx stale -- * || true) | paste -sd' '
+}
+expect "$(stale_run --close-dialog-only)" ''
+expect "$(grep '^::' "$TMP/stale--close-dialog-only.stderr")" \
+    '::error title=tuna-parity-capture::setting up the session failed with exit status 4 (overview_open=unknown focused_app_id=unknown windows=unknown)'
+# The failed run's own screenshot is the only frame left.
+expect "$(cd "$TMP/stale--close-dialog-only" && echo *)" close-dialog-failure.png
+expect "$(stale_run --workspace-insertion-only)" "$stale_files"
+
+# The script runs these, and only in its --close-dialog-only path.
+for call in close_dialog_close_overview close_dialog_wait_focus 'close_dialog_provoke '; do
+    [ "$(sed -n '/^if \[ "\$CLOSE_DIALOG_ONLY" = 1 \]; then$/,/^fi$/p' "$ROOT/scripts/tuna-parity-capture" | grep -c "^    $call")" = 1 ]
+    [ "$(grep -c "$call" "$ROOT/scripts/tuna-parity-capture")" = 1 ]
+done
 
 python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"

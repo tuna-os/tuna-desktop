@@ -2016,6 +2016,12 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         qmp.keys("ret")
     prove_unlock_wake(qmp, agent, evidence, record, password_unlock)
 
+    # USB protection at lock time with USBGuard sideloaded (#356). Only the
+    # source-built layer installs it; the published image must stay as shipped.
+    if not published:
+        from vm_usb_protection import run as prove_usb_protection
+        prove_usb_protection(qmp, agent, evidence, record, password_unlock, usb_bus_from_qtree)
+
     # The lock screen verifies through GDM's reauthentication channel in this
     # GDM session, as GNOME 51's does, so the login service's pam_faillock
     # counts and enforces lock-screen failures exactly as at GDM's login.

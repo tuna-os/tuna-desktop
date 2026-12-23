@@ -230,7 +230,7 @@ The environment is not the user's shell environment:
    lane (`scripts/tuna-gtk-shell-proof`; ports have gates like
    `G-TAILSCALE-INDICATOR` and `G-VALENT-QS` against a stand-in daemon),
    routed by `scripts/ci-select-lanes` and cited by its
-   `docs/parity-ledger.md` row. `--extensions-only` runs just the
+   `docs/parity/<ID>.md` row. `--extensions-only` runs just the
    extension gates.
 
 Before pushing:

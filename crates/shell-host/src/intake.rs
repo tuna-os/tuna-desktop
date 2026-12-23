@@ -28,6 +28,7 @@ use zbus::object_server::SignalEmitter;
 use crate::gtk_notifications::{
     AppLookup, AppOpener, GtkNotifications, GTK_NOTIFICATIONS_NAME, GTK_NOTIFICATIONS_PATH,
 };
+use crate::notification_image::image_hint;
 use crate::notifications::{
     Incoming, NotificationAction, NotificationCenter, NotificationError, Sound, Urgency,
 };
@@ -146,6 +147,10 @@ impl Notifications {
         hints: HashMap<String, zbus::OwnedVariant>,
         _expire_timeout: i32,
     ) -> u32 {
+        // Decoded and stored without the center's lock, which the shell
+        // paints under.
+        let icons = self.center.lock().ok().and_then(|c| c.icon_dir());
+        let picture = image_hint(&hints, icons.clone());
         // The source's notification policy (GNOME Settings) decides
         // whether it is filed at all, its banner and its sound.
         let incoming = Incoming {
@@ -160,14 +165,23 @@ impl Notifications {
             desktop_entry: string_hint(&hints, "desktop-entry"),
             sound: sound_hints(&hints),
             system_scope: system_scope_hint(&hints),
-            image: String::new(),
+            image: picture
+                .as_ref()
+                .map(|picture| picture.image.clone())
+                .unwrap_or_default(),
             gtk: None,
         };
+        drop(hints);
         let center = self.center.clone();
         let file = move || {
             center
                 .lock()
-                .map(|mut center| center.deliver(incoming))
+                .map(|mut center| {
+                    if let Some(picture) = &picture {
+                        picture.restore(icons);
+                    }
+                    center.deliver(incoming)
+                })
                 .unwrap_or(0) as u32
         };
         // The reply waits for the filing, so the sender's next call
@@ -649,6 +663,57 @@ mod tests {
         assert_eq!(string_hint(&hints, "desktop-entry"), "");
         assert!(sound_hints(&hints).is_empty());
         assert!(!system_scope_hint(&hints));
+    }
+
+    /// The image hints reach the card's image through `Notify`; a
+    /// replacement updates or clears it and its old file goes.
+    #[test]
+    fn notify_files_the_image_hint_and_a_replacement_updates_it() {
+        use zbus::Variant;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut center = NotificationCenter::new();
+        center.icon_dir_override = Some(dir.path().to_owned());
+        let daemon = Notifications {
+            center: Arc::new(Mutex::new(center)),
+            on_change: None,
+            deliver_in: None,
+        };
+        let notify = |replaces: u32, hints: &[(&str, Variant<'static>)]| {
+            let id = zbus::block_on(daemon.notify(
+                "Chat".into(),
+                replaces,
+                "chat-app".into(),
+                "Sender".into(),
+                "Hello".into(),
+                Vec::new(),
+                wrapped_hints(hints),
+                -1,
+            ));
+            let center = daemon.center.lock().unwrap();
+            let newest = center.history().back().unwrap();
+            assert_eq!(newest.id, u64::from(id));
+            (id, newest.image().to_owned())
+        };
+        let pixel = |v: u8| Variant::from((1i32, 1i32, 3i32, false, 8i32, 3i32, vec![v; 3]));
+        let files = || std::fs::read_dir(dir.path()).unwrap().count();
+
+        let (id, first) = notify(0, &[("image-data", pixel(1))]);
+        assert!(std::path::Path::new(&first).is_file());
+        assert_eq!(notify(id, &[("image-data", pixel(1))]), (id, first.clone()));
+        assert!(std::path::Path::new(&first).is_file(), "same picture");
+        let (_, second) = notify(id, &[("image-data", pixel(2))]);
+        assert_ne!(first, second);
+        assert_eq!(files(), 1, "the replaced picture is gone");
+        assert_eq!(
+            notify(id, &[("image-path", Variant::from("face-smile"))]).1,
+            "face-smile"
+        );
+        assert_eq!(files(), 0);
+        notify(id, &[("image-data", pixel(3))]);
+        assert_eq!(notify(id, &[]).1, "", "no hint clears it");
+        assert_eq!(files(), 0);
+        assert_eq!(notify(0, &[("image-data", Variant::U8(1))]).1, "");
     }
 
     /// Live stubs over a private session bus: a stub client speaks

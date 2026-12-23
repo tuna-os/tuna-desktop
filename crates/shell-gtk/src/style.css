@@ -2691,3 +2691,10 @@ popover.tuna-clipboard textview.clipboard-edit-view {
 .tuna-extension-submenu {
   margin-left: 18px;
 }
+/* Quick Settings' own subtitle size (.qs-subtitle). */
+.tuna-extension-subtitle {
+  font-size: 0.818em;
+}
+.tuna-extension-progress {
+  padding: 9px 12px;
+}

@@ -75,7 +75,8 @@ discussion, with no code).
   - a `[providers] disable=` key in `goa.conf`;
   - Kerberos password changes;
   - the Google Files feature switched off, because gvfs deprecated its
-    Google backend.
+    Google backend. [ADR 0017](../adr/0017-google-drive-gvfs-backend.md)
+    decides how Drive is to return.
 
   3.58.1 (April 2026) is the latest release; master has had only
   translations since.
@@ -267,7 +268,7 @@ No MSC attaches an outside key to a user. P2P Matrix
 - No Tuna code talks to GOA.
 - The Settings audit records Online Accounts as needing qualification
   ([gnome-settings-audit.md](../gnome-settings-audit.md), #362; parity row
-  P-ST-10 in [parity-ledger.md](../parity-ledger.md)).
+  [P-ST-10](../parity/P-ST-10.md)).
 
 **Extension API v1** (#1505, open; plan in
 [extension-ports.md](../extension-ports.md)) offers five capabilities:

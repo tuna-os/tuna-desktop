@@ -62,6 +62,8 @@ const KEY_STRUT_TOP: &str = "strut-top";
 const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_SELECTION_BORDER_SIZE: &str = "selection-border-size";
+const KEY_SELECTION_BORDER_RADIUS: &str = "selection-border-radius";
 const KEY_FOCUS_RING_WIDTH: &str = "focus-ring-width";
 const KEY_FOCUS_RING_ACTIVE_COLOR: &str = "focus-ring-active-color";
 const KEY_FOCUS_RING_INACTIVE_COLOR: &str = "focus-ring-inactive-color";
@@ -89,6 +91,10 @@ const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
 /// The fingers that scroll the strip sideways: `three`, `four` or
 /// `disabled` (#2028). Read only when the installed schema has it.
 const KEY_STRIP_SWIPE_FINGERS: &str = "strip-swipe-fingers";
+/// Multipliers of the strip swipe's travel and deceleration (#2028). Each
+/// is read only when the installed schema has it.
+const KEY_STRIP_SWIPE_SENSITIVITY: &str = "strip-swipe-sensitivity";
+const KEY_STRIP_SWIPE_FRICTION: &str = "strip-swipe-friction";
 /// GNOME's high-contrast switch, which the selection honours.
 const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const KEY_HIGH_CONTRAST: &str = "high-contrast";
@@ -152,17 +158,39 @@ impl From<&RawFocusRing> for crate::windows::FocusRing {
     }
 }
 
+/// `org.tuna.shell.strip selection-border-*` as read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RawSelectionStyle {
+    /// `selection-border-size`.
+    pub(crate) size: i32,
+    /// `selection-border-radius`.
+    pub(crate) radius: i32,
+}
+
+impl From<&RawSelectionStyle> for crate::windows::SelectionStyle {
+    fn from(raw: &RawSelectionStyle) -> Self {
+        Self::from_keys(raw.size, raw.radius)
+    }
+}
+
 /// `org.tuna.shell.strip` as read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RawStripSettings {
     /// `focus-indicator`'s nick.
     pub(crate) focus_indicator: String,
+    /// The `selection-border-*` keys; `None` when the schema lacks them.
+    pub(crate) selection_style: Option<RawSelectionStyle>,
     /// The `focus-ring-*` keys; `None` when the schema lacks them.
     pub(crate) focus_ring: Option<RawFocusRing>,
     /// `touchpad-swipe`'s nick; `None` when the schema lacks the key.
     pub(crate) touchpad_swipe: Option<String>,
     /// `strip-swipe-fingers`' nick; `None` when the schema lacks the key.
     pub(crate) strip_swipe_fingers: Option<String>,
+    /// `strip-swipe-sensitivity`, within its range; `None` when the schema
+    /// lacks the key or the value is not finite.
+    pub(crate) strip_swipe_sensitivity: Option<f64>,
+    /// `strip-swipe-friction`, likewise.
+    pub(crate) strip_swipe_friction: Option<f64>,
     /// `open-window-position`'s nick; `None` when the schema lacks the key.
     pub(crate) open_window_position: Option<String>,
     /// `center-focused-column`'s nick; `None` when the schema lacks it.
@@ -546,6 +574,12 @@ impl Shared {
     }
 }
 
+/// A strip swipe multiplier within the range its key allows; `None`, the
+/// default, for a value that is not finite.
+fn swipe_multiplier(value: f64) -> Option<f64> {
+    value.is_finite().then(|| value.clamp(0.1, 10.0))
+}
+
 fn schema_matches(schema: &gio::SettingsSchema, keys: &[(&str, &str)]) -> bool {
     keys.iter().all(|(key, signature)| {
         schema.has_key(key) && schema.key(key).value_type().as_str() == *signature
@@ -609,12 +643,18 @@ struct GioReader {
     layout: Option<gio::Settings>,
     /// `org.tuna.shell.strip`, when installed with `focus-indicator`.
     strip: Option<gio::Settings>,
+    /// Whether `strip` has the `selection-border-*` keys (integers).
+    selection_style: bool,
     /// Whether `strip` has the `focus-ring-*` keys (an integer, strings).
     focus_ring: bool,
     /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
     touchpad_swipe: bool,
     /// Whether `strip` has `strip-swipe-fingers` (an enum).
     strip_swipe_fingers: bool,
+    /// Whether `strip` has `strip-swipe-sensitivity` (a double).
+    strip_swipe_sensitivity: bool,
+    /// Whether `strip` has `strip-swipe-friction` (a double).
+    strip_swipe_friction: bool,
     /// Whether `strip` has `open-window-position` (an enum, read as its nick).
     open_position: bool,
     /// Whether `strip` has `center-focused-column` (an enum).
@@ -774,6 +814,16 @@ impl GioReader {
         self.strip = strip
             .filter(|schema| schema_matches(schema, &[(KEY_FOCUS_INDICATOR, "s")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
+        self.selection_style = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_SELECTION_BORDER_SIZE, "i"),
+                        (KEY_SELECTION_BORDER_RADIUS, "i"),
+                    ],
+                )
+            });
         self.focus_ring = self.strip.is_some()
             && strip.is_some_and(|schema| {
                 schema_matches(
@@ -791,6 +841,13 @@ impl GioReader {
         self.strip_swipe_fingers = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_STRIP_SWIPE_FINGERS, "s")]));
+        self.strip_swipe_sensitivity = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(schema, &[(KEY_STRIP_SWIPE_SENSITIVITY, "d")])
+            });
+        self.strip_swipe_friction = self.strip.is_some()
+            && strip
+                .is_some_and(|schema| schema_matches(schema, &[(KEY_STRIP_SWIPE_FRICTION, "d")]));
         self.open_position = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_OPEN_WINDOW_POSITION, "s")]));
@@ -878,9 +935,12 @@ impl GioReader {
             wayland,
             layout: None,
             strip: None,
+            selection_style: false,
             focus_ring: false,
             touchpad_swipe: false,
             strip_swipe_fingers: false,
+            strip_swipe_sensitivity: false,
+            strip_swipe_friction: false,
             open_position: false,
             strip_centering: false,
             strip_gaps: false,
@@ -929,6 +989,16 @@ impl NativeReader for GioReader {
                 strip
                     .set_string(KEY_STRIP_SWIPE_FINGERS, "four")
                     .expect("set the strip-swipe-fingers fixture");
+            }
+            if self.strip_swipe_sensitivity {
+                strip
+                    .set_double(KEY_STRIP_SWIPE_SENSITIVITY, 2.0)
+                    .expect("set the strip-swipe-sensitivity fixture");
+            }
+            if self.strip_swipe_friction {
+                strip
+                    .set_double(KEY_STRIP_SWIPE_FRICTION, 4.0)
+                    .expect("set the strip-swipe-friction fixture");
             }
             if self.strip_default_width {
                 strip
@@ -1016,6 +1086,15 @@ impl NativeReader for GioReader {
                     .value(KEY_FOCUS_INDICATOR)
                     .get::<String>()
                     .ok_or_else(error)?,
+                selection_style: if self.selection_style {
+                    let pixels = |key| strip.value(key).get::<i32>().ok_or_else(error);
+                    Some(RawSelectionStyle {
+                        size: pixels(KEY_SELECTION_BORDER_SIZE)?,
+                        radius: pixels(KEY_SELECTION_BORDER_RADIUS)?,
+                    })
+                } else {
+                    None
+                },
                 focus_ring: if self.focus_ring {
                     let color = |key| strip.value(key).get::<String>().ok_or_else(error);
                     Some(RawFocusRing {
@@ -1047,6 +1126,18 @@ impl NativeReader for GioReader {
                             .get::<String>()
                             .ok_or_else(error)?,
                     )
+                } else {
+                    None
+                },
+                strip_swipe_sensitivity: if self.strip_swipe_sensitivity {
+                    let value = strip.value(KEY_STRIP_SWIPE_SENSITIVITY).get::<f64>();
+                    swipe_multiplier(value.ok_or_else(error)?)
+                } else {
+                    None
+                },
+                strip_swipe_friction: if self.strip_swipe_friction {
+                    let value = strip.value(KEY_STRIP_SWIPE_FRICTION).get::<f64>();
+                    swipe_multiplier(value.ok_or_else(error)?)
                 } else {
                     None
                 },
@@ -1322,6 +1413,8 @@ mod tests {
         <value nick='disabled' value='2'/>\
         </enum><schema id='org.tuna.shell.strip' path='/tuna/strip-proof/'>\
         <key name='strip-swipe-fingers' enum='org.tuna.shell.StripSwipeFingers'><default>'three'</default></key>\
+        <key name='strip-swipe-sensitivity' type='d'><range min='0.1' max='10.0'/><default>1.0</default></key>\
+        <key name='strip-swipe-friction' type='d'><range min='0.1' max='10.0'/><default>1.0</default></key>\
         <key name='focus-indicator' type='s'><default>'follow'</default></key>\
         <key name='open-window-position' enum='org.tuna.shell.OpenWindowPosition'><default>'right'</default></key>\
         <key name='center-focused-column' enum='org.tuna.shell.CenterFocusedColumn'><default>'never'</default></key>\
@@ -1496,6 +1589,11 @@ mod tests {
             strip.strip_swipe_fingers.clone()
         };
         assert_eq!(fingers(&first).as_deref(), Some("three"));
+        let tuning = |read: &RawWmPreferences| {
+            let strip = read.strip.as_ref()?;
+            Some((strip.strip_swipe_sensitivity?, strip.strip_swipe_friction?))
+        };
+        assert_eq!(tuning(&first), Some((1.0, 1.0)));
 
         let source = glib::idle_source_new(
             Some("tuna-wm-preferences-open-position-watch-proof"),
@@ -1560,6 +1658,7 @@ mod tests {
             Some(0.25)
         );
         assert_eq!(fingers(&changed).as_deref(), Some("four"));
+        assert_eq!(tuning(&changed), Some((2.0, 4.0)));
         retire(&reader);
     }
 
@@ -1567,8 +1666,10 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 23] = [
+        const CHANGES: [(&str, &str); 27] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
+            (KEY_SELECTION_BORDER_SIZE, "14"),
+            (KEY_SELECTION_BORDER_RADIUS, "0"),
             (KEY_FOCUS_RING_WIDTH, "8"),
             (KEY_FOCUS_RING_ACTIVE_COLOR, "'#ff0000'"),
             (KEY_FOCUS_RING_INACTIVE_COLOR, "'#00ff00'"),
@@ -1586,6 +1687,8 @@ mod tests {
             (KEY_OPEN_WINDOW_POSITION, "'left'"),
             (KEY_TOUCHPAD_SWIPE, "'gnome'"),
             (KEY_STRIP_SWIPE_FINGERS, "'four'"),
+            (KEY_STRIP_SWIPE_SENSITIVITY, "2.0"),
+            (KEY_STRIP_SWIPE_FRICTION, "4.0"),
             (KEY_ANIMATION_TIME, "0.1"),
             (KEY_WORKSPACE_SWITCH_ANIMATION, "'spring'"),
             (KEY_VIEW_MOVEMENT_ANIMATION, "'off'"),
@@ -1639,6 +1742,16 @@ mod tests {
             before = after;
         }
         let last = before.unwrap();
+        // The selection's size and radius each read their own key.
+        assert_eq!(
+            last.selection_style
+                .as_ref()
+                .map(crate::windows::SelectionStyle::from),
+            Some(crate::windows::SelectionStyle {
+                size: 14,
+                radius: 0,
+            })
+        );
         // Each part of the ring reads its own key.
         assert_eq!(
             last.focus_ring
@@ -2080,6 +2193,43 @@ mod tests {
         for (nick, count) in [("three", Some(3)), ("four", Some(4)), ("disabled", None)] {
             settings.set_string(KEY_STRIP_SWIPE_FINGERS, nick).unwrap();
             assert_eq!(StripSwipeFingers::from_nick(nick).count(), count);
+        }
+    }
+
+    #[test]
+    fn ship_schema_keeps_niris_strip_swipe_tuning_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        compile(dir.path(), xml);
+        let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = schemas.lookup(STRIP_SCHEMA, false).unwrap();
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        for key in [KEY_STRIP_SWIPE_SENSITIVITY, KEY_STRIP_SWIPE_FRICTION] {
+            assert!(schema_matches(&schema, &[(key, "d")]), "{key}");
+            assert_eq!(settings.double(key), 1.0, "{key}");
+            for (value, allowed) in [(0.1, true), (10.0, true), (0.05, false), (10.5, false)] {
+                let value = value.to_variant();
+                assert_eq!(
+                    schema.key(key).range_check(&value),
+                    allowed,
+                    "{key} {value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strip_swipe_multipliers_are_finite_and_in_range() {
+        for (value, read) in [
+            (1.0, Some(1.0)),
+            (0.0, Some(0.1)),
+            (-3.0, Some(0.1)),
+            (50.0, Some(10.0)),
+            (f64::NAN, None),
+            (f64::INFINITY, None),
+        ] {
+            assert_eq!(swipe_multiplier(value), read, "{value}");
         }
     }
 
