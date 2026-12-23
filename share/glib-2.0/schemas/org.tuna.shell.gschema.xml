@@ -514,18 +514,14 @@
     <key name="focus-column-left" type="as">
       <default>[
         '&lt;Super&gt;Left',
-        '&lt;Super&gt;comma',
-        '&lt;Super&gt;&lt;Alt&gt;Left',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Left'
+        '&lt;Super&gt;comma'
       ]</default>
       <summary>Focus the column on the left</summary>
     </key>
     <key name="focus-column-right" type="as">
       <default>[
         '&lt;Super&gt;Right',
-        '&lt;Super&gt;period',
-        '&lt;Super&gt;&lt;Alt&gt;Right',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Right'
+        '&lt;Super&gt;period'
       ]</default>
       <summary>Focus the column on the right</summary>
     </key>
@@ -566,9 +562,7 @@
         '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Left',
         '&lt;Super&gt;&lt;Shift&gt;comma',
         '&lt;Super&gt;&lt;Control&gt;comma',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;comma',
-        '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Left',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Left'
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;comma'
       ]</default>
       <summary>Move the column left</summary>
     </key>
@@ -579,9 +573,7 @@
         '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Right',
         '&lt;Super&gt;&lt;Shift&gt;period',
         '&lt;Super&gt;&lt;Control&gt;period',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;period',
-        '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Right',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Right'
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;period'
       ]</default>
       <summary>Move the column right</summary>
     </key>
@@ -600,6 +592,14 @@
     <key name="move-column-to-workspace-down" type="as">
       <default>['&lt;Super&gt;&lt;Control&gt;Page_Down']</default>
       <summary>Move the column to the next workspace</summary>
+    </key>
+    <key name="move-workspace-up" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;Page_Up']</default>
+      <summary>Move the workspace up</summary>
+    </key>
+    <key name="move-workspace-down" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;Page_Down']</default>
+      <summary>Move the workspace down</summary>
     </key>
     <key name="move-window-up" type="as">
       <default>[

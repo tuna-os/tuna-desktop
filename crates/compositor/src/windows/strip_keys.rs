@@ -25,6 +25,7 @@ pub(super) enum StripAction {
     MoveColumn(i32),
     MoveColumnEnd(i32),
     MoveColumnToWorkspace(i32),
+    MoveWorkspace(i32),
     MoveWindow(i32),
     Drift(i32),
     ConsumeOrExpel(i32),
@@ -64,28 +65,18 @@ impl StripAction {
 
 /// Every key of `org.tuna.shell.strip.keybindings`, with the schema's
 /// default for a session without it.
-const KEYS: [(&str, StripAction, &[&str]); 43] = {
+const KEYS: [(&str, StripAction, &[&str]); 45] = {
     use StripAction as A;
     [
         (
             "focus-column-left",
             A::FocusColumn(-1),
-            &[
-                "<Super>Left",
-                "<Super>comma",
-                "<Super><Alt>Left",
-                "<Super><Control><Alt>Left",
-            ],
+            &["<Super>Left", "<Super>comma"],
         ),
         (
             "focus-column-right",
             A::FocusColumn(1),
-            &[
-                "<Super>Right",
-                "<Super>period",
-                "<Super><Alt>Right",
-                "<Super><Control><Alt>Right",
-            ],
+            &["<Super>Right", "<Super>period"],
         ),
         (
             "focus-column-first",
@@ -117,8 +108,6 @@ const KEYS: [(&str, StripAction, &[&str]); 43] = {
                 "<Super><Shift>comma",
                 "<Super><Control>comma",
                 "<Super><Control><Shift>comma",
-                "<Super><Shift><Alt>Left",
-                "<Super><Control><Shift><Alt>Left",
             ],
         ),
         (
@@ -131,8 +120,6 @@ const KEYS: [(&str, StripAction, &[&str]); 43] = {
                 "<Super><Shift>period",
                 "<Super><Control>period",
                 "<Super><Control><Shift>period",
-                "<Super><Shift><Alt>Right",
-                "<Super><Control><Shift><Alt>Right",
             ],
         ),
         (
@@ -154,6 +141,16 @@ const KEYS: [(&str, StripAction, &[&str]); 43] = {
             "move-column-to-workspace-down",
             A::MoveColumnToWorkspace(1),
             &["<Super><Control>Page_Down"],
+        ),
+        (
+            "move-workspace-up",
+            A::MoveWorkspace(-1),
+            &["<Super><Shift>Page_Up"],
+        ),
+        (
+            "move-workspace-down",
+            A::MoveWorkspace(1),
+            &["<Super><Shift>Page_Down"],
         ),
         (
             "move-window-up",
