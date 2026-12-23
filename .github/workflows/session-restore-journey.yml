@@ -1,0 +1,86 @@
+name: Installed session-restore journey
+
+# Installs one digest-pinned ghcr.io/tuna-os/marlin image in a KVM guest and
+# runs scripts/tuna-corral-journey --session-restore on it: logout, reboot,
+# negative control and the shutdown order (P-SY-08, #1632). By hand only; it
+# gates and publishes nothing. See docs/corral-journey.md.
+on:
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: 'sha256 digest of ghcr.io/tuna-os/marlin to test (empty: newest marlin:tuna)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: session-restore-journey-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  session-restore:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 135
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # The source of the signed release scripts/lib/corral_qemu.py pins.
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: tuna-os/corral
+          ref: 488f2b6b255a8c86a093353db817396944788462
+          path: corral-source
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: corral-source/go.mod
+      - uses: sigstore/cosign-installer@v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Install the disk builder, QEMU and the browser; require KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/share/swift
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends podman skopeo qemu-system-x86 qemu-utils ovmf openssh-client python3-venv
+          sudo modprobe loop
+          sudo chmod a+rw /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+          python3 -m venv "$RUNNER_TEMP/journey"
+          "$RUNNER_TEMP/journey/bin/pip" install playwright==1.61.0 pillow==13.0.0
+          "$RUNNER_TEMP/journey/bin/python" -m playwright install --with-deps chromium
+      - name: Resolve the image under test to one digest
+        id: image
+        env:
+          REQUESTED_DIGEST: ${{ inputs.digest }}
+        run: |
+          if [ -n "$REQUESTED_DIGEST" ]; then
+            digest="sha256:${REQUESTED_DIGEST#sha256:}"
+          else
+            digest=$(skopeo inspect --format '{{.Digest}}' docker://ghcr.io/tuna-os/marlin:tuna)
+          fi
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "not a sha256 digest" >&2; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Log out, reboot and restore on the installed image
+        timeout-minutes: 105
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          GOMAXPROCS: "2"
+          GOFLAGS: -p=2
+        run: |
+          "$RUNNER_TEMP/journey/bin/python" scripts/tuna-corral-journey --backend qemu --session-restore \
+            --image "ghcr.io/tuna-os/marlin@$DIGEST" --vm "tuna-q-variant-$GITHUB_RUN_ID" \
+            --corral-source "$GITHUB_WORKSPACE/corral-source" --out "$RUNNER_TEMP/session-restore-evidence"
+      - name: Summarize the steps and the shutdown order
+        if: always()
+        run: python3 scripts/lib/corral_session_restore_summary.py "$RUNNER_TEMP/session-restore-evidence/manifest.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: session-restore-journey
+          path: ${{ runner.temp }}/session-restore-evidence/
+          if-no-files-found: error
+          retention-days: 30

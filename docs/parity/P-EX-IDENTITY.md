@@ -4,14 +4,16 @@
 
 **Status:** partial
 
-**Owner:** Remains: interactive SAS verification, choosing among several Matrix accounts, the `.deb` packaging route and the exit test with two VMs and two accounts. Owner: services; tracked in [#1547](https://github.com/tuna-os/tuna-desktop/issues/1547)
+**Owner:** Remains: interactive SAS verification, the `.deb` packaging route and the exit test with two VMs and two accounts. Owner: services; tracked in [#1547](https://github.com/tuna-os/tuna-desktop/issues/1547)
 
 **Tests:**
 
 - proof:G-IDENTITY-DEVICE-SIGNED
 - proof:G-IDENTITY-TAMPER
+- proof:G-IDENTITY-ACCOUNT
 - cargo:the_daemon_signs_the_binding_with_the_p2panda_and_device_keys
 - cargo:a_peers_daemon_refuses_a_binding_tampered_with_on_the_server
+- cargo:the_chosen_account_is_bound_and_survives_a_restart
 - cargo:identity1_binds_one_key_to_the_goa_matrix_account_and_follows_it
 - cargo:a_second_machine_restores_the_backed_up_key_instead_of_making_one
 - cargo:two_accounts_publish_and_verify_peer_bindings_across_sas

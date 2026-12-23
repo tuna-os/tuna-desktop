@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Emulated drawing tablet for tuna-drm-smoke's D-TABLET (P-IN-05, #344).
+"""Emulated drawing tablet for tuna-drm-smoke's D-TABLET (P-IN-05, #344)
+and tuna-hotplug-stress's H-TABLET-CYCLE (#1262).
+
+Usage: tuna-uinput-tablet.py [cintiq-22hd|intuos-pro-m]
 
 Creates, through uinput, what the kernel's wacom driver creates for a
 Wacom Cintiq 22HD (056a:00fa, DTK-2200; wacom_wac.c WACOM_22HD): a "Pen"
@@ -8,6 +11,11 @@ serial and two stylus buttons) and a "Pad" device (18 buttons, two touch
 strips in two mode groups) sharing one physical path, so libinput groups
 them and libwacom knows the model (display-integrated, with the layout
 diagram that drives the pad OSD). Plus a plain keyboard.
+
+`intuos-pro-m` is instead the "Pen" alone of a Wacom Intuos Pro M
+(056a:0357, PTH-660; wacom_wac.c INTUOSP2): an external tablet, so its
+switch-monitor also stops at the span of all monitors, which a
+display-integrated one skips.
 
 Runs as root (uinput) and reads one command per line on stdin, replying
 "ok" or "error ..." per line, so the shell driver stays in lockstep:
@@ -27,16 +35,22 @@ Runs as root (uinput) and reads one command per line on stdin, replying
 import sys
 import threading
 import time
+from collections import namedtuple
 
 from evdev import AbsInfo, UInput, ecodes as e
 
-VENDOR, PRODUCT = 0x056A, 0x00FA
+VENDOR = 0x056A
 PHYS = "usb-0000:00:14.0-9/input0"
-# The kernel driver's ranges for this model (wacom_wac.c WACOM_22HD):
-# 200 units per mm on 477 x 269 mm, 2048 pressure levels.
-MAX_X, MAX_Y = 95440, 53860
+# The kernel driver's ranges for each model (wacom_wac.c), at 200 units
+# per mm. `display`: the pen is on a screen, and the model has a pad here.
+Model = namedtuple("Model", "name product max_x max_y max_pressure display")
+MODELS = {
+    # 477 x 269 mm, 2048 pressure levels.
+    "cintiq-22hd": Model("Wacom Cintiq 22HD", 0x00FA, 95440, 53860, 2047, True),
+    # 224 x 148 mm, 8192 pressure levels.
+    "intuos-pro-m": Model("Wacom Intuos Pro M", 0x0357, 44800, 29600, 8191, False),
+}
 RES = 200
-MAX_PRESSURE = 2047
 # wacom_setup_numbered_buttons(18), libwacom's default codes in order.
 PAD_BUTTONS = [e.BTN_0 + n for n in range(10)] + [
     e.BTN_A, e.BTN_B, e.BTN_C, e.BTN_X, e.BTN_Y, e.BTN_Z, e.BTN_BASE, e.BTN_BASE2,
@@ -50,7 +64,7 @@ REPORT_INTERVAL = 0.01
 JITTER = 8
 
 
-def pen_device():
+def pen_device(model):
     return UInput(
         {
             e.EV_KEY: [
@@ -61,9 +75,9 @@ def pen_device():
                 e.BTN_STYLUS2,
             ],
             e.EV_ABS: [
-                (e.ABS_X, AbsInfo(0, 0, MAX_X, 4, 0, RES)),
-                (e.ABS_Y, AbsInfo(0, 0, MAX_Y, 4, 0, RES)),
-                (e.ABS_PRESSURE, AbsInfo(0, 0, MAX_PRESSURE, 0, 0, 0)),
+                (e.ABS_X, AbsInfo(0, 0, model.max_x, 4, 0, RES)),
+                (e.ABS_Y, AbsInfo(0, 0, model.max_y, 4, 0, RES)),
+                (e.ABS_PRESSURE, AbsInfo(0, 0, model.max_pressure, 0, 0, 0)),
                 (e.ABS_DISTANCE, AbsInfo(0, 0, 63, 0, 0, 0)),
                 (e.ABS_TILT_X, AbsInfo(0, -64, 63, 0, 0, 57)),
                 (e.ABS_TILT_Y, AbsInfo(0, -64, 63, 0, 0, 57)),
@@ -71,17 +85,17 @@ def pen_device():
             ],
             e.EV_MSC: [e.MSC_SERIAL],
         },
-        name="Wacom Cintiq 22HD Pen",
+        name=f"{model.name} Pen",
         vendor=VENDOR,
-        product=PRODUCT,
+        product=model.product,
         version=0x110,
         bustype=e.BUS_USB,
         phys=PHYS,
-        input_props=[e.INPUT_PROP_DIRECT],
+        input_props=[e.INPUT_PROP_DIRECT] if model.display else [],
     )
 
 
-def pad_device():
+def pad_device(model):
     return UInput(
         {
             e.EV_KEY: PAD_BUTTONS + [e.BTN_STYLUS],
@@ -93,9 +107,9 @@ def pad_device():
                 (e.ABS_MISC, AbsInfo(0, 0, 0xFFFFFFF, 0, 0, 0)),
             ],
         },
-        name="Wacom Cintiq 22HD Pad",
+        name=f"{model.name} Pad",
         vendor=VENDOR,
-        product=PRODUCT,
+        product=model.product,
         version=0x110,
         bustype=e.BUS_USB,
         phys=PHYS,
@@ -108,7 +122,8 @@ def keyboard_device():
 
 
 class Tablet:
-    def __init__(self):
+    def __init__(self, model):
+        self.model = model
         self.keyboard = keyboard_device()
         # Commands and the in-proximity report stream write in turn.
         self.lock = threading.Lock()
@@ -128,13 +143,14 @@ class Tablet:
                     self.pen_frame([])
 
     def plug(self):
-        self.pen = pen_device()
-        self.pad = pad_device()
+        self.pen = pen_device(self.model)
+        self.pad = pad_device(self.model) if self.model.display else None
         self.tool = None
 
     def unplug(self):
         self.pen.close()
-        self.pad.close()
+        if self.pad:
+            self.pad.close()
         self.tool = None
 
     def pen_frame(self, events):
@@ -167,11 +183,11 @@ class Tablet:
             )
 
     def move(self, x, y, pressure, tilt_x=0, tilt_y=0, distance=10):
-        x = round(float(x) * MAX_X)
+        x = round(float(x) * self.model.max_x)
         axes = [
             (e.EV_ABS, e.ABS_X, x),
-            (e.EV_ABS, e.ABS_Y, round(float(y) * MAX_Y)),
-            (e.EV_ABS, e.ABS_PRESSURE, round(float(pressure) * MAX_PRESSURE)),
+            (e.EV_ABS, e.ABS_Y, round(float(y) * self.model.max_y)),
+            (e.EV_ABS, e.ABS_PRESSURE, round(float(pressure) * self.model.max_pressure)),
             (e.EV_ABS, e.ABS_TILT_X, int(tilt_x)),
             (e.EV_ABS, e.ABS_TILT_Y, int(tilt_y)),
             (e.EV_ABS, e.ABS_DISTANCE, int(distance)),
@@ -226,7 +242,7 @@ class Tablet:
 
 
 def main():
-    tablet = Tablet()
+    tablet = Tablet(MODELS[sys.argv[1] if len(sys.argv) > 1 else "cintiq-22hd"])
     print("ready", flush=True)
     for line in sys.stdin:
         words = line.split()

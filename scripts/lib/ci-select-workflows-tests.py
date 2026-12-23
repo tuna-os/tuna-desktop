@@ -69,6 +69,12 @@ class Selection(unittest.TestCase):
         self.assertEqual(m.select(["site/index.html"]), ["ratchet", "site"])
         self.assertEqual(m.select(["scripts/tuna-vm-perf"]), ["ratchet", "perf-baseline", "corral-tools"])
         self.assertIn("bench", m.select(["scripts/lib/bench_parity.py"]))
+        # The journey's QEMU backend (#1632) runs test_corral_qemu.py.
+        for path in ("scripts/lib/corral_qemu.py", "scripts/lib/corral_qemu_disk.go",
+                     "scripts/tests/test_corral_qemu.py", "scripts/lib/vm_firstboot_diagnosis.py",
+                     ".github/workflows/session-restore-journey.yml"):
+            with self.subTest(path=path):
+                self.assertIn("corral-tools", m.select([path]))
         self.assertIn("actions-security", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select([".github/workflows/fuzz.yml"]))
 

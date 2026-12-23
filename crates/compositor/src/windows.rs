@@ -209,6 +209,17 @@ enum OpenRule {
     Done,
 }
 
+/// A window whose `window-rules` are not settled yet (#2007).
+#[derive(Debug, Clone, Copy, Default)]
+struct Opening {
+    /// Its first commit is made: its app id and title are final.
+    committed: bool,
+    /// Its rule, as it was named so far, gave its column the full width.
+    rule_full: bool,
+    /// Its client or the user asked for the full width, which no rule undoes.
+    asked_full: bool,
+}
+
 /// How long after a window was sent to its named workspace the activations
 /// it asks for still belong to its launch: an app that is already running
 /// makes the token for its new window once it has opened it.
@@ -1240,6 +1251,10 @@ pub struct WindowManager {
     background: crate::background_menu::Gestures,
     /// The active workspace at the last reconcile.
     last_active_workspace: Option<u32>,
+    /// The workspace last switched away from (niri
+    /// `focus-workspace-previous`), renumbered with it; `None` once it is
+    /// removed.
+    departed_workspace: Option<u32>,
     /// The Alt-Tab switcher: its chords, session and drive events.
     switcher: switcher::Switcher,
     /// Shift, Ctrl, Alt and Super holds (see [`modifiers`]).
@@ -1328,9 +1343,10 @@ pub struct WindowManager {
     strip_default_width: f64,
     /// Per-app rules for columns opened from now on (#2007).
     window_rules: WindowRules,
-    /// Windows mapped before their first commit, whose app id and title
-    /// may still be on their way ([`Self::settle_window_rule`]).
-    uncommitted: HashSet<u64>,
+    /// Windows whose rule is not settled yet: a window may be mapped before
+    /// its first commit, with its app id and title still on their way
+    /// ([`Self::settle_window_rule`]).
+    opening: HashMap<u64, Opening>,
     /// Farthest pointer focus may scroll the view, as a fraction of the
     /// work-area width.
     strip_hover_max_scroll: f64,
@@ -1753,6 +1769,7 @@ impl WindowManager {
             menu_requests: Vec::new(),
             background: crate::background_menu::Gestures::default(),
             last_active_workspace: None,
+            departed_workspace: None,
             switcher: switcher::Switcher::default(),
             modifiers: modifiers::HeldModifiers::default(),
             workspace_popups: Vec::new(),
@@ -1791,6 +1808,9 @@ impl WindowManager {
             strip_struts: StripStruts::default(),
             strip_presets: Self::STRIP_PRESETS.to_vec(),
             insert_hint: true,
+            // The setting's default is on, and the runtime applies it. A bare
+            // manager keeps the slot, so the tests built on one cover the
+            // opt-out.
             move_leaves_layout: false,
             strip_keys: StripKeys::default(),
             kept_workspaces: 0,
@@ -1798,7 +1818,7 @@ impl WindowManager {
             workspace_names: Vec::new(),
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
             window_rules: WindowRules::default(),
-            uncommitted: HashSet::new(),
+            opening: HashMap::new(),
             strip_hover_max_scroll: 0.0,
             strip_drift_speed: Self::STRIP_DRIFT_SPEED,
             center_focused_column: CenterFocusedColumn::default(),
@@ -2827,6 +2847,7 @@ impl WindowManager {
             .reconcile_dynamic_workspaces_with_remap(&keep_alive, &retained)
         {
             self.remap_strip_offsets(&indices);
+            self.remap_departed_workspace(&indices);
             self.remap_mosaic(&indices);
             self.remap_mosaic_homes(&indices);
             self.workspace_tracker.remap(&indices);
@@ -3418,15 +3439,14 @@ impl WindowManager {
                 Some(id) => {
                     seen.push(id);
                     self.sync_title(state, id, surface);
-                    if self.uncommitted.contains(&id) && crate::xdg_session::has_committed(&wl) {
-                        self.uncommitted.remove(&id);
-                        self.settle_window_rule(state, id);
+                    if let Some(opening) = self.opening.get_mut(&id) {
+                        opening.committed = crate::xdg_session::has_committed(&wl);
                     }
                 }
                 None => {
                     let id = self.map(state, surface);
-                    if !crate::xdg_session::has_committed(&wl) {
-                        self.uncommitted.insert(id);
+                    if let Some(opening) = self.opening.get_mut(&id) {
+                        opening.committed = crate::xdg_session::has_committed(&wl);
                     }
                     seen.push(id);
                 }
@@ -3505,6 +3525,7 @@ impl WindowManager {
         // arrived with a surface's first commits (e.g. initial
         // maximized) applies after the surface is mapped.
         self.drain_window_requests(state);
+        self.settle_window_rules(state);
         self.drain_pointer_warps(state);
         #[cfg(feature = "xwayland")]
         self.sync_seat_focus(state);
@@ -3600,6 +3621,9 @@ impl WindowManager {
 
     fn restore_pre_overview_focus(&mut self, state: &mut State) {
         self.overview_held = None;
+        // The park took the keyboard from an exclusive layer surface that
+        // held it: `reconcile_exclusive_layer` hands it over again (#2530).
+        self.exclusive_held = None;
         let visible: HashSet<_> = self
             .visible_entries()
             .into_iter()
@@ -3707,6 +3731,7 @@ impl WindowManager {
                 open_rule: OpenRule::Pending,
             },
         );
+        self.opening.insert(id, Opening::default());
         self.place_transient(surface, id);
         // A window its session restores (xdg-session-management): the
         // client hears `restored` before the configure carrying it.
@@ -4460,6 +4485,14 @@ impl WindowManager {
                 open_rule: OpenRule::Pending,
             },
         );
+        // Named before it is mapped, so there is no commit to wait for.
+        self.opening.insert(
+            id,
+            Opening {
+                committed: true,
+                ..Opening::default()
+            },
+        );
         if let Some(parent) = surface
             .is_transient_for()
             .and_then(|parent| self.x11.id_of(parent))
@@ -4956,7 +4989,7 @@ impl WindowManager {
     /// to the topmost remaining window, if any. In scroll mode the
     /// remaining columns close ranks behind it.
     fn unmap(&mut self, state: &mut State, id: u64) {
-        self.uncommitted.remove(&id);
+        self.opening.remove(&id);
         // Its window session keeps the window's last state (Mutter
         // records it when the window is unmanaged).
         if let Some(surface) = self
@@ -9779,15 +9812,20 @@ impl WindowManager {
     }
 
     /// The width a column opening now for `id` starts with: its window
-    /// rule's, else the default.
+    /// rule's, else the default, under the full width if it opens maximized.
     fn new_column_width_for(&self, id: u64) -> ColumnWidth {
-        self.model
+        let width = self
+            .model
             .window(id)
             .and_then(|entry| {
                 self.window_rules
                     .default_column_width(entry.app_id.as_deref(), &entry.title)
             })
-            .map_or_else(|| self.new_column_width(), Self::opening_width)
+            .map_or_else(|| self.new_column_width(), Self::opening_width);
+        ColumnWidth {
+            full: self.opens_maximized(id),
+            ..width
+        }
     }
 
     /// `width` as `default-column-width` is written: a work-area fraction,
@@ -9823,11 +9861,11 @@ impl WindowManager {
         }
         let column = window.strip_column;
         let own = (!window.unplaced).then(|| floating_rect(window).size.w);
-        let mut width = self
-            .strip_widths
-            .get(&column)
-            .copied()
-            .unwrap_or_else(|| self.new_column_width_for(id));
+        let recorded = self.strip_widths.get(&column).copied();
+        let mut width = recorded.unwrap_or_else(|| self.new_column_width_for(id));
+        if let Some(opening) = self.opening.get_mut(&id) {
+            opening.rule_full |= recorded.is_none() && width.full;
+        }
         if let Some(own) = own.filter(|_| width.awaits_client) {
             width.fixed = Some(self.fit_client_width(state, own));
             width.awaits_client = false;
@@ -9835,30 +9873,85 @@ impl WindowManager {
         self.strip_widths.insert(column, width);
     }
 
-    /// `id` was mapped before its first commit, which it has now made: its
-    /// app id and title are the ones it opens with, so its window rule is
-    /// looked up again. A column it shares, or one already given another
-    /// width, keeps its width.
+    /// Whether `id` is opening and its window rule opens it as a full-width
+    /// column. Never a window that is already open, and only in the strip.
+    fn opens_maximized(&self, id: u64) -> bool {
+        self.opening.contains_key(&id)
+            && self.follows_open_rules(id)
+            && self.model.window(id).is_some_and(|entry| {
+                self.window_rules
+                    .open_maximized(entry.app_id.as_deref(), &entry.title)
+            })
+    }
+
+    /// Whether a window rule may open `id` maximized or fullscreen: scroll
+    /// mode's columns only, not launchers or dialogs above the strip.
+    fn follows_open_rules(&self, id: u64) -> bool {
+        self.mode == SessionMode::Scroll && !self.is_launcher(id) && !self.scroll_attached(id)
+    }
+
+    /// Settle the window rules of the windows that have made their first
+    /// commit: their app ids and titles are the ones they open with.
+    fn settle_window_rules(&mut self, state: &mut State) {
+        let mut committed: Vec<u64> = self
+            .opening
+            .iter()
+            .filter(|(_, opening)| opening.committed)
+            .map(|(id, _)| *id)
+            .collect();
+        committed.sort_unstable();
+        for id in committed {
+            self.settle_window_rule(state, id);
+        }
+    }
+
+    /// `id` has opened: look its window rule up for the last time. Its
+    /// client's requests so far are applied already. It made them before it
+    /// was told of the rule, so they add to the rule and undo none of it.
     fn settle_window_rule(&mut self, state: &mut State, id: u64) {
-        let Some(column) = self.windows.get(&id).map(|window| window.strip_column) else {
+        self.settle_column_width(state, id);
+        self.opening.remove(&id);
+        let fullscreen = self.follows_open_rules(id)
+            && self.window_layout(id) != Some(WindowLayout::StripFullscreen)
+            && self.model.window(id).is_some_and(|entry| {
+                self.window_rules
+                    .open_fullscreen(entry.app_id.as_deref(), &entry.title)
+            });
+        if fullscreen {
+            self.set_fullscreen(state, id, true);
+        }
+    }
+
+    /// Give `id`'s column the width its window rule sets now. A column it
+    /// shares keeps its width, except for a full width that only a rule
+    /// `id` no longer matches gave it, and so does one already resized,
+    /// under the full width.
+    fn settle_column_width(&mut self, state: &mut State, id: u64) {
+        let (Some(opening), Some(column)) = (
+            self.opening.get(&id).copied(),
+            self.windows.get(&id).map(|window| window.strip_column),
+        ) else {
             return;
         };
         let shared = self
             .windows
             .iter()
             .any(|(other, window)| *other != id && window.strip_column == column);
-        let width = self.new_column_width_for(id);
-        match self.strip_widths.get_mut(&column) {
-            Some(current)
-                if !shared
-                    && *current != width
-                    && current.preset.is_none()
-                    && current.fixed.is_none()
-                    && !current.full =>
-            {
-                *current = width;
-            }
-            _ => return,
+        let mut width = self.new_column_width_for(id);
+        width.full |= opening.asked_full;
+        let Some(current) = self.strip_widths.get_mut(&column) else {
+            return;
+        };
+        let before = *current;
+        if shared {
+            current.full &= width.full || !opening.rule_full;
+        } else if current.preset.is_none() && current.fixed.is_none() {
+            *current = width;
+        } else {
+            current.full = width.full;
+        }
+        if *current == before {
+            return;
         }
         // First shown at this width, not springing to it.
         self.column_animations.remove(&id);
@@ -10485,6 +10578,14 @@ impl WindowManager {
                     .map(|workspace| (workspace, offset))
             })
             .collect();
+    }
+
+    fn remap_departed_workspace(&mut self, indices: &[(u32, u32)]) {
+        self.departed_workspace = self.departed_workspace.and_then(|departed| {
+            indices
+                .iter()
+                .find_map(|(old, new)| (*old == departed).then_some(*new))
+        });
     }
 
     fn set_strip_offset(&mut self, offset: f64) {
@@ -11559,7 +11660,7 @@ impl WindowManager {
                     self.strip_wheel_workspace_at = Some(time);
                     self.commit_strip_preview(state);
                     if action == W::MoveColumnToWorkspace {
-                        self.move_column_to_workspace(state, step.signum());
+                        self.move_column_by_workspaces(state, step.signum());
                     } else {
                         self.switch_relative_key(state, step.signum());
                     }
@@ -11593,6 +11694,11 @@ impl WindowManager {
         let Some(column) = self.windows.get(&id).map(|window| window.strip_column) else {
             return false;
         };
+        for (id, opening) in &mut self.opening {
+            if self.windows.get(id).map(|window| window.strip_column) == Some(column) {
+                opening.asked_full = full;
+            }
+        }
         let mut width = self.strip_column_width(id);
         if width.full == full {
             return false;
@@ -12216,7 +12322,7 @@ impl WindowManager {
         if self.held_mods() != tuna_shell_control::MOD_LOGO {
             return false;
         }
-        match self.strip_action(state, keycode) {
+        match self.strip_action_for_keycode(state, keycode) {
             Some(StripAction::FocusWindow(_)) => self.strip_column_shared(),
             action => action.is_some_and(StripAction::navigates),
         }
@@ -12297,17 +12403,25 @@ impl WindowManager {
     /// it (niri `move-column-to-workspace-up/down`). It lands right of the
     /// column focused last there, itself or through a dialog. False with
     /// no column, or no workspace that way.
-    fn move_column_to_workspace(&mut self, state: &mut State, delta: i32) -> bool {
+    fn move_column_by_workspaces(&mut self, state: &mut State, delta: i32) -> bool {
+        // Above the first is the first itself, where nothing moves.
+        let target = self.model.active_workspace().saturating_add_signed(delta);
+        self.move_column_to_workspace(state, target)
+    }
+
+    /// [`move_column_by_workspaces`](Self::move_column_by_workspaces) to
+    /// the workspace `target`. False when it is the active one.
+    fn move_column_to_workspace(&mut self, state: &mut State, target: u32) -> bool {
         self.cancel_strip_pointer(state);
+        let current = self.model.active_workspace();
+        if target == current {
+            return false;
+        }
         let Some(focused) = self.model.focused() else {
             return false;
         };
-        let current = self.model.active_workspace();
         let mut columns = self.strip_columns_on(current);
         let Some((index, _)) = Self::strip_locate(&columns, self.strip_anchor(focused)) else {
-            return false;
-        };
-        let Some(target) = current.checked_add_signed(delta) else {
             return false;
         };
         let (column, mut moved) = columns.remove(index);
@@ -12407,6 +12521,7 @@ impl WindowManager {
             .chain(self.workspace_tracker.retained_workspaces(now))
             .chain(self.strip_offsets.keys().copied())
             .chain(self.showing_desktop.keys().copied())
+            .chain(self.departed_workspace)
             .chain([active, target])
             .collect();
         if !self.model.swap_active_workspace(target) {
@@ -12419,6 +12534,7 @@ impl WindowManager {
         };
         let indices: Vec<_> = known.into_iter().map(|w| (w, swapped(w))).collect();
         self.remap_strip_offsets(&indices);
+        self.remap_departed_workspace(&indices);
         self.remap_mosaic(&indices);
         self.remap_mosaic_homes(&indices);
         self.workspace_tracker.remap(&indices);
@@ -13131,6 +13247,7 @@ impl WindowManager {
             .filter(|(_, workspace)| self.model.workspaces().contains(workspace))
             .collect();
         self.remap_strip_offsets(&indices);
+        self.remap_departed_workspace(&indices);
         self.remap_mosaic(&indices);
         self.remap_mosaic_homes(&indices);
         self.set_open_rule(id, OpenRule::Done);
@@ -13226,13 +13343,24 @@ impl WindowManager {
     }
 
     /// Preserve a workspace which a model-level shell command just left.
-    /// This shares the transition policy with keyboard and move/follow paths.
+    /// This shares the transition policy with keyboard and move/follow paths,
+    /// so it also records the previous workspace.
     pub fn keep_departed_workspace_alive(&mut self, workspace: u32) {
+        self.departed_workspace = Some(workspace);
         self.workspace_tracker.keep_alive(
             workspace,
             Self::DEPARTED_WORKSPACE_GRACE,
             std::time::Instant::now(),
         );
+    }
+
+    /// The workspace last switched away from, while it is there and not the
+    /// active one.
+    fn previous_workspace(&self) -> Option<u32> {
+        self.departed_workspace.filter(|workspace| {
+            *workspace != self.model.active_workspace()
+                && self.model.workspaces().contains(workspace)
+        })
     }
 
     /// Switch the active workspace, focusing its topmost window (or
@@ -15313,7 +15441,7 @@ impl WindowManager {
     /// The strip action a press of `keycode` makes with the seat's
     /// modifiers, which the shell's grabs match too: they follow a keymap
     /// that swaps Alt and Super.
-    fn strip_action(&self, state: &mut State, keycode: u32) -> Option<StripAction> {
+    fn strip_action_for_keycode(&self, state: &mut State, keycode: u32) -> Option<StripAction> {
         if is_modifier(keycode) {
             return None;
         }
@@ -15324,7 +15452,7 @@ impl WindowManager {
 
     /// Whether a press of `keycode` is one of scroll mode's bindings now.
     fn is_strip_chord(&self, state: &mut State, keycode: u32) -> bool {
-        self.mode == SessionMode::Scroll && self.strip_action(state, keycode).is_some()
+        self.mode == SessionMode::Scroll && self.strip_action_for_keycode(state, keycode).is_some()
     }
 
     /// Scroll mode's bindings (`org.tuna.shell.strip.keybindings`), by
@@ -15333,7 +15461,7 @@ impl WindowManager {
     /// False when the chord is not one of them, so it goes on as usual.
     fn strip_chord(&mut self, state: &mut State, keycode: u32) -> bool {
         use StripAction as A;
-        let Some(action) = self.strip_action(state, keycode) else {
+        let Some(action) = self.strip_action_for_keycode(state, keycode) else {
             return false;
         };
         self.strip_drift = None;
@@ -15384,7 +15512,28 @@ impl WindowManager {
             }
             // niri `move-column-to-workspace-up` / `-down`.
             A::MoveColumnToWorkspace(step) => {
-                self.move_column_to_workspace(state, step);
+                self.move_column_by_workspaces(state, step);
+            }
+            A::MoveColumnToPreviousWorkspace => {
+                if let Some(previous) = self.previous_workspace() {
+                    self.move_column_to_workspace(state, previous);
+                }
+            }
+            // niri `move-column-to-workspace` with an index.
+            A::MoveColumnToNthWorkspace(index) => {
+                let listed = self.model.workspaces();
+                if let Some(target) = listed.get(index).or(listed.last()).copied() {
+                    self.move_column_to_workspace(state, target);
+                }
+            }
+            // The popup shows with nowhere to go too, as below.
+            A::FocusPreviousWorkspace => {
+                if let Some(previous) = self.previous_workspace() {
+                    self.switch_workspace(state, previous);
+                }
+                if !self.overview_open {
+                    self.workspace_popups.push(self.workspace_popup());
+                }
             }
             // niri `move-workspace-up` / `-down`. The popup shows at an end
             // too, as for the keys that switch workspace.
@@ -15500,9 +15649,81 @@ impl WindowManager {
         true
     }
 
+    /// Carry out a control-protocol strip action (#2014). A navigation
+    /// under way ends first, as with any other chord. False when no strip
+    /// column has the focus.
+    pub fn strip_action(
+        &mut self,
+        state: &mut State,
+        action: tuna_shell_control::StripAction,
+    ) -> bool {
+        use tuna_shell_control::StripAction;
+        self.commit_strip_preview(state);
+        if self
+            .strip_layout_info(state)
+            .is_none_or(|strip| strip.focused_column.is_none())
+        {
+            return false;
+        }
+        match action {
+            StripAction::FocusColumnLeft | StripAction::FocusColumnRight => {
+                let step = if action == StripAction::FocusColumnLeft {
+                    -1
+                } else {
+                    1
+                };
+                self.cancel_strip_pointer(state);
+                let moved = self.focus_neighbor_in_strip(state, step);
+                // No Super release follows to focus the selection.
+                self.commit_strip_preview(state);
+                moved
+            }
+            StripAction::MoveColumnLeft => self.move_focused_in_strip(state, -1),
+            StripAction::MoveColumnRight => self.move_focused_in_strip(state, 1),
+            StripAction::SetColumnWidth { width } => {
+                let width = i32::try_from(width).unwrap_or(i32::MAX);
+                self.set_column_width(state, |_| width)
+            }
+        }
+    }
+
+    /// The active workspace's strip for the control protocol: `None`
+    /// outside scroll mode, and past the protocol's window limit.
+    pub fn strip_layout_info(&self, state: &State) -> Option<tuna_shell_control::StripLayout> {
+        if self.mode != SessionMode::Scroll {
+            return None;
+        }
+        let workspace = self.model.active_workspace();
+        let focused = self.model.focused().map(|id| self.strip_anchor(id));
+        let columns: Vec<_> = self
+            .strip_layout(state, workspace)
+            .into_iter()
+            .map(|column| tuna_shell_control::StripColumn {
+                windows: column.tiles.into_iter().map(|(id, ..)| id).collect(),
+                width: u32::try_from(column.width).unwrap_or(0),
+            })
+            .collect();
+        let focused_column = focused
+            .and_then(|id| columns.iter().position(|c| c.windows.contains(&id)))
+            .and_then(|index| u32::try_from(index).ok());
+        let strip = tuna_shell_control::StripLayout {
+            workspace: u64::from(workspace),
+            columns,
+            focused_column,
+        };
+        strip.is_valid().then_some(strip)
+    }
+
     /// PaperWM's `resize-w-inc` / `resize-w-dec`: a tenth of the work
     /// area at a time, up to the full width.
     fn resize_column_width(&mut self, state: &mut State, step: i32) -> bool {
+        let by = step * self.strip_view_size(state).w / 10;
+        self.set_column_width(state, |width| width + by)
+    }
+
+    /// Give the focused column the width `pick` returns from its current
+    /// one, up to the full width.
+    fn set_column_width(&mut self, state: &mut State, pick: impl Fn(i32) -> i32) -> bool {
         self.cancel_strip_pointer(state);
         let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
             return false;
@@ -15513,8 +15734,7 @@ impl WindowManager {
         let work_w = self.strip_work_area(state).size.w;
         let width = self.strip_column_pixels(&columns[index].1, work_w);
         let max = Self::strip_width(work_w, self.strip_layout_gap(), 1.0).max(MIN_WINDOW_SIZE.0);
-        let next =
-            (width + step * self.strip_view_size(state).w / 10).clamp(MIN_WINDOW_SIZE.0, max);
+        let next = pick(width).clamp(MIN_WINDOW_SIZE.0, max);
         let current = self.strip_column_width(focused);
         self.strip_widths.insert(
             column,
