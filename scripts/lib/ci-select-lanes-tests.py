@@ -751,7 +751,9 @@ class Selection(unittest.TestCase):
                     lanes = pr(path, run=run)
                     self.assertIn('arch-package', lanes)
                     self.assertIn('desktop-proofs', lanes)
-        self.assertEqual(pr("scripts/tuna-accounts-portal-proof"), ["desktop-proofs"])
+        for proof in ("scripts/tuna-accounts-portal-proof", "scripts/tuna-accounts-flatpak-proof",
+                      "scripts/lib/playwright-requirements.txt"):
+            self.assertEqual(pr(proof), ["desktop-proofs"])
 
     def test_package_suites_the_journey_job_runs_select_journey(self):
         for path in ("scripts/lib/installed-deb-proof-tests.py",
@@ -843,9 +845,10 @@ class Selection(unittest.TestCase):
 
     def test_the_libinput_boundary_always_runs_drm_smoke(self):
         # #1931: only drm-smoke's uinput devices reach the DRM backend's
-        # event conversion, touch mapping and tablets (D-TABLET); drm/*
+        # event conversion, device table and commands (D-POINTER-SETTINGS,
+        # D-KEYBOARD-LEDS), touch mapping and tablets (D-TABLET); drm/*
         # alone gives hotplug.
-        for name in ("input_event", "input_drain", "touch", "tablet"):
+        for name in ("input_event", "input_drain", "devices", "libinput", "touch", "tablet"):
             for run in range(len(m.ROTATION)):
                 lanes = pr(f"crates/compositor/src/drm/{name}.rs", run=run)
                 self.assertIn("drm-smoke", lanes, (name, run))
@@ -1771,6 +1774,39 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn("accounts-portal", [s.get("with", {}).get("name") for s in ledger])
         self.assertTrue(any("--assertions ledger-in/accounts-portal/assertions.txt" in str(s.get("run", ""))
                             for s in ledger))
+
+    def test_the_installed_flatpak_proof_reaches_the_ledger(self):
+        # #2457: the Accounts portal with a real Flatpak, dialog and browser.
+        job = self.jobs["desktop-proofs"]
+        step = next(s for s in job["steps"] if "tuna-accounts-flatpak-proof" in str(s.get("run", "")))
+        self.assertIn("-p tuna-portal-accounts", step["run"])
+        self.assertIn("--browser", step["run"])
+        self.assertIn("accounts-flatpak", m._upload_names(job))
+        ledger = self.jobs["parity-ledger"]["steps"]
+        self.assertIn("accounts-flatpak", [s.get("with", {}).get("name") for s in ledger])
+        self.assertTrue(any("--assertions ledger-in/accounts-flatpak/assertions.txt" in str(s.get("run", ""))
+                            for s in ledger))
+
+    def test_python_packages_are_installed_by_hash(self):
+        # What a workflow step fetches from PyPI runs on the runner, and
+        # Playwright's --with-deps runs apt as root: only the reviewed files
+        # may be installed, and no source package, whose build would fetch
+        # unhashed build requirements.
+        installs = [line for job in self.jobs.values() for step in job.get("steps", [])
+                    for line in str(step.get("run", "")).replace("\\\n", " ").splitlines()
+                    if re.search(r"\bpip3?\"? install\b", line)]
+        self.assertTrue(installs)
+        for line in installs:
+            with self.subTest(line=line):
+                self.assertIn("--require-hashes", line)
+                self.assertIn("--only-binary=:all:", line)
+                name = re.search(r"-r (\S+)$", line.strip())
+                self.assertTrue(name, "only a requirements file is installed")
+                text = (ROOT / name[1]).read_text().replace("\\\n", " ")
+                pins = [pin for pin in text.splitlines() if pin.strip() and not pin.lstrip().startswith("#")]
+                self.assertTrue(pins)
+                for pin in pins:
+                    self.assertRegex(pin, r"^[\w.-]+==[\w.]+(\s+--hash=sha256:[0-9a-f]{64})+\s*$")
 
     def test_the_grid_cancel_comparison_starts_after_check(self):
         # Its admission requires this run attempt's check to have succeeded

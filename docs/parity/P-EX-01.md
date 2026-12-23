@@ -15,6 +15,7 @@
 - proof:G-DOCK-POSITION
 - proof:G-DOCK-ICON-SIZE
 - proof:G-DOCK-CLICK
+- proof:G-DOCK-PREVIEWS
 - proof:G-DOCK-SCROLL
 - proof:G-DOCK-INDICATOR
 - proof:G-DOCK-BADGE
@@ -32,6 +33,8 @@
 - cargo:absolute_motion_reveals_on_arrival
 - cargo:dock_pressure_follows_dock_overlap_and_set_dock_pressure_set_blur_style
 - cargo:clicks_follow_dash_to_docks_actions
+- cargo:preview_actions_show_the_menu_by_dash_to_docks_rules
+- cargo:a_shell_menu_keeps_the_keyboard_as_windows_come_and_go_under_it
 - cargo:scrolling_cycles_windows_or_switches_workspace
 - cargo:indicators_mark_each_window_up_to_four
 - cargo:intellihide_dodges_the_windows_its_mode_names
@@ -57,7 +60,7 @@
 Built in (`crates/shell-gtk/src/dock.rs`, `docs/dock-and-blur.md`): `org.tuna.shell.dock` at `/org/gnome/shell/extensions/dash-to-dock/` with Dash to Dock's key names, types and defaults, off by default (`enabled`, or the extension's UUID in `org.gnome.shell enabled-extensions`);
 the compositor reports which windows overlap the dock (`DockOverlap`, control 0.70) and subtracts a fixed dock's exclusive zone from the work area.
 Nested proof frames `gtk-shell-artifacts/dock/dock-*.png`.
-Click, shift and middle-click actions, scroll actions, running-indicator styles, Show Apps at top, the trash and mounts follow Dash to Dock's keys (previews actions cycle windows; the app spread is the overview).
+Click, shift and middle-click actions, scroll actions, running-indicator styles, Show Apps at top, the trash and mounts follow Dash to Dock's keys (the app spread is the overview); the previews actions open a window-preview menu (`crates/shell-gtk/src/dock_previews.rs`).
 Unity LauncherEntry count badges, progress bars and urgent marks on the dock's and the dash's app icons (`crates/shell-gtk/src/launcher_entry.rs`, Dash to Dock's `launcherAPI.js`; no quicklists).
 Multi-monitor and preferred-monitor docks and the pressure barrier are proven on vkms (`scripts/tuna-dock-monitors-proof`);
 `scripts/tuna-dock-hardware-check` repeats them on a laptop with an external monitor.

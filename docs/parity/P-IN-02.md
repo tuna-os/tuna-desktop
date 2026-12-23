@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remains: genuine physical touchpad hardware (the emulated clickpad is libinput-real but not a physical sensor); the paired GNOME 51 swipe capture compares synthetic events' held progress, release target and duration, not pixels or a physical touchpad's events; under RTL the app grid row's mirroring is unit-tested only; pinch and hold are proven on the emulated clickpad only, and their effect in real applications (zoom in Image Viewer or a browser, GTK's hold stopping a kinetic scroll) is unmeasured; owner #593
+**Owner:** Remains: genuine physical touchpad hardware (the emulated clickpad is libinput-real but not a physical sensor); the paired GNOME 51 swipe capture compares synthetic events' held progress, release target and duration, not pixels or a physical touchpad's events; pinch and hold are proven on the emulated clickpad only, and their effect in real applications (zoom in Image Viewer or a browser, GTK's hold stopping a kinetic scroll) is unmeasured; owner #593
 
 **Tests:**
 
@@ -84,7 +84,7 @@ The vertical swipe drives GNOME's controls state across the desktop, the window 
 the workspaces lerp between the window picker and app grid layouts with the state (overviewControls.js:588-600) and the shell's grid follows it (wire 0.49 OverviewSwipe: shown above the window picker, `_updateAppDisplayVisibility` :576-586; Show Apps set on release, `gestureEnd` :781-786).
 In the open overview a sideways swipe drives the workspaces' scroll position live, every workspace a snap point with long swipes (workspacesView.js:876, 960-1002), settling with the projected velocity in an EASE_OUT_CUBIC;
 a swipe caught mid-ease starts from where it is drawn.
-Under an RTL shell text direction (InputSettings.right_to_left) the horizontal delta is negated (swipeTracker.js:593-595) and the desktop workspace strip runs right to left (workspaceAnimation.js:247, 287-317), as the overview's neighbouring cards, thumbnails strip and app grid row do (#1322): D-SWIPE-RTL (drm-smoke, `scripts/tuna-drm-dual`) swipes through both in a Hebrew session.
+Under an RTL shell text direction (InputSettings.right_to_left) the horizontal delta is negated (swipeTracker.js:593-595) and the desktop workspace strip runs right to left (workspaceAnimation.js:247, 287-317), as the overview's neighbouring cards, thumbnails strip and app grid row do (#1322): D-SWIPE-RTL (drm-smoke, `scripts/tuna-drm-dual`) swipes through the strip and the overview in a Hebrew session, then up to the app grid, where it reads its row of four workspace cards running right to left, all with the emulated clickpad.
 D-SWIPE-MULTI, on two vkms outputs, proves the primary-only rule with the emulated clickpad: with the pointer on the secondary, sideways swipes move nothing on the desktop or in the overview, and with `workspaces-only-on-primary` false they slide both outputs.
 The overview follows the fingers under every motion policy (overview.js:359-380, overviewControls.js:777-779) and its release takes animationUtils.js:23-33 durations;
 locking mid-swipe interrupts it (swipeTracker.js:487-491).

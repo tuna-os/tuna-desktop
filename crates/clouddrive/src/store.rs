@@ -1,5 +1,5 @@
-//! What a drive must remember across a restart: its pins and bases, in one
-//! private file outside the drive.
+//! What a drive must remember across a restart: its pins and bases, and
+//! whether new local files are held, in one private file outside the drive.
 //!
 //! A wrong base can make the drive delete a local file as remotely deleted,
 //! so a file that is not certainly this drive's supplies nothing at all.
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::engine::Revision;
 use crate::tree::{unused_name, Digest, RelPath};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// The version both sides last agreed on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47,6 +47,7 @@ struct Contents<E> {
     version: u32,
     identity: String,
     root: String,
+    local_files_held: bool,
     items: E,
 }
 
@@ -57,21 +58,24 @@ pub struct Store {
     identity: String,
     root: String,
     /// What the file is known to hold; `None` after a failed save.
-    saved: Option<Entries>,
+    saved: Option<(Entries, bool)>,
 }
 
 /// What [`Store::open`] found.
 pub struct Opened {
     pub store: Store,
     pub entries: Entries,
+    pub held: bool,
     /// Where a file that could not be trusted was moved.
     pub rejected: Option<PathBuf>,
 }
 
 impl Store {
     /// The store at `file`, whose folder must exist, for the drive at
-    /// `root`, a canonical path.
-    pub fn open(file: &Path, root: &Path, identity: &str) -> io::Result<Opened> {
+    /// `root`, a canonical path. If there is none that can be trusted, a new
+    /// one with `held` is written at once: found out again after a restart,
+    /// `held` could be wrong.
+    pub fn open(file: &Path, root: &Path, identity: &str, held: bool) -> io::Result<Opened> {
         let invalid = |text| io::Error::new(io::ErrorKind::InvalidInput, text);
         let name = file
             .file_name()
@@ -94,28 +98,34 @@ impl Store {
                 .to_owned(),
             saved: None,
         };
-        let (entries, rejected) = match read(&path)? {
-            None => (Entries::new(), None),
-            Some(bytes) => match store.parse(&bytes) {
-                Some(entries) => (entries, None),
-                None => (Entries::new(), Some(store.set_aside()?)),
-            },
-        };
-        store.saved = Some(entries.clone());
+        let found = read(&path)?;
+        if let Some((entries, held)) = found.as_deref().and_then(|bytes| store.parse(bytes)) {
+            store.saved = Some((entries.clone(), held));
+            return Ok(Opened {
+                store,
+                entries,
+                held,
+                rejected: None,
+            });
+        }
+        let rejected = found.map(|_| store.set_aside()).transpose()?;
+        store.save(Entries::new(), held)?;
         Ok(Opened {
             store,
-            entries,
+            entries: Entries::new(),
+            held,
             rejected,
         })
     }
 
-    /// `None` unless every part is valid and this drive's.
-    fn parse(&self, bytes: &[u8]) -> Option<Entries> {
+    /// The records and whether local files are held; `None` unless every part
+    /// is valid and this drive's.
+    fn parse(&self, bytes: &[u8]) -> Option<(Entries, bool)> {
         let contents: Contents<Entries> = serde_json::from_slice(bytes).ok()?;
         (contents.version == VERSION
             && contents.identity == self.identity
             && contents.root == self.root)
-            .then_some(contents.items)
+            .then_some((contents.items, contents.local_files_held))
     }
 
     /// Moves the file to an unused name beside it.
@@ -134,9 +144,10 @@ impl Store {
         unreachable!("a folder cannot hold every number")
     }
 
-    /// Replaces the file, unless it already holds `entries`.
-    pub fn save(&mut self, entries: Entries) -> io::Result<()> {
-        if self.saved.as_ref() == Some(&entries) {
+    /// Replaces the file, unless it already has exactly this.
+    pub fn save(&mut self, entries: Entries, held: bool) -> io::Result<()> {
+        let new = (entries, held);
+        if self.saved.as_ref() == Some(&new) {
             return Ok(());
         }
         // Unknown until all of it worked: the rename may have.
@@ -145,10 +156,11 @@ impl Store {
             version: VERSION,
             identity: self.identity.clone(),
             root: self.root.clone(),
-            items: &entries,
+            local_files_held: held,
+            items: &new.0,
         })?;
         replace(&self.folder, &self.name, &bytes)?;
-        self.saved = Some(entries);
+        self.saved = Some(new);
         Ok(())
     }
 }
