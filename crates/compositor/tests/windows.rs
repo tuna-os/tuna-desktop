@@ -4899,6 +4899,46 @@ fn super_ctrl_wheel_moves_the_column_between_workspaces() {
     assert_eq!((b_rect.loc.x, b_rect.size.w), (a_rect.loc.x, 826));
 }
 
+/// niri's Mod+Ctrl+Page_Down/Up: every window of a shared column goes to
+/// the next/previous workspace, focus follows, and the first and last
+/// workspace stop it. The keys never reach the client.
+#[test]
+fn super_ctrl_page_keys_move_the_whole_column_between_workspaces() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.model_mut().set_fixed_workspace_count(Some(2));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    // B shares A's column.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    let shared = rects3(&f);
+    clear_three(&mut f);
+    let down = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, PAGE_DOWN_KEYCODE];
+    let up = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, PAGE_UP_KEYCODE];
+    // Workspaces of A, B and C, after a chord that keeps A focused.
+    let after = |f: &mut ThreeFixture, chord: &[u32]| {
+        chord3(f, chord);
+        assert_eq!(f.manager.model().focused(), Some(a));
+        let on = [a, b, c].map(|id| f.manager.model().window(id).unwrap().workspace);
+        assert_eq!(f.manager.model().active_workspace(), on[0]);
+        on
+    };
+
+    assert_eq!(after(&mut f, &up), [0, 0, 0], "nothing above the first");
+    assert_eq!(rects3(&f), shared);
+    assert_eq!(after(&mut f, &down), [1, 1, 0]);
+    assert_eq!(rects3(&f)[..2], shared[..2], "the column keeps its shape");
+    assert_eq!(after(&mut f, &down), [1, 1, 0], "nothing below the last");
+    assert_eq!(rects3(&f)[..2], shared[..2]);
+    assert_eq!(after(&mut f, &up), [0, 0, 0]);
+
+    sync_three(&mut f);
+    for key in [PAGE_UP_KEYCODE, PAGE_DOWN_KEYCODE] {
+        assert!(!f.client_a.keys.contains(&(key, true)));
+    }
+}
+
 /// Moves windows to workspace 1 one by one, the last ending up focused
 /// there, and goes back to workspace 0.
 fn send_to_second_workspace(f: &mut ThreeFixture, ids: &[u64]) {

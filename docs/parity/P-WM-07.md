@@ -98,6 +98,7 @@
 - cargo:super_wheel_switches_workspaces_with_niris_cooldown
 - cargo:super_ctrl_home_and_end_move_the_column_to_the_ends
 - cargo:super_ctrl_wheel_moves_the_column_like_niri
+- cargo:super_ctrl_page_keys_move_the_whole_column_between_workspaces
 - cargo:super_ctrl_wheel_moves_the_column_between_workspaces
 - cargo:super_ctrl_wheel_moves_a_column_to_its_dialogs_workspace
 - cargo:super_ctrl_wheel_moves_a_dialogs_column_to_its_parents_workspace
