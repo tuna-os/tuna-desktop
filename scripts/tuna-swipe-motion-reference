@@ -1,0 +1,195 @@
+#!/usr/bin/python3
+"""Distil a GNOME 51 touchpad-swipe capture into tests/gnome-reference/swipe-motion-reference.json.
+
+Usage: tuna-swipe-motion-reference [--capture DIR] [--out FILE] [--publish]
+
+DIR is the output of `scripts/tuna-gnome-reference --swipe-motion`
+(swipe-motion.json, its frames and image.txt; default
+target/gnome-reference-swipe-motion). For each swipe the reference keeps the
+synthetic input events, what GNOME drew while the fingers were held, and the
+release's duration and target. A capture that failed, lacks a case, frame or
+field, holds a swipe that never moved, or ends a case somewhere other than
+where that case is meant to end is rejected, so a partial capture cannot become
+the measured reference.
+
+--publish also prints the reference as one compact JSON line, the last line of
+stdout, prefixed SWIPE-MOTION-REFERENCE. A rejected capture still fails, after
+its raw measurements are printed on a line prefixed SWIPE-MOTION-RAW.
+"""
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+SCRIPT = root / "tests/gnome-reference/swipe-motion.js"
+# Case: its axis, how many positions are held, and the snap point it ends on.
+CASES = {
+    "overview-return": ("vertical", 2, 0),
+    "overview-flick": ("vertical", 0, 1),
+    "workspace-return": ("horizontal", 2, 0),
+    "workspace-flick": ("horizontal", 0, 1),
+}
+
+
+def fail(message):
+    raise SystemExit(f"tuna-swipe-motion-reference: {message}")
+
+
+def numbers(where, record, *names):
+    for name in names:
+        value = record.get(name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            fail(f"{where}: missing {name}")
+    return {name: record[name] for name in names}
+
+
+def frame(where, record, directory):
+    path = directory / record["png"]
+    if not path.is_file() or not path.stat().st_size:
+        fail(f"{where}: frame {record['png']} is missing")
+
+
+def drawn(where, record, base_distance):
+    """The drawn position: progress, and the strip's x for a workspace swipe."""
+    if base_distance is None:
+        return numbers(where, record, "progress")
+    position = numbers(where, record, "progress", "container_x")
+    if abs(position["container_x"] + position["progress"] * base_distance) > 1:
+        fail(f"{where}: container_x {position['container_x']} does not match progress {position['progress']}")
+    return position
+
+
+def distil_case(case, directory):
+    name = case["name"]
+    axis, holds, target = CASES[name]
+    if case["axis"] != axis:
+        fail(f"{name}: axis is {case['axis']}, expected {axis}")
+    base = numbers(name, case, "base_distance") if axis == "horizontal" else {}
+    distance = base.get("base_distance")
+    initial = numbers(name, case["initial"], "progress")
+
+    events = [{"phase": e["phase"]} | numbers(name, e, "t_ms", "dx", "dy") for e in case["events"]]
+    phases = [e["phase"] for e in events]
+    times = [e["t_ms"] for e in events]
+    if phases != ["BEGIN", *["UPDATE"] * (len(phases) - 2), "END"] or times != sorted(times):
+        fail(f"{name}: the events are not one swipe: {phases} at {times}")
+
+    if len(case["held"]) != holds:
+        fail(f"{name}: {len(case['held'])} held positions, expected {holds}")
+    held = []
+    for h in case["held"]:
+        frame(name, h, directory)
+        position = numbers(name, h, "t_ms") | drawn(name, h, distance)
+        tracked = numbers(name, h, "tracker_progress")["tracker_progress"]
+        # GNOME rounds the strip to a pixel.
+        if abs(position["progress"] - tracked) > (1 / distance if distance else 1e-6):
+            fail(f"{name}: a hold was drawn at {position['progress']}, not the tracker's {tracked}")
+        held.append(position)
+    travel = [initial["progress"], *(h["progress"] for h in held)]
+    if any(b <= a for a, b in zip(travel, travel[1:])):
+        fail(f"{name}: a hold never moved: {travel}")
+
+    release = numbers(name, case["release"], "duration_ms", "end_progress")
+    if not release["duration_ms"] > 0:
+        fail(f"{name}: the release has no duration")
+    end = release["end_progress"]
+    if end != target:
+        fail(f"{name}: the release went to {end}, expected {target}")
+
+    settled = case["settled"]
+    frame(name, settled, directory)
+    position = drawn(name, settled, distance)
+    if abs(position["progress"] - end) > 1e-6:
+        fail(f"{name}: settled at {position['progress']}, not {end}")
+    visible = axis == "vertical" and end == 1
+    if settled["overview_visible"] is not visible:
+        fail(f"{name}: the overview settled {'hidden' if visible else 'open'}")
+    # Both workspaces are in the strip, so a snap point is a workspace index.
+    workspace = end if axis == "horizontal" else 0
+    if settled["active_workspace"] != workspace:
+        fail(f"{name}: settled on workspace {settled['active_workspace']}, not {workspace}")
+    return {
+        "name": name, "axis": axis, **base, "initial_progress": initial["progress"],
+        "events": events, "held": held, "release": release,
+        "settled": position | {"overview_visible": visible, "active_workspace": workspace},
+    }
+
+
+def build_reference(capture, image):
+    if capture.get("error"):
+        fail(f"capture failed in {capture.get('stage')}: {capture['error']}")
+    for field in ("gnome_shell", "monitor", "input", "natural_scroll", "cases"):
+        if capture.get(field) is None:
+            fail(f"capture is missing {field}")
+    identity = image.split()
+    if len(identity) < 2 or identity[0] != "image":
+        fail("image.txt has no image identity")
+    return {
+        "gnome": {
+            "gnome_shell": capture["gnome_shell"],
+            "monitor": capture["monitor"],
+            "dynamic_workspaces": capture.get("dynamic_workspaces"),
+            "workspaces_only_on_primary": capture.get("workspaces_only_on_primary"),
+            "image": identity,
+            "swipe_motion_js_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
+            "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/swipeTracker.js",
+        },
+        "input": capture["input"],
+        "fingers": capture.get("fingers"),
+        "natural_scroll": capture["natural_scroll"],
+    }
+
+
+def distil(capture, image, directory):
+    reference = build_reference(capture, image)
+    names = [c.get("name") for c in capture["cases"]]
+    if names != list(CASES):
+        fail(f"cases are {names}, expected {list(CASES)}")
+    reference["cases"] = [distil_case(c, directory) for c in capture["cases"]]
+    return rounded(reference)
+
+
+def rounded(value):
+    if isinstance(value, float):
+        return round(value, 5)
+    if isinstance(value, list):
+        return [rounded(v) for v in value]
+    if isinstance(value, dict):
+        return {k: rounded(v) for k, v in value.items()}
+    return value
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":"))
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-swipe-motion")
+    p.add_argument("--out", type=Path, default=root / "tests/gnome-reference/swipe-motion-reference.json")
+    p.add_argument("--publish", action="store_true",
+                   help="print the reference, or a rejected capture's raw measurements, for the job log")
+    a = p.parse_args(argv)
+    try:
+        capture = json.loads((a.capture / "swipe-motion.json").read_text())
+        image = (a.capture / "image.txt").read_text()
+    except (OSError, ValueError) as e:
+        fail(f"cannot read the capture in {a.capture}: {e}")
+    try:
+        reference = distil(capture, image, a.capture)
+    except (SystemExit, AttributeError, KeyError, TypeError) as e:
+        if a.publish:
+            print(f"SWIPE-MOTION-RAW {compact(capture)}", flush=True)
+        if isinstance(e, SystemExit):
+            raise
+        fail(f"capture is malformed: {e!r}")
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(reference, indent=1) + "\n")
+    print(f"tuna-swipe-motion-reference: GNOME {capture['gnome_shell']} touchpad swipes -> {a.out}")
+    if a.publish:
+        print(f"SWIPE-MOTION-REFERENCE {compact(reference)}")
+
+
+main(sys.argv[1:])

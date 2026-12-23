@@ -322,15 +322,18 @@ OWNED = [
     ("crates/extension/src/scope.rs", ["gtk-shell"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
-    # workspace-swipe, pointer-a11y and close-dialog scripts and the
-    # workspace-motion and pointer-a11y distillers are tested without the
-    # container in desktop-proofs.
+    # workspace-swipe, swipe-motion, pointer-a11y and close-dialog scripts and
+    # the workspace-motion, swipe-motion and pointer-a11y distillers are tested
+    # without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-workspace-motion-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/tuna-swipe-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-swipe-motion-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-swipe.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/swipe-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-pointer-a11y-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-pointer-a11y-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/pointer-a11y.js", ["desktop-proofs"]),
@@ -545,9 +548,11 @@ OWNED = [
     # The cloud drive library (#1977): its contract test records
     # G-CLOUDDRIVE-* there, and nothing installs it.
     ("crates/clouddrive/*", ["desktop-proofs"]),
-    # The Accounts portal (#1548): only arch-package runs it, started from its
-    # packaged activation file.
-    ("crates/portal-accounts/*", ["arch-package"]),
+    # The Accounts portal (#1548): arch-package starts it from its packaged
+    # activation file, and desktop-proofs calls it as a sandboxed app
+    # (G-ACCOUNTS-*).
+    ("crates/portal-accounts/*", ["arch-package", "desktop-proofs"]),
+    ("scripts/tuna-accounts-portal-proof", ["desktop-proofs"]),
     ("share/dbus-1/services/org.tunaos.portal.Accounts.service", ["arch-package"]),
     ("share/systemd/user/tuna-portal-accounts.service", ["arch-package"]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),
@@ -753,6 +758,7 @@ NO_LANE = [
     "tests/gnome-reference/overview-motion.js",
     "tests/gnome-reference/workspace-motion.js",
     "tests/gnome-reference/workspace-swipe.js",
+    "tests/gnome-reference/swipe-motion.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]
 

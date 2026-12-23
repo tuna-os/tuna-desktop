@@ -202,6 +202,8 @@ rather than a file, and it names only the issuer, not the services.
 browser with PKCE. On GOA 3.58 it offers mail, calendar and contacts;
 Files is off, because gvfs deprecated its Google backend
 ([GOA NEWS](https://gitlab.gnome.org/GNOME/gnome-online-accounts/-/raw/master/NEWS)).
+[ADR 0017](../adr/0017-google-drive-gvfs-backend.md) decides how Drive is to
+return.
 What that gives the suite now:
 
 - **Lifafa** imports the Google account and reads mail over IMAP with

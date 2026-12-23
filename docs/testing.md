@@ -1156,6 +1156,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `desktop-proofs` | `scripts/tuna-app-content --artifacts "$RUNNER_TEMP/app-content-artifacts"` | `python3-venv`; the script installs Playwright and Chromium itself | Chromium maps as a Wayland client, tiles with Super+Left, closes with Alt+F4; uploaded as `app-content-shots` |
 | `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
 | `desktop-proofs` | `scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/agent-proof"` | `python3-gi` | [Agent tools](agent-testing.md) in a live session: controls clicked by role and name, `tuna-mcp` changing the running shell and undoing it, the `tuna-agent` MCP server; writes `assertions.txt`, uploaded as `agent-proof` |
+| `desktop-proofs` | `scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-portal"` | `apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal` | The Accounts portal on a private bus with the real permission store, called by a bubblewrap app with a `/.flatpak-info`: consent asked once, refusal remembered, nothing after revocation, `SignIn`'s prefilled URL, no token in any reply; the dialog, identity service and browser launcher are stand-ins; writes `assertions.txt`, uploaded as `accounts-portal` |
 | `gtk-shell-shard` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --shard N --artifacts gtk-shell-artifacts`, N = 1 to 4 ([Proof shards](#proof-shards)) | gtk4-layer-shell (`scripts/ci-install-gtk4-layer-shell`), `xwayland pipewire wireplumber at-spi2-core python3-pyatspi fonts-cantarell ffmpeg libpam-wrapper` and the GStreamer PipeWire plugins; see the job for the full list | GTK shell panel, calendar, quick settings, overview, notifications, lock and unlock, AT-SPI trees; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
@@ -2570,6 +2571,23 @@ step is missing or Orca said nothing; it asserts no utterance. The
 touch the recorder. The recording is the reference for `G-ORCA-SPEECH-DASH` in
 `scripts/tuna-orca-speech-proof` and for a future `G-ORCA-SPEECH-CALENDAR`
 gate there.
+
+`scripts/tuna-gnome-reference --swipe-motion` records GNOME 51's three-finger
+touchpad swipes on a host with podman (`tests/gnome-reference/swipe-motion.js`).
+The input is synthetic events handed to GNOME's own `TouchpadSwipeGesture`, with
+fixed timestamps and natural scrolling on: it exercises GNOME's recogniser,
+tracker and drawing, not libinput or a physical touchpad. Four swipes start on
+the desktop: a slow one up and a slow one sideways, each held at two positions
+and released to settle back, and a flick each way that opens the overview or
+switches workspace. `swipe-motion.json` has every event, what GNOME drew at each
+hold (the overview state, or the workspace strip's progress and x), the
+release's duration and target, and the settled state, with a frame per hold and
+per settled state. `scripts/tuna-swipe-motion-reference` distils it to
+`swipe-motion-reference.json` and rejects a failed or incomplete capture, a hold
+that never moved and a swipe that ended in the wrong place. The manual
+`gnome-motion-reference` workflow runs both and prints the distilled JSON in its
+log. No reference has been recorded yet and no gate compares Tuna Desktop with
+one.
 
 ## Rounded background blur parity
 
