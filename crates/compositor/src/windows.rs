@@ -12134,7 +12134,7 @@ impl WindowManager {
         if self.held_mods() != tuna_shell_control::MOD_LOGO {
             return false;
         }
-        match self.strip_action(state, keycode) {
+        match self.strip_action_for_keycode(state, keycode) {
             Some(StripAction::FocusWindow(_)) => self.strip_column_shared(),
             action => action.is_some_and(StripAction::navigates),
         }
@@ -15231,7 +15231,7 @@ impl WindowManager {
     /// The strip action a press of `keycode` makes with the seat's
     /// modifiers, which the shell's grabs match too: they follow a keymap
     /// that swaps Alt and Super.
-    fn strip_action(&self, state: &mut State, keycode: u32) -> Option<StripAction> {
+    fn strip_action_for_keycode(&self, state: &mut State, keycode: u32) -> Option<StripAction> {
         if is_modifier(keycode) {
             return None;
         }
@@ -15242,7 +15242,7 @@ impl WindowManager {
 
     /// Whether a press of `keycode` is one of scroll mode's bindings now.
     fn is_strip_chord(&self, state: &mut State, keycode: u32) -> bool {
-        self.mode == SessionMode::Scroll && self.strip_action(state, keycode).is_some()
+        self.mode == SessionMode::Scroll && self.strip_action_for_keycode(state, keycode).is_some()
     }
 
     /// Scroll mode's bindings (`org.tuna.shell.strip.keybindings`), by
@@ -15251,7 +15251,7 @@ impl WindowManager {
     /// False when the chord is not one of them, so it goes on as usual.
     fn strip_chord(&mut self, state: &mut State, keycode: u32) -> bool {
         use StripAction as A;
-        let Some(action) = self.strip_action(state, keycode) else {
+        let Some(action) = self.strip_action_for_keycode(state, keycode) else {
             return false;
         };
         self.strip_drift = None;
@@ -15418,9 +15418,81 @@ impl WindowManager {
         true
     }
 
+    /// Carry out a control-protocol strip action (#2014). A navigation
+    /// under way ends first, as with any other chord. False when no strip
+    /// column has the focus.
+    pub fn strip_action(
+        &mut self,
+        state: &mut State,
+        action: tuna_shell_control::StripAction,
+    ) -> bool {
+        use tuna_shell_control::StripAction;
+        self.commit_strip_preview(state);
+        if self
+            .strip_layout_info(state)
+            .is_none_or(|strip| strip.focused_column.is_none())
+        {
+            return false;
+        }
+        match action {
+            StripAction::FocusColumnLeft | StripAction::FocusColumnRight => {
+                let step = if action == StripAction::FocusColumnLeft {
+                    -1
+                } else {
+                    1
+                };
+                self.cancel_strip_pointer(state);
+                let moved = self.focus_neighbor_in_strip(state, step);
+                // No Super release follows to focus the selection.
+                self.commit_strip_preview(state);
+                moved
+            }
+            StripAction::MoveColumnLeft => self.move_focused_in_strip(state, -1),
+            StripAction::MoveColumnRight => self.move_focused_in_strip(state, 1),
+            StripAction::SetColumnWidth { width } => {
+                let width = i32::try_from(width).unwrap_or(i32::MAX);
+                self.set_column_width(state, |_| width)
+            }
+        }
+    }
+
+    /// The active workspace's strip for the control protocol: `None`
+    /// outside scroll mode, and past the protocol's window limit.
+    pub fn strip_layout_info(&self, state: &State) -> Option<tuna_shell_control::StripLayout> {
+        if self.mode != SessionMode::Scroll {
+            return None;
+        }
+        let workspace = self.model.active_workspace();
+        let focused = self.model.focused().map(|id| self.strip_anchor(id));
+        let columns: Vec<_> = self
+            .strip_layout(state, workspace)
+            .into_iter()
+            .map(|column| tuna_shell_control::StripColumn {
+                windows: column.tiles.into_iter().map(|(id, ..)| id).collect(),
+                width: u32::try_from(column.width).unwrap_or(0),
+            })
+            .collect();
+        let focused_column = focused
+            .and_then(|id| columns.iter().position(|c| c.windows.contains(&id)))
+            .and_then(|index| u32::try_from(index).ok());
+        let strip = tuna_shell_control::StripLayout {
+            workspace: u64::from(workspace),
+            columns,
+            focused_column,
+        };
+        strip.is_valid().then_some(strip)
+    }
+
     /// PaperWM's `resize-w-inc` / `resize-w-dec`: a tenth of the work
     /// area at a time, up to the full width.
     fn resize_column_width(&mut self, state: &mut State, step: i32) -> bool {
+        let by = step * self.strip_view_size(state).w / 10;
+        self.set_column_width(state, |width| width + by)
+    }
+
+    /// Give the focused column the width `pick` returns from its current
+    /// one, up to the full width.
+    fn set_column_width(&mut self, state: &mut State, pick: impl Fn(i32) -> i32) -> bool {
         self.cancel_strip_pointer(state);
         let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
             return false;
@@ -15431,8 +15503,7 @@ impl WindowManager {
         let work_w = self.strip_work_area(state).size.w;
         let width = self.strip_column_pixels(&columns[index].1, work_w);
         let max = Self::strip_width(work_w, self.strip_layout_gap(), 1.0).max(MIN_WINDOW_SIZE.0);
-        let next =
-            (width + step * self.strip_view_size(state).w / 10).clamp(MIN_WINDOW_SIZE.0, max);
+        let next = pick(width).clamp(MIN_WINDOW_SIZE.0, max);
         let current = self.strip_column_width(focused);
         self.strip_widths.insert(
             column,
