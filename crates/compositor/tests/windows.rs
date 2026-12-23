@@ -14731,3 +14731,351 @@ fn take_mode_drops_in_place_and_clears_on_mode_change() {
     assert!(f.manager.set_scroll(&mut f.comp.state, false));
     assert!(f.manager.taken_windows().is_empty());
 }
+
+/// `org.tuna.shell.strip`'s animation keys, over the defaults (#2025).
+fn animation_settings(
+    edit: impl FnOnce(&mut tuna_compositor::animation_settings::AnimationKeys),
+) -> tuna_compositor::animation_settings::AnimationSettings {
+    let mut keys = Default::default();
+    edit(&mut keys);
+    let (settings, invalid) =
+        tuna_compositor::animation_settings::AnimationSettings::from_keys(&keys);
+    assert!(invalid.is_empty(), "{invalid:?}");
+    settings
+}
+
+/// Switch to the next workspace and back at `start`, and return how the
+/// switch back was recorded: its motion, planned duration and frames.
+fn timed_switch(
+    f: &mut ThreeFixture,
+    policy: tuna_shell_control::MotionPolicy,
+    start: std::time::Duration,
+) -> (String, f64) {
+    let ms = std::time::Duration::from_millis;
+    f.manager
+        .observe_workspace_slide(1280, policy, false, start);
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    f.manager
+        .observe_workspace_slide(1280, policy, false, start);
+    let slide = f.manager.workspace_slide_mut();
+    slide.step(start);
+    slide.step(start + ms(20_000));
+    assert!(!slide.running(), "the switch did not settle");
+    let last = slide.snapshot(start)["history"]
+        .as_array()
+        .and_then(|history| history.last().cloned())
+        .expect("a recorded switch");
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    // Settle the way back at once, as the overview does.
+    f.manager
+        .observe_workspace_slide(1280, policy, true, start + ms(20_000));
+    (
+        last["motion"].as_str().unwrap().to_owned(),
+        last["duration_ms"].as_f64().unwrap(),
+    )
+}
+
+#[test]
+fn strip_animation_settings_time_workspace_switches_in_scroll_mode_only() {
+    use tuna_shell_control::{MotionLevel, MotionPolicy};
+    let mut f = three_windows();
+    let full = MotionPolicy::default();
+    let reduced = MotionPolicy::new(MotionLevel::FadeOnly, 1.0);
+    let off = MotionPolicy::new(MotionLevel::Off, 1.0);
+    let mut start = std::time::Duration::from_secs(10);
+    let mut switch = |f: &mut ThreeFixture, policy| {
+        start += std::time::Duration::from_secs(100);
+        timed_switch(f, policy, start)
+    };
+    let slide = |ms: f64| ("slide".to_owned(), ms);
+    let fade = |ms: f64| ("fade".to_owned(), ms);
+
+    // The floating layout keeps GNOME's 250 ms whatever the strip's keys say.
+    let eased = animation_settings(|keys| {
+        keys.workspace_switch = "easing duration-ms=100 curve=linear".into();
+    });
+    f.manager.set_animation_settings(eased);
+    assert_eq!(switch(&mut f, full), slide(250.0));
+
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(switch(&mut f, full), slide(100.0));
+    assert_eq!(
+        switch(&mut f, MotionPolicy::new(MotionLevel::Full, 2.0)),
+        slide(200.0)
+    );
+    // Defaults are unchanged; `animation-time` alone retimes them.
+    f.manager.set_animation_settings(Default::default());
+    assert_eq!(switch(&mut f, full), slide(250.0));
+    f.manager
+        .set_animation_settings(animation_settings(|keys| keys.time = 0.4));
+    assert_eq!(switch(&mut f, full), slide(400.0));
+
+    // niri's spring settles in its own time. Reduced Motion crossfades
+    // over `animation-time` instead, and animations off stays instant.
+    let sprung = animation_settings(|keys| keys.workspace_switch = "spring".into());
+    f.manager.set_animation_settings(sprung);
+    let (motion, duration) = switch(&mut f, full);
+    assert_eq!(motion, "slide");
+    assert!((300.0..450.0).contains(&duration), "{duration} ms");
+    assert_eq!(switch(&mut f, reduced), fade(250.0));
+    assert_eq!(switch(&mut f, off), ("off".to_owned(), 0.0));
+
+    // `off` switches at once with motion on.
+    let instant = animation_settings(|keys| keys.workspace_switch = "off".into());
+    f.manager.set_animation_settings(instant);
+    assert_eq!(switch(&mut f, full).1, 0.0);
+}
+
+#[test]
+fn strip_animation_settings_drive_view_and_window_motion() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let settle = |f: &mut ThreeFixture| while f.manager.step_strip_view(1.0 / 60.0) {};
+    settle(&mut f);
+    let linear = "easing duration-ms=100 curve=linear";
+    f.manager.set_animation_settings(animation_settings(|keys| {
+        keys.view_movement = linear.into();
+        keys.window_movement = linear.into();
+        keys.window_resize = "off".into();
+    }));
+
+    // The view crosses its 632 px in 100 ms, linearly.
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    let from = f.manager.strip_view();
+    assert_eq!((from, f.manager.strip_offset()), (632.0, 0.0));
+    f.manager.step_strip_view(0.0);
+    assert!(f.manager.step_strip_view(0.05));
+    assert!((f.manager.strip_view() - 316.0).abs() < 1e-6);
+    assert!(!f.manager.step_strip_view(0.05));
+    assert_eq!(f.manager.strip_view(), 0.0);
+
+    // Super+R widens alpha at once and pushes beta over 100 ms.
+    let before = f.manager.render_geometry(f.id_b).unwrap();
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, R_KEYCODE);
+    release(&mut f.manager, &mut f.comp, R_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    let target = f.manager.geometry(f.id_b).unwrap();
+    assert_ne!(target.loc.x, before.loc.x);
+    assert!(f.manager.step_strip_view(0.05));
+    assert_eq!(
+        strip_drawn_geometry(&f.manager, f.id_a).unwrap().size,
+        f.manager.geometry(f.id_a).unwrap().size
+    );
+    let shown = strip_drawn_geometry(&f.manager, f.id_b).unwrap().loc.x;
+    assert!(
+        (shown - (before.loc.x + target.loc.x) / 2).abs() <= 1,
+        "{shown}"
+    );
+
+    // Reduced Motion lands everything at once.
+    f.manager.set_motion_allowed(false);
+    assert!(!f.manager.step_strip_view(0.0));
+    assert_eq!(
+        strip_drawn_geometry(&f.manager, f.id_b).unwrap().loc.x,
+        target.loc.x
+    );
+}
+
+/// Scroll mode, settled, with every strip animation a 250 ms linear easing.
+fn linear_strip() -> ThreeFixture {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    f.manager.set_animation_settings(animation_settings(|keys| {
+        let linear = "easing duration-ms=250 curve=linear";
+        keys.view_movement = linear.into();
+        keys.window_movement = linear.into();
+        keys.window_resize = linear.into();
+    }));
+    f
+}
+
+/// Super+R: the focused column takes its next preset width.
+fn cycle_column_width(f: &mut ThreeFixture) {
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, R_KEYCODE);
+    release(&mut f.manager, &mut f.comp, R_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+}
+
+#[test]
+fn strip_animation_settings_ease_the_focus_mark_onto_a_moving_column() {
+    // The newly focused column resizes while the mark comes to it.
+    let mut f = linear_strip();
+    let from = f.manager.selection_rect().unwrap();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    cycle_column_width(&mut f);
+    let to = f.manager.geometry(f.id_a).unwrap();
+    assert_ne!(from.size.w, to.size.w);
+    f.manager.step_strip_view(0.0);
+    for step in 1..=25 {
+        let moving = f.manager.step_strip_view(0.01);
+        assert_eq!(moving, step < 25, "at {step}0 ms");
+        let mark = f.manager.selection_rect().unwrap();
+        let part = f64::from(step) / 25.0;
+        for (from, to, shown) in [
+            (from.loc.x, to.loc.x, mark.loc.x),
+            (from.size.w, to.size.w, mark.size.w),
+        ] {
+            let due = f64::from(from) + f64::from(to - from) * part;
+            assert!(
+                (f64::from(shown) - due).abs() <= 2.0,
+                "at {step}0 ms: {shown}, not {due}"
+            );
+        }
+    }
+    assert_eq!(f.manager.selection_rect(), Some(to));
+    assert!(!f.manager.strip_animating());
+
+    // Focus reaches a column already half way through its own move: the
+    // mark closes on it steadily and lands 250 ms after the focus change.
+    cycle_column_width(&mut f);
+    f.manager.step_strip_view(0.0);
+    assert!(f.manager.step_strip_view(0.125));
+    let before = f.manager.selection_rect().unwrap();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.selection_rect(), Some(before));
+    let apart = |f: &ThreeFixture| {
+        let window = strip_drawn_geometry(&f.manager, f.id_b).unwrap();
+        f64::from(window.loc.x - f.manager.selection_rect().unwrap().loc.x)
+    };
+    let start = apart(&f);
+    assert!(start.abs() > 100.0, "{start}");
+    for step in 1..=25 {
+        assert_eq!(f.manager.step_strip_view(0.01), step < 25, "at {step}0 ms");
+        let due = start * (1.0 - f64::from(step) / 25.0);
+        assert!((apart(&f) - due).abs() <= 2.0, "at {step}0 ms");
+    }
+    assert_eq!(
+        f.manager.selection_rect(),
+        strip_drawn_geometry(&f.manager, f.id_b)
+    );
+}
+
+#[test]
+fn strip_animation_settings_keep_time_while_the_view_scrolls_by_part_pixels() {
+    let mut f = linear_strip();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    let before = f.manager.geometry(f.id_b).unwrap().loc.x;
+    cycle_column_width(&mut f);
+    let pushed = f.manager.geometry(f.id_b).unwrap().loc.x - before;
+    assert!(pushed.abs() > 100, "{pushed}");
+    f.manager.step_strip_view(0.0);
+    for step in 1..=25 {
+        assert!(f.manager.scroll_strip_view(&mut f.comp.state, 0.6));
+        f.manager.step_strip_view(0.01);
+        let drawn = strip_drawn_geometry(&f.manager, f.id_b).unwrap().loc.x;
+        let due =
+            f64::from(before) + f64::from(pushed) * f64::from(step) / 25.0 - f.manager.strip_view();
+        assert!(
+            (f64::from(drawn) - due).abs() <= 2.0,
+            "at {step}0 ms: {drawn}, not {due}"
+        );
+    }
+    // Settled, windows are drawn exactly where input finds them.
+    assert!(!f.manager.strip_animating());
+    assert_eq!(
+        strip_drawn_geometry(&f.manager, f.id_b),
+        f.manager.geometry(f.id_b)
+    );
+}
+
+/// Hold a client drag-and-drop at the output's edge `x` until the view is
+/// about to scroll.
+fn dwell_client_drag(f: &mut ThreeFixture, x: f64) {
+    f.manager
+        .pointer_motion(&mut f.comp.state, (x, 400.0).into(), 20);
+    f.manager.set_client_dnd_edge(&f.comp.state, true);
+    let before = f.manager.strip_offset();
+    f.manager.step_strip_view_with_pointer_dt(0.0, 0.05); // first frame
+    f.manager.step_strip_view_with_pointer_dt(0.0, 0.05);
+    f.manager.step_strip_view_with_pointer_dt(0.0, 0.05);
+    assert_eq!(f.manager.strip_offset(), before);
+}
+
+/// Where window `id` is drawn along the strip, whatever the view shows.
+fn drawn_strip_x(f: &ThreeFixture, id: u64) -> f64 {
+    f64::from(strip_drawn_geometry(&f.manager, id).unwrap().loc.x) + f.manager.strip_view()
+}
+
+#[test]
+fn strip_animation_settings_keep_time_while_a_client_drag_scrolls_the_edge() {
+    // Pressures that scroll by parts of a pixel, toward either end.
+    for (edge, scroll) in [(1257.3, 1.0), (22.7, -1.0)] {
+        let mut f = linear_strip();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        while f.manager.step_strip_view(1.0 / 60.0) {}
+        if scroll < 0.0 {
+            assert!(f.manager.scroll_strip_view(&mut f.comp.state, 200.0));
+            f.manager.step_strip_view(0.0);
+        }
+        let from = drawn_strip_x(&f, f.id_b);
+        dwell_client_drag(&mut f, edge);
+        let laid_out = |f: &ThreeFixture| {
+            f64::from(f.manager.geometry(f.id_b).unwrap().loc.x) + f.manager.strip_offset()
+        };
+        let before = laid_out(&f);
+        // Alpha widens under the drag, and pushes beta along.
+        cycle_column_width(&mut f);
+        let to = from + laid_out(&f) - before;
+        assert!(to - from > 100.0, "{from} to {to}");
+        if scroll < 0.0 {
+            // Following focus brought the view back to alpha.
+            assert!(f.manager.scroll_strip_view(&mut f.comp.state, 200.0));
+        }
+        f.manager.step_strip_view(0.0);
+        let start = f.manager.strip_offset();
+        let mut fractions = 0;
+        for step in 1..=30 {
+            let old = f.manager.strip_offset();
+            f.manager.step_strip_view(0.01);
+            let offset = f.manager.strip_offset();
+            assert!((offset - old) * scroll > 0.0, "at {step}0 ms: {offset}");
+            fractions += i32::from(offset.fract() >= 0.5);
+            let due = from + (to - from) * f64::from(step.min(25)) / 25.0;
+            let drawn = drawn_strip_x(&f, f.id_b);
+            assert!(
+                (drawn - due).abs() <= 2.0,
+                "edge {edge} at {step}0 ms: {drawn}, not {due}"
+            );
+        }
+        assert!((f.manager.strip_offset() - start).abs() > 20.0);
+        assert!((1..30).contains(&fractions), "{fractions}");
+        // Only the drag still asks for frames, and every window has landed
+        // where input finds it.
+        f.manager.set_client_dnd_edge(&f.comp.state, false);
+        assert!(!f.manager.strip_animating());
+        for id in [f.id_a, f.id_b, f.id_c] {
+            assert_eq!(strip_drawn_geometry(&f.manager, id), f.manager.geometry(id));
+        }
+    }
+}
+
+#[test]
+fn strip_animation_settings_leave_settled_columns_at_rest_while_a_client_drag_scrolls() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    dwell_client_drag(&mut f, 1257.3);
+    for step in 1..30 {
+        f.manager.step_strip_view(0.01);
+        for id in [f.id_a, f.id_b, f.id_c] {
+            assert_eq!(
+                strip_drawn_geometry(&f.manager, id),
+                f.manager.geometry(id),
+                "window {id} at step {step}"
+            );
+        }
+    }
+    // The scrolled geometry is the layout's own: laying out moves nothing.
+    let ids = [f.id_a, f.id_b, f.id_c];
+    let scrolled = ids.map(|id| f.manager.geometry(id));
+    let offset = f.manager.strip_offset();
+    assert!(offset.fract() >= 0.5, "{offset}");
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 1e-6));
+    assert_eq!(ids.map(|id| f.manager.geometry(id)), scrolled);
+}
