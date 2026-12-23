@@ -32,8 +32,7 @@ use smithay::backend::drm::{
     GbmBufferedSurface,
 };
 use smithay::backend::egl::{EGLContext, EGLDisplay};
-use smithay::backend::input::{Event, InputEvent, KeyState, KeyboardKeyEvent, PointerMotionEvent};
-use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
+use smithay::backend::libinput::LibinputSessionInterface;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::session::libseat::{LibSeatSession, LibSeatSessionNotifier};
 use smithay::backend::session::{Event as SessionEvent, Session};
@@ -41,19 +40,19 @@ use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::drm::control::{
     self, connector, crtc, Device as ControlDevice, ModeTypeFlags,
 };
-use smithay::reexports::input::event::touch::TouchEventSlot;
-use smithay::reexports::input::event::TabletToolEvent;
 use smithay::reexports::input::Libinput;
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::utils::{DeviceFd, Logical, Physical, Point, Rectangle, Size};
 use std::time::Duration;
 
+use self::input_event::{over_stage, relative_motion_inputs, DeviceId, InputRecord, SourceEvent};
 use crate::windows::ManagerInput;
 
 pub mod color;
 pub mod cursor_plane;
 pub mod cursor_thread;
 pub mod input_drain;
+pub mod input_event;
 pub mod lease;
 pub mod libinput;
 pub mod libwacom;
@@ -801,7 +800,6 @@ const KEY_F1: u32 = 59;
 const KEY_F10: u32 = 68;
 const KEY_F11: u32 = 87;
 const KEY_F12: u32 = 88;
-const XKB_OFFSET: u32 = 8;
 
 /// VT number for an evdev function-key code, if it is F1..F12.
 pub fn vt_for_key(keycode: u32) -> Option<i32> {
@@ -2374,57 +2372,13 @@ impl DrmBackend {
     /// (accumulated, clamped) and Ctrl+Alt+F<n> VT switching (consumed).
     pub fn translate(
         &mut self,
-        event: InputEvent<LibinputInputBackend>,
+        event: SourceEvent,
         layout: &[(Rectangle<i32, Logical>, bool)],
     ) -> Vec<ManagerInput> {
         self.note_touch_mode(&event);
         match event {
-            InputEvent::PointerMotion { event } => {
-                self.relative_motion_events = self.relative_motion_events.saturating_add(1);
-                let delta = event.delta();
-                if let Some(output) =
-                    self.dock_pressure
-                        .motion(self.pointer, delta, event.time() / 1000)
-                {
-                    self.dock_revealed.push(output);
-                }
-                let rects = self.output_rects();
-                let (attempt, corner) = self.corner_pressure.motion(
-                    self.pointer,
-                    delta,
-                    event.time() / 1000,
-                    layout,
-                    self.input_settings.right_to_left,
-                    self.active && self.hot_corner_active && self.input_settings.hot_corners,
-                );
-                // No output to move on: the pointer stays where it was
-                // instead of wandering off into space no output covers.
-                if !rects.is_empty() {
-                    self.pointer = clamp_to_outputs(attempt, &rects);
-                }
-                self.shared_pointer.set_outputs(rects);
-                self.shared_pointer.resync(self.pointer);
-                let mut inputs = vec![
-                    ManagerInput::Motion {
-                        pos: self.pointer,
-                        time: (event.time() / 1000) as u32,
-                    },
-                    // Raw motion for relative-pointer clients (#89).
-                    ManagerInput::RelativeMotion {
-                        delta,
-                        delta_unaccel: event.delta_unaccel(),
-                        utime: event.time(),
-                    },
-                ];
-                if let Some(pos) = corner {
-                    inputs.push(ManagerInput::CornerPressure {
-                        pos,
-                        time: (event.time() / 1000) as u32,
-                    });
-                }
-                inputs
-            }
-            InputEvent::DeviceAdded { device } => {
+            SourceEvent::Input(record) => self.translate_record(record, layout),
+            SourceEvent::DeviceAdded { id, device } => {
                 // A lid switch reports its initial state only when closed.
                 {
                     use smithay::reexports::input::{
@@ -2454,17 +2408,17 @@ impl DrmBackend {
                     self.tablets.device_added(device);
                     let device = device.clone();
                     self.sync_touch_monitors();
-                    self.touchscreens.device_added(&device);
+                    self.touchscreens.device_added(id, &device);
                 }
                 self.recount_touch_devices();
                 Vec::new()
             }
-            InputEvent::DeviceRemoved { device } => {
+            SourceEvent::DeviceRemoved { id, device } => {
                 self.corner_pressure.reset();
                 let had_two_finger = self.two_finger_available();
                 self.devices.retain(|d| *d != device);
                 self.tablets.device_removed(&device);
-                self.touchscreens.device_removed(&device);
+                self.touchscreens.device_removed(id);
                 // Mutter reapplies every setting once the last touchpad that
                 // scrolls with two fingers leaves (edge scrolling may return).
                 if had_two_finger && !self.two_finger_available() {
@@ -2474,98 +2428,73 @@ impl DrmBackend {
                 self.recount_touch_devices();
                 Vec::new()
             }
-            // Touchpad swipes (#60): three or more fingers are the shell's.
-            InputEvent::GestureSwipeBegin { event } => {
-                use smithay::backend::input::GestureBeginEvent;
-                vec![ManagerInput::SwipeBegin {
-                    fingers: event.fingers(),
-                    time: (event.time() / 1000) as u32,
-                }]
-            }
-            InputEvent::GestureSwipeUpdate { event } => {
-                use smithay::backend::input::GestureSwipeUpdateEvent;
-                use smithay::reexports::input::event::gesture::GestureEventCoordinates;
-                vec![ManagerInput::SwipeUpdate {
-                    delta: event.delta(),
-                    delta_unaccel: (event.dx_unaccelerated(), event.dy_unaccelerated()).into(),
-                    time: (event.time() / 1000) as u32,
-                }]
-            }
-            InputEvent::GestureSwipeEnd { event } => {
-                use smithay::backend::input::GestureEndEvent;
-                vec![ManagerInput::SwipeEnd {
-                    cancelled: event.cancelled(),
-                    time: (event.time() / 1000) as u32,
-                }]
-            }
-            // Touchpad pinches and holds (P-IN-02): GNOME 51's shell
-            // takes none of them, so every finger count reaches the
-            // client under the pointer (meta-wayland-pointer.c:999-1005).
-            InputEvent::GesturePinchBegin { event } => {
-                use smithay::backend::input::GestureBeginEvent;
-                vec![ManagerInput::PinchBegin {
-                    fingers: event.fingers(),
-                    time: (event.time() / 1000) as u32,
-                }]
-            }
-            InputEvent::GesturePinchUpdate { event } => {
-                use smithay::backend::input::GesturePinchUpdateEvent;
-                vec![ManagerInput::PinchUpdate {
-                    delta: event.delta(),
-                    scale: event.scale(),
-                    rotation: event.rotation(),
-                    time: (event.time() / 1000) as u32,
-                }]
-            }
-            InputEvent::GesturePinchEnd { event } => {
-                use smithay::backend::input::GestureEndEvent;
-                vec![ManagerInput::PinchEnd {
-                    cancelled: event.cancelled(),
-                    time: (event.time() / 1000) as u32,
-                }]
-            }
-            InputEvent::GestureHoldBegin { event } => {
-                use smithay::backend::input::GestureBeginEvent;
-                vec![ManagerInput::HoldBegin {
-                    fingers: event.fingers(),
-                    time: (event.time() / 1000) as u32,
-                }]
-            }
-            InputEvent::GestureHoldEnd { event } => {
-                use smithay::backend::input::GestureEndEvent;
-                vec![ManagerInput::HoldEnd {
-                    cancelled: event.cancelled(),
-                    time: (event.time() / 1000) as u32,
-                }]
-            }
             // Drawing tablets (P-IN-05): queued for the window manager.
-            // Wrap the event, never `into_tablet_tool_event`: input 0.9
-            // builds the enum from the raw pointer and then drops (and
-            // destroys) the event it came from.
-            InputEvent::TabletToolAxis { event } => {
-                self.tablet_tool(TabletToolEvent::Axis(event));
+            SourceEvent::TabletTool(event) => {
+                self.tablet_tool(event);
                 Vec::new()
             }
-            InputEvent::TabletToolProximity { event } => {
-                self.tablet_tool(TabletToolEvent::Proximity(event));
-                Vec::new()
-            }
-            InputEvent::TabletToolTip { event } => {
-                self.tablet_tool(TabletToolEvent::Tip(event));
-                Vec::new()
-            }
-            InputEvent::TabletToolButton { event } => {
-                self.tablet_tool(TabletToolEvent::Button(event));
-                Vec::new()
-            }
-            InputEvent::Special(event) => {
+            SourceEvent::TabletPad(event) => {
                 self.tablets.pad_event(event);
                 Vec::new()
             }
-            InputEvent::Keyboard { event } => {
-                let code = u32::from(event.key_code()).saturating_sub(XKB_OFFSET);
-                let pressed = event.state() == KeyState::Pressed;
-                match self.vt_chord.key(code, pressed) {
+        }
+    }
+
+    /// [`Self::translate`] for a plain record.
+    fn translate_record(
+        &mut self,
+        record: InputRecord,
+        layout: &[(Rectangle<i32, Logical>, bool)],
+    ) -> Vec<ManagerInput> {
+        match record {
+            InputRecord::RelativeMotion {
+                delta,
+                delta_unaccel,
+                time,
+                ..
+            } => {
+                self.relative_motion_events = self.relative_motion_events.saturating_add(1);
+                if let Some(output) = self.dock_pressure.motion(self.pointer, delta, time / 1000) {
+                    self.dock_revealed.push(output);
+                }
+                let rects = self.output_rects();
+                let (attempt, corner) = self.corner_pressure.motion(
+                    self.pointer,
+                    delta,
+                    time / 1000,
+                    layout,
+                    self.input_settings.right_to_left,
+                    self.active && self.hot_corner_active && self.input_settings.hot_corners,
+                );
+                // No output to move on: the pointer stays where it was
+                // instead of wandering off into space no output covers.
+                if !rects.is_empty() {
+                    self.pointer = clamp_to_outputs(attempt, &rects);
+                }
+                self.shared_pointer.set_outputs(rects);
+                self.shared_pointer.resync(self.pointer);
+                relative_motion_inputs(self.pointer, delta, delta_unaccel, corner, time)
+            }
+            // Absolute pointers span the whole desktop, unrotated: Mutter
+            // maps no pointer device to a monitor (meta-seat-impl.c
+            // POINTER_MOTION_ABSOLUTE).
+            InputRecord::AbsoluteMotion { norm, time, .. } => {
+                let pos = over_stage(norm, self.stage_extents()).into();
+                // With no output lit there is nowhere to point: the pointer
+                // holds, as for relative motion.
+                if self.output_rects().is_empty() {
+                    return Vec::new();
+                }
+                self.observe_motion(pos);
+                vec![ManagerInput::Motion {
+                    pos,
+                    time: (time / 1000) as u32,
+                }]
+            }
+            InputRecord::Key {
+                keycode, pressed, ..
+            } => {
+                match self.vt_chord.key(keycode, pressed) {
                     VtKey::Switch(vt) => {
                         eprintln!("tuna-compositor: drm: switching to VT {vt}");
                         if let Err(e) = self.session.change_vt(vt) {
@@ -2576,80 +2505,33 @@ impl DrmBackend {
                     VtKey::Swallow => return Vec::new(),
                     VtKey::Forward => {}
                 }
-                crate::windows::translate_input::<LibinputInputBackend>(
-                    InputEvent::Keyboard { event },
-                    self.primary_size(),
-                )
+                record.direct_input().into_iter().collect()
             }
             // Touchscreens (#345): each contact through its device's
             // monitor mapping (meta-seat-impl.c TOUCH_DOWN/TOUCH_MOTION),
             // as touch: Mutter moves no pointer for a touch. The seat
             // slot is unique across touchscreens, as Clutter's sequence.
-            InputEvent::TouchDown { event } => {
-                let time = (event.time() / 1000) as u32;
-                let pos = self.touch_position(&event);
-                vec![ManagerInput::TouchDown {
-                    slot: TouchEventSlot::seat_slot(&event),
-                    pos,
-                    time,
-                }]
-            }
-            InputEvent::TouchMotion { event } => {
-                let time = (event.time() / 1000) as u32;
-                let pos = self.touch_position(&event);
-                vec![ManagerInput::TouchMotion {
-                    slot: TouchEventSlot::seat_slot(&event),
-                    pos,
-                    time,
-                }]
-            }
-            InputEvent::TouchUp { event } => vec![ManagerInput::TouchUp {
-                slot: TouchEventSlot::seat_slot(&event),
-                time: (event.time() / 1000) as u32,
+            InputRecord::TouchDown {
+                device,
+                slot,
+                norm,
+                time,
+            } => vec![ManagerInput::TouchDown {
+                slot,
+                pos: self.touch_position(device.id, norm),
+                time: (time / 1000) as u32,
             }],
-            InputEvent::TouchFrame { event } => vec![ManagerInput::TouchFrame {
-                time: (event.time() / 1000) as u32,
+            InputRecord::TouchMotion {
+                device,
+                slot,
+                norm,
+                time,
+            } => vec![ManagerInput::TouchMotion {
+                slot,
+                pos: self.touch_position(device.id, norm),
+                time: (time / 1000) as u32,
             }],
-            InputEvent::TouchCancel { event } => vec![ManagerInput::TouchCancel {
-                time: (event.time() / 1000) as u32,
-            }],
-            // Absolute pointers span the whole desktop, unrotated: Mutter
-            // maps no pointer device to a monitor (meta-seat-impl.c
-            // POINTER_MOTION_ABSOLUTE).
-            InputEvent::PointerMotionAbsolute { event } => {
-                use smithay::backend::input::AbsolutePositionEvent;
-                let (w, h) = self.stage_extents();
-                let pos: Point<f64, Logical> = (
-                    event.x_transformed(w.round() as i32),
-                    event.y_transformed(h.round() as i32),
-                )
-                    .into();
-                // With no output lit there is nowhere to point: the pointer
-                // holds, as for relative motion.
-                if self.output_rects().is_empty() {
-                    return Vec::new();
-                }
-                self.observe_motion(pos);
-                vec![ManagerInput::Motion {
-                    pos,
-                    time: (event.time() / 1000) as u32,
-                }]
-            }
-            other => {
-                let mut inputs = crate::windows::translate_input(other, self.primary_size());
-                // An absolute device (a tablet in mouse mode) maps onto an
-                // output: with none lit there is nowhere to point, so the
-                // pointer holds as for relative motion.
-                if self.output_rects().is_empty() {
-                    inputs.retain(|input| !matches!(input, ManagerInput::Motion { .. }));
-                }
-                for input in &inputs {
-                    if let ManagerInput::Motion { pos, .. } = input {
-                        self.observe_motion(*pos);
-                    }
-                }
-                inputs
-            }
+            record => record.direct_input().into_iter().collect(),
         }
     }
 
@@ -2678,22 +2560,9 @@ impl DrmBackend {
 
     /// Where a touch contact lands: its touchscreen's mapping, or the
     /// whole desktop for a device the mapper does not know.
-    fn touch_position<E>(&mut self, event: &E) -> Point<f64, Logical>
-    where
-        E: smithay::backend::input::AbsolutePositionEvent<LibinputInputBackend>,
-    {
-        let (w, h) = self.stage_extents();
-        if w <= 0.0 || h <= 0.0 {
-            return self.pointer;
-        }
-        let norm = (
-            event.x_transformed(w.round() as i32) / w,
-            event.y_transformed(h.round() as i32) / h,
-        );
-        let device = smithay::backend::input::Event::device(event);
-        self.touchscreens
-            .position(&device, norm)
-            .unwrap_or_else(|| (norm.0 * w, norm.1 * h).into())
+    fn touch_position(&mut self, id: DeviceId, norm: (f64, f64)) -> Point<f64, Logical> {
+        self.sync_touch_monitors();
+        self.touchscreens.position(id, norm).unwrap_or(self.pointer)
     }
 
     /// GNOME's touchpad and mouse settings on every device, now and as
@@ -2736,40 +2605,38 @@ impl DrmBackend {
 
     /// Follow mutter's tablet-mode switch and GNOME's
     /// `last-device-changed`, which skips keyboards.
-    fn note_touch_mode(&mut self, event: &InputEvent<LibinputInputBackend>) {
-        use smithay::backend::input::{Switch, SwitchState, SwitchToggleEvent};
+    fn note_touch_mode(&mut self, event: &SourceEvent) {
+        use smithay::backend::input::{Switch, SwitchState};
+        use smithay::reexports::input::event::{EventTrait, TabletToolEvent};
         use smithay::reexports::input::DeviceCapability;
-        let device = match event {
-            InputEvent::SwitchToggle { event } => {
-                let on = SwitchToggleEvent::state(event) == SwitchState::On;
-                match SwitchToggleEvent::switch(event) {
+        let touchscreen = match event {
+            SourceEvent::Input(InputRecord::SwitchToggle {
+                sysname,
+                switch,
+                state,
+                ..
+            }) => {
+                let on = *state == SwitchState::On;
+                match switch {
                     Some(Switch::TabletMode) => self.touch_mode.tablet_mode = on,
                     Some(Switch::Lid) => {
-                        let name = Event::device(event).sysname().to_owned();
-                        self.closed_lids.retain(|lid| *lid != name);
+                        self.closed_lids.retain(|lid| lid != sysname);
                         if on {
-                            self.closed_lids.push(name);
+                            self.closed_lids.push(sysname.clone());
                         }
                     }
                     _ => {}
                 }
                 None
             }
-            InputEvent::PointerMotion { event } => Some(Event::device(event)),
-            InputEvent::PointerMotionAbsolute { event } => Some(Event::device(event)),
-            InputEvent::PointerButton { event } => Some(Event::device(event)),
-            InputEvent::PointerAxis { event } => Some(Event::device(event)),
-            InputEvent::TouchDown { event } => Some(Event::device(event)),
-            InputEvent::TouchMotion { event } => Some(Event::device(event)),
-            InputEvent::GestureSwipeBegin { event } => Some(Event::device(event)),
-            InputEvent::GesturePinchBegin { event } => Some(Event::device(event)),
-            InputEvent::GestureHoldBegin { event } => Some(Event::device(event)),
-            InputEvent::TabletToolAxis { event } => Some(Event::device(event)),
-            InputEvent::TabletToolTip { event } => Some(Event::device(event)),
+            SourceEvent::Input(record) => record.device().map(|device| device.touch),
+            SourceEvent::TabletTool(
+                event @ (TabletToolEvent::Axis(_) | TabletToolEvent::Tip(_)),
+            ) => Some(event.device().has_capability(DeviceCapability::Touch)),
             _ => None,
         };
-        if let Some(device) = device {
-            self.touch_mode.last_touchscreen = device.has_capability(DeviceCapability::Touch);
+        if let Some(touchscreen) = touchscreen {
+            self.touch_mode.last_touchscreen = touchscreen;
         }
     }
 
@@ -2925,13 +2792,6 @@ impl DrmBackend {
 
     fn sync_shared_outputs(&self) {
         self.shared_pointer.set_outputs(self.output_rects());
-    }
-
-    fn primary_size(&self) -> Size<i32, Logical> {
-        self.outputs
-            .first()
-            .map(|o| (o.size.w, o.size.h).into())
-            .unwrap_or_else(|| (1, 1).into())
     }
 }
 

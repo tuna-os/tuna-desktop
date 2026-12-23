@@ -1,0 +1,40 @@
+# P-EX-SHORTCUTS
+
+**Behavior:** Tuna extra (no GNOME 51 equivalent): a desktop-wide keyboard shortcuts overlay on Super+? (`org.tuna.shell.keybindings show-keyboard-shortcuts`, default `['<Super>question']`), like an app's Ctrl+? window
+
+**Status:** partial
+
+**Owner:** —
+
+**Tests:**
+
+- proof:G-SHORTCUTS-OVERLAY
+- proof:SHORTCUTS-LAYOUT
+- cargo:a_rows_keys_wrap_only_when_they_do_not_fit
+- cargo:a_rows_title_is_not_squeezed_by_its_keys
+- cargo:chords_become_key_caps_modifiers_first
+- cargo:the_overlay_key_defaults_to_super_question_and_follows_the_schema
+- cargo:super_question_is_free_in_gnome_51_and_dakota
+- cargo:rows_merge_per_action_and_follow_rebinding
+- cargo:search_matches_descriptions_keys_and_gestures_across_categories
+- cargo:a_held_modifier_lights_the_shortcuts_that_use_it
+- cargo:gsd_keys_fold_their_static_twin_and_skip_what_tuna_lists
+- cargo:every_action_and_category_has_words
+- cargo:shifted_keysyms_grab_with_shift_held_like_mutter
+- cargo:only_the_shortcuts_overlay_follows_the_current_monitor
+
+**Evidence:**
+
+`crates/shell-gtk/src/shortcuts_overlay.rs`: a libadwaita card modelled on ChromeOS's shortcut viewer (category sidebar: Popular, Windows, Workspaces, Overview & Apps, Tiling & Scroll Mode, System, Media & Hardware Keys, Custom Shortcuts; search over descriptions, keys and gestures; chords as key caps; holding or selecting Super/Ctrl/Alt/Shift lights the shortcuts using it).
+Rows come from the bindings the shell grabs, read live from `org.gnome.shell.keybindings`, `org.gnome.desktop.wm.keybindings`, `org.gnome.mutter.keybindings`, gsd's media keys and custom shortcuts, so Dakota's/Bluefin's dconf defaults and user rebinds show as set, and an open overlay follows a rebind;
+the compositor's scroll-mode chords are marked and the three-finger and edge gestures listed.
+Each row is a labelled accessible row whose description speaks its chords.
+Escape or its own key closes it;
+the compositor opens the `tuna-shortcuts` layer on the pointer's (else focused window's) monitor.
+The compositor now matches a Shift-level keysym grab (`<Super>question`) with Shift held, as Mutter resolves it.
+The card asks for 860×580 or what unwrapped chords need, shrinks to a smaller output or with Large Text, and wraps a row's chords before they squeeze its label (#2245).
+G-SHORTCUTS-OVERLAY drives real X11 keys in the nested session and checks the card's bounds against the 1280×800 output at text scale 1.5;
+SHORTCUTS-LAYOUT lays the card out at 1024×768 too.
+`share/gnome-control-center/keybindings/50-tuna-shell.xml` lists the key in Settings > Keyboard (System);
+the Ohio image must install it.
+Not proven: the multi-monitor placement (unit-tested only), Orca speech of the rows, and an installed image

@@ -140,7 +140,7 @@ For the service itself:
   conflicts, races, hostile names and symlinks.
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN` and
-  `G-CLOUDDRIVE-CONFLICT` for the `P-EX-CLOUDDRIVE` row of the
-  [parity ledger](../parity-ledger.md).
+  `G-CLOUDDRIVE-CONFLICT` for ledger row
+  [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
 - Open: a real engine, accounts, Files integration, notifications and the
   Flatpak portal journey.

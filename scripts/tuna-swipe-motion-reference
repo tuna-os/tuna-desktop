@@ -13,12 +13,16 @@ where that case is meant to end is rejected, so a partial capture cannot become
 the measured reference.
 
 --publish also prints the reference as one compact JSON line, the last line of
-stdout, prefixed SWIPE-MOTION-REFERENCE. A rejected capture still fails, after
-its raw measurements are printed on a line prefixed SWIPE-MOTION-RAW.
+stdout, prefixed SWIPE-MOTION-REFERENCE; in GitHub Actions it adds a notice and
+the step summary. A reference too long for one notice is split into a notice
+for the identity and input and one for each case. A rejected capture still
+fails, after its raw measurements are printed on a line prefixed
+SWIPE-MOTION-RAW, and emits no notice.
 """
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -31,6 +35,8 @@ CASES = {
     "workspace-return": ("horizontal", 2, 0),
     "workspace-flick": ("horizontal", 0, 1),
 }
+NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
+TITLE = "GNOME 51 touchpad swipes"
 
 
 def fail(message):
@@ -165,6 +171,25 @@ def compact(value):
     return json.dumps(value, separators=(",", ":"))
 
 
+def escaped(value):
+    return compact(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def publish(reference):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        notices = [(TITLE, reference)]
+        if len(escaped(reference)) > NOTICE_LIMIT:
+            identity = {k: v for k, v in reference.items() if k != "cases"}
+            notices = [(TITLE, identity), *((f"{TITLE}: {c['name']}", c) for c in reference["cases"])]
+        for title, value in notices:
+            print(f"::notice title={title}::{escaped(value)}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as f:
+            f.write(f"### {TITLE}\n\n```json\n{json.dumps(reference, indent=1)}\n```\n")
+    print(f"SWIPE-MOTION-REFERENCE {compact(reference)}")
+
+
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-swipe-motion")
@@ -189,7 +214,7 @@ def main(argv):
     a.out.write_text(json.dumps(reference, indent=1) + "\n")
     print(f"tuna-swipe-motion-reference: GNOME {capture['gnome_shell']} touchpad swipes -> {a.out}")
     if a.publish:
-        print(f"SWIPE-MOTION-REFERENCE {compact(reference)}")
+        publish(reference)
 
 
 main(sys.argv[1:])

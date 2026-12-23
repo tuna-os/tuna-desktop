@@ -1,8 +1,9 @@
 # Notification content and limits
 
 What the shell accepts in a notification, for people writing senders.
-The parity evidence is in the [parity ledger](parity-ledger.md) rows
-P-NT-01, P-NT-02, P-NT-03 and P-NT-06.
+The parity evidence is in the ledger rows [P-NT-01](parity/P-NT-01.md),
+[P-NT-02](parity/P-NT-02.md), [P-NT-03](parity/P-NT-03.md) and
+[P-NT-06](parity/P-NT-06.md).
 
 ## Body markup
 
