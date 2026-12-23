@@ -80,7 +80,8 @@ LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
     "portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk",
-    "arch-package", "nix-package", "fedora-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
+    "arch-package", "nix-package", "fedora-package", "aur-package", "marlin-image", "marlin-vm", "parity-ledger",
+    "docs-shots",
 ]
 
 # The merge queue's whole battery beside check: one nested GTK session
@@ -99,7 +100,7 @@ MERGE_QUEUE = ["gtk-shell-smoke"]
 CORE = ["desktop-proofs", "gtk-shell"]
 
 # Interchangeable end-to-end coverage of the same build, rotated per run.
-# nix-package and fedora-package are not here: each is a release build from scratch,
+# nix-package, fedora-package and aur-package are not here: each is a release build from scratch,
 # run where its recipe or a shared input changes and on main.
 # marlin-image is not here: ci.yml runs it on push, schedule and dispatch
 # only (it rebuilds what marlin-vm builds), so a pull request rotating it
@@ -638,7 +639,9 @@ OWNED = [
     # its harness and the pinned GTK 4.23.2 build.
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
     ("tests/session-restore-gtk/*", ["session-restore-gtk"]),
-    ("packaging/arch/*", PACKAGE_CONSUMERS),
+    # aur-package builds the AUR recipe scripts/tuna-aur-recipe derives from it (#1365).
+    ("packaging/arch/*", [*PACKAGE_CONSUMERS, "aur-package"]),
+    ("scripts/tuna-aur-recipe", ["aur-package"]),
     # The Nix flake (#1365): only its own lane evaluates and builds it.
     ("flake.*", ["nix-package"]),
     # The Fedora COPR spec (#1365): only its own lane builds the RPM.
