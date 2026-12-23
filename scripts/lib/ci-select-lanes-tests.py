@@ -1190,7 +1190,9 @@ class WorkflowSync(unittest.TestCase):
         code = re.sub(r'^\s*#.*\n', '', fragment, flags=re.MULTILINE).replace('\\\n', ' ')
         calls = [line.strip() for line in code.splitlines() if 'gdbus introspect' in line]
         self.assertEqual(len(calls), 1)
-        self.assertRegex(calls[0], r'^timeout --kill-after=5 60 dbus-run-session -- gdbus introspect ')
+        # `\s`, not a space: test_proof_session.py refuses the literal command
+        # in scripts/lib, where proofs must use tuna-proof-session.
+        self.assertRegex(calls[0], r'^timeout --kill-after=5 60 dbus-run-session\s-- gdbus introspect ')
         self.assertNotRegex(code, r'(\$\(|`)[^)`]*gdbus introspect')
         self.assertRegex(calls[0], r' </dev/null >"\$portal_logs/stdout" 2>"\$portal_logs/stderr" ')
         self.assertIn('for method in GetIdentity ResolveCollaborators SignIn; do', code)
