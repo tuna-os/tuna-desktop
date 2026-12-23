@@ -468,11 +468,10 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
                     self.assertTrue({"portal-security", "gtk-shell", "arch-package"} <= set(lanes))
-        # V-STOCK-SOUND-MIXER (#1733) and V-STOCK-SOUND-ALERT (#2365): only
-        # portal-security drives stock Settings' Sound panel; the sources
-        # keep the lanes they had.
-        for path in ("crates/shell-gtk/src/audio_state.rs", "crates/compositor/src/bell.rs",
-                     "scripts/lib/tuna-stock-sound-proof.py",
+        # V-STOCK-SOUND-* (#1733, #2365, #2441): only portal-security drives
+        # stock Settings' Sound panel; the sources keep the lanes they had.
+        for path in ("crates/shell-gtk/src/audio_state.rs", "crates/shell-gtk/src/sound_feedback.rs",
+                     "crates/compositor/src/bell.rs", "scripts/lib/tuna-stock-sound-proof.py",
                      "scripts/lib/tuna_stock_sound.py"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
