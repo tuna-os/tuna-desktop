@@ -443,6 +443,20 @@ def compare(gnome_path, tuna_path, out):
     return result
 
 
+def mouse_paths(result):
+    """What each member measured of Mouse Keys, when its hold step differs
+    between them or GNOME's is not the expected one; None otherwise, or when a
+    member could not be compared at all."""
+    observed = result.get("observed")
+    if not observed:
+        return None
+    gnome, tuna = (observed[name].get("mousekeys", {}).get("hold") for name in ("gnome", "tuna"))
+    if gnome == tuna == EXPECTED["mousekeys"]["hold"]:
+        return None
+    measured = {name: result["measured"][name].get("mousekeys", {}) for name in ("gnome", "tuna")}
+    return {name: {key: value.get(key) for key in ("distance_px", "path")} for name, value in measured.items()}
+
+
 def annotation(result, report_only):
     """The verdict as one GitHub annotation, readable without the job log."""
     level = "notice" if result["match"] else "warning" if report_only else "error"
@@ -451,6 +465,12 @@ def annotation(result, report_only):
         parts.append(result["error"])
     parts += [f"{row['aid']} {row['step']}: GNOME {json.dumps(row['gnome'])}, Tuna {json.dumps(row['tuna'])}"
               for row in result["differences"]]
+    paths = mouse_paths(result)
+    if paths:  # last, so the cap cuts these and not the differences
+        parts.append("Mouse Keys path: " + ", ".join(
+            f"{label} not measured" if paths[name]["path"] is None else
+            f"{label} {paths[name]['distance_px']} px {json.dumps(paths[name]['path'], separators=(',', ':'))}"
+            for label, name in (("GNOME", "gnome"), ("Tuna", "tuna"))))
     message = " ".join("; ".join(parts).split())[:2000]
     message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     return f"::{level} title=P-A11Y-04 input aids pair::{message}"
@@ -465,7 +485,11 @@ def main(argv=None):
                         help="exit 0 whatever the verdict, which is in the output and input-aids-pair.json")
     args = parser.parse_args(argv)
     result = compare(args.gnome, args.tuna, args.out)
-    print(json.dumps({key: result[key] for key in ("match", "differences", "error")}, sort_keys=True))
+    summary = {key: result[key] for key in ("match", "differences", "error")}
+    paths = mouse_paths(result)
+    if paths:
+        summary["mousekeys"] = paths
+    print(json.dumps(summary, sort_keys=True))
     if os.environ.get("GITHUB_ACTIONS") == "true":
         print(annotation(result, args.report_only), flush=True)
     return 0 if result["match"] or args.report_only else 1

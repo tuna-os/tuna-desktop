@@ -356,6 +356,16 @@
         new column would open, or part of the column it would join.
       </description>
     </key>
+    <key name="move-leaves-layout" type="b">
+      <default>false</default>
+      <summary>Take a moved window out of the scrolling layout</summary>
+      <description>
+        During a scroll-mode window move the window leaves the strip and
+        the other columns close up, as in niri. When off, the window keeps
+        its place in the strip until it is dropped. A change applies from
+        the next move.
+      </description>
+    </key>
     <key name="edge-preview-enable" type="b">
       <default>true</default>
       <summary>Preview off-screen columns at the screen edges</summary>
@@ -409,6 +419,20 @@
         even when empty, as niri's named workspaces do. One empty
         workspace follows them. At most 36 are kept. Applies only to the
         scrolling layout with dynamic workspaces.
+      </description>
+    </key>
+    <key name="open-on-workspace" type="a{ss}">
+      <default>{}</default>
+      <summary>Named workspaces that apps open on in the scrolling layout</summary>
+      <description>
+        Maps an app id to a workspace name from
+        org.gnome.desktop.wm.preferences workspace-names, for example
+        {'org.gnome.Geary': 'Mail'}. New windows of the app open there,
+        without focus and without switching workspace. A name whose
+        workspace does not exist changes nothing; keep-named-workspaces
+        makes sure that named workspaces exist. Dialogs stay with their
+        parent, and windows already open never move. Applies only to the
+        scrolling layout.
       </description>
     </key>
     <key name="default-column-width" type="d">
@@ -610,18 +634,14 @@
     <key name="focus-column-left" type="as">
       <default>[
         '&lt;Super&gt;Left',
-        '&lt;Super&gt;comma',
-        '&lt;Super&gt;&lt;Alt&gt;Left',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Left'
+        '&lt;Super&gt;comma'
       ]</default>
       <summary>Focus the column on the left</summary>
     </key>
     <key name="focus-column-right" type="as">
       <default>[
         '&lt;Super&gt;Right',
-        '&lt;Super&gt;period',
-        '&lt;Super&gt;&lt;Alt&gt;Right',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Right'
+        '&lt;Super&gt;period'
       ]</default>
       <summary>Focus the column on the right</summary>
     </key>
@@ -662,9 +682,7 @@
         '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Left',
         '&lt;Super&gt;&lt;Shift&gt;comma',
         '&lt;Super&gt;&lt;Control&gt;comma',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;comma',
-        '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Left',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Left'
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;comma'
       ]</default>
       <summary>Move the column left</summary>
     </key>
@@ -675,9 +693,7 @@
         '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Right',
         '&lt;Super&gt;&lt;Shift&gt;period',
         '&lt;Super&gt;&lt;Control&gt;period',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;period',
-        '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Right',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Right'
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;period'
       ]</default>
       <summary>Move the column right</summary>
     </key>
@@ -696,6 +712,14 @@
     <key name="move-column-to-workspace-down" type="as">
       <default>['&lt;Super&gt;&lt;Control&gt;Page_Down']</default>
       <summary>Move the column to the next workspace</summary>
+    </key>
+    <key name="move-workspace-up" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;Page_Up']</default>
+      <summary>Move the workspace up</summary>
+    </key>
+    <key name="move-workspace-down" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;Page_Down']</default>
+      <summary>Move the workspace down</summary>
     </key>
     <key name="move-window-up" type="as">
       <default>[

@@ -552,6 +552,7 @@ jobs:
       - run: python3 scripts/tests/test_geoclue_agent_policy.py
       - run: python3 scripts/tests/test_vm_unlock_wake.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
+      - run: python3 scripts/tests/test_vm_retention.py
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_colour_registry_retry.py
@@ -1628,6 +1629,7 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_zero_lets_the_window_choose -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows scroll_view_offset_is_restored_per_workspace -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_insert_hint >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_move_leaves_layout >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_edge_preview >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_touch_mod_drag >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_struts >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
@@ -1659,6 +1661,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-INSERT-HINT pass A strip move shows niri'\''s 300px insert hint, unless it is off' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-MOVE-LIFT pass With move-leaves-layout on, a strip move closes the strip up and Escape restores it' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-EDGE-PREVIEW pass The pointer at a screen edge previews the fully off-screen column there, and a click focuses it and scrolls it into view' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-EDGE-DWELL pass Waiting at the edge activates its preview once per visit when enabled, and live settings turn previews and their click off and scale them' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-TOUCH-VIEW pass A horizontal touchscreen Mod+drag scrolls the strip view and a vertical one moves the window' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -2234,6 +2237,25 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk extensions::tests::headless_host -- --include-ignored --test-threads=1 --nocapture
+      # A notification link's accessible (#2385): GTK's AT-SPI backend must
+      # not abort once a card with a link is gone and the next assistive
+      # tool connects. In a shard, not the gtk-shell job, so another
+      # shard's failure cannot keep it from running; the parity ledger reads
+      # its assertions.txt from the merged artifacts. G-NOTIFY-LINK-A11Y
+      # proves the running shell.
+      - name: Prove a notification link leaves no accessible behind
+        if: matrix.shard == 1
+        timeout-minutes: 5
+        run: |
+          out=gtk-shell-artifacts/notify-link
+          mkdir -p "$out"
+          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk --no-run
+          status=0
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_NOTIFY_LINK=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk notify::gtk_link_accessible_tests::actual_gtk_link_card_leaves_the_accessibility_cache -- --exact --include-ignored --test-threads=1 --nocapture >"$out/output.txt" 2>&1 || status=$?
+          cat "$out/output.txt"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          grep -qF '1 passed; 0 failed' "$out/output.txt"
+          grep -o -m1 'NOTIFY-LINK-A11Y pass .*' "$out/output.txt" >"$out/assertions.txt"
       # The brightness row without a system bus (#2247): hidden without a
       # backlight, shown and following one with it, on real GTK widgets.
       - name: Prove the brightness row without a system bus
@@ -4911,8 +4933,8 @@ jobs:
         with:
           name: journey-shots
           path: ledger-in/journey
-      # The installed-package journey's gates: G-LOCK-POWER-MENU passes only
-      # there, as the gtk-shell host's GNOME schema has no restart-enabled.
+      # The installed-package journey's gates. G-LOCK-POWER-MENU passes here and
+      # in gtk-shell: a schema overlay supplies restart-enabled on older hosts.
       - uses: actions/download-artifact@v8.0.2
         with:
           name: tuna-deb-installed-proof
@@ -5087,6 +5109,7 @@ jobs:
             --assertions ledger-in/gtk-shell/lock-power-card/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
+            --assertions ledger-in/gtk-shell/notify-link/assertions.txt \
             --assertions ledger-in/journey/greeter/assertions.txt \
             --assertions ledger-in/gtk-shell/welcome/assertions.txt \
             --assertions ledger-in/orca-speech/assertions.txt \

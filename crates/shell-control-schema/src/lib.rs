@@ -414,13 +414,16 @@ impl ProtocolVersion {
     /// ways, so the shell and the compositor cannot drift apart (#346).
     /// `SwitchInputSource` keeps its bytes, for the greeter.
     /// Positional postcard peers must ship together.
-    /// `0.97` appends `CommandKind::StripAction` and compositor-to-shell
+    /// `0.97` appends `CommandKind::FocusStripColumn`: a wheel step over the
+    /// top bar moves between scroll mode's columns (#2010). Positional
+    /// postcard peers must ship together.
+    /// `0.98` appends `CommandKind::StripAction` and compositor-to-shell
     /// `StripLayout`: focus, move and resize scroll-mode columns, and read
     /// the column layout (#2014). Positional postcard peers must ship
     /// together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 97,
+        minor: 98,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -880,13 +883,19 @@ pub enum CommandKind {
     /// now (#346). An index outside the keymap changes nothing. Tokenless,
     /// like `SwitchInputSource`.
     SetInputSource { index: u32 },
-    /// Since 0.97: act on the focused column of the scroll-mode strip
+    /// Since 0.97: a wheel step over the top bar (#2010). In scroll mode,
+    /// with the overview closed, focus the column to the right (positive
+    /// `step`) or left (negative) of the focused one; only the sign is
+    /// read. Applied without effect elsewhere and past the strip's ends.
+    /// Denied for 0 and while locked.
+    FocusStripColumn { step: i32 },
+    /// Since 0.98: act on the focused column of the scroll-mode strip
     /// (#2014). Denied while locked and with no focused column (always so
     /// outside scroll mode). The effect shows in [`Message::StripLayout`].
     StripAction { action: StripAction },
 }
 
-/// Since 0.97: what [`CommandKind::StripAction`] does, as niri's actions of
+/// Since 0.98: what [`CommandKind::StripAction`] does, as niri's actions of
 /// the same names. Focus and moves stop at the strip's ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StripAction {
@@ -903,7 +912,7 @@ pub enum StripAction {
     SetColumnWidth { width: u32 },
 }
 
-/// Since 0.97: the active workspace's scroll-mode strip.
+/// Since 0.98: the active workspace's scroll-mode strip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StripLayout {
     /// The workspace the strip belongs to.
@@ -2369,10 +2378,10 @@ pub enum Message {
     /// One read before the result of a later `SetInputSource` is overtaken
     /// by that command.
     InputSourceChanged { index: u32 },
-    /// Since 0.97: the scroll-mode strip's columns, whole on every change
+    /// Since 0.98: the scroll-mode strip's columns, whole on every change
     /// and in each handshake while there is one (#2014). `None` outside
     /// scroll mode, while locked, and past [`MAX_STRIP_WINDOWS`]. Sent only
-    /// to peers advertising minor >= 97.
+    /// to peers advertising minor >= 98.
     StripLayout { layout: Option<StripLayout> },
 }
 
@@ -4265,11 +4274,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_97() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 97));
-        // A 0.96 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 96).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_98() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 98));
+        // A 0.97 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 99).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -7139,6 +7148,27 @@ mod workspace_edge_wire_tests {
 }
 
 #[cfg(test)]
+mod focus_strip_column_wire_tests {
+    use super::*;
+
+    #[test]
+    fn focus_strip_column_follows_set_input_source_and_round_trips() {
+        let mut buffer = [0_u8; 64];
+        let source = CommandKind::SetInputSource { index: 0 };
+        let source = postcard::to_slice(&source, &mut buffer).unwrap()[0];
+        for step in [-1, 1] {
+            let kind = CommandKind::FocusStripColumn { step };
+            assert_eq!(
+                postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+                source + 1
+            );
+            let message = Message::Command { id: 10, kind };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+}
+
+#[cfg(test)]
 mod mosaic_float_wire_tests {
     use super::*;
 
@@ -7219,7 +7249,7 @@ mod strip_wire_tests {
         // Body: the message tag, the id, then the command's tag.
         let last = encode_frame(&Message::Command {
             id: 1,
-            kind: CommandKind::SetInputSource { index: 0 },
+            kind: CommandKind::FocusStripColumn { step: 1 },
         })[6];
         for (tag, action) in [
             StripAction::FocusColumnLeft,

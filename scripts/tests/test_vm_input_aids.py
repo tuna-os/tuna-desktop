@@ -386,6 +386,8 @@ class Pair(unittest.TestCase):
             saved = json.loads(Path(out, "pair", "input-aids-pair.json").read_text())
         lines = stdout.getvalue().splitlines()
         printed = [json.loads(line) for line in lines if line.startswith("{")]
+        self.assertEqual(len(printed), 1)
+        self.paths = printed[0].pop("mousekeys", None)
         self.assertEqual(printed, [{key: saved[key] for key in ("match", "differences", "error")}])
         return status, saved, [line for line in lines if not line.startswith("{")]
 
@@ -416,6 +418,57 @@ class Pair(unittest.TestCase):
                 self.assertEqual(len(notes), 1)
                 self.assertTrue(notes[0].startswith(f"::{level} title=P-A11Y-04 input aids pair::FAIL"), notes)
                 self.assertIn("FileNotFoundError", notes[0])
+
+    def test_differing_mouse_keys_print_what_each_member_measured(self):
+        status, saved, notes = self.cli(Session(broken="mousekeys", compositor=False), "--report-only")
+        self.assertEqual(status, 0)
+        measured = {name: saved["measured"][name]["mousekeys"] for name in ("gnome", "tuna")}
+        self.assertEqual(self.paths, {name: {"distance_px": value["distance_px"], "path": value["path"]}
+                                      for name, value in measured.items()})
+        self.assertGreater(len(measured["gnome"]["path"]), 4)
+        self.assertEqual(len(notes), 1)
+        end = -1
+        for text in ("mousekeys hold: GNOME", "mousekeys buttons: GNOME",
+                     *(f"{label} {measured[name]['distance_px']} px "
+                       f"{json.dumps(measured[name]['path'], separators=(',', ':'))}"
+                       for label, name in (("GNOME", "gnome"), ("Tuna", "tuna")))):
+            self.assertGreater(notes[0].find(text), end, text)
+            end = notes[0].find(text)
+
+    def test_mouse_keys_paths_print_only_for_their_own_hold_step(self):
+        self.cli(Session(compositor=False), "--report-only")
+        self.assertIsNone(self.paths)
+        _, _, notes = self.cli(Session(broken="slowkeys", compositor=False), "--report-only")
+        self.assertIsNone(self.paths)
+        self.assertNotIn(" px ", notes[0])
+        _, _, notes = self.cli(None, "--report-only")
+        self.assertIsNone(self.paths)
+        self.assertNotIn(" px ", notes[0])
+
+    def test_mouse_keys_paths_print_when_both_members_miss_the_expectation(self):
+        result = self.compare(Session(broken="mousekeys", compositor=False),
+                              Session(broken="mousekeys", compositor=False))
+        self.assertEqual(result["differences"], [])
+        self.assertIn("; Mouse Keys path: GNOME 0", aids.annotation(result, True))
+
+    def test_a_missing_mouse_keys_measurement_is_named(self):
+        result = self.compare(Session(compositor=False), Session(broken="mousekeys", compositor=False))
+        distance = result["measured"]["gnome"]["mousekeys"]["distance_px"]
+        for measured in ({}, {"mousekeys": {"num_lock_was_on": False}}):
+            with self.subTest(measured):
+                result["measured"]["tuna"] = measured
+                line = aids.annotation(result, True)
+                self.assertIn(f"GNOME {distance} px [[", line)
+                self.assertTrue(line.endswith(", Tuna not measured"), line)
+
+    def test_long_mouse_keys_paths_do_not_cut_the_differences(self):
+        result = self.compare(Session(compositor=False), Session(broken="mousekeys", compositor=False))
+        short = aids.annotation(result, True).split("; Mouse Keys path:")[0]
+        for value in result["measured"].values():
+            value["mousekeys"]["path"] = [[200.25, 400.0]] * 500
+        line = aids.annotation(result, True)
+        self.assertTrue(line.startswith(short + "; Mouse Keys path:"), line)
+        self.assertEqual(len(line.split("pair::")[1]), 2000)
 
     def test_only_github_actions_gets_an_annotation(self):
         self.assertEqual(self.cli(None, "--report-only", actions="")[2], [])

@@ -2215,6 +2215,8 @@ pub(crate) mod tests {
                 "Move the column to the previous workspace",
                 "<Super><Control>Page_Up",
             ),
+            ("Move the workspace down", "<Super><Shift>Page_Down"),
+            ("Move the workspace up", "<Super><Shift>Page_Up"),
         ] {
             assert_eq!(find(title).accels, [accel]);
             assert!(find(title).scroll_mode);

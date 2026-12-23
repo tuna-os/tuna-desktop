@@ -95,6 +95,7 @@ gtk-shell	assertions.txt	G-END-SESSION-USERS
 gtk-shell	assertions.txt	G-EXT-POWER-STATUS
 gtk-shell	assertions.txt	G-EXT-RESTORE
 gtk-shell	assertions.txt	G-EXTENSION-BROKER
+gtk-shell	assertions.txt	G-EXTENSION-SEARCH
 gtk-shell	assertions.txt	G-EXTENSIONS
 gtk-shell	assertions.txt	G-EXTENSIONS-CRASH-GUARD
 gtk-shell	assertions.txt	G-FOCUS-AUTORAISE
@@ -171,6 +172,7 @@ gtk-shell	assertions.txt	G-LOCK-FOCUS
 gtk-shell	assertions.txt	G-LOCK-KEY
 gtk-shell	assertions.txt	G-LOCK-MANUAL-FADE
 gtk-shell	assertions.txt	G-LOCK-POINTER
+gtk-shell	assertions.txt	G-LOCK-POWER-MENU
 gtk-shell	assertions.txt	G-LOCK-POWER-UNLOCK
 gtk-shell	assertions.txt	G-LOCK-SLIDE
 gtk-shell	assertions.txt	G-LOCK-SWIPE-SECURITY
@@ -202,6 +204,7 @@ gtk-shell	assertions.txt	G-NOTIFY-EXPANDED
 gtk-shell	assertions.txt	G-NOTIFY-EXPIRE
 gtk-shell	assertions.txt	G-NOTIFY-GROUP
 gtk-shell	assertions.txt	G-NOTIFY-IMAGE
+gtk-shell	assertions.txt	G-NOTIFY-LINK-A11Y
 gtk-shell	assertions.txt	G-NOTIFY-LIST
 gtk-shell	assertions.txt	G-NOTIFY-LOCK
 gtk-shell	assertions.txt	G-NOTIFY-LOCK-LIVE
@@ -307,6 +310,7 @@ gtk-shell	assertions.txt	G-SCROLL-FULL-CENTER
 gtk-shell	assertions.txt	G-SCROLL-KEYBINDINGS
 gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
+gtk-shell	assertions.txt	G-SCROLL-PANEL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-POSITION
 gtk-shell	assertions.txt	G-SCROLL-ROUNDED
 gtk-shell	assertions.txt	G-SCROLL-SELECTION
@@ -325,6 +329,7 @@ gtk-shell	assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACES
 gtk-shell	assertions.txt	G-SCROLL-WS-KEEP
 gtk-shell	assertions.txt	G-SCROLL-WS-NAME
+gtk-shell	assertions.txt	G-SCROLL-WS-OPEN
 gtk-shell	assertions.txt	G-SCROLL-WS-VERTICAL
 gtk-shell	assertions.txt	G-SCROLL-X11
 gtk-shell	assertions.txt	G-SEARCH-ACTIVATE
@@ -675,6 +680,7 @@ gtk-shell	motion-pairing/assertions.txt	MP-INSTANT
 gtk-shell	motion-pairing/assertions.txt	MP-MINIMIZE
 gtk-shell	motion-pairing/assertions.txt	MP-OPEN-CLOSE
 gtk-shell	motion-pairing/assertions.txt	MP-SIZE-CHANGE
+gtk-shell	notify-link/assertions.txt	NOTIFY-LINK-A11Y
 gtk-shell	notify-stack/assertions.txt	NOTIFY-STACK
 gtk-shell	osd-fade/assertions.txt	OSD-FADE-OUT
 gtk-shell	osk/assertions.txt	G-OSK-AUTOCAP
@@ -1073,6 +1079,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-EXPANDED
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-EXPIRE
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-GROUP
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-IMAGE
+tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LINK-A11Y
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LIST
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK-LIVE
@@ -1177,6 +1184,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FULL-CENTER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-KEYBINDINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-PANEL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-POSITION
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-ROUNDED
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION
@@ -1195,6 +1203,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACES
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-KEEP
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-NAME
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-OPEN
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-VERTICAL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-X11
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-ACTIVATE

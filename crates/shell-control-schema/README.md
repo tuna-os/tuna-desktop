@@ -247,11 +247,15 @@ before decoding.
   `Message::InputSourceChanged { index }` (both appended, peers >=96) reports
   a layout an XKB group toggle locked, never the shell's own commands or a
   keymap reload. `SwitchInputSource` keeps its bytes for the greeter (#346).
-- Scroll-mode strip (0.97): `CommandKind::StripAction { action: StripAction }`
+- Focus strip column (0.97): `CommandKind::FocusStripColumn { step }` (peers
+  >=97) focuses the column to the right (positive `step`) or left (negative) of
+  the focused one in scroll mode, for a wheel over the top bar. Only the sign
+  is read; 0 is denied, and so is any step while locked (#2010).
+- Scroll-mode strip (0.98): `CommandKind::StripAction { action: StripAction }`
   focuses or moves the focused column left or right, or sets its width in
   logical pixels (`FocusColumnLeft`, `FocusColumnRight`, `MoveColumnLeft`,
   `MoveColumnRight`, `SetColumnWidth { width }`); it is denied while locked and
-  with no focused column. `Message::StripLayout { layout }` (peers >=97) sends
+  with no focused column. `Message::StripLayout { layout }` (peers >=98) sends
   the active workspace's columns, left to right, with their windows, width and
   which one is focused, on every change; `None` outside scroll mode and while
   locked. `StripLayout::is_valid` bounds it (`MAX_STRIP_WINDOWS`) (#2014).
