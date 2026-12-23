@@ -158,6 +158,7 @@ mod lock_wiggle;
 mod lockdown;
 mod logic;
 mod magnifier_sync;
+mod malcontent;
 mod media_keys;
 mod monitor_labels;
 mod monitor_switch;
