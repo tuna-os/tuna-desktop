@@ -351,6 +351,7 @@ fn fallback_list(found: Found) -> Vec<serde_json::Value> {
                     "fs_read": sandbox.fs_read,
                     "fs_write": sandbox.fs_write,
                     "net_connect": sandbox.net_connect,
+                    "dbus_talk": sandbox.dbus_talk,
                 })),
                 "sandbox_status": "unknown",
             })
@@ -395,6 +396,16 @@ fn sandbox_rows(sandbox: Option<&serde_json::Value>, status: &str) -> Vec<(Strin
         if !values.is_empty() {
             rows.push((title.to_owned(), values.join(", ")));
         }
+    }
+    // Undeclared (null) means unfiltered, an empty list means no service.
+    if let Some(names) = sandbox.get("dbus_talk").and_then(|names| names.as_array()) {
+        let names: Vec<&str> = names.iter().filter_map(serde_json::Value::as_str).collect();
+        let value = if names.is_empty() {
+            "None".to_owned()
+        } else {
+            names.join(", ")
+        };
+        rows.push(("D-Bus services".to_owned(), value));
     }
     rows
 }
@@ -1102,7 +1113,8 @@ mod tests {
              api = 1\n\
              [sandbox]\n\
              fs-read = [\"~/Documents\"]\n\
-             fs-write = [\"$XDG_RUNTIME_DIR/example\"]\n",
+             fs-write = [\"$XDG_RUNTIME_DIR/example\"]\n\
+             dbus-talk = []\n",
             std::path::Path::new("/x/org.tuna.extensions.FallbackSandbox.toml"),
             true,
         )
@@ -1144,6 +1156,7 @@ mod tests {
                 "fs_read": ["~/Documents"],
                 "fs_write": ["$XDG_RUNTIME_DIR/example"],
                 "net_connect": [],
+                "dbus_talk": [],
             })
         );
         assert_eq!(sandboxed["sandbox_status"], "unknown");
@@ -1157,10 +1170,11 @@ mod tests {
 
     #[test]
     fn sandbox_rows_show_status_and_only_declared_needs() {
-        let sandbox = serde_json::json!({
+        let mut sandbox = serde_json::json!({
             "fs_read": ["~/Documents"],
             "fs_write": [],
             "net_connect": ["127.0.0.1:8384"],
+            "dbus_talk": null,
         });
         assert_eq!(
             sandbox_rows(Some(&sandbox), "filesystem confined, network denied"),
@@ -1173,6 +1187,19 @@ mod tests {
                 ("TCP connect".to_owned(), "127.0.0.1:8384".to_owned()),
             ]
         );
+        for (names, shown) in [
+            (serde_json::json!([]), "None"),
+            (
+                serde_json::json!(["org.freedesktop.UPower", "ca.desrt.dconf"]),
+                "org.freedesktop.UPower, ca.desrt.dconf",
+            ),
+        ] {
+            sandbox["dbus_talk"] = names;
+            assert_eq!(
+                sandbox_rows(Some(&sandbox), "D-Bus filtered").last(),
+                Some(&("D-Bus services".to_owned(), shown.to_owned()))
+            );
+        }
         assert_eq!(
             sandbox_rows(None, "unknown"),
             [("OS sandbox".to_owned(), "Not sandboxed".to_owned())]

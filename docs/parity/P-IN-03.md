@@ -64,6 +64,13 @@
 - cargo:main_loop_stall_removes_the_request_before_it_counts
 - cargo:main_loop_stall_never_starts_from_a_request_it_cannot_remove
 - cargo:main_loop_stall_blocks_the_loop_that_registered_it
+- cargo:input_record_relative_motion_reports_the_clamped_position_and_the_raw_delta
+- cargo:input_record_wheel_is_value120_and_falls_back_to_the_scroll_value
+- cargo:input_record_finger_scroll_stops_only_the_axis_that_reports_zero
+- cargo:input_record_key_keeps_the_evdev_code_and_whole_milliseconds
+- cargo:input_record_positions_and_switches_are_left_to_the_backend
+- cargo:device_ids_are_stable_and_never_reused
+- cargo:touch_contacts_use_their_device_ids_mapping_or_the_whole_desktop
 
 **Evidence:**
 

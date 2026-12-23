@@ -1,6 +1,6 @@
 # P-WM-20
 
-**Behavior:** GNOME 51 has no Mosaic layout and binds none of these chords. Tuna experiment beyond GNOME 51: with `org.tuna.shell.wm layout-mode` = `mosaic`, Super+Ctrl+arrows focus the neighbouring window, and with Shift they swap the focused window with it
+**Behavior:** GNOME 51 has no Mosaic layout and binds none of these chords. Tuna experiment beyond GNOME 51: with `org.tuna.shell.wm layout-mode` = `mosaic`, Super+Ctrl+arrows focus the neighbouring window, and with Shift they swap the focused window with it, an order kept by app id across relaunches (#2298)
 
 **Status:** deviation
 
@@ -9,6 +9,8 @@
 **Tests:**
 
 - proof:G-MOSAIC-KEYS
+- proof:G-MOSAIC-KEYS-SAVED
+- cargo:mosaic_keyboard_swap_persists_across_relaunch
 - cargo:mosaic_arrow_chords_focus_and_swap_neighbours
 - cargo:mosaic_arrow_chords_swap_shrunk_windows_at_their_sizes
 - cargo:mosaic_arrow_chords_leave_an_overflowing_window

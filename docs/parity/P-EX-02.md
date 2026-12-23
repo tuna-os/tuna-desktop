@@ -1,6 +1,6 @@
 # P-EX-02
 
-**Behavior:** Blur my Shell (opt-in; GNOME 51 blurs only the lock screen): blur behind the top bar, the dash and dock, quick settings, menus, the date menu, notification banners, OSDs, the switcher, dialogs and the dimmed screen behind them, IBus candidates, the on-screen keyboard and app folders, the wallpaper blurred behind the overview, and the lock screen's blur by its own pipeline, turned on by Tuna's key or the extension's UUID
+**Behavior:** Blur my Shell (opt-in; GNOME 51 blurs only the lock screen): blur behind the top bar, the dash and dock, quick settings, menus, the date menu, notification banners, OSDs, the switcher, dialogs and the dimmed screen behind them, IBus candidates, the on-screen keyboard, the screenshot UI's panel and app folders, the wallpaper blurred behind the overview, and the lock screen's blur by its own pipeline, turned on by Tuna's key or the extension's UUID
 
 **Status:** partial
 
@@ -33,6 +33,7 @@
 - proof:G-SHELL-BLUR-BANNER
 - proof:G-SHELL-BLUR-PART-STYLES
 - proof:G-SHELL-BLUR-DIALOG
+- proof:G-SHELL-BLUR-SCREENSHOT
 - proof:G-SHELL-BLUR-OSK
 - proof:G-SHELL-BLUR-LOCK
 - cargo:the_lock_blur_needs_pipelines_its_switch_and_no_high_contrast
@@ -51,6 +52,8 @@
 - cargo:candidate_and_keyboard_rules_follow_switches_and_keep_wcag_contrast
 - cargo:the_dialog_backdrop_switch_matches_the_extension
 - cargo:the_dialog_backdrop_follows_its_own_switch_and_adds_no_colour
+- cargo:the_screenshot_keys_match_the_extension
+- cargo:the_screenshot_panel_follows_its_switch_and_corner_radius
 - cargo:turning_blur_off_live_replaces_the_popups_rules
 - cargo:the_style_is_dark_unless_the_user_prefers_light
 - cargo:tints_keep_their_contrast_at_any_brightness
@@ -80,7 +83,7 @@
 **Evidence:**
 
 `org.tuna.shell.blur` (`crates/shell-gtk/src/blur.rs`);
-the blur-parity lane's G-SHELL-BLUR-* gates cover it in GTK 4.24, pop-ups' regions included (the date menu, banners, the screen behind modal dialogs and the on-screen keyboard; IBus candidates by unit tests only);
+the blur-parity lane's G-SHELL-BLUR-* gates cover it in GTK 4.24, pop-ups' regions included (the date menu, banners, the screen behind modal dialogs and the on-screen keyboard; IBus candidates by unit tests only), and the screenshot UI's panel by its pixels, as GTK blurs the frozen screen inside that window;
 the mapping from Blur my Shell's keys is in `docs/dock-and-blur.md`.
 Per-app blur behind translucent windows (Blueshell, Ghostty) follows the extension's `applications` keys at its dconf path (`SetBlurWindows`, control 0.71).
 Sigma and brightness follow its root keys (`SetBlurStyle`, control 0.72).
@@ -91,5 +94,5 @@ The compositor's blur composite supports colour blend modes (`cargo:blend_modes_
 Panel, dash-to-dock, popup, appfolder and application windows each draw with their own configured pipeline (`SetBlurPartStyle`, control 0.86; `cargo:set_blur_part_style_appends_roundtrips_and_is_bounded`, `cargo:layer_namespaces_fall_into_the_blur_parts`, `cargo:a_part_draws_with_its_own_style_and_the_rest_keep_the_global_one`, `cargo:set_blur_part_style_reaches_the_outcome_and_out_of_range_is_denied`);
 the blur-parity lane's `G-SHELL-BLUR-PART-STYLES` gate configures distinct red panel and green popup pipelines and checks their rendered pixels, and `G-BLUR-APPS-PIPELINE` does so for a red applications pipeline behind the Blueshell probe window.
 A pipeline's refraction is drawn as Tuna's own simplified lens along the blurred shape's edge, with its tint and blur (`BlurRefraction`, control 0.91), and `G-BLUR-APPS-REFRACTION` checks its pixels behind that window.
-Not yet: refraction's other glass parameters (falloff, style, rim, fringing, gloss, fresnel, specular, shadows, glow and zoom) and wave (#2244), static blur caching and power-saver, the screenshot UI, the resize popup (Tuna has no resize popup to blur yet), overview style-components and the lock pipeline's effects other than blur (colour, noise);
+Not yet: refraction's other glass parameters (falloff, style, rim, fringing, gloss, fresnel, specular, shadows, glow and zoom) and wave (#2244), static blur caching and power-saver, the resize popup (Tuna has no resize popup to blur yet), overview style-components and the lock pipeline's effects other than blur (colour, noise);
 the Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its parts, sigma, brightness and app lists under Built-in Features, writing the same keys

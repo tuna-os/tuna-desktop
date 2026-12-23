@@ -14,6 +14,8 @@
 - cargo:mosaic_float_restores_a_shrunk_windows_own_size
 - cargo:mosaic_float_carries_the_dialogs_of_a_window_moved_inside
 - cargo:mosaic_float_keeps_a_grown_window_on_its_output
+- cargo:mosaic_floated_window_is_never_a_miniature
+- cargo:mosaic_float_toggle_repicks_the_window_under_a_resting_pointer
 - cargo:mosaic_window_covers_the_floated_ones_while_its_dialog_is_focused
 - cargo:mosaic_new_workspace_policy_leaves_floated_windows_alone
 - cargo:mosaic_windows_offer_float_above_mosaic

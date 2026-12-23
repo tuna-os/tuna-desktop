@@ -1,10 +1,10 @@
 # P-EX-13
 
-**Behavior:** Extension OS sandbox (Tuna addition beyond GNOME 51; GNOME Shell extensions run unconfined): an extension's manifest `[sandbox]` table (`fs-read`, `fs-write`, `net-connect`) is enforced by Landlock in the launcher before exec; without `fs-read` it cannot open files in `$HOME`, without `net-connect` it cannot connect to a loopback TCP port
+**Behavior:** Extension OS sandbox (Tuna addition beyond GNOME 51; GNOME Shell extensions run unconfined): an extension's manifest `[sandbox]` table (`fs-read`, `fs-write`, `net-connect`, `dbus-talk`) is enforced by Landlock in the launcher before exec, and `dbus-talk` by an `xdg-dbus-proxy` on both buses; without `fs-read` it cannot open files in `$HOME`, without `net-connect` it cannot connect to a loopback TCP port
 
 **Status:** partial
 
-**Owner:** Sandbox is opt-in per manifest (`[sandbox]`); extensions without the table run unconfined. Four in-tree manifests are ported (Power Status, Syncthing, Valent and BudsLink); Tailscale, Command Menu and Agent Quota stay unconfined for the reasons in [extensions](../extensions.md#in-tree-extensions). Unix sockets, including the session bus, are not filtered. Each extension is also moved into a limited `app-tuna-ext-*.scope` (512 MiB, 256 tasks, one CPU) best effort in `session.slice` (`app_scope::place_extension`). The `dbus-talk` proxy and the automated memory-hog test remain tracked in [#1903](https://github.com/tuna-os/tuna-desktop/issues/1903). The Extensions window lists the declared needs and sandbox status; the no-shell fallback marks status unknown.
+**Owner:** Sandbox is opt-in per manifest (`[sandbox]`); extensions without the table run unconfined. Four in-tree manifests are ported (Power Status, Syncthing, Valent and BudsLink); Tailscale, Command Menu and Agent Quota stay unconfined for the reasons in [extensions](../extensions.md#in-tree-extensions). Unix sockets, including the session bus, are filtered only for a manifest that declares `dbus-talk`, and the real bus socket is closed only from Landlock ABI 9; no in-tree manifest declares it yet. Each extension is also moved into a limited `app-tuna-ext-*.scope` (512 MiB, 256 tasks, one CPU) best effort in `session.slice` (`app_scope::place_extension`). Porting the in-tree manifests to `dbus-talk` and the automated memory-hog test remain tracked in [#1903](https://github.com/tuna-os/tuna-desktop/issues/1903). The Extensions window lists the declared needs and sandbox status; the no-shell fallback marks status unknown.
 
 **Tests:**
 
@@ -21,6 +21,10 @@
 - cargo:headless_host_renders_updates_and_stays_bounded_under_a_hostile_sequence
 - cargo:fallback_list_includes_sandbox_needs_and_null_when_absent
 - cargo:sandbox_rows_show_status_and_only_declared_needs
+- cargo:dbus_talk_reaches_only_declared_names
+- cargo:the_real_bus_socket_is_unreachable_under_dbus_talk
+- cargo:the_proxy_ends_with_its_extension
+- cargo:unix_sockets_are_closed_only_for_dbus_talk
 - proof:G-EXTENSIONS
 - proof:G-VALENT-QS
 
