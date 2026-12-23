@@ -1,8 +1,10 @@
 //! The shell's mount operation: GNOME Shell 51 `js/ui/shellMountOperation.js`
 //! `ShellMountOperation` with its `ShellMountPasswordDialog` (LUKS and
 //! VeraCrypt passphrases, PIM, hidden/system volume, keyfiles, remember
-//! password) and `ShellMountQuestionDialog`. The automount component
-//! mounts hotplugged volumes with it ([`crate::removable_media`]).
+//! password), `ShellMountQuestionDialog` and `ShellProcessesDialog`. The
+//! automount component mounts hotplugged volumes with it
+//! ([`crate::removable_media`]); [`crate::mount_handler`] shows the same
+//! dialogs for other apps' operations.
 //!
 //! `GMountOperation`'s own class handlers answer every request
 //! `G_MOUNT_OPERATION_UNHANDLED` from an idle, so each handler here stops
@@ -37,6 +39,30 @@ pub fn password_labels(message: &str) -> (Option<String>, Option<String>) {
     let mut next = || lines.next().filter(|l| !l.is_empty()).map(str::to_owned);
     let title = next();
     (title, next())
+}
+
+/// `LIST_ITEM_ICON_SIZE`.
+const LIST_ITEM_ICON_SIZE: i32 = 48;
+/// Pids of one request looked up at most: the list is the caller's.
+const MAX_PIDS: usize = 256;
+/// `ShellMountQuestionDialog` and `ShellProcessesDialog` answer Escape so.
+pub const DISMISSED: i32 = -1;
+
+/// The apps `_setAppsForPids` lists: each pid's app in the caller's order.
+/// Pids of no known app are left out, and an app with several busy
+/// processes is listed once.
+pub fn apps_for_pids(pids: &[i32], app_of: impl Fn(u32) -> Option<String>) -> Vec<String> {
+    let mut apps = Vec::new();
+    for pid in pids.iter().take(MAX_PIDS) {
+        let app = u32::try_from(*pid)
+            .ok()
+            .filter(|p| *p > 0)
+            .and_then(&app_of);
+        if let Some(app) = app.filter(|app| !apps.contains(app)) {
+            apps.push(app);
+        }
+    }
+    apps
 }
 
 /// `_setButtonsForChoices`: GNOME unshifts each choice, so the buttons
@@ -424,10 +450,99 @@ impl PasswordDialog {
     }
 }
 
-/// `ShellMountQuestionDialog`.
+/// What `ShellMountQuestionDialog` and `ShellProcessesDialog` draw, each
+/// part replaced as the caller updates the request.
+struct ChoiceCard {
+    card: gtk::Box,
+    message: gtk::Box,
+    section: gtk::Box,
+    list: gtk::Box,
+    buttons: gtk::Box,
+    choices: RefCell<Vec<String>>,
+    respond: Rc<dyn Fn(i32)>,
+}
+
+impl ChoiceCard {
+    fn new(respond: Rc<dyn Fn(i32)>) -> Self {
+        let (card, content) = card();
+        let message = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&message);
+        // `Dialog.ListSection`, without a title.
+        let (section, list) = crate::power::list_section("");
+        content.append(&section);
+        let buttons = button_box();
+        card.append(&buttons);
+        Self {
+            card,
+            message,
+            section,
+            list,
+            buttons,
+            choices: RefCell::default(),
+            respond,
+        }
+    }
+
+    /// `update`. The buttons stay, and keep the focus, while the choices
+    /// are the same.
+    fn update(&self, message: &str, apps: &[tuna_shell_host::apps::AppEntry], choices: &[String]) {
+        let (title, description) = question_labels(message);
+        clear(&self.message);
+        message_content(&self.message, Some(&title), Some(&description));
+        clear(&self.list);
+        for app in apps {
+            self.list.append(&app_row(app));
+        }
+        self.section.set_visible(!apps.is_empty());
+        if *self.choices.borrow() == choices {
+            return;
+        }
+        *self.choices.borrow_mut() = choices.to_vec();
+        clear(&self.buttons);
+        for (choice, label) in choice_buttons(choices) {
+            let button = dialog_button(&label);
+            let respond = self.respond.clone();
+            button.connect_clicked(move |_| respond(choice));
+            self.buttons.append(&button);
+        }
+        if let Some(first) = self.buttons.first_child() {
+            first.grab_focus();
+        }
+    }
+}
+
+fn clear(parent: &gtk::Box) {
+    while let Some(child) = parent.first_child() {
+        parent.remove(&child);
+    }
+}
+
+/// `Dialog.ListSectionItem` with the app's icon and name.
+fn app_row(app: &tuna_shell_host::apps::AppEntry) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.add_css_class("dialog-list-item");
+    let icon = app
+        .icon
+        .as_deref()
+        .and_then(crate::notify::source_icon)
+        .map(|icon| gtk::Image::from_gicon(&icon))
+        .unwrap_or_else(|| gtk::Image::from_icon_name("application-x-executable"));
+    icon.set_pixel_size(LIST_ITEM_ICON_SIZE);
+    let name = gtk::Label::new(Some(&app.name));
+    name.add_css_class("dialog-list-item-title");
+    name.set_xalign(0.0);
+    name.set_wrap(true);
+    row.append(&icon);
+    row.append(&name);
+    row
+}
+
+/// `ShellMountQuestionDialog`, and `ShellProcessesDialog` when it is given
+/// apps to list.
 pub(crate) struct QuestionDialog {
     window: gtk::Window,
     fade: crate::transient::ModalFade,
+    card: ChoiceCard,
 }
 
 impl QuestionDialog {
@@ -435,28 +550,41 @@ impl QuestionDialog {
         close_window(&self.window, &self.fade);
     }
 
+    /// `respond` gets the choice's index, or [`DISMISSED`] for Escape.
     pub(crate) fn open(
         app: &gtk::Application,
         message: &str,
+        apps: &[tuna_shell_host::apps::AppEntry],
         choices: &[String],
         respond: Rc<dyn Fn(i32)>,
     ) -> Self {
-        let (title, description) = question_labels(message);
-        let window = modal_window(app, &title);
-        let (card, content) = card();
-        message_content(&content, Some(&title), Some(&description));
-        let buttons = button_box();
-        for (choice, label) in choice_buttons(choices) {
-            let button = dialog_button(&label);
-            let respond = respond.clone();
-            button.connect_clicked(move |_| respond(choice));
-            buttons.append(&button);
-        }
-        card.append(&buttons);
-        window.set_child(Some(&card));
+        let window = modal_window(app, &question_labels(message).0);
+        let card = ChoiceCard::new(respond.clone());
+        window.set_child(Some(&card.card));
+        card.update(message, apps, choices);
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                respond(DISMISSED);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(keys);
         let fade = crate::transient::ModalFade::new(&window);
         fade.present();
-        Self { window, fade }
+        Self { window, fade, card }
+    }
+
+    /// The same request asked again: the open dialog shows the new text.
+    pub(crate) fn update(
+        &self,
+        message: &str,
+        apps: &[tuna_shell_host::apps::AppEntry],
+        choices: &[String],
+    ) {
+        self.window.set_title(Some(&question_labels(message).0));
+        self.card.update(message, apps, choices);
     }
 }
 
@@ -469,7 +597,7 @@ impl Open {
     fn close(&self) {
         match self {
             Open::Password(d) => d.close(),
-            Open::Question(d) => close_window(&d.window, &d.fade),
+            Open::Question(d) => d.close(),
         }
     }
 }
@@ -552,6 +680,7 @@ impl ShellMountOperation {
         let dialog = QuestionDialog::open(
             app,
             message,
+            &[],
             choices,
             Rc::new(move |choice| {
                 if let Some(me) = weak.upgrade() {
@@ -667,6 +796,108 @@ mod tests {
         assert_eq!(
             choice_buttons(&choices),
             vec![(1, "Unmount Anyway".to_owned()), (0, "Cancel".to_owned())]
+        );
+    }
+
+    #[test]
+    fn busy_apps_are_listed_once_in_the_callers_order() {
+        let app_of = |pid: u32| match pid {
+            10 | 11 => Some("org.gnome.Loupe".to_owned()),
+            20 => Some("org.gnome.Nautilus".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            apps_for_pids(&[20, 5, 10, 0, -10, 11], app_of),
+            ["org.gnome.Nautilus", "org.gnome.Loupe"]
+        );
+        assert!(apps_for_pids(&[], app_of).is_empty());
+        // A caller's endless list does not keep the shell reading /proc.
+        let looked_up = Cell::new(0);
+        apps_for_pids(&vec![1; 100_000], |_| {
+            looked_up.set(looked_up.get() + 1);
+            None
+        });
+        assert_eq!(looked_up.get(), MAX_PIDS);
+    }
+
+    /// Every label shown under `widget`, in order.
+    fn labels(widget: &gtk::Widget) -> Vec<String> {
+        if !widget.get_visible() {
+            return Vec::new();
+        }
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            return vec![label.text().to_string()];
+        }
+        let mut out = Vec::new();
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            out.extend(labels(&c));
+            child = c.next_sibling();
+        }
+        out
+    }
+
+    #[test]
+    fn actual_gtk_processes_card_updates_in_place() {
+        // GTK belongs to one thread: the gtk-shell lane runs this test alone.
+        if std::env::var_os("TUNA_REQUIRE_MOUNT_DIALOG").is_none() {
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        let app = |name: &str| tuna_shell_host::apps::AppEntry {
+            app_id: format!("{name}.desktop"),
+            name: name.to_owned(),
+            generic_name: None,
+            keywords: Vec::new(),
+            argv: Vec::new(),
+            icon: None,
+            categories: Vec::new(),
+            new_window: Default::default(),
+            terminal: false,
+        };
+        let choices = ["Cancel".to_owned(), "Unmount Anyway".to_owned()];
+        let answered = Rc::new(Cell::new(None));
+        let card = ChoiceCard::new({
+            let answered = answered.clone();
+            Rc::new(move |choice| answered.set(Some(choice)))
+        });
+        card.update(
+            "Volume is busy\nTwo apps",
+            &[app("Files"), app("Loupe")],
+            &choices,
+        );
+        assert_eq!(
+            labels(card.card.upcast_ref()),
+            [
+                "Volume is busy",
+                "Two apps",
+                "Files",
+                "Loupe",
+                "Unmount Anyway",
+                "Cancel"
+            ]
+        );
+        let button = card.buttons.first_child().unwrap();
+        card.update("Volume is busy\nOne app", &[app("Loupe")], &choices);
+        assert_eq!(
+            labels(card.card.upcast_ref()),
+            [
+                "Volume is busy",
+                "One app",
+                "Loupe",
+                "Unmount Anyway",
+                "Cancel"
+            ]
+        );
+        assert_eq!(card.buttons.first_child().unwrap(), button, "same buttons");
+        button.downcast::<gtk::Button>().unwrap().emit_clicked();
+        assert_eq!(answered.get(), Some(1));
+        // With no app left to name, the list goes.
+        card.update("Volume is busy", &[], &choices[..1]);
+        assert_eq!(labels(card.card.upcast_ref()), ["Volume is busy", "Cancel"]);
+        println!(
+            "MOUNT-PROCESSES pass the busy-volume card lists the apps, updates in place with the same buttons, answers the clicked choice and drops an empty list"
         );
     }
 

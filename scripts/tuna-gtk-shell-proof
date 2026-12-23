@@ -713,6 +713,10 @@
 #                  between Screencast and StopScreencast
 #   G-POLKIT       the shell is the polkit agent: GNOME's dialog, a wrong
 #                  password refused, the right one authorizing
+#   G-MOUNT-HANDLER an app's mount prompts over org.gtk.MountOperationHandler:
+#                  the busy apps by name, an update in the same dialog that
+#                  answers the call before it unhandled, a choice, a wrong
+#                  passphrase asked again, Escape and Close (#361)
 #   G-POLKIT-LOCKED while locked, only the screen-time extension's request
 #                  shows its dialog, on the lock screen, and answering it
 #                  unlocks nothing; other requests wait for the unlock
@@ -1443,7 +1447,9 @@ PW_PULSE_PID=""
 SOUND_ALERTS_WL_PID=""
 SOUND_ALERTS_X11_PID=""
 GSD_XSETTINGS_PID=""
+MOUNT_PIDS=""
 cleanup() {
+    for mount_pid in $MOUNT_PIDS; do kill "$mount_pid" 2>/dev/null || true; done
     if [ -n "$ICON_PID" ]; then kill "$ICON_PID" 2>/dev/null || true; fi
     if [ -n "$HINTS_PID" ]; then kill "$HINTS_PID" 2>/dev/null || true; fi
     # Held with SIGSTOP, which leaves TERM pending.

@@ -1804,12 +1804,13 @@ impl PowerUi {
 }
 
 /// A Dialog.ListSection: its title over a scrolled list, hidden until
-/// something is listed.
-fn list_section(title: &str) -> (gtk::Box, gtk::Box) {
+/// something is listed. An empty title takes no room.
+pub(crate) fn list_section(title: &str) -> (gtk::Box, gtk::Box) {
     let section = gtk::Box::new(gtk::Orientation::Vertical, 18);
     section.add_css_class("dialog-list");
     let heading = gtk::Label::new(Some(title));
     heading.add_css_class("dialog-list-title");
+    heading.set_visible(!title.is_empty());
     heading.set_wrap(true);
     heading.set_max_width_chars(1);
     heading.set_hexpand(true);
