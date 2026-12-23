@@ -1789,6 +1789,25 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn("needs.grid-cancel-comparison.result == 'success'", self.jobs["parity-ledger"]["if"])
         self.assertIn("grid-cancel-comparison", self.needs(self.jobs["ci-gate"]))
 
+    def test_the_vm_jobs_wait_for_the_check_jobs_on_a_pull_request(self):
+        # A pull request whose checks failed starts no VM runner (#2055);
+        # every other event runs the VM jobs whatever the checks' result.
+        clause = ("(github.event_name != 'pull_request' || (needs.check.result == 'success' && "
+                  "needs.check-scripts.result == 'success' && needs.check-lint.result == 'success'))")
+        checks = {"check", "check-scripts", "check-lint"}
+        for name in ("marlin-vm", "core-apps-image"):
+            with self.subTest(job=name):
+                job = self.jobs[name]
+                self.assertLessEqual(checks, set(self.needs(job)))
+                self.assertIn("!cancelled() && ", job["if"])
+                self.assertIn(" && " + clause + " && ", job["if"])
+                # Outside the clause, nothing asks for a check's result.
+                self.assertNotIn("needs.check", job["if"].replace(clause, ""))
+        # The packages overlap check, and the shards start beside it.
+        for name in ("arch-package", "gdm51-native-package", "journey-shard", "gtk-shell-shard"):
+            with self.subTest(job=name):
+                self.assertFalse(checks & set(self.needs(self.jobs[name])))
+
     def test_no_job_polls_the_api_for_another_job(self):
         # A polling step holds a runner slot while it waits (#2102); a job
         # that needs another's result lists it in `needs:`.

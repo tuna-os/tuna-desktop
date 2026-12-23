@@ -109,7 +109,10 @@ tests. GTK (`gtk-shell`) and grid-cancel comparison
 require the successful current-run `check`, so those two jobs need it;
 the ledger also consumes its test list, and image publication waits for
 it. Package and screenshot consumers still wait for their producing proof
-jobs.
+jobs. On a pull request, `marlin-vm` and the native Core consumer
+(`core-apps-image` and its legs) start only after the three check jobs
+(`check`, `check-scripts` and `check-lint`) pass; on other events they wait
+for those jobs but run whatever the result.
 
 The `ci-gate` job requires both infrastructure jobs to succeed and fails
 when any selected job fails or is cancelled. Only unselected proof lanes may
