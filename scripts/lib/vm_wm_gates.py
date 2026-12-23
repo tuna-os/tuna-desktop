@@ -35,6 +35,15 @@ The installed-image proof of the parts of ledger rows that the desktop gates
                               with the dialog still open, key on dims them
                               again, closing it restores them; the user's own
                               value returns
+  V-A11Y-DWELL       P-A11Y-07  hover click from the image's own settings: a
+                              resting pointer clicks a GTK client once under
+                              GNOME's pie timer (G-A11Y-DWELL); real clicks
+                              pick Secondary Click in the top bar's chooser
+                              and the next dwell alone makes it
+                              (G-A11Y-DWELL-CHOOSER); gesture mode shows the
+                              crosshair while it reads a direction and clicks
+                              nothing without one; the user's own values
+                              return
   V-X11-CLEANUP      P-SY-04  recorded at the lifecycle's Log Out (V-LOGOUT):
                               the X socket and display lock the session owned
                               while it ran are gone once it ended
@@ -48,14 +57,16 @@ fixtures. Every pointer move, click and key is a QMP input event on the
 VM's own tablet and keyboard; the guest never synthesizes input.
 """
 import json
+import math
 import os
 import time
 
 from vm_desktop_gates import GateError, Gates, inside, work_area
+from vm_shell_gates import find_nodes, node_point
 from vm_strip_acceptance import exposed_point
 
 GATES = ("V-WINDOW-MENU", "V-X11-INPUT-FOCUS", "V-X11-ICONIC", "V-X11-RESTART", "V-WORKSPACES-FIXED",
-         "V-MODAL-DIM")
+         "V-MODAL-DIM", "V-A11Y-DWELL")
 CLEANUP_GATE = "V-X11-CLEANUP"
 MENU_NAMESPACE = "tuna-window-menu"
 # The menu's own AT-SPI toplevel (crates/shell-gtk/src/window_menu.rs), as
@@ -72,6 +83,11 @@ MENU_ORDER = ("Take Screenshot", "Hide", "Maximize", "Move", "Resize", "Always o
 MODAL_PARENT_COLOR = (200, 160, 120)
 DIM = 88 / 127
 PIXEL_TOLERANCE = 3
+# The shell's pie timer (POINTER_A11Y_NAMESPACE) and GNOME's dwell-click menu.
+PIE_NAMESPACE = "tuna-pointer-a11y"
+CLICK_TYPES = ("Single Click", "Double Click", "Drag", "Secondary Click")
+DWELL_THRESHOLD = 10
+PRIMARY_BUTTON, SECONDARY_BUTTON = 1, 3
 X_FOCUS_NAMES = {0: "None", 1: "PointerRoot"}
 
 
@@ -236,6 +252,57 @@ def pixel(image, point):
 
 def near(actual, expected):
     return all(abs(a - e) <= PIXEL_TOLERANCE for a, e in zip(actual, expected, strict=True))
+
+
+def pointer_aids(scene):
+    return (scene.get("input_aids") or {}).get("pointer") or {}
+
+
+def pie_problems(scene):
+    """The pie timer is one layer centred on where the dwell began: at most
+    the threshold from the pointer, plus a pixel for rounding the position to
+    the layer's margins (check_pie, scripts/lib/drm_dual.py)."""
+    rects = [layer["rect"] for layer in scene.get("layers") or [] if layer.get("namespace") == PIE_NAMESPACE]
+    if len(rects) != 1:
+        return [f"{len(rects)} pie timer layers, not one"]
+    pointer = scene.get("pointer_position")
+    if not pointer:
+        return ["no pointer position"]
+    x, y, w, h = rects[0]
+    if math.hypot(x + w / 2 - pointer[0], y + h / 2 - pointer[1]) > DWELL_THRESHOLD + 1:
+        return [f"the pie timer at {rects[0]} is not centred on the pointer at {pointer}"]
+    return []
+
+
+def chooser_popups(scene):
+    """The top bar's mapped popovers, in screen coordinates."""
+    return [popup["rect"] for layer in scene.get("layers") or [] if layer.get("namespace") == "tuna-panel"
+            for popup in layer.get("popups") or []]
+
+
+def chooser_rows(nodes):
+    """GNOME's four click types by name, or None until each shows as one
+    allocated button."""
+    rows = {}
+    for name in CLICK_TYPES:
+        found = [n["extents"] for n in find_nodes(nodes, name, roles=("push button",))]
+        if len(found) != 1 or found[0][2] <= 0 or found[0][3] <= 0:
+            return None
+        rows[name] = found[0]
+    return rows
+
+
+def chooser_point(rows, popup, name):
+    """A row's centre on screen. GTK reports the rows in the popover's own
+    frame, so they are placed by the popup the compositor mapped: their block
+    is centred in it (as G-A11Y-DWELL-CHOOSER does)."""
+    top = min(y for _, y, _, _ in rows.values())
+    bottom = max(y + h for _, y, _, h in rows.values())
+    _, y, _, h = rows[name]
+    point = (int(popup[0] + popup[2] / 2), int(popup[1] + popup[3] / 2 + y + h / 2 - (top + bottom) / 2))
+    if not inside(point, popup):
+        raise GateError(f"the {name!r} row at {point} is outside the chooser {popup}")
+    return point
 
 
 def cleanup_problems(during, after):
@@ -517,6 +584,149 @@ class WmGates(Gates):
                 f"dims it to {pixels['key-on']}, and closing the dialog restores {pixels['closed']}; the user's own "
                 f"value {original} is restored (wm-gates/modal-dim.json)")
 
+    # ---- V-A11Y-DWELL ---------------------------------------------------
+    def set_dwell(self, **values):
+        for name, value in values.items():
+            self.guest("wm-dwell", "set", name.replace("_", "-"), value)
+
+    def dwell_fixture(self):
+        return self.guest("gates-state", self.key)["fixtures"]["launched"]
+
+    def wait_press(self, before, button, message):
+        """Exactly one more press on the fixture than `before`, of `button`."""
+        after = self.wait_on(self.dwell_fixture, lambda f: f["releases"] > before["releases"], 10, message)
+        if after["presses"] != before["presses"] + 1 or after["last_button"] != button:
+            raise GateError(f"{message}: presses went from {before['presses']} to {after['presses']}, "
+                            f"the last with button {after['last_button']}, not one with {button}")
+        return after
+
+    def settled(self, read, message):
+        """`read`'s value once two reads in a row agree on one (not None): the
+        shell is still laying out while a control appears."""
+        last = [None]
+
+        def same(value):
+            agreed = value is not None and value == last[0]
+            last[0] = value
+            return agreed
+        return self.wait_on(read, same, 10, message)
+
+    def choose_secondary(self, evidence):
+        """Real clicks open the top bar's chooser and pick Secondary Click."""
+        def button():
+            observed = self.guest("gates-a11y", "Top Bar", timeout=60)
+            if not find_nodes(observed["nodes"], "Dwell Click", "Top Bar"):
+                return None
+            return node_point(observed["nodes"], "Dwell Click", observed["scene"], "Top Bar")
+
+        def chooser():
+            observed = self.guest("gates-a11y", timeout=60)
+            rows, popups = chooser_rows(observed["nodes"]), chooser_popups(observed["scene"])
+            return (rows, popups[0]) if rows and len(popups) == 1 else None
+        evidence["button"] = self.settled(button, "window mode showed no Dwell Click button in the top bar")
+        self.qmp.click(*evidence["button"])
+        try:
+            rows, popup = self.settled(chooser, "clicking Dwell Click did not open a chooser of GNOME's four "
+                                                "click types")
+            evidence["rows"], evidence["popup"] = rows, popup
+            self.qmp.click(*chooser_point(rows, popup, "Secondary Click"))
+            self.wait(lambda v: pointer_aids(v["scene"]).get("click_type") == "secondary"
+                      and not chooser_popups(v["scene"]), 10,
+                      "clicking Secondary Click did not pick it and close the chooser")
+        except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError):
+            self.qmp.keys("esc")  # an open chooser would hold the next gate's input
+            raise
+
+    def restore_dwell(self, original):
+        """Hover click off first, then every value the user had, each tried
+        whatever the others did. Returns what could not be put back."""
+        problems = []
+        rest = [(name, value) for name, value in original.items() if name != "dwell-click-enabled"]
+        for name, value in [("dwell-click-enabled", "false"), *rest,
+                            ("dwell-click-enabled", original["dwell-click-enabled"])]:
+            try:
+                self.guest("wm-dwell", "set", name, value)
+            except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
+                problems.append(f"{name} {value}: {error}")
+        return problems
+
+    def a11y_dwell(self):
+        # `launched`: the free fixture role that is a plain floating window.
+        ident = self.guest("gates-start", "launched", self.key)["window"]["id"]
+        value = self.wait(lambda v: v["scene"]["focused"] == ident and drawn(v["scene"], ident) is not None, 10,
+                          "the GTK window never took focus with its first buffer drawn")
+        x, y, w, h = drawn(value["scene"], ident)["rect"]
+        on = (x + w // 2, y + h // 2)
+        off = exposed_point(work_area(value["scene"]), [[x, y, w, h]])
+        original = self.guest("wm-dwell", "get")
+        evidence = {"original": original, "on": on, "off": off}
+
+        def aids(predicate, message):
+            return self.wait(lambda v: predicate(pointer_aids(v["scene"])), 10, message)["scene"]
+        try:
+            # A dwell starts on motion only: off the window first, then onto it.
+            self.move(*off)
+            self.set_dwell(dwell_time="2.0", dwell_mode="window", dwell_threshold=str(DWELL_THRESHOLD),
+                           dwell_click_enabled="true")
+            before = aids(lambda a: a.get("dwell_click") is True and a.get("dwell_ms") == 2000
+                          and a.get("dwell_gesture") is False, "hover click's settings never reached the compositor")
+            clicks, fixture = pointer_aids(before)["dwell_clicks"], self.dwell_fixture()
+            self.move(*on)
+            evidence["pie"] = self.wait(lambda v: pointer_aids(v["scene"]).get("dwelling") is True
+                                        and not pie_problems(v["scene"]), 10,
+                                        "no pie timer centred on the pointer showed while it dwelled")["scene"]
+            fixture = self.wait_press(fixture, PRIMARY_BUTTON, "resting the pointer did not make one primary click")
+            aids(lambda a: a.get("dwell_clicks") == clicks + 1, "the compositor did not count one hover click")
+            self.wait(lambda v: all(layer.get("namespace") != PIE_NAMESPACE for layer in v["scene"]["layers"]), 10,
+                      "the pie timer stayed after the click")
+            time.sleep(2.5)  # over one more dwell-time, the pointer still
+            still = evidence["still"] = self.state()["scene"]
+            if (pointer_aids(still)["dwell_clicks"] != clicks + 1
+                    or self.dwell_fixture()["presses"] != fixture["presses"]):
+                raise GateError("a pointer left still clicked more than once")
+
+            # A minute's dwell: none runs out while the chooser is read.
+            self.set_dwell(dwell_time="60.0")
+            aids(lambda a: a.get("dwell_ms") == 60000, "dwell-time 60 never reached the compositor")
+            self.choose_secondary(evidence.setdefault("chooser", {}))
+            self.set_dwell(dwell_time="2.0")
+            aids(lambda a: a.get("dwell_ms") == 2000 and a.get("click_type") == "secondary",
+                 "the shorter dwell-time did not reach the compositor, or the choice was lost")
+            self.move(*on)
+            fixture = self.wait_press(fixture, SECONDARY_BUTTON,
+                                      "the dwell after picking Secondary Click did not make one")
+            evidence["secondary"] = aids(lambda a: a.get("click_type") == "primary"
+                                         and a.get("dwell_clicks") == clicks + 2,
+                                         "the choice did not return to a single click once used")
+
+            self.set_dwell(dwell_mode="gesture")
+            aids(lambda a: a.get("dwell_gesture") is True, "dwell-mode gesture never reached the compositor")
+            self.move(*off)
+            self.move(*on)
+
+            def crosshair(scene):
+                cursor = scene.get("cursor") or {}
+                return (cursor.get("name"), cursor.get("source")) == ("crosshair", "gesture")
+            evidence["gesture"] = self.wait(lambda v: pointer_aids(v["scene"]).get("gesture") is True
+                                            and crosshair(v["scene"]), 10,
+                                            "the dwell opened no gesture under GNOME's crosshair")["scene"]
+            ended = evidence["gesture_ended"] = self.wait(
+                lambda v: pointer_aids(v["scene"]).get("gesture") is False
+                and (v["scene"].get("cursor") or {}).get("source") != "gesture", 10,
+                "the crosshair stayed after the gesture")["scene"]
+            if (pointer_aids(ended)["dwell_clicks"] != clicks + 2
+                    or self.dwell_fixture()["presses"] != fixture["presses"]):
+                raise GateError("a gesture without a direction clicked")
+        finally:
+            evidence["not_restored"] = self.restore_dwell(original)
+            self.save("a11y-dwell.json", evidence)
+        if evidence["not_restored"]:
+            raise GateError(f"the user's own values were not restored: {evidence['not_restored']}")
+        return (f"a pointer resting at {list(on)} clicks the GTK window once after 2 s under GNOME's pie timer and not "
+                "again; real clicks pick Secondary Click in the top bar's chooser, the next dwell makes it and the "
+                "choice returns to a single click; gesture mode shows the crosshair and clicks nothing without a "
+                "direction; the user's own values are restored (wm-gates/a11y-dwell.json)")
+
     # ---- V-X11-INPUT-FOCUS ----------------------------------------------
     def x11_focus(self):
         started = self.guest("wm-x11-start", "first", self.key)
@@ -626,7 +836,7 @@ def fixed_workspace_problems(scene, ident, count):
 
 
 def run(qmp, agent, out, record, read_ppm):
-    """All six gates; each records pass or fail on its own. The X11 gates
+    """All seven gates; each records pass or fail on its own. The X11 gates
     share one client, so a failed start fails all three. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
     window baseline changed."""
@@ -639,6 +849,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-X11-RESTART", gates.x11_restart)
         gates.gate("V-WORKSPACES-FIXED", gates.workspaces_fixed)
         gates.gate("V-MODAL-DIM", gates.modal_dim)
+        gates.gate("V-A11Y-DWELL", gates.a11y_dwell)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:
