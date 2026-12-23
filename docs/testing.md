@@ -31,7 +31,8 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)); a `core_apps_only` dispatch (below) does not.
+[Merge queue](#merge-queue)); a `core_apps_only` or `sound_gates_only`
+dispatch (below) does not.
 `select-lanes` and `check` always run, except that the nightly
 (05:07 UTC) skips `check` and every proof lane when a push,
 nightly or dispatch already passed the full battery on the same commit; only
@@ -46,7 +47,7 @@ same (`scripts/lib/ci-select-lanes-tests.py` checks it). Such a skipped
 nightly also misses drift in the base images and the native Core consumer,
 which pushes do not run; dispatch `ci` to check those.
 
-To measure only the native Core consumer, dispatch `ci` with its one input:
+To measure only the native Core consumer, dispatch `ci` with one input:
 `gh workflow run ci.yml --ref main -f core_apps_only=true`. That runs the
 Core image, its legs and their join, plus `check` and the packages they need
 (`scripts/ci-select-lanes --core-apps-only`), and skips the VM lifecycle
@@ -54,7 +55,19 @@ matrix. It is a measurement, not a full run: its gate reports as
 `core-apps-gate`, never `ci-gate`, and its `parity-ledger` is skipped, so
 neither the beta plan nor the nightly counts it as a passed battery. While it
 runs, or if it fails, `scripts/tuna-beta-plan` does hold back a beta of that
-commit, as for any `ci` run. A dispatch without the input runs every lane.
+commit, as for any `ci` run. A dispatch without either input runs every lane.
+
+To measure only the installed-VM sound gates (V-SOUND-FEEDBACK,
+V-SOUND-PROFILE, V-SOUND-BALANCE and V-SOUND-PROFILE-RESTART), dispatch
+`gh workflow run ci.yml --ref main -f sound_gates_only=true`. That runs the
+`marlin-vm` lifecycle leg alone, plus `check` and the packages it needs
+(`scripts/ci-select-lanes --sound-gates-only`), and the four
+`sound-*-report` jobs. In this dispatch only, a report whose gate did not pass
+fails, and its log ends with the evidence and the verdict line. It is a
+measurement too: its gate reports as `sound-gates-gate`, never `ci-gate`, and
+does not wait for the reports, `parity-ledger` is skipped, and a run that
+fails holds back a beta of its commit in the same way. The two inputs cannot
+be combined: `select-lanes` fails.
 
 `check` is three jobs side by side: `check` (the Rust tests), `check-scripts`
 (the scripts' own tests) and `check-lint` (formatting, clippy, the vendored
@@ -119,10 +132,11 @@ when any selected job fails or is cancelled. Only unselected proof lanes may
 be skipped, and `check` only on a [skipped nightly](#which-lanes-a-pull-request-runs);
 the `native-core-apps` join in particular must succeed whenever
 its consumer was selected, so a skipped join fails the gate too. To run
-every lane on a branch, dispatch `ci` on it without `core_apps_only`.
+every lane on a branch, dispatch `ci` on it without either input.
 
 On push, schedule and dispatch that job reports as the check `ci-gate`, except
-that a `core_apps_only` dispatch reports it as `core-apps-gate`. On a
+that a `core_apps_only` dispatch reports it as `core-apps-gate` and a
+`sound_gates_only` one as `sound-gates-gate`. On a
 pull request or merge group it reports as `proof-lanes`, and the check named
 `ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
 only for `select-lanes` and `check`. A pull request therefore merges on
@@ -1215,7 +1229,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
 | `desktop-proofs` | `scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/agent-proof"` | `python3-gi` | [Agent tools](agent-testing.md) in a live session: controls clicked by role and name, `tuna-mcp` changing the running shell and undoing it, the `tuna-agent` MCP server; writes `assertions.txt`, uploaded as `agent-proof` |
 | `desktop-proofs` | `scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-portal"` | `apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal` | The Accounts portal on a private bus with the real permission store, called by a bubblewrap app with a `/.flatpak-info`: consent asked once, refusal remembered, nothing after revocation, `SignIn`'s prefilled URL, no token in any reply; the dialog, identity service and browser launcher are stand-ins; writes `assertions.txt`, uploaded as `accounts-portal` |
-| `desktop-proofs` | `cargo test --locked -p tuna-identityd --test contract` | `dbus` | The built `tuna-identityd` on a private bus: its binding is signed by the p2panda key and by the Matrix device key the homeserver publishes, a restart keeps both keys, and a second person's daemon returns no key for a binding tampered with on the server; Online Accounts, the Secret Service and the homeserver are stand-ins; the job writes `assertions.txt`, uploaded as `identity` |
+| `desktop-proofs` | `cargo test --locked -p tuna-identityd --test contract` | `dbus` | The built `tuna-identityd` on a private bus: its binding is signed by the p2panda key and by the Matrix device key the homeserver publishes, a restart keeps both keys, and a second person's daemon returns no key for a binding tampered with on the server, and with two Matrix accounts the one chosen with `SetAccount` is bound to the same p2panda key and stays bound after a restart; Online Accounts, the Secret Service and the homeserver are stand-ins; the job writes `assertions.txt`, uploaded as `identity` |
 | `desktop-proofs` | `scripts/tuna-accounts-flatpak-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-flatpak" --browser CHROMIUM` | `apparmor bubblewrap flatpak openssl python3-gi xdg-desktop-portal-gtk`, `python3-venv` for Playwright's Chromium (pinned by hash in `scripts/lib/playwright-requirements.txt`), and what [`scripts/tuna-agent`](agent-testing.md) needs | The Accounts portal in a nested session with an installed Flatpak built on the spot: the real Access dialog names the app and is allowed or denied with the pointer, nothing after revocation, `SignIn` opens Chromium with `login_hint` filled in, no token in any reply; only `org.tunaos.Identity1` is a stand-in; writes `assertions.txt`, uploaded as `accounts-flatpak` |
 | `gtk-shell-shard` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --shard N --artifacts gtk-shell-artifacts`, N = 1 to 4 ([Proof shards](#proof-shards)) | gtk4-layer-shell (`scripts/ci-install-gtk4-layer-shell`), `xwayland pipewire wireplumber at-spi2-core python3-pyatspi fonts-cantarell ffmpeg libpam-wrapper` and the GStreamer PipeWire plugins; see the job for the full list | GTK shell panel, calendar, quick settings, overview, notifications, lock and unlock, AT-SPI trees; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |

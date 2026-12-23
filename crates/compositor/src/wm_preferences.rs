@@ -2171,6 +2171,8 @@ mod tests {
             (KEY_WINDOW_CLOSE_ANIMATION, "'spring'"),
             (KEY_DRIFT_SPEED, "5"),
         ];
+        // Keys only the GTK shell reads; its `workspace_names` tests cover them.
+        const SHELL_ONLY: &[&str] = &["workspace-colors"];
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("ship.gschema.xml"),
@@ -2181,7 +2183,7 @@ mod tests {
             dir.path(),
             &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
         );
-        // A key added to the shipped schema must be added here too.
+        // A key added to the shipped schema must be added to a list above too.
         let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
         let mut shipped: Vec<String> = schemas
             .lookup(STRIP_SCHEMA, false)
@@ -2192,6 +2194,7 @@ mod tests {
             .collect();
         shipped.sort();
         let mut covered: Vec<&str> = CHANGES.iter().map(|(key, _)| *key).collect();
+        covered.extend(SHELL_ONLY);
         covered.sort();
         assert_eq!(shipped, covered);
 

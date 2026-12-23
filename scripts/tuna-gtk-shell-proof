@@ -956,6 +956,9 @@
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
+#   G-SCROLL-WS-COLOR workspace-colors draws a mark in the active
+#                    workspace's colour just left of its name, live
+#                    (#2006)
 #   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
 #                    last workspace-names entry, plus an empty one, live
 #                    in scroll mode (#2006)
@@ -2307,6 +2310,8 @@ DESKTOP
     XDG_DATA_DIRS="$tour_share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     export XDG_DATA_DIRS
     tuna_gsettings_reset org.gnome.shell welcome-dialog-last-shown-version
+    # A login opens the overview, and the dialog over it (#2530).
+    export TUNA_PROOF_STARTUP_OVERVIEW=1
 else
     tuna_gsettings_set org.gnome.shell welcome-dialog-last-shown-version "'99999'"
 fi
