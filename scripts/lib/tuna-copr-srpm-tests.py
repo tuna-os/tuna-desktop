@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/tuna-copr-srpm"
 SPEC = ROOT / "packaging/copr/tuna-desktop.spec"
+MAKEFILE = ROOT / ".copr/Makefile"
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
@@ -82,7 +83,7 @@ class SourceRpm(unittest.TestCase):
         self.tmp = Path(tmp.name)
         self.out = self.tmp / "out"
         self.repo = self.tmp / "repo"
-        for path in (SCRIPT, SPEC):
+        for path in (SCRIPT, SPEC, MAKEFILE):
             copy = self.repo / path.relative_to(ROOT)
             copy.parent.mkdir(parents=True)
             shutil.copy(path, copy)
@@ -97,10 +98,15 @@ class SourceRpm(unittest.TestCase):
     def git(self, *args):
         subprocess.run(["git", "-c", "tag.gpgSign=false", *args], cwd=self.repo, env=GIT_ENV, check=True)
 
-    def srpm(self, *args):
-        env = {**GIT_ENV, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}"}
-        return subprocess.run([str(self.repo / "scripts/tuna-copr-srpm"), str(self.out), *args],
-                              capture_output=True, text=True, env=env, check=False)
+    def run_stubbed(self, *command, **inherited):
+        env = {**GIT_ENV, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", **inherited}
+        return subprocess.run(command, cwd=self.repo, capture_output=True, text=True, env=env, check=False)
+
+    def srpm(self, *args, **inherited):
+        return self.run_stubbed(str(self.repo / "scripts/tuna-copr-srpm"), str(self.out), *args, **inherited)
+
+    def make(self, *args, **inherited):
+        return self.run_stubbed("make", "-f", ".copr/Makefile", "srpm", *args, **inherited)
 
     def assert_built(self, result, semver):
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -146,6 +152,28 @@ class SourceRpm(unittest.TestCase):
     def test_a_failed_rpmbuild_writes_nothing(self):
         (self.tmp / "bin/rpmbuild").write_text("#!/bin/sh\nexit 1\n")
         self.assert_refused(self.srpm("--version", "1.2.3"), "rpmbuild")
+
+    def test_an_inherited_git_dir_does_not_change_the_version(self):
+        # Git hooks export GIT_DIR, for one; the tag and source are this checkout's.
+        self.git("tag", "v1.2.3")
+        other = self.tmp / "other"
+        self.git("clone", "-q", str(self.repo), str(other))
+        self.git("-C", str(other), "tag", "-d", "v1.2.3")
+        self.git("-C", str(other), "tag", "v9.9.9")
+        self.assert_built(self.srpm(GIT_DIR=str(other / ".git")), "1.2.3")
+
+    def test_make_ignores_an_inherited_version(self):
+        self.git("tag", "v1.2.3")
+        self.assert_built(self.make(f"outdir={self.out}", VERSION="9.9.9"), "1.2.3")
+
+    def test_make_takes_a_version_from_its_command_line(self):
+        self.git("tag", "v1.2.3")
+        self.assert_built(self.make(f"outdir={self.out}", "VERSION=1.0.0-beta.999", VERSION="9.9.9"),
+                          "1.0.0-beta.999")
+
+    def test_make_ignores_an_inherited_outdir(self):
+        self.git("tag", "v1.2.3")
+        self.assert_refused(self.make(outdir=str(self.out)), "usage:")
 
 
 if __name__ == "__main__":

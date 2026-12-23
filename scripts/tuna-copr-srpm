@@ -31,8 +31,13 @@ def check_version(semver):
     return semver
 
 
+def git(root, *args):
+    # Name the repository, so an inherited GIT_DIR cannot swap in another one.
+    return ["git", f"--git-dir={root / '.git'}", *args]
+
+
 def head_version(root):
-    described = subprocess.run(["git", "describe", "--tags", "--exact-match", "--match", "v[0-9]*", "HEAD"],
+    described = subprocess.run(git(root, "describe", "--tags", "--exact-match", "--match", "v[0-9]*", "HEAD"),
                                cwd=root, check=False, capture_output=True, text=True)
     if described.returncode != 0:
         raise ValueError("HEAD is not exactly on a release tag (v[0-9]*); check one out or pass --version "
@@ -55,7 +60,7 @@ def build(root, outdir, semver):
         stamped = topdir / Path(SPEC).name
         stamped.write_text(spec, encoding="utf-8")
         name = f"tuna-desktop-{semver}"
-        subprocess.run(["git", "archive", f"--prefix={name}/", "-o", topdir / f"SOURCES/{name}.tar.gz", "HEAD"],
+        subprocess.run(git(root, "archive", f"--prefix={name}/", "-o", topdir / f"SOURCES/{name}.tar.gz", "HEAD"),
                        cwd=root, check=True)
         # Packing needs no BuildRequires; the rebuild installs and checks them.
         subprocess.run(["rpmbuild", "-bs", "--nodeps", "--define", f"_topdir {topdir}", stamped], check=True)

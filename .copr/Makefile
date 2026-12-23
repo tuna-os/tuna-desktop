@@ -1,9 +1,15 @@
 # Fedora COPR's make_srpm method (#1365) runs, as root in a minimal Fedora
 # chroot with network access:
 #   make -f .copr/Makefile srpm outdir=DIR spec=PATH
-# VERSION=X.Y.Z[-beta.N|-rc.N] replaces the release tag on HEAD, for CI.
+# VERSION=X.Y.Z[-beta.N|-rc.N] after `srpm` replaces the release tag on HEAD,
+# for CI.
 # The spec is always packaging/copr/tuna-desktop.spec; spec= is not used.
 root := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
+
+# Only make's command line sets these: an assignment here beats a variable
+# inherited from the environment, which must not replace the release tag.
+outdir :=
+VERSION :=
 
 # The checkout may belong to another user, which git refuses by default;
 # trust it for this target only, without writing to anyone's git config.
