@@ -2473,9 +2473,30 @@ qs_layout_press "Window Layout"
 layout_key windowed || fail G-QS-WINDOW-LAYOUT "the tile did not leave Mosaic"
 cstate '.mosaic.active | not' "mosaic off from quick settings" ||
     fail G-QS-WINDOW-LAYOUT "Windowed did not stop Mosaic"
-xdotool key Escape
+# The menu's last item opens the Extensions window's page (#2017). A
+# stand-in records how it was launched; the page itself is proved by
+# `cargo test -p tuna-shell-gtk --test extension_settings`.
+cat >"$ARTIFACTS/bin/tuna-extensions" <<EXTENSIONS
+#!/bin/sh
+printf '%s\n' "\$*" >>"$ARTIFACTS/window-layout-settings-calls"
+EXTENSIONS
+chmod +x "$ARTIFACTS/bin/tuna-extensions"
+qs_layout_press "Window Layout Menu"
+a11y_until "$ARTIFACTS/a11y-window-layout-settings.json" \
+    'any(.[]; .showing and (.role | test("button")) and .name == "Window Layout Settings")' ||
+    fail G-QS-WINDOW-LAYOUT "the menu has no Window Layout Settings"
+qs_layout_press "Window Layout Settings"
+settings_end=$(($(date +%s) + 5))
+until [ "$(cat "$ARTIFACTS/window-layout-settings-calls" 2>/dev/null)" = "--extension=builtin:window-layout" ]; do
+    [ "$(date +%s)" -lt "$settings_end" ] ||
+        fail G-QS-WINDOW-LAYOUT "Window Layout Settings did not open its page: $(cat "$ARTIFACTS/window-layout-settings-calls" 2>&1)"
+    sleep 0.2
+done
+a11y_until "$ARTIFACTS/a11y-window-layout-closed.json" 'any(.[]; .showing and .name == "Window Layout") | not' ||
+    fail G-QS-WINDOW-LAYOUT "Window Layout Settings did not close the panel"
+rm "$ARTIFACTS/bin/tuna-extensions"
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
-pass G-QS-WINDOW-LAYOUT "the Window Layout tile's menu picks Mosaic; pressing it switches between Windowed and Mosaic"
+pass G-QS-WINDOW-LAYOUT "the Window Layout tile's menu picks Mosaic and opens its settings page; pressing it switches between Windowed and Mosaic"
 sleep 1
 
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by

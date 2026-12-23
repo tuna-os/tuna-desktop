@@ -600,6 +600,7 @@ what each key holds.
 |---|---|---|
 | Dock | `org.tuna.shell.dock enabled` | position, icon size, panel mode, all displays; always show, intellihide and its mode, autohide, fullscreen; favorites, running apps, Show Apps, trash, volumes; click and scroll actions, running indicator ([dock and blur](dock-and-blur.md#dock)) |
 | Blur | `org.tuna.shell.blur enabled` | top bar, opaque next to windows, dash and dock, Quick Settings; `blur-my-shell` sigma and brightness; app windows, all apps, blurred and never-blurred app lists ([dock and blur](dock-and-blur.md#blur)) |
+| Window Layout | none | `org.tuna.shell.wm layout-mode`; from `org.tuna.shell.strip`, the focus indicator, centering, new and preset column widths, gaps, hover focus scroll limit, margins (`strut-*`) and three-finger swipe ([scroll mode](niri-parity.md)). Quick Settings › Window Layout › Window Layout Settings opens it (#2017) |
 | Caffeine | `org.tuna.shell.caffeine show-toggle` | top-bar icon, announcements, time left, restore at login |
 | App Indicators | `org.tuna.shell.tray enabled` | none |
 | Fuzzy App Search | `org.tuna.shell.search fuzzy-app-search` | none |
@@ -719,7 +720,7 @@ Each page lists only keys the port reads.
   `--test extension_settings`. On real GTK widgets under xvfb (gtk-shell
   lane, step "Prove the Extensions window's settings rows write their
   keys"), the built-in switches, the Dock's combo, spin and switch rows,
-  Blur's brightness and app list, Caffeine's indicator, the sound output
+  Blur's brightness and app list, every Window Layout row, Caffeine's indicator, the sound output
   switches and names, and Custom Command Menu's button type and command
   list each write the key the shell watches, and follow outside writes.
   `cargo test -p tuna-extension-ports --test manifests` checks that every
