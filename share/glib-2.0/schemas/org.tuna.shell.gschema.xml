@@ -575,10 +575,11 @@
       <summary>Fingers that switch workspaces up and down</summary>
       <description>
         How many fingers an up or down touchpad swipe needs to switch
-        workspaces in the scrolling layout: "three" or "four". "disabled"
-        never switches them that way. An up or down swipe with any other
-        number of fingers, three or more, keeps GNOME's gesture and moves
-        the Activities overview. Sideways swipes do not change. Used only
+        workspaces in the scrolling layout, on the desktop and in the
+        window picker of the Activities overview: "three" or "four".
+        "disabled" never switches them that way. An up or down swipe with
+        any other number of fingers, three or more, keeps GNOME's gesture
+        and moves the overview. Sideways swipes do not change. Used only
         while touchpad-swipe is "niri".
       </description>
     </key>

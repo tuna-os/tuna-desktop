@@ -15,7 +15,7 @@ use std::io;
 use std::time::Duration;
 
 use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS};
-use tuna_extension::protocol::{Event, MenuItem, NotifyAction, Request, SearchResult};
+use tuna_extension::protocol::{Event, IconTone, MenuItem, NotifyAction, Request, SearchResult};
 use tuna_extension::sdk::Extension;
 use tuna_extension::system_status::{RestartPending, Topic};
 
@@ -43,6 +43,7 @@ fn main() -> io::Result<()> {
                         label: format!("{id}:{action}"),
                         tooltip: String::new(),
                         area: Default::default(),
+                        tone: Default::default(),
                     })?;
                     return drain(ext);
                 }
@@ -66,6 +67,7 @@ fn main() -> io::Result<()> {
                                 .map(|row| MenuItem::action(&row.to_string(), &"x".repeat(200)))
                                 .collect(),
                             placement: None,
+                            tone: Default::default(),
                         })?;
                     }
                     return drain(ext);
@@ -109,6 +111,22 @@ fn main() -> io::Result<()> {
             })?;
             drain(ext)
         }
+        "Tone" => {
+            // Each press asks for more attention (G-EXTENSIONS), then
+            // starts over.
+            let mut ext = Extension::connect(&id)?;
+            let tones = [IconTone::Normal, IconTone::Warning, IconTone::Error];
+            let mut tones = tones.into_iter().cycle();
+            let mut next =
+                || labelled_cell("Tone".into()).with_tone(tones.next().unwrap_or_default());
+            ext.send(&next())?;
+            while let Some(event) = ext.next_event()? {
+                if matches!(event, Event::Activate { .. }) {
+                    ext.send(&next())?;
+                }
+            }
+            Ok(())
+        }
         "SystemStatus" => {
             // Shows the restart-pending topic (G-SYSTEM-STATUS). The
             // unknown topic's refusal shows that probing is harmless.
@@ -130,6 +148,7 @@ fn main() -> io::Result<()> {
                             label: restart_label(&restart, refused),
                             tooltip: String::new(),
                             area: Default::default(),
+                            tone: Default::default(),
                         })?;
                     }
                     _ => {}
@@ -278,6 +297,7 @@ fn fill(ext: &Extension) -> io::Result<()> {
                 .map(|row| MenuItem::action(&row.to_string(), &"x".repeat(120)))
                 .collect(),
             placement: None,
+            tone: Default::default(),
         })?;
     }
     Ok(())
@@ -298,6 +318,7 @@ fn labelled_cell(label: String) -> Request {
         label,
         tooltip: "Tuna extension sample".into(),
         area: Default::default(),
+        tone: Default::default(),
     }
 }
 
@@ -320,6 +341,7 @@ fn toggle(on: bool, loud: bool) -> Request {
             MenuItem::separator(),
             MenuItem::action("reset", "Reset counter"),
         ],
+        tone: Default::default(),
     }
 }
 

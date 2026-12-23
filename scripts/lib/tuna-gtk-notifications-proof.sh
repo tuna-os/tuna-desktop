@@ -30,6 +30,13 @@
 #                        (app id, id, action, [target], activation-token), the
 #                        backend's cue to emit the portal's ActionInvoked; and
 #                        RemoveNotification takes a notification away.
+#   G-GTK-NOTIFY-REPLY   a button with the purpose im.reply-with-text (#1981,
+#                        P-EX-18, beyond GNOME) opens the banner's reply
+#                        field; the text typed there is reported as
+#                        ActionInvoked with [target, platform data, text], the
+#                        portal's documented order. The client calls
+#                        org.gtk.Notifications itself: xdg-desktop-portal
+#                        drops the purpose with xdg-desktop-portal-gnome 51.
 #   G-GTK-NOTIFY-NO-OWNER-OPEN
 #                        an app. action whose app owns no bus name and has no
 #                        .service file fails with ServiceUnknown and falls back
@@ -249,6 +256,34 @@ EOF
     showing "$ARTIFACTS/a11y-gtk-notify-removed-list.json" "Portal 51 Removed" &&
         fail G-GTK-NOTIFY-INVOKED "RemoveNotification left the notification listed"
     pass G-GTK-NOTIFY-INVOKED "a non-app. button is reported as ActionInvoked ($(jq -sc '[.[] | select(.action)][0]' "$gn_record")), as xdg-desktop-portal-gnome 51 expects; RemoveNotification takes it away"
+
+    # A reply button takes typed text (#1981). Urgent: the banner opens
+    # expanded, its button showing, and never times out.
+    gn_record="$ARTIFACTS/gtk-notify-reply.jsonl"
+    "$PY" "$ROOT/scripts/lib/tuna-gtk-notify-portal51.py" add-reply "$GN_51" portal-9 "Portal 51 Reply" "$gn_record" &
+    gn_51_pid=$!
+    gn_record_has G-GTK-NOTIFY-REPLY "$gn_record" '.added == true' "AddNotification failed"
+    gn_wait_banner G-GTK-NOTIFY-REPLY reply "Portal 51 Reply"
+    gn_expand G-GTK-NOTIFY-REPLY reply "Portal 51 Reply" Reply
+    gn_at="$(gn_point reply-expanded Reply)"
+    xdotool mousemove --window "$WID" "${gn_at% *}" "${gn_at#* }" click 1
+    sleep 1
+    xdotool type --delay 40 "on my way"
+    sleep 0.5
+    scrot "$ARTIFACTS/gtk-notify-reply.png" >/dev/null
+    jq -se 'any(.[]; .action)' "$gn_record" >/dev/null &&
+        fail G-GTK-NOTIFY-REPLY "pressing Reply reported the action before any text was sent: $(cat "$gn_record")"
+    xdotool key Return
+    gn_record_has G-GTK-NOTIFY-REPLY "$gn_record" \
+        ".app_id == \"$GN_51\" and .id == \"portal-9\" and .action == \"reply\" and (.parameter | length == 3 and .[0] == \"thread-7\" and (.[1] | type == \"object\" and (.[\"activation-token\"] // \"\") != \"\") and .[2] == \"on my way\")" \
+        "the typed reply emitted no ActionInvoked(app id, id, reply, [thread-7, {activation-token}, on my way])"
+    kill "$gn_51_pid" 2>/dev/null
+    wait "$gn_51_pid" 2>/dev/null || true
+    sleep 1
+    gn_dump reply-sent G-GTK-NOTIFY-REPLY
+    showing "$ARTIFACTS/a11y-gtk-notify-reply-sent.json" "Portal 51 Reply" &&
+        fail G-GTK-NOTIFY-REPLY "the banner stays after its reply was sent"
+    pass G-GTK-NOTIFY-REPLY "a reply typed for an im.reply-with-text button is reported as ActionInvoked with the target, platform data and text"
 
     # An app. action whose app owns no bus name and has no .service file
     # falls back to opening the app without replaying arguments (#1855).

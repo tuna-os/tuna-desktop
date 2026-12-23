@@ -52,8 +52,8 @@ use tuna_extension::discovery::{self, Installed, Origin};
 use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS};
 use tuna_extension::link::{FromShell, ToShell};
 use tuna_extension::protocol::{
-    Event, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, NotifyAction, PanelBox,
-    PanelPlacement, SearchResult,
+    Event, FrameError, FrameReader, IconTone, IndicatorArea, MenuItem, MenuItemKind, NotifyAction,
+    PanelBox, PanelPlacement, SearchResult,
 };
 use tuna_extension::supervisor::Decision;
 use tuna_extension::system_status::{Monitor, Topic};
@@ -1473,6 +1473,7 @@ impl Host {
                     icon,
                     label,
                     tooltip,
+                    tone,
                     area: IndicatorArea::Panel,
                 },
                 Some(Drawn::Panel {
@@ -1485,6 +1486,7 @@ impl Host {
                 }),
             ) => {
                 set_panel(&widget, &image, &text, &icon, &label, &tooltip);
+                set_panel_tone(&widget, &image, tone, &label, &tooltip);
                 Drawn::Panel {
                     widget,
                     image,
@@ -1501,6 +1503,7 @@ impl Host {
                     tooltip,
                     items,
                     placement,
+                    tone,
                 },
                 Some(Drawn::Panel {
                     widget,
@@ -1512,6 +1515,7 @@ impl Host {
                 }),
             ) if placement == drawn_at => {
                 set_panel(&widget, &image, &text, &icon, &label, &tooltip);
+                set_panel_tone(&widget, &image, tone, &label, &tooltip);
                 self.fill_menu(&list, id, key, &items, Some(&popover), None);
                 Drawn::Panel {
                     widget,
@@ -1529,6 +1533,7 @@ impl Host {
                     icon,
                     active,
                     items,
+                    tone,
                     ..
                 },
                 Some(Drawn::Toggle {
@@ -1539,6 +1544,7 @@ impl Host {
                 }),
             ) if old_title == title && list.is_some() == !items.is_empty() => {
                 tile.icon.set_icon_name(Some(&icon));
+                set_tone(&tile.icon, &tile.button, tone, "");
                 tile.show_state(active, (!subtitle.is_empty()).then_some(subtitle.as_str()));
                 if let (Some(list), Some(menu)) = (list.as_ref(), menu.as_ref()) {
                     menu.header_icon.set_icon_name(Some(&icon));
@@ -1556,11 +1562,13 @@ impl Host {
                     icon,
                     label,
                     tooltip,
+                    tone,
                     area: IndicatorArea::QuickSettings,
                 },
                 Some(Drawn::Status { image }),
             ) => {
                 set_status(&image, &icon, &label, &tooltip);
+                set_tone(&image, &image, tone, "");
                 Drawn::Status { image }
             }
             (contribution, old) => {
@@ -1600,6 +1608,7 @@ impl Host {
                 icon,
                 label,
                 tooltip,
+                tone,
                 area: IndicatorArea::QuickSettings,
             } => {
                 let mut surfaces = self.surfaces.borrow_mut();
@@ -1612,6 +1621,7 @@ impl Host {
                 let image = gtk::Image::new();
                 image.add_css_class("system-status-icon");
                 set_status(&image, &icon, &label, &tooltip);
+                set_tone(&image, &image, tone, "");
                 status.append(&image);
                 Some(Drawn::Status { image })
             }
@@ -1619,6 +1629,7 @@ impl Host {
                 icon,
                 label,
                 tooltip,
+                tone,
                 area: IndicatorArea::Panel,
             } => {
                 let (content, image, text) = panel_content();
@@ -1626,6 +1637,7 @@ impl Host {
                 button.add_css_class("panel-button");
                 button.add_css_class("flat");
                 set_panel(button.upcast_ref(), &image, &text, &icon, &label, &tooltip);
+                set_panel_tone(button.upcast_ref(), &image, tone, &label, &tooltip);
                 let (weak, id, key) = (Rc::downgrade(self), id.to_owned(), key.to_owned());
                 button.connect_clicked(move |_| {
                     if let Some(host) = weak.upgrade() {
@@ -1648,6 +1660,7 @@ impl Host {
                 tooltip,
                 items,
                 placement,
+                tone,
             } => {
                 let (content, image, text) = panel_content();
                 let popover = crate::transient::MenuPopover::new_popover();
@@ -1661,6 +1674,7 @@ impl Host {
                 let name = if label.is_empty() { &tooltip } else { &label };
                 let button = crate::panel_menu_button(&content, name, &popover);
                 set_panel(button.upcast_ref(), &image, &text, &icon, &label, &tooltip);
+                set_panel_tone(button.upcast_ref(), &image, tone, &label, &tooltip);
                 self.fill_menu(&list, id, key, &items, Some(&popover), None);
                 self.place(button.upcast_ref(), placement);
                 Some(Drawn::Panel {
@@ -1679,6 +1693,7 @@ impl Host {
                 active,
                 menu_title,
                 items,
+                tone,
             } => {
                 let hooks = self.qs.borrow();
                 let hooks = hooks.as_ref()?;
@@ -1697,6 +1712,7 @@ impl Host {
                     self.fill_menu(&list, id, key, &items, None, Some(&menu));
                     (tile, Some(menu), Some(list))
                 };
+                set_tone(&tile.icon, &tile.button, tone, "");
                 tile.show_state(active, sub);
                 let (weak, owner, k) = (Rc::downgrade(self), id.to_owned(), key.to_owned());
                 tile.on_user_toggle(move |active| {
@@ -2429,6 +2445,44 @@ fn set_panel(
     }
 }
 
+/// [`set_tone`] for a panel button: a tooltip that is not already its
+/// name stays in the description.
+fn set_panel_tone(
+    widget: &gtk::Widget,
+    image: &gtk::Image,
+    tone: IconTone,
+    label: &str,
+    tooltip: &str,
+) {
+    set_tone(
+        image,
+        widget,
+        tone,
+        if label.is_empty() { "" } else { tooltip },
+    );
+}
+
+/// Colour `image` with libadwaita's style class for `tone`, and say the
+/// tone in `described`'s accessible description, after `also`: colour is
+/// never the only signal.
+fn set_tone(image: &gtk::Image, described: &impl IsA<gtk::Accessible>, tone: IconTone, also: &str) {
+    for class in IconTone::MARKED.into_iter().filter_map(IconTone::name) {
+        image.remove_css_class(class);
+    }
+    let Some(name) = tone.name() else {
+        // Back to unset, not an empty string.
+        described.reset_property(gtk::AccessibleProperty::Description);
+        return;
+    };
+    image.add_css_class(name);
+    let description = if also.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{also}, {name}")
+    };
+    described.update_property(&[gtk::accessible::Property::Description(&description)]);
+}
+
 /// Read frames and hand them to the main loop. Back-pressure: a full
 /// channel blocks this thread, never the shell.
 fn spawn_reader(socket: UnixStream, id: String, generation: u64, tx: async_channel::Sender<Msg>) {
@@ -2744,6 +2798,7 @@ mod tests {
             label: "VPN".into(),
             tooltip: "Connected".into(),
             area: IndicatorArea::Panel,
+            tone: Default::default(),
         }
     }
 
@@ -2760,6 +2815,7 @@ mod tests {
                 MenuItem::separator(),
             ],
             placement,
+            tone: Default::default(),
         }
     }
 
@@ -2772,6 +2828,7 @@ mod tests {
             active: true,
             menu_title: String::new(),
             items,
+            tone: Default::default(),
         }
     }
 
@@ -2837,6 +2894,7 @@ mod tests {
         keeps_contribution_and_menu_bounds_under_a_hostile_sequence();
         draws_subtitles_switches_and_progress_in_both_menus();
         an_indeterminate_bar_moves_only_while_it_is_on_screen();
+        tones_set_the_icons_class_and_the_accessible_description();
         a_development_session_reports_its_welcome();
         a_subscribed_extension_is_sent_restart_pending_on_change();
         a_search_reaches_only_the_addressed_extension_and_its_rows_go_with_it();
@@ -2890,6 +2948,7 @@ mod tests {
                 label: "Hello".into(),
                 tooltip: String::new(),
                 area: IndicatorArea::Panel,
+                tone: Default::default(),
             },
         });
         frame(ToShell::SnapshotEnd);
@@ -2921,6 +2980,106 @@ mod tests {
         }
         assert_eq!(children(&host.panel()), 0);
         assert_eq!(state(), ("failed".into(), remote::UNAVAILABLE.into()));
+    }
+
+    /// Whether `widget`'s accessible description is `text`, or unset for
+    /// `None`.
+    fn described(widget: &gtk::Widget, text: Option<&str>) -> bool {
+        use gtk::glib::translate::{IntoGlib, ToGlibPtr};
+        let property = gtk::AccessibleProperty::Description;
+        let Some(text) = text else {
+            return !gtk::test_accessible_has_property(widget, property);
+        };
+        let accessible: &gtk::Accessible = widget.upcast_ref();
+        let text = std::ffi::CString::new(text).unwrap();
+        // SAFETY: the description's value is one string, which outlives the
+        // call; a mismatch comes back as a string to free.
+        unsafe {
+            let found = gtk::ffi::gtk_test_accessible_check_property(
+                accessible.to_glib_none().0,
+                property.into_glib(),
+                text.as_ptr(),
+            );
+            glib::ffi::g_free(found.cast());
+            found.is_null()
+        }
+    }
+
+    fn tones_set_the_icons_class_and_the_accessible_description() {
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless();
+        host.attach_quick_settings(QsHooks {
+            add: Rc::new(|_, _, _, _| {}),
+            remove: Rc::new(|_| {}),
+        });
+        let id = "org.fuzz.Tone";
+        let _events = connected(
+            &host,
+            id,
+            &[
+                Capability::AddIndicator,
+                Capability::AddPanelMenu,
+                Capability::AddQuickSettingsToggle,
+            ],
+        );
+        // The icon, and the widget that carries the description.
+        let drawn = || match host.surfaces.borrow()[id].drawn.get("k") {
+            Some(Drawn::Panel { widget, image, .. }) => (image.clone(), widget.clone()),
+            Some(Drawn::Toggle { tile, .. }) => (tile.icon.clone(), tile.button.clone().upcast()),
+            Some(Drawn::Status { image }) => (image.clone(), image.clone().upcast()),
+            None => panic!("nothing drawn"),
+        };
+        // Each contribution, and the tooltip its description must keep.
+        for (request, tooltip) in [
+            (indicator("k"), Some("Connected")),
+            (menu("k", None), None),
+            (toggle("k", "Toggle", vec![]), None),
+            (
+                toggle("k", "Toggle", vec![MenuItem::action("a", "A")]),
+                None,
+            ),
+            (
+                Request::SetIndicator {
+                    key: "k".into(),
+                    icon: "network-vpn-symbolic".into(),
+                    label: "VPN".into(),
+                    tooltip: String::new(),
+                    area: IndicatorArea::QuickSettings,
+                    tone: Default::default(),
+                },
+                None,
+            ),
+        ] {
+            let mut first = None;
+            // From the first drawing on, then in place, there and back.
+            for tone in [
+                "warning",
+                "error",
+                "accent",
+                "normal",
+                "warning",
+                "unheard-of",
+            ] {
+                let mut json: serde_json::Value = serde_json::from_slice(&frame(&request)).unwrap();
+                json["tone"] = tone.into();
+                host.frame(id, 0, json.to_string().as_bytes());
+                let (image, widget) = drawn();
+                assert_eq!(*first.get_or_insert(image.clone()), image, "in place");
+                let known = ["accent", "warning", "error"];
+                for class in known {
+                    assert_eq!(image.has_css_class(class), class == tone, "{tone}: {class}");
+                }
+                let spoken = known.contains(&tone).then(|| match tooltip {
+                    Some(tooltip) => format!("{tooltip}, {tone}"),
+                    None => tone.to_owned(),
+                });
+                assert!(
+                    described(&widget, spoken.as_deref()),
+                    "{request:?}: {tone} is described as {spoken:?}"
+                );
+            }
+            render(&host, id, &Request::Remove { key: "k".into() });
+        }
     }
 
     /// `tuna-extensions dev` streams what the shell writes to the lease:
@@ -3303,6 +3462,7 @@ mod tests {
                 label: "VPN".into(),
                 tooltip: String::new(),
                 area: IndicatorArea::QuickSettings,
+                tone: Default::default(),
             },
         );
         assert_eq!(children(&host.system_indicators()), 1);
@@ -3315,6 +3475,7 @@ mod tests {
                 label: "VPN2".into(),
                 tooltip: String::new(),
                 area: IndicatorArea::Panel,
+                tone: Default::default(),
             },
         );
         assert_eq!(children(&host.panel()), 2, "changing area rebuilds it");
@@ -3381,6 +3542,7 @@ mod tests {
                 label: String::new(),
                 tooltip: String::new(),
                 area: IndicatorArea::Panel,
+                tone: Default::default(),
             },
             Request::SetIndicator {
                 key: "bad-text".into(),
@@ -3388,6 +3550,7 @@ mod tests {
                 label: hostile_text.clone(),
                 tooltip: String::new(),
                 area: IndicatorArea::Panel,
+                tone: Default::default(),
             },
             Request::SetPanelMenu {
                 key: "bad-items".into(),
@@ -3396,6 +3559,7 @@ mod tests {
                 tooltip: String::new(),
                 items: many_items.clone(),
                 placement: None,
+                tone: Default::default(),
             },
         ] {
             render(&host, "org.fuzz.Hostile", &bad);
@@ -3461,6 +3625,7 @@ mod tests {
                     } else {
                         IndicatorArea::QuickSettings
                     },
+                    tone: Default::default(),
                 },
             };
             render_at(&host, "org.fuzz.Hostile", &request, now);

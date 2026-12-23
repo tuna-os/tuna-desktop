@@ -1038,6 +1038,11 @@ cargo install cargo-fuzz --version 0.13.2 --locked
 cargo +nightly-2026-11-13 fuzz run control_body -- -max_total_time=60 -max_len=1048580 -timeout=5 -rss_limit_mb=2048
 ```
 
+The `ipp_response` target (#1435) runs the same way over the CUPS reply
+parsers in `crates/ipp`, `decode_response` and `parse_response_head`,
+seeded from that crate's unit-test fixtures. The workflow's matrix does
+not list it yet, so run it by hand after changing either parser.
+
 This covers the control decoders of #203; Wayland request handlers are
 fuzzed live by the nested stress suite's `protocol` phase.
 

@@ -312,6 +312,7 @@ gtk-shell	assertions.txt	G-SCROLL-FULL-CENTER
 gtk-shell	assertions.txt	G-SCROLL-KEYBINDINGS
 gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
+gtk-shell	assertions.txt	G-SCROLL-OVERVIEW-SWIPE
 gtk-shell	assertions.txt	G-SCROLL-PANEL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-POSITION
 gtk-shell	assertions.txt	G-SCROLL-ROUNDED
@@ -575,6 +576,7 @@ gtk-shell	gtk-notifications/assertions.txt	G-GTK-NOTIFY-INVOKED
 gtk-shell	gtk-notifications/assertions.txt	G-GTK-NOTIFY-NO-OWNER-OPEN
 gtk-shell	gtk-notifications/assertions.txt	G-GTK-NOTIFY-OWNER
 gtk-shell	gtk-notifications/assertions.txt	G-GTK-NOTIFY-PORTAL
+gtk-shell	gtk-notifications/assertions.txt	G-GTK-NOTIFY-REPLY
 gtk-shell	gtk-notifications/assertions.txt	G-SHELL-CAIRO
 gtk-shell	gtk-notifications/assertions.txt	G-SHELL-STABLE
 gtk-shell	ibus-owner/assertions.txt	G-IBUS-OWNER-OWN
@@ -1189,6 +1191,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FULL-CENTER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-KEYBINDINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW-SWIPE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-PANEL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-POSITION
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-ROUNDED

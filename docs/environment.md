@@ -211,7 +211,7 @@ uses each one for.
 | `XCURSOR_PATH` | Cursor theme search path, as libXcursor reads it. | `crates/compositor/src/cursor.rs:84-108` |
 | `IBUS_ADDRESS`, `IBUS_ADDRESS_FILE` | Whether IBus is present, and which directory to watch for its address file. | `crates/shell-gtk/src/ibus_panel.rs:215-219`, `crates/shell-gtk/src/ibus_panel.rs:693-700` |
 | `LANG` | Locale the polkit agent registers with. | `crates/shell-gtk/src/polkit.rs:583-585` |
-| `CUPS_SERVER`, `CUPS_DATADIR` | Which CUPS server to talk to, and where the test page lives. | `crates/shell-gtk/src/printers.rs:900-907`, `crates/shell-gtk/src/printers.rs:1985-1991` |
+| `CUPS_SERVER` | Which CUPS server to talk to. | `crates/ipp/src/lib.rs` (`resolve_endpoints`) |
 | `GSK_RENDERER` | When set, the shell keeps the GTK renderer you chose. Otherwise it switches to the cairo renderer when OpenGL is a software rasterizer such as llvmpipe. | `crates/shell-gtk/src/renderer.rs:20-30` |
 | `GNOME_SHELL_SLOWDOWN_FACTOR` | A positive number multiplies every animation duration, as in GNOME Shell. Read when the shell starts. | `crates/shell-control-schema/src/motion.rs:16`, `crates/shell-gtk/src/motion.rs:62` |
 | `GDM_MESSAGE_TIME_MULTIPLIER` | A positive number multiplies how long each lock-screen and login-screen message stays up, as in GDM. | `crates/shell-gtk/src/lock.rs:326-328`, `crates/greeter/src/main.rs`, `crates/auth-prompt/src/lib.rs:97-103` |

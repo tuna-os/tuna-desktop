@@ -21,8 +21,32 @@ pub fn check_frame(data: &[u8]) {
     }
 }
 
+/// CUPS reply bytes: decoded as a bare IPP message, and as an HTTP reply
+/// whose body is one, so mutations reach both parsers.
+pub fn check_ipp_response(data: &[u8]) {
+    let _ = tuna_ipp::decode_response(data);
+    if let Ok((_, head_len, _)) = tuna_ipp::parse_response_head(data) {
+        // The client slices the reply at this offset.
+        let _ = tuna_ipp::decode_response(&data[head_len..]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ipp_response_seeds_reach_both_parsers() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/seeds/ipp_response");
+        let (mut messages, mut heads) = (0, 0);
+        for entry in std::fs::read_dir(dir).expect("seeds") {
+            let data = std::fs::read(entry.expect("entry").path()).expect("seed");
+            super::check_ipp_response(&data);
+            messages += usize::from(tuna_ipp::decode_response(&data).is_ok());
+            heads += usize::from(tuna_ipp::parse_response_head(&data).is_ok());
+        }
+        assert!(messages >= 4, "{messages} seeds decode as IPP");
+        assert!(heads >= 2, "{heads} seeds parse as HTTP");
+    }
+
     use super::extension_sequences::{check_sequence, FuzzArea, FuzzRequest, Op, SequenceInput};
 
     #[test]
