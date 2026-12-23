@@ -425,12 +425,16 @@ impl ProtocolVersion {
     /// `StripLayout`: focus, move and resize scroll-mode columns, and read
     /// the column layout (#2014). Positional postcard peers must ship
     /// together.
-    /// `0.100` appends `ToggleStripFloat` to `WindowAction` and
+    /// `0.100` appends `WorkspacePolicy::capture_exclusion`,
+    /// `ToggleCaptureExclusion` to `WindowAction` and `capture_excluded` to
+    /// `WindowMenu`: Hide from Screen Sharing (#1725). Positional postcard
+    /// peers must ship together.
+    /// `0.101` appends `ToggleStripFloat` to `WindowAction` and
     /// `strip_floated` to `WindowMenu` (scroll mode's floating layer,
     /// #1668). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 100,
+        minor: 101,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1901,9 +1905,13 @@ pub enum WindowAction {
     /// it back (Tuna's `toggle-mosaic-float`). Does nothing while Mosaic is
     /// not arranging windows.
     ToggleMosaicFloat,
+    /// Leave the window and its dialogs out of screen casts and screenshots,
+    /// or put them back; on a dialog, the window it belongs to. Does nothing while
+    /// `org.tuna.shell.privacy capture-exclusion` is off. Since 0.100.
+    ToggleCaptureExclusion,
     /// Move the window from scroll mode's strip to the floating layer above
     /// it, or back. Does nothing outside scroll mode and for a dialog.
-    /// Since 0.100.
+    /// Since 0.101.
     ToggleStripFloat,
 }
 
@@ -2163,8 +2171,12 @@ pub enum Message {
         /// Whether `ToggleMosaicFloat` would act on it now: not while it is
         /// maximized, fullscreen or tiled to an edge. Since 0.89.
         mosaic_can_toggle: bool,
+        /// Whether it is left out of screen casts and screenshots; `None`
+        /// while `org.tuna.shell.privacy capture-exclusion` is off.
+        /// Since 0.100.
+        capture_excluded: Option<bool>,
         /// Whether the user floated it above scroll mode's strip; `None`
-        /// when it has no choice (another mode, a dialog). Since 0.100.
+        /// when it has no choice (another mode, a dialog). Since 0.101.
         strip_floated: Option<bool>,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
@@ -2616,6 +2628,9 @@ pub struct WorkspacePolicy {
     pub edge_tiling: bool,
     /// Tuna's opt-in quarter tiling (`org.tuna.shell.wm corner-tiling`).
     pub corner_tiling: bool,
+    /// Tuna's opt-in Hide from Screen Sharing window-menu item
+    /// (`org.tuna.shell.privacy capture-exclusion`). Since 0.100.
+    pub capture_exclusion: bool,
 }
 
 impl Default for WorkspacePolicy {
@@ -2626,6 +2641,7 @@ impl Default for WorkspacePolicy {
             only_on_primary: true,
             edge_tiling: true,
             corner_tiling: false,
+            capture_exclusion: false,
         }
     }
 }
@@ -4214,6 +4230,7 @@ mod tests {
                             only_on_primary: !enabled,
                             edge_tiling: enabled,
                             corner_tiling: !enabled,
+                            capture_exclusion: enabled,
                         },
                         ..Default::default()
                     })),
@@ -4221,6 +4238,7 @@ mod tests {
             }
         }
         assert!(!WorkspacePolicy::default().corner_tiling);
+        assert!(!WorkspacePolicy::default().capture_exclusion);
     }
 
     #[test]
@@ -4359,11 +4377,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_100() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 100));
-        // A 0.99 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 99).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 101).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_101() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 101));
+        // A 0.100 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 100).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 102).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -7316,13 +7334,13 @@ mod mosaic_float_wire_tests {
     use super::*;
 
     #[test]
-    fn window_menu_ends_with_the_mosaic_and_strip_fields_and_round_trips() {
-        for (mosaic_floated, mosaic_can_toggle, strip_floated, tail) in [
-            (None, false, None, &[0, 0, 0][..]),
-            (Some(false), true, None, &[1, 0, 1, 0]),
-            (Some(true), false, None, &[1, 1, 0, 0]),
-            (None, false, Some(false), &[0, 0, 1, 0]),
-            (None, false, Some(true), &[0, 0, 1, 1]),
+    fn window_menu_ends_with_the_mosaic_capture_and_strip_fields_and_round_trips() {
+        for (mosaic_floated, mosaic_can_toggle, capture_excluded, strip_floated, tail) in [
+            (None, false, None, None, &[0, 0, 0, 0][..]),
+            (Some(false), true, Some(false), None, &[1, 0, 1, 1, 0, 0]),
+            (Some(true), false, Some(true), None, &[1, 1, 0, 1, 1, 0]),
+            (None, false, None, Some(false), &[0, 0, 0, 1, 0]),
+            (None, false, Some(false), Some(true), &[0, 0, 1, 0, 1, 1]),
         ] {
             let message = Message::WindowMenu {
                 window: 300,
@@ -7335,11 +7353,12 @@ mod mosaic_float_wire_tests {
                 workspace_right: true,
                 mosaic_floated,
                 mosaic_can_toggle,
+                capture_excluded,
                 strip_floated,
             };
             let frame = encode_frame(&message);
             // After the variant tag: the varint window id, the zigzag
-            // position and the older flags, then what 0.89 and 0.100 appended.
+            // position and the older flags, then what 0.89, 0.100 and 0.101 appended.
             assert_eq!(&frame[5..15], &[0xac, 0x02, 2, 1, 1, 0, 1, 0, 1, tail[0]]);
             assert_eq!(&frame[14..], tail);
             assert_eq!(decode_frame(&frame).unwrap(), message);
@@ -7354,8 +7373,10 @@ mod mosaic_float_wire_tests {
         };
         let quarter = tag(WindowAction::ToggleTiledBottomRight)[0];
         assert_eq!(tag(WindowAction::ToggleMosaicFloat), [quarter + 1]);
-        // 0.100's follows it.
-        assert_eq!(tag(WindowAction::ToggleStripFloat), [quarter + 2]);
+        // 0.100 follows it (#1725).
+        assert_eq!(tag(WindowAction::ToggleCaptureExclusion), [quarter + 2]);
+        // 0.101 follows that (#1668).
+        assert_eq!(tag(WindowAction::ToggleStripFloat), [quarter + 3]);
         let command = Message::Command {
             id: 1,
             kind: CommandKind::WindowAction {

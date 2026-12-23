@@ -13,6 +13,7 @@
 //! Layer-shell is served from [`State`](crate::State) (see [`crate::layer`])
 //! so the supervised panel attaches over this same display.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -4169,6 +4170,10 @@ impl Runtime {
             "brightness": wellbeing_sample.brightness,
             "animating": self.wellbeing_effects.animating(wellbeing_now),
         });
+        // Hide from Screen Sharing (#1725): a marked window's dialogs too.
+        let mut capture_excluded = Vec::from_iter(self.manager.capture_excluded());
+        capture_excluded.sort_unstable();
+        doc["capture_excluded"] = serde_json::json!(capture_excluded);
         let color_filter = self.wellbeing_effects.filter();
         doc["color_filter"] = serde_json::json!({
             "filter": color_filter.nick(),
@@ -4201,6 +4206,7 @@ impl Runtime {
             "workspaces_only_on_primary": policy.only_on_primary,
             "edge_tiling": policy.edge_tiling,
             "corner_tiling": policy.corner_tiling,
+            "capture_exclusion": policy.capture_exclusion,
             "center_new_windows": self.input_settings.center_new_windows,
             "auto_maximize": self.input_settings.auto_maximize,
             "overlay_key": self.input_settings.overlay_key,
@@ -5358,11 +5364,13 @@ impl Runtime {
         }
         let path =
             crate::screenshot::target_path(requested, &crate::screenshot::jiff_like::Stamp::now())?;
+        let excluded = self.manager.capture_excluded();
         let (w, h, rgba) = self.render_pixels(
             None,
             smithay::backend::allocator::Fourcc::Abgr8888,
             false,
             Ghosts::Omitted,
+            &excluded,
         )?;
         crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).ok()?;
         eprintln!("tuna-compositor: screenshot saved to {}", path.display());
@@ -5377,6 +5385,9 @@ impl Runtime {
             return None;
         }
         let id = self.manager.model().focused()?;
+        if self.manager.capture_excluded().contains(&id) {
+            return None;
+        }
         let path =
             crate::screenshot::target_path(requested, &crate::screenshot::jiff_like::Stamp::now())?;
         let (w, h, rgba) =
@@ -5391,9 +5402,10 @@ impl Runtime {
 
     /// GNOME's screenshot window selector (screenshot.js
     /// `UIWindowSelector.capture`): every window on the active workspace,
-    /// minimized ones left out, each saved at full size into `directory`
-    /// and given its slot in the selector, laid out with GNOME's window
-    /// spread inside the selector's margins. Never while locked.
+    /// minimized ones and those hidden from captures left out, each saved
+    /// at full size into `directory` and given its slot in the selector,
+    /// laid out with GNOME's window spread inside the selector's margins.
+    /// Never while locked.
     pub fn capture_selector_windows(
         &mut self,
         directory: &std::path::Path,
@@ -5405,7 +5417,8 @@ impl Runtime {
         let model = self.manager.model();
         let active = model.active_workspace();
         let focused = model.focused();
-        let hidden = self.manager.hidden_by_minimize();
+        let mut hidden = self.manager.hidden_by_minimize();
+        hidden.extend(self.manager.capture_excluded());
         let mut windows: Vec<(u64, Rectangle<i32, Logical>)> = self
             .manager
             .overview_windows()
@@ -5477,6 +5490,7 @@ impl Runtime {
             .iter()
             .map(|e| (e.name.clone(), e.loc, e.size))
             .collect();
+        let excluded = self.manager.capture_excluded();
         let mut shots = Vec::new();
         for (index, (name, loc, size)) in entries.into_iter().enumerate() {
             let (connector, scale): (Option<String>, f64) = match &self.backend {
@@ -5498,6 +5512,7 @@ impl Runtime {
                 // as GNOME's stage screenshot leaves it out.
                 false,
                 Ghosts::Omitted,
+                &excluded,
             ) else {
                 continue;
             };
@@ -5710,6 +5725,7 @@ impl Runtime {
         fourcc: smithay::backend::allocator::Fourcc,
         with_pointer: bool,
         ghosts: Ghosts,
+        excluded: &HashSet<u64>,
     ) -> Option<(i32, i32, Vec<u8>)> {
         use smithay::backend::renderer::{ExportMem, Offscreen};
         #[cfg(not(feature = "drm"))]
@@ -5733,7 +5749,10 @@ impl Runtime {
             .is_none()
             .then(|| self.manager.tile_preview(&self.state))
             .flatten();
-        let tile = self.animated_tile_preview(tile);
+        let tile = self
+            .animated_tile_preview(tile)
+            .filter(|(id, _)| !excluded.contains(id));
+        let drag_icon = !self.manager.drag_icon_excluded(&self.state, excluded);
         let accent = self.wallpaper.accent();
         let decor_global = cards
             .map(|layout| overview_decor(layout, accent))
@@ -5829,19 +5848,24 @@ impl Runtime {
                 .and_then(|(id, _)| self.manager.surface_of(*id))
                 .as_ref(),
             ghosts,
+            excluded,
         );
         if let Some((_, rect)) = tile {
             elements.tile = tile_elements(rect, view, accent);
         }
         if overview.is_none() {
-            elements
-                .tile
-                .extend(tab_indicator_elements(&self.manager, view, accent));
+            elements.tile.extend(tab_indicator_elements(
+                &self.manager,
+                view,
+                accent,
+                excluded,
+            ));
             elements.tile.extend(focus_ring_elements(
                 &self.manager,
                 &self.state,
                 view,
                 accent,
+                excluded,
             ));
         }
         elements.top = switcher_elements(
@@ -5851,20 +5875,30 @@ impl Runtime {
             &self.manager,
             view,
             &self.switcher_thumbnails,
+            excluded,
         );
-        elements.top.extend(
-            dnd_icon_elements(
-                renderer,
-                &self.state,
-                view,
-                self.manager.client_dnd_pos(&self.state),
-            )
-            .into_iter()
-            .map(crate::scaled_surface::ScaledSurface::flat),
-        );
+        if drag_icon {
+            elements.top.extend(
+                dnd_icon_elements(
+                    renderer,
+                    &self.state,
+                    view,
+                    self.manager.client_dnd_pos(&self.state),
+                )
+                .into_iter()
+                .map(crate::scaled_surface::ScaledSurface::flat),
+            );
+        }
         install_bell(&mut elements, view, bell, desktop);
         let decor = decor_for_output(&decor_global, view);
-        let previews = preview_elements(renderer, &mut self.mipmaps, &self.manager, view, cards);
+        let previews = preview_elements(
+            renderer,
+            &mut self.mipmaps,
+            &self.manager,
+            view,
+            cards,
+            excluded,
+        );
         let paper = backdrop(
             &mut self.wallpaper,
             renderer,
@@ -6228,10 +6262,17 @@ impl Runtime {
             })
             .collect();
         drop(guard);
+        let excluded = self.manager.capture_excluded();
         for (index, target, negotiated, embed) in wanted {
             let size = negotiated.size;
             let fourcc = negotiated.format.fourcc();
             let frame = match &target {
+                // Black rather than no frame, which would leave the window's
+                // last picture up at the other end.
+                CastTarget::Window(id) if excluded.contains(id) => {
+                    let (w, h) = size;
+                    Some((w, h, vec![0; w.max(0) as usize * h.max(0) as usize * 4]))
+                }
                 CastTarget::Window(id) => self.render_window_pixels(*id, Some(size), fourcc),
                 CastTarget::Monitor(connector) => {
                     #[cfg(not(feature = "drm"))]
@@ -6241,7 +6282,7 @@ impl Runtime {
                         #[cfg(feature = "drm")]
                         Backend::Drm(_) => Some(connector.as_str()),
                     };
-                    self.render_pixels(output, fourcc, embed, Ghosts::Drawn)
+                    self.render_pixels(output, fourcc, embed, Ghosts::Drawn, &excluded)
                 }
                 CastTarget::Area(logical) => {
                     // Like meta-stream-source-area.c on_monitors_changed,
@@ -6264,7 +6305,7 @@ impl Runtime {
                     };
                     #[cfg(not(feature = "drm"))]
                     let _ = snapshot;
-                    self.render_pixels(output, fourcc, embed, Ghosts::Drawn).and_then(|(w, h, pixels)| {
+                    self.render_pixels(output, fourcc, embed, Ghosts::Drawn, &excluded).and_then(|(w, h, pixels)| {
                         let cropped = crate::screencast::crop(&pixels, (w, h), area);
                         if cropped.is_none() {
                             eprintln!(
@@ -7113,8 +7154,13 @@ impl Runtime {
         names
             .into_iter()
             .filter_map(|name| {
-                let (w, h, pixels) =
-                    self.render_pixels(name.as_deref(), Fourcc::Xrgb8888, false, Ghosts::Drawn)?;
+                let (w, h, pixels) = self.render_pixels(
+                    name.as_deref(),
+                    Fourcc::Xrgb8888,
+                    false,
+                    Ghosts::Drawn,
+                    &HashSet::new(),
+                )?;
                 Some((name, w, h, pixels))
             })
             .collect()
@@ -8167,6 +8213,7 @@ impl Runtime {
                     workspace_right: self.manager.workspace_right_of(window),
                     mosaic_floated: self.manager.mosaic_floated(window),
                     mosaic_can_toggle: self.manager.mosaic_can_toggle(window),
+                    capture_excluded: self.manager.capture_exclusion_of(window),
                     strip_floated: self.manager.strip_floated(window),
                 });
         }
@@ -9708,19 +9755,24 @@ impl Runtime {
                             .and_then(|(id, _)| self.manager.surface_of(*id))
                             .as_ref(),
                         Ghosts::Drawn,
+                        &HashSet::new(),
                     );
                     if let Some((_, rect)) = tile {
                         elements.tile = tile_elements(rect, view, accent);
                     }
                     if overview.is_none() && show_content {
-                        elements
-                            .tile
-                            .extend(tab_indicator_elements(&self.manager, view, accent));
+                        elements.tile.extend(tab_indicator_elements(
+                            &self.manager,
+                            view,
+                            accent,
+                            &HashSet::new(),
+                        ));
                         elements.tile.extend(focus_ring_elements(
                             &self.manager,
                             &self.state,
                             view,
                             accent,
+                            &HashSet::new(),
                         ));
                     }
                     elements.top = switcher_elements(
@@ -9730,6 +9782,7 @@ impl Runtime {
                         &self.manager,
                         view,
                         &self.switcher_thumbnails,
+                        &HashSet::new(),
                     );
                     if !locked {
                         elements.top.extend(
@@ -9746,8 +9799,14 @@ impl Runtime {
                     elements.flashes = screenshot_flash_elements(&flashes, view);
                     install_bell(&mut elements, view, bell, desktop);
                     let decor = decor_for_output(&decor_global, view);
-                    let previews =
-                        preview_elements(renderer, &mut self.mipmaps, &self.manager, view, cards);
+                    let previews = preview_elements(
+                        renderer,
+                        &mut self.mipmaps,
+                        &self.manager,
+                        view,
+                        cards,
+                        &HashSet::new(),
+                    );
                     let paper = backdrop(
                         &mut self.wallpaper,
                         renderer,
@@ -10210,19 +10269,24 @@ impl Runtime {
                             .and_then(|(id, _)| self.manager.surface_of(*id))
                             .as_ref(),
                         Ghosts::Drawn,
+                        &HashSet::new(),
                     );
                     if let Some((_, rect)) = tile {
                         elements.tile = tile_elements(rect, view, accent);
                     }
                     if overview.is_none() && show_content {
-                        elements
-                            .tile
-                            .extend(tab_indicator_elements(&self.manager, view, accent));
+                        elements.tile.extend(tab_indicator_elements(
+                            &self.manager,
+                            view,
+                            accent,
+                            &HashSet::new(),
+                        ));
                         elements.tile.extend(focus_ring_elements(
                             &self.manager,
                             &self.state,
                             view,
                             accent,
+                            &HashSet::new(),
                         ));
                     }
                     elements.top = switcher_elements(
@@ -10232,6 +10296,7 @@ impl Runtime {
                         &self.manager,
                         view,
                         &self.switcher_thumbnails,
+                        &HashSet::new(),
                     );
                     if !locked {
                         elements.top.extend(
@@ -10248,8 +10313,14 @@ impl Runtime {
                     elements.flashes = screenshot_flash_elements(&flashes, view);
                     install_bell(&mut elements, view, bell, desktop);
                     let decor = decor_for_output(&decor_global, view);
-                    let previews =
-                        preview_elements(renderer, &mut self.mipmaps, &self.manager, view, cards);
+                    let previews = preview_elements(
+                        renderer,
+                        &mut self.mipmaps,
+                        &self.manager,
+                        view,
+                        cards,
+                        &HashSet::new(),
+                    );
                     let paper = backdrop(
                         &mut self.wallpaper,
                         renderer,
@@ -10914,11 +10985,12 @@ fn preview_elements(
     manager: &WindowManager,
     view: View,
     overview: Option<&crate::overview::OverviewLayout>,
+    excluded: &HashSet<u64>,
 ) -> Vec<PreviewElement> {
     let Some(layout) = overview else {
         return Vec::new();
     };
-    previews_to_elements(renderer, mipmaps, manager, view, &layout.previews)
+    previews_to_elements(renderer, mipmaps, manager, view, &layout.previews, excluded)
 }
 
 /// Window surfaces drawn scaled into preview rects, front to back.
@@ -10928,9 +11000,13 @@ fn previews_to_elements(
     manager: &WindowManager,
     view: View,
     previews: &[crate::overview::Preview],
+    excluded: &HashSet<u64>,
 ) -> Vec<PreviewElement> {
     let mut out = Vec::new();
     for preview in previews {
+        if excluded.contains(&preview.id) {
+            continue;
+        }
         let Some(surface) = manager.surface_of(preview.id) else {
             continue;
         };
@@ -11171,6 +11247,7 @@ fn switcher_elements(
     manager: &WindowManager,
     view: View,
     thumbnails: &[tuna_shell_control::SwitcherThumbnail],
+    excluded: &HashSet<u64>,
 ) -> Vec<PreviewElement> {
     let mut icons = Vec::new();
     for (surface, (x, y)) in switcher_icon_layers(state, thumbnails) {
@@ -11188,6 +11265,7 @@ fn switcher_elements(
         manager,
         view,
         &switcher_previews(manager, thumbnails),
+        excluded,
     ));
     top
 }
@@ -11694,11 +11772,18 @@ fn focus_ring_elements(
     state: &State,
     view: View,
     accent: [f32; 3],
+    excluded: &HashSet<u64>,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     if manager.session_mode() != crate::windows::SessionMode::Scroll {
         return Vec::new();
     }
-    let mut elements = border_elements(manager, state, view);
+    let mut elements = border_elements(manager, state, view, excluded);
+    if manager
+        .strip_selected()
+        .is_some_and(|id| excluded.contains(&id))
+    {
+        return elements;
+    }
     let border = manager
         .strip_selected()
         .map_or(0, |id| manager.strip_border_width(id));
@@ -11733,6 +11818,7 @@ fn border_elements(
     manager: &WindowManager,
     state: &State,
     view: View,
+    excluded: &HashSet<u64>,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     forget_borders(|id| manager.geometry(id).is_some());
     let width = manager.strip_border().width;
@@ -11740,6 +11826,7 @@ fn border_elements(
         .bordered_windows()
         .into_iter()
         .rev()
+        .filter(|(id, ..)| !excluded.contains(id))
         .flat_map(|(id, rect, alpha)| {
             let look = manager.strip_border_look(state, id);
             ring_elements(RingOwner::Border(id), rect, width, look, alpha, view)
@@ -11753,8 +11840,11 @@ fn tab_indicator_elements(
     manager: &WindowManager,
     view: View,
     accent: [f32; 3],
+    excluded: &HashSet<u64>,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
-    tab_elements(&manager.tab_indicators(), view, accent)
+    let mut tabs = manager.tab_indicators();
+    tabs.retain(|tab| !excluded.contains(&tab.id));
+    tab_elements(&tabs, view, accent)
 }
 
 /// Tabs as solids: the active one in the accent, the others in the accent
@@ -12538,7 +12628,8 @@ mod focus_ring_tests {
 /// at `offset` in the global space. Empty while content is hidden
 /// (locked): nothing beneath the lock surface may show. `split` is the
 /// window being dragged over a snap edge: it and everything above it
-/// draw over the tile preview.
+/// draw over the tile preview. `excluded` are the windows a capture leaves
+/// out ([`WindowManager::capture_excluded`]); the screen leaves out none.
 /// Whether a scene draws the windows that are already gone: the
 /// retained frames of closing (and dead minimizing) windows, which
 /// `window_lifecycle` fades out after the client has unmapped them.
@@ -12645,6 +12736,7 @@ fn scene_elements(
     )>,
     split: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     ghosts: Ghosts,
+    excluded: &HashSet<u64>,
 ) -> Scene {
     if !show_content {
         // Locked: only the shell's lock surface for this output, at its
@@ -12758,7 +12850,7 @@ fn scene_elements(
         for ghost in manager
             .window_lifecycle()
             .ghosts()
-            .filter(|g| ghosts.drawn() && g.before == Some(id))
+            .filter(|g| ghosts.drawn() && !excluded.contains(&g.id) && g.before == Some(id))
         {
             snapshots.extend(
                 manager
@@ -12766,6 +12858,11 @@ fn scene_elements(
                     .element(ghost, renderer, view)
                     .map(|e| (elements.len(), e, 1.0)),
             );
+        }
+        // Hidden from this capture, popups and close dialog included. Its
+        // place in the stack still counts for the ghosts above.
+        if excluded.contains(&id) {
+            continue;
         }
         // Unassociated X11 windows contribute no surface yet and
         // render nothing this frame.
@@ -12982,11 +13079,11 @@ fn scene_elements(
         (popup_elements, popup_owners),
     );
     let rendered_ids: Vec<_> = manager.render_entries().iter().map(|e| e.0).collect();
-    for ghost in manager
-        .window_lifecycle()
-        .ghosts()
-        .filter(|g| ghosts.drawn() && g.before.is_none_or(|id| !rendered_ids.contains(&id)))
-    {
+    for ghost in manager.window_lifecycle().ghosts().filter(|g| {
+        ghosts.drawn()
+            && !excluded.contains(&g.id)
+            && g.before.is_none_or(|id| !rendered_ids.contains(&id))
+    }) {
         snapshots.extend(
             manager
                 .window_lifecycle()
@@ -12997,7 +13094,7 @@ fn scene_elements(
     // The strip's edge preview, over the windows and under the shell.
     // Its window counts as off screen, so these elements have no owner.
     if let Some(preview) = manager.edge_preview(state) {
-        let front = previews_to_elements(renderer, mipmaps, manager, view, &[preview]);
+        let front = previews_to_elements(renderer, mipmaps, manager, view, &[preview], excluded);
         elements.extend(front.into_iter().rev());
         owners.resize(elements.len(), None);
     }
@@ -13005,7 +13102,7 @@ fn scene_elements(
     // the shell's Top layer (the top bar), below its Overlay layer, where
     // GNOME Shell stacks Mutter's top window group (windows/unmanaged.rs).
     #[cfg(feature = "xwayland")]
-    let mut unmanaged = manager.x11_unmanaged_entries();
+    let mut unmanaged = manager.x11_unmanaged_entries_without(excluded);
     // Layer shell above windows: panel strip, then overview, each with
     // its popups (toolkit popovers hang off layer surfaces).
     for (surface, (x, y), layer) in crate::layer::layer_layout(state) {

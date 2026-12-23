@@ -1690,6 +1690,7 @@ impl ControlClient {
                 workspace_right,
                 mosaic_floated,
                 mosaic_can_toggle,
+                capture_excluded,
                 strip_floated,
             } => Ok(Handled::WindowMenu(WindowMenuRequest {
                 window,
@@ -1702,6 +1703,7 @@ impl ControlClient {
                 workspace_right,
                 mosaic_floated,
                 mosaic_can_toggle,
+                capture_excluded,
                 strip_floated,
             })),
             Message::PointerOutput { name } => {
@@ -2099,6 +2101,9 @@ pub struct WindowMenuRequest {
     pub mosaic_floated: Option<bool>,
     /// Whether it can be floated or tiled again as it is now.
     pub mosaic_can_toggle: bool,
+    /// Whether it is left out of screen casts and screenshots; `None`
+    /// while the setting is off (#1725).
+    pub capture_excluded: Option<bool>,
     /// Floated above scroll mode's strip; `None` when it has no choice.
     pub strip_floated: Option<bool>,
 }

@@ -376,7 +376,7 @@ impl Greeter {
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 12);
         menu.append(&mechanism_box);
         menu.append(&session_box);
-        let popover = gtk::Popover::new();
+        let popover = tuna_osk::boxpointer::new_popover();
         popover.add_css_class("login-dialog-auth-menu-button-popup");
         popover.set_child(Some(&menu));
         let options = gtk::MenuButton::new();
