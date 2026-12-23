@@ -1423,6 +1423,66 @@ class WorkflowSync(unittest.TestCase):
         self.assertNotIn("vm_matrix=", step["run"])
         self.assertIn("scripts/ci-select-lanes --draft", step["run"])
 
+    def test_only_a_run_that_selected_arch_package_counts_as_a_full_push_battery(self):
+        # The jobs total counts skipped jobs, so a light run lists as many as
+        # a full one; counting them let each light push make the next light.
+        step = next(step for step in self.jobs["select-lanes"]["steps"] if step.get("id") == "lanes")
+        start = step["run"].index("PUSH_BATTERY=full\n")
+        decision = step["run"][start:step["run"].index('echo "push battery:', start)]
+        self.assertIn('"arch-package"', decision)
+        self.assertNotIn("total_count", step["run"])
+        if not shutil.which("jq"):
+            self.skipTest("the job filter runs under jq")
+
+        def job(conclusion, name="arch-package"):
+            return {"name": name, "conclusion": conclusion}
+
+        def battery(*runs):
+            with tempfile.TemporaryDirectory() as tmp:
+                # gh stand-in: lists the runs, then applies the step's own jq
+                # filter to each page of a run's jobs; a None page fails.
+                for number, pages in enumerate(runs, 1):
+                    for page, jobs in enumerate(pages):
+                        if jobs is not None:
+                            Path(tmp, f"{number}.{page}.json").write_text(json.dumps({"total_count": 45, "jobs": jobs}))
+                    Path(tmp, f"{number}.pages").write_text(str(len(pages)))
+                gh = Path(tmp, "gh")
+                gh.write_text('''#!/bin/bash
+filter=${!#}
+case "$*" in
+  *workflows/ci.yml/runs*) seq 1 "$COUNT" ;;
+  *"--paginate repos/o/r/actions/runs/"*"/jobs?per_page=100 "*)
+    id=${3#repos/o/r/actions/runs/}; id=${id%%/*}
+    for ((page = 0; page < $(cat "$DIR/$id.pages"); page++)); do
+      jq -r "$filter" "$DIR/$id.$page.json" || exit 1
+    done ;;
+  *) echo "unexpected gh $*" >&2; exit 1 ;;
+esac
+''')
+                gh.chmod(0o755)
+                env = {"PATH": f"{tmp}:{os.environ['PATH']}", "DIR": tmp, "COUNT": str(len(runs)), "REPO": "o/r",
+                       "GITHUB_EVENT_NAME": "push", "GITHUB_RUN_ID": "99"}
+                result = subprocess.run(["bash", "-eo", "pipefail", "-c", decision + 'fi\necho "$PUSH_BATTERY"'],
+                                        env=env, check=True, capture_output=True, text=True, timeout=60)
+                return result.stdout.strip()
+
+        padding = [job("skipped", f"lane-{i}") for i in range(44)]
+        light, full = [padding + [job("skipped")]], [padding + [job("success")]]
+        for name, runs, expected in (
+                ("no recent run", [], "full"),
+                ("light run", [light], "full"),
+                ("full run", [full], "light"),
+                ("red package job", [[[job("failure")]]], "light"),
+                ("running or queued", [[[job(None)]]], "light"),
+                ("cancelled", [[[job("cancelled")]]], "full"),
+                ("no such job", [[padding + [job("success", "arch-package-extra")]]], "full"),
+                ("light then full", [light, full], "light"),
+                ("on a later page", [[padding, [job("success")]]], "light"),
+                ("API failure", [[None]], "full"),
+                ("API failure after a match", [[[job("success")], None]], "full")):
+            with self.subTest(name):
+                self.assertEqual(battery(*runs), expected)
+
     def test_only_the_top_of_a_stack_runs_proof_lanes(self):
         # A GitHub stack's lower pull requests run check alone (the draft
         # path); the top one holds the whole stack and picks its lanes from
