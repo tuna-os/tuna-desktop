@@ -409,13 +409,18 @@ impl ProtocolVersion {
     /// `0.95` appends `CommandKind::SetParentalLock`: the parental session
     /// limit is reached, so the compositor refuses to unlock (#1637).
     /// Positional postcard peers must ship together.
-    /// `0.96` appends `CommandKind::StripAction` and compositor-to-shell
+    /// `0.96` appends `CommandKind::SetInputSource` and
+    /// `Message::InputSourceChanged`: the keyboard layout by index, both
+    /// ways, so the shell and the compositor cannot drift apart (#346).
+    /// `SwitchInputSource` keeps its bytes, for the greeter.
+    /// Positional postcard peers must ship together.
+    /// `0.97` appends `CommandKind::StripAction` and compositor-to-shell
     /// `StripLayout`: focus, move and resize scroll-mode columns, and read
     /// the column layout (#2014). Positional postcard peers must ship
     /// together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 96,
+        minor: 97,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -870,13 +875,18 @@ pub enum CommandKind {
     /// neither locks nor unlocks by itself, and outlives the shell that
     /// sent it: only an explicit `locked: false` clears it.
     SetParentalLock { locked: bool },
-    /// Since 0.96: act on the focused column of the scroll-mode strip
+    /// Since 0.96: make the keyboard layout at `index` of the keymap (the
+    /// XKB `sources` in settings order) the locked one, whichever is active
+    /// now (#346). An index outside the keymap changes nothing. Tokenless,
+    /// like `SwitchInputSource`.
+    SetInputSource { index: u32 },
+    /// Since 0.97: act on the focused column of the scroll-mode strip
     /// (#2014). Denied while locked and with no focused column (always so
     /// outside scroll mode). The effect shows in [`Message::StripLayout`].
     StripAction { action: StripAction },
 }
 
-/// Since 0.96: what [`CommandKind::StripAction`] does, as niri's actions of
+/// Since 0.97: what [`CommandKind::StripAction`] does, as niri's actions of
 /// the same names. Focus and moves stop at the strip's ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StripAction {
@@ -893,7 +903,7 @@ pub enum StripAction {
     SetColumnWidth { width: u32 },
 }
 
-/// Since 0.96: the active workspace's scroll-mode strip.
+/// Since 0.97: the active workspace's scroll-mode strip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StripLayout {
     /// The workspace the strip belongs to.
@@ -2352,7 +2362,14 @@ pub enum Message {
     /// view is one message, not one per frame. Sent on change and in each
     /// handshake while set, only to peers advertising minor >= 94.
     StripView { view: Option<StripView> },
-    /// Since 0.96: the scroll-mode strip's columns, whole on every change
+    /// Since 0.96: the seat keymap's locked layout became `index` without
+    /// the shell asking: an XKB group toggle such as `grp:caps_toggle`
+    /// (#346). Never sent for the shell's own commands, a keymap reload or
+    /// a momentary group switch; only to peers advertising minor >= 96.
+    /// One read before the result of a later `SetInputSource` is overtaken
+    /// by that command.
+    InputSourceChanged { index: u32 },
+    /// Since 0.97: the scroll-mode strip's columns, whole on every change
     /// and in each handshake while there is one (#2014). `None` outside
     /// scroll mode, while locked, and past [`MAX_STRIP_WINDOWS`]. Sent only
     /// to peers advertising minor >= 96.
@@ -3945,6 +3962,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 ));
             }
         }
+        Message::InputSourceChanged { .. } => {}
     }
     Ok(())
 }
@@ -4247,11 +4265,31 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_96() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 96));
-        // A 0.95 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 95).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_97() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 97));
+        // A 0.96 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 96).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+    }
+
+    #[test]
+    fn input_source_by_index_is_appended_and_round_trips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 512];
+        // 0.96 sits after 0.95's command and 0.94's message.
+        let parental = CommandKind::SetParentalLock { locked: true };
+        let last = tag(postcard::to_slice(&parental, &mut buffer).unwrap());
+        let set = CommandKind::SetInputSource { index: 2 };
+        let bytes = postcard::to_slice(&set, &mut buffer).unwrap();
+        assert_eq!(bytes, [last + 1, 2]);
+        let strip = Message::StripView { view: None };
+        let last = tag(postcard::to_slice(&strip, &mut buffer).unwrap());
+        let changed = Message::InputSourceChanged { index: 1 };
+        let bytes = postcard::to_slice(&changed, &mut buffer).unwrap();
+        assert_eq!(bytes, [last + 1, 1]);
+        for message in [changed, Message::Command { id: 7, kind: set }] {
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
     }
 
     #[test]
@@ -7194,12 +7232,12 @@ mod strip_wire_tests {
         .enumerate()
         {
             let frame = encode_frame(&command(action));
-            assert_eq!(frame[6..8], [last + 1, tag as u8]);
+            assert_eq!(frame[6..8], [last + 2, tag as u8]);
             assert_eq!(decode_frame(&frame).unwrap(), command(action));
         }
 
-        // StripLayout follows StripView, so its tag is two past the
-        // clipboard-consent tag, not one.
+        // StripLayout follows InputSourceChanged, so its tag is three
+        // past the clipboard-consent tag, not one.
         let consent = encode_frame(&Message::ClipboardConsent { request: None })[4];
         for message in [
             Message::StripLayout { layout: None },
@@ -7207,7 +7245,7 @@ mod strip_wire_tests {
             layout(vec![column(vec![3, 9]), column(vec![4])], Some(1)),
         ] {
             let frame = encode_frame(&message);
-            assert_eq!(frame[4], consent + 2);
+            assert_eq!(frame[4], consent + 3);
             assert_eq!(decode_frame(&frame).unwrap(), message);
         }
     }

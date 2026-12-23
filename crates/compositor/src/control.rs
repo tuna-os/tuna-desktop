@@ -400,6 +400,8 @@ pub struct Session<'a> {
     osk_inputs: Vec<tuna_shell_control::OskInput>,
     /// Input-source switches the shell asked for (`true` backward).
     input_source_switches: Vec<bool>,
+    /// Layouts the shell set by index.
+    input_sources: Vec<u32>,
     /// The switcher's thumbnail frames, when the shell sent new ones.
     switcher_thumbnails: Option<Vec<tuna_shell_control::SwitcherThumbnail>>,
     /// The shell's switcher keys, until the runtime drains them.
@@ -545,6 +547,7 @@ impl<'a> Session<'a> {
             dwell_click: None,
             osk_inputs: Vec::new(),
             input_source_switches: Vec::new(),
+            input_sources: Vec::new(),
             switcher_thumbnails: None,
             switcher_keys: None,
             lockdown: LockdownPolicy::default(),
@@ -926,13 +929,13 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Send the scroll-mode strip's columns. Peers older than 0.96 cannot
+    /// Send the scroll-mode strip's columns. Peers older than 0.97 cannot
     /// decode it and receive nothing.
     pub fn send_strip_layout(
         &mut self,
         layout: &Option<tuna_shell_control::StripLayout>,
     ) -> Result<(), ControlError> {
-        if self.peer_minor < 96 {
+        if self.peer_minor < 97 {
             return Ok(());
         }
         self.conn.write_frame(&Message::StripLayout {
@@ -975,6 +978,16 @@ impl<'a> Session<'a> {
             has_builtin: state.has_builtin,
             current: state.current,
         })
+    }
+
+    /// Send the layout an XKB group toggle locked (#346). Peers older than
+    /// 0.96 cannot decode it and receive nothing.
+    pub fn send_input_source_changed(&mut self, index: u32) -> Result<(), ControlError> {
+        if self.peer_minor < 96 {
+            return Ok(());
+        }
+        self.conn
+            .write_frame(&Message::InputSourceChanged { index })
     }
 
     /// Send where the overview's window previews sit.
@@ -1274,11 +1287,11 @@ impl<'a> Session<'a> {
                 id,
                 kind: CommandKind::StripAction { action },
             } => {
-                // Appended in 0.96: an older peer cannot have sent it.
-                if self.peer_minor < 96 {
+                // Appended in 0.97: an older peer cannot have sent it.
+                if self.peer_minor < 97 {
                     self.conn.write_frame(&Message::Error {
                         kind: ErrorKind::UnknownCommand,
-                        message: "strip actions require negotiated minor 96".into(),
+                        message: "strip actions require negotiated minor 97".into(),
                     })?;
                     return Ok(Handled::ErrorSent {
                         kind: ErrorKind::UnknownCommand,
@@ -1535,6 +1548,17 @@ impl<'a> Session<'a> {
                 kind: CommandKind::SwitchInputSource { backward },
             } => {
                 self.input_source_switches.push(backward);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SetInputSource { index },
+            } => {
+                self.input_sources.push(index);
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -2131,6 +2155,7 @@ impl<'a> Session<'a> {
             | Message::RemoteAccess { .. }
             | Message::OskGesture { .. }
             | Message::MonitorSwitch { .. }
+            | Message::InputSourceChanged { .. }
             | Message::Error { .. } => {
                 let _ = self.conn.write_frame(&Message::Error {
                     kind: ErrorKind::UnknownCommand,
@@ -2197,6 +2222,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::ClipboardConsent { .. } => "ClipboardConsent",
         Message::StripLayout { .. } => "StripLayout",
         Message::StripView { .. } => "StripView",
+        Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -2417,6 +2443,7 @@ fn apply_command(
         | CommandKind::BeginStartupSequence { .. }
         | CommandKind::StopRemoteAccess { .. }
         | CommandKind::SwitchInputSource { .. }
+        | CommandKind::SetInputSource { .. }
         | CommandKind::SetWindowIconGeometries { .. }
         | CommandKind::SetWellbeingEffects { .. }
         | CommandKind::SetBlurWindows { .. }
@@ -2563,6 +2590,8 @@ pub struct PollOutcome {
     pub wake_up_screen: bool,
     /// Input-source switches to make (`true` backward), in order.
     pub input_source_switches: Vec<bool>,
+    /// Layouts to lock by index, in order.
+    pub input_sources: Vec<u32>,
     /// New switcher thumbnail frames, if the shell sent any.
     pub switcher_thumbnails: Option<Vec<tuna_shell_control::SwitcherThumbnail>>,
     /// The shell's switcher keys, if it sent new ones.
@@ -3495,6 +3524,17 @@ impl ControlHub {
         }
     }
 
+    /// Tell the shell the layout an XKB group toggle locked (wire 0.96;
+    /// older peers receive nothing). Written at once, not queued: the next
+    /// poll answers commands before it flushes the queue, and a report
+    /// written after the result of a `SetInputSource` it predates would
+    /// make the shell adopt the layout that command replaced.
+    pub fn send_input_source_changed(&mut self, index: u32) {
+        for session in &mut self.sessions {
+            let _ = session.send_input_source_changed(index);
+        }
+    }
+
     pub fn queue_message(&mut self, message: Message) {
         match &message {
             Message::ShowCloseDialog { window, .. } => {
@@ -3667,6 +3707,9 @@ impl ControlHub {
                     outcome
                         .input_source_switches
                         .extend(std::mem::take(&mut session.input_source_switches));
+                    outcome
+                        .input_sources
+                        .extend(std::mem::take(&mut session.input_sources));
                     if let Some(thumbnails) = session.switcher_thumbnails.take() {
                         self.switcher_thumbnails_owner =
                             (!thumbnails.is_empty()).then_some(session.connection_id);
@@ -4553,6 +4596,38 @@ mod auth_origin_tests {
             })
             .unwrap();
     }
+    /// A group toggle's report is new in 0.96 and is on the wire before the
+    /// result of any command the hub reads later.
+    #[test]
+    fn input_source_changes_reach_only_minor96_ahead_of_later_results() {
+        for minor in [95, 96] {
+            let (_dir, mut hub, mut model) = setup();
+            let mut client = connect_as(&mut hub, &mut model, ProtocolVersion::new(0, minor));
+            client
+                .write_frame(&Message::Command {
+                    id: 5,
+                    kind: CommandKind::SetInputSource { index: 2 },
+                })
+                .unwrap();
+            hub.send_input_source_changed(1);
+            assert_eq!(hub.poll(&mut model).input_sources, [2]);
+            if minor >= 96 {
+                assert_eq!(
+                    client.read_frame().unwrap(),
+                    Message::InputSourceChanged { index: 1 }
+                );
+            }
+            // `drain` would skip a report an older peer must not be sent.
+            assert_eq!(
+                client.read_frame().unwrap(),
+                Message::CommandResult {
+                    id: 5,
+                    status: CommandStatus::Applied
+                }
+            );
+        }
+    }
+
     /// Web login is new in 0.92: a 0.91 shell cannot begin it and is sent
     /// none of its events, which it could not decode.
     #[test]

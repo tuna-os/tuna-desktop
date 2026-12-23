@@ -21,17 +21,27 @@ const SWITCH_STIFFNESS: f64 = 1000.0;
 /// The value of the window open and close keys that keeps GNOME's effect.
 const GNOME_EFFECT: &str = "default";
 
-/// niri's easing curves (without `cubic-bezier`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// niri's easing curves.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Curve {
     Linear,
     EaseOutQuad,
     EaseOutCubic,
     EaseOutExpo,
+    /// CSS's `cubic-bezier()`, by its two control points.
+    CubicBezier {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+    },
 }
 
 impl Curve {
     fn from_name(name: &str) -> Option<Self> {
+        if let Some(points) = name.strip_prefix("cubic-bezier(") {
+            return Self::cubic_bezier(points.strip_suffix(')')?);
+        }
         Some(match name {
             "linear" => Self::Linear,
             "ease-out-quad" => Self::EaseOutQuad,
@@ -41,7 +51,25 @@ impl Curve {
         })
     }
 
+    /// `x1,y1,x2,y2`: exactly four numbers, x within 0..1 as in CSS and y
+    /// within -10..10.
+    fn cubic_bezier(points: &str) -> Option<Self> {
+        let mut points = points.split(',');
+        let mut next = |low: f64, high: f64| {
+            let number = points.next()?.parse::<f64>().ok()?;
+            (low..=high).contains(&number).then_some(number)
+        };
+        let curve = Self::CubicBezier {
+            x1: next(0.0, 1.0)?,
+            y1: next(-10.0, 10.0)?,
+            x2: next(0.0, 1.0)?,
+            y2: next(-10.0, 10.0)?,
+        };
+        points.next().is_none().then_some(curve)
+    }
+
     /// Progress at `t` (0..1) of the duration; exactly 0 and 1 at the ends.
+    /// Only a `cubic-bezier` may leave that range in between.
     pub fn at(self, t: f64) -> f64 {
         if t <= 0.0 {
             return 0.0;
@@ -54,8 +82,29 @@ impl Curve {
             Self::EaseOutQuad => crate::overview::ease_out_quad(t),
             Self::EaseOutCubic => crate::workspace_slide::ease_out_cubic(t),
             Self::EaseOutExpo => 1.0 - 2.0_f64.powf(-10.0 * t),
+            Self::CubicBezier { x1, y1, x2, y2 } => bezier_at((x1, y1), (x2, y2), t),
         }
     }
+}
+
+/// The y of a CSS `cubic-bezier` where its x is `t`. With x1 and x2 within
+/// 0..1 its x never goes back, so bisection finds the one answer.
+fn bezier_at((x1, y1): (f64, f64), (x2, y2): (f64, f64), t: f64) -> f64 {
+    let axis = |a: f64, b: f64, s: f64| {
+        let rest = 1.0 - s;
+        3.0 * rest * rest * s * a + 3.0 * rest * s * s * b + s * s * s
+    };
+    let (mut low, mut high) = (0.0, 1.0);
+    // Halving 1 this often reaches the precision of an f64.
+    for _ in 0..52 {
+        let middle = (low + high) / 2.0;
+        if axis(x1, x2, middle) < t {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    axis(y1, y2, (low + high) / 2.0)
 }
 
 /// How one action animates.
@@ -296,6 +345,17 @@ impl Track {
         }
     }
 
+    /// Settle at `to` instead, everything on the way moved along with it:
+    /// neither the time left nor the velocity changes.
+    pub fn shift_to(&mut self, target: f64) {
+        let (from, to) = match self {
+            Self::Spring(spring) => (&mut spring.from, &mut spring.to),
+            Self::Eased { from, to, .. } => (from, to),
+        };
+        *from += target - *to;
+        *to = target;
+    }
+
     /// Value at `t` seconds.
     pub fn value_at(&self, t: f64) -> f64 {
         match self {
@@ -471,6 +531,105 @@ mod tests {
         let (settings, invalid) = AnimationSettings::from_keys(&keys("default"));
         assert_eq!(settings, AnimationSettings::default());
         assert_eq!(invalid, ["workspace-switch-animation"]);
+    }
+
+    /// The curve a window-open-animation of `cubic-bezier(points)` runs.
+    fn bezier(points: &str) -> Curve {
+        let (settings, invalid) = AnimationSettings::from_keys(&AnimationKeys {
+            window_open: format!("easing duration-ms=80 curve=cubic-bezier({points})"),
+            ..AnimationKeys::default()
+        });
+        assert!(invalid.is_empty(), "{points}: {invalid:?}");
+        match settings.window_open {
+            Some(Animation::Easing {
+                seconds: 0.08,
+                curve,
+            }) => curve,
+            other => panic!("{points}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn strip_window_animation_cubic_bezier_follows_css() {
+        for points in ["0,0,1,1", "0.25,0.25,0.75,0.75"] {
+            for step in 0..=100 {
+                let t = f64::from(step) / 100.0;
+                let got = bezier(points).at(t);
+                assert!((got - t).abs() < 1e-9, "{points} at {t}: {got}");
+            }
+        }
+        // CSS `ease` and `ease-in-out`.
+        let ease = bezier("0.25,0.1,0.25,1");
+        assert!((ease.at(0.5) - 0.8024).abs() < 1e-4, "{}", ease.at(0.5));
+        assert!((bezier("0.42,0,0.58,1").at(0.5) - 0.5).abs() < 1e-9);
+        // The steepest and flattest control points still have one answer.
+        for points in ["1,0,0,1", "0,1,1,0", "0,0,0,0", "1,1,1,1"] {
+            let curve = bezier(points);
+            let mut last = 0.0;
+            for step in 0..=1000 {
+                let got = curve.at(f64::from(step) / 1000.0);
+                assert!(got >= last - 1e-9 && got <= 1.0, "{points}: {got}");
+                last = got;
+            }
+        }
+    }
+
+    #[test]
+    fn strip_window_animation_cubic_bezier_ends_are_exact() {
+        for points in ["0.25,0.1,0.25,1", "0.3,-10,0.7,10", "0,0,0,0"] {
+            let curve = bezier(points);
+            for (t, end) in [(-1.0, 0.0), (0.0, 0.0), (1.0, 1.0), (2.0, 1.0)] {
+                assert_eq!(curve.at(t), end, "{points} at {t}");
+            }
+        }
+        // It may pass either end on the way.
+        let curve = bezier("0.3,-2,0.7,3");
+        assert!(curve.at(0.2) < 0.0 && curve.at(0.8) > 1.0);
+    }
+
+    #[test]
+    fn strip_window_animation_cubic_bezier_rejects_malformed_values() {
+        for bad in [
+            "cubic-bezier",
+            "cubic-bezier()",
+            "cubic-bezier(0.25,0.1,0.25)",
+            "cubic-bezier(0.25,0.1,0.25,1,1)",
+            "cubic-bezier(-0.1,0,1,1)",
+            "cubic-bezier(0,0,1.1,1)",
+            "cubic-bezier(0,-10.1,1,1)",
+            "cubic-bezier(0,0,1,11)",
+            "cubic-bezier(NaN,0,1,1)",
+            "cubic-bezier(0,NaN,1,1)",
+            "cubic-bezier(0,0,1,inf)",
+            "cubic-bezier(0,0,1,1",
+            "cubic-bezier0,0,1,1)",
+            "cubic-bezier(0, 0, 1, 1)",
+            "cubic-bezier(0,0,,1)",
+        ] {
+            let value = format!("easing curve={bad}");
+            let (settings, invalid) = AnimationSettings::from_keys(&AnimationKeys {
+                workspace_switch: value.clone(),
+                view_movement: value.clone(),
+                window_movement: value.clone(),
+                window_resize: value.clone(),
+                window_open: value.clone(),
+                window_close: value,
+                ..AnimationKeys::default()
+            });
+            assert_eq!(settings, AnimationSettings::default(), "{bad}");
+            assert_eq!(
+                invalid,
+                [
+                    "window-open-animation",
+                    "window-close-animation",
+                    "workspace-switch-animation",
+                    "view-movement-animation",
+                    "window-movement-animation",
+                    "window-resize-animation",
+                ],
+                "{bad}"
+            );
+        }
     }
 
     #[test]

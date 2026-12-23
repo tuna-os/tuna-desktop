@@ -12,7 +12,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use support::MockRemote;
-use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState};
+use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState, Overall, Status};
 use tuna_clouddrive::engine::EngineError;
 
 struct Fixture {
@@ -72,6 +72,11 @@ impl Fixture {
 
     fn state(&self, path: &str) -> ItemState {
         self.drive.state(path).unwrap()
+    }
+
+    fn status(&self) -> (Overall, usize) {
+        let Status { state, files } = self.drive.status();
+        (state, files)
     }
 
     fn pin(&self, path: &str) -> Result<(), DriveError> {
@@ -726,4 +731,350 @@ fn a_web_address_does_not_wait_for_a_transfer() {
     });
     drive.pin("a.txt", &|_| {}).unwrap();
     assert_eq!(answer.recv().unwrap().unwrap(), "https://drive.example/a");
+}
+
+/// Asserts that `a.gdoc` is web-only and that nothing is on disk, not even a
+/// temporary file.
+fn assert_only_on_the_web(f: &Fixture) {
+    assert_eq!(f.state("a.gdoc"), ItemState::WebOnly);
+    assert!(f.names().is_empty(), "{:?}", f.names());
+}
+
+#[test]
+fn a_web_only_item_is_never_downloaded() {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.events();
+    f.remote.set_web_only("a.gdoc");
+    f.remote.set_web_url("a.gdoc", "https://drive.example/a");
+    f.refresh();
+    assert_eq!(f.events(), [changed("a.gdoc", ItemState::WebOnly)]);
+    f.sync();
+    assert_only_on_the_web(&f);
+
+    assert!(matches!(f.pin("a.gdoc"), Err(DriveError::WebOnly)));
+    assert_only_on_the_web(&f);
+    let opened = f.drive.open("a.gdoc", &|event| f.record(event));
+    assert!(matches!(opened, Err(DriveError::WebOnly)));
+    assert_only_on_the_web(&f);
+    assert_eq!(f.events(), []);
+    assert_eq!(
+        f.drive.web_url("a.gdoc").unwrap(),
+        "https://drive.example/a"
+    );
+
+    // The refused pin was not set: as an ordinary file it is a placeholder.
+    f.remote.write("a.gdoc", "bytes");
+    f.sync();
+    assert_eq!(f.state("a.gdoc"), ItemState::OnlineOnly);
+    assert!(f.names().is_empty());
+}
+
+#[test]
+fn an_item_that_becomes_web_only_after_the_listing_leaves_no_file() {
+    // Noticed by the revision query, then by the fetch.
+    for by_fetch in [false, true] {
+        for open in [false, true] {
+            let f = Fixture::new(&[("a.gdoc", "bytes")]);
+            let remote = f.remote.clone();
+            let change = move || remote.set_web_only("a.gdoc");
+            if by_fetch {
+                f.remote.during_next_fetch(change);
+            } else {
+                f.remote.during_next_revision(change);
+            }
+            let result = if open {
+                f.drive.open("a.gdoc", &|_| {}).map(drop)
+            } else {
+                f.pin("a.gdoc")
+            };
+            assert!(matches!(result, Err(DriveError::WebOnly)), "{result:?}");
+            assert_only_on_the_web(&f);
+        }
+    }
+}
+
+#[test]
+fn a_pinned_item_that_becomes_web_only_during_a_sync_is_not_a_failure() {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.pin("a.gdoc").unwrap();
+    fs::remove_file(f.local("a.gdoc")).unwrap();
+    let remote = f.remote.clone();
+    f.remote
+        .during_next_fetch(move || remote.set_web_only("a.gdoc"));
+    f.sync();
+    assert_only_on_the_web(&f);
+    f.sync();
+    assert_only_on_the_web(&f);
+
+    // Its old pin still holds once there is something to download.
+    f.remote.write("a.gdoc", "new");
+    f.sync();
+    assert_eq!(f.state("a.gdoc"), ItemState::Synced);
+    assert_eq!(f.read("a.gdoc"), "new");
+}
+
+#[test]
+fn free_up_space_drops_the_old_pin_of_a_web_only_item() {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.pin("a.gdoc").unwrap();
+    fs::remove_file(f.local("a.gdoc")).unwrap();
+    f.remote.set_web_only("a.gdoc");
+    f.sync();
+    f.free("a.gdoc").unwrap();
+    assert_only_on_the_web(&f);
+    f.remote.write("a.gdoc", "new");
+    f.sync();
+    assert_eq!(f.state("a.gdoc"), ItemState::OnlineOnly);
+    assert!(f.names().is_empty());
+}
+
+#[test]
+fn a_local_file_in_the_place_of_a_web_only_item_is_kept() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Before {
+        Untracked,
+        Opened,
+        Pinned,
+    }
+    for before in [Before::Untracked, Before::Opened, Before::Pinned] {
+        for content in ["bytes", "edited"] {
+            let case = format!("{before:?}, {content}");
+            let f = Fixture::new(&[("a.gdoc", "bytes")]);
+            match before {
+                Before::Untracked => {}
+                Before::Opened => drop(f.drive.open("a.gdoc", &|_| {}).unwrap()),
+                Before::Pinned => f.pin("a.gdoc").unwrap(),
+            }
+            f.write("a.gdoc", content);
+            f.remote.set_web_only("a.gdoc");
+            for _ in 0..2 {
+                let report = f.drive.sync(&|_| {}).unwrap();
+                assert!(
+                    matches!(report.failed.as_slice(), [(path, DriveError::WebOnly)] if path == "a.gdoc"),
+                    "{case}: {:?}",
+                    report.failed
+                );
+                assert!(matches!(f.pin("a.gdoc"), Err(DriveError::WebOnly)));
+                assert!(f.free("a.gdoc").is_err(), "{case}");
+                assert_eq!(f.state("a.gdoc"), ItemState::Error, "{case}");
+                assert_eq!(f.names(), ["a.gdoc"], "{case}");
+                assert_eq!(f.read("a.gdoc"), content, "{case}");
+                assert_eq!(f.remote.read("a.gdoc").unwrap(), "bytes", "{case}");
+            }
+
+            // An ordinary file again: syncs, and keeps a local edit.
+            f.remote.write("a.gdoc", "new");
+            f.refresh();
+            assert_eq!(f.state("a.gdoc"), ItemState::Syncing, "{case}");
+            f.sync();
+            assert_eq!(f.state("a.gdoc"), ItemState::Synced, "{case}");
+            assert_eq!(f.read("a.gdoc"), "new", "{case}");
+            if content == "edited" {
+                assert_eq!(f.read("a (conflicted copy).gdoc"), "edited", "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn free_up_space_notices_that_a_file_became_web_only() {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.pin("a.gdoc").unwrap();
+    f.remote.set_web_only("a.gdoc");
+    f.events();
+    assert!(matches!(f.free("a.gdoc"), Err(DriveError::WebOnly)));
+    assert_eq!(f.events(), [changed("a.gdoc", ItemState::Error)]);
+    assert_eq!(f.read("a.gdoc"), "bytes");
+}
+
+#[test]
+fn an_upload_to_an_item_that_became_web_only_keeps_the_local_file() {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.pin("a.gdoc").unwrap();
+    f.write("a.gdoc", "edited");
+    let remote = f.remote.clone();
+    f.remote
+        .before_next_upload(move || remote.set_web_only("a.gdoc"));
+    let report = f.drive.sync(&|_| {}).unwrap();
+    assert!(
+        matches!(report.failed.as_slice(), [(_, DriveError::WebOnly)]),
+        "{:?}",
+        report.failed
+    );
+    assert_eq!(f.state("a.gdoc"), ItemState::Error);
+    assert_eq!(f.names(), ["a.gdoc"]);
+    assert_eq!(f.read("a.gdoc"), "edited");
+    assert_eq!(f.remote.read("a.gdoc").unwrap(), "bytes");
+}
+
+/// As for an ordinary remote file: there can be no folder in its place.
+#[test]
+fn a_new_file_below_a_web_only_item_is_not_uploaded() {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.remote.set_web_only("a.gdoc");
+    fs::create_dir(f.local("a.gdoc")).unwrap();
+    f.write("a.gdoc/new.txt", "mine");
+    let report = f.drive.sync(&|_| {}).unwrap();
+    assert!(
+        report
+            .failed
+            .iter()
+            .any(|(path, _)| path == "a.gdoc/new.txt"),
+        "{:?}",
+        report.failed
+    );
+    assert_eq!(f.remote.paths(), ["a.gdoc"]);
+    assert_eq!(f.read("a.gdoc/new.txt"), "mine");
+}
+
+#[test]
+fn a_paused_sync_transfers_nothing_and_the_next_one_catches_up() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    f.pin("a.txt").unwrap();
+    f.remote.write("a.txt", "two");
+    f.refresh();
+    f.write("new.txt", "mine");
+    f.drive.set_paused(true);
+    assert_eq!(f.status(), (Overall::Paused, 1));
+    // Not even contacted: a failing service is not noticed.
+    f.remote.set_failure(Some("quota"));
+    f.events();
+    let report = f.drive.sync(&|event| f.record(event)).unwrap();
+    assert!(report.paused);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(f.events(), []);
+    f.remote.set_failure(None);
+    assert_eq!(f.read("a.txt"), "one");
+    assert_eq!(f.remote.paths(), ["a.txt"]);
+
+    // Resuming starts nothing by itself.
+    f.drive.set_paused(false);
+    assert_eq!(f.status(), (Overall::Syncing, 1));
+    assert_eq!(f.read("a.txt"), "one");
+    let report = f.drive.sync(&|_| {}).unwrap();
+    assert!(!report.paused);
+    assert_eq!(f.read("a.txt"), "two");
+    assert_eq!(f.remote.read("new.txt").unwrap(), "mine");
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
+}
+
+#[test]
+fn a_pause_during_a_sync_stops_before_the_next_file() {
+    let f = Fixture::new(&[("a.txt", "one"), ("b.txt", "one")]);
+    f.pin("a.txt").unwrap();
+    f.pin("b.txt").unwrap();
+    f.remote.write("a.txt", "two");
+    f.remote.write("b.txt", "two");
+    let drive = Arc::new(f.drive);
+    let during = drive.clone();
+    f.remote.during_next_fetch(move || during.set_paused(true));
+    let report = drive.sync(&|_| {}).unwrap();
+    assert!(report.paused);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let read = |name| fs::read_to_string(f.dir.path().join("root").join(name)).unwrap();
+    assert_eq!((read("a.txt"), read("b.txt")), ("two".into(), "one".into()));
+    let status = drive.status();
+    assert_eq!((status.state, status.files), (Overall::Paused, 1));
+
+    drive.set_paused(false);
+    assert!(!drive.sync(&|_| {}).unwrap().paused);
+    assert_eq!(read("b.txt"), "two");
+}
+
+#[test]
+fn explicit_requests_work_while_paused() {
+    let f = Fixture::new(&[("a.txt", "one"), ("b.txt", "two")]);
+    f.drive.set_paused(true);
+    f.pin("a.txt").unwrap();
+    assert_eq!(f.read("a.txt"), "one");
+    drop(f.drive.open("b.txt", &|_| {}).unwrap());
+    assert_eq!(f.read("b.txt"), "two");
+    f.free("a.txt").unwrap();
+    assert_eq!(f.names(), ["b.txt"]);
+    assert_eq!(f.status(), (Overall::Paused, 0));
+}
+
+#[test]
+fn the_status_answers_during_a_transfer() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    let drive = Arc::new(f.drive);
+    let (send, answer) = mpsc::channel();
+    let during = drive.clone();
+    f.remote.during_next_fetch(move || {
+        let (done, wait) = mpsc::channel();
+        std::thread::spawn(move || done.send(during.status()).unwrap());
+        send.send(wait.recv_timeout(Duration::from_secs(10)))
+            .unwrap();
+    });
+    drive.pin("a.txt", &|_| {}).unwrap();
+    let status = answer.recv().unwrap().unwrap();
+    assert_eq!((status.state, status.files), (Overall::Syncing, 1));
+    assert_eq!(drive.status().state, Overall::UpToDate);
+}
+
+#[test]
+fn the_status_tells_errors_and_offline_until_they_are_over() {
+    let f = Fixture::new(&[("a.txt", "one"), ("b.txt", "two")]);
+    f.pin("a.txt").unwrap();
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
+
+    // Offline, with a change still waiting.
+    f.remote.write("a.txt", "newer");
+    f.refresh();
+    f.remote.set_offline(true);
+    assert!(f.drive.sync(&|_| {}).is_err());
+    assert_eq!(f.status(), (Overall::Offline, 1));
+    f.remote.set_offline(false);
+    f.sync();
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
+
+    // A listing that fails, which no file's state shows. Being offline
+    // afterwards replaces it, and a listing that works ends both.
+    f.remote.set_failure(Some("quota"));
+    assert!(f.drive.refresh(&|_| {}).is_err());
+    assert_eq!(f.status(), (Overall::Error, 0));
+    f.remote.set_failure(None);
+    f.remote.set_offline(true);
+    assert!(f.drive.refresh(&|_| {}).is_err());
+    assert_eq!(f.status(), (Overall::Offline, 0));
+    f.remote.set_offline(false);
+    f.refresh();
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
+
+    // One file that fails, until it works.
+    f.remote.set_failure(Some("quota"));
+    assert!(f.pin("b.txt").is_err());
+    assert_eq!(f.status(), (Overall::Error, 0));
+    // An error comes before offline, and a pause before both.
+    f.remote.set_offline(true);
+    assert!(f.pin("a.txt").is_err());
+    assert_eq!(f.status(), (Overall::Error, 0));
+    f.drive.set_paused(true);
+    assert_eq!(f.status(), (Overall::Paused, 0));
+    f.drive.set_paused(false);
+    f.remote.set_offline(false);
+    f.remote.set_failure(None);
+    f.pin("b.txt").unwrap();
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
+}
+
+/// Such a file has no record, so no state of its own to show it.
+#[test]
+fn a_new_file_that_cannot_be_uploaded_is_an_error_in_the_status() {
+    let f = Fixture::new(&[]);
+    f.write("new.txt", "mine");
+    let remote = f.remote.clone();
+    f.remote
+        .during_next_revision(move || remote.set_failure(Some("quota")));
+    assert_eq!(f.drive.sync(&|_| {}).unwrap().failed.len(), 1);
+    assert_eq!(f.status(), (Overall::Error, 0));
+    f.remote.set_failure(None);
+
+    // A sync cut short before the file does not take the error back.
+    f.drive.set_paused(true);
+    assert!(f.drive.sync(&|_| {}).unwrap().paused);
+    f.drive.set_paused(false);
+    assert_eq!(f.status(), (Overall::Error, 0));
+    f.sync();
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
 }

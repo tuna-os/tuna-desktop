@@ -98,6 +98,7 @@ use wayland_protocols::xdg::shell::server::xdg_toplevel;
 use crate::{
     popup::SurfacePlacement,
     state::{StateModel, WindowUpdate},
+    window_rules::WindowRules,
     xdg_session::{ToplevelState, WindowState},
     State, WindowRequest,
 };
@@ -1197,6 +1198,9 @@ pub struct WindowManager {
     keymap_generation: u64,
     /// Built-in source changes are deferred until runtime releases old-map aids.
     input_source_switches: Vec<bool>,
+    /// The locked layout the shell knows of: the one it last set, a keymap
+    /// reload kept, or [`Self::take_input_source_change`] reported.
+    shell_layout: u32,
     /// Session window-management mode (scrollable-tiling spec).
     /// Gnome by default; Super+Shift+T switches the whole session.
     mode: SessionMode,
@@ -1226,6 +1230,8 @@ pub struct WindowManager {
     strip_edge_direction: i8,
     strip_edge_elapsed: f64,
     strip_edge_first_frame: bool,
+    /// The drift key held down ([`Self::step_strip_drift`]).
+    strip_drift: Option<StripDrift>,
     /// Where a client drag-and-drop is, and the work area it scrolls
     /// within, while one runs over the active scroll-mode workspace
     /// (niri's `dnd-edge-view-scroll`); set each tick by the runtime.
@@ -1253,9 +1259,16 @@ pub struct WindowManager {
     kept_workspaces: u32,
     /// Width of columns opened from now on; 0 lets the window choose.
     strip_default_width: f64,
+    /// Per-app rules for columns opened from now on (#2007).
+    window_rules: WindowRules,
+    /// Windows mapped before their first commit, whose app id and title
+    /// may still be on their way ([`Self::settle_window_rule`]).
+    uncommitted: HashSet<u64>,
     /// Farthest pointer focus may scroll the view, as a fraction of the
     /// work-area width.
     strip_hover_max_scroll: f64,
+    /// PaperWM's `drift-speed`, in pixels per millisecond.
+    strip_drift_speed: i32,
     center_focused_column: CenterFocusedColumn,
     /// How the focused strip column is marked (`org.tuna.shell.strip
     /// focus-indicator`, #1497).
@@ -1395,6 +1408,21 @@ struct StripEdgeSource {
     workspace: u32,
     trigger: f64,
     speed: f64,
+}
+
+/// A held drift key, from its press ([`WindowManager::drift_strip`]).
+#[derive(Debug, Clone, Copy)]
+struct StripDrift {
+    keycode: u32,
+    /// The press's own step in pixels, negative toward the first column.
+    step: f64,
+    work: Rectangle<i32, Logical>,
+    /// The workspace and the selected window it began on.
+    workspace: u32,
+    focus: Option<u64>,
+    /// Seconds held, by the frames drawn.
+    held: f64,
+    first_frame: bool,
 }
 
 impl WindowManager {
@@ -1680,6 +1708,7 @@ impl WindowManager {
             strip_edge_direction: 0,
             strip_edge_elapsed: 0.0,
             strip_edge_first_frame: false,
+            strip_drift: None,
             client_dnd_edge: None,
             strip_widths: HashMap::new(),
             strip_tabbed: HashSet::new(),
@@ -1690,7 +1719,10 @@ impl WindowManager {
             strip_keys: StripKeys::default(),
             kept_workspaces: 0,
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
+            window_rules: WindowRules::default(),
+            uncommitted: HashSet::new(),
             strip_hover_max_scroll: 0.0,
+            strip_drift_speed: Self::STRIP_DRIFT_SPEED,
             center_focused_column: CenterFocusedColumn::default(),
             focus_indicator: FocusIndicator::default(),
             selection_style: SelectionStyle::default(),
@@ -1714,6 +1746,7 @@ impl WindowManager {
             a11y_shadow: Default::default(),
             keymap_generation: 1,
             input_source_switches: Vec::new(),
+            shell_layout: 0,
             overview_open: false,
             pre_overview_focus: None,
             overview_activated: None,
@@ -1897,6 +1930,9 @@ impl WindowManager {
             self.pointer_scene_dirty.set(true);
         }
         self.overview_open = open;
+        if open {
+            self.strip_drift = None;
+        }
     }
 
     /// Whether keyboard focus is currently parked on the overview.
@@ -3269,7 +3305,9 @@ impl WindowManager {
         let unlock_refocus = std::mem::take(&mut self.unlock_pointer_refocus) && !grabbed;
         if popup_refocus {
             self.restore_keyboard_owner(state);
+            state.owe_panel_leave(std::time::Instant::now());
         }
+        state.send_panel_leaves(std::time::Instant::now());
         // The grab (or the lock) held pointer focus wherever the pointer
         // went: re-deliver it where the pointer is now, so the surface it
         // left hears the leave (a panel button drops its hover).
@@ -3286,9 +3324,17 @@ impl WindowManager {
                 Some(id) => {
                     seen.push(id);
                     self.sync_title(state, id, surface);
+                    if self.uncommitted.contains(&id) && crate::xdg_session::has_committed(&wl) {
+                        self.uncommitted.remove(&id);
+                        self.settle_window_rule(state, id);
+                    }
                 }
                 None => {
-                    seen.push(self.map(state, surface));
+                    let id = self.map(state, surface);
+                    if !crate::xdg_session::has_committed(&wl) {
+                        self.uncommitted.insert(id);
+                    }
+                    seen.push(id);
                 }
             }
         }
@@ -4689,6 +4735,7 @@ impl WindowManager {
     /// to the topmost remaining window, if any. In scroll mode the
     /// remaining columns close ranks behind it.
     fn unmap(&mut self, state: &mut State, id: u64) {
+        self.uncommitted.remove(&id);
         // Its window session keeps the window's last state (Mutter
         // records it when the window is unmanaged).
         if let Some(surface) = self
@@ -5720,6 +5767,8 @@ impl WindowManager {
     /// floating grabs keep their previous behavior; dead actors are never
     /// reinserted.
     pub fn cancel_strip_pointer(&mut self, state: &mut State) -> bool {
+        // Whatever takes the strip over also ends a held drift.
+        self.strip_drift = None;
         let touched = self.drop_strip_touch(state);
         let Some(grab) = self.grab else {
             return touched;
@@ -8091,6 +8140,7 @@ impl WindowManager {
     /// [`Self::hold_lock_focus`] of the tick.
     pub fn set_session_locked(&mut self) {
         self.session_locked = true;
+        self.strip_drift = None;
     }
 
     /// While locked, keyboard focus is the lock surface, or nobody when
@@ -8105,6 +8155,7 @@ impl WindowManager {
         surface: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     ) {
         self.session_locked = true;
+        self.strip_drift = None;
         state.lock_focus_surface = surface.cloned();
         if let Some(keyboard) = self.keyboard.clone() {
             if keyboard.current_focus().as_ref() != surface {
@@ -9339,12 +9390,30 @@ impl WindowManager {
 
     /// The width a column opening now starts with.
     fn new_column_width(&self) -> ColumnWidth {
-        let chosen_by_client = self.strip_default_width <= 0.0;
+        Self::opening_width(self.strip_default_width)
+    }
+
+    /// The width a column opening now for `id` starts with: its window
+    /// rule's, else the default.
+    fn new_column_width_for(&self, id: u64) -> ColumnWidth {
+        self.model
+            .window(id)
+            .and_then(|entry| {
+                self.window_rules
+                    .default_column_width(entry.app_id.as_deref(), &entry.title)
+            })
+            .map_or_else(|| self.new_column_width(), Self::opening_width)
+    }
+
+    /// `width` as `default-column-width` is written: a work-area fraction,
+    /// or 0 for the window's own choice.
+    fn opening_width(width: f64) -> ColumnWidth {
+        let chosen_by_client = width <= 0.0;
         ColumnWidth {
             proportion: if chosen_by_client {
                 Self::STRIP_DEFAULT_PROPORTION
             } else {
-                self.strip_default_width
+                width
             },
             awaits_client: chosen_by_client,
             preset: None,
@@ -9373,12 +9442,45 @@ impl WindowManager {
             .strip_widths
             .get(&column)
             .copied()
-            .unwrap_or_else(|| self.new_column_width());
+            .unwrap_or_else(|| self.new_column_width_for(id));
         if let Some(own) = own.filter(|_| width.awaits_client) {
             width.fixed = Some(self.fit_client_width(state, own));
             width.awaits_client = false;
         }
         self.strip_widths.insert(column, width);
+    }
+
+    /// `id` was mapped before its first commit, which it has now made: its
+    /// app id and title are the ones it opens with, so its window rule is
+    /// looked up again. A column it shares, or one already given another
+    /// width, keeps its width.
+    fn settle_window_rule(&mut self, state: &mut State, id: u64) {
+        let Some(column) = self.windows.get(&id).map(|window| window.strip_column) else {
+            return;
+        };
+        let shared = self
+            .windows
+            .iter()
+            .any(|(other, window)| *other != id && window.strip_column == column);
+        let width = self.new_column_width_for(id);
+        match self.strip_widths.get_mut(&column) {
+            Some(current)
+                if !shared
+                    && *current != width
+                    && current.preset.is_none()
+                    && current.fixed.is_none()
+                    && !current.full =>
+            {
+                *current = width;
+            }
+            _ => return,
+        }
+        // First shown at this width, not springing to it.
+        self.column_animations.remove(&id);
+        if self.mode == SessionMode::Scroll {
+            self.follow_focus(state);
+            self.relayout_strip(state);
+        }
     }
 
     /// A width a window chose for its column, at most the work area's
@@ -9457,7 +9559,7 @@ impl WindowManager {
             .get(&id)
             .and_then(|window| self.strip_widths.get(&window.strip_column))
             .copied()
-            .unwrap_or_else(|| self.new_column_width())
+            .unwrap_or_else(|| self.new_column_width_for(id))
     }
 
     /// A client's xdg (or ICCCM) minimum and maximum window size; zero
@@ -9827,7 +9929,7 @@ impl WindowManager {
                 Self::strip_width(
                     work.size.w,
                     self.strip_gap,
-                    self.strip_proportion(self.new_column_width()),
+                    self.strip_proportion(self.new_column_width_for(id)),
                 ),
                 (work.size.h - 2 * self.strip_gap).max(1),
             )
@@ -10004,6 +10106,7 @@ impl WindowManager {
     pub fn strip_animating(&self) -> bool {
         self.mode == SessionMode::Scroll
             && (self.strip_pointer_edge_pressure() != 0.0
+                || self.strip_drifting()
                 || self.strip_shown != self.strip_offset()
                 || self
                     .column_animations
@@ -10184,6 +10287,12 @@ impl WindowManager {
         };
     }
 
+    /// Apply `org.tuna.shell.strip window-rules`. Columns already in the
+    /// strip keep their widths.
+    pub fn set_window_rules(&mut self, rules: WindowRules) {
+        self.window_rules = rules;
+    }
+
     /// Apply `org.tuna.shell.strip focus-follows-mouse-max-scroll`: how
     /// far, as a fraction of the work-area width, sloppy and mouse focus
     /// may scroll the view to show the hovered column. Takes effect from
@@ -10194,6 +10303,16 @@ impl WindowManager {
         } else {
             0.0
         };
+    }
+
+    /// PaperWM's `drift-speed` default.
+    pub const STRIP_DRIFT_SPEED: i32 = 2;
+
+    /// Apply `org.tuna.shell.strip drift-speed`: how fast a held drift key
+    /// goes on sliding the view, in pixels per millisecond; 0 leaves its
+    /// step alone. A drift under way changes speed.
+    pub fn set_strip_drift_speed(&mut self, speed: i32) {
+        self.strip_drift_speed = speed.clamp(0, 20);
     }
 
     /// Apply `org.tuna.shell.strip`'s animation keys. A motion already
@@ -10355,6 +10474,7 @@ impl WindowManager {
     pub fn set_motion_allowed(&mut self, enabled: bool) {
         self.animations_enabled = enabled;
         if !enabled {
+            self.strip_drift = None;
             self.mosaic_land_all();
             self.snap_strip_view();
             for animation in self.column_animations.values_mut() {
@@ -10521,8 +10641,19 @@ impl WindowManager {
             speed,
             ..
         } = source;
-        let old = self.strip_offset();
-        let next = (old + pressure * speed * moving_dt).clamp(0.0, self.strip_edge_max(work));
+        let next = (self.strip_offset() + pressure * speed * moving_dt)
+            .clamp(0.0, self.strip_edge_max(work));
+        self.slide_strip_view(workspace, next);
+        // Direct viewport movement cancels only the view spring. Independent
+        // column/family springs keep their current position and velocity;
+        // clearing them would jump a newly mapped family's neighbors to target.
+        self.snap_strip_view();
+        self.strip_pointer_edge_pressure() != 0.0
+    }
+
+    /// Move the active `workspace`'s view target to `next` and its windows
+    /// along with it, without laying out.
+    fn slide_strip_view(&mut self, workspace: u32, next: f64) {
         // View translation does not configure a new client size. Restrict it
         // to real active-workspace strip actors and preserve their restores.
         // Move them as a relayout would, in its own rounding: otherwise their
@@ -10546,11 +10677,89 @@ impl WindowManager {
                 window.geometry.loc.x = window.geometry.loc.x.saturating_sub(shift);
             }
         }
-        // Direct viewport movement cancels only the view spring. Independent
-        // column/family springs keep their current position and velocity;
-        // clearing them would jump a newly mapped family's neighbors to target.
-        self.snap_strip_view();
-        self.strip_pointer_edge_pressure() != 0.0
+    }
+
+    /// Whether a drift key is held with somewhere left to slide, or time
+    /// left before it does: nothing else has the view, focus stays where
+    /// the drift began, and motion is allowed.
+    fn strip_drifting(&self) -> bool {
+        self.strip_drift.is_some_and(|drift| {
+            let offset = self.strip_offset();
+            self.animations_enabled
+                && self.strip_drift_speed > 0
+                && self.mode == SessionMode::Scroll
+                && !self.overview_open
+                && !self.session_locked
+                && self.grab.is_none()
+                && self.client_dnd_edge.is_none()
+                && self.strip_touch.is_none()
+                && self.strip_gesture.is_none()
+                && self.model.active_workspace() == drift.workspace
+                && self.strip_selected() == drift.focus
+                && if drift.step < 0.0 {
+                    offset > 0.0
+                } else {
+                    offset < self.strip_edge_max(drift.work)
+                }
+        })
+    }
+
+    /// Slide the view on under a held drift key (PaperWM's `drift-speed`),
+    /// from when its step would have ended at that speed. `dt` is the real
+    /// frame interval, as for [`Self::step_strip_pointer_edge`]. Returns
+    /// whether the drift needs another frame.
+    fn step_strip_drift(&mut self, dt: f64) -> bool {
+        if !self.strip_drifting() {
+            self.strip_drift = None;
+            return false;
+        }
+        let speed = f64::from(self.strip_drift_speed) * 1000.0;
+        let Some(drift) = self.strip_drift.as_mut() else {
+            return false;
+        };
+        if drift.first_frame {
+            // The previous renderer timestamp may precede the press by minutes.
+            drift.first_frame = false;
+            return true;
+        }
+        if !dt.is_finite() || dt <= 0.0 {
+            return true;
+        }
+        let dt = dt.min(0.05);
+        drift.held += dt;
+        let moving_dt = (drift.held - drift.step.abs() / speed).clamp(0.0, dt);
+        if moving_dt == 0.0 {
+            return true;
+        }
+        let drift = *drift;
+        let old = self.strip_offset();
+        let next = (old + drift.step.signum() * speed * moving_dt)
+            .clamp(0.0, self.strip_edge_max(drift.work));
+        self.slide_strip_view(drift.workspace, next);
+        // The step's animation may still run: it lands on the moving view
+        // instead of jumping to it or starting over.
+        if let Some((track, _)) = self.strip_anim.as_mut() {
+            let to = track.to();
+            track.shift_to(if to == old { next } else { to + next - old });
+        }
+        self.strip_shown = if self.strip_shown == old {
+            next
+        } else {
+            self.strip_shown + next - old
+        };
+        self.strip_drifting()
+    }
+
+    /// A key event: letting go of the drift key, or of a modifier of its
+    /// chord, ends the drift. Every route a key takes comes by here.
+    fn note_drift_key(&mut self, keycode: u32, pressed: bool) {
+        if !pressed
+            && self
+                .strip_drift
+                .is_some_and(|drift| drift.keycode == keycode || is_modifier(keycode))
+        {
+            self.strip_drift = None;
+        }
     }
 
     /// Advance the drawn strip view `dt` seconds toward the target with
@@ -10570,6 +10779,7 @@ impl WindowManager {
         use crate::animation_settings::Track;
         let settings = self.animation_settings;
         let edge_demand = self.step_strip_pointer_edge(pointer_dt);
+        let direct_demand = self.step_strip_drift(pointer_dt) || edge_demand;
         if matches!(self.grab, Some(PointerGrab::StripResize { .. })) {
             self.snap_strip_columns();
         }
@@ -10592,7 +10802,7 @@ impl WindowManager {
         columns_moving |= self.step_selection(dt);
         if !self.animations_enabled {
             self.snap_strip_view();
-            return edge_demand;
+            return direct_demand;
         }
         if self.mode != SessionMode::Scroll {
             self.snap_strip_view();
@@ -10614,11 +10824,11 @@ impl WindowManager {
                 Track::new(settings.view_movement, self.strip_shown, target, 0.0),
                 0.0,
             ),
-            None => return columns_moving || edge_demand,
+            None => return columns_moving || direct_demand,
         };
         if spring.done_at(t) {
             self.snap_strip_view();
-            return columns_moving || edge_demand;
+            return columns_moving || direct_demand;
         }
         self.strip_shown = spring.value_at(t);
         self.strip_anim = Some((spring, t));
@@ -10657,7 +10867,8 @@ impl WindowManager {
         time: u32,
         tuning: crate::strip_swipe::SwipeTuning,
     ) -> bool {
-        // A finger that held the view lets go of it.
+        // A finger or key that held the view lets go of it.
+        self.strip_drift = None;
         self.strip_touch = None;
         self.strip_gesture = None;
         if self.mode != SessionMode::Scroll
@@ -11283,13 +11494,113 @@ impl WindowManager {
         if next as i32 == pos && focused != anchor {
             return true;
         }
-        let members = &columns[next].1;
+        self.select_strip_column(state, &columns[next].1);
+        true
+    }
+
+    /// Select, of a column's `members`, the window focused last. `members`
+    /// must not be empty.
+    fn select_strip_column(&mut self, state: &mut State, members: &[u64]) {
         let target = self
             .strip_recent()
             .find(|id| members.contains(id))
             .unwrap_or(members[0]);
         self.preview_strip_focus(state, target);
-        true
+    }
+
+    /// The selected window's column among `columns`, itself or through a
+    /// dialog.
+    fn strip_selected_column(&self, columns: &[(u64, Vec<u64>)]) -> Option<usize> {
+        let anchor = self.strip_anchor(self.strip_selected()?);
+        Self::strip_locate(columns, anchor).map(|(column, _)| column)
+    }
+
+    /// niri `focus-column-left-or-last` / `focus-column-right-or-first`:
+    /// [`Self::focus_neighbor_in_strip`], wrapping at the strip's ends.
+    fn focus_column_looping(&mut self, state: &mut State, step: i32) {
+        let columns = self.strip_active_columns();
+        if columns.len() < 2 {
+            return;
+        }
+        let pos = self.strip_selected_column(&columns).unwrap_or(0) as i32;
+        let next = (pos + step).rem_euclid(columns.len() as i32) as usize;
+        self.select_strip_column(state, &columns[next].1);
+    }
+
+    /// PaperWM `switch-second` to `switch-eleventh`: select the column at
+    /// `index`; nothing when there is none, or it is selected already.
+    fn focus_nth_column(&mut self, state: &mut State, index: usize) {
+        let columns = self.strip_active_columns();
+        let Some((_, members)) = columns.get(index) else {
+            return;
+        };
+        if self.strip_selected_column(&columns) != Some(index) {
+            self.select_strip_column(state, members);
+        }
+    }
+
+    /// niri `focus-window-up-or-bottom` / `focus-window-down-or-top`:
+    /// [`Self::focus_in_column`], wrapping at the column's ends.
+    fn focus_window_looping(&mut self, state: &mut State, step: i32) {
+        let Some((_, _, columns, column, tile)) = self.strip_focus_columns() else {
+            return;
+        };
+        let members = &columns[column].1;
+        if members.len() < 2 {
+            return;
+        }
+        let next = (tile as i32 + step).rem_euclid(members.len() as i32) as usize;
+        self.preview_strip_focus(state, members[next]);
+    }
+
+    /// niri `focus-window-or-workspace-up/down`: the window above or below
+    /// in the column or, past its end or without a strip window focused,
+    /// the workspace that way.
+    fn focus_window_or_workspace(&mut self, state: &mut State, step: i32) {
+        let inside = self
+            .strip_focus_columns()
+            .is_some_and(|(_, _, columns, column, tile)| {
+                tile.checked_add_signed(step as isize)
+                    .is_some_and(|next| next < columns[column].1.len())
+            });
+        if inside {
+            self.focus_in_column(state, step);
+        } else {
+            self.commit_strip_preview(state);
+            self.switch_relative_key(state, step);
+        }
+    }
+
+    /// niri `swap-window-left/right`: the focused window and the active
+    /// one of the neighbouring column take each other's place, focus
+    /// staying on the moved window. The columns keep their widths, except
+    /// that two windows alone in theirs trade places column and all.
+    /// Nothing at the strip's end.
+    fn swap_window(&mut self, state: &mut State, step: i32) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, workspace, mut columns, column, tile)) = self.strip_focus_columns()
+        else {
+            return false;
+        };
+        let Some(other) = column
+            .checked_add_signed(step as isize)
+            .filter(|other| *other < columns.len())
+        else {
+            return true;
+        };
+        if columns[column].1.len() == 1 && columns[other].1.len() == 1 {
+            return self.move_focused_in_strip(state, step);
+        }
+        let swapped = self.tab_active(&columns[other].1);
+        let Some((_, slot)) = Self::strip_locate(&columns, swapped) else {
+            return false;
+        };
+        columns[column].1[tile] = swapped;
+        columns[other].1[slot] = focused;
+        for id in [focused, swapped] {
+            self.set_strip_height(id, TileHeight::AUTO);
+        }
+        self.finish_strip_change(state, workspace, columns)
     }
 
     /// Windows from the most recently selected or focused.
@@ -12458,6 +12769,8 @@ impl WindowManager {
         else {
             return false;
         };
+        // A client that grabs the keyboard mid-hold takes the release.
+        self.note_drift_key(*keycode, *pressed);
         let grabbed = self.a11y_shadow.key(
             &keyboard,
             state,
@@ -12486,6 +12799,7 @@ impl WindowManager {
             keycode, pressed, ..
         } = input
         {
+            self.note_drift_key(*keycode, *pressed);
             self.modifiers.track_workspace(*keycode, *pressed);
             self.modifiers.track_switcher(*keycode, *pressed);
         }
@@ -13470,6 +13784,10 @@ impl WindowManager {
             options: (!settings.xkb_options.is_empty()).then(|| settings.xkb_options.clone()),
             ..XkbConfig::default()
         };
+        // A toggle the shell has not heard of stays to be reported.
+        let toggled = self
+            .locked_layout(state)
+            .is_some_and(|(locked, _)| locked != self.shell_layout);
         // Num Lock, Caps Lock and the active input source survive the new
         // keymap, as mutter keeps them; the shell's input-source manager
         // relies on the layout staying put (#346).
@@ -13496,6 +13814,11 @@ impl WindowManager {
             );
         } else {
             self.keymap_generation = self.keymap_generation.wrapping_add(1);
+            if !toggled {
+                if let Some((locked, _)) = self.locked_layout(state) {
+                    self.shell_layout = locked;
+                }
+            }
         }
         self.apply_keyboard_repeat(settings);
     }
@@ -13540,6 +13863,47 @@ impl WindowManager {
                 }
             });
         }
+    }
+
+    /// The seat keymap's locked layout and how many layouts it has. Locked,
+    /// not effective: a group held or latched for a moment does not count.
+    fn locked_layout(&self, state: &mut State) -> Option<(u32, u32)> {
+        let keyboard = self.keyboard.clone()?;
+        keyboard.with_xkb_state(state, |context| {
+            let xkb = context.xkb().lock().ok()?;
+            Some((xkb.locked_layout().0, xkb.layouts().count() as u32))
+        })
+    }
+
+    /// Whether [`Self::set_input_source`] would lock another layout.
+    pub fn input_source_differs(&self, state: &mut State, index: u32) -> bool {
+        self.locked_layout(state)
+            .is_some_and(|(locked, layouts)| index < layouts && index != locked)
+    }
+
+    /// Lock layout `index`, as the shell's `SetInputSource` asks. One the
+    /// keymap does not have changes nothing.
+    pub fn set_input_source(&mut self, state: &mut State, index: u32) {
+        let Some((_, layouts)) = self.locked_layout(state) else {
+            return;
+        };
+        if index >= layouts {
+            return;
+        }
+        if let Some(keyboard) = self.keyboard.clone() {
+            keyboard.with_xkb_state(state, |mut context| {
+                context.set_layout(smithay::input::keyboard::Layout(index));
+            });
+        }
+        self.shell_layout = index;
+    }
+
+    /// The locked layout, once, when something other than a shell command
+    /// or a keymap reload changed it: an XKB group toggle such as
+    /// `grp:caps_toggle`, or the built-in Super+Space.
+    pub fn take_input_source_change(&mut self, state: &mut State) -> Option<u32> {
+        let (locked, _) = self.locked_layout(state)?;
+        (std::mem::replace(&mut self.shell_layout, locked) != locked).then_some(locked)
     }
 
     /// Whether a shell has taken GNOME's window-manager keys
@@ -13595,6 +13959,7 @@ impl WindowManager {
             input,
             ManagerInput::Button { pressed: true, .. } | ManagerInput::TouchDown { .. }
         ) {
+            self.strip_drift = None;
             self.commit_strip_preview(state);
         }
         match input {
@@ -13603,8 +13968,7 @@ impl WindowManager {
                 pressed,
                 time,
             } => {
-                self.modifiers.track_workspace(keycode, pressed);
-                self.modifiers.track_switcher(keycode, pressed);
+                self.note_modifiers(&input);
                 // Exclusive shell overlays own their navigation chords. Normal
                 // workspace/window/switcher shortcuts must not steal Alt arrows.
                 // Explicit popup-mode system accelerators still run below.
@@ -14350,6 +14714,7 @@ impl WindowManager {
         let Some(action) = self.strip_action_for_keycode(state, keycode) else {
             return false;
         };
+        self.strip_drift = None;
         match action {
             // A lone window leaves the arrows their GNOME meaning, which
             // forced membership turns back into its column.
@@ -14368,6 +14733,21 @@ impl WindowManager {
             }
             A::FocusColumn(step) => {
                 self.focus_neighbor_in_strip(state, step);
+            }
+            A::FocusWindowOrWorkspace(step) => {
+                self.focus_window_or_workspace(state, step);
+            }
+            A::FocusColumnLoop(step) => {
+                self.focus_column_looping(state, step);
+            }
+            A::FocusWindowLoop(step) => {
+                self.focus_window_looping(state, step);
+            }
+            A::FocusNthColumn(index) => {
+                self.focus_nth_column(state, index);
+            }
+            A::SwapWindow(step) => {
+                self.swap_window(state, step);
             }
             // The focus step clamps.
             A::FocusColumnEnd(step) => {
@@ -14475,7 +14855,7 @@ impl WindowManager {
             }
             // PaperWM's drift.
             A::Drift(step) => {
-                self.drift_strip(state, step);
+                self.drift_strip(state, step, keycode);
             }
             // niri's consume-or-expel.
             A::ConsumeOrExpel(step) => {
@@ -14793,8 +15173,9 @@ impl WindowManager {
     }
 
     /// PaperWM's `drift-left` / `drift-right`: slide the view without
-    /// moving focus, as far as the strip's ends.
-    fn drift_strip(&mut self, state: &mut State, step: i32) -> bool {
+    /// moving focus, as far as the strip's ends. While `keycode` stays
+    /// down [`Self::step_strip_drift`] carries on.
+    fn drift_strip(&mut self, state: &mut State, step: i32, keycode: u32) -> bool {
         self.cancel_strip_pointer(state);
         if self.strip_focus_columns().is_none() {
             return false;
@@ -14803,6 +15184,18 @@ impl WindowManager {
         let offset = (self.strip_offset() + by).clamp(0.0, self.strip_max_offset(state));
         self.set_strip_offset(offset);
         self.relayout_strip(state);
+        self.strip_drift = Some(StripDrift {
+            keycode,
+            step: by,
+            work: Self::work_area(state),
+            workspace: self.model.active_workspace(),
+            focus: self.strip_selected(),
+            held: 0.0,
+            first_frame: true,
+        });
+        if !self.strip_drifting() {
+            self.strip_drift = None;
+        }
         true
     }
 

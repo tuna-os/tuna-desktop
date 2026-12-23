@@ -1740,7 +1740,7 @@ fn startup_sequences_require_minor53() {
     }
 }
 
-/// Strip actions reach the window manager only from an unlocked 0.96 peer
+/// Strip actions reach the window manager only from an unlocked 0.97 peer
 /// and with a focused column; the strip's columns are broadcast on change,
 /// handed to newcomers and withheld while locked (#2014).
 #[test]

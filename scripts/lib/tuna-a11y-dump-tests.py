@@ -129,6 +129,7 @@ class _FakePyatspi:
     STATE_PRESSED = 'pressed'
     STATE_SELECTED = 'selected'
     STATE_FOCUSED = 'focused'
+    STATE_ACTIVE = 'active'
     WINDOW_COORDS = 'window'
 
     def __init__(self):
@@ -180,10 +181,18 @@ class StrictTraversal(unittest.TestCase):
         self.assertEqual([n['depth'] for n in out], [0, 1, 2, 1])
         self.assertEqual(errors(out), [])
         for key in ('role', 'name', 'description', 'depth', 'showing',
-                    'checked', 'selected', 'focused', 'bounds'):
+                    'checked', 'selected', 'focused', 'active', 'bounds'):
             self.assertIn(key, out[1])
         self.assertEqual(out[0]['bounds'], [1, 2, 3, 4])
         self.assertIs(out[3]['showing'], True)
+
+    def test_active_names_the_window_holding_the_keyboard(self):
+        held = FakeAccessible('Top Bar', role='frame', states=(SHOWING, 'active'))
+        idle = FakeAccessible('Dash', role='frame', states=(SHOWING,))
+        out = []
+        mod.walk(app_node(held, idle), 0, out)
+        self.assertEqual([n['name'] for n in out if n['active']], ['Top Bar'])
+        self.assertIs(out[2]['active'], False)
 
     def test_none_advertised_child_exposed_strict(self):
         root = app_node(button('A'), None, button('B'))
@@ -346,6 +355,18 @@ class PidBinding(unittest.TestCase):
             self.assertEqual(nodes[0]['process_id'], 8)
             self.assertEqual([n['name'] for n in nodes],
                              [APP, 'Owned'])
+
+    def test_any_name_needs_a_pid(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / 'dump.json'
+            _FAKE.Registry.desktop = FakeAccessible('desktop', role='desktop', children=[
+                app_node(pid=7), FakeAccessible('python3', role='application', pid=8)])
+            code, _ = self.run_main(['*', str(out), '5', '--pid', '8'])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out.read_text())[0]['name'], 'python3')
+            out.unlink()
+            code, _ = self.run_main(['*', str(out), '5'], ticks=(1000.0, 1000.0, 1006.0))
+            self.assertEqual((code, out.exists()), (1, False))
 
     def test_absent_app_fails_closed(self):
         with tempfile.TemporaryDirectory() as td:

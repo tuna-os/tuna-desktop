@@ -242,11 +242,16 @@ before decoding.
   says whether the parental session limit is reached. While it is, the
   compositor refuses to unlock, after a successful authentication and on
   logind's `Unlock`; only an explicit `locked: false` clears it (#1637).
-- Scroll-mode strip (0.96): `CommandKind::StripAction { action: StripAction }`
+- Input source by index (0.96): `CommandKind::SetInputSource { index }` locks
+  the keymap's layout `index` (one outside the keymap changes nothing), and
+  `Message::InputSourceChanged { index }` (both appended, peers >=96) reports
+  a layout an XKB group toggle locked, never the shell's own commands or a
+  keymap reload. `SwitchInputSource` keeps its bytes for the greeter (#346).
+- Scroll-mode strip (0.97): `CommandKind::StripAction { action: StripAction }`
   focuses or moves the focused column left or right, or sets its width in
   logical pixels (`FocusColumnLeft`, `FocusColumnRight`, `MoveColumnLeft`,
   `MoveColumnRight`, `SetColumnWidth { width }`); it is denied while locked and
-  with no focused column. `Message::StripLayout { layout }` (peers >=96) sends
+  with no focused column. `Message::StripLayout { layout }` (peers >=97) sends
   the active workspace's columns, left to right, with their windows, width and
   which one is focused, on every change; `None` outside scroll mode and while
   locked. `StripLayout::is_valid` bounds it (`MAX_STRIP_WINDOWS`) (#2014).
