@@ -1832,7 +1832,9 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 34] = [
+        // A slice, not a counted array: two PRs that each add a key merge cleanly,
+        // but a count both raised to the same number no longer compiles.
+        const CHANGES: &[(&str, &str)] = &[
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_SELECTION_BORDER_SIZE, "14"),
             (KEY_SELECTION_BORDER_RADIUS, "0"),
@@ -1888,7 +1890,7 @@ mod tests {
             .map(|key| key.to_string())
             .collect();
         shipped.sort();
-        let mut covered = CHANGES.map(|(key, _)| key);
+        let mut covered: Vec<&str> = CHANGES.iter().map(|(key, _)| *key).collect();
         covered.sort();
         assert_eq!(shipped, covered);
 
@@ -1898,7 +1900,7 @@ mod tests {
         let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
         let mut before = completed(&reader, &mut loop_, poll_at).strip;
         assert!(before.is_some());
-        for (key, value) in CHANGES {
+        for &(key, value) in CHANGES {
             // Names the key if the wait below fails.
             eprintln!("changing only {key}");
             let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
