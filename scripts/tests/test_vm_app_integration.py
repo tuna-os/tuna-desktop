@@ -168,6 +168,7 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_picker_locked', lambda lane, role, method: []), \
                 mock.patch.object(app.Lane, 'run_screen_size', lambda lane, multi: []), \
                 mock.patch.object(app.Lane, 'run_sandbox', lambda lane: []), \
+                mock.patch.object(app.Lane, 'run_transient', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_service_boundary', lambda lane: (['unmeasured'], {})), \
                 mock.patch.object(app.Lane, 'run_shortcuts', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
@@ -1327,6 +1328,134 @@ class GlobalShortcuts(unittest.TestCase):
             bad = dict(good, provider=dict(good['provider'], **change))
             self.assertTrue(app.shortcut_identity_problems(bad), change)
         self.assertTrue(app.shortcut_identity_problems(dict(good, provider=None)))
+
+
+class TransientGuest:
+    """A guest with the two Flatpaks of V-INTROSPECT-TRANSIENT.
+
+    Its portal backend caches the app state as xdg-desktop-portal-gnome 51's
+    background.c does: it asks Introspect again only when the running apps
+    change or it holds no state. Each fault breaks one rule."""
+    HOST, APP = 'org.tuna.VmSandboxHost', 'org.tuna.VmSandbox'
+
+    def __init__(self, fault=None):
+        self.fault, self.log = fault, []
+        self.clients, self.locked = set(), False
+        self.running, self.cache = {}, {}
+
+    def parented(self):
+        return {'dialog', 'host'} <= self.clients and self.fault != 'unparented'
+
+    def apps(self):
+        apps = {self.HOST: 1} if 'host' in self.clients else {}
+        if 'standalone' in self.clients and self.fault != 'standalone_missing':
+            apps[self.APP] = 1
+        if 'dialog' in self.clients and (self.fault == 'transient_listed' or 'host' not in self.clients):
+            if self.fault != 'orphan_missing':
+                apps[self.APP] = 2
+        return apps
+
+    def ask(self):
+        return None if self.locked and self.fault != 'locked_answers' else self.apps()
+
+    def sync(self):
+        """RunningApplicationsChanged, and the portal's handler for it."""
+        if self.apps() != self.running:
+            self.running = self.apps()
+            self.cache = self.ask()
+
+    def state(self):
+        if self.cache is None:
+            self.cache = self.ask()
+        return self.cache
+
+    def scene(self):
+        ids = {'host': 1, 'dialog': 2, 'standalone': 3}
+        return {'locked': self.locked, 'windows': [
+            {'id': ids[role], 'app_id': self.HOST if role == 'host' else self.APP,
+             'parent_window_id': 1 if role == 'dialog' and self.parented() else None}
+            for role in sorted(self.clients)]}
+
+    def run(self, action, *args, timeout=60):
+        self.log.append(action)
+        denied = app.DBUS_ERROR + 'AccessDenied'
+        if action == 'app-flatpak-host-install':
+            return {'installed': self.HOST}
+        if action == 'app-flatpak-host':
+            self.clients.add('host')
+        elif action == 'app-flatpak-host-handle':
+            return {'handle': 'handle-1' if 'host' in self.clients else None}
+        elif action == 'app-flatpak-dialog':
+            assert args == ('handle-1',), args
+            self.clients.add('dialog')
+        elif action == 'app-flatpak-sandboxed':
+            self.clients.add('standalone')
+        elif action == 'app-flatpak-stop':
+            self.clients.clear()
+        elif action.startswith('app-flatpak-stop-'):
+            self.clients.discard(action.removeprefix('app-flatpak-stop-'))
+        elif action in ('lock-session', 'unlock-session'):
+            self.locked = action == 'lock-session'
+        elif action == 'app-scene':
+            return self.scene()
+        elif action == 'app-background':
+            if self.state() is None:
+                return {'app_error': 'GetAppState failed'}
+            return {'raw': '', 'apps': dict(self.state())}
+        elif action == 'app-introspect-refusals':
+            return {'portal': None if self.state() is not None else app.PORTAL_REFUSED,
+                    'direct': {name: None if self.fault == 'direct_admitted' else denied
+                               for name in app.INTROSPECT_CALLS}}
+        else:
+            raise AssertionError(action)
+        self.sync()
+        return {}
+
+    def close(self):
+        pass
+
+
+class Transient(unittest.TestCase):
+    def play(self, fault=None):
+        guest = TransientGuest(fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_transient()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/introspect-transient.json').read_text())
+        # Whatever failed, nothing stays locked or running for the next gate.
+        self.assertFalse(guest.locked)
+        self.assertEqual(guest.clients, set())
+        return failures, evidence, guest
+
+    def test_a_dialog_only_app_is_absent_until_it_has_its_own_window(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual({step: evidence[step]['apps'] for step in
+                          ('transient_only', 'standalone', 'transient_again', 'orphaned')},
+                         {'transient_only': {guest.HOST: 1}, 'standalone': {guest.HOST: 1, guest.APP: 1},
+                          'transient_again': {guest.HOST: 1}, 'orphaned': {guest.APP: 2}})
+        self.assertEqual(evidence['locked_refusals']['portal'], app.PORTAL_REFUSED)
+        # The portal asks again only after the running apps change: the
+        # window must close inside the lock.
+        order = [guest.log.index(step) for step in ('lock-session', 'app-flatpak-stop-standalone', 'unlock-session')]
+        self.assertEqual(order, sorted(order))
+
+    def test_each_broken_rule_fails(self):
+        for fault, message in (('transient_listed', 'only a transient window'),
+                               ('unparented', 'never mapped as a child'),
+                               ('standalone_missing', 'standalone window'),
+                               ('locked_answers', 'while locked'),
+                               ('direct_admitted', 'was not denied'),
+                               ('orphan_missing', 'lost its parent')):
+            with self.subTest(fault=fault):
+                self.assertIn(message, '; '.join(self.play(fault)[0]))
+
+    def test_an_unanswered_control_is_not_a_denial(self):
+        good = {'portal': None, 'direct': dict.fromkeys(app.INTROSPECT_CALLS, app.DBUS_ERROR + 'AccessDenied')}
+        self.assertEqual(app.refusal_problems('unlocked', good), [])
+        for direct in ({}, dict.fromkeys(app.INTROSPECT_CALLS, app.DBUS_ERROR + 'ServiceUnknown')):
+            self.assertTrue(app.refusal_problems('unlocked', dict(good, direct=direct)))
 
 
 if __name__ == '__main__':

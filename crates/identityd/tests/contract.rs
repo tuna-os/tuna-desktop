@@ -224,7 +224,10 @@ fn route(
 
 // --- Online Accounts ---------------------------------------------------------
 
-const ACCOUNT: &str = "/org/gnome/OnlineAccounts/Accounts/account_1";
+/// The object path of the `index`th account, in object-path order.
+fn account_path(index: usize) -> String {
+    format!("/org/gnome/OnlineAccounts/Accounts/account_{index}")
+}
 
 struct GoaMatrix {
     user_id: String,
@@ -412,6 +415,12 @@ struct Machine {
 
 impl Machine {
     fn start(homeserver: &Homeserver, user_id: &str, device_id: &str) -> Self {
+        Self::start_with(homeserver, &[(user_id, device_id)])
+    }
+
+    /// A machine with several Matrix accounts (user ID, device ID) in
+    /// Online Accounts.
+    fn start_with(homeserver: &Homeserver, accounts: &[(&str, &str)]) -> Self {
         let mut bus = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
@@ -424,17 +433,21 @@ impl Machine {
         let address = address.trim().to_owned();
 
         let items = Items::default();
-        let services = zbus::connection::Builder::address(address.as_str())
-            .serve_at("/org/gnome/OnlineAccounts", zbus::fdo::ObjectManager)
-            .serve_at(ACCOUNT, GoaOAuth2(token(user_id, device_id)))
-            .serve_at(
-                ACCOUNT,
-                GoaMatrix {
-                    user_id: user_id.to_owned(),
-                    device_id: device_id.to_owned(),
-                    homeserver_url: homeserver.url.clone(),
-                },
-            )
+        let mut services = zbus::connection::Builder::address(address.as_str())
+            .serve_at("/org/gnome/OnlineAccounts", zbus::fdo::ObjectManager);
+        for (index, (user_id, device_id)) in accounts.iter().enumerate() {
+            services = services
+                .serve_at(account_path(index), GoaOAuth2(token(user_id, device_id)))
+                .serve_at(
+                    account_path(index),
+                    GoaMatrix {
+                        user_id: (*user_id).to_owned(),
+                        device_id: (*device_id).to_owned(),
+                        homeserver_url: homeserver.url.clone(),
+                    },
+                );
+        }
+        let services = services
             .serve_at(SECRETS_PATH, SecretService)
             .serve_at(COLLECTION, SecretCollection(items.clone()))
             .name("org.gnome.OnlineAccounts")
@@ -482,11 +495,11 @@ impl Machine {
         }
     }
 
-    fn call(
+    fn try_call(
         &self,
         method: &str,
         body: &(impl serde::Serialize + zbus::wire::DynamicType),
-    ) -> zbus::Message {
+    ) -> zbus::Result<zbus::Message> {
         zbus::block_on(self.client.call_method(
             Some(BUS_NAME),
             OBJECT_PATH,
@@ -494,7 +507,15 @@ impl Machine {
             method,
             body,
         ))
-        .unwrap_or_else(|error| panic!("{method}: {error}"))
+    }
+
+    fn call(
+        &self,
+        method: &str,
+        body: &(impl serde::Serialize + zbus::wire::DynamicType),
+    ) -> zbus::Message {
+        self.try_call(method, body)
+            .unwrap_or_else(|error| panic!("{method}: {error}"))
     }
 
     fn who_am_i(&self) -> HashMap<String, OwnedVariant> {
@@ -620,4 +641,46 @@ fn a_peers_daemon_refuses_a_binding_tampered_with_on_the_server() {
     // The refusals came from the tampering: the genuine binding still works.
     homeserver.tamper(ALICE, published);
     assert_eq!(bob.resolve_user(ALICE), genuine);
+}
+
+#[test]
+fn the_chosen_account_is_bound_and_survives_a_restart() {
+    let homeserver = Homeserver::start();
+    let mut machine = Machine::start_with(&homeserver, &[(ALICE, ALICE_DEVICE), (BOB, BOB_DEVICE)]);
+    let listed: Vec<String> = machine
+        .call("ListAccounts", &())
+        .body()
+        .deserialize()
+        .unwrap();
+    assert_eq!(listed, [ALICE, BOB]);
+    // Until one is chosen, the first by object path is bound.
+    let first = machine.who_am_i();
+    assert_eq!(text(&first, "user-id"), ALICE);
+
+    machine.call("SetAccount", &(BOB,));
+    let p2panda = text(&first, "p2panda-key");
+    let bound_to_bob = |answer: &HashMap<String, OwnedVariant>| {
+        assert_eq!(text(answer, "user-id"), BOB);
+        assert_eq!(text(answer, "device-id"), BOB_DEVICE);
+        assert_eq!(text(answer, "p2panda-key"), p2panda, "the person's one key");
+        let binding = Binding::from_json(&text(answer, "binding")).expect("a valid binding");
+        assert_eq!(binding.user_id(), BOB);
+        assert_eq!(binding.device_id(), BOB_DEVICE);
+        assert_eq!(binding.key().to_hex(), p2panda);
+        binding
+            .verify_device_signature(&homeserver.device_key(BOB, BOB_DEVICE))
+            .expect("signed by the second account's device");
+    };
+    bound_to_bob(&machine.who_am_i());
+
+    machine.start_daemon();
+    bound_to_bob(&machine.who_am_i());
+
+    match machine.try_call("SetAccount", &("@mallory:example.org",)) {
+        Err(zbus::Error::MethodError(name, _, _)) => {
+            assert_eq!(name.as_str(), "org.tunaos.Identity1.Error.NoAccount");
+        }
+        other => panic!("an unknown account is refused, got {other:?}"),
+    }
+    bound_to_bob(&machine.who_am_i());
 }

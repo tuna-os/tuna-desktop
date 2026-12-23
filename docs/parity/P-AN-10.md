@@ -11,6 +11,10 @@
 - cargo:screenshot_flash::tests::white_then_quarter_opacity_at_half_time_and_absent_at_end
 - cargo:screenshot_flash::tests::concurrent_feedback_is_bounded_and_lock_clear_is_immediate
 - cargo:screenshot_flash::tests::disabled_motion_and_invalid_areas_create_no_feedback
+- proof:G-SCREENSHOT-FLASH-CLOCK
+- proof:G-SCREENSHOT-FLASH-AREA
+- proof:G-SCREENSHOT-FLASH-POLICY
+- proof:G-SCREENSHOT-FLASH-DENIED
 - proof:G-LOCK-SLIDE
 - proof:G-STARTUP-REVEAL
 - proof:G-WALLPAPER-CROSSFADE
@@ -96,7 +100,8 @@ a `PowerSaveMode` change hides it at once;
 its text follows the seat's touch-mode ("Swipe up" / "Click or press a key", new wire `SeatTouchMode`);
 G-LOCK-CURTAIN-HINT samples 0/150/300 ms on the frozen clock under full motion and Reduced Motion and checks animations off.
 The shell samples the compositor's proof clock, so G-LOCK-CURTAIN-CLOCK/-POLICY check frames at exact delays and G-LOCK-CURTAIN-DRAG drives real xdotool drags, a flick and a PAM unlock.
-Screenshot methods pass their flash request to an output-only white fade (`crates/compositor/src/screenshot_flash.rs`).
+Screenshot methods pass their flash request to an output-only white fade (`crates/compositor/src/screenshot_flash.rs`);
+G-SCREENSHOT-FLASH-CLOCK samples its output pixels at 0/125/250/375/500 ms on the frozen clock and checks that the saved PNG has no flash in it, G-SCREENSHOT-FLASH-AREA that `FlashArea` stays in its rectangle, G-SCREENSHOT-FLASH-POLICY Reduced Motion (fade kept), animations off and slow-down factor 2 applied live, and G-SCREENSHOT-FLASH-DENIED that an unrelated caller or a failed capture draws none ([proof](../testing/screenshot-flash-proof.md)).
 Wallpaper replacement crossfades over 1000 ms ease-out quad (background.js:119,897-900; `crates/compositor/src/wallpaper.rs`), the hot corner draws ripples.js's three rings, and the startup cover and monitor-change transition (layout.js:21-28 timings, `ScreenTransition`) run in `transitions.rs`;
 their gates pass on main CI.
 The unlock dialog's three other parts ([#1454](https://github.com/tuna-os/tuna-desktop/issues/1454)): the notifications box lists unseen notifications and media players (P-NT-03, P-NT-04; G-NOTIFY-LOCK, G-NOTIFY-LOCK-PUSH, G-NOTIFY-LOCK-MEDIA);
@@ -115,5 +120,4 @@ pointer and touch input lights the manual lightbox off and still reaches the loc
 Tuna starts in the overview like GNOME (snapped open when `--startup-overview` starts the session), and only a session started that way (`tuna-session`'s `--startup-overview`) plays overviewControls.js:798-860 `runStartupAnimation` (controls fade in over 500 ms, search falls, dash rises after 500 ms, ease-out-quad; timeline in `crates/shell-gtk/src/startup_animation.rs`, played by `crates/shell-gtk/src/overview.rs` on the search and dash layer surfaces' margins and content opacity; a Dash to Dock dock only fades) on top of the compositor's black cover fade;
 `scripts/tuna-startup-animation-proof` (`scripts/lib/startup_anim_proof.py`) proves it nested on the frozen clock with layer geometry and `scrot` pixels at 0/250/500/750/1000 ms (`G-STARTUP-ANIM-CLOCK`), checks that closing/reopening and desktop-first sessions never play it (`G-STARTUP-ANIM-ONESHOT`), and checks Reduced Motion, animations off, slow-down factor 2 and Dash to Dock (`G-STARTUP-ANIM-POLICY`, [#1452](https://github.com/tuna-os/tuna-desktop/issues/1452));
 the uiGroup 0.75 scale is still not drawn;
-the screenshot-flash pixel proof is not run in CI;
 paired GNOME frames for every transition are missing ([#502](https://github.com/tuna-os/tuna-desktop/issues/502))
