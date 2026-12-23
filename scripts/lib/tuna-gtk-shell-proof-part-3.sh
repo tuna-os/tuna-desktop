@@ -1758,6 +1758,73 @@ cstate "(.strip_swipe | not) and .focused == $full_column and .strip_offset > 0"
     fail G-SCROLL-SWIPE-FINGERS "three fingers did not scroll the strip after strip-swipe-fingers was reset"
 strip_whole "column whole after the finger settings" || fail G-SCROLL-SWIPE-FINGERS "the swipe-focused column is not whole"
 pass G-SCROLL-SWIPE-FINGERS "strip-swipe-fingers four scrolls the strip with four fingers and not three, disabled with neither, live; the default is three"
+# strip-swipe-sensitivity and strip-swipe-friction (#2028). The first
+# column takes the full width meanwhile, so it alone is whole at the
+# strip's start, and the strip is long enough for the longest held swipe.
+strip_tuning_set() {
+    tuna_gsettings_set org.tuna.shell.strip "strip-swipe-$1" "$2"
+    cstate ".strip_swipe_$1 == $2" "strip-swipe-$1 $2" 10 ||
+        fail G-SCROLL-SWIPE-TUNING "the compositor did not follow strip-swipe-$1 $2"
+}
+strip_tuning_start() {
+    for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+    cstate ".focused == $swipe_first and .strip_offset == 0 and .strip_view == 0" "strip at its start for $1" ||
+        fail G-SCROLL-SWIPE-TUNING "the strip is not at its start before $1"
+}
+# strip_tuning_held SENSITIVITY TIME: 150 units held move the view by the
+# sensitivity's multiple of an eighth of the work area.
+strip_tuning_held() {
+    strip_tuning_set sensitivity "$1"
+    strip_tuning_start "the held swipe at sensitivity $1"
+    strip_swipe begin 0 0 "$2"
+    strip_swipe update -150 0 "$(($2 + 10))"
+    cstate ".strip_swipe and .strip_view == .strip_offset and ((.strip_offset - $WIDTH / 8 * $1) | fabs) < 1" "held travel at sensitivity $1" ||
+        fail G-SCROLL-SWIPE-TUNING "150 units at sensitivity $1 did not move the strip $1 eighths of the work area"
+    strip_swipe end 0 0 "$(($2 + 600))"
+}
+# strip_tuning_flick FRICTION TIME: 60 units in 20 ms. The gesture's clock
+# starts at the first update, so a single one would lift with no velocity.
+strip_tuning_flick() {
+    strip_tuning_set friction "$1"
+    strip_tuning_start "the flick at friction $1"
+    strip_swipe begin 0 0 "$2"
+    strip_swipe update -30 0 "$(($2 + 10))"
+    strip_swipe update -30 0 "$(($2 + 30))"
+    strip_swipe end 0 0 "$(($2 + 30))"
+}
+cstate '.strip_swipe_sensitivity == 1 and .strip_swipe_friction == 1' "default swipe tuning" ||
+    fail G-SCROLL-SWIPE-TUNING "the strip swipe multipliers are not 1 by default"
+strip_tuning_start "widening the first column"
+tuning_width="$(jq '.focused_rect[2]' "$CSTATE")"
+xdotool key super+f
+cstate ".focused == $swipe_first and .focused_rect[2] == $((WIDTH - 32))" "first column full width" ||
+    fail G-SCROLL-SWIPE-TUNING "Super+F did not give the first column the full width"
+strip_tuning_held 1.0 49000
+strip_tuning_held 2.0 50000
+strip_tuning_set sensitivity 1.0
+strip_tuning_flick 1.0 51000
+cstate "(.strip_swipe | not) and .focused != $swipe_first and .strip_offset > 0" "flick at default friction" ||
+    fail G-SCROLL-SWIPE-TUNING "a flick at the default friction did not leave the first column"
+strip_tuning_flick 10.0 52000
+cstate "(.strip_swipe | not) and .focused == $swipe_first and .strip_offset == 0 and .strip_view == 0" "flick at high friction" ||
+    fail G-SCROLL-SWIPE-TUNING "a flick at friction 10 did not settle back on the first column"
+xdotool key super+f
+cstate ".focused == $swipe_first and .focused_rect[2] == $tuning_width" "first column width back" ||
+    fail G-SCROLL-SWIPE-TUNING "a second Super+F did not give the first column its width back"
+# Both defaults again, whose flick lands on the same column as before.
+tuna_gsettings_reset org.tuna.shell.strip strip-swipe-sensitivity
+tuna_gsettings_reset org.tuna.shell.strip strip-swipe-friction
+cstate '.strip_swipe_sensitivity == 1 and .strip_swipe_friction == 1' "swipe tuning reset" 10 ||
+    fail G-SCROLL-SWIPE-TUNING "the compositor did not follow the swipe tuning reset"
+strip_tuning_start "the default flick"
+strip_swipe begin 0 0 53000
+strip_swipe update -150 0 53010
+strip_swipe update -150 0 53020
+strip_swipe end 0 0 53020
+cstate "(.strip_swipe | not) and .focused == $full_column and .strip_offset > 0" "default flick after the tuning" ||
+    fail G-SCROLL-SWIPE-TUNING "the default flick did not return to column $full_column"
+strip_whole "column whole after the swipe tuning" || fail G-SCROLL-SWIPE-TUNING "the swipe-focused column is not whole"
+pass G-SCROLL-SWIPE-TUNING "live, strip-swipe-sensitivity 2 moves a held strip twice as far and strip-swipe-friction 10 settles a flick back on the first column; both default to 1"
 # niri's Mod+F maximize-column and Mod+C center-column (#1648). Closing
 # the overview gives focus back asynchronously ("overview focus
 # restored"), so wait for the column the swipe snapped to before reading

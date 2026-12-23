@@ -291,6 +291,30 @@
         "niri".
       </description>
     </key>
+    <key name="strip-swipe-sensitivity" type="d">
+      <range min="0.1" max="10.0"/>
+      <default>1.0</default>
+      <summary>How far a swipe moves the strip of columns</summary>
+      <description>
+        Multiplies how far the strip moves for the same finger travel. 1
+        is niri's distance: 1200 touchpad units move the strip by the
+        work area's width. 2 moves it twice as far. This multiplies
+        Tuna's default; it is not the raw number of PaperWM's
+        swipe-sensitivity. Used only while touchpad-swipe is "niri".
+      </description>
+    </key>
+    <key name="strip-swipe-friction" type="d">
+      <range min="0.1" max="10.0"/>
+      <default>1.0</default>
+      <summary>How quickly the strip of columns stops after a swipe</summary>
+      <description>
+        How strongly the strip slows once the fingers lift. 1 is niri's
+        deceleration; 2 coasts half as far. The strip still settles on a
+        column. Movement while the fingers are down does not change. This
+        multiplies Tuna's default; it is not the raw number of PaperWM's
+        swipe-friction. Used only while touchpad-swipe is "niri".
+      </description>
+    </key>
     <key name="animation-time" type="d">
       <range min="0.0" max="10.0"/>
       <default>0.25</default>

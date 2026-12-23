@@ -9958,8 +9958,14 @@ impl WindowManager {
     /// `view_offset_gesture_begin`, #1648): the view is held where it is
     /// drawn and follows the fingers from there. False, leaving the swipe
     /// unused, outside scroll mode, in the overview, under a pointer grab
-    /// or with no column on the active workspace.
-    pub fn strip_swipe_begin(&mut self, state: &mut State, time: u32) -> bool {
+    /// or with no column on the active workspace. The gesture keeps
+    /// `tuning` until it ends.
+    pub fn strip_swipe_begin(
+        &mut self,
+        state: &mut State,
+        time: u32,
+        tuning: crate::strip_swipe::SwipeTuning,
+    ) -> bool {
         self.strip_gesture = None;
         if self.mode != SessionMode::Scroll
             || self.overview_open
@@ -9975,6 +9981,7 @@ impl WindowManager {
             held,
             self.strip_work_area(state).size.w,
             time,
+            tuning,
         ));
         self.scroll_strip_view(state, held - self.strip_offset());
         true
@@ -9988,7 +9995,7 @@ impl WindowManager {
     /// The fingers of a strip swipe moved `delta` touchpad units
     /// (positive moves the view toward later columns, natural scrolling
     /// applied): the view follows directly, 1200 units per work-area
-    /// width.
+    /// width at the default sensitivity.
     pub fn strip_swipe_update(&mut self, state: &mut State, delta: f64, time: u32) {
         let max = self.strip_max_offset(state);
         let Some(gesture) = self.strip_gesture.as_mut() else {

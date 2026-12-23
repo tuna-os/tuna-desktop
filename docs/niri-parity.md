@@ -112,6 +112,13 @@ strip, as PaperWM's horizontal swipe setting does: `three` (the default),
 swipe with any other number of fingers switches workspaces, GNOME's gesture.
 Up and down swipes do not change.
 
+`strip-swipe-sensitivity` and `strip-swipe-friction` in the same schema tune
+that swipe, each from 0.1 to 10 with `1.0`, niri's behaviour, as the default.
+Sensitivity multiplies how far the strip moves for the same finger travel.
+Friction divides how far it coasts after the fingers lift, so higher values
+stop sooner. They multiply Tuna's defaults and are not PaperWM's raw
+`swipe-sensitivity` and `swipe-friction` numbers.
+
 Differences: while the fingers are down the view stops at the strip's ends,
 where niri lets it run past and snaps back. A swipe that fits the
 strip on screen snaps to its start only. Workspaces still slide sideways and
