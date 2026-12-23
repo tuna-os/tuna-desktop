@@ -30,6 +30,7 @@ use tuna_shell_control::{AuthEvent, AuthService, Secret};
 
 use super::Runtime;
 use crate::auth_owner::{Attempt, MethodKind, Origin, Slot};
+use crate::lock::UnlockDecision;
 use crate::pam_backend::{ConversationTicket, Verification};
 use crate::pam_conversation::{Binding, Policy, ResponseHandle};
 use crate::pam_helper::{Answer, AnswerText, Message, Refusal, Style};
@@ -55,6 +56,9 @@ pub(crate) const FINGERPRINT_MAX_TRIES: &str =
 /// GDM 51's `get_friendly_error_message` for `PAM_ACCT_EXPIRED` and
 /// `PAM_AUTHTOK_EXPIRED`.
 pub(crate) const ACCOUNT_EXPIRED: &str = "Your account was given a time limit that’s now passed.";
+/// A verified user the parental session limit keeps out (#1637): the
+/// password was right, so none of the messages above.
+const PARENTAL_LIMIT_REACHED: &str = "Screen time limit reached. Ask a parent for more time.";
 
 /// GNOME's login-screen settings (shipped with GDM).
 const LOGIN_SCREEN_SCHEMA: &str = "org.gnome.login-screen";
@@ -1558,14 +1562,26 @@ impl Runtime {
             return;
         }
         self.auth.winner = None;
-        let applied =
-            live && self.unlock_quarantined.is_none() && self.apply_verified_unlock(winner.epoch);
+        let grantable = live && self.unlock_quarantined.is_none();
+        let limited = grantable && self.unlock_decision() == UnlockDecision::ParentalLimit;
+        let applied = grantable && self.apply_verified_unlock(winner.epoch);
         self.trace_conversation(
             "granted",
             winner.service,
             winner.origin,
             serde_json::json!({ "applied": applied }),
         );
+        if limited {
+            // Not `Unavailable`, which would send the shell to the
+            // single-password path.
+            self.send_auth(
+                winner.origin,
+                winner.service,
+                AuthEvent::Problem {
+                    text: PARENTAL_LIMIT_REACHED.to_owned(),
+                },
+            );
+        }
         self.control.finish_unlock(winner.origin, applied);
     }
 }

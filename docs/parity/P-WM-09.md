@@ -36,6 +36,9 @@
 - proof:G-WM-KEYS-PARITY
 - proof:G-EXT-RESTORE
 - cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults
+- proof:G-SCROLL-WS-VERTICAL
+- cargo:up_and_down_workspace_keys_act_in_scroll_mode_only
+- cargo:up_and_down_workspace_keys_use_the_users_accelerators
 - cargo:show_desktop_hides_the_workspace_and_brings_it_back_in_order
 - cargo:show_desktop_keeps_hidden_windows_hidden_and_activation_ends_it
 - cargo:fullscreen_raise_and_lower_keys_follow_mutter
@@ -50,7 +53,7 @@ Listed accelerators and the six switch/cycle bindings work (Alt+Space, Alt+F10, 
 `switch-to-workspace-2`–`12`, `move-to-workspace-2`–`12`, `toggle-above` and `toggle-on-all-workspaces` are registered (GNOME's empty defaults, bound once the user sets them; cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index, unit-tested only);
 every other key of GNOME 51's `org.gnome.desktop.wm.keybindings` and `org.gnome.mutter.keybindings` is now grabbed with GNOME 51.1's defaults (cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults compares against a dump of GNOME 51.1's session): `show-desktop` (Dakota binds Super+D) and a bound `toggle-fullscreen` are driven by real keys in G-WM-KEYS-PARITY;
 `move-to-monitor-*` (Super+Shift+arrows), `raise`, `lower`, `raise-or-lower`, `maximize-vertically`/`-horizontally`, `move-to-corner-*`/`-side-*`/`-center` and `always-on-top` are unit-tested on the compositor;
-`switch-`/`move-to-workspace-up`/`-down` and `cycle-panels` are grabbed and do nothing, as in GNOME's one-row layout.
+`cycle-panels` is grabbed and does nothing, and so are `switch-`/`move-to-workspace-up`/`-down` outside scroll mode, as in GNOME's one-row layout; in scroll mode, which stacks workspaces, they go to the previous and next one (#2004; cargo:up_and_down_workspace_keys_act_in_scroll_mode_only, G-SCROLL-WS-VERTICAL).
 Keys Tiling Shell or PaperWM cleared are put back once at session start (G-EXT-RESTORE).
 Mutter's `switch-monitor` (Super+P, XF86Display; P-DS-05) and `rotate-monitor` (XF86RotateWindows; D-ROTATE-MONITOR) are grabbed too;
 the per-binding table is [docs/keybinding-parity.md](../keybinding-parity.md).

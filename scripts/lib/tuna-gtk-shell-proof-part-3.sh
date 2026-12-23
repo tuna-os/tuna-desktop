@@ -2747,6 +2747,82 @@ cstate '.session_mode == "gnome"' "floating after keeping workspaces" ||
 pass G-SCROLL-WS-KEEP "keep-named-workspaces keeps every workspace up to the last name, plus an empty one, live in scroll mode"
 sleep 1
 
+# Scroll mode's workspaces go up and down (#2004): GNOME's up and down
+# workspace keys act there and only there, the switcher popup is a column,
+# and a layout switch re-arranges an open overview.
+ws_vertical_popup() {
+    "$PY" "$ROOT/scripts/lib/ws-anim-proof.py" line "$LOG" "$ws_vertical_from" "ws-popup display index=$1 " >/dev/null &&
+        tail -n "+$ws_vertical_from" "$LOG" | grep "ws-popup display index=$1 .* orientation=vertical\$" >/dev/null
+}
+# The windows with their workspaces, and the previews' windows.
+ws_vertical_windows() {
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-vertical.json"
+    jq -c '[([.windows[] | [.id, .workspace]] | sort), ([.previews[].id] | unique)]' "$ARTIFACTS/scroll-ws-vertical.json"
+}
+# The cards of $ws_vertical_order, in that order down a column or along a row.
+ws_vertical_cards() {
+    case "$1" in
+        column) ws_along=1 ws_across=0 ;;
+        row) ws_along=0 ws_across=1 ;;
+    esac
+    cstate ".overview_open and .overview_progress == 1 and .session_mode == \"$2\" and
+        ([.workspace_cards[].workspace] | sort) == $ws_vertical_order and
+        (.workspace_cards | sort_by(.workspace) |
+            ([.[].rect[$ws_along]] | . == (sort | unique)) and
+            ([.[].rect | .[$ws_across] + .[$ws_across + 2] / 2] | max - min <= 1))" "$3"
+}
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-vertical.json"
+ws_vertical_home="$(jq .active_workspace "$ARTIFACTS/scroll-ws-vertical.json")"
+xdotool key ctrl+alt+Down
+sleep 1
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_vertical_home" "Ctrl+Alt+Down ignored in windowed" ||
+    fail G-SCROLL-WS-VERTICAL "Ctrl+Alt+Down switched workspace outside scroll mode"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate '.session_mode == "scroll"' "scroll for the vertical workspaces" ||
+    fail G-SCROLL-WS-VERTICAL "layout-mode scrolling did not enter scroll mode"
+# The shell follows the key on its own and grabs its accelerators again.
+sleep 1
+ws_vertical_from=$(($(wc -l <"$LOG") + 1))
+xdotool key ctrl+alt+Down
+cstate ".active_workspace == $ws_vertical_home + 1" "Ctrl+Alt+Down to the workspace below" ||
+    fail G-SCROLL-WS-VERTICAL "Ctrl+Alt+Down did not switch to the next workspace in scroll mode"
+ws_vertical_popup $((ws_vertical_home + 1)) ||
+    fail G-SCROLL-WS-VERTICAL "the switcher popup is not a column after Ctrl+Alt+Down"
+scrot "$ARTIFACTS/24o-scroll-workspace-popup.png" >/dev/null
+xdotool key ctrl+alt+Up
+cstate ".active_workspace == $ws_vertical_home" "Ctrl+Alt+Up back to the workspace above" ||
+    fail G-SCROLL-WS-VERTICAL "Ctrl+Alt+Up did not switch back to the previous workspace in scroll mode"
+ws_vertical_popup "$ws_vertical_home" ||
+    fail G-SCROLL-WS-VERTICAL "the switcher popup is not a column after Ctrl+Alt+Up"
+sleep 1
+xdotool key Super_L
+cstate '.overview_open and .overview_progress == 1 and (.workspace_cards | length) > 1' "overview for the layout switch" ||
+    fail G-SCROLL-WS-VERTICAL "the overview did not open with at least two workspace cards"
+ws_vertical_before="$(ws_vertical_windows)"
+ws_vertical_order="$(jq -c '[.workspace_cards[].workspace] | sort' "$ARTIFACTS/scroll-ws-vertical.json")"
+ws_vertical_cards column scroll "overview column" ||
+    fail G-SCROLL-WS-VERTICAL "the open overview does not start as a column"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+ws_vertical_cards row gnome "overview column to row" ||
+    fail G-SCROLL-WS-VERTICAL "leaving scroll mode did not re-arrange the open overview into a row"
+[ "$(ws_vertical_windows)" = "$ws_vertical_before" ] ||
+    fail G-SCROLL-WS-VERTICAL "leaving scroll mode changed the overview's windows: $ws_vertical_before then $(ws_vertical_windows)"
+scrot "$ARTIFACTS/24o-overview-row.png" >/dev/null
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+ws_vertical_cards column scroll "overview row to column" ||
+    fail G-SCROLL-WS-VERTICAL "entering scroll mode did not re-arrange the open overview into a column"
+[ "$(ws_vertical_windows)" = "$ws_vertical_before" ] ||
+    fail G-SCROLL-WS-VERTICAL "entering scroll mode changed the overview's windows: $ws_vertical_before then $(ws_vertical_windows)"
+scrot "$ARTIFACTS/24o-overview-column.png" >/dev/null
+xdotool key Escape
+cstate '.overview_open == false' "overview closed after the layout switch" ||
+    fail G-SCROLL-WS-VERTICAL "the overview did not close"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_vertical_home" "floating after the vertical workspaces" ||
+    fail G-SCROLL-WS-VERTICAL "the proof did not end in the layout and workspace it started from"
+pass G-SCROLL-WS-VERTICAL "Ctrl+Alt+Down and Up switch workspace in scroll mode only, the switcher popup is a column there, and a layout switch re-arranges an open overview between a column and a row"
+sleep 1
+
 # GNOME's workspace switcher popup: a dark pill above the bottom edge
 # right after a workspace key.
 xdotool key super+Page_Down
