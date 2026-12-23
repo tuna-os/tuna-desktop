@@ -340,6 +340,20 @@
         scrolling layout with dynamic workspaces.
       </description>
     </key>
+    <key name="open-on-workspace" type="a{ss}">
+      <default>{}</default>
+      <summary>Named workspaces that apps open on in the scrolling layout</summary>
+      <description>
+        Maps an app id to a workspace name from
+        org.gnome.desktop.wm.preferences workspace-names, for example
+        {'org.gnome.Geary': 'Mail'}. New windows of the app open there,
+        without focus and without switching workspace. A name whose
+        workspace does not exist changes nothing; keep-named-workspaces
+        makes sure that named workspaces exist. Dialogs stay with their
+        parent, and windows already open never move. Applies only to the
+        scrolling layout.
+      </description>
+    </key>
     <key name="default-column-width" type="d">
       <range min="0.0" max="1.0"/>
       <default>0.5</default>

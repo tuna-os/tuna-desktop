@@ -2075,6 +2075,212 @@ fn windows_past_the_kept_workspaces_still_compact() {
     assert_eq!(f.manager.model().workspaces(), &[0, 1, 2]);
 }
 
+/// Scroll mode with workspaces 0 to 3, alpha focused on the first, and
+/// `app.mail` opening on 'Mail' (`open-on-workspace`, #2006): position 1,
+/// although position 2 has the same name.
+fn opening_on_mail() -> Fixture {
+    let mut f = keeping_workspaces(3);
+    let rules = [
+        ("app.mail", " Mail"),
+        ("app.lower", "mail"),
+        ("app.far", "Far"),
+        ("app.blank", " "),
+    ];
+    f.manager.set_open_on_workspace(
+        rules.map(|(app, name)| (app.into(), name.into())).into(),
+        ["", "Mail ", "Mail", "", "", "Far"]
+            .map(String::from)
+            .to_vec(),
+    );
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f
+}
+
+/// Open a window of alpha's client; it is mapped before any app id when
+/// `app` is `None`.
+fn open_app(f: &mut Fixture, app: Option<&str>, dialog: bool) -> ExtraWindow {
+    let before: Vec<u64> = f.manager.model().windows().map(|w| w.id).collect();
+    let qh = f.queue_a.handle();
+    let surface = f
+        .client_a
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let base = f.client_a.xdg_base.as_ref().unwrap();
+    let xdg = base.get_xdg_surface(&surface, &qh, ());
+    let top = xdg.get_toplevel(&qh, ());
+    if let Some(app) = app {
+        top.set_app_id(app.into());
+    }
+    if dialog {
+        top.set_parent(f.client_a.toplevel.as_ref());
+    }
+    surface.commit();
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    f.manager.reconcile(&mut f.comp.state);
+    let id = f
+        .manager
+        .model()
+        .windows()
+        .map(|w| w.id)
+        .find(|id| !before.contains(id))
+        .unwrap();
+    ExtraWindow {
+        id,
+        surface,
+        xdg,
+        top,
+    }
+}
+
+/// `window`'s client names its app now.
+fn name_app(f: &mut Fixture, window: &ExtraWindow, app: &str) {
+    window.top.set_app_id(app.into());
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+/// Alpha and beta's rectangles and what has focus on which workspace.
+fn active_strip(f: &Fixture) -> impl PartialEq + std::fmt::Debug {
+    (
+        f.manager.geometry(f.id_a),
+        f.manager.geometry(f.id_b),
+        f.manager.model().focused(),
+        f.manager.model().active_workspace(),
+    )
+}
+
+/// An app in `open-on-workspace` opens on its named workspace as a column
+/// of its own there, whatever `open-window-position` says, and neither the
+/// active workspace nor its focus, columns or view change.
+#[test]
+fn open_on_workspace_opens_on_the_named_workspace_without_focus() {
+    for position in [
+        OpenWindowPosition::Right,
+        OpenWindowPosition::Left,
+        OpenWindowPosition::Start,
+        OpenWindowPosition::End,
+        OpenWindowPosition::Below,
+        OpenWindowPosition::Above,
+    ] {
+        let mut f = opening_on_mail();
+        f.manager.set_open_window_position(position);
+        let before = active_strip(&f);
+        let first = open_app(&mut f, Some("app.mail"), false);
+        let second = open_app(&mut f, Some("app.mail"), false);
+        tick_compaction(&mut f.manager);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(workspace_of(&f, first.id), 1, "{position:?}");
+        assert_eq!(workspace_of(&f, second.id), 1, "{position:?}");
+        assert_eq!(active_strip(&f), before, "{position:?}");
+
+        // There, two full-height columns in the order they opened.
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+        let (one, two) = (
+            f.manager.geometry(first.id).unwrap(),
+            f.manager.geometry(second.id).unwrap(),
+        );
+        assert!(one.loc.x < two.loc.x, "{position:?}: {one:?} {two:?}");
+        assert_eq!(one.loc.y, two.loc.y, "{position:?}");
+        assert_eq!(one.size.h, two.size.h, "{position:?}");
+        assert_eq!(f.manager.model().focused(), Some(second.id));
+
+        // Already there, a window opens as any other.
+        let third = open_app(&mut f, Some("app.mail"), false);
+        assert_eq!(workspace_of(&f, third.id), 1);
+        assert_eq!(f.manager.model().focused(), Some(third.id));
+    }
+}
+
+/// The activation an app sends with its launch token does not take focus
+/// from the active workspace either.
+#[test]
+fn open_on_workspace_ignores_the_launch_activation() {
+    use smithay::wayland::xdg_activation::{
+        XdgActivationHandler, XdgActivationToken, XdgActivationTokenData,
+    };
+    let mut f = opening_on_mail();
+    let before = active_strip(&f);
+    let window = open_app(&mut f, Some("app.mail"), false);
+    // The toplevel created last.
+    let surface = f.comp.state.toplevels().pop().unwrap().wl_surface().clone();
+    f.comp.state.request_activation(
+        XdgActivationToken::from("launch".to_owned()),
+        XdgActivationTokenData::default(),
+        surface,
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(active_strip(&f), before);
+    assert_eq!(workspace_of(&f, window.id), 1);
+}
+
+/// Everything the map does not cover opens focused on the active
+/// workspace, and no workspace is created.
+#[test]
+fn open_on_workspace_needs_scroll_mode_and_an_existing_named_workspace() {
+    // Another case, a name past the last workspace, a blank name, an app
+    // that is not listed.
+    for app in ["app.lower", "app.far", "app.blank", "app.Mail"] {
+        let mut f = opening_on_mail();
+        let window = open_app(&mut f, Some(app), false);
+        tick_compaction(&mut f.manager);
+        assert_eq!(workspace_of(&f, window.id), 0, "{app}");
+        assert_eq!(f.manager.model().focused(), Some(window.id), "{app}");
+        assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3], "{app}");
+    }
+
+    // The windowed layout; entering scroll mode later moves nothing.
+    let mut f = opening_on_mail();
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    let window = open_app(&mut f, Some("app.mail"), false);
+    assert_eq!(workspace_of(&f, window.id), 0);
+    assert_eq!(f.manager.model().focused(), Some(window.id));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(workspace_of(&f, window.id), 0);
+}
+
+#[test]
+fn open_on_workspace_leaves_a_dialog_with_its_parent() {
+    let mut f = opening_on_mail();
+    let dialog = open_app(&mut f, Some("app.mail"), true);
+    assert_eq!(workspace_of(&f, dialog.id), 0);
+    assert_eq!(f.manager.model().focused(), Some(dialog.id));
+    let late = open_app(&mut f, None, true);
+    name_app(&mut f, &late, "app.mail");
+    assert_eq!(workspace_of(&f, late.id), 0);
+}
+
+/// An app id that arrives after mapping places the window once, giving
+/// focus back; a later app id, setting or user move is final.
+#[test]
+fn open_on_workspace_places_a_late_app_id_once() {
+    for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+        let mut f = opening_on_mail();
+        f.manager.set_open_window_position(position);
+        let before = active_strip(&f);
+        let window = open_app(&mut f, None, false);
+        assert_eq!(f.manager.model().focused(), Some(window.id));
+        name_app(&mut f, &window, "app.mail");
+        assert_eq!(workspace_of(&f, window.id), 1, "{position:?}");
+        assert_eq!(active_strip(&f), before, "{position:?}");
+
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, window.id, 0));
+        for app in ["app.other", "app.mail", "", "app.mail"] {
+            name_app(&mut f, &window, app);
+            assert_eq!(workspace_of(&f, window.id), 0, "{app:?}");
+        }
+    }
+
+    // Moved by the user before the app id came.
+    let mut f = opening_on_mail();
+    let window = open_app(&mut f, None, false);
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, window.id, 2));
+    name_app(&mut f, &window, "app.mail");
+    assert_eq!(workspace_of(&f, window.id), 2);
+}
+
 /// Only scroll mode with dynamic workspaces keeps any, and turning it off
 /// compacts again without losing a window.
 #[test]

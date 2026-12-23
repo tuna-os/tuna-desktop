@@ -917,6 +917,9 @@
 #   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
 #                    last workspace-names entry, plus an empty one, live
 #                    in scroll mode (#2006)
+#   G-SCROLL-WS-OPEN open-on-workspace opens an app's window on its named
+#                    workspace without switching to it or taking focus
+#                    (#2006)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still

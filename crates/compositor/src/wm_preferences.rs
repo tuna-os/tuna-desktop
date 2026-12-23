@@ -22,6 +22,7 @@ use crate::wake::Wake;
 use crate::windows::LayoutMode;
 use gio::{glib, prelude::*};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -68,6 +69,7 @@ const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
 const KEY_KEEP_NAMED_WORKSPACES: &str = "keep-named-workspaces";
+const KEY_OPEN_ON_WORKSPACE: &str = "open-on-workspace";
 const KEY_SELECTION_BORDER_SIZE: &str = "selection-border-size";
 const KEY_SELECTION_BORDER_RADIUS: &str = "selection-border-radius";
 const KEY_FOCUS_RING_WIDTH: &str = "focus-ring-width";
@@ -254,6 +256,9 @@ pub(crate) struct RawStripSettings {
     pub(crate) insert_hint: Option<bool>,
     /// `keep-named-workspaces`; `None` when the schema lacks it.
     pub(crate) keep_named_workspaces: Option<bool>,
+    /// `open-on-workspace`, app id to workspace name; `None` when the
+    /// schema lacks it.
+    pub(crate) open_on_workspace: Option<HashMap<String, String>>,
     /// `default-column-width`; `None` when the schema lacks it.
     pub(crate) default_column_width: Option<f64>,
     /// `focus-follows-mouse-max-scroll`; `None` when the schema lacks it.
@@ -737,6 +742,8 @@ struct GioReader {
     strip_insert_hint: bool,
     /// Whether `strip` has `keep-named-workspaces` (a boolean).
     strip_keep_named: bool,
+    /// Whether `strip` has `open-on-workspace` (strings by string).
+    strip_open_on: bool,
     /// Whether `strip` has `default-column-width` (a double).
     strip_default_width: bool,
     /// Whether `strip` has `focus-follows-mouse-max-scroll` (a double).
@@ -961,6 +968,9 @@ impl GioReader {
         self.strip_keep_named = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_KEEP_NAMED_WORKSPACES, "b")]));
+        self.strip_open_on = self.strip.is_some()
+            && strip
+                .is_some_and(|schema| schema_matches(schema, &[(KEY_OPEN_ON_WORKSPACE, "a{ss}")]));
         self.strip_default_width = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_DEFAULT_COLUMN_WIDTH, "d")]));
@@ -1040,6 +1050,7 @@ impl GioReader {
             strip_presets: false,
             strip_insert_hint: false,
             strip_keep_named: false,
+            strip_open_on: false,
             strip_default_width: false,
             strip_hover_max_scroll: false,
             strip_animations: false,
@@ -1305,6 +1316,16 @@ impl NativeReader for GioReader {
                         strip
                             .value(KEY_KEEP_NAMED_WORKSPACES)
                             .get::<bool>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                open_on_workspace: if self.strip_open_on {
+                    Some(
+                        strip
+                            .value(KEY_OPEN_ON_WORKSPACE)
+                            .get::<HashMap<String, String>>()
                             .ok_or_else(error)?,
                     )
                 } else {
@@ -1826,7 +1847,7 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 32] = [
+        const CHANGES: [(&str, &str); 33] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_SELECTION_BORDER_SIZE, "14"),
             (KEY_SELECTION_BORDER_RADIUS, "0"),
@@ -1846,6 +1867,7 @@ mod tests {
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
             (KEY_INSERT_HINT, "false"),
             (KEY_KEEP_NAMED_WORKSPACES, "true"),
+            (KEY_OPEN_ON_WORKSPACE, "{'org.gnome.Geary': 'Mail'}"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
             (KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "0.25"),
             (KEY_OPEN_WINDOW_POSITION, "'left'"),
@@ -1907,6 +1929,10 @@ mod tests {
             before = after;
         }
         let last = before.unwrap();
+        assert_eq!(
+            last.open_on_workspace,
+            Some(HashMap::from([("org.gnome.Geary".into(), "Mail".into())]))
+        );
         // The selection's size and radius each read their own key.
         assert_eq!(
             last.selection_style
@@ -2011,6 +2037,14 @@ mod tests {
             first.strip.as_ref().and_then(|s| s.keep_named_workspaces),
             Some(false),
             "off by default"
+        );
+        assert_eq!(
+            first
+                .strip
+                .as_ref()
+                .and_then(|s| s.open_on_workspace.clone()),
+            Some(HashMap::new()),
+            "empty by default"
         );
         let mut change = |act: fn(&dyn NativeReader)| {
             let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
