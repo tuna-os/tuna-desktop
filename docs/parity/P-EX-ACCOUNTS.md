@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remains: the Settings Apps revocation row (tuna-os/ohio), an installed Flatpak and a real browser in a proof, and the upstream proposal to xdg-desktop-portal. Owner: project; tracked in [#1548](https://github.com/tuna-os/tuna-desktop/issues/1548)
+**Owner:** Remains: the Settings Apps revocation row, which belongs to tuna-os/ohio; a proof with an installed Flatpak, the real consent dialog and a real browser; and, after that proof, the upstream proposal to xdg-desktop-portal. Owner: project; the proof and the proposal are tracked in [#1549](https://github.com/tuna-os/tuna-desktop/issues/1549)
 
 **Tests:**
 
