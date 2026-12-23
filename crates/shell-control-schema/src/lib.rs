@@ -418,9 +418,16 @@ impl ProtocolVersion {
     /// `0.97` appends `CommandKind::FocusStripColumn`: a wheel step over the
     /// top bar moves between scroll mode's columns (#2010). Positional
     /// postcard peers must ship together.
+    /// `0.98` appends `AuthService::Passkey` and `AuthEvent::Passkey`: SSSD's
+    /// passkey on the lock screen through GDM, on web login's conversation
+    /// (#366). Positional postcard peers must ship together.
+    /// `0.99` appends `CommandKind::StripAction` and compositor-to-shell
+    /// `StripLayout`: focus, move and resize scroll-mode columns, and read
+    /// the column layout (#2014). Positional postcard peers must ship
+    /// together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 97,
+        minor: 99,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -886,6 +893,63 @@ pub enum CommandKind {
     /// read. Applied without effect elsewhere and past the strip's ends.
     /// Denied for 0 and while locked.
     FocusStripColumn { step: i32 },
+    /// Since 0.99: act on the focused column of the scroll-mode strip
+    /// (#2014). Denied while locked and with no focused column (always so
+    /// outside scroll mode). The effect shows in [`Message::StripLayout`].
+    StripAction { action: StripAction },
+}
+
+/// Since 0.99: what [`CommandKind::StripAction`] does, as niri's actions of
+/// the same names. Focus and moves stop at the strip's ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StripAction {
+    /// Focus the column to the left, on its window focused last.
+    FocusColumnLeft,
+    /// Focus the column to the right, on its window focused last.
+    FocusColumnRight,
+    /// Swap the focused column with the one to its left.
+    MoveColumnLeft,
+    /// Swap the focused column with the one to its right.
+    MoveColumnRight,
+    /// Make the focused column `width` logical pixels wide, clamped to what
+    /// Super+Minus and Super+Equal allow and to its windows' size limits.
+    SetColumnWidth { width: u32 },
+}
+
+/// Since 0.99: the active workspace's scroll-mode strip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripLayout {
+    /// The workspace the strip belongs to.
+    pub workspace: WorkspaceId,
+    /// Its columns, left to right.
+    pub columns: Vec<StripColumn>,
+    /// Index into `columns` of the one holding the focus, itself or through
+    /// a dialog of one of its windows.
+    pub focused_column: Option<u32>,
+}
+
+/// One column of a [`StripLayout`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripColumn {
+    /// Its windows, top to bottom.
+    pub windows: Vec<WindowId>,
+    /// Its width in logical pixels.
+    pub width: u32,
+}
+
+/// Most windows, and so most columns, a [`StripLayout`] carries.
+pub const MAX_STRIP_WINDOWS: usize = 4096;
+
+impl StripLayout {
+    /// Whether it is within [`MAX_STRIP_WINDOWS`], has no empty column and
+    /// `focused_column` names one of its columns.
+    pub fn is_valid(&self) -> bool {
+        self.columns.iter().all(|column| !column.windows.is_empty())
+            && self.columns.iter().map(|c| c.windows.len()).sum::<usize>() <= MAX_STRIP_WINDOWS
+            && self
+                .focused_column
+                .is_none_or(|index| (index as usize) < self.columns.len())
+    }
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -1396,6 +1460,11 @@ pub enum AuthService {
     /// GDM's `gdm-switchable-auth`), only in a session GDM started. It runs
     /// beside the password, as the fingerprint does.
     WebLogin,
+    /// Since 0.98: SSSD's passkey, offered by the conversation that
+    /// [`Self::WebLogin`] begins (GDM has one for all of SSSD's mechanisms).
+    /// It names the offer, its answer and the choice in Login Options; a
+    /// [`CommandKind::BeginVerification`] of it is refused.
+    Passkey,
 }
 
 /// Longest PAM prompt, message or answer text on the wire.
@@ -1443,6 +1512,26 @@ pub fn web_login_valid(button: Option<&str>, message: &str, url: &str, code: Opt
             .all(|text| text.len() <= MAX_WEB_LOGIN_LABEL_LEN)
 }
 
+/// Whether a passkey may be shown: every text within its bound, and the one
+/// the prompt starts with (the PIN's question, or without the key the
+/// instruction to insert it) not empty.
+pub fn passkey_valid(
+    key_connected: bool,
+    init_instruction: &str,
+    pin_prompt: &str,
+    touch_instruction: &str,
+) -> bool {
+    let first = if key_connected {
+        pin_prompt
+    } else {
+        init_instruction
+    };
+    !first.is_empty()
+        && [init_instruction, pin_prompt, touch_instruction]
+            .iter()
+            .all(|text| text.len() <= MAX_AUTH_TEXT_LEN)
+}
+
 /// Since 0.44: one step of an authentication conversation (GDM's
 /// UserVerifier signals). `Debug` leaves out [`Self::WebLogin`]'s texts.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1488,6 +1577,21 @@ pub enum AuthEvent {
         url: String,
         code: Option<String>,
     },
+    /// Since 0.98: a passkey is offered, on web login's request. Without the
+    /// key (`key_connected` false) there is only `init_instruction` to show
+    /// and nothing to answer. With it `pin_prompt` asks for the PIN, which
+    /// goes back once with [`CommandKind::AnswerQuery`] of
+    /// [`AuthService::Passkey`]; then `touch_instruction` stands until the
+    /// result. `pin_attempts` is how many tries are left, 0 when unknown.
+    /// Always [`passkey_valid`].
+    Passkey {
+        sequence: u32,
+        key_connected: bool,
+        init_instruction: String,
+        pin_prompt: String,
+        pin_attempts: u32,
+        touch_instruction: String,
+    },
 }
 
 /// The derived form, but a web login's texts are the login: they never
@@ -1525,6 +1629,15 @@ impl std::fmt::Debug for AuthEvent {
             Self::WebLogin { sequence, .. } => f
                 .debug_struct("WebLogin")
                 .field("sequence", sequence)
+                .finish_non_exhaustive(),
+            Self::Passkey {
+                sequence,
+                key_connected,
+                ..
+            } => f
+                .debug_struct("Passkey")
+                .field("sequence", sequence)
+                .field("key_connected", key_connected)
                 .finish_non_exhaustive(),
         }
     }
@@ -2318,6 +2431,11 @@ pub enum Message {
     /// One read before the result of a later `SetInputSource` is overtaken
     /// by that command.
     InputSourceChanged { index: u32 },
+    /// Since 0.99: the scroll-mode strip's columns, whole on every change
+    /// and in each handshake while there is one (#2014). `None` outside
+    /// scroll mode, while locked, and past [`MAX_STRIP_WINDOWS`]. Sent only
+    /// to peers advertising minor >= 99.
+    StripLayout { layout: Option<StripLayout> },
 }
 
 /// [`StripView`] positions are fractions of the strip times this.
@@ -3672,8 +3790,30 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 postcard::Error::DeserializeBadEncoding,
             ));
         }
+        Message::AuthEvent {
+            event:
+                AuthEvent::Passkey {
+                    key_connected,
+                    init_instruction,
+                    pin_prompt,
+                    touch_instruction,
+                    ..
+                },
+            ..
+        } if !passkey_valid(
+            *key_connected,
+            init_instruction,
+            pin_prompt,
+            touch_instruction,
+        ) =>
+        {
+            return Err(DecodeError::Malformed(
+                postcard::Error::DeserializeBadEncoding,
+            ));
+        }
         Message::AuthEvent { event, .. } => {
             let text = match event {
+                AuthEvent::Passkey { pin_prompt, .. } => pin_prompt.as_str(),
                 AuthEvent::WebLogin { message, .. } => message.as_str(),
                 AuthEvent::ChoiceQuery { prompt, .. } => prompt.as_str(),
                 AuthEvent::Info { text } | AuthEvent::Problem { text } => text.as_str(),
@@ -3756,6 +3896,13 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
         }
         Message::DockOverlap { output, .. } | Message::DockPressure { output } => {
             check_title(output)?
+        }
+        Message::StripLayout { layout } => {
+            if layout.as_ref().is_some_and(|layout| !layout.is_valid()) {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
         }
         Message::ClipboardHistory { current, items } => {
             if items.len() > MAX_CLIP_ITEMS {
@@ -4202,11 +4349,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_97() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 97));
-        // A 0.96 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 96).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_99() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 99));
+        // A 0.98 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 100).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5576,6 +5723,8 @@ mod auth_conversation_wire_tests {
         assert_eq!(index(AuthService::Smartcard), 2);
         // 0.92 appends web login.
         assert_eq!(index(AuthService::WebLogin), 3);
+        // 0.98 appends the passkey.
+        assert_eq!(index(AuthService::Passkey), 4);
     }
 
     #[test]
@@ -5800,6 +5949,62 @@ mod auth_conversation_wire_tests {
             Some(&label[1..]),
         );
         assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
+    }
+
+    fn passkey(key_connected: bool, texts: [&str; 3]) -> Message {
+        let [init_instruction, pin_prompt, touch_instruction] = texts.map(str::to_owned);
+        Message::AuthEvent {
+            request: 9,
+            service: AuthService::Passkey,
+            event: AuthEvent::Passkey {
+                sequence: 2,
+                key_connected,
+                init_instruction,
+                pin_prompt,
+                pin_attempts: 3,
+                touch_instruction,
+            },
+        }
+    }
+
+    #[test]
+    fn passkeys_are_appended_and_round_trip() {
+        let index = |message: &Message| {
+            let Message::AuthEvent { event, .. } = message else {
+                unreachable!()
+            };
+            let mut buffer = [0_u8; 256];
+            postcard::to_slice(event, &mut buffer).unwrap()[0]
+        };
+        // 0.98 sits after 0.92's web login.
+        let web = web_login(None, "", "http://a", None);
+        for connected in [false, true] {
+            let message = passkey(connected, ["Insert it", "PIN", "Touch it"]);
+            assert_eq!(index(&message), index(&web) + 1);
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn passkeys_out_of_bounds_are_refused_on_decode() {
+        let text = "x".repeat(MAX_AUTH_TEXT_LEN + 1);
+        for (what, message) in [
+            ("instruction", passkey(false, [&text, "PIN", "t"])),
+            ("prompt", passkey(true, ["i", &text, "t"])),
+            ("touch", passkey(true, ["i", "PIN", &text])),
+            // Whatever the prompt would show first must be there.
+            ("no instruction", passkey(false, ["", "PIN", "t"])),
+            ("no prompt", passkey(true, ["i", "", "t"])),
+        ] {
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
+        for fits in [
+            passkey(true, [&text[1..]; 3]),
+            passkey(false, ["i", "", ""]),
+            passkey(true, ["", "PIN", ""]),
+        ] {
+            assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
+        }
     }
 
     #[test]
@@ -7144,6 +7349,86 @@ mod mosaic_float_wire_tests {
             },
         };
         assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+    }
+}
+
+#[cfg(test)]
+mod strip_wire_tests {
+    use super::*;
+
+    fn layout(columns: Vec<StripColumn>, focused_column: Option<u32>) -> Message {
+        Message::StripLayout {
+            layout: Some(StripLayout {
+                workspace: 1,
+                columns,
+                focused_column,
+            }),
+        }
+    }
+
+    fn column(windows: Vec<WindowId>) -> StripColumn {
+        StripColumn {
+            windows,
+            width: 616,
+        }
+    }
+
+    #[test]
+    fn strip_actions_and_layout_are_appended_and_round_trip() {
+        let command = |action| Message::Command {
+            id: 1,
+            kind: CommandKind::StripAction { action },
+        };
+        // Body: the message tag, the id, then the command's tag.
+        let last = encode_frame(&Message::Command {
+            id: 1,
+            kind: CommandKind::FocusStripColumn { step: 1 },
+        })[6];
+        for (tag, action) in [
+            StripAction::FocusColumnLeft,
+            StripAction::FocusColumnRight,
+            StripAction::MoveColumnLeft,
+            StripAction::MoveColumnRight,
+            StripAction::SetColumnWidth { width: 800 },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame = encode_frame(&command(action));
+            assert_eq!(frame[6..8], [last + 1, tag as u8]);
+            assert_eq!(decode_frame(&frame).unwrap(), command(action));
+        }
+
+        // StripLayout directly follows 0.96's InputSourceChanged.
+        let last = encode_frame(&Message::InputSourceChanged { index: 0 })[4];
+        for message in [
+            Message::StripLayout { layout: None },
+            layout(Vec::new(), None),
+            layout(vec![column(vec![3, 9]), column(vec![4])], Some(1)),
+        ] {
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], last + 1);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn strip_layouts_out_of_bounds_are_refused_on_decode() {
+        let most = layout(vec![column(vec![1; MAX_STRIP_WINDOWS])], Some(0));
+        assert_eq!(decode_frame(&encode_frame(&most)).unwrap(), most);
+        for (what, message) in [
+            (
+                "windows",
+                layout(
+                    vec![column(vec![1; MAX_STRIP_WINDOWS]), column(vec![2])],
+                    None,
+                ),
+            ),
+            ("empty column", layout(vec![column(Vec::new())], None)),
+            ("focus", layout(vec![column(vec![1])], Some(1))),
+        ] {
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
     }
 }
 

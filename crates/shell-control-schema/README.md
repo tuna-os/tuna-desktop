@@ -251,6 +251,22 @@ before decoding.
   >=97) focuses the column to the right (positive `step`) or left (negative) of
   the focused one in scroll mode, for a wheel over the top bar. Only the sign
   is read; 0 is denied, and so is any step while locked (#2010).
+- Lock-screen passkey (0.98): `AuthService::Passkey` and `AuthEvent::Passkey
+  { sequence, key_connected, init_instruction, pin_prompt, pin_attempts,
+  touch_instruction }` (both appended, peers >=98) offer SSSD's passkey on the
+  conversation `WebLogin` begins; `BeginVerification` of `Passkey` is refused.
+  `AnswerQuery` of `Passkey` carries the PIN once, only when `key_connected`;
+  an answer to the passkey or to the web login of the same request uses up
+  both. `passkey_valid` bounds its texts. SSSD's challenge, kerberos value and
+  mechanism id stay in the compositor (#366).
+- Scroll-mode strip (0.99): `CommandKind::StripAction { action: StripAction }`
+  focuses or moves the focused column left or right, or sets its width in
+  logical pixels (`FocusColumnLeft`, `FocusColumnRight`, `MoveColumnLeft`,
+  `MoveColumnRight`, `SetColumnWidth { width }`); it is denied while locked and
+  with no focused column. `Message::StripLayout { layout }` (peers >=99) sends
+  the active workspace's columns, left to right, with their windows, width and
+  which one is focused, on every change; `None` outside scroll mode and while
+  locked. `StripLayout::is_valid` bounds it (`MAX_STRIP_WINDOWS`) (#2014).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
