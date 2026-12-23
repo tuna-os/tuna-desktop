@@ -8,12 +8,20 @@ InsertedDevicePolicy to `block` when org.gnome.ScreenSaver turns active and
 back to `apply-policy` when it ends. The VM layer installs usbguard without
 enabling it; this gate alone runs it.
 
-QEMU hotplugs a real USB storage device three times:
+While org.gnome.SessionManager's SessionIsLocked is true the plugin then
+authorizes a blocked device that is only a keyboard, mouse or hub
+(`usbguard_in_lockscreen_level`).
+
+QEMU hotplugs a real USB storage device four times, and a keyboard once:
 
 - usb-protection off, session locked: USBGuard admits it (the control: the
   daemon, not the lock, would otherwise explain a block);
 - usb-protection on, session locked: InsertedDevicePolicy is `block`, and the
-  kernel holds the device unauthorized with no interface. Unlocking restores
+  kernel holds the device unauthorized with no interface;
+- still locked, with that disk gone: a USB keyboard is admitted under the same
+  `block` policy. No key is sent through it, and it is unplugged before the
+  unlock, so the tour's own keyboard gets the input that follows;
+- still locked, a disk again: refused again. Unlocking restores
   `apply-policy` and does not admit that device;
 - plugged in again, unlocked: admitted.
 
@@ -23,7 +31,9 @@ hotplug, the plugin is restarted once and that step tried again; the gate's
 detail says so. No later step is retried.
 
 Everything is read from USBGuard and the kernel's sysfs, never from the
-settings alone. USBGuard is stopped, and the guest restored, on every path.
+settings alone. USBGuard is stopped, and the guest restored, on every path;
+that includes closing the critical notification gsd posts about a device
+plugged in while locked.
 """
 import json
 import os
@@ -50,7 +60,7 @@ POLL = 0.3
 START_TIMEOUT = 90
 ALLOW_RULE = 'allow id *:* label "GNOME_SETTINGS_DAEMON_RULE"'
 STEPS = ("off-locked-plugged", "on-unlocked", "on-locked", "on-locked-plugged",
-         "on-after-unlock", "on-unlocked-plugged")
+         "on-locked-keyboard", "on-locked-replugged", "on-after-unlock", "on-unlocked-plugged")
 
 
 def sample(value, step, serial, elapsed):
@@ -67,6 +77,7 @@ def sample(value, step, serial, elapsed):
             "parameter": value["parameter"], "allow_rule": any(ALLOW_RULE in rule for rule in value["rules"]),
             "locked": value["locked"] is True and value["screensaver_active"] is True,
             "unlocked": value["locked"] is False and value["screensaver_active"] is False,
+            "session_is_locked": value["session_is_locked"],
             "power_save_mode": value["power_save_mode"],
             "stick": sticks[0] if len(sticks) == 1 else None, "decision": decision}
 
@@ -140,12 +151,25 @@ def problems(report):
             "with usb-protection on and unlocked, the policy was not apply-policy with gsd's allow rule")
     require("on-locked", lambda value: on(value) and value["locked"] and value["parameter"] == "block",
             "InsertedDevicePolicy never became block on the locked session")
-    decided = [index for index, value in enumerate(steps["on-locked-plugged"]) if refused(value)]
-    held = steps["on-locked-plugged"][decided[0]:] if decided else []
-    if len(held) < 2 or not all(value["locked"] and value["parameter"] == "block" and refused(value)
-                                for value in held):
-        found.append("a device plugged in while locked did not stay blocked "
-                     f"({describe(last['on-locked-plugged'])})")
+
+    def require_held(step, what):
+        decided = [index for index, value in enumerate(steps[step]) if refused(value)]
+        held = steps[step][decided[0]:] if decided else []
+        if len(held) < 2 or not all(value["locked"] and value["parameter"] == "block" and refused(value)
+                                    for value in held):
+            found.append(f"{what} did not stay blocked ({describe(last[step])})")
+        return held
+    held = require_held("on-locked-plugged", "a device plugged in while locked")
+    require("on-locked-keyboard",
+            lambda value: (on(value) and value["locked"] and value["session_is_locked"]
+                           and value["parameter"] == "block" and admitted(value)),
+            "a keyboard plugged in while locked was not admitted under the block policy")
+    held += require_held("on-locked-replugged", "a device plugged in while locked after the keyboard")
+    locked = held + [last[step] for step in ("off-locked-plugged", "on-locked", "on-locked-keyboard") if last[step]]
+    if not all(value["session_is_locked"] for value in locked):
+        found.append("the session manager's SessionIsLocked was not true on the locked session")
+    require("on-after-unlock", lambda value: not value["session_is_locked"],
+            "the session manager's SessionIsLocked was not false after the unlock")
     require("on-after-unlock", lambda value: value["unlocked"] and value["parameter"] == "apply-policy",
             "InsertedDevicePolicy never returned to apply-policy after the unlock")
     require("on-after-unlock", refused, "the device blocked while locked was authorized by the unlock alone")
@@ -243,6 +267,13 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
         plugged.append(f"dev-{node}")
         return serial
 
+    def plug_keyboard():
+        """Hotplug one USB keyboard; returns the serial that names it."""
+        serial, device = "TUNAUSBKBD1", "dev-tuna-usbguard-keyboard"
+        qmp.cmd("device_add", driver="usb-kbd", id=device, bus=bus, serial=serial)
+        plugged.append(device)
+        return serial
+
     def unplug(serial):
         qmp.cmd("device_del", id=plugged[-1])
         plugged.pop()
@@ -253,6 +284,18 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
         agent.run("lock-session")
         if not until(step, lambda value: value["locked"], LOCK_TIMEOUT):
             raise RuntimeError("loginctl lock-session never activated the screen saver")
+        # It follows logind's LockedHint, so it can trail the screen saver.
+        # problems() judges a value that never came.
+        until(step, lambda value: value["session_is_locked"], LOCK_TIMEOUT)
+
+    def hold_refused(step, serial):
+        if until(step, refused, DEVICE_TIMEOUT, serial):
+            deadline = time.monotonic() + HOLD
+            while True:
+                time.sleep(POLL)
+                observe(step, serial)
+                if time.monotonic() >= deadline:
+                    break
 
     def drive():
         # The control: the same daemon, lock and device with the setting off.
@@ -280,15 +323,17 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
         if not until("on-locked", lambda value: value["parameter"] == "block", POLICY_TIMEOUT):
             return
         serial = plug()
-        if until("on-locked-plugged", refused, DEVICE_TIMEOUT, serial):
-            deadline = time.monotonic() + HOLD
-            while True:
-                time.sleep(POLL)
-                observe("on-locked-plugged", serial)
-                if time.monotonic() >= deadline:
-                    break
+        hold_refused("on-locked-plugged", serial)
+        unplug(serial)
+        keyboard = plug_keyboard()
+        until("on-locked-keyboard", admitted, DEVICE_TIMEOUT, keyboard)
+        unplug(keyboard)
+        serial = plug()
+        hold_refused("on-locked-replugged", serial)
         agent.run("unlock-session")
-        until("on-after-unlock", lambda value: value["unlocked"] and value["parameter"] == "apply-policy",
+        until("on-after-unlock",
+              lambda value: (value["unlocked"] and value["parameter"] == "apply-policy"
+                             and not value["session_is_locked"]),
               LOCK_TIMEOUT + POLICY_TIMEOUT, serial)
         unplug(serial)
         serial = plug()
@@ -347,7 +392,8 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
         record(GATE, True,
                f"{report['start']['version']}, absent from the shipped image and started for this gate: with "
                "usb-protection off a USB disk plugged in while locked is admitted; at level lockscreen the lock "
-               "sets InsertedDevicePolicy to block and a disk plugged in stays unauthorized with no interface; "
+               "sets InsertedDevicePolicy to block and a disk plugged in stays unauthorized with no interface, "
+               "while SessionIsLocked is true and a USB keyboard plugged in is admitted; "
                "the unlock restores apply-policy without admitting it, and plugging in again does "
                "(lifecycle/usb-protection.json)" + note)
 

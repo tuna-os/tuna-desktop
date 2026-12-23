@@ -186,7 +186,7 @@ and plugins stop with the session, and starts
 `gnome-session-x11-services-ready.target` when Xwayland is up, as GNOME Shell
 51 does. The compositor serves the `org.gnome.SessionManager` subset the
 plugins and the shell's power menu use (`InhibitedActions`, `SessionIsActive`,
-`Inhibit`, `Uninhibit`, `IsInhibited`, `GetInhibitors`, `Suspend`, and
+`SessionIsLocked`, `Inhibit`, `Uninhibit`, `IsInhibited`, `GetInhibitors`, `Suspend`, and
 `Shutdown`, `Reboot` and `Logout`, which open the shell's
 `org.gnome.SessionManager.EndSessionDialog` and carry its confirmation out);
 idle inhibitors also hold off Tuna's idle lock.
