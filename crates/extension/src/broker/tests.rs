@@ -849,10 +849,15 @@ fn welcome_names_every_feature() {
         panic!("no welcome");
     };
     let json = serde_json::to_value(&event).unwrap();
-    assert_eq!(
-        json["features"],
-        serde_json::json!(["menu-item-kinds", "tone", "system-status"])
-    );
+    assert_eq!(json["features"], serde_json::json!(FEATURES));
+    for feature in [
+        "notification-actions",
+        "menu-item-kinds",
+        "system-status",
+        "tone",
+    ] {
+        assert!(FEATURES.contains(&feature), "{feature}");
+    }
 }
 
 #[test]

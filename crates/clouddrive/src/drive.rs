@@ -30,7 +30,10 @@ pub enum ItemState {
     Syncing,
     /// The local content is the remote's.
     Synced,
-    /// The last sync failed for a reason other than being offline.
+    /// Has no bytes to download and opens only in the browser.
+    WebOnly,
+    /// The last sync failed for a reason other than being offline, or a local
+    /// file is in the place of a web-only item.
     Error,
 }
 
@@ -62,6 +65,8 @@ pub enum DriveError {
     Held,
     /// The storage service has no web page for the file.
     NoWebUrl,
+    /// The item has no bytes and opens only in the browser.
+    WebOnly,
     Local(io::Error),
     Engine(EngineError),
 }
@@ -74,6 +79,7 @@ impl fmt::Display for DriveError {
             Self::Unsynced => f.write_str("the file has changes that are not synced"),
             Self::Held => f.write_str("the local file may belong to another account"),
             Self::NoWebUrl => f.write_str("the file has no web address"),
+            Self::WebOnly => EngineError::WebOnly.fmt(f),
             Self::Local(error) => write!(f, "local file: {error}"),
             Self::Engine(error) => error.fmt(f),
         }
@@ -92,6 +98,7 @@ impl From<EngineError> for DriveError {
     fn from(error: EngineError) -> Self {
         match error {
             EngineError::NotFound => Self::NotFound,
+            EngineError::WebOnly => Self::WebOnly,
             EngineError::Local(error) => Self::Local(error),
             error => Self::Engine(error),
         }
@@ -125,6 +132,8 @@ struct Record {
     pinned: bool,
     /// The remote revision last seen.
     remote: Option<Revision>,
+    /// The remote has the item but no bytes for it, so also no revision.
+    web_only: bool,
     base: Option<Base>,
     /// A conflict copy of a file of this account, still to be uploaded. With
     /// neither this nor a base, a local file is of unknown origin.
@@ -138,6 +147,8 @@ impl Record {
     fn state(&self, local: io::Result<Option<Digest>>) -> ItemState {
         match (&self.activity, local) {
             (Activity::Transferring, _) => ItemState::Syncing,
+            (_, Ok(None)) if self.web_only => ItemState::WebOnly,
+            (_, Ok(Some(_))) if self.web_only => ItemState::Error,
             (Activity::Failed, _) | (_, Err(_)) => ItemState::Error,
             (Activity::Idle, Ok(None)) => ItemState::OnlineOnly,
             (Activity::Idle, Ok(Some(digest))) => match &self.base {
@@ -424,10 +435,12 @@ impl Drive {
                 Some(base) if base.digest == local => base.revision.clone(),
                 _ => return Err(DriveError::Unsynced),
             };
-            match self.engine.revision(path.as_str()) {
-                Ok(revision) if revision == synced => {}
-                Ok(_) | Err(EngineError::NotFound) => return Err(DriveError::Unsynced),
-                Err(error) => return Err(error.into()),
+            match self.remote_revision(path) {
+                Ok(Some(revision)) if revision == synced => {}
+                refused => {
+                    self.report(path, sink);
+                    return Err(refused.err().unwrap_or(DriveError::Unsynced));
+                }
             }
             if !self.remove(path, &local, sink)? {
                 self.report(path, sink);
@@ -549,9 +562,18 @@ impl Drive {
                         listing.folders.insert(path.clone());
                         folders.push((Some(path), depth + 1));
                     }
+                    ItemKind::WebOnly => {
+                        self.mark_web_only(&path);
+                        self.report(&path, sink);
+                        listing.files.insert(path);
+                    }
                     ItemKind::File(revision) => {
-                        lock(&self.records).entry(path.clone()).or_default().remote =
-                            Some(revision);
+                        {
+                            let mut records = lock(&self.records);
+                            let record = records.entry(path.clone()).or_default();
+                            record.remote = Some(revision);
+                            record.web_only = false;
+                        }
                         self.report(&path, sink);
                         listing.files.insert(path);
                     }
@@ -559,6 +581,35 @@ impl Drive {
             }
         }
         Ok(listing)
+    }
+
+    fn mark_web_only(&self, path: &RelPath) {
+        let mut records = lock(&self.records);
+        let record = records.entry(path.clone()).or_default();
+        record.web_only = true;
+        record.remote = None;
+    }
+
+    /// Asks for the current revision, `None` if the remote has no such file,
+    /// and notes whether the item is web-only.
+    fn remote_revision(&self, path: &RelPath) -> Result<Option<Revision>, DriveError> {
+        let revision = match self.engine.revision(path.as_str()) {
+            Ok(revision) => Some(revision),
+            Err(EngineError::NotFound) => None,
+            Err(error) => {
+                if matches!(error, EngineError::WebOnly) {
+                    self.mark_web_only(path);
+                }
+                return Err(error.into());
+            }
+        };
+        if let Some(record) = lock(&self.records).get_mut(path) {
+            if std::mem::take(&mut record.web_only) {
+                // The mark had cleared it.
+                record.remote = revision.clone();
+            }
+        }
+        Ok(revision)
     }
 
     /// Brings one file in step and reports its state. `fetch` downloads a
@@ -575,12 +626,29 @@ impl Drive {
                 break;
             }
         }
+        if matches!(result, Err(DriveError::WebOnly)) {
+            // The fetch or the upload may have been the first to tell.
+            self.mark_web_only(path);
+            if matches!(self.tree.digest(path), Ok(None)) {
+                if let Some(record) = lock(&self.records).get_mut(path) {
+                    record.copy = false;
+                }
+                if !fetch {
+                    // Nothing was asked for, and there is nothing to transfer.
+                    result = Ok(());
+                }
+            }
+        }
         if let Some(record) = lock(&self.records).get_mut(path) {
             record.activity = match &result {
-                // Neither is the file's fault: it stays what it was.
-                Ok(()) | Err(DriveError::Held | DriveError::Engine(EngineError::Offline)) => {
-                    Activity::Idle
-                }
+                // None is the file's fault: it stays what it was. A web-only
+                // item has its own state.
+                Ok(())
+                | Err(
+                    DriveError::Held
+                    | DriveError::WebOnly
+                    | DriveError::Engine(EngineError::Offline),
+                ) => Activity::Idle,
                 Err(_) => Activity::Failed,
             };
         }
@@ -590,11 +658,7 @@ impl Drive {
 
     fn sync_once(&self, path: &RelPath, fetch: bool, sink: Sink) -> Result<(), DriveError> {
         let local = self.tree.digest(path)?;
-        let remote = match self.engine.revision(path.as_str()) {
-            Ok(revision) => Some(revision),
-            Err(EngineError::NotFound) => None,
-            Err(error) => return Err(error.into()),
-        };
+        let remote = self.remote_revision(path)?;
         let (pinned, base) = match lock(&self.records).get(path) {
             Some(record) => (
                 record.pinned,

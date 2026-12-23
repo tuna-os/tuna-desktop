@@ -98,6 +98,7 @@ use wayland_protocols::xdg::shell::server::xdg_toplevel;
 use crate::{
     popup::SurfacePlacement,
     state::{StateModel, WindowUpdate},
+    window_rules::WindowRules,
     xdg_session::{ToplevelState, WindowState},
     State, WindowRequest,
 };
@@ -1197,6 +1198,9 @@ pub struct WindowManager {
     keymap_generation: u64,
     /// Built-in source changes are deferred until runtime releases old-map aids.
     input_source_switches: Vec<bool>,
+    /// The locked layout the shell knows of: the one it last set, a keymap
+    /// reload kept, or [`Self::take_input_source_change`] reported.
+    shell_layout: u32,
     /// Session window-management mode (scrollable-tiling spec).
     /// Gnome by default; Super+Shift+T switches the whole session.
     mode: SessionMode,
@@ -1253,6 +1257,11 @@ pub struct WindowManager {
     kept_workspaces: u32,
     /// Width of columns opened from now on; 0 lets the window choose.
     strip_default_width: f64,
+    /// Per-app rules for columns opened from now on (#2007).
+    window_rules: WindowRules,
+    /// Windows mapped before their first commit, whose app id and title
+    /// may still be on their way ([`Self::settle_window_rule`]).
+    uncommitted: HashSet<u64>,
     /// Farthest pointer focus may scroll the view, as a fraction of the
     /// work-area width.
     strip_hover_max_scroll: f64,
@@ -1690,6 +1699,8 @@ impl WindowManager {
             strip_keys: StripKeys::default(),
             kept_workspaces: 0,
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
+            window_rules: WindowRules::default(),
+            uncommitted: HashSet::new(),
             strip_hover_max_scroll: 0.0,
             center_focused_column: CenterFocusedColumn::default(),
             focus_indicator: FocusIndicator::default(),
@@ -1714,6 +1725,7 @@ impl WindowManager {
             a11y_shadow: Default::default(),
             keymap_generation: 1,
             input_source_switches: Vec::new(),
+            shell_layout: 0,
             overview_open: false,
             pre_overview_focus: None,
             overview_activated: None,
@@ -3269,7 +3281,9 @@ impl WindowManager {
         let unlock_refocus = std::mem::take(&mut self.unlock_pointer_refocus) && !grabbed;
         if popup_refocus {
             self.restore_keyboard_owner(state);
+            state.owe_panel_leave(std::time::Instant::now());
         }
+        state.send_panel_leaves(std::time::Instant::now());
         // The grab (or the lock) held pointer focus wherever the pointer
         // went: re-deliver it where the pointer is now, so the surface it
         // left hears the leave (a panel button drops its hover).
@@ -3286,9 +3300,17 @@ impl WindowManager {
                 Some(id) => {
                     seen.push(id);
                     self.sync_title(state, id, surface);
+                    if self.uncommitted.contains(&id) && crate::xdg_session::has_committed(&wl) {
+                        self.uncommitted.remove(&id);
+                        self.settle_window_rule(state, id);
+                    }
                 }
                 None => {
-                    seen.push(self.map(state, surface));
+                    let id = self.map(state, surface);
+                    if !crate::xdg_session::has_committed(&wl) {
+                        self.uncommitted.insert(id);
+                    }
+                    seen.push(id);
                 }
             }
         }
@@ -4689,6 +4711,7 @@ impl WindowManager {
     /// to the topmost remaining window, if any. In scroll mode the
     /// remaining columns close ranks behind it.
     fn unmap(&mut self, state: &mut State, id: u64) {
+        self.uncommitted.remove(&id);
         // Its window session keeps the window's last state (Mutter
         // records it when the window is unmanaged).
         if let Some(surface) = self
@@ -9339,12 +9362,30 @@ impl WindowManager {
 
     /// The width a column opening now starts with.
     fn new_column_width(&self) -> ColumnWidth {
-        let chosen_by_client = self.strip_default_width <= 0.0;
+        Self::opening_width(self.strip_default_width)
+    }
+
+    /// The width a column opening now for `id` starts with: its window
+    /// rule's, else the default.
+    fn new_column_width_for(&self, id: u64) -> ColumnWidth {
+        self.model
+            .window(id)
+            .and_then(|entry| {
+                self.window_rules
+                    .default_column_width(entry.app_id.as_deref(), &entry.title)
+            })
+            .map_or_else(|| self.new_column_width(), Self::opening_width)
+    }
+
+    /// `width` as `default-column-width` is written: a work-area fraction,
+    /// or 0 for the window's own choice.
+    fn opening_width(width: f64) -> ColumnWidth {
+        let chosen_by_client = width <= 0.0;
         ColumnWidth {
             proportion: if chosen_by_client {
                 Self::STRIP_DEFAULT_PROPORTION
             } else {
-                self.strip_default_width
+                width
             },
             awaits_client: chosen_by_client,
             preset: None,
@@ -9373,12 +9414,45 @@ impl WindowManager {
             .strip_widths
             .get(&column)
             .copied()
-            .unwrap_or_else(|| self.new_column_width());
+            .unwrap_or_else(|| self.new_column_width_for(id));
         if let Some(own) = own.filter(|_| width.awaits_client) {
             width.fixed = Some(self.fit_client_width(state, own));
             width.awaits_client = false;
         }
         self.strip_widths.insert(column, width);
+    }
+
+    /// `id` was mapped before its first commit, which it has now made: its
+    /// app id and title are the ones it opens with, so its window rule is
+    /// looked up again. A column it shares, or one already given another
+    /// width, keeps its width.
+    fn settle_window_rule(&mut self, state: &mut State, id: u64) {
+        let Some(column) = self.windows.get(&id).map(|window| window.strip_column) else {
+            return;
+        };
+        let shared = self
+            .windows
+            .iter()
+            .any(|(other, window)| *other != id && window.strip_column == column);
+        let width = self.new_column_width_for(id);
+        match self.strip_widths.get_mut(&column) {
+            Some(current)
+                if !shared
+                    && *current != width
+                    && current.preset.is_none()
+                    && current.fixed.is_none()
+                    && !current.full =>
+            {
+                *current = width;
+            }
+            _ => return,
+        }
+        // First shown at this width, not springing to it.
+        self.column_animations.remove(&id);
+        if self.mode == SessionMode::Scroll {
+            self.follow_focus(state);
+            self.relayout_strip(state);
+        }
     }
 
     /// A width a window chose for its column, at most the work area's
@@ -9457,7 +9531,7 @@ impl WindowManager {
             .get(&id)
             .and_then(|window| self.strip_widths.get(&window.strip_column))
             .copied()
-            .unwrap_or_else(|| self.new_column_width())
+            .unwrap_or_else(|| self.new_column_width_for(id))
     }
 
     /// A client's xdg (or ICCCM) minimum and maximum window size; zero
@@ -9827,7 +9901,7 @@ impl WindowManager {
                 Self::strip_width(
                     work.size.w,
                     self.strip_gap,
-                    self.strip_proportion(self.new_column_width()),
+                    self.strip_proportion(self.new_column_width_for(id)),
                 ),
                 (work.size.h - 2 * self.strip_gap).max(1),
             )
@@ -10182,6 +10256,12 @@ impl WindowManager {
         } else {
             Self::STRIP_DEFAULT_PROPORTION
         };
+    }
+
+    /// Apply `org.tuna.shell.strip window-rules`. Columns already in the
+    /// strip keep their widths.
+    pub fn set_window_rules(&mut self, rules: WindowRules) {
+        self.window_rules = rules;
     }
 
     /// Apply `org.tuna.shell.strip focus-follows-mouse-max-scroll`: how
@@ -13470,6 +13550,10 @@ impl WindowManager {
             options: (!settings.xkb_options.is_empty()).then(|| settings.xkb_options.clone()),
             ..XkbConfig::default()
         };
+        // A toggle the shell has not heard of stays to be reported.
+        let toggled = self
+            .locked_layout(state)
+            .is_some_and(|(locked, _)| locked != self.shell_layout);
         // Num Lock, Caps Lock and the active input source survive the new
         // keymap, as mutter keeps them; the shell's input-source manager
         // relies on the layout staying put (#346).
@@ -13496,6 +13580,11 @@ impl WindowManager {
             );
         } else {
             self.keymap_generation = self.keymap_generation.wrapping_add(1);
+            if !toggled {
+                if let Some((locked, _)) = self.locked_layout(state) {
+                    self.shell_layout = locked;
+                }
+            }
         }
         self.apply_keyboard_repeat(settings);
     }
@@ -13540,6 +13629,47 @@ impl WindowManager {
                 }
             });
         }
+    }
+
+    /// The seat keymap's locked layout and how many layouts it has. Locked,
+    /// not effective: a group held or latched for a moment does not count.
+    fn locked_layout(&self, state: &mut State) -> Option<(u32, u32)> {
+        let keyboard = self.keyboard.clone()?;
+        keyboard.with_xkb_state(state, |context| {
+            let xkb = context.xkb().lock().ok()?;
+            Some((xkb.locked_layout().0, xkb.layouts().count() as u32))
+        })
+    }
+
+    /// Whether [`Self::set_input_source`] would lock another layout.
+    pub fn input_source_differs(&self, state: &mut State, index: u32) -> bool {
+        self.locked_layout(state)
+            .is_some_and(|(locked, layouts)| index < layouts && index != locked)
+    }
+
+    /// Lock layout `index`, as the shell's `SetInputSource` asks. One the
+    /// keymap does not have changes nothing.
+    pub fn set_input_source(&mut self, state: &mut State, index: u32) {
+        let Some((_, layouts)) = self.locked_layout(state) else {
+            return;
+        };
+        if index >= layouts {
+            return;
+        }
+        if let Some(keyboard) = self.keyboard.clone() {
+            keyboard.with_xkb_state(state, |mut context| {
+                context.set_layout(smithay::input::keyboard::Layout(index));
+            });
+        }
+        self.shell_layout = index;
+    }
+
+    /// The locked layout, once, when something other than a shell command
+    /// or a keymap reload changed it: an XKB group toggle such as
+    /// `grp:caps_toggle`, or the built-in Super+Space.
+    pub fn take_input_source_change(&mut self, state: &mut State) -> Option<u32> {
+        let (locked, _) = self.locked_layout(state)?;
+        (std::mem::replace(&mut self.shell_layout, locked) != locked).then_some(locked)
     }
 
     /// Whether a shell has taken GNOME's window-manager keys
