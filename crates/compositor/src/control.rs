@@ -4303,12 +4303,15 @@ mod auth_origin_tests {
         (dir, hub, StateModel::new())
     }
     pub(super) fn connect(hub: &mut ControlHub, model: &mut StateModel) -> ControlConn {
+        connect_as(hub, model, CURRENT_VERSION)
+    }
+    fn connect_as(
+        hub: &mut ControlHub,
+        model: &mut StateModel,
+        version: ProtocolVersion,
+    ) -> ControlConn {
         let mut client = ControlConn::new(UnixStream::connect(hub.socket_path()).unwrap()).unwrap();
-        client
-            .write_frame(&Message::Hello {
-                version: CURRENT_VERSION,
-            })
-            .unwrap();
+        client.write_frame(&Message::Hello { version }).unwrap();
         for _ in 0..3 {
             hub.poll(model);
         }
@@ -4335,6 +4338,74 @@ mod auth_origin_tests {
                 },
             })
             .unwrap();
+    }
+    /// Web login is new in 0.92: a 0.91 shell cannot begin it and is sent
+    /// none of its events, which it could not decode.
+    #[test]
+    fn web_login_requires_minor92() {
+        use tuna_shell_control::{AuthEvent, AuthService};
+        let offer = || AuthEvent::WebLogin {
+            sequence: 1,
+            button: None,
+            message: "Log in online".into(),
+            url: "https://idp.example/device".into(),
+            code: None,
+        };
+        let begin = |client: &mut ControlConn, id, service| {
+            client
+                .write_frame(&Message::Command {
+                    id,
+                    kind: CommandKind::BeginVerification { service },
+                })
+                .unwrap();
+        };
+        for minor in [91, 92] {
+            let (_dir, mut hub, mut model) = setup();
+            let mut client = connect_as(&mut hub, &mut model, ProtocolVersion::new(0, minor));
+
+            begin(&mut client, 1, AuthService::Password);
+            let begun = hub.poll(&mut model).auth_begin;
+            let [(password, AuthService::Password)] = begun[..] else {
+                panic!("0.{minor} begins the password: {begun:?}");
+            };
+            begin(&mut client, 2, AuthService::WebLogin);
+            let begun = hub.poll(&mut model).auth_begin;
+            if minor < 92 {
+                assert!(begun.is_empty());
+                assert!(matches!(
+                    drain(&mut client).as_slice(),
+                    [(2, CommandStatus::Denied { .. })]
+                ));
+                // Not even on a conversation it does own.
+                for (service, event) in [
+                    (AuthService::Password, offer()),
+                    (AuthService::WebLogin, AuthEvent::Unavailable),
+                ] {
+                    assert!(!hub.send_auth_event(password, service, event));
+                }
+                assert!(matches!(client.read_frame(), Err(ControlError::WouldBlock)));
+                assert!(hub.origin_pending_live(password), "the password goes on");
+            } else {
+                let [(origin, AuthService::WebLogin)] = begun[..] else {
+                    panic!("0.92 begins web login: {begun:?}");
+                };
+                assert!(hub.send_auth_event(origin, AuthService::WebLogin, offer()));
+                assert_eq!(
+                    client.read_frame().unwrap(),
+                    Message::AuthEvent {
+                        request: 2,
+                        service: AuthService::WebLogin,
+                        event: offer(),
+                    }
+                );
+                hub.finish_unlock(origin, false);
+                assert!(matches!(
+                    drain(&mut client).as_slice(),
+                    [(2, CommandStatus::Denied { .. })]
+                ));
+                assert!(hub.origin_pending_live(password), "the password goes on");
+            }
+        }
     }
     #[test]
     fn set_blur_part_style_reaches_the_outcome_and_out_of_range_is_denied() {
