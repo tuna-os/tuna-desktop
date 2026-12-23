@@ -14,7 +14,8 @@
 //!   inventory uses. Each output renders when its previous page flip
 //!   completed (vblank), so frames are paced by the display. Connectors
 //!   for lease (non-desktop ones, [`lease`]) stay off the desktop.
-//! - **Input**: libinput on the session's seat. Relative pointer motion
+//! - **Input**: libinput on the session's seat, on the main loop or, with
+//!   `TUNA_HW_CURSOR=1`, on a thread ([`input_thread`]). Relative pointer motion
 //!   is accumulated here and clamped to the output union, so the window
 //!   manager keeps receiving absolute positions like the nested backend.
 //!
@@ -23,7 +24,7 @@
 //! requested shapes and client cursor surfaces. With `TUNA_HW_CURSOR=1` a
 //! KMS cursor plane shows it instead where it can ([`cursor_plane`]), still
 //! moved from the main loop; [`cursor_thread::SharedPointer`] mirrors the
-//! position for the cursor thread (#1931, ADR 0015) that will move it.
+//! position for the input thread (#1931, ADR 0015), which will move it.
 
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::Fourcc;
@@ -54,6 +55,7 @@ pub mod cursor_thread;
 pub mod devices;
 pub mod input_drain;
 pub mod input_event;
+pub mod input_thread;
 pub mod lease;
 pub mod libinput;
 pub mod libwacom;
@@ -692,11 +694,10 @@ pub struct DrmBackend {
     keep_scanout_mapped: bool,
     /// Lit outputs, primary first.
     pub outputs: Vec<DrmOutput>,
-    /// libinput context, suspended while the session is paused.
-    pub libinput: Libinput,
-    /// Drains libinput's queue on the next dispatch: what `resume` queued
-    /// (the devices present again) does not make its fd readable.
-    input_drain: calloop::ping::Ping,
+    /// libinput on the main loop or its own thread, suspended while the
+    /// session is paused. Carries out what `devices` and `tablets` ask of
+    /// their devices.
+    input: input_thread::InputControl,
     /// Whether the session currently owns the VT.
     pub active: bool,
     sleep_reset_pending: bool,
@@ -721,8 +722,6 @@ pub struct DrmBackend {
     /// The input devices present, for GNOME's touchpad and mouse settings
     /// (#60) and the keyboards' lock LEDs.
     devices: devices::SeatDevices,
-    /// Carries out what `devices` asks of them. Shared with `input`.
-    device_table: devices::SharedDeviceTable,
     /// Mutter's seat touch-mode and the last pointing device, for the
     /// on-screen keyboard's auto-show (#349).
     touch_mode: crate::osk::TouchMode,
@@ -770,9 +769,9 @@ pub struct DrmSources {
     pub session: LibSeatSessionNotifier,
     /// VBlank and device errors.
     pub drm: DrmDeviceNotifier,
-    /// Input events; drains what libinput queued for the devices already
-    /// present on the loop's first dispatch.
-    pub input: input_drain::Draining<input_drain::LibinputSource>,
+    /// Input events, from libinput on the main loop or on its own thread.
+    /// Those of the devices already present come first.
+    pub input: input_thread::InputSource<LibSeatSession>,
     /// DRM device `change` uevents (privacy screen hw-state, #356);
     /// `None` when udev cannot be monitored.
     pub udev: Option<smithay::backend::udev::UdevBackend>,
@@ -1241,18 +1240,34 @@ impl DrmBackend {
         let layouts =
             crate::display_config::startup_layouts(stored.as_ref(), &connectors, fallback_scale);
 
-        let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
-        libinput
-            .udev_assign_seat(&seat)
-            .map_err(|()| DrmInitError(format!("libinput: cannot assign seat {seat}")))?;
-        // The devices already present are queued now, without making the
-        // fd readable: the draining source hands them over on the loop's
-        // first dispatch instead of at the first later input (Mutter's
-        // seat processes its events right after assigning it).
-        let input = input_drain::LibinputSource::new(libinput.clone());
-        let device_table = input.devices();
-        let (input, input_drain) = input_drain::Draining::new(input)
-            .map_err(|e| DrmInitError(format!("libinput: drain ping: {e}")))?;
+        let (input_control, input) =
+            if cursor_plane::enabled(std::env::var_os(cursor_plane::ENV).as_deref()) {
+                let (control, source) =
+                    input_thread::start(seat.clone(), session.clone()).map_err(DrmInitError)?;
+                (
+                    input_thread::InputControl::Thread(control),
+                    input_thread::InputSource::Thread(source),
+                )
+            } else {
+                let mut libinput =
+                    Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
+                libinput
+                    .udev_assign_seat(&seat)
+                    .map_err(|()| DrmInitError(format!("libinput: cannot assign seat {seat}")))?;
+                // The devices already present are queued now, without making
+                // the fd readable: the draining source hands them over on
+                // the loop's first dispatch instead of at the first later
+                // input (Mutter's seat processes its events right after
+                // assigning it). The input thread's loop does the same.
+                let source = input_drain::LibinputSource::new(libinput.clone());
+                let devices = source.devices();
+                let (source, drain) = input_drain::Draining::new(source)
+                    .map_err(|e| DrmInitError(format!("libinput: drain ping: {e}")))?;
+                (
+                    input_thread::InputControl::on_loop(libinput, devices, drain),
+                    input_thread::InputSource::OnLoop(source),
+                )
+            };
         let mut backend = Self {
             session,
             drm,
@@ -1264,8 +1279,7 @@ impl DrmBackend {
             pending_gpu_reset: None,
             keep_scanout_mapped,
             outputs,
-            libinput,
-            input_drain,
+            input: input_control,
             active: true,
             sleep_reset_pending: false,
             powered_off: false,
@@ -1276,7 +1290,6 @@ impl DrmBackend {
             shared_pointer: cursor_thread::SharedPointer::new((0.0, 0.0).into(), Vec::new()),
             vt_chord: VtChord::default(),
             devices: Default::default(),
-            device_table,
             touch_mode: Default::default(),
             input_settings: Default::default(),
             tablets: Default::default(),
@@ -2086,7 +2099,7 @@ impl DrmBackend {
                 self.active = false;
                 // Ctrl and Alt go up on the other VT, out of our sight.
                 self.vt_chord.session_paused();
-                self.libinput.suspend();
+                self.input.suspend();
                 self.drm.pause();
                 // Another VT owns the screen now.
                 for out in &mut self.outputs {
@@ -2096,12 +2109,8 @@ impl DrmBackend {
             }
             SessionEvent::ActivateSession => {
                 eprintln!("tuna-compositor: drm: session activated");
-                if self.libinput.resume().is_err() {
-                    eprintln!("tuna-compositor: drm: libinput resume failed");
-                }
-                // resume re-adds every device without making the fd
-                // readable; take them on the next dispatch.
-                self.input_drain.ping();
+                // This re-adds every device.
+                self.input.resume();
                 // Display power saving (#355) keeps every CRTC off across
                 // a VT switch: the next owner may have lit them.
                 if let Err(e) = self.drm.activate(self.outputs_disabled) {
@@ -2386,7 +2395,7 @@ impl DrmBackend {
                     self.closed_lids.retain(|lid| *lid != info.sysname);
                 }
                 let commands = self.devices.added(id, info.clone(), &self.input_settings);
-                self.device_table.borrow_mut().execute(commands);
+                self.input.execute(commands);
                 let monitors = self.mapped_monitors();
                 self.tablets.set_monitors(monitors);
                 self.run_tablet_commands();
@@ -2404,7 +2413,7 @@ impl DrmBackend {
                 let commands = self.devices.removed(id, &self.input_settings);
                 self.tablets.device_removed(id);
                 self.touchscreens.device_removed(id);
-                self.device_table.borrow_mut().execute(commands);
+                self.input.execute(commands);
                 self.recount_touch_devices();
                 Vec::new()
             }
@@ -2567,7 +2576,7 @@ impl DrmBackend {
         }
         self.input_settings = settings.clone();
         let commands = self.devices.configure(settings);
-        self.device_table.borrow_mut().execute(commands);
+        self.input.execute(commands);
     }
 
     /// The seat's touch-mode state (#349).
@@ -2619,17 +2628,16 @@ impl DrmBackend {
     /// changed.
     pub fn sync_keyboard_leds(&mut self, state: Option<smithay::input::keyboard::LedState>) {
         let commands = self.devices.sync_leds(state);
-        self.device_table.borrow_mut().execute(commands);
+        self.input.execute(commands);
     }
 
     /// Live libinput state for every tracked device (#343), see
-    /// [`libinput::device_state`]. It reads the devices directly; slice (b2)
-    /// of ADR 0015 must turn this into a request to the input thread.
+    /// [`libinput::device_state`]. With libinput on its own thread, what that
+    /// last sent: a device it has not yet reported is left out.
     pub fn input_device_states(&self) -> Vec<serde_json::Value> {
-        let table = self.device_table.borrow();
         self.devices
             .ids()
-            .filter_map(|id| table.get(id).map(libinput::device_state))
+            .filter_map(|id| self.input.device_state(id))
             .collect()
     }
 
@@ -2671,7 +2679,7 @@ impl DrmBackend {
     /// Apply the settings the tablets just resolved.
     fn run_tablet_commands(&mut self) {
         let commands = self.tablets.take_commands();
-        self.device_table.borrow_mut().execute(commands);
+        self.input.execute(commands);
     }
 
     /// Tablet events the last libinput dispatch produced, in order.
@@ -2713,13 +2721,11 @@ impl DrmBackend {
         self.touchscreens.introspect()
     }
 
-    /// Tablets and pads for the compositor state file. Like
-    /// [`Self::input_device_states`], it reads the calibration directly from
-    /// the devices until slice (b2).
+    /// Tablets and pads for the compositor state file, with the calibration
+    /// libinput reports, as [`Self::input_device_states`] has it.
     pub fn tablets_introspect(&self, locked: bool) -> serde_json::Value {
-        let table = self.device_table.borrow();
         self.tablets
-            .introspect(|id| table.get(id)?.config_calibration_matrix(), locked)
+            .introspect(|id| self.input.calibration(id), locked)
     }
 
     /// Move the drawn cursor to where the window manager put the pointer.

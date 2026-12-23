@@ -1520,6 +1520,18 @@ regression covers this mirrored/clamped arithmetic without timing sleeps.
 Fresh native evidence is still required for that RTL route correction and
 the remainder of the DRM lane.
 
+`D-INPUT-THREAD` (P-IN-03, #1931, [ADR 0015](adr/0015-off-main-loop-hardware-cursor.md))
+runs in the `TUNA_HW_CURSOR=1` session below, before its other gates. It
+requires a thread named `tuna-input` in the compositor
+(`/proc/PID/task/*/comm`), which owns libinput there
+(`crates/compositor/src/drm/input_thread.rs`). Turning on the mouse's
+`natural-scroll` key must reach the emulated mouse's libinput state in
+`input_devices`, unplugging the mouse must drop it there, and plugging it in
+again must bring it back with the current keys. The key is then reset, so the
+exact motion of the next gates is unchanged. The hot-corner sessions, which
+run without the flag, must have no such thread. The gate says nothing about
+the cursor during a stall.
+
 `D-CURSOR-PLANE` (P-IN-03, #1931, [ADR 0015](adr/0015-off-main-loop-hardware-cursor.md))
 runs its own session with `TUNA_HW_CURSOR=1` at scale 1 and moves the
 uinput mouse. `scripts/lib/drm_cursor_plane.py` finds the card's cursor
@@ -1541,9 +1553,9 @@ kernel's plane not to move. It fails if the stall ended before the plane was
 read. After the stall the pointer and the plane must reach the exact final
 position, so no motion was lost. The kernel's state during and after the
 stall is kept as `cursor-stall-kernel-during.txt` and
-`cursor-stall-kernel-after.txt`. Once the input thread moves the plane
-(ADR 0015 slice (b2)), `D-CURSOR-STALL` replaces this gate and requires the
-plane to follow during the stall.
+`cursor-stall-kernel-after.txt`. Once the input thread also moves the plane
+(the rest of ADR 0015 slice (b2)), `D-CURSOR-STALL` replaces this gate and
+requires the plane to follow during the stall.
 
 `D-OVERVIEW-EXIT` starts a session in the overview, as a GDM login does,
 and presses Escape once on an emulated USB keyboard

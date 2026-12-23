@@ -950,6 +950,13 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr("scripts/lib/drm_cursor_plane.py", run=run),
                              ["drm-smoke", "arch-package", "marlin-vm"], run)
 
+    def test_the_input_thread_always_runs_drm_smoke(self):
+        # #1931: D-INPUT-THREAD is its only proof on real libinput.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/input_thread.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
+
     def test_the_main_loop_stall_always_runs_drm_smoke(self):
         # #1931: only D-CURSOR-STALL-CONTROL stalls the main loop.
         for run in range(len(m.ROTATION)):

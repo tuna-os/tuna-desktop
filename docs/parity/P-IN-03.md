@@ -57,6 +57,17 @@
 - cargo:the_cursor_plane_gets_theme_images_and_knows_when_they_are_scaled
 - cargo:the_cursor_plane_takes_the_sprite_out_of_the_frame_but_not_the_ripples
 - proof:D-CURSOR-STALL-CONTROL
+- proof:D-INPUT-THREAD
+- cargo:input_thread_opens_and_closes_devices_through_the_main_loops_session
+- cargo:input_thread_takes_a_dropped_open_reply_as_an_errno
+- cargo:input_thread_closes_a_device_nobody_waits_for
+- cargo:input_thread_that_fails_or_dies_at_startup_is_an_error
+- cargo:input_thread_sends_one_dispatch_as_one_batch_in_order
+- cargo:input_thread_batch_reaches_the_callback_in_one_main_loop_dispatch
+- cargo:input_thread_runs_commands_in_order_and_drains_after_a_resume
+- cargo:input_thread_ends_when_the_main_side_closes
+- cargo:input_thread_readback_replaces_the_cache_and_drops_devices_that_left
+- cargo:input_thread_that_ends_later_fails_the_main_loops_dispatch
 - cargo:main_loop_stall_needs_a_named_file
 - cargo:main_loop_stall_takes_a_decimal_millisecond_count
 - cargo:main_loop_stall_is_clamped_to_five_seconds
@@ -81,4 +92,5 @@ the nested proof also checks a 48 px legacy image and a 30 px SVG raster both dr
 on the installed Marlin image (V-CURSOR, marlin-vm lifecycle) the HID tablet over a GTK entry draws its `text` shape and another client's `default`, `cursor-size` 48 redraws it live, and a lone QMP Ctrl tap ripples once at the pointer, all read from compositor state;
 tuna-scale-proof's S-CURSOR-GNOME51 captures default, text, pointer, wait (first frame), the four resize shapes, crosshair and not-allowed over a solid window at 100% and 200% and matches GNOME 51's own sprites (tests/gnome-reference/cursor, from tests/gnome-reference/cursor.js in GNOME Shell 51.1) within 2 levels per channel (measured 0 at 100%, at most 1 at 200%), where the earlier resvg raster differed by up to 117 levels on 110-208 of 1024 pixels;
 with `TUNA_HW_CURSOR=1` (off by default, [ADR 0015](../adr/0015-off-main-loop-hardware-cursor.md)) a still theme cursor on an upright SDR output at scale 1 is shown on the KMS cursor plane (`crates/compositor/src/drm/cursor_plane.rs`), and D-CURSOR-PLANE reads the plane's framebuffer and position back from the vkms kernel state as an injected mouse moves it;
-D-CURSOR-STALL-CONTROL is the control for the missing stall proof: the plane stays put while the main loop is held for 3 s and catches up exactly afterwards
+D-CURSOR-STALL-CONTROL is the control for the missing stall proof: the plane stays put while the main loop is held for 3 s and catches up exactly afterwards;
+with the same flag libinput runs on a `tuna-input` thread (`crates/compositor/src/drm/input_thread.rs`), and D-INPUT-THREAD checks on vkms that a live mouse key, an unplug and a replug of an emulated mouse go through it, while the plane is still moved from the main loop
