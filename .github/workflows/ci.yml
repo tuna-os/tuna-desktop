@@ -571,6 +571,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_wm_gates.py
       - run: python3 scripts/tests/test_vm_shell_gates.py
       - run: python3 scripts/tests/test_vm_search_gates.py
+      - run: python3 scripts/tests/test_vm_suite_search.py
       - run: python3 scripts/tests/test_vm_lockdown_gates.py
       - run: python3 scripts/tests/test_vm_input_aids.py
       # The service-identity probe must compile under the strict -std=c11
@@ -3951,6 +3952,9 @@ jobs:
     # The lifecycle leg runs five boots plus the tour and all installed gates;
     # main run 51300784687 was cancelled before finishing.
     timeout-minutes: ${{ matrix.profile == 'lifecycle' && 90 || 60 }}
+    # Report-only (#1756): an outage at FlatPark or Flathub, or a suite app's
+    # own bug, must not fail this job for the ledger and the other legs.
+    continue-on-error: ${{ matrix.profile == 'suite-search' }}
     permissions:
       contents: read
       actions: read
@@ -4025,7 +4029,7 @@ jobs:
           cosign-release: v3.1.6
       - name: Resolve and verify the current native media base before product selection
         id: native-base
-        if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         run: &vm-native-base |
           sudo apt-get install -y --no-install-recommends skopeo
           mkdir -p vm-lane-artifacts/native-base
@@ -4070,9 +4074,9 @@ jobs:
       # checkout. The integration leg boots the ordinary lifecycle fixture
       # image, also built fresh: product selection and retention stay with
       # the lifecycle leg.
-      - name: Use this run's package for the fresh integration, automatic-timezone, colour or explicit-sync image
+      - name: Use this run's package for the fresh integration, automatic-timezone, suite-search, colour or explicit-sync image
         id: fresh-product
-        if: matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         run: |
           shopt -s nullglob
           packages=(arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)
@@ -4116,7 +4120,7 @@ jobs:
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Build the Marlin Tuna Desktop image and the VM test layer
         id: build-fixture
-        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         env:
           PRODUCT_PACKAGE: ${{ steps.native-product.outputs.package_path || steps.fresh-product.outputs.package_path }}
           MATRIX_PROFILE: ${{ matrix.profile }}
@@ -4149,7 +4153,7 @@ jobs:
           # FROM receives an immutable prior image ID, never a mutable tag.
       - name: Overlay the reference GDM 51 on the final fixture image
         id: gdm51-overlay
-        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         run: &vm-build-gdm51 |
           mkdir -p vm-lane-artifacts/gdm51
           cp gdm51-artifacts/manifest.json gdm51-artifacts/build-provenance.json vm-lane-artifacts/gdm51/
@@ -4170,7 +4174,7 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" vm-lane-artifacts/gdm51
       - name: Inspect the actual final native image without rebuilding it
         id: inspect-image
-        if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         env:
           MATRIX_PROFILE: ${{ matrix.profile }}
         run: &vm-inspect-image |
@@ -4191,10 +4195,11 @@ jobs:
           df -h / /mnt
       - name: Bind installed acceptance to the original package and immutable final image
         id: bind-image
-        if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         env:
-          # The integration leg boots the ordinary lifecycle fixture image.
-          IMAGE_FIXTURE: ${{ matrix.profile == 'integration' && 'lifecycle' || matrix.profile }}
+          # The integration and suite-search legs boot the ordinary lifecycle
+          # fixture image.
+          IMAGE_FIXTURE: ${{ (matrix.profile == 'integration' || matrix.profile == 'suite-search') && 'lifecycle' || matrix.profile }}
           PRODUCT_PACKAGE: ${{ steps.native-product.outputs.package_path || steps.fresh-product.outputs.package_path }}
           PRODUCT_COMMIT: ${{ steps.native-product.outputs.product_commit || steps.fresh-product.outputs.product_commit }}
           PRODUCT_ORIGIN: ${{ steps.native-product.outputs.product_origin_path }}
@@ -4284,6 +4289,18 @@ jobs:
           PRODUCT_COMMIT: ${{ steps.fresh-product.outputs.product_commit }}
         run: >-
           scripts/tuna-vm-lane --profile autotz --require-kvm --boots 1
+          --disk /mnt/vm/disk.raw --out vm-lane-artifacts
+          --strip-image vm-lane-artifacts/strip-image.json
+          --meta "base_image=ghcr.io/tuna-os/marlin:gnome@$(cat /mnt/vm/base-digest)"
+          --meta "test_image_id=$(cat /mnt/vm/image-id)"
+          --meta "commit=$PRODUCT_COMMIT"
+      # Schedule and dispatch only (scripts/ci-select-lanes VM_REPORT_ONLY).
+      - name: Report-only overview search with the FlatPark suite apps
+        if: matrix.profile == 'suite-search'
+        env:
+          PRODUCT_COMMIT: ${{ steps.fresh-product.outputs.product_commit }}
+        run: >-
+          scripts/tuna-vm-lane --profile suite-search --require-kvm --boots 1
           --disk /mnt/vm/disk.raw --out vm-lane-artifacts
           --strip-image vm-lane-artifacts/strip-image.json
           --meta "base_image=ghcr.io/tuna-os/marlin:gnome@$(cat /mnt/vm/base-digest)"

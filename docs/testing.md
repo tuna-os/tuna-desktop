@@ -1685,6 +1685,14 @@ and reporting only; no leg has run. The script exits 2 on malformed input and
 owed and needs a change a worker cannot make; until then this unit test is
 not run by CI.
 
+The Overview search leg has its own VM journey: the report-only
+`marlin-vm-suite-search` leg types the title of a real document into the
+overview and opens it from the section of the FlatPark build of Letters, Tables
+or Decks ([vm-lifecycle](vm-lifecycle.md#report-only-flatpark-suite-search),
+#1756). It is **not yet run**; it runs on schedule and dispatch only, cannot
+fail `marlin-vm`, and is not a ledger input. Its logic is tested without a
+guest by `python3 scripts/tests/test_vm_suite_search.py`.
+
 ## GNOME Core applications: installed-image evidence
 
 `tuna-app-content` qualifies nested Chromium content, not the 28 Core
