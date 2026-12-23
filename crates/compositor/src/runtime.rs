@@ -1924,20 +1924,23 @@ impl Runtime {
         let mut state = state;
         {
             use smithay::backend::renderer::ImportDma;
-            let (formats, main_device): (Vec<_>, _) = match &mut backend {
+            let (formats, main_device, import_check): (Vec<_>, _, _) = match &mut backend {
                 Backend::Winit(winit) => {
                     let renderer = winit.renderer();
                     (
                         renderer.dmabuf_formats().into_iter().collect(),
                         crate::protocols::renderer_main_device(renderer),
+                        crate::protocols::renderer_import_check(renderer),
                     )
                 }
                 #[cfg(feature = "drm")]
                 Backend::Drm(drm) => (
                     drm.renderer().dmabuf_formats().into_iter().collect(),
                     crate::protocols::renderer_main_device(drm.renderer()),
+                    crate::protocols::renderer_import_check(drm.renderer()),
                 ),
             };
+            state.set_dmabuf_import_check(import_check);
             state.enable_dmabuf(formats, main_device);
             #[cfg(feature = "drm")]
             state.enable_explicit_sync(match &mut backend {
@@ -3895,7 +3898,7 @@ impl Runtime {
                     // popover's own surface, not the window's.
                     "popups": self.manager.surface_of(w.id).map(|s| {
                         let origin = crate::popup::surface_origin(&s, w.geometry.loc);
-                        crate::popup::placed_popups(&s, origin, true).iter().map(|p| {
+                        crate::popup::reported_popups(&s, origin, true).iter().map(|p| {
                             let size = crate::windows::buffer_size(&p.surface);
                             serde_json::json!({
                                 "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],
@@ -3982,7 +3985,7 @@ impl Runtime {
                         // Its mapped xdg popups (the date menu, menus,
                         // popovers), bottom to top, in the global space,
                         // each with its own committed blur region.
-                        "popups": crate::popup::placed_popups(surface, (*x, *y).into(), false)
+                        "popups": crate::popup::reported_popups(surface, (*x, *y).into(), false)
                             .iter()
                             .map(|p| serde_json::json!({
                                 "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],
@@ -5480,6 +5483,10 @@ impl Runtime {
                     .render_entries()
                     .into_iter()
                     .find_map(|(id, _, geo)| {
+                        let geo = self
+                            .manager
+                            .mosaic_drawn_stash(id)
+                            .map_or(geo, |(slot, _)| slot);
                         (self.manager.surface_of(id).as_ref() == Some(surface)).then_some((id, geo))
                     })?,
             )
@@ -5627,6 +5634,7 @@ impl Runtime {
         let mut elements = scene_elements(
             renderer,
             &self.manager,
+            &mut self.mipmaps,
             &self.menu_close,
             &self.state,
             view,
@@ -7891,6 +7899,8 @@ impl Runtime {
                     sticky: self.manager.is_sticky(window),
                     workspace_left: self.manager.workspace_left_of(window),
                     workspace_right: self.manager.workspace_right_of(window),
+                    mosaic_floated: self.manager.mosaic_floated(window),
+                    mosaic_can_toggle: self.manager.mosaic_can_toggle(window),
                 });
         }
         if !self.control.overview_open() {
@@ -8726,6 +8736,18 @@ impl Runtime {
                 ) {
                     self.active_at = now;
                 }
+                if self
+                    .manager
+                    .set_strip_struts(&mut self.state, strip.struts.unwrap_or_default())
+                {
+                    self.active_at = now;
+                }
+                if self
+                    .manager
+                    .set_insert_hint(strip.insert_hint.unwrap_or(true))
+                {
+                    self.active_at = now;
+                }
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
                 let fingers = strip
                     .strip_swipe_fingers
@@ -9264,6 +9286,7 @@ impl Runtime {
                     let mut elements = scene_elements(
                         renderer,
                         &self.manager,
+                        &mut self.mipmaps,
                         &self.menu_close,
                         &self.state,
                         view,
@@ -9760,6 +9783,7 @@ impl Runtime {
                     let mut elements = scene_elements(
                         renderer,
                         &self.manager,
+                        &mut self.mipmaps,
                         &self.menu_close,
                         &self.state,
                         view,
@@ -11457,10 +11481,42 @@ fn slide_clip(
     })
 }
 
+/// What a miniature drawn in `slot` is cut to: that rectangle, and the
+/// output a workspace switch slides on (`slide`, from [`slide_clip`]).
+/// `None` when nothing of it shows.
+fn stash_clip(
+    slot: Rectangle<i32, Logical>,
+    slide: Option<Rectangle<i32, smithay::utils::Physical>>,
+    view: View,
+) -> Option<Rectangle<i32, smithay::utils::Physical>> {
+    let slot = slide_clip(Some(slot), view)?;
+    match slide {
+        Some(output) => slot.intersection(output).filter(|clip| !clip.is_empty()),
+        None => Some(slot),
+    }
+}
+
+/// Stacks the window, stash and popup layers bottom to top, each a list of
+/// elements with the owner of each. While there is a stash, the popups of
+/// ordinary windows go above the miniatures, as input picks them first.
+fn stack_layers<E, O>(
+    windows: (Vec<E>, Vec<O>),
+    stash: (Vec<E>, Vec<O>),
+    popups: (Vec<E>, Vec<O>),
+) -> (Vec<E>, Vec<O>) {
+    let (mut elements, mut owners) = windows;
+    for (layer, layer_owners) in [stash, popups] {
+        elements.extend(layer);
+        owners.extend(layer_owners);
+    }
+    (elements, owners)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scene_elements(
     renderer: &mut GlesRenderer,
     manager: &WindowManager,
+    mipmaps: &mut crate::scaled_surface::Mipmaps,
     menu_close: &crate::menu_close::MenuClose,
     state: &State,
     view: View,
@@ -11523,6 +11579,15 @@ fn scene_elements(
     }
     let mut elements: Vec<PreviewElement> = Vec::new();
     let mut owners: Vec<Option<u64>> = Vec::new();
+    let mut stashed_elements = Vec::new();
+    let mut stashed_owners = Vec::new();
+    // Ordinary windows' popups, held back only while there is a stash.
+    let mut popup_elements = Vec::new();
+    let mut popup_owners = Vec::new();
+    let has_stash = manager
+        .render_entries()
+        .iter()
+        .any(|(id, _, _)| crate::window_lifecycle::miniature_on_top(manager, *id));
     // Bottom-to-top index where the dragged window starts.
     let mut split_from = None;
     let tree = |renderer: &mut GlesRenderer,
@@ -11566,6 +11631,46 @@ fn scene_elements(
             }
             let buffer_size =
                 crate::windows::buffer_size(surface.as_ref()).unwrap_or(geometry.size);
+            if let Some(miniature) =
+                crate::window_lifecycle::miniature(manager, id, &surface, buffer_size)
+            {
+                let Some(clip) = stash_clip(miniature.clip, clip, view) else {
+                    continue;
+                };
+                let buffer = miniature.buffer;
+                let origin = view.physical_f64(buffer.loc.x, buffer.loc.y);
+                let anchor = origin.to_i32_round();
+                let placement = crate::scaled_surface::Placement {
+                    anchor,
+                    origin,
+                    scale: (
+                        buffer.size.w / f64::from(buffer_size.w.max(1)),
+                        buffer.size.h / f64::from(buffer_size.h.max(1)),
+                    )
+                        .into(),
+                    output_scale: view.scale.into(),
+                };
+                let alpha = miniature.alpha * manager.render_alpha(&window);
+                // Under a window that covers it, it keeps its place in the
+                // stack instead of going above every window.
+                let (layer, layer_owners) = if miniature.on_top {
+                    (&mut stashed_elements, &mut stashed_owners)
+                } else {
+                    (&mut elements, &mut owners)
+                };
+                for element in
+                    surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, alpha)
+                {
+                    layer.push(
+                        crate::scaled_surface::ScaledSurface::minified(
+                            element, placement, renderer, mipmaps,
+                        )
+                        .clipped(Some(clip)),
+                    );
+                }
+                layer_owners.resize(layer.len(), Some(id));
+                continue;
+            }
             let buffer_geometry = Rectangle::new(
                 crate::popup::surface_origin(&surface, geometry.loc),
                 buffer_size,
@@ -11699,11 +11804,16 @@ fn scene_elements(
             // Below 1 only while a fade-only workspace switch crossfades.
             let alpha = manager.render_alpha(&window);
             tree(renderer, &mut elements, &surface, origin, sx, alpha, clip);
-            // Popups (#88) right above their window.
+            // Popups (#88) right above their window, or above the
+            // miniatures while there is a stash (`stack_layers`).
             for popup in crate::popup::placed_popups(&surface, origin, true) {
                 tree(
                     renderer,
-                    &mut elements,
+                    if has_stash {
+                        &mut popup_elements
+                    } else {
+                        &mut elements
+                    },
                     &popup.surface,
                     popup.origin,
                     1.0,
@@ -11712,8 +11822,14 @@ fn scene_elements(
                 );
             }
             owners.resize(elements.len(), Some(id));
+            popup_owners.resize(popup_elements.len(), Some(id));
         }
     }
+    let (mut elements, mut owners) = stack_layers(
+        (elements, owners),
+        (stashed_elements, stashed_owners),
+        (popup_elements, popup_owners),
+    );
     let rendered_ids: Vec<_> = manager.render_entries().iter().map(|e| e.0).collect();
     for ghost in manager
         .window_lifecycle()
@@ -12952,6 +13068,38 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// Mosaic (#1722): open popups draw above the stash's miniatures, as
+    /// input picks them first, and each owner stays with its element.
+    #[test]
+    fn popups_draw_above_mosaic_miniatures() {
+        let windows = || (vec!["front", "tiled"], vec![Some(1), Some(2)]);
+        let stash = || (vec!["mini a", "mini b"], vec![Some(3), Some(4)]);
+        let popups = || (vec!["menu", "submenu"], vec![Some(1), Some(1)]);
+        let none = || (Vec::new(), Vec::new());
+        assert_eq!(
+            stack_layers(windows(), stash(), popups()),
+            (
+                vec!["front", "tiled", "mini a", "mini b", "menu", "submenu"],
+                vec![Some(1), Some(2), Some(3), Some(4), Some(1), Some(1)],
+            )
+        );
+        assert_eq!(
+            stack_layers(windows(), none(), popups()),
+            (
+                vec!["front", "tiled", "menu", "submenu"],
+                vec![Some(1), Some(2), Some(1), Some(1)],
+            )
+        );
+        assert_eq!(
+            stack_layers(windows(), stash(), none()),
+            (
+                vec!["front", "tiled", "mini a", "mini b"],
+                vec![Some(1), Some(2), Some(3), Some(4)],
+            )
+        );
+        assert_eq!(stack_layers(windows(), none(), none()), windows());
+    }
+
     #[test]
     fn the_lock_screen_draws_the_pointer_once_it_is_up() {
         // #1879: locked with a lock surface up, the pointer shows.
@@ -13176,6 +13324,24 @@ mod tests {
             Some(Rectangle::new((0, 0).into(), (1600, 1200).into()))
         );
         assert_eq!(slide_clip(None, view_a), None);
+
+        // A miniature in Mosaic's stash is cut to its slot, and to its
+        // output while it slides.
+        let slot = Rectangle::new((1150, 640).into(), (256, 140).into());
+        let output_a = slide_clip(
+            Some(Rectangle::new((0, 0).into(), (1280, 800).into())),
+            view_a,
+        );
+        assert_eq!(
+            super::stash_clip(slot, None, view_a),
+            Some(Rectangle::new((1150, 640).into(), (256, 140).into()))
+        );
+        assert_eq!(
+            super::stash_clip(slot, output_a, view_a),
+            Some(Rectangle::new((1150, 640).into(), (130, 140).into()))
+        );
+        let gone = Rectangle::new((1280, 640).into(), (256, 140).into());
+        assert_eq!(super::stash_clip(gone, output_a, view_a), None);
 
         let widths = vec![("A".to_string(), 1280), ("B".to_string(), 800)];
         let primary_only = per_output_slide_distances(&widths, Some("A"), true);

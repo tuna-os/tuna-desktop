@@ -13,6 +13,10 @@ The planning record that v1 implements part of is under
 [Architecture and constraints](#architecture-and-constraints). The legacy
 in-process Rhai script host (`tuna-shell-host`) was retired in #1261.
 
+Extensions are installed by the image or by hand today. A marketplace with
+signed packages and per-extension permission prompts is a design proposal,
+not implemented: [extensions marketplace](design/extensions-marketplace.md).
+
 ## Tuna extensions (API v1)
 
 Status: experimental. The wire protocol, manifest keys and capability
@@ -347,9 +351,21 @@ in-tree extensions, Power Status and Syncthing are confined
 - On an older kernel the extension still runs with whatever the ABI
   offers, and `supervisor::Launched::sandbox` reports "not sandboxed" or
   the missing part.
-- **Not filtered:** Unix-socket connects, including the session bus and a
-  daemon's local socket. An extension can still reach any service whose
-  socket it can open.
+- **Not filtered:**
+  - Unix-socket connects, including the session bus and a daemon's local
+    socket. An extension can still reach any service whose socket it can
+    open.
+  - UDP and every other non-TCP socket, so a confined extension can still
+    send data out.
+  - Signals to the user's other processes, and changes to their priority
+    and resource limits.
+  - `chmod`, timestamps and extended attributes, even on files the
+    extension cannot open.
+  - Reads under `/dev` and `/proc`, which include the user's terminals,
+    `/dev/shm` and other processes' command lines.
+
+  These gaps must close before extensions are offered to everyone
+  ([marketplace design](design/extensions-marketplace.md#containment-gaps-to-close-first)).
 
 - **cgroup scope:** after spawning, the shell moves the extension into a
   transient user scope `app-tuna-ext-<escaped id>-<pid>.scope` in

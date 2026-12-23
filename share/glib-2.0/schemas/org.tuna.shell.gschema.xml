@@ -175,12 +175,61 @@
         default 16 keeps today's layout.
       </description>
     </key>
+    <key name="strut-left" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept to the left of the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the left edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. Columns still show
+        through this space as the strip scrolls; its ends stop short of it.
+      </description>
+    </key>
+    <key name="strut-right" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept to the right of the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the right edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. See
+        strut-left.
+      </description>
+    </key>
+    <key name="strut-top" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept above the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the top edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. The top bar
+        and docks already have their own space.
+      </description>
+    </key>
+    <key name="strut-bottom" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept below the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the bottom edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. See
+        strut-top.
+      </description>
+    </key>
     <key name="preset-column-widths" type="ad">
       <default>[0.3333333333, 0.5, 0.6666666667]</default>
       <summary>Column width presets as fractions of the work area</summary>
       <description>
         Fractions between zero and one, cycled by Super+R in the order
         listed. The default is one third, one half, and two thirds.
+      </description>
+    </key>
+    <key name="insert-hint" type="b">
+      <default>true</default>
+      <summary>Show where a moved window lands in the scrolling layout</summary>
+      <description>
+        While a window is dragged along the strip, highlight the place it
+        would be dropped, as niri's insert-hint does: 300 pixels where a
+        new column would open, or part of the column it would join.
       </description>
     </key>
     <key name="default-column-width" type="d">
@@ -409,6 +458,17 @@
         corner-tiling, which governs dragging, is on.
       </description>
     </key>
+    <key name="toggle-mosaic-float" type="as">
+      <default>[]</default>
+      <summary>Float window above the mosaic</summary>
+      <description>
+        Take the focused window out of the Mosaic layout, to float above it
+        where it is placed, or put it back. Unbound by default, as GNOME 51
+        has no such shortcut; does nothing unless org.tuna.shell.wm
+        layout-mode is "mosaic", or while the window is maximized,
+        fullscreen or tiled to an edge.
+      </description>
+    </key>
   </schema>
   <!-- Blur my Shell's root keys, at the extension's dconf path with its
        key names and types: how the shell blur looks. -->
@@ -627,6 +687,22 @@
         no blur behind app windows (enable-all alone does not turn it on).
         Apps that ask for a blur region themselves keep theirs.
       </description>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
     </key>
     <key name="enable-all" type="b">
       <default>false</default>

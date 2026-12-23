@@ -655,6 +655,26 @@ impl Manager {
         self.share.publish(registry.inhibited_actions())
     }
 
+    /// Drop everything a caller that left the bus held.
+    async fn forget_sender(&self, server: &ObjectServer, emitter: &SignalEmitter<'_>, name: &str) {
+        let (gone, gone_clients, changed) = {
+            let Ok(mut registry) = self.registry.lock() else {
+                return;
+            };
+            if !registry.holds(name) {
+                return;
+            }
+            let gone = registry.vanished(name);
+            let gone_clients = registry.vanished_clients(name);
+            (gone, gone_clients, self.publish(&registry))
+        };
+        retire(server, emitter, &gone).await;
+        retire_clients(server, emitter, &gone_clients).await;
+        if changed {
+            let _ = self.inhibited_actions_changed(emitter).await;
+        }
+    }
+
     fn clients_handle(&self, conn: zbus::Connection) -> ClientsHandle {
         ClientsHandle {
             conn,
@@ -841,7 +861,7 @@ impl Manager {
 
 #[interface(name = "org.gnome.SessionManager")]
 impl Manager {
-    /// The four wire arguments plus zbus's injected header, server and emitter.
+    /// The four wire arguments plus zbus's injected header, connection, server and emitter.
     #[allow(clippy::too_many_arguments)]
     async fn inhibit(
         &self,
@@ -850,6 +870,7 @@ impl Manager {
         reason: &str,
         flags: u32,
         #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(object_server)] server: &ObjectServer,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<u32, ManagerError> {
@@ -874,6 +895,10 @@ impl Manager {
         }
         if changed {
             let _ = self.inhibited_actions_changed(&emitter).await;
+        }
+        if has_left(conn, &sender).await {
+            self.forget_sender(server, &emitter, &sender).await;
+            let _ = server.remove::<InhibitorNode, _>(path.as_str()).await;
         }
         Ok(cookie)
     }
@@ -908,6 +933,7 @@ impl Manager {
         app_id: &str,
         startup_id: &str,
         #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(object_server)] server: &ObjectServer,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<zbus::OwnedObjectPath, ManagerError> {
@@ -937,6 +963,11 @@ impl Manager {
             .await;
         if let Ok(added) = zbus::ObjectPath::try_from(path.as_str()) {
             let _ = Manager::client_added(&emitter, added).await;
+        }
+        if has_left(conn, &sender).await {
+            self.forget_sender(server, &emitter, &sender).await;
+            let _ = server.remove::<ClientNode, _>(path.as_str()).await;
+            let _ = server.remove::<ClientPrivateNode, _>(path.as_str()).await;
         }
         zbus::OwnedObjectPath::try_from(path)
             .map_err(|_| ManagerError::GeneralError("bad client path".into()))
@@ -1219,6 +1250,23 @@ async fn retire_clients(server: &ObjectServer, emitter: &SignalEmitter<'_>, gone
             let _ = Manager::client_removed(emitter, path).await;
         }
     }
+}
+
+/// Whether a caller has already left the bus. Calls and departures are
+/// handled on different tasks, so a caller that does not wait for its reply
+/// can be gone, its departure already handled, before what it asked for is
+/// stored. Asked after storing it: a later departure is still to come.
+async fn has_left(conn: &zbus::Connection, sender: &str) -> bool {
+    let reply = conn
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "NameHasOwner",
+            &(sender,),
+        )
+        .await;
+    reply.is_ok_and(|r| r.body().deserialize::<bool>().is_ok_and(|owned| !owned))
 }
 
 /// Unexport released inhibitors and announce their removal.
@@ -1973,35 +2021,14 @@ fn serve_timed(
                     // UnregisterRestore crashed (gnome-session watches its
                     // bus name the same way).
                     restore.change(|store| ((), store.vanished(&name)));
-                    let (gone, gone_clients, changed) = {
-                        let Ok(mut registry) = registry.lock() else {
-                            return;
-                        };
-                        if !registry.holds(&name) {
-                            continue;
-                        }
-                        let gone = registry.vanished(&name);
-                        let gone_clients = registry.vanished_clients(&name);
-                        (
-                            gone,
-                            gone_clients,
-                            share.publish(registry.inhibited_actions()),
-                        )
-                    };
                     let Ok(manager) = conn.object_server().interface::<_, Manager>(PATH).await
                     else {
                         return;
                     };
-                    let emitter = manager.signal_emitter().clone();
-                    retire(conn.object_server(), &emitter, &gone).await;
-                    retire_clients(conn.object_server(), &emitter, &gone_clients).await;
-                    if changed {
-                        let _ = manager
-                            .get()
-                            .await
-                            .inhibited_actions_changed(&emitter)
-                            .await;
-                    }
+                    let emitter = manager.signal_emitter();
+                    let node = manager.get().await;
+                    node.forget_sender(conn.object_server(), emitter, &name)
+                        .await;
                 }
             });
         })
@@ -2990,6 +3017,70 @@ mod tests {
     }
 
     type Heard = Arc<Mutex<Vec<(String, Option<u32>, Instant)>>>;
+
+    /// Callers that send a request and leave at once, without waiting for
+    /// the reply: the departure may be handled before the request, and what
+    /// the request then stored must go all the same.
+    #[test]
+    fn a_caller_gone_before_its_request_is_handled_leaves_nothing() {
+        let bus = TestBus::spawn();
+        let service = bus.connect();
+        let (perform, _performed) = recorder();
+        let policy: Policy = Arc::new(|| (false, true));
+        let registry = Arc::new(Mutex::new(Registry::default()));
+        let _watcher = serve_with(
+            &service,
+            registry.clone(),
+            Share::default(),
+            true,
+            policy,
+            perform,
+        )
+        .unwrap();
+        zbus::block_on(service.request_name(NAME)).unwrap();
+
+        let witness = bus.connect();
+        let manager = proxy(&witness, PATH, "org.gnome.SessionManager");
+        let mut left = Vec::new();
+        for _ in 0..100 {
+            let caller = bus.connect();
+            let requests = proxy(&caller, PATH, "org.gnome.SessionManager");
+            zbus::block_on(async {
+                for _ in 0..4 {
+                    requests
+                        .call_noreply("RegisterClient", &("org.example.Gone", ""))
+                        .await
+                        .unwrap();
+                    requests
+                        .call_noreply("Inhibit", &("org.example.Gone", 0u32, "busy", FLAG_IDLE))
+                        .await
+                        .unwrap();
+                }
+            });
+            left.push(caller.unique_name().unwrap().to_string());
+            drop(requests);
+            let _ = zbus::block_on(caller.close());
+        }
+        // Answered after everything sent before it was at least received.
+        let _: bool = zbus::block_on(manager.call("IsInhibited", &(FLAG_IDLE,))).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        wait_until("nothing kept for callers that left", || {
+            let registry = registry.lock().unwrap();
+            !left.iter().any(|name| registry.holds(name))
+        });
+        let clients: Vec<zbus::OwnedObjectPath> =
+            zbus::block_on(manager.call("GetClients", &())).unwrap();
+        assert!(clients.is_empty());
+        assert!(!zbus::block_on(manager.call::<_, _, bool>("IsInhibited", &(FLAG_IDLE,))).unwrap());
+
+        // Nor are their objects still exported.
+        let node: String = zbus::block_on(
+            proxy(&witness, PATH, "org.freedesktop.DBus.Introspectable").call("Introspect", &()),
+        )
+        .unwrap();
+        assert!(!node.contains("node name=\"Client"), "{node}");
+        assert!(!node.contains("node name=\"Inhibitor"), "{node}");
+    }
 
     /// Each end carried out: when, and whether a newcomer then saw the
     /// session running and how its `RegisterClient` failed.

@@ -69,7 +69,8 @@ pub struct PointerAids {
     rest: Option<u64>,
     dwell: Option<(u64, Point<f64, Logical>)>,
     gesture: Option<(u64, Point<f64, Logical>)>,
-    /// After a gesture click no dwell starts until this time.
+    /// After a gesture click no dwell starts until this time, unless
+    /// hover click is cancelled first.
     quiet_until: u64,
     dragging: bool,
     clicks: u64,
@@ -396,6 +397,7 @@ impl PointerAids {
 
     fn cancel_dwell(&mut self, out: &mut Vec<PointerEffect>) {
         self.rest = None;
+        self.quiet_until = 0;
         if self.dwell.take().is_some() {
             out.push(PointerEffect::TimeoutStopped {
                 kind: PointerTimeoutKind::Dwell,
@@ -751,6 +753,47 @@ mod tests {
         let mut aids = dwell(gesture);
         run(&mut aids, &inputs, 2500);
         assert!(!aids.gesture_active(), "the gesture ended");
+    }
+
+    /// The pause after a gesture click belongs to that gesture: a real
+    /// click, or switching hover click off and on, ends it. Otherwise a
+    /// single move made during it was dropped and the pointer rested
+    /// without ever clicking.
+    #[test]
+    fn the_pause_after_a_gesture_ends_with_a_real_click_or_a_switch_off() {
+        let gestures = Settings {
+            dwell_gesture: true,
+            ..window_mode()
+        };
+        type Cancel = fn(&mut PointerAids);
+        let cancels: [(&str, Cancel); 2] = [
+            ("switched off", |aids| {
+                aids.configure(&Settings::default(), 1300);
+            }),
+            ("real click", |aids| {
+                aids.process(press(BUTTON_PRIMARY, true, 1300), 1300);
+                aids.process(press(BUTTON_PRIMARY, false, 1310), 1310);
+            }),
+        ];
+        for (name, cancel) in cancels {
+            let mut aids = dwell(gestures.clone());
+            aids.process(motion(100.0, 100.0, 0), 0);
+            aids.poll(100, (100.0, 100.0).into());
+            aids.poll(600, (100.0, 100.0).into());
+            aids.process(motion(140.0, 100.0, 700), 700);
+            aids.poll(1200, (140.0, 100.0).into());
+            assert!(!aids.gesture_active(), "{name}");
+            cancel(&mut aids);
+            aids.configure(&window_mode(), 1320);
+            // Still within 500 ms of the gesture's end.
+            aids.process(motion(300.0, 300.0, 1400), 1400);
+            aids.poll(1500, (300.0, 300.0).into());
+            assert_eq!(
+                clicks(&aids.poll(2000, (300.0, 300.0).into()), &[]),
+                vec![(BUTTON_PRIMARY, true), (BUTTON_PRIMARY, false)],
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -55,7 +55,12 @@ const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
 const KEY_OPEN_WINDOW_POSITION: &str = "open-window-position";
 const KEY_CENTER_FOCUSED_COLUMN: &str = "center-focused-column";
 const KEY_STRIP_GAPS: &str = "gaps";
+const KEY_STRUT_LEFT: &str = "strut-left";
+const KEY_STRUT_RIGHT: &str = "strut-right";
+const KEY_STRUT_TOP: &str = "strut-top";
+const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
+const KEY_INSERT_HINT: &str = "insert-hint";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`).
@@ -133,8 +138,12 @@ pub(crate) struct RawStripSettings {
     pub(crate) center_focused_column: Option<String>,
     /// `gaps`; `None` when the schema lacks it.
     pub(crate) gaps: Option<i32>,
+    /// The `strut-*` keys; `None` when the schema lacks one.
+    pub(crate) struts: Option<crate::windows::StripStruts>,
     /// `preset-column-widths`; `None` when the schema lacks it.
     pub(crate) preset_column_widths: Option<Vec<f64>>,
+    /// `insert-hint`; `None` when the schema lacks it.
+    pub(crate) insert_hint: Option<bool>,
     /// `default-column-width`; `None` when the schema lacks it.
     pub(crate) default_column_width: Option<f64>,
     /// `focus-follows-mouse-max-scroll`; `None` when the schema lacks it.
@@ -577,8 +586,12 @@ struct GioReader {
     strip_centering: bool,
     /// Whether `strip` has `gaps` (a signed integer).
     strip_gaps: bool,
+    /// Whether `strip` has every `strut-*` key (signed integers).
+    strip_struts: bool,
     /// Whether `strip` has `preset-column-widths` (an array of doubles).
     strip_presets: bool,
+    /// Whether `strip` has `insert-hint` (a boolean).
+    strip_insert_hint: bool,
     /// Whether `strip` has `default-column-width` (a double).
     strip_default_width: bool,
     /// Whether `strip` has `focus-follows-mouse-max-scroll` (a double).
@@ -737,9 +750,23 @@ impl GioReader {
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_CENTER_FOCUSED_COLUMN, "s")]));
         self.strip_gaps = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_STRIP_GAPS, "i")]));
+        self.strip_struts = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_STRUT_LEFT, "i"),
+                        (KEY_STRUT_RIGHT, "i"),
+                        (KEY_STRUT_TOP, "i"),
+                        (KEY_STRUT_BOTTOM, "i"),
+                    ],
+                )
+            });
         self.strip_presets = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
+        self.strip_insert_hint = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_INSERT_HINT, "b")]));
         self.strip_default_width = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_DEFAULT_COLUMN_WIDTH, "d")]));
@@ -794,7 +821,9 @@ impl GioReader {
             open_position: false,
             strip_centering: false,
             strip_gaps: false,
+            strip_struts: false,
             strip_presets: false,
+            strip_insert_hint: false,
             strip_default_width: false,
             strip_hover_max_scroll: false,
             a11y: None,
@@ -821,6 +850,11 @@ impl NativeReader for GioReader {
                 strip
                     .set_int(KEY_STRIP_GAPS, 24)
                     .expect("set the strip gaps fixture");
+            }
+            if self.strip_insert_hint {
+                strip
+                    .set_boolean(KEY_INSERT_HINT, false)
+                    .expect("set the insert-hint fixture");
             }
             if self.strip_presets {
                 strip
@@ -950,6 +984,27 @@ impl NativeReader for GioReader {
                 },
                 gaps: if self.strip_gaps {
                     Some(strip.value(KEY_STRIP_GAPS).get::<i32>().ok_or_else(error)?)
+                } else {
+                    None
+                },
+                struts: if self.strip_struts {
+                    let strut = |key| strip.value(key).get::<i32>().ok_or_else(error);
+                    Some(crate::windows::StripStruts {
+                        left: strut(KEY_STRUT_LEFT)?,
+                        right: strut(KEY_STRUT_RIGHT)?,
+                        top: strut(KEY_STRUT_TOP)?,
+                        bottom: strut(KEY_STRUT_BOTTOM)?,
+                    })
+                } else {
+                    None
+                },
+                insert_hint: if self.strip_insert_hint {
+                    Some(
+                        strip
+                            .value(KEY_INSERT_HINT)
+                            .get::<bool>()
+                            .ok_or_else(error)?,
+                    )
                 } else {
                     None
                 },
@@ -1179,6 +1234,7 @@ mod tests {
         <key name='center-focused-column' enum='org.tuna.shell.CenterFocusedColumn'><default>'never'</default></key>\
         <key name='gaps' type='i'><default>16</default></key>\
         <key name='preset-column-widths' type='ad'><default>[0.3333333333, 0.5, 0.6666666667]</default></key>\
+        <key name='insert-hint' type='b'><default>true</default></key>\
         <key name='default-column-width' type='d'><range min='0.0' max='1.0'/><default>0.5</default></key>\
         <key name='focus-follows-mouse-max-scroll' type='d'><range min='0.0' max='1.0'/><default>0.0</default></key>\
         </schema>";
@@ -1318,6 +1374,10 @@ mod tests {
         );
         assert_eq!(first.strip.as_ref().and_then(|strip| strip.gaps), Some(16));
         assert_eq!(
+            first.strip.as_ref().and_then(|strip| strip.insert_hint),
+            Some(true)
+        );
+        assert_eq!(
             first
                 .strip
                 .as_ref()
@@ -1382,6 +1442,10 @@ mod tests {
             Some(24)
         );
         assert_eq!(
+            changed.strip.as_ref().and_then(|strip| strip.insert_hint),
+            Some(false)
+        );
+        assert_eq!(
             changed
                 .strip
                 .as_ref()
@@ -1410,11 +1474,16 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 9] = [
+        const CHANGES: [(&str, &str); 14] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_CENTER_FOCUSED_COLUMN, "'on-overflow'"),
             (KEY_STRIP_GAPS, "24"),
+            (KEY_STRUT_LEFT, "40"),
+            (KEY_STRUT_RIGHT, "24"),
+            (KEY_STRUT_TOP, "10"),
+            (KEY_STRUT_BOTTOM, "30"),
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
+            (KEY_INSERT_HINT, "false"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
             (KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "0.25"),
             (KEY_OPEN_WINDOW_POSITION, "'left'"),
@@ -1467,6 +1536,16 @@ mod tests {
             assert_ne!(after, before, "{key} was re-read but not picked up");
             before = after;
         }
+        // Each edge reads its own key.
+        assert_eq!(
+            before.unwrap().struts,
+            Some(crate::windows::StripStruts {
+                left: 40,
+                right: 24,
+                top: 10,
+                bottom: 30,
+            })
+        );
         retire(&reader);
     }
 
@@ -1803,7 +1882,15 @@ mod tests {
         );
         reader.write_previous_layout_mode(LayoutMode::Mosaic);
         reader.write_layout_mode(LayoutMode::Scrolling);
-        let changed = completed(&reader, &mut loop_, poll_at);
+        // Two writes: a read may land between them and publish the first alone.
+        let halfway = Some(RawLayout {
+            mode: LayoutMode::Windowed,
+            previous: LayoutMode::Mosaic,
+        });
+        let mut changed = completed(&reader, &mut loop_, poll_at);
+        while changed.layout == halfway {
+            changed = completed(&reader, &mut loop_, poll_at);
+        }
         assert_eq!(
             changed.layout,
             Some(RawLayout {
@@ -1823,6 +1910,12 @@ mod tests {
         for replaced in ["org.tuna.shell.strip", "org.tuna.shell.mosaic"] {
             let schema = schemas.lookup(replaced, false).unwrap();
             assert!(!schema.has_key("enabled"), "{replaced} enabled is replaced");
+        }
+        // No description sends the user to a replaced key.
+        let text = xml.split_whitespace().collect::<Vec<_>>().join(" ");
+        for replaced in ["org.tuna.shell.strip", "org.tuna.shell.mosaic"] {
+            let key = format!("{replaced} enabled");
+            assert!(!text.contains(&key), "a description names {key}");
         }
         let schema = schemas.lookup("org.tuna.shell.wm", false).unwrap();
         assert!(schema_matches(&schema, &[("layout-mode", "s")]));

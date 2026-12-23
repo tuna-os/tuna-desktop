@@ -1594,6 +1594,30 @@ xdotool key super+shift+Left
 sleep 1
 moved_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
 [ "$moved_x" -lt "$probe_x" ] || fail G-SCROLL-COLUMNS "Super+Shift+Left did not move the column"
+# niri's move-column-to-last and -first (#2019): the focused column ends
+# right, then left, of every other one, and keeps the focus. Super+Shift+Right
+# then takes it back to the order the gates below expect.
+COLUMN_ORDER='(.active_workspace as $ws | [.windows[] | select(.workspace == $ws) | {id, x: .rect[0]}] | sort_by(.x) | map(.id))'
+column_order() { jq -c "$COLUMN_ORDER" "$CSTATE"; }
+# Move the focused column right, a slot at a time, back to order $1.
+restore_columns() {
+    for _ in 1 2 3 4 5 6 7 8; do
+        order_now="$(column_order)"
+        [ "$order_now" != "$1" ] || return 0
+        xdotool key super+shift+Right
+        cstate "$COLUMN_ORDER != $order_now" "column moved right" 5 || return 1
+    done
+    [ "$(column_order)" = "$1" ]
+}
+order_before="$(column_order)"
+xdotool key super+ctrl+End
+cstate ".focused == $scroll_probe and ${COLUMN_ORDER}[-1] == $scroll_probe" "column moved last" ||
+    fail G-SCROLL-COLUMNS "Super+Ctrl+End did not move the column to the last place"
+xdotool key super+ctrl+Home
+cstate ".focused == $scroll_probe and ${COLUMN_ORDER}[0] == $scroll_probe" "column moved first" ||
+    fail G-SCROLL-COLUMNS "Super+Ctrl+Home did not move the column to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-COLUMNS "the columns did not return to $order_before (now $(column_order))"
 # Plain scrolling is the client's in scroll mode, as in niri: the strip
 # and focus stay put. Only niri's Super wheel binds act on the strip.
 wheel_before="$(jq .strip_offset "$CSTATE")"
@@ -1620,7 +1644,18 @@ xdotool keydown super keydown shift click 5 keyup shift keyup super
 cstate ".focused != $left_focus and (.focused_rect[0] + .strip_offset) > $left_abs" "Super+Shift+wheel down" ||
     fail G-SCROLL-WHEEL "Super+Shift+wheel down did not focus a column to the right (focus was $left_focus at $left_abs, now $(jq -c '[.focused, .focused_rect[0], .strip_offset]' "$CSTATE"))"
 strip_whole "wheel-focused column whole after down" || fail G-SCROLL-WHEEL "the view did not follow the wheel focus to the right"
-pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel up focuses a column to the left ($wheel_focus to $left_focus) and down one to the right, without changing membership"
+# With Ctrl the same wheel moves the focused column instead (#2019). One
+# nested click may move it several slots, so Super+Shift+Right then takes it
+# back to its place for the gates below.
+ctrl_focus="$(jq .focused "$CSTATE")"
+ctrl_abs="$(jq '.focused_rect[0] + .strip_offset' "$CSTATE")"
+order_before="$(column_order)"
+xdotool keydown super keydown ctrl keydown shift click 4 keyup shift keyup ctrl keyup super
+cstate ".focused == $ctrl_focus and (.focused_rect[0] + .strip_offset) < $ctrl_abs" "Super+Ctrl+Shift+wheel up" ||
+    fail G-SCROLL-WHEEL "Super+Ctrl+Shift+wheel up did not move the focused column left"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WHEEL "the columns did not return to $order_before (now $(column_order))"
+pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel up focuses a column to the left ($wheel_focus to $left_focus) and down one to the right, without changing membership; with Ctrl the wheel moves the column"
 # niri's three-finger swipe in scroll mode (#1648), through the real
 # gesture handler with synthetic phases (natural scrolling, GNOME's
 # default): sideways moves the view with the fingers, then snaps to a
@@ -1828,6 +1863,9 @@ sizes_are "\$a[2] == $sizes_third and \$b[2] == $sizes_third and \$a[3] == $size
     "a second Super+middle double click did not give the column its width back"
 xdotool key super+shift+equal
 sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10))" "taller again" "Super+Shift+= did not grow the window before the double click"
+# The state names the new height before the windows draw it: a click at the
+# new bottom edge would still land on the window below.
+sleep 1
 sizes_double_click '.[0] + .[2] / 2' '.[1] + .[3] - 30'
 sizes_are "\$a[2] == $sizes_third and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset by double click" \
     "a Super+middle double click on the bottom did not reset the window's height"
@@ -1967,6 +2005,20 @@ dialog_centered() {
         (\$d[1] - ([32, \$p[1] + (\$p[3] - \$d[3]) / 2] | max) | fabs) <= 1 and
         \$d[3] < \$p[3]" "$1" 10
 }
+# Alt+Tab above follows recent focus, so it may have left another column
+# focused and this one off screen; opening a dialog there rightly scrolls
+# to it. Start from the parent focused and whole.
+for scroll_direction in Left Right; do
+    for _ in 1 2 3 4 5 6; do
+        snapshot_state "$CSTATE" "$ARTIFACTS/scroll-dialog-parent.json"
+        [ "$(jq .focused "$ARTIFACTS/scroll-dialog-parent.json")" != "$scroll_parent" ] || break 2
+        xdotool key "super+$scroll_direction"
+        sleep 0.5
+    done
+done
+cstate ".focused == $scroll_parent" "dialog parent focused" ||
+    fail G-SCROLL-DIALOG "the dialogs' parent column did not take focus"
+strip_whole "dialog parent whole" || fail G-SCROLL-DIALOG "the dialogs' parent column is not whole"
 scroll_dialog_generation=4
 for scroll_dialog in alert chooser; do
     scroll_columns="$(columns_now)"
@@ -2003,7 +2055,7 @@ pass G-SCROLL-DIALOG "a GTK alert and file chooser float over their parent in th
 kill "$SCROLL_PROBE_PID" 2>/dev/null || true
 SCROLL_PROBE_PID=""
 cstate ".windows | length == $scroll_count" "scroll column closed" || fail G-SCROLL-COLUMNS "column did not close"
-pass G-SCROLL-COLUMNS "new columns insert right of focus, move with Super+Shift+Left and close"
+pass G-SCROLL-COLUMNS "new columns insert right of focus, move with Super+Shift+Left, go to either end with Super+Ctrl+Home and End, and close"
 xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating again" || fail G-SCROLL "Super+Shift+T did not leave scroll mode"
 pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus, the focus mark, presets and focus moves"
