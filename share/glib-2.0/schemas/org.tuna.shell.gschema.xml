@@ -487,11 +487,12 @@
         Blur my Shell's popup component does: the top bar's and the dash's
         menus, the date menu, notification banners, on-screen displays,
         the Alt+Tab switcher, the shell's dialogs and the dimmed screen
-        behind them, IBus candidates and the on-screen keyboard. Each
+        behind them, IBus candidates, the on-screen keyboard and the
+        screenshot UI's panel. Each
         follows Blur my Shell's own switch for it (blur-menus,
         blur-calendar, blur-notifications, blur-osds, blur-switchers,
         blur-dialogs, blur-behind-dialogs, blur-candidates,
-        blur-keyboard).
+        blur-keyboard, blur-screenshot).
       </description>
     </key>
     <key name="app-folder" type="b">
@@ -740,6 +741,18 @@
     <key name="blur-keyboard" type="b">
       <default>true</default>
       <summary>Blur behind the on-screen keyboard</summary>
+    </key>
+    <key name="blur-screenshot" type="b">
+      <default>true</default>
+      <summary>Blur behind the screenshot UI's panel</summary>
+    </key>
+    <key name="screenshot-corner-radius" type="i">
+      <default>32</default>
+      <summary>Corner radius of the blurred screenshot UI panel</summary>
+      <description>
+        In logical pixels, drawn between 0 and 84 (half the panel's
+        height). Without the blur the panel keeps GNOME's 32.
+      </description>
     </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.appfolder" path="/org/gnome/shell/extensions/blur-my-shell/appfolder/">

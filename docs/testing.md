@@ -2667,8 +2667,9 @@ its own GTK shell (the frost runs above start none, `no-shell.sh`) at
 columns, changes the key live through dconf, and
 `scripts/lib/tuna-shell-blur.py` appends to `assertions.txt`
 (`shell-report.json`, `shell-<step>.png` for off, off-overview, on,
-overview, near, on-again, parts, parts-menu, dialog, dialog-off, osk,
-osk-off, osk-disabled, off-again, lock, lock-pipeline and lock-off):
+overview, near, on-again, parts, parts-menu, dialog, dialog-off,
+screenshot, screenshot-off, osk, osk-off, osk-disabled, off-again, lock,
+lock-pipeline and lock-off):
 
 - G-SHELL-BLUR-OFF: with the key unset, GNOME 51's default, no shell
   surface commits a blur region with the overview open or closed, the
@@ -2691,6 +2692,16 @@ osk-off, osk-disabled, off-again, lock, lock-pipeline and lock-off):
   with `popup blur-behind-dialogs false`, and the card keeps 4.5:1 for
   white text. The switch leaves the dialog showing with only its card's
   region (`blur-dialogs` is still on). Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-SCREENSHOT: Print opens the screenshot UI, which paints the
+  frozen screen in its own window, so GTK blurs it there and the gate
+  reads pixels alone (a `blur_region` is only recorded). In frame
+  `screenshot` the stripes in the panel's side padding, which holds no
+  glyph, are smooth (mean step under 16) and lighter than the opaque
+  panel, with 4.5:1 for white text, while the stripes beside the panel
+  stay sharp (over 64: the selection's shade halves them). In
+  `screenshot-off`, reopened with `popup blur-screenshot false`, the
+  panel is flat and opaque. Its judge is unit-tested by
   `scripts/lib/tuna-shell-blur-tests.py`.
 - G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a tap into a GTK
   entry (`GTK_DEBUG=touch-ui`: GTK 4.24 does not ask for the keyboard on a

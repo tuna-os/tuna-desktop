@@ -20,8 +20,9 @@
 //!
 //! Blur my Shell's popup, appfolder and overview components are built in
 //! too: the shell's menus, date menu, notification banners, OSDs, Alt+Tab
-//! switcher, dialogs and the dimmed screen behind them, IBus candidates
-//! and on-screen keyboard (`popups`), the app folder dialog (`app-folder`)
+//! switcher, dialogs and the dimmed screen behind them, IBus candidates,
+//! on-screen keyboard and the screenshot UI's panel (`popups`), the app
+//! folder dialog (`app-folder`)
 //! and the overview's backdrop, the wallpaper blurred (`overview`, drawn
 //! by the compositor from `SetOverviewBlur`). Blur my Shell's own
 //! switches and pipelines apply as well (blur_my_shell.rs). Its lockscreen
@@ -281,6 +282,18 @@ const KEYBOARD_TINT: Tint = Tint {
     rgb: [0x2e, 0x2e, 0x33],
     alpha: 0.8,
 };
+/// The screenshot UI panel's #2e2e33 (.screenshot-ui-panel), at 80%. Never
+/// thinned by [`Tint::over_brightness`]: outside screencast mode the panel
+/// sits over the frozen screen its own window paints, so GTK blurs that
+/// picture itself and the compositor's pipeline does not darken it. A
+/// thinner tint would take white text under 4.5:1.
+const SCREENSHOT_TINT: Tint = Tint {
+    rgb: [0x2e, 0x2e, 0x33],
+    alpha: 0.8,
+};
+/// The screenshot panel's largest corner radius: half its 168px height
+/// (screenshot_ui.rs).
+const SCREENSHOT_RADIUS_MAX: i32 = 84;
 /// The app folder dialog's #38383b, at 80%.
 const FOLDER_TINT: Tint = Tint {
     rgb: [0x38, 0x38, 0x3b],
@@ -289,8 +302,8 @@ const FOLDER_TINT: Tint = Tint {
 
 /// How the blurred parts look besides what is blurred: the brightness the
 /// compositor multiplies each part's backdrop by (its own pipeline's, as
-/// `SetBlurPartStyle` carries it) and Blur my Shell's transparent dock
-/// style.
+/// `SetBlurPartStyle` carries it), Blur my Shell's transparent dock style
+/// and its screenshot panel's corners.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub panel: f64,
@@ -300,6 +313,8 @@ pub struct Look {
     pub popup: f64,
     pub app_folder: f64,
     pub dash_transparent: bool,
+    /// `screenshot-corner-radius`, logical pixels.
+    pub screenshot_radius: i32,
 }
 
 impl Default for Look {
@@ -311,6 +326,7 @@ impl Default for Look {
             popup: 1.0,
             app_folder: 1.0,
             dash_transparent: false,
+            screenshot_radius: 32,
         }
     }
 }
@@ -424,6 +440,13 @@ popover.tuna-qs.tuna-blur.qs-dimmed > contents {{ background-color: {qs_dimmed};
             "window.tuna-end-session, window.tuna-audio-device-selection {{ {blur} }}\n"
         ));
     }
+    if popups.screenshot {
+        css.push_str(&format!(
+            "window.tuna-screenshot-ui .screenshot-ui-panel {{ background-color: {}; {blur} border-radius: {}px; }}\n",
+            SCREENSHOT_TINT.css(),
+            look.screenshot_radius.clamp(0, SCREENSHOT_RADIUS_MAX),
+        ));
+    }
     css
 }
 
@@ -464,6 +487,8 @@ pub struct Popups {
     pub dialog_backdrops: bool,
     pub candidates: bool,
     pub keyboard: bool,
+    /// The screenshot UI's panel (`blur-screenshot`).
+    pub screenshot: bool,
 }
 
 impl Popups {
@@ -477,6 +502,7 @@ impl Popups {
         dialog_backdrops: true,
         candidates: true,
         keyboard: true,
+        screenshot: true,
     };
     pub const NONE: Self = Self {
         menus: false,
@@ -488,6 +514,7 @@ impl Popups {
         dialog_backdrops: false,
         candidates: false,
         keyboard: false,
+        screenshot: false,
     };
 
     fn and(self, on: bool) -> Self {
@@ -501,6 +528,7 @@ impl Popups {
             dialog_backdrops: on && self.dialog_backdrops,
             candidates: on && self.candidates,
             keyboard: on && self.keyboard,
+            screenshot: on && self.screenshot,
         }
     }
 }
@@ -637,6 +665,7 @@ impl Prefs {
                     && switch(popup, "blur-behind-dialogs"),
                 candidates: self.popups.candidates && switch(popup, "blur-candidates"),
                 keyboard: self.popups.keyboard && switch(popup, "blur-keyboard"),
+                screenshot: self.popups.screenshot && switch(popup, "blur-screenshot"),
             }
             .and(popups),
             app_folder: self.app_folder && switch(bms.appfolder.as_ref(), "blur"),
@@ -981,6 +1010,7 @@ impl ShellBlur {
             popup: brightness(self.bms.popup.as_ref()),
             app_folder: brightness(self.bms.appfolder.as_ref()),
             dash_transparent: crate::blur_my_shell::dash_transparent(self.bms.dash.as_ref()),
+            screenshot_radius: crate::blur_my_shell::screenshot_radius(self.bms.popup.as_ref()),
         }
     }
 
@@ -1599,6 +1629,73 @@ mod tests {
         }
     }
 
+    /// The screenshot UI's panel follows `blur-screenshot` and keeps one
+    /// tint whatever the popup pipeline's brightness: it blurs its own
+    /// window's frozen picture, which no pipeline darkens.
+    #[test]
+    fn the_screenshot_panel_follows_its_switch_and_corner_radius() {
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let root = fixture.settings(STYLE_SCHEMA);
+        let popup = fixture.settings(POPUP_SCHEMA);
+        let bms = BlurMyShell {
+            popup: Some(popup.clone()),
+            ..BlurMyShell::default()
+        };
+        let blur = shell_blur(&root, bms.clone());
+        let css = |prefs: Prefs, now: Conditions| {
+            css_for(&blurred(prefs.with_blur_my_shell(&bms), now), blur.look())
+        };
+        let selector = "window.tuna-screenshot-ui .screenshot-ui-panel {";
+        let rule = |radius: i32| {
+            format!(
+                "{selector} background-color: rgba(46, 46, 51, 0.8); backdrop-filter: blur(24px); border-radius: {radius}px; }}\n"
+            )
+        };
+        let on = css(ON, SUPPORTED);
+        assert!(on.contains(&rule(32)), "{on}");
+        // Half the panel's height at most, never negative.
+        for (radius, drawn) in [(0, 0), (10, 10), (84, 84), (85, 84), (500, 84), (-5, 0)] {
+            popup.set_int("screenshot-corner-radius", radius).unwrap();
+            let css = css(ON, SUPPORTED);
+            assert!(css.contains(&rule(drawn)), "{radius}: {css}");
+        }
+        popup.reset("screenshot-corner-radius");
+        root.set_double("brightness", 0.3).unwrap();
+        let dim = css(ON, SUPPORTED);
+        assert!(dim.contains(&rule(32)), "{dim}");
+        root.reset("brightness");
+
+        popup.set_boolean("blur-screenshot", false).unwrap();
+        assert_eq!(
+            css(ON, SUPPORTED),
+            on.replace(&rule(32), ""),
+            "the switch removes the panel's rule alone"
+        );
+        popup.set_boolean("blur-screenshot", true).unwrap();
+        assert_eq!(css(ON, SUPPORTED), on);
+        let disabled = Prefs {
+            enabled: false,
+            ..ON
+        };
+        let high_contrast = Conditions {
+            high_contrast: true,
+            ..SUPPORTED
+        };
+        assert!(!css(disabled, SUPPORTED).contains(selector));
+        assert!(!css(ON, high_contrast).contains(selector));
+        popup.set_boolean("blur", false).unwrap();
+        assert!(!css(ON, SUPPORTED).contains(selector));
+
+        // The frozen picture may be anything from white to black.
+        for step in 0..=20 {
+            let backdrop = [f64::from(step) / 20.0; 3];
+            let ratio = contrast(WHITE, tinted(SCREENSHOT_TINT, backdrop));
+            assert!(ratio >= 4.5, "backdrop {backdrop:?}: {ratio}");
+        }
+    }
+
     #[test]
     fn the_rules_blur_the_popups_blur_my_shell_blurs() {
         let none = css_for(
@@ -1621,10 +1718,11 @@ mod tests {
             "window.tuna-folder-dialog .app-folder-dialog {",
             "window.tuna-ibus-candidates .candidate-popup-content {",
             "window.tuna-osk #keyboard {",
+            "window.tuna-screenshot-ui .screenshot-ui-panel {",
         ] {
             assert!(all.contains(selector), "{selector}");
         }
-        assert_eq!(all.matches("backdrop-filter: blur(24px);").count(), 13);
+        assert_eq!(all.matches("backdrop-filter: blur(24px);").count(), 14);
         let no_candidates = css_for(
             &Blurred {
                 popups: Popups {
