@@ -10729,6 +10729,217 @@ fn strip_insert_hint_can_be_turned_off_during_a_move() {
     assert!(b.loc.x < a.loc.x && a.loc.x < c.loc.x);
 }
 
+/// Scroll mode with alpha focused at the strip's start, and a finger put
+/// down on alpha with Super held (slot 0, time 1000). Returns where.
+fn strip_touch_mod_down(f: &mut ThreeFixture) -> Point<f64, Logical> {
+    f.manager.set_motion_allowed(false);
+    f.manager.set_touch_capability(&mut f.comp.state, true);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert!(!f.manager.step_strip_view(0.0));
+    assert_eq!(screen_xs(f), (16, 648, 1280));
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    let at = (400.0, 300.0).into();
+    f.manager.touch_down(&mut f.comp.state, 0, at, 1000);
+    assert_strip_touch_idle(f);
+    at
+}
+
+fn strip_touch_move(f: &mut ThreeFixture, x: f64, y: f64, time: u32) {
+    f.manager
+        .touch_motion(&mut f.comp.state, 0, (x, y).into(), time);
+}
+
+/// No grab or view gesture is held, and no client has a touch sequence.
+fn assert_strip_touch_idle(f: &ThreeFixture) {
+    assert!(!f.manager.grab_active());
+    assert!(!f.manager.strip_swiping());
+    let touch = f.manager.touch_introspect(&f.comp.state);
+    assert_eq!(touch["grab"], false);
+    assert_eq!(touch["sequences"], 0);
+}
+
+/// With Super released, a touch on alpha reaches it and drives nothing.
+fn assert_strip_touch_reaches_client(f: &mut ThreeFixture) {
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    let before = screen_xs(f);
+    let at = (f64::from(before.0 + 200), 300.0).into();
+    f.manager.touch_down(&mut f.comp.state, 0, at, 9000);
+    let sequences =
+        |f: &ThreeFixture| f.manager.touch_introspect(&f.comp.state)["sequences"].clone();
+    assert_eq!(sequences(f), 1);
+    strip_touch_move(f, at.x - 150.0, 300.0, 9010);
+    assert_eq!(screen_xs(f), before);
+    f.manager.touch_up(&mut f.comp.state, 0, 9020);
+    assert_strip_touch_idle(f);
+}
+
+/// niri's touch Mod+drag (#1672): sideways first scrolls the view with the
+/// finger, within the strip's ends, and moves no window.
+#[test]
+fn strip_touch_mod_drag_sideways_scrolls_the_view() {
+    let mut f = three_windows();
+    let at = strip_touch_mod_down(&mut f);
+    let order = column_xs(&f);
+    strip_touch_move(&mut f, at.x - 100.0, at.y + 20.0, 1010);
+    assert!(f.manager.strip_swiping());
+    assert!(!f.manager.grab_active());
+    assert_eq!(f.manager.strip_view(), 100.0);
+    strip_touch_move(&mut f, at.x - 250.0, at.y + 300.0, 1020);
+    assert_eq!(f.manager.strip_view(), 250.0, "the choice holds");
+    assert_eq!(screen_xs(&f), (-234, 398, 1030));
+    // Past the start the view stops, and turning back moves it at once.
+    strip_touch_move(&mut f, at.x + 200.0, at.y, 1030);
+    assert_eq!(f.manager.strip_view(), 0.0);
+    strip_touch_move(&mut f, at.x - 200.0, at.y, 1040);
+    assert_eq!(f.manager.strip_view(), 400.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    // Lifted at rest: the end is the nearest edge, gamma the furthest
+    // column shown there.
+    f.manager.touch_up(&mut f.comp.state, 0, 2000);
+    assert_strip_touch_idle(&f);
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(column_xs(&f), order);
+    assert_strip_touch_reaches_client(&mut f);
+}
+
+/// Up or down first moves the window, following the finger rather than the
+/// mouse pointer, and the lift drops it.
+#[test]
+fn strip_touch_mod_drag_vertical_first_moves_the_window() {
+    let mut f = three_windows();
+    f.manager
+        .pointer_motion(&mut f.comp.state, (30.0, 700.0).into(), 5);
+    let at = strip_touch_mod_down(&mut f);
+    let before = strip_drawn_geometry(&f.manager, f.id_a).unwrap();
+    strip_touch_move(&mut f, at.x + 5.0, at.y + 30.0, 1010);
+    assert!(f.manager.grab_active());
+    assert!(!f.manager.strip_swiping());
+    let drawn = strip_drawn_geometry(&f.manager, f.id_a).unwrap();
+    assert_eq!(drawn.loc, before.loc + Point::from((5, 30)));
+    strip_touch_move(&mut f, 1200.0, 400.0, 1020);
+    let (_, hint) = f.manager.tile_preview(&f.comp.state).unwrap();
+    assert_eq!((hint.loc.x, hint.size.w), (1122, 300));
+    f.manager.touch_up(&mut f.comp.state, 0, 1030);
+    assert_strip_touch_idle(&f);
+    let [a, b, c] = rects3(&f);
+    assert!(b.loc.x < a.loc.x && a.loc.x < c.loc.x);
+    assert_strip_touch_reaches_client(&mut f);
+
+    // A move the device cancels, or one Escape ends, drops nothing, and
+    // the finger that held it drives nothing more.
+    for escape in [false, true] {
+        let mut f = three_windows();
+        let at = strip_touch_mod_down(&mut f);
+        let order = column_xs(&f);
+        strip_touch_move(&mut f, at.x, at.y + 30.0, 1010);
+        strip_touch_move(&mut f, 1200.0, 400.0, 1020);
+        assert!(f.manager.grab_active());
+        if escape {
+            assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+            strip_touch_move(&mut f, 1100.0, 400.0, 1030);
+            f.manager.touch_up(&mut f.comp.state, 0, 1040);
+        } else {
+            f.manager.cancel_touch(&mut f.comp.state);
+        }
+        assert_strip_touch_idle(&f);
+        assert_eq!(column_xs(&f), order);
+        assert_strip_touch_reaches_client(&mut f);
+    }
+}
+
+/// Under 8px of travel the finger only focuses.
+#[test]
+fn strip_touch_mod_drag_under_the_threshold_only_focuses() {
+    let mut f = three_windows();
+    strip_touch_mod_down(&mut f);
+    f.manager.touch_up(&mut f.comp.state, 0, 1005);
+    f.manager
+        .touch_down(&mut f.comp.state, 0, (900.0, 300.0).into(), 1010);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    let before = (screen_xs(&f), column_xs(&f));
+    for (x, y) in [(907.0, 300.0), (900.0, 293.0), (905.0, 305.0)] {
+        strip_touch_move(&mut f, x, y, 1020);
+        assert_strip_touch_idle(&f);
+    }
+    f.manager.touch_up(&mut f.comp.state, 0, 1030);
+    assert_strip_touch_idle(&f);
+    assert_eq!((screen_xs(&f), column_xs(&f)), before);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_strip_touch_reaches_client(&mut f);
+}
+
+/// Whatever ends the drag early, waiting or scrolling, leaves nothing held
+/// and the finger still down drives nothing until it lifts.
+#[test]
+fn strip_touch_mod_drag_ends_cleanly_when_interrupted() {
+    type Interrupt = fn(&mut ThreeFixture);
+    let interrupts: [(&str, Interrupt); 7] = [
+        ("cancel", |f| f.manager.cancel_touch(&mut f.comp.state)),
+        ("shell gesture", |f| {
+            f.manager.claim_touches(&mut f.comp.state)
+        }),
+        ("scroll mode off", |f| {
+            f.manager.set_scroll(&mut f.comp.state, false);
+        }),
+        ("overview", |f| {
+            f.manager.set_overview_open(true);
+            f.manager.reconcile(&mut f.comp.state);
+        }),
+        ("workspace", |f| {
+            assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+        }),
+        ("close", |f| {
+            f.client_a.toplevel.as_ref().unwrap().destroy();
+            f.client_a.xdg_surface.as_ref().unwrap().destroy();
+            f.client_a.surface.as_ref().unwrap().destroy();
+            sync_three(f);
+            f.manager.reconcile(&mut f.comp.state);
+        }),
+        ("touchpad swipe", |f| {
+            assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1015));
+            f.manager.strip_swipe_end(&mut f.comp.state, 1015);
+        }),
+    ];
+    for (name, interrupt) in interrupts {
+        for scrolling in [false, true] {
+            eprintln!("{name}, scrolling: {scrolling}");
+            let mut f = three_windows();
+            let at = strip_touch_mod_down(&mut f);
+            if scrolling {
+                strip_touch_move(&mut f, at.x - 100.0, at.y, 1010);
+                assert!(f.manager.strip_swiping());
+            }
+            interrupt(&mut f);
+            assert_strip_touch_idle(&f);
+            let offset = f.manager.strip_offset();
+            if name == "cancel" {
+                assert_eq!(offset, 0.0, "the focused column is whole again");
+            } else {
+                strip_touch_move(&mut f, at.x - 300.0, at.y, 1020);
+                assert_strip_touch_idle(&f);
+                assert_eq!(f.manager.strip_offset(), offset);
+                f.manager.touch_up(&mut f.comp.state, 0, 1030);
+                assert_strip_touch_idle(&f);
+            }
+            match name {
+                "close" => continue,
+                "overview" => {
+                    f.manager.set_overview_open(false);
+                    f.manager.reconcile(&mut f.comp.state);
+                }
+                "workspace" => {
+                    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+                }
+                _ => {}
+            }
+            assert_strip_touch_reaches_client(&mut f);
+        }
+    }
+}
+
 #[test]
 fn strip_columns_and_heights_survive_mode_round_trip_close_and_workspace_move() {
     use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;

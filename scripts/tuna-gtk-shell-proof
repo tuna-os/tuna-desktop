@@ -46,8 +46,9 @@
 #   --qs-dim-only runs panel readiness, G-QS-DIM-ALL (an open toggle menu
 #   dims every quick-settings toggle) and G-SHELL-STABLE only.
 #   --wallpaper-only runs panel readiness, G-WALLPAPER-GNOME-XML (Bluefin's
-#   GNOME XML slideshows and large JPEG XL/SVG/PNG/JPEG/WebP wallpapers paint)
-#   and G-SHELL-STABLE only.
+#   GNOME XML slideshows and large JPEG XL/SVG/PNG/JPEG/WebP wallpapers paint),
+#   G-WALLPAPER-COLORS (the background colours and shading paint) and
+#   G-SHELL-STABLE only.
 #   --search-leak-only runs panel readiness, G-SEARCH-LEAK (50 searches with
 #   results leave shm mappings and descriptors where they were, #1084) and
 #   G-SHELL-STABLE only.
@@ -119,7 +120,8 @@
 #   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
 #   and G-SHELL-STABLE only.
 #   --blur-apps-only runs panel readiness, Blur my Shell's applications
-#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE, G-BLUR-STYLE;
+#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE,
+#   G-BLUR-APPS-REFRACTION, G-BLUR-STYLE;
 #   scripts/lib/tuna-blur-apps-proof.sh) and G-SHELL-STABLE only.
 #   --color-filter-only runs panel readiness, Tuna's colour-vision filter
 #   gates (G-COLOR-FILTER-OFF, G-COLOR-FILTER-MENU, G-COLOR-FILTER-PIXELS,
@@ -245,6 +247,7 @@
 #   G-NOTIFY-SEND    GetServerInformation answers; real notify-send shows a banner
 #   G-NOTIFY-MARKUP  a body-markup body is drawn sanitized (#1982)
 #   G-NOTIFY-BLOCKED the banner hides while the date menu is open
+#   G-NOTIFY-IMAGE   image-data and image-path pictures are drawn (#1982)
 #   G-NOTIFY-DND     with Do Not Disturb on, no banner, but listed
 #   G-NOTIFY-GROUP   two from one app group, collapsed; pressing expands
 #   G-NOTIFY-POLICY  per-app policy (#348): first notify registers the app,
@@ -452,7 +455,9 @@
 #                  60 s warns, the deadline reaches the non-authenticating
 #                  hard-lock state, losing timerd or a failed call keeps it,
 #                  and an extension, a policy edit with limits still on or
-#                  the retry after a failed call clears it (#1637)
+#                  the retry after a failed call clears it. Active time is
+#                  recorded with timerd only while limits are on, also with
+#                  the screen-time history off, and never in a loop (#1637)
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
 #                  10 min warning, reaching (Time for bed + grayscale),
 #                  leaving at 03:00 rollover, and earliest-wins with a
@@ -497,6 +502,12 @@
 #   G-WALLPAPER-GNOME-XML Bluefin-shaped picture-uri/-uri-dark XML slideshows
 #                  over 6300x2700 ICC JPEG XL (static phases and the overlay
 #                  transition), 5652x3000 SVG and large PNG/JPEG/WebP paint
+#   G-WALLPAPER-COLORS primary-color, secondary-color and color-shading-type
+#                  paint solid, horizontal and vertical backgrounds live,
+#                  and stay hidden under an opaque picture
+#   G-WALLPAPER-COLORS-RESTART the restarted shell publishes the same
+#                  background again and the gradient stays (source builds
+#                  only, in G-QS-EDIT-RESTART's shell restart)
 #   G-HOT-CORNER-RIPPLES the hot corner plays GNOME's ripples, none under
 #                  Reduced Motion or with animations off
 #   G-MONITOR-TRANSITION a monitor change fades the old screen out, none
@@ -832,7 +843,8 @@
 #   G-EXTENSIONS the shell notices live manifest and executable changes,
 #                shows and removes an extension's Quick Settings toggle,
 #               restarting only the affected extension without resetting
-#               its crash budget. Its indicator reacts to a press and
+#               its crash budget. The toggle menu's switch row reports and
+#               its progress row follows in place. Its indicator reacts to a press and
 #               supersedes a tray item only while it runs. The dev CLI
 #               streams stderr across rebuilds and removes its extension
 #               on exit (docs/extensions.md).
@@ -1444,7 +1456,7 @@ fail() {
 extension_broker_gate() {
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --lib --bin tuna-extension-broker --test broker -- --test-threads=1 ||
         fail G-EXTENSION-BROKER "the standalone broker's lifecycle, notification-link or resource-scope tests failed"
-    pass G-EXTENSION-BROKER "the standalone broker withholds revoked capabilities, restarts pre-Hello extensions, routes notifications and their actions, and asks for a resource-limited scope on every launch"
+    pass G-EXTENSION-BROKER "the standalone broker follows whole-set extension changes without disturbing the others, refuses a non-private socket directory, withholds revoked capabilities, restarts pre-Hello extensions, routes notifications and their actions, and asks for a resource-limited scope on every launch"
 }
 
 showing() {
@@ -1476,8 +1488,9 @@ cstate() {
     return 1
 }
 
-# Dump the shell's accessible tree into $1 until the jq filter $2 holds,
-# giving up after ${3:-10} s. Here, not in a part: parts 1 and 3 use it.
+# Dump the shell's accessibility tree into $1 until the jq filter $2 holds;
+# give up after ${3:-10} s. Here and not in part 1: part 3 uses it too, and
+# --shard runs a part without the ones before it.
 a11y_until() {
     a11y_end=$(($(date +%s) + ${3:-10}))
     until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$1" 20 >/dev/null &&
@@ -4074,7 +4087,30 @@ EXT
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     ext_retry ext_qs_toggle_visible "Hello" ||
         ext_fail "the extension's Quick Settings toggle did not appear"
+    # Its menu's switch row toggles and reports, and the progress row
+    # follows on the same accessible objects while the menu stays open.
+    ext_dump --press "Hello Menu" || ext_fail "could not open the toggle's menu"
+    ext_menu_rows() {
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-menu-rows.py" tuna-shell-gtk "$@" >"$ARTIFACTS/ext-menu-rows.json"
+    }
+    ext_retry ext_menu_rows "Loudly=off" "Loudness=0.25" ||
+        ext_fail "the menu does not show its switch off and its progress at a quarter"
+    cp "$ARTIFACTS/ext-menu-rows.json" "$ARTIFACTS/ext-menu-rows-before.json"
+    ext_dump --press "Loudly" || ext_fail "could not press the switch row"
+    ext_retry ext_menu_rows "Loudly=on" "Loudness=1" ||
+        ext_fail "the switch row did not toggle and move the progress row"
+    cmp -s "$ARTIFACTS/ext-menu-rows-before.json" "$ARTIFACTS/ext-menu-rows.json" ||
+        ext_fail "the switch and progress rows were replaced, not updated in place"
+    ext_dump && jq -e 'any(.[]; .showing and .name == "Everyone hears")' "$ARTIFACTS/a11y-ext.json" >/dev/null ||
+        ext_fail "the switch row's subtitle did not follow"
+    scrot "$ARTIFACTS/03c-extension-menu-rows.png" >/dev/null
     xdotool key Escape
+    # The first Escape may only close the toggle's menu.
+    sleep 0.5
+    if ext_qs_toggle_visible "Hello"; then
+        xdotool key Escape
+    fi
+    ext_retry ext_qs_toggle_absent "Hello" || ext_fail "Escape did not close Quick Settings"
     ext_retry ext_shows hidden "Tuna Desktop Tray Probe" ||
         ext_fail "the superseded tray item stayed while the extension ran"
     ext_dump --press "Hello" || ext_fail "could not press the indicator"
@@ -4196,7 +4232,7 @@ EXT
             ext_fail "dev changed extension settings"
         EXT_DEV_EVIDENCE="; dev streamed raw stderr across a rebuild and removed its extension on exit"
     fi
-    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
+    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
 }
 
 # Shell crash recovery (#1900, docs/extensions.md "Shell crash recovery and
@@ -4917,6 +4953,7 @@ if [ "$PANEL_DASH_ONLY" = 1 ]; then
     shell_stable_gate
     exit 0
 fi
+file_uri() { "$PY" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$1"; }
 # G-WALLPAPER-GNOME-XML: GNOME-standard wallpaper settings as users carry
 # them over from Bluefin/Utah, with production-sized pictures. Bluefin sets
 # picture-uri AND picture-uri-dark to a month's timed XML slideshow
@@ -4939,7 +4976,6 @@ gnome_xml_wallpaper_gate() {
     # Bluefin's month files in structure; the start time places "now" in
     # a chosen phase (offset seconds into the 24 h cycle).
     write_bluefin_xml() { "$PY" "$ROOT/scripts/lib/tuna-bluefin-xml.py" "$@"; }
-    file_uri() { "$PY" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$1"; }
     # Wait until bottom-left desktop pixels are within $5 of r g b.
     wallpaper_near() { # label r g b tolerance
         end=$(($(date +%s) + 45))
@@ -5013,12 +5049,126 @@ RGB
     sleep 1
     pass G-WALLPAPER-GNOME-XML "Bluefin-shaped light/dark XML slideshows over 6300x2700 ICC JPEG XL (static and overlay transition), 5652x3000 SVG and large PNG/JPEG/WebP pictures paint, never the colour fallback"
 }
+# G-WALLPAPER-COLORS and G-WALLPAPER-COLORS-RESTART: the background colour
+# keys on real desktop pixels.
+wallpaper_colors_save() {
+    colors_before_uri=$(gsettings get org.gnome.desktop.background picture-uri)
+    colors_before_dark=$(gsettings get org.gnome.desktop.background picture-uri-dark)
+    colors_before_options=$(gsettings get org.gnome.desktop.background picture-options)
+    colors_before_primary=$(gsettings get org.gnome.desktop.background primary-color)
+    colors_before_secondary=$(gsettings get org.gnome.desktop.background secondary-color)
+    colors_before_shading=$(gsettings get org.gnome.desktop.background color-shading-type)
+}
+wallpaper_colors_restore() {
+    tuna_gsettings_set org.gnome.desktop.background primary-color "$colors_before_primary"
+    tuna_gsettings_set org.gnome.desktop.background secondary-color "$colors_before_secondary"
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type "$colors_before_shading"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri "$colors_before_uri"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri-dark "$colors_before_dark"
+    tuna_gsettings_set org.gnome.desktop.background picture-options "$colors_before_options"
+    sleep 1
+}
+# Wait until the upper-left, bottom-left and bottom-right desktop pixels,
+# clear of the panel and the centred dash, are each within 40 of the given
+# "r g b". The tolerance covers a sample's distance from its gradient stop
+# (upper-left is a tenth of the way down). colors_seen keeps the last read.
+wallpaper_colors_near() { # label upper-left bottom-left bottom-right
+    colors_shot="$ARTIFACTS/01f-wallpaper-colors-$1.png"
+    colors_end=$(($(date +%s) + 20))
+    while :; do
+        scrot -o "$colors_shot" >/dev/null
+        colors_ul=$(px "$colors_shot" 10 80)
+        colors_bl=$(px "$colors_shot" 10 $((HEIGHT - 10)))
+        colors_br=$(px "$colors_shot" $((WIDTH - 10)) $((HEIGHT - 10)))
+        colors_seen="upper-left $colors_ul, bottom-left $colors_bl, bottom-right $colors_br"
+        if echo "$colors_ul $colors_bl $colors_br $2 $3 $4" | awk '
+            NF != 18 { exit 1 }
+            { for (i = 1; i <= 9; i++) { d = $i - $(i + 9); if (d > 40 || d < -40) exit 1 } }'; then
+            return 0
+        fi
+        [ "$(date +%s)" -ge "$colors_end" ] && return 1
+        sleep 0.5
+    done
+}
+wallpaper_colors_gate() {
+    wallpaper_colors_save
+    colors_picture="$ARTIFACTS/wallpaper-colors-green.png"
+    ffmpeg -loglevel error -y -f lavfi -i color=c=0x00ff00:s=64x64 -frames:v 1 -threads 1 "$colors_picture"
+    # Negative control: an opaque picture hides every colour.
+    tuna_gsettings_set org.gnome.desktop.background picture-options zoom
+    tuna_gsettings_set org.gnome.desktop.background picture-uri "$(file_uri "$colors_picture")"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri-dark "$(file_uri "$colors_picture")"
+    wallpaper_colors_near picture "0 255 0" "0 255 0" "0 255 0" ||
+        fail G-WALLPAPER-COLORS "the opaque green picture did not paint: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type horizontal
+    tuna_gsettings_set org.gnome.desktop.background primary-color '#ff0000'
+    tuna_gsettings_set org.gnome.desktop.background secondary-color '#0000ff'
+    # Nothing should change here or below for secondary-color under solid:
+    # leave a wrong repaint and its 1 s crossfade time to show.
+    sleep 2
+    wallpaper_colors_near picture-over-colors "0 255 0" "0 255 0" "0 255 0" ||
+        fail G-WALLPAPER-COLORS "the background colours showed over an opaque picture: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type solid
+    tuna_gsettings_set org.gnome.desktop.background picture-options none
+    wallpaper_colors_near solid "255 0 0" "255 0 0" "255 0 0" ||
+        fail G-WALLPAPER-COLORS "solid shading did not paint primary-color red: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background secondary-color '#00ff00'
+    sleep 2
+    wallpaper_colors_near solid-secondary "255 0 0" "255 0 0" "255 0 0" ||
+        fail G-WALLPAPER-COLORS "secondary-color changed a solid background: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background primary-color '#ffff00'
+    wallpaper_colors_near solid-primary "255 255 0" "255 255 0" "255 255 0" ||
+        fail G-WALLPAPER-COLORS "a live primary-color change did not repaint yellow: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background primary-color '#ff0000'
+    tuna_gsettings_set org.gnome.desktop.background secondary-color '#0000ff'
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type horizontal
+    wallpaper_colors_near horizontal "255 0 0" "255 0 0" "0 0 255" ||
+        fail G-WALLPAPER-COLORS "horizontal shading did not run from red on the left to blue on the right: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type vertical
+    wallpaper_colors_near vertical "255 0 0" "0 0 255" "0 0 255" ||
+        fail G-WALLPAPER-COLORS "vertical shading did not run from red at the top to blue at the bottom: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background secondary-color '#00ff00'
+    wallpaper_colors_near vertical-secondary "255 0 0" "0 255 0" "0 255 0" ||
+        fail G-WALLPAPER-COLORS "a live secondary-color change did not repaint the gradient's end green: $colors_seen"
+    wallpaper_colors_restore
+    pass G-WALLPAPER-COLORS "primary-color, secondary-color and color-shading-type paint solid, horizontal and vertical desktop backgrounds and repaint live; an opaque picture hides them"
+}
+# Around qs_editor_restart_proof's deliberate shell restart. The compositor
+# outlives the shell and would keep the old pixels, so the published file is
+# removed just before the kill: only the new shell can write it again.
+wallpaper_colors_restart_prepare() {
+    wallpaper_colors_save
+    tuna_gsettings_set org.gnome.desktop.background primary-color '#ff0000'
+    tuna_gsettings_set org.gnome.desktop.background secondary-color '#0000ff'
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type horizontal
+    tuna_gsettings_set org.gnome.desktop.background picture-options none
+    wallpaper_colors_near before-restart "255 0 0" "255 0 0" "0 0 255" ||
+        fail G-WALLPAPER-COLORS-RESTART "the gradient did not paint before the restart: $colors_seen"
+    cp "$XDG_RUNTIME_DIR/tuna-wallpaper" "$ARTIFACTS/wallpaper-drop-before-restart.txt" ||
+        fail G-WALLPAPER-COLORS-RESTART "the shell published no background before the restart"
+    rm "$XDG_RUNTIME_DIR/tuna-wallpaper"
+}
+wallpaper_colors_restart_check() {
+    colors_end=$(($(date +%s) + 20))
+    until cmp -s "$XDG_RUNTIME_DIR/tuna-wallpaper" "$ARTIFACTS/wallpaper-drop-before-restart.txt"; do
+        [ "$(date +%s)" -lt "$colors_end" ] ||
+            fail G-WALLPAPER-COLORS-RESTART "the restarted shell did not publish the same background: $(cat "$XDG_RUNTIME_DIR/tuna-wallpaper" 2>&1)"
+        sleep 0.2
+    done
+    # Let the republished background and any crossfade reach the screen.
+    sleep 2
+    wallpaper_colors_near after-restart "255 0 0" "255 0 0" "0 0 255" ||
+        fail G-WALLPAPER-COLORS-RESTART "the gradient did not survive the shell restart: $colors_seen"
+    wallpaper_colors_restore
+    pass G-WALLPAPER-COLORS-RESTART "the restarted shell publishes the same colours and shading again, and the desktop still shows the gradient"
+}
 if [ "$WALLPAPER_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "wallpaper desktop ready" ||
         fail G-WALLPAPER-GNOME-XML "desktop never became ready"
     # The startup cover must be gone before frames are read.
     sleep 3
     gnome_xml_wallpaper_gate
+    wallpaper_colors_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

@@ -718,6 +718,23 @@ struct StripPointer {
     offset: f64,
 }
 
+/// Travel before a finger with the window-action modifier held on a strip
+/// window scrolls the view or moves the window (logical pixels).
+const STRIP_TOUCH_THRESHOLD: f64 = 8.0;
+
+/// A finger put down on a strip window with the window-action modifier
+/// held (niri's touch move grab, #1672), until it starts a strip move.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StripTouch {
+    slot: u32,
+    owner: StripPointer,
+    start: Point<f64, Logical>,
+    start_time: u32,
+    /// The finger's last x while it scrolls the view (`strip_gesture` is
+    /// then this finger's); `None` until it has gone far enough to tell.
+    scroll_x: Option<f64>,
+}
+
 /// One strip column's width choice (niri `ColumnWidth`): a Super+R preset
 /// slot (`None` is the width it opened with) or a fixed width (resized, or
 /// chosen by its window), which preset cycling clears.
@@ -921,6 +938,10 @@ pub struct WindowManager {
     /// The touch slot driving `grab` (a header-bar drag begun by touch,
     /// or a Super+touch move); `None` while the pointer drives it.
     touch_grab: Option<u32>,
+    /// The finger that may scroll the strip or move a window of it. Its
+    /// slot is in `touch_swallowed` too, so once this is dropped the rest
+    /// of the sequence goes nowhere.
+    strip_touch: Option<StripTouch>,
     /// Touch slots whose begin a popup dismissal, modal dialog or
     /// window-move press consumed: the rest of the sequence goes nowhere.
     touch_swallowed: std::collections::HashSet<u32>,
@@ -1461,6 +1482,7 @@ impl WindowManager {
             resize_press: None,
             grab_pos: Point::default(),
             touch_grab: None,
+            strip_touch: None,
             touch_swallowed: Default::default(),
             touch_cancels: 0,
             touch_points: HashMap::new(),
@@ -2687,6 +2709,7 @@ impl WindowManager {
             return (0, 0);
         };
         let base = self.strip_shifted(root, window.geometry);
+        let point = self.grab_point();
         // f64-to-integer casts saturate, but adding those i32 values did
         // not. Bound deltas before arithmetic and clamp ONE translation
         // against every family member's extents, preserving attachment.
@@ -2696,9 +2719,9 @@ impl WindowManager {
                 .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i64
         };
         let requested = (
-            i64::from(geometry_start.loc.x) + delta(self.pointer_pos.x, pointer_start.x)
+            i64::from(geometry_start.loc.x) + delta(point.x, pointer_start.x)
                 - i64::from(base.loc.x),
-            i64::from(geometry_start.loc.y) + delta(self.pointer_pos.y, pointer_start.y)
+            i64::from(geometry_start.loc.y) + delta(point.y, pointer_start.y)
                 - i64::from(base.loc.y),
         );
         let mut x = (i64::from(i32::MIN), i64::from(i32::MAX));
@@ -2969,6 +2992,12 @@ impl WindowManager {
             .is_some_and(|owner| !self.strip_pointer_valid(state, owner))
         {
             self.cancel_strip_pointer(state);
+        }
+        if self
+            .strip_touch
+            .is_some_and(|touch| !self.strip_pointer_valid(state, touch.owner))
+        {
+            self.drop_strip_touch(state);
         }
         self.reconcile_floating_workareas(state);
         self.refresh_workspace_affinity(state);
@@ -4513,6 +4542,7 @@ impl WindowManager {
         if self
             .grab
             .and_then(Self::strip_grab_owner)
+            .or(self.strip_touch.map(|touch| touch.owner))
             .is_some_and(|owner| owner.id == id)
         {
             self.cancel_strip_pointer(state);
@@ -5239,14 +5269,18 @@ impl WindowManager {
     }
 
     /// Columns left when `root` is lifted out of the active
-    /// strip, and where the pointer would drop it (niri
+    /// strip, and where a pointer or finger at `at` would drop it (niri
     /// `insert_position`, aiming at the middle of a gap): the closest
     /// column boundary — a column's left edge, or the gap past its
     /// right edge — unless the pointer is over a column and nearer one
     /// of its window boundaries, which inserts into that column. The
     /// lifted slot stays reserved, so both sides of it name the slot the
     /// window came from.
-    fn strip_insert_target(&self, root: u64) -> (Vec<(u64, Vec<u64>)>, StripInsert) {
+    fn strip_insert_target(
+        &self,
+        root: u64,
+        at: Point<f64, Logical>,
+    ) -> (Vec<(u64, Vec<u64>)>, StripInsert) {
         let gap = f64::from(self.strip_gap);
         let columns = self.strip_active_columns();
         let remaining: Vec<(u64, Vec<u64>)> = columns
@@ -5257,8 +5291,8 @@ impl WindowManager {
             })
             .collect();
         let drawn = |id: u64| self.geometry(id).map(|g| self.strip_shifted(id, g));
-        let x = self.pointer_pos.x + gap / 2.0;
-        let y = self.pointer_pos.y + gap / 2.0;
+        let x = at.x + gap / 2.0;
+        let y = at.y + gap / 2.0;
         let closest = |best: &mut Option<(f64, usize)>, edge: f64, at: f64, slot: usize| {
             let distance = (edge - at).abs();
             if best.is_none_or(|(nearest, _)| distance < nearest) {
@@ -5317,7 +5351,7 @@ impl WindowManager {
         const SIZE: i32 = 300;
         let gap = self.strip_gap;
         let area = self.strip_area(owner.work);
-        let (columns, insert) = self.strip_insert_target(owner.id);
+        let (columns, insert) = self.strip_insert_target(owner.id, self.grab_point());
         let drawn = |id: &u64| self.geometry(*id).map(|g| self.shifted(*id, g));
         match insert {
             StripInsert::Tile { column, tile } => {
@@ -5373,8 +5407,13 @@ impl WindowManager {
     /// one, whose width it then takes along; or as a window of an
     /// existing column, which keeps that column's width. Its floating
     /// dialogs follow it.
-    fn commit_strip_move(&mut self, state: &mut State, owner: StripPointer) {
-        let (mut columns, insert) = self.strip_insert_target(owner.id);
+    fn commit_strip_move(
+        &mut self,
+        state: &mut State,
+        owner: StripPointer,
+        at: Point<f64, Logical>,
+    ) {
+        let (mut columns, insert) = self.strip_insert_target(owner.id, at);
         let before = self.strip_columns_on(owner.workspace);
         match insert {
             StripInsert::Tile { column, tile } => {
@@ -5411,23 +5450,30 @@ impl WindowManager {
         self.selection = None;
     }
 
-    /// The button that holds a direct strip move or resize, if one does.
+    /// The button that holds a direct strip move or resize, if one does
+    /// (a finger's move is held by none).
     pub fn strip_grab_button(&self) -> Option<u32> {
         self.grab
+            .filter(|_| self.touch_grab.is_none())
             .and_then(Self::strip_grab_owner)
             .map(|owner| owner.button)
     }
 
-    /// Cancel only strip pointer ownership. Existing floating grabs keep
-    /// their previous behavior; dead actors are never reinserted.
+    /// Cancel only strip pointer ownership, a finger's included. Existing
+    /// floating grabs keep their previous behavior; dead actors are never
+    /// reinserted.
     pub fn cancel_strip_pointer(&mut self, state: &mut State) -> bool {
+        let touched = self.drop_strip_touch(state);
         let Some(grab) = self.grab else {
-            return false;
+            return touched;
         };
         let Some(owner) = Self::strip_grab_owner(grab) else {
-            return false;
+            return touched;
         };
         self.grab = None;
+        // The finger still down drives nothing more: its slot stays in
+        // `touch_swallowed`.
+        self.touch_grab = None;
         self.reset_strip_edge();
         if let PointerGrab::StripResize { width_before, .. } = grab {
             if let Some(column) = self.windows.get(&owner.id).map(|w| w.strip_column) {
@@ -5441,6 +5487,70 @@ impl WindowManager {
         self.relayout_strip(state);
         self.snap_strip_columns();
         true
+    }
+
+    /// Forget the finger that waits to scroll the strip or move a window,
+    /// or scrolls it now; the view then goes back to showing the focused
+    /// column. Returns whether there was one.
+    fn drop_strip_touch(&mut self, state: &mut State) -> bool {
+        let Some(touch) = self.strip_touch.take() else {
+            return false;
+        };
+        if touch.scroll_x.is_some() {
+            self.strip_gesture = None;
+            self.follow_focus(state);
+            self.relayout_strip(state);
+        }
+        true
+    }
+
+    /// The finger of [`StripTouch`] moved to `pos`. As in niri's touch
+    /// move grab, going sideways first scrolls the view with the finger
+    /// and anything else moves the window.
+    fn strip_touch_motion(
+        &mut self,
+        state: &mut State,
+        mut touch: StripTouch,
+        pos: Point<f64, Logical>,
+        time: u32,
+    ) {
+        if self.grab.is_some() || !self.strip_pointer_valid(state, touch.owner) {
+            self.drop_strip_touch(state);
+            return;
+        }
+        let last_x = match touch.scroll_x {
+            Some(x) => x,
+            None => {
+                let (dx, dy) = (pos.x - touch.start.x, pos.y - touch.start.y);
+                if dx.hypot(dy) < STRIP_TOUCH_THRESHOLD {
+                    return;
+                }
+                self.strip_touch = None;
+                if dx.abs() <= dy.abs() {
+                    self.begin_touch_grab(state, touch.slot, |manager, state| {
+                        manager.begin_move_owned(
+                            state,
+                            touch.owner.id,
+                            touch.start,
+                            Some(touch.owner.button),
+                        );
+                    });
+                    return;
+                }
+                // A touchpad swipe that already holds the view keeps it.
+                if self.strip_swiping() || !self.strip_swipe_begin(state, touch.start_time) {
+                    return;
+                }
+                touch.start.x
+            }
+        };
+        touch.scroll_x = Some(pos.x);
+        self.strip_touch = Some(touch);
+        // The gesture counts touchpad units; undo its scale so the view
+        // stays under the finger.
+        let work_w = f64::from(self.strip_work_area(state).size.w.max(1));
+        let units = crate::strip_swipe::VIEW_GESTURE_WORKING_AREA_MOVEMENT / work_w;
+        self.strip_swipe_update(state, (last_x - pos.x) * units, time);
     }
 
     /// Start moving `id` with the pointer (header-bar drag or Super+drag).
@@ -6102,7 +6212,7 @@ impl WindowManager {
                 return;
             }
             if let PointerGrab::StripMove { .. } = grab {
-                self.commit_strip_move(state, owner);
+                self.commit_strip_move(state, owner, point);
             } else {
                 // Direct resize no longer owns the viewport. Re-enter the
                 // usual minimal focus-follow and configure path on release.
@@ -7145,13 +7255,15 @@ impl WindowManager {
     /// A touch begin is a primary press for focus
     /// (`meta_window_handle_ungrabbed_event` treats `CLUTTER_TOUCH_BEGIN`
     /// as button 1): it focuses and raises, and with the window-action
-    /// modifier held starts a move. Returns whether the press was
+    /// modifier held starts a move (on a strip window once it travels,
+    /// see [`StripTouch`]). Returns whether the press was
     /// consumed (a popup dismissal, a blocked modal parent, a move).
     fn touch_begin_focus(
         &mut self,
         state: &mut State,
         slot: u32,
         pos: Point<f64, Logical>,
+        time: u32,
     ) -> bool {
         if self.grab.is_none() && self.press_tab(state, pos) {
             return true;
@@ -7193,7 +7305,23 @@ impl WindowManager {
                     match decision {
                         crate::focus_policy::Press::Focus { raise: r } => raise = r,
                         crate::focus_policy::Press::Move => {
+                            // One finger at a time works the strip.
+                            if self.strip_touch.is_some() {
+                                return true;
+                            }
                             self.apply_focus_raise(state, Some(id), false);
+                            let button = Some(crate::tablet::BTN_LEFT);
+                            if let Some(owner) = self.strip_pointer_owner(state, id, button) {
+                                self.cancel_client_touches(state);
+                                self.strip_touch = Some(StripTouch {
+                                    slot,
+                                    owner,
+                                    start: pos,
+                                    start_time: time,
+                                    scroll_x: None,
+                                });
+                                return true;
+                            }
                             self.begin_touch_grab(state, slot, |manager, state| {
                                 manager.begin_move_owned(state, id, pos, None);
                             });
@@ -7268,7 +7396,7 @@ impl WindowManager {
             return;
         }
         self.touch_points.insert(slot, pos);
-        if self.touch_begin_focus(state, slot, pos) {
+        if self.touch_begin_focus(state, slot, pos, time) {
             if self.touch_grab != Some(slot) {
                 self.touch_swallowed.insert(slot);
             }
@@ -7324,6 +7452,10 @@ impl WindowManager {
             self.grab_motion(state, pos);
             return;
         }
+        if let Some(touch) = self.strip_touch.filter(|touch| touch.slot == slot) {
+            self.strip_touch_motion(state, touch, pos, time);
+            return;
+        }
         if self.touch_swallowed.contains(&slot) {
             return;
         }
@@ -7348,11 +7480,21 @@ impl WindowManager {
     pub fn touch_up(&mut self, state: &mut State, slot: u32, time: u32) {
         self.touch_points.remove(&slot);
         state.touch_presses.remove(&slot);
+        let swallowed = self.touch_swallowed.remove(&slot);
         if self.touch_grab == Some(slot) {
             self.end_grab(state, false);
             return;
         }
-        if self.touch_swallowed.remove(&slot) {
+        if let Some(touch) = self.strip_touch.filter(|touch| touch.slot == slot) {
+            if touch.scroll_x.is_some() && self.strip_pointer_valid(state, touch.owner) {
+                self.strip_touch = None;
+                self.strip_swipe_end(state, time);
+            } else {
+                self.drop_strip_touch(state);
+            }
+            return;
+        }
+        if swallowed {
             return;
         }
         if let Some(touch) = self.touch.clone() {
@@ -7394,9 +7536,28 @@ impl WindowManager {
         }
     }
 
+    /// A shell gesture or the lock took every finger, and hears their
+    /// later events itself: what they did to the strip is called off and
+    /// clients get `wl_touch.cancel`.
+    pub fn claim_touches(&mut self, state: &mut State) {
+        self.cancel_strip_touch(state);
+        self.cancel_client_touches(state);
+    }
+
+    /// Call off what a finger does to the strip: its window goes back, or
+    /// the view does. A mouse or tablet drag goes on.
+    fn cancel_strip_touch(&mut self, state: &mut State) {
+        if self.touch_grab.is_some() {
+            self.cancel_strip_pointer(state);
+        } else {
+            self.drop_strip_touch(state);
+        }
+    }
+
     /// The device cancelled every touch (`CLUTTER_TOUCH_CANCEL`): clients
     /// get `wl_touch.cancel` and a touch-driven move ends.
     pub fn cancel_touch(&mut self, state: &mut State) {
+        self.cancel_strip_touch(state);
         if self.touch_grab.is_some() {
             self.end_grab(state, true);
         }
@@ -9814,7 +9975,7 @@ impl WindowManager {
                 return None;
             }
             return Some(StripEdgeSource {
-                pos: self.pointer_pos,
+                pos: self.grab_point(),
                 work: owner.work,
                 workspace: owner.workspace,
                 trigger: 10.0,
@@ -10055,6 +10216,8 @@ impl WindowManager {
     /// unused, outside scroll mode, in the overview, under a pointer grab
     /// or with no column on the active workspace.
     pub fn strip_swipe_begin(&mut self, state: &mut State, time: u32) -> bool {
+        // A finger that held the view lets go of it.
+        self.strip_touch = None;
         self.strip_gesture = None;
         if self.mode != SessionMode::Scroll
             || self.overview_open

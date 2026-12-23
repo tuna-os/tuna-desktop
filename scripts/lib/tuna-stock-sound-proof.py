@@ -5,8 +5,9 @@ Usage: tuna-stock-sound-proof.py initial|restarted (run by
 tests/portal-reference/sound-run.sh; see stock-sound.md beside it).
 
 Every change under test is a real key event to a Settings widget found by
-its accessible name. PipeWire's own tools only read the result back, and
-remove the selected output for the unavailable-device case.
+its accessible name, or to the shell's own volume slider. PipeWire's own
+tools only read the result back, and remove the selected output for the
+unavailable-device case.
 """
 import functools
 import hashlib
@@ -39,6 +40,7 @@ LABELS = {FIRST_SINK: 'Tuna First Speakers', SECOND_SINK: 'Tuna Second Speakers'
 # PulseAudio's 16-bit cubic volumes round what Settings writes.
 ROUNDING = 1e-3
 BALANCE = .3
+SHELL_STEPS = 10
 
 
 def bus_call(method, signature, args):
@@ -228,6 +230,30 @@ def shell_follows(case, name):
     key('Escape')
     wait_for(lambda: only(tree(SESSION['pid'], f'{case}-shell-closed')[1], 'slider', 'Volume') is None,
              f'{case}: quick settings did not close')
+
+
+def move_shell_slider(case, steps):
+    """Lower the shell's focused Volume slider with real arrow keys."""
+    target = shell_slider(case) - steps
+
+    def shown():
+        _, records = tree(SESSION['pid'], f'{case}-shell')
+        index = only(records, 'slider', 'Volume')
+        return None if index is None else records[index]
+
+    def slider():
+        return wait_for(shown, f'{case}: quick settings closed under the keys', 5)
+    for _ in range(60):
+        if slider()['focused']:
+            break
+        key('Tab')
+    else:
+        raise RuntimeError(f"{case}: Tab never focused the shell's Volume slider")
+    for _ in range(60):
+        if slider()['value'] <= target + .5:
+            return target
+        key('Left')
+    raise RuntimeError(f"{case}: arrow keys never moved the shell's Volume slider to {target}")
 
 
 class Settings:
@@ -458,9 +484,26 @@ def initial():
         after = reaches('balance-kept', right, 'the balance did not move off centre again')
         unchanged('balance-kept', chosen, after, names=others)
         settings.guard()
+
+    # Settings is closed: the shell's own slider scales both channels.
+    before = reading()
+    unchanged('shell-balance', after, before)
+    target = move_shell_slider('shell-balance', SHELL_STEPS)
+
+    def scaled(now):
+        volumes = now['volumes'][SECOND_SINK]
+        return (abs(sound.slider_percent(volumes) - target) <= 1
+                and sound.same_balance(before['volumes'][SECOND_SINK], volumes))
+    after = reaches('shell-balance', scaled, f'the shell slider did not reach {target} with the balance kept')
+    unchanged('shell-balance', before, after, names=others)
+    # Closes quick settings; the last key's write has landed by then.
+    shell_follows('shell-balance', SECOND_SINK)
     flushed()
-    save('final', reading())
-    unchanged('balance-kept', after, reading())
+    final = reading()
+    save('final', final)
+    if not scaled(final):
+        raise RuntimeError(f'shell-balance: the level or balance did not hold: {final}')
+    unchanged('shell-balance', before, final, names=others)
 
 
 def restarted():

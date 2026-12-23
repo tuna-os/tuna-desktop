@@ -580,7 +580,11 @@ sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
 `sigma` 30 blurs with radius 60). G-BLUR-APPS-PIPELINE gives the
 applications part a half-red pipeline of its own, live: red leads green by
 more than 60 behind the window, and by under 10 before it and with a
-pipeline that does not exist.
+pipeline that does not exist. G-BLUR-APPS-REFRACTION gives it a pipeline of
+refraction alone and raises its strength from 0 to 1, live: the 12 pixels
+inside the window's left edge at mid-height change by more than 40 grey
+levels on average, its centre (60 px or more from every edge) by under 4,
+and the stripes stay sharp.
 
 `scripts/tuna-gtk-shell-proof --color-filter-only --artifacts DIR` maps a
 window of three bands (red, green, blue) and reads them back from the
@@ -916,6 +920,11 @@ TUNA_REQUIRE_PAM_WRAPPER=1 cargo test --workspace
 `scripts/tuna-auth-owner-ci-proof <artifact-directory>` runs the actual
 native ownership and private PAM retirement cases. Its PID readiness
 markers are published only after complete PID contents are written.
+The PAM services come from a preloaded `pam_start`
+(`crates/compositor/tests/fixtures/pam_confdir.c`), not `libpam_wrapper`: its
+processes race for shared `/tmp/pam.X` directories, and a helper that loses
+exits before its module runs (#2305). An attempt that never reaches its
+module is reported as refused or as never answered.
 Artifacts retain supervised test-client panics and early compositor exit
 status; a compiled test or cache hit is not a substitute for these cases.
 The native probe keeps a libc `getenv` reader running across launch and

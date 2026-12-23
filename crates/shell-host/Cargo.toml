@@ -25,3 +25,4 @@ jiff.workspace = true
 xkbcommon.workspace = true
 zbus.workspace = true
 futures-lite = "2.6.1"
+png = "0.18"
