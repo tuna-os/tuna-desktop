@@ -21,7 +21,7 @@
 
 **Evidence:**
 
-`org.tuna.shell.privacy capture-exclusion` (default false) reaches the compositor in `WorkspacePolicy`; the menu item is `WindowAction::ToggleCaptureExclusion` (control 0.99).
+`org.tuna.shell.privacy capture-exclusion` (default false) reaches the compositor in `WorkspacePolicy`; the menu item is `WindowAction::ToggleCaptureExclusion` (control 0.100).
 The compositor keeps the marks (`windows/capture_exclusion.rs`) and hands every capture the set to leave out, transients included (`runtime.rs` `render_pixels`, `scene_elements`), so popups, X11 menus, close effects, overview and window-switcher clones go too; the screen's own frames get an empty set.
 A window screenshot of a hidden window gives nothing and a window stream of it turns black.
 In the menu the item of a hidden window has a check mark, a crossed-out eye and an accessible description, and Take Screenshot is greyed out.

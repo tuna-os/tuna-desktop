@@ -122,7 +122,9 @@ device with `EnrollDevice(uid, "default", "none")` only when the session
 is unlocked and polkit already allows `org.freedesktop.bolt.enroll`;
 otherwise it posts GNOME's "Unknown" or "Unauthorized Thunderbolt
 device" notice. Without boltd the proxy has no owner, so nothing is
-enrolled, shown or logged.
+enrolled, shown or logged. `scripts/tuna-thunderbolt-proof` proves this
+against the distribution's boltd over an emulated (umockdev) Thunderbolt
+domain, with python-dbusmock's polkitd, in the nested session.
 
 **Shared zbus edges (`shell-host`).** `NotificationBus` and `LockdownBus`
 expose `ensure()`, which tries to connect and own the name, and `poll()`.

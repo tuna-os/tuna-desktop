@@ -34,6 +34,8 @@
 - proof:G-WAYLAND-INFO
 - proof:G-SHORTCUT-CONSENT
 - proof:V-PICKER
+- proof:V-PICKER-LOCKED
+- proof:V-PICKER-OUTPUTS
 - proof:G-SUBSURFACE-STACKING
 - cargo:a_window_draws_its_subsurfaces_on_either_side_of_it
 - cargo:a_popup_draws_its_subsurfaces_on_either_side_of_it_above_its_window
@@ -51,5 +53,5 @@ G-WAYLAND-INFO compares both lists;
 27 of the 43 are offered at GNOME's version.
 Added for parity with Mutter (#89): wl_compositor v6;
 presentation-time v2 with feedback from the frame path (kernel vblank time and sequence on hardware), fifo and commit-timing released per refresh cycle, commit-timing tv_nsec validated as Mutter does (`crates/compositor/src/frame_timing.rs`);
-xdg-dialog (modal dialogs attached to their parent), xdg-foreign v2 (portal dialogs parented to the app; a provider that exits or restarts while its focused picker is open hands focus back to the caller, as Mutter's `focus_ancestor_or_top_window` does, never to a dead caller and never away from an app the user moved to, #432/#404), keyboard-shortcuts-inhibit with Super+Escape restoring, pointer-warp, xdg-system-bell (GNOME's bell sound), xdg-toplevel-tag Portal file choosers from real Wayland and X11 GTK callers are parented, centred and modal on a Marlin VM (V-PICKER).
+xdg-dialog (modal dialogs attached to their parent), xdg-foreign v2 (portal dialogs parented to the app; a provider that exits or restarts while its focused picker is open hands focus back to the caller, as Mutter's `focus_ancestor_or_top_window` does, never to a dead caller and never away from an app the user moved to, #432/#404), keyboard-shortcuts-inhibit with Super+Escape restoring, pointer-warp, xdg-system-bell (GNOME's bell sound), xdg-toplevel-tag Portal file choosers from real Wayland and X11 GTK callers are parented, centred and modal on a Marlin VM (V-PICKER), also on a second output at 125% beside a 100% one (V-PICKER-OUTPUTS), and across a session lock that passes no input to the caller, shows none of it and saves no screenshot (V-PICKER-LOCKED).
 wl_subsurface stacking as Mutter draws it: a subsurface placed above its parent shows over it and one placed below shows under it, in windows, popups, layer surfaces, overview previews, window screenshots and drag icons (G-SUBSURFACE-STACKING drives a real client's opaque parent and subsurfaces through the desktop, the overview and Alt+Print; `crates/compositor/src/runtime_surface_order_tests.rs`).

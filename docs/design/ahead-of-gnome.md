@@ -153,7 +153,7 @@ Notes:
     a light sensor.
   - A nested proof drives it against the mock iio-sensor-proxy.
 - **13** is built: `org.tuna.shell.privacy capture-exclusion`, with a
-  window-menu action (control 0.99).
+  window-menu action (control 0.100).
   - Upstream has no app-facing protocol yet, so Tuna offers it as a
     user choice in the window menu.
   - The nested proof `scripts/tuna-capture-exclusion-proof` checks streams,

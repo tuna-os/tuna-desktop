@@ -15,6 +15,7 @@
 - proof:G-CLOUDDRIVE-NEWFILE
 - proof:G-CLOUDDRIVE-WEB-URL
 - proof:G-CLOUDDRIVE-WEB-ONLY
+- proof:G-CLOUDDRIVE-FILES-MENU
 - proof:G-CLOUDDRIVE-WEBDAV
 - proof:G-CLOUDDRIVE-STATUS
 - cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
@@ -61,6 +62,7 @@
 - cargo:a_file_without_a_web_address_and_a_folder_are_told_apart
 - cargo:an_unsafe_web_address_is_refused_and_not_repeated
 - cargo:a_web_address_does_not_wait_for_a_transfer
+- cargo:the_files_menu_opens_and_copies_the_web_address_over_the_bus
 - cargo:a_web_only_item_is_never_downloaded
 - cargo:an_item_that_becomes_web_only_after_the_listing_leaves_no_file
 - cargo:a_pinned_item_that_becomes_web_only_during_a_sync_is_not_a_failure
@@ -115,8 +117,8 @@
 
 Only the `org.tuna.CloudDrive1` D-Bus contract, the sync core and a WebDAV engine for Nextcloud exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart and uploads new local files when asked to sync), tested on a private bus against a mock remote and a small WebDAV test server.
 The WebDAV engine has not been tested against a real Nextcloud.
-The contract can give a file's web address, the base for Open in browser and Copy link ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)); nothing calls it yet.
-Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs the Files integration.
+The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service; it is not installed yet and has not been tested inside a running Nautilus.
+Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
 The contract also gives the overall status and can pause syncing, the base for a Quick Settings row ([#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)); nothing in the shell calls this yet.
-Nothing is installed or user-visible yet: no GOA accounts, OneDrive or Google Drive engine, FUSE placeholders, Files menu or emblems, notifications or Flatpak portal journey.
+Nothing is installed or user-visible yet: no GOA accounts, OneDrive or Google Drive engine, FUSE placeholders, emblems, conflict notifications or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).
