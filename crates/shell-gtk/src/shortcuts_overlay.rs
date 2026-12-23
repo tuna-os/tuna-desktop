@@ -1844,7 +1844,7 @@ impl ShortcutsOverlay {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn binding(action: Action, accelerator: &str) -> Binding {
@@ -2126,7 +2126,7 @@ mod tests {
     }
 
     /// [`STRIP_SCHEMA`]'s keys as shipped, for `change` to alter.
-    fn strip_keys(change: impl FnOnce(&gio::Settings)) -> Vec<MediaKey> {
+    pub(crate) fn strip_keys(change: impl FnOnce(&gio::Settings)) -> Vec<MediaKey> {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("org.tuna.shell.gschema.xml"),

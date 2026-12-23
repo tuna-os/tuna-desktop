@@ -16,6 +16,11 @@ Pressing the tile switches between Windowed and the last other layout,
 scrolling until one was used. The shell keeps that layout in
 `last-selected-layout-mode` (#2016).
 
+`scrolling-tour-offer` and `mosaic-tour-offer` remember whether that
+layout's tour was offered, and the answer (#2015). Only the Scrolling
+tour's steps exist so far (`crates/shell-gtk/src/layout_tour.rs`): nothing
+offers or shows a tour yet.
+
 Super+Shift+T switches to scrolling, and from it back to the layout before
 it, which can be Mosaic. The compositor keeps that layout in
 `previous-layout-mode`. Both keys work after a new login too.
