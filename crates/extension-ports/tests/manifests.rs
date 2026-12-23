@@ -144,7 +144,7 @@ fn listing_screenshots_are_shipped() {
         }
         let m = Manifest::parse(&std::fs::read_to_string(&path).unwrap(), &path, true).unwrap();
         // Agent Quota has no nested proof gate to take its picture in
-        // yet (docs/parity-ledger.md P-EX-10).
+        // yet (docs/parity/P-EX-10.md).
         if m.id != "org.tuna.extensions.AgentQuota" {
             assert!(!m.screenshots.is_empty(), "{}: no screenshot", m.id);
         }

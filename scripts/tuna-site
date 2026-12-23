@@ -14,7 +14,7 @@ artifact is never an error: the page section that needs it says that no
 current capture exists.
 
 `build` writes a static site to --out from DIR, the committed docs
-(docs/parity-ledger.md, docs/gnome-parity.md, committed reference images)
+(docs/parity/, docs/gnome-parity.md, committed reference images)
 and site/ (style sheet and script). Image pairs are measured as
 scripts/lib/tuna-parity-compare.py measures them: the mean channel
 difference and the share of pixels off by more than 24 levels. Pillow is
@@ -36,6 +36,9 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import parity_ledger  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "tuna-os/tuna-desktop"
@@ -403,17 +406,13 @@ def markdown_tables(text):
     return tables
 
 
-def ledger_rows(text):
+def ledger_rows(ledger):
+    """The numbered rows of the parity ledger, each with its area."""
     rows = []
-    for heading, header, body in markdown_tables(text):
-        if not header or header[0] != "ID":
-            continue
-        for line, cells in body:
-            match = re.fullmatch(r"P-([A-Z0-9]+)-\d+", cells[0])
-            if not match or len(cells) < 3:
-                continue
-            rows.append({"id": cells[0], "area": match.group(1), "behavior": cells[1],
-                         "status": cells[2], "line": line})
+    for row in ledger:
+        match = re.fullmatch(r"P-([A-Z0-9]+)-\d+", row["id"])
+        if match:
+            rows.append({"id": row["id"], "area": match.group(1), "behavior": row["behavior"], "status": row["status"]})
     return rows
 
 
@@ -1005,7 +1004,7 @@ def render_different(ctx):
         "halves too, and Super+Shift+T turns the workspace into niri's strip of columns: Super+R steps a column "
         "through 1/3, 1/2 and 2/3 of the screen, Super+Left and Super+Right move along the strip, and the view "
         "scrolls the least that shows the focused column whole. Ledger row "
-        f'<a href="{BLOB}/docs/parity-ledger.md">P-WM-07</a> passes in the nested session; '
+        f'<a href="{BLOB}/docs/parity/P-WM-07.md">P-WM-07</a> passes in the nested session; '
         f"{doc('docs/niri-parity.md', 'niri-parity.md')} measures it against niri 26.04. "
         + (f"Clip: the CI tour on the Marlin VM, driven by QMP key presses ({origin}). " if origin else "")
         + "GNOME frame: the paired benchmark's desktop.</p>")
@@ -1379,13 +1378,13 @@ def render_ledger(ctx):
     areas, totals = ctx["ledger"]
     if not rows:
         return section("ledger", "Parity ledger", "Capability by capability against GNOME 51.",
-                       missing("docs/parity-ledger.md has no rows"))
+                       missing("docs/parity has no rows"))
     head = "".join(f'<th scope="col">{e(s)}</th>' for s in STATUSES)
     body = []
     for area, counts in areas:
         cells = "".join(f"<td>{counts.get(s, 0) or ''}</td>" for s in STATUSES)
         items = "".join(
-            f'<li><a href="{BLOB}/docs/parity-ledger.md?plain=1#L{r["line"]}"><code>{e(r["id"])}</code></a> '
+            f'<li><a href="{BLOB}/docs/parity/{r["id"]}.md"><code>{e(r["id"])}</code></a> '
             f'<span class="badge st-{re.sub(r"[^a-z]+", "-", r["status"]).strip("-")}">{e(r["status"])}</span> '
             f'{e(re.sub(r"`", "", r["behavior"]))}</li>'
             for r in rows if r["area"] == area)
@@ -1393,7 +1392,7 @@ def render_ledger(ctx):
                     f'</details></th><td class="stack-cell">{svg_stack(counts)}</td>{cells}<td>{sum(counts.values())}</td></tr>')
     total_cells = "".join(f"<td>{totals.get(s, 0)}</td>" for s in STATUSES)
     legend = "".join(f'<span class="badge st-{re.sub(r"[^a-z]+", "-", s).strip("-")}">{e(s)}</span> ' for s in STATUSES)
-    lead = (f'Every GNOME 51 behavior in scope is a row of <a href="{BLOB}/docs/parity-ledger.md">docs/parity-ledger.md</a>. '
+    lead = (f'Every GNOME 51 behavior in scope is a row of the <a href="{BLOB}/docs/parity-ledger.md">parity ledger</a>. '
             "A row passes only when it cites tests CI runs and passes; <code>pass (nested)</code> means proven in the nested "
             "session but not yet on the installed image. Open an area to reach each row.")
     table = (f'<p class="legend">{legend}</p><div class="table-scroll"><table class="ledger"><thead><tr><th scope="col">Area</th>'
@@ -1555,7 +1554,7 @@ def build(data, out, built=None):
         except OSError:
             return ""
 
-    rows = ledger_rows(read("docs/parity-ledger.md"))
+    rows = ledger_rows(parity_ledger.load(ROOT / parity_ledger.DIRECTORY)[0])
     ctx = {
         "sources": sources,
         "pairs": pairs,

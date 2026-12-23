@@ -1,0 +1,32 @@
+# P-EX-13
+
+**Behavior:** Extension OS sandbox (Tuna addition beyond GNOME 51; GNOME Shell extensions run unconfined): an extension's manifest `[sandbox]` table (`fs-read`, `fs-write`, `net-connect`) is enforced by Landlock in the launcher before exec; without `fs-read` it cannot open files in `$HOME`, without `net-connect` it cannot connect to a loopback TCP port
+
+**Status:** partial
+
+**Owner:** Sandbox is opt-in per manifest (`[sandbox]`); extensions without the table run unconfined. Four in-tree manifests are ported (Power Status, Syncthing, Valent and BudsLink); Tailscale, Command Menu and Agent Quota stay unconfined for the reasons in [extensions](../extensions.md#in-tree-extensions). Unix sockets, including the session bus, are not filtered. Each extension is also moved into a limited `app-tuna-ext-*.scope` (512 MiB, 256 tasks, one CPU) best effort in `session.slice` (`app_scope::place_extension`). The `dbus-talk` proxy and the automated memory-hog test remain tracked in [#1903](https://github.com/tuna-os/tuna-desktop/issues/1903). The Extensions window lists the declared needs and sandbox status; the no-shell fallback marks status unknown.
+
+**Tests:**
+
+- cargo:home_is_unreadable_without_fs_read_and_readable_with_it
+- cargo:loopback_connect_needs_net_connect
+- cargo:a_wrapper_needs_fs_read_for_what_it_execs
+- cargo:an_extension_without_a_sandbox_table_is_not_confined
+- cargo:sandbox_needs_parse_and_validate
+- cargo:ported_in_tree_manifests_declare_their_needs
+- cargo:power_status_reports_a_staged_update_under_its_sandbox
+- cargo:syncthing_reaches_only_its_declared_port_under_its_sandbox
+- cargo:extension_scopes_are_named_and_escaped_like_app_scopes
+- cargo:the_extension_scope_carries_the_four_limit_properties
+- cargo:headless_host_renders_updates_and_stays_bounded_under_a_hostile_sequence
+- cargo:fallback_list_includes_sandbox_needs_and_null_when_absent
+- cargo:sandbox_rows_show_status_and_only_declared_needs
+- proof:G-EXTENSIONS
+- proof:G-VALENT-QS
+
+**Evidence:**
+
+`crates/extension/src/sandbox.rs` applies the ruleset in `pre_exec` on the direct-spawn path;
+kernels without the needed Landlock ABI run the extension unsandboxed and `Launched.sandbox` reports it (logged in the fault log's `Conn.sandbox`).
+The shell's `List` response and the no-shell fallback include manifest needs and sandbox status;
+the G-EXTENSIONS fixture asserts the JSON needs.

@@ -131,8 +131,9 @@ and plans under `.spektacular/` are historical records, not current state
 
 ## Parity and v1 qualification
 
-- [parity-ledger.md](parity-ledger.md) — one row per GNOME 51 capability
-  with status and the tests that prove it; CI checks it.
+- [parity-ledger.md](parity-ledger.md) — the ledger's rules and format. Each GNOME 51
+  capability is a file in [parity/](parity/) with its status and the tests
+  that prove it; CI checks them.
 - [gnome-parity.md](gnome-parity.md) — pixel measurements against GNOME 51,
   element by element.
 - [settings-map.md](settings-map.md) — how GNOME 51 GSettings schemas map
