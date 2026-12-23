@@ -16944,6 +16944,62 @@ fn super_shift_w_asks_for_the_position_to_be_saved() {
     assert!(f.manager.take_position_writes().is_empty());
 }
 
+const FOCUS_MODE_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, C_KEYCODE];
+
+/// Super+Shift+C (PaperWM's focus-mode switch, #2009) steps through every
+/// centering mode and wraps, and asks once per press for it to be saved.
+#[test]
+fn super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    clear_three(&mut f);
+    assert_eq!(f.manager.centering_mode(), CenterFocusedColumn::Never);
+    for mode in [
+        CenterFocusedColumn::Always,
+        CenterFocusedColumn::OnOverflow,
+        CenterFocusedColumn::Never,
+    ] {
+        chord3(&mut f, &FOCUS_MODE_CHORD);
+        assert_eq!(f.manager.centering_mode(), mode);
+        assert_eq!(f.manager.take_centering_writes(), vec![mode]);
+    }
+    sync_three(&mut f);
+    assert!(!f.client_a.keys.contains(&(C_KEYCODE, true)));
+    // Applying the setting (read back) writes nothing.
+    assert!(f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        24,
+        vec![0.5],
+        CenterFocusedColumn::Always
+    ));
+    assert!(f.manager.take_centering_writes().is_empty());
+}
+
+/// The new mode moves the view at once, without a focus change, while
+/// Super+C centers once and leaves the mode alone.
+#[test]
+fn super_shift_c_centers_the_focused_column_at_once() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    chord3(&mut f, &FOCUS_MODE_CHORD);
+    // Centered: gap + start - (work - width) / 2 = 16 + 632 - 332.
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().loc.x, 332);
+
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, C_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    assert_eq!(f.manager.centering_mode(), CenterFocusedColumn::Never);
+    assert!(f.manager.take_centering_writes().is_empty());
+}
+
 fn strip_titles(f: &Fixture) -> Vec<String> {
     let mut windows: Vec<_> = f
         .manager

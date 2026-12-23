@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** niri's negative struts are not accepted; window open and close animations and PaperWM's `drift-speed` in #2025. The border, gradients and separate top and bottom selection radii are tracked in #2027.
+**Owner:** niri's negative struts are not accepted; window open and close animations and PaperWM's `drift-speed` in #2025. The border, gradients and separate top and bottom selection radii are tracked in #2027. PaperWM's edge-snap focus mode is missing (#2009).
 
 **Tests:**
 
@@ -26,6 +26,15 @@
 - cargo:centering_modes_choose_their_niri_snap_points
 - cargo:centered_snap_keeps_its_column_when_multiple_columns_fit
 - proof:G-SCROLL-LAYOUT-SETTINGS
+- proof:G-SCROLL-FOCUS-MODE
+- cargo:super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved
+- cargo:super_shift_c_centers_the_focused_column_at_once
+- cargo:centering_nicks_round_trip
+- cargo:a_stale_read_does_not_undo_a_focus_mode_cycle
+- cargo:focus_mode_writes_are_read_back_live
+- cargo:strip_focus_mode::tests::every_focus_mode_has_its_own_icon_and_tooltip
+- cargo:strip_focus_mode::tests::focus_mode_indicator_shows_only_in_scroll_mode
+- cargo:strip_focus_mode::tests::focus_mode_indicator_reads_both_keys
 - cargo:strip_hover_never_focuses_in_click_mode
 - cargo:strip_hover_at_zero_focuses_only_whole_columns
 - cargo:strip_hover_limit_applies_live_on_the_next_entry
@@ -56,6 +65,7 @@ The `org.tuna.shell.strip` centering mode, gap, struts, preset widths and defaul
 the struts (0 by default) inset the area the strip is laid out and scrolled in;
 layout and gesture snap points follow centering mode, and the default width (or, at 0, the window's own) applies to columns opened afterwards.
 With sloppy or mouse focus, hovering focuses a window only if showing its column scrolls the view by at most the live `focus-follows-mouse-max-scroll` (0 by default).
+Super+Shift+C cycles the centering mode, applies it at once and writes it back, and a top-panel icon shows it in scroll mode (also asserted by scripts/tuna-scroll-proof).
 The nested proof verifies a live layout change;
 the struts and the scroll limit are proven by compositor tests.
 `animation-time` and an off, easing or spring setting each for workspace switches, view movement, window movement and window resize are read live and proven by compositor tests;

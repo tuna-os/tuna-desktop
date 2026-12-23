@@ -266,6 +266,8 @@ trait NativeReader {
     fn write_previous_layout_mode(&mut self, _mode: LayoutMode) {}
     /// Write `org.tuna.shell.strip open-window-position`.
     fn write_open_window_position(&mut self, _nick: &'static str) {}
+    /// Write `org.tuna.shell.strip center-focused-column`.
+    fn write_center_focused_column(&mut self, _nick: &'static str) {}
     #[cfg(test)]
     fn change(&self) {
         panic!("not a native watch fixture");
@@ -408,6 +410,10 @@ impl Reader {
     /// Persist a Super+Shift+W cycle, like [`Self::write_layout_mode`].
     pub(crate) fn write_open_window_position(&self, nick: &'static str) {
         self.write(move |native| native.write_open_window_position(nick));
+    }
+    /// Persist a Super+Shift+C cycle, like [`Self::write_layout_mode`].
+    pub(crate) fn write_center_focused_column(&self, nick: &'static str) {
+        self.write(move |native| native.write_center_focused_column(nick));
     }
     /// Run one write on the owned worker, in the order requested.
     fn write(&self, write: impl Fn(&mut dyn NativeReader) + Send + 'static) {
@@ -1367,6 +1373,9 @@ impl NativeReader for GioReader {
     fn write_open_window_position(&mut self, nick: &'static str) {
         self.write_position(nick);
     }
+    fn write_center_focused_column(&mut self, nick: &'static str) {
+        self.write_centering(nick);
+    }
 }
 impl GioReader {
     fn write_layout(&self, key: &str, mode: LayoutMode) {
@@ -1380,6 +1389,13 @@ impl GioReader {
         if let Some(strip) = self.strip.as_ref().filter(|_| self.open_position) {
             if strip.string(KEY_OPEN_WINDOW_POSITION) != nick {
                 let _ = strip.set_string(KEY_OPEN_WINDOW_POSITION, nick);
+            }
+        }
+    }
+    fn write_centering(&self, nick: &str) {
+        if let Some(strip) = self.strip.as_ref().filter(|_| self.strip_centering) {
+            if strip.string(KEY_CENTER_FOCUSED_COLUMN) != nick {
+                let _ = strip.set_string(KEY_CENTER_FOCUSED_COLUMN, nick);
             }
         }
     }
@@ -2253,6 +2269,25 @@ mod tests {
                 previous: LayoutMode::Mosaic,
             })
         );
+        retire(&reader);
+    }
+
+    #[test]
+    fn focus_mode_writes_are_read_back_live() {
+        let dir = tempfile::tempdir().unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}{STRIP_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let mode = |raw: RawWmPreferences| raw.strip.and_then(|strip| strip.center_focused_column);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(mode(first).as_deref(), Some("never"));
+        reader.write_center_focused_column("on-overflow");
+        let changed = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(mode(changed).as_deref(), Some("on-overflow"));
         retire(&reader);
     }
 
