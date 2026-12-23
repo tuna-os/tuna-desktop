@@ -673,8 +673,10 @@ for command in gsettings gnome-shell; do
     printf '#!/bin/sh\n' >"$TMP/run-sh-bin/$command"
 done
 printf '#!/bin/sh\nshift\nexec "$@"\n' >"$TMP/run-sh-bin/dbus-run-session"
-# shellcheck disable=SC2016 # expands in the stub
-printf '#!/bin/sh\necho "$1" >"$RUN_SH_ROOT/timeout"\n' >"$TMP/run-sh-bin/timeout"
+cat >"$TMP/run-sh-bin/timeout" <<'SH'
+#!/bin/sh
+echo "$1" >"$RUN_SH_ROOT/timeout"
+SH
 chmod +x "$TMP/run-sh-bin"/*
 for script in capture.js motion.js close-dialog.js pointer-a11y.js orca.js; do
     fake="$TMP/run-sh-$script"
