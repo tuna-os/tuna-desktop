@@ -1564,7 +1564,7 @@ jobs:
       - name: Install the Accounts portal proof's sandbox
         id: accounts-deps
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
-        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal openssl
       - name: Accounts portal with a sandboxed app
         if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
         timeout-minutes: 10
@@ -1579,6 +1579,32 @@ jobs:
         with:
           name: accounts-portal
           path: ${{ runner.temp }}/accounts-portal/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # The same portal in a nested session (#2457): an installed Flatpak built
+      # on the spot, xdg-desktop-portal-gtk's own dialog, and Playwright's
+      # Chromium as the default browser. Only org.tunaos.Identity1 is a
+      # stand-in, and the sign-in page is served by the proof.
+      - name: Accounts portal with an installed Flatpak, dialog and browser
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          cargo build --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host \
+            -p tuna-wallpaper-svg -p tuna-x11-frames -p tuna-portal-accounts
+          python3 -m venv "$RUNNER_TEMP/accounts-pw"
+          "$RUNNER_TEMP/accounts-pw/bin/pip" install --quiet --require-hashes --only-binary=:all: \
+            -r scripts/lib/playwright-requirements.txt
+          "$RUNNER_TEMP/accounts-pw/bin/python" -m playwright install --with-deps chromium
+          browser="$("$RUNNER_TEMP/accounts-pw/bin/python" -c 'from playwright.sync_api import sync_playwright
+          with sync_playwright() as p: print(p.chromium.executable_path)')"
+          /usr/bin/python3 scripts/tuna-accounts-flatpak-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
+            --artifacts "$RUNNER_TEMP/accounts-flatpak" --browser "$browser"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: accounts-flatpak
+          path: ${{ runner.temp }}/accounts-flatpak/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify live scroll layout settings
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
@@ -4824,6 +4850,10 @@ jobs:
         with:
           name: accounts-portal
           path: ledger-in/accounts-portal
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: accounts-flatpak
+          path: ledger-in/accounts-flatpak
       - name: Require the successful GTK job's proof artifact
         env:
           GTK_PROOF_ARTIFACT_ID: ${{ needs.gtk-shell.outputs.proof_artifact_id }}
@@ -4909,6 +4939,7 @@ jobs:
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \
+            --assertions ledger-in/accounts-flatpak/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \
             --assertions ledger-in/gtk-shell/a11y/assertions.txt \
             --assertions ledger-in/gtk-shell/scale/assertions.txt \
