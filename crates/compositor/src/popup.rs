@@ -64,15 +64,105 @@ pub fn surface_origin(surface: &WlSurface, window_loc: Point<i32, Logical>) -> P
     window_loc - window_geometry_loc(surface)
 }
 
-/// [`surface_origin`] of a window drawn `scale` times its size: its
-/// client-side shadow is scaled with it.
-pub fn scaled_surface_origin(
-    surface: &WlSurface,
+/// Where a surface is drawn: its buffer's corner (0,0) in the global
+/// space, and how much it is scaled about that corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfacePlacement {
+    pub origin: Point<f64, Logical>,
+    pub scale: (f64, f64),
+}
+
+impl SurfacePlacement {
+    /// Unscaled, at `origin`.
+    pub fn at(origin: Point<f64, Logical>) -> Self {
+        Self {
+            origin,
+            scale: (1.0, 1.0),
+        }
+    }
+
+    pub fn is_scaled(&self) -> bool {
+        self.scale != (1.0, 1.0)
+    }
+
+    /// The surface-local point drawn at the global `pos`.
+    pub fn to_local(&self, pos: Point<f64, Logical>) -> Point<f64, Logical> {
+        let at = pos - self.origin;
+        (at.x / self.scale.0, at.y / self.scale.1).into()
+    }
+
+    /// Where the surface-local point `local` is drawn.
+    pub fn to_global(&self, local: Point<f64, Logical>) -> Point<f64, Logical> {
+        self.origin + Point::from((local.x * self.scale.0, local.y * self.scale.1))
+    }
+
+    /// The origin to hand Smithay with an event at `pos`, which sends the
+    /// client `pos` less that origin.
+    pub fn focus(&self, pos: Point<f64, Logical>) -> Point<f64, Logical> {
+        if self.is_scaled() {
+            pos - self.to_local(pos)
+        } else {
+            self.origin
+        }
+    }
+}
+
+/// [`placed_popups`] of a toplevel whose window geometry is drawn at
+/// `window_loc`, scaled by `scale`. Popups keep their own size: one of the
+/// toplevel moves with its anchor, and those opened from it move along.
+pub fn placed_popups_scaled(
+    toplevel: &WlSurface,
     window_loc: Point<i32, Logical>,
     scale: (f64, f64),
-) -> Point<f64, Logical> {
-    let shadow = window_geometry_loc(surface).to_f64();
-    window_loc.to_f64() - Point::from((shadow.x * scale.0, shadow.y * scale.1))
+) -> Vec<PlacedPopup> {
+    let mut placed = placed_popups(toplevel, surface_origin(toplevel, window_loc), true);
+    if scale == (1.0, 1.0) {
+        return placed;
+    }
+    let tree: Vec<(PopupKind, Point<i32, Logical>)> =
+        PopupManager::popups_for_surface(toplevel).collect();
+    let find = |surface: &WlSurface| tree.iter().find(|(popup, _)| popup.wl_surface() == surface);
+    for popup in &mut placed {
+        let Some(mut root) = find(&popup.surface) else {
+            continue;
+        };
+        // The one of its chain that hangs off the toplevel. Bounded: a
+        // chain is no longer than the tree.
+        for _ in 0..tree.len() {
+            match popup_parent(&root.0).and_then(|parent| find(&parent)) {
+                Some(parent) => root = parent,
+                None => break,
+            }
+        }
+        let anchor = anchor_point(&root.0).unwrap_or(root.1);
+        let drawn = Point::<f64, Logical>::from((
+            f64::from(anchor.x) * scale.0,
+            f64::from(anchor.y) * scale.1,
+        ));
+        let shift = drawn.to_i32_round() - anchor;
+        popup.origin += shift;
+        popup.rect.loc += shift;
+    }
+    placed
+}
+
+fn popup_parent(popup: &PopupKind) -> Option<WlSurface> {
+    match popup {
+        PopupKind::Xdg(popup) => popup.get_parent_surface(),
+        PopupKind::InputMethod(popup) => popup.get_parent().map(|parent| parent.surface.clone()),
+    }
+}
+
+/// The point of its parent's window geometry an xdg popup hangs off.
+fn anchor_point(popup: &PopupKind) -> Option<Point<i32, Logical>> {
+    let PopupKind::Xdg(popup) = popup else {
+        return None;
+    };
+    with_states(popup.wl_surface(), |states| {
+        let data = states.data_map.get::<XdgPopupSurfaceData>()?;
+        let positioner = data.lock().unwrap().current.positioner;
+        Some(positioner.get_anchor_point())
+    })
 }
 
 /// Every live popup of `parent`, parents before children (bottom to
@@ -162,6 +252,25 @@ pub fn placed_subsurfaces(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_placement_maps_between_the_screen_and_the_surface() {
+        let at = |x: f64, y: f64| Point::<f64, Logical>::from((x, y));
+        let still = SurfacePlacement::at(at(100.0, 50.0));
+        assert_eq!(still.to_local(at(130.5, 70.0)), at(30.5, 20.0));
+        assert_eq!(still.focus(at(130.5, 70.0)), at(100.0, 50.0));
+        let half = SurfacePlacement {
+            scale: (0.5, 2.0),
+            ..still
+        };
+        assert_eq!(half.to_local(at(130.0, 70.0)), at(60.0, 10.0));
+        assert_eq!(half.to_global(at(60.0, 10.0)), at(130.0, 70.0));
+        // Smithay sends the client the position less the focus.
+        assert_eq!(
+            at(130.0, 70.0) - half.focus(at(130.0, 70.0)),
+            at(60.0, 10.0)
+        );
+    }
 
     #[test]
     fn topmost_popup_wins_and_misses_are_none() {
