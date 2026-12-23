@@ -71,6 +71,7 @@ defaults of `org.tuna.shell.strip.keybindings` (proof:G-SCROLL-KEYBINDINGS).
 | `<Super><Shift>t` | Floating ⇄ scroll (strip) mode for the whole session | proof:G-SCROLL |
 | `<Super>r`, `<Super><Alt>r` (+ Shift: heights) | Scroll mode only: next/previous width preset | proof:G-SCROLL |
 | `<Super>=`, `<Super>-` (+ Shift: heights), `<Super>Home`/`End`, `<Super>i`/`o`, `<Super>,`/`.`, `<Super>[`/`]`, `<Super><Shift>f`, `<Super>BackSpace` | Scroll mode only: PaperWM's chords ([niri-parity.md](niri-parity.md)); they win over GNOME's binding where it has one | tests/windows.rs |
+| `<Super><Shift>Page_Down`/`Page_Up` | Scroll mode only: move the workspace down or up (niri); it wins over GNOME's window move | proof:G-SCROLL-WORKSPACES |
 | `<Super><Ctrl>Home`/`End` | Scroll mode only: move the column to the first or last place | proof:G-SCROLL-COLUMNS |
 | `<Super>Return` | Scroll mode only: open another window of the focused app | proof:G-SCROLL-NEW-WINDOW |
 | `<Super>f`, `<Super>c` | Scroll mode only: full width and back, center the column | proof:G-SCROLL-FULL-CENTER |
@@ -161,8 +162,8 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `move-to-workspace-9` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
 | `move-to-workspace-down` | `<Control><Shift><Alt>Down` |  | Scroll mode: the workspace below; other layouts: grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults, cargo:up_and_down_workspace_keys_act_in_scroll_mode_only |
 | `move-to-workspace-last` | `<Super><Shift>End` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter |
-| `move-to-workspace-left` | `<Super><Shift>Page_Up`, `<Super><Shift>KP_Prior`, `<Super><Shift><Alt>Left`, `<Control><Shift><Alt>Left` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter |
-| `move-to-workspace-right` | `<Super><Shift>Page_Down`, `<Super><Shift>KP_Next`, `<Super><Shift><Alt>Right`, `<Control><Shift><Alt>Right` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter |
+| `move-to-workspace-left` | `<Super><Shift>Page_Up`, `<Super><Shift>KP_Prior`, `<Super><Shift><Alt>Left`, `<Control><Shift><Alt>Left` |  | Grabbed, GNOME behaviour; in scroll mode `<Super><Shift>Page_Up` moves the workspace instead (niri), the others still move the window | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter, cargo:scroll_mode_leaves_alt_arrows_to_the_shell_and_keeps_shift_page_keys |
+| `move-to-workspace-right` | `<Super><Shift>Page_Down`, `<Super><Shift>KP_Next`, `<Super><Shift><Alt>Right`, `<Control><Shift><Alt>Right` |  | Grabbed, GNOME behaviour; in scroll mode `<Super><Shift>Page_Down` moves the workspace instead (niri), the others still move the window | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter, cargo:scroll_mode_leaves_alt_arrows_to_the_shell_and_keeps_shift_page_keys |
 | `move-to-workspace-up` | `<Control><Shift><Alt>Up` |  | Scroll mode: the workspace above; other layouts: grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults, cargo:up_and_down_workspace_keys_act_in_scroll_mode_only |
 | `panel-main-menu` | — |  | Not used by GNOME 51 either |  |
 | `panel-run-dialog` | `<Alt>F2` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |

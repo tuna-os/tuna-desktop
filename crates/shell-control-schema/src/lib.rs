@@ -414,12 +414,15 @@ impl ProtocolVersion {
     /// ways, so the shell and the compositor cannot drift apart (#346).
     /// `SwitchInputSource` keeps its bytes, for the greeter.
     /// Positional postcard peers must ship together.
-    /// `0.97` appends `ToggleStripFloat` to `WindowAction` and
+    /// `0.97` appends `CommandKind::FocusStripColumn`: a wheel step over the
+    /// top bar moves between scroll mode's columns (#2010). Positional
+    /// postcard peers must ship together.
+    /// `0.98` appends `ToggleStripFloat` to `WindowAction` and
     /// `strip_floated` to `WindowMenu` (scroll mode's floating layer,
     /// #1668). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 97,
+        minor: 98,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -879,6 +882,12 @@ pub enum CommandKind {
     /// now (#346). An index outside the keymap changes nothing. Tokenless,
     /// like `SwitchInputSource`.
     SetInputSource { index: u32 },
+    /// Since 0.97: a wheel step over the top bar (#2010). In scroll mode,
+    /// with the overview closed, focus the column to the right (positive
+    /// `step`) or left (negative) of the focused one; only the sign is
+    /// read. Applied without effect elsewhere and past the strip's ends.
+    /// Denied for 0 and while locked.
+    FocusStripColumn { step: i32 },
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -1780,7 +1789,7 @@ pub enum WindowAction {
     ToggleMosaicFloat,
     /// Move the window from scroll mode's strip to the floating layer above
     /// it, or back. Does nothing outside scroll mode and for a dialog.
-    /// Since 0.97.
+    /// Since 0.98.
     ToggleStripFloat,
 }
 
@@ -2041,7 +2050,7 @@ pub enum Message {
         /// maximized, fullscreen or tiled to an edge. Since 0.89.
         mosaic_can_toggle: bool,
         /// Whether the user floated it above scroll mode's strip; `None`
-        /// when it has no choice (another mode, a dialog). Since 0.97.
+        /// when it has no choice (another mode, a dialog). Since 0.98.
         strip_floated: Option<bool>,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
@@ -4202,11 +4211,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_97() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 97));
-        // A 0.96 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 96).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_98() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 98));
+        // A 0.97 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 99).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -7076,6 +7085,27 @@ mod workspace_edge_wire_tests {
 }
 
 #[cfg(test)]
+mod focus_strip_column_wire_tests {
+    use super::*;
+
+    #[test]
+    fn focus_strip_column_follows_set_input_source_and_round_trips() {
+        let mut buffer = [0_u8; 64];
+        let source = CommandKind::SetInputSource { index: 0 };
+        let source = postcard::to_slice(&source, &mut buffer).unwrap()[0];
+        for step in [-1, 1] {
+            let kind = CommandKind::FocusStripColumn { step };
+            assert_eq!(
+                postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+                source + 1
+            );
+            let message = Message::Command { id: 10, kind };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+}
+
+#[cfg(test)]
 mod mosaic_float_wire_tests {
     use super::*;
 
@@ -7103,7 +7133,7 @@ mod mosaic_float_wire_tests {
             };
             let frame = encode_frame(&message);
             // After the variant tag: the varint window id, the zigzag
-            // position and the older flags, then what 0.89 and 0.97 appended.
+            // position and the older flags, then what 0.89 and 0.98 appended.
             assert_eq!(&frame[5..15], &[0xac, 0x02, 2, 1, 1, 0, 1, 0, 1, tail[0]]);
             assert_eq!(&frame[14..], tail);
             assert_eq!(decode_frame(&frame).unwrap(), message);
@@ -7118,7 +7148,7 @@ mod mosaic_float_wire_tests {
         };
         let quarter = tag(WindowAction::ToggleTiledBottomRight)[0];
         assert_eq!(tag(WindowAction::ToggleMosaicFloat), [quarter + 1]);
-        // 0.97's follows it.
+        // 0.98's follows it.
         assert_eq!(tag(WindowAction::ToggleStripFloat), [quarter + 2]);
         let command = Message::Command {
             id: 1,

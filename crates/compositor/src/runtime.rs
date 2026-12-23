@@ -7980,6 +7980,11 @@ impl Runtime {
         if let Some(direction) = outcome.workspace_edge {
             self.manager.set_edge_bump(direction);
         }
+        // The wheel over the top bar in scroll mode (#2010).
+        if outcome.strip_column_steps != 0 && !self.is_locked() {
+            self.manager
+                .focus_strip_column(&mut self.state, outcome.strip_column_steps);
+        }
         if let Some(effects) = outcome.blur_effects {
             let params = crate::background_blur::EffectParams::from_wire(&effects);
             eprintln!("tuna-compositor: blur effects: {params:?}");

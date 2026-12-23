@@ -6034,6 +6034,16 @@ def main():
                                          public_ui_observer=lambda timeout: soak_call(
                                              agent_path, "tour-public-ui", timeout=timeout))
                     tour_serial_end = len(read_text(serial_path))
+                    # After the tour: its media keys must be the boot's first
+                    # volume changes (media_volume_ok), and this presses mute.
+                    from vm_shell_gates import run_status_click
+                    status_agent = guest_agent.GuestAgent(agent_path)
+                    try:
+                        run_status_click(qmp, status_agent, out, record, read_ppm,
+                                         lambda body: run_with_tablet(
+                                             qmp, os.path.join(out, "status-click-input-mouse.json"), body))
+                    finally:
+                        status_agent.close()
                     agent = guest_agent.GuestAgent(agent_path)
                     try:
                         run_lifecycle(qmp, agent, out, serial_path, record, strip_image=strip_image,
@@ -6122,7 +6132,7 @@ def main():
         from vm_lockdown_gates import GATES as LOCKDOWN_GATES
         from vm_input_aids import GATES as INPUT_AID_GATES
 
-        from vm_shell_gates import GATES as SHELL_GATES, PANEL_LAYOUT_GATE
+        from vm_shell_gates import GATES as SHELL_GATES, PANEL_LAYOUT_GATE, STATUS_CLICK_GATE
         for gate in DESKTOP_GATES:
             results.setdefault(gate, (False, "the lifecycle never reached the installed desktop gates"))
         for gate in WM_GATES:
@@ -6142,6 +6152,7 @@ def main():
             results.setdefault(gate, (False, "the lifecycle never reached the end-session gates"))
 
         results.setdefault(PANEL_LAYOUT_GATE, (False, "the tour never reached the installed panel layout gate"))
+        results.setdefault(STATUS_CLICK_GATE, (False, "the tour never reached the status area click gate"))
     if a.profile == "autotz":
         results.setdefault("V-AUTOTZ", (False, "native session never admitted; required consumer did not run"))
         results.setdefault("V-NIGHT-LIGHT-GEOCLUE", (False, "native session never admitted; required consumer did not run"))

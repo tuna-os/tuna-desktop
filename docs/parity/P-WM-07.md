@@ -28,6 +28,13 @@
 - cargo:strip_view_is_sent_on_change_and_to_newcomers_from_minor_94
 - cargo:strip_position_bar_draws_the_part_in_view
 - cargo:strip_position_bar_names_the_column_and_the_range
+- proof:G-SCROLL-PANEL-WHEEL
+- cargo:panel_wheel_steps_focus_the_neighbouring_column
+- cargo:panel_wheel_steps_along_a_strip_of_several_columns
+- cargo:hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor
+- cargo:focus_strip_column_follows_set_input_source_and_round_trips
+- cargo:strip_column_steps_are_not_sent_to_a_compositor_without_them
+- cargo:strip_column_step_is_dropped_when_it_finds_the_compositor_gone
 - proof:G-SCROLL-WS-NAME
 - cargo:workspace_name_shows_in_scroll_mode_only
 - cargo:workspace_name_follows_the_names_the_layout_and_the_switch
@@ -135,6 +142,12 @@
 - cargo:super_ctrl_home_and_end_move_the_column_to_the_ends
 - cargo:super_ctrl_wheel_moves_the_column_like_niri
 - cargo:super_ctrl_page_keys_move_the_whole_column_between_workspaces
+- cargo:super_shift_page_keys_reorder_workspaces_in_scroll_mode
+- cargo:reordering_stops_at_the_ends_of_dynamic_workspaces
+- cargo:a_workspace_swaps_with_an_empty_kept_one
+- cargo:reordering_swaps_empty_workspaces_of_a_fixed_count
+- cargo:super_shift_page_down_moves_one_window_outside_scroll_mode
+- cargo:scroll_mode_leaves_alt_arrows_to_the_shell_and_keeps_shift_page_keys
 - cargo:super_ctrl_wheel_moves_the_column_between_workspaces
 - cargo:super_ctrl_wheel_moves_a_column_to_its_dialogs_workspace
 - cargo:super_ctrl_wheel_moves_a_dialogs_column_to_its_parents_workspace
@@ -215,6 +228,7 @@ a double click on a resize edge (two presses within 400 ms) toggles the column's
 Super+R then steps to the next larger preset;
 Super+F gives the focused column the full work-area width and back (niri `maximize-column`) and Super+C centers it within the strip's ends (niri `center-column`);
 these chords are the defaults of `org.tuna.shell.strip.keybindings`, one live accelerator list per action matched by keysym, so a letter follows the active layout (#2002, G-SCROLL-KEYBINDINGS);
+Super+Shift+Page_Down/Up swaps the active workspace with its neighbour (niri `move-workspace-down/up`, #2003), workspace names staying with their position, while Super+Shift+Alt+Left/Right still moves one window as in GNOME;
 niri's `focus-window-or-workspace-*`, `swap-window-*` and looping focus actions and PaperWM's `switch-second` to `switch-eleventh` are keys there too, unbound by default (#2002);
 Super+Ctrl+V, or Float and Tile in the window menu, moves the focused window between the strip and a floating layer above it, where GNOME's move, resize, maximize and edge tiling apply, and Super+Ctrl+Shift+V moves focus between the two (niri `toggle-window-floating`, `switch-focus-between-floating-and-tiling`; #1668, G-SCROLL-FLOAT);
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);

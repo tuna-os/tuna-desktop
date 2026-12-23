@@ -64,6 +64,7 @@ rebound in `org.tuna.shell.strip.keybindings`, see
 | Super+Home / Super+End | Focus the first or last column |
 | Super+Ctrl+Home / Super+Ctrl+End | Move the focused column to the first or last place (niri `move-column-to-first` / `move-column-to-last`) |
 | Super+Ctrl+Page_Down / Super+Ctrl+Page_Up | Move the focused column, all its windows with it, to the next or previous workspace and follow it (niri `move-column-to-workspace-down` / `-up`) |
+| Super+Shift+Page_Down / Super+Shift+Page_Up | Swap the active workspace, all its windows with it, with the next or previous one and stay on it (niri `move-workspace-down` / `-up`). A [workspace name](#workspace-names) stays with its position. Super+Shift+Alt+Right / Left moves only the focused window to the next or previous workspace, as in GNOME |
 | Ctrl+Alt+Down / Ctrl+Alt+Up | Focus the workspace below or above, as Super+Page_Down / Page_Up do (GNOME's `switch-to-workspace-down` / `-up`, which do nothing in the other layouts; `G-SCROLL-WS-VERTICAL`) |
 | Ctrl+Alt+Shift+Down / Ctrl+Alt+Shift+Up | Move the focused window to the workspace below or above and follow it (GNOME's `move-to-workspace-down` / `-up`, likewise) |
 | Super+I / Super+O | Take the next column's top window into this column / send this column's bottom window out to the right (Super+Shift+O: the focused window) |
@@ -552,9 +553,15 @@ workspace switches, and shows from two columns on. The compositor reports where
 the view is going (`Message::StripView`), so the bar moves at once and does not
 draw the view's animation.
 
+A mouse wheel over the top bar moves between the columns, as in PaperWM: a step
+down focuses the column to the right and a step up the one to the left, stopping
+at the strip's ends, and the view follows (`G-SCROLL-PANEL-WHEEL`). It needs no
+key held and has no setting. Activities is left out, and panel items with a
+scroll of their own, such as tray items, keep it. In the overview and in other
+layouts it does nothing.
+
 Still to do in [#2010](https://github.com/tuna-os/tuna-desktop/issues/2010):
-PaperWM's minimap while Super is held, and scrolling over the top bar to move
-between columns.
+PaperWM's minimap while Super is held.
 
 ## Gaps against niri 26.04
 

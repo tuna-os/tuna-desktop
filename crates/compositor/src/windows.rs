@@ -33,7 +33,7 @@ mod x11;
 mod x11_modal_tests;
 
 pub use mosaic::MosaicOverflow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Fixed audio-key observations only; no arbitrary key or application data.
 pub(crate) fn trace_media(stage: &str, details: serde_json::Value, locked: bool) {
@@ -2902,6 +2902,17 @@ impl WindowManager {
             .map_or(1.0, |placement| placement.alpha)
     }
 
+    /// Workspaces that count as occupied without a window on them.
+    fn occupying_workspaces(&mut self, now: std::time::Instant) -> Vec<u32> {
+        let mut occupying = self.workspace_tracker.occupying_workspaces(now);
+        // Kept named workspaces count as occupied, like a startup lease; a
+        // fixed count ignores them.
+        if self.session_mode() == SessionMode::Scroll {
+            occupying.extend(0..self.kept_workspaces);
+        }
+        occupying
+    }
+
     /// Reconcile topology once before redraw, after window/client requests.
     /// An interactive drag keeps its destination indices stable until release.
     pub fn reconcile_dynamic_workspaces(
@@ -2912,12 +2923,7 @@ impl WindowManager {
         motion: tuna_shell_control::motion::MotionPolicy,
     ) {
         let now = std::time::Instant::now();
-        let mut keep_alive = self.workspace_tracker.occupying_workspaces(now);
-        // Kept named workspaces count as occupied, like a startup lease; a
-        // fixed count ignores them.
-        if self.session_mode() == SessionMode::Scroll {
-            keep_alive.extend(0..self.kept_workspaces);
-        }
+        let keep_alive = self.occupying_workspaces(now);
         let retained = self.workspace_tracker.retained_workspaces(now);
         if self.grab.is_some() || overview_dragging {
             return;
@@ -11921,6 +11927,21 @@ impl WindowManager {
         self.finish_strip_change(state, workspace, columns)
     }
 
+    /// The wheel over the top bar (#2010): focus the column `step` places
+    /// to the right (negative: left) of the focused one, stopping at the
+    /// strip's ends. No key is held whose release would commit a preview, so
+    /// the focus moves at once. False outside scroll mode and in the
+    /// overview.
+    pub fn focus_strip_column(&mut self, state: &mut State, step: i32) -> bool {
+        if self.mode != SessionMode::Scroll || self.overview_open {
+            return false;
+        }
+        self.cancel_strip_pointer(state);
+        self.focus_neighbor_in_strip(state, step);
+        self.commit_strip_preview(state);
+        true
+    }
+
     /// Windows from the most recently selected or focused.
     fn strip_recent(&self) -> impl Iterator<Item = u64> + '_ {
         self.strip_preview
@@ -12154,6 +12175,67 @@ impl WindowManager {
         self.apply_focus(state, Some(focused));
         self.follow_focus(state);
         self.relayout_strip(state);
+        true
+    }
+
+    /// Swap the active workspace with the one above/below (negative/positive
+    /// delta) and stay on it (niri `move-workspace-up/down`). Focus and both
+    /// workspaces' layouts stay, so nothing slides. With dynamic workspaces
+    /// a swap with the empty tail does nothing: compaction would undo it.
+    /// False when there is nowhere to go. Workspace names stay with their
+    /// index.
+    fn move_workspace(&mut self, state: &mut State, delta: i32) -> bool {
+        self.cancel_strip_pointer(state);
+        let now = std::time::Instant::now();
+        let active = self.model.active_workspace();
+        let Some(target) = active.checked_add_signed(delta) else {
+            return false;
+        };
+        let occupying = self.occupying_workspaces(now);
+        if self.model.fixed_workspace_count().is_none() {
+            let last = self
+                .model
+                .windows()
+                .filter(|window| !window.on_all_workspaces)
+                .map(|window| window.workspace)
+                .chain(occupying.iter().copied())
+                .max();
+            if last.is_none_or(|last| active.max(target) > last) {
+                return false;
+            }
+        }
+        // The remaps drop what they are not given, so name every workspace
+        // that may hold state, listed in the model or not.
+        let known: BTreeSet<u32> = self
+            .model
+            .workspaces()
+            .iter()
+            .copied()
+            .chain(occupying)
+            .chain(self.workspace_tracker.retained_workspaces(now))
+            .chain(self.strip_offsets.keys().copied())
+            .chain(self.showing_desktop.keys().copied())
+            .chain([active, target])
+            .collect();
+        if !self.model.swap_active_workspace(target) {
+            return false;
+        }
+        let swapped = |workspace| match workspace {
+            w if w == active => target,
+            w if w == target => active,
+            w => w,
+        };
+        let indices: Vec<_> = known.into_iter().map(|w| (w, swapped(w))).collect();
+        self.remap_strip_offsets(&indices);
+        self.remap_mosaic(&indices);
+        self.remap_mosaic_homes(&indices);
+        self.workspace_tracker.remap(&indices);
+        self.showing_desktop = std::mem::take(&mut self.showing_desktop)
+            .into_iter()
+            .map(|(workspace, hidden)| (swapped(workspace), hidden))
+            .collect();
+        self.workspace_slide.renumbered(target);
+        self.last_active_workspace = Some(target);
         true
     }
 
@@ -15098,6 +15180,14 @@ impl WindowManager {
             // niri `move-column-to-workspace-up` / `-down`.
             A::MoveColumnToWorkspace(step) => {
                 self.move_column_to_workspace(state, step);
+            }
+            // niri `move-workspace-up` / `-down`. The popup shows at an end
+            // too, as for the keys that switch workspace.
+            A::MoveWorkspace(step) => {
+                self.move_workspace(state, step);
+                if !self.overview_open {
+                    self.workspace_popups.push(self.workspace_popup());
+                }
             }
             A::ResizeColumn(step) => {
                 self.resize_column_width(state, step);
