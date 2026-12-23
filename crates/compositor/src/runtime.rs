@@ -1191,8 +1191,9 @@ pub struct Runtime {
     /// because the loop outlives the runtime in `run`.
     loop_handle: LoopHandle<'static, Runtime>,
     /// Calloop timers armed through [`Runtime::arm_timer`] and not fired
-    /// yet. They are not descriptors, so the idle wait cannot see one
-    /// fall due: while any is armed the loop keeps dispatching.
+    /// yet, and the proof-only main-loop stall's. They are not descriptors,
+    /// so the idle wait cannot see one fall due: while any is armed the loop
+    /// keeps dispatching.
     loop_timers: usize,
     /// Consecutive idle ticks: ticks after a wait that nothing ended
     /// (see [`idle_fallback`]).
@@ -2408,6 +2409,16 @@ impl Runtime {
             && [crate::animation_clock::CLOCK_ENV, "TUNA_PROOF_SWIPE_INPUT"]
                 .iter()
                 .any(|key| std::env::var_os(key).is_some());
+        #[cfg(feature = "drm")]
+        if let (Backend::Drm(_), Some(path)) = (
+            &runtime.backend,
+            crate::drm::main_loop_stall::file_from_env(),
+        ) {
+            crate::drm::main_loop_stall::register(&event_loop.handle(), path)
+                .map_err(RuntimeError::Loop)?;
+            // It stays armed, so the loop never waits on descriptors alone.
+            runtime.loop_timers += 1;
+        }
         // The shell's idle-blank settings and wallpaper drop live in the
         // runtime dir: any change there wakes the loop, and either file
         // is read again only when one of them changed. A state document
@@ -7480,7 +7491,8 @@ impl Runtime {
     }
 
     /// Run `fire` once, `after` from now, on the loop's own timer. Timers
-    /// are armed only here, where they are counted for `producer_wake`.
+    /// are armed only here, where they are counted for `producer_wake`; the
+    /// proof-only main-loop stall counts its own.
     fn arm_timer(
         &mut self,
         after: Duration,

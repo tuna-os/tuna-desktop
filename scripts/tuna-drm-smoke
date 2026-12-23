@@ -61,6 +61,11 @@
 #              same pixels, to the position the compositor state reports,
 #              without a frame per move (#1931, ADR 0015). A card without a
 #              cursor plane fails
+#   D-CURSOR-STALL-CONTROL the control for the stall proof #1931 still
+#              needs: with the main loop held for 3 s
+#              (TUNA_PROOF_STALL_FILE) the same kernel plane stays put
+#              under injected motion, so the cursor still freezes and the
+#              measurement sees it; after the stall no motion is lost
 #   D-TABLET   an emulated (uinput, ADR 0008) Wacom Cintiq 22HD pen and pad
 #              (P-IN-05): libwacom identity and pen/pad pairing, a GTK 4
 #              GtkGestureStylus client's position, pressure, tilt and tool
@@ -164,7 +169,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --seconds) SECONDS_UP="$2"; shift 2 ;;
-        --help|-h) sed -n '2,119p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,154p' "$0"; exit 0 ;;
         *) echo "tuna-drm-smoke: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -1514,12 +1519,14 @@ if grep -q panicked "$CORNER_LOG"; then fail D-NOPANIC "panic in the hot-corner 
 # motion is exact pixels) at scale 1. The kernel is the witness: the card's
 # debugfs `state` file, not only what the compositor says of itself.
 PLANE_LOG="$ARTIFACTS/compositor-cursor-plane.log"
+STALL_FILE="$ARTIFACTS/main-loop-stall"
+rm -f "$STALL_FILE" "$STALL_FILE.new"
 CSTATE="$ARTIFACTS/compositor-state-cursor-plane.json"
 LOG="$PLANE_LOG"
 env -u DISPLAY -u WAYLAND_DISPLAY \
     XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-plane" XDG_DATA_HOME="$ARTIFACTS/data" \
     LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
-    TUNA_HW_CURSOR=1 TUNA_SCALE=1 \
+    TUNA_HW_CURSOR=1 TUNA_SCALE=1 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
     "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-plane \
     --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$PLANE_LOG" 2>&1 &
 COMP_PID=$!
@@ -1535,21 +1542,23 @@ PLANE_STATE="/sys/kernel/debug/dri/${CARD#/dev/dri/card}/state"
 sudo test -r "$PLANE_STATE" || fail D-CURSOR-PLANE "no $PLANE_STATE for $CARD"
 # plane_at X Y: within 5 s the pointer is at (X, Y), the compositor has it on
 # the plane, and the kernel's cursor plane has a framebuffer at the same
-# position. Leaves that position in plane_x and plane_y.
+# position. Leaves that position in plane_x and plane_y. A miss fails
+# $plane_gate.
+plane_gate=D-CURSOR-PLANE
 plane_at() {
     state ".pointer_position == [$1, $2]" 5 ||
-        fail D-CURSOR-PLANE "the pointer did not reach ($1, $2): $(jq -c .pointer_position "$CSTATE")"
+        fail "$plane_gate" "the pointer did not reach ($1, $2): $(jq -c .pointer_position "$CSTATE")"
     end=$(($(date +%s) + 5))
     while :; do
         kernel_planes="$(sudo python3 "$ROOT/scripts/lib/drm_cursor_plane.py" "$CARD" "$PLANE_STATE" 2>&1)" ||
-            fail D-CURSOR-PLANE "$kernel_planes"
+            fail "$plane_gate" "$kernel_planes"
         plane_position="$(jq -c '.cursor_planes[0] | select(.in_use) | .position' "$CSTATE")"
         if [ -n "$plane_position" ] && printf '%s' "$kernel_planes" | jq -e --argjson at "$plane_position" \
             'any(.[]; .fb != 0 and .crtc != null and .position == $at)' >/dev/null; then
             break
         fi
         [ "$(date +%s)" -le "$end" ] ||
-            fail D-CURSOR-PLANE "with the pointer at ($1, $2) the kernel has $kernel_planes, the compositor $(jq -c .cursor_planes "$CSTATE")"
+            fail "$plane_gate" "with the pointer at ($1, $2) the kernel has $kernel_planes, the compositor $(jq -c .cursor_planes "$CSTATE")"
         sleep 0.1
     done
     plane_x="$(printf '%s' "$plane_position" | jq '.[0]')"
@@ -1578,6 +1587,45 @@ sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-plane-kernel-moved.txt" >/dev/n
 [ "$plane_frames" -le 10 ] ||
     fail D-CURSOR-PLANE "20 pointer moves on the plane still drew $plane_frames frames"
 pass D-CURSOR-PLANE "the kernel's cursor plane has a framebuffer and followed 140,100 px of injected motion from $first_x,$first_y to $plane_x,$plane_y, as the compositor reports; 20 moves drew $plane_frames frames"
+
+# The control for a stalled main loop (#1931, ADR 0015 slice (c)). The plane
+# is still moved from the main loop, so it must NOT follow motion injected
+# while that loop sleeps: this proves the measurement sees a frozen cursor,
+# not that the cursor survives. Slice (b) replaces this gate with
+# D-CURSOR-STALL, which asserts that the plane follows during the stall.
+plane_gate=D-CURSOR-STALL-CONTROL
+STALL_BEGIN='tuna-compositor: proof: main loop stall begin 3000'
+STALL_END='tuna-compositor: proof: main loop stall end'
+# stall_logged LINE SECONDS: the compositor logs LINE within SECONDS.
+stall_logged() {
+    end=$(($(date +%s) + $2))
+    until grep -qxF "$1" "$PLANE_LOG"; do
+        kill -0 "$COMP_PID" 2>/dev/null || return 1
+        [ "$(date +%s)" -le "$end" ] || return 1
+        sleep 0.05
+    done
+}
+stall_x=$plane_x stall_y=$plane_y
+echo 3000 >"$STALL_FILE.new"
+mv "$STALL_FILE.new" "$STALL_FILE"
+stall_logged "$STALL_BEGIN" 5 || fail D-CURSOR-STALL-CONTROL "the main loop never took the stall request"
+pemu move mouse -4 -3 10 20
+# Long enough for anything that still moves the plane to have done so.
+sleep 0.5
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-stall-kernel-during.txt" >/dev/null
+if grep -qxF "$STALL_END" "$PLANE_LOG"; then
+    fail D-CURSOR-STALL-CONTROL "the measurement missed the stall window: the main loop was running again before the kernel's plane was read"
+fi
+kernel_planes="$(sudo python3 "$ROOT/scripts/lib/drm_cursor_plane.py" "$CARD" "$ARTIFACTS/cursor-stall-kernel-during.txt" 2>&1)" ||
+    fail D-CURSOR-STALL-CONTROL "$kernel_planes"
+printf '%s' "$kernel_planes" | jq -e "any(.[]; .fb != 0 and .crtc != null and .position == [$stall_x, $stall_y])" >/dev/null ||
+    fail D-CURSOR-STALL-CONTROL "the plane left $stall_x,$stall_y while the main loop stalled: $kernel_planes. If the cursor now moves off the main loop, replace this control with D-CURSOR-STALL"
+stall_logged "$STALL_END" 10 || fail D-CURSOR-STALL-CONTROL "the main loop never came back from the stall"
+plane_at $((MODE_W - 481)) $((MODE_H - 431))
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-stall-kernel-after.txt" >/dev/null
+[ $((stall_x - plane_x)) = 40 ] && [ $((stall_y - plane_y)) = 30 ] ||
+    fail D-CURSOR-STALL-CONTROL "40,30 px of motion during the stall moved the kernel's plane from $stall_x,$stall_y to $plane_x,$plane_y"
+pass D-CURSOR-STALL-CONTROL "control only, the cursor still freezes while the main loop stalls: the kernel's plane stayed at $stall_x,$stall_y through 40,30 px of motion injected during a 3000 ms stall, and reached $plane_x,$plane_y after it with no motion lost"
 exec 7>&-
 wait "$POINTER_EMU_PID" 2>/dev/null || true
 POINTER_EMU_PID=""

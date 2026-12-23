@@ -188,6 +188,8 @@ CODE_OWNED = [
     # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
     # back from a kernel.
     ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
+    # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
+    ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
     ("crates/compositor/src/windows.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
