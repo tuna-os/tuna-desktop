@@ -407,6 +407,37 @@ expect "$(grep -c '^mousemove --window 7 1[0-9]* 200$' "$CD_DIR/xdotool.log")" 5
 CD_WAIT=2 close_dialog_case no-dialog 1 false 'close_dialog_provoke 100 200'
 grep -Fq '::no close dialog for the stopped window (' "$CD_DIR/log"
 
+# The script itself, failing before it has a session: nothing an earlier run
+# left passes for this one's, and the other modes leave the directory alone.
+stale_bin="$TMP/stale-bin"
+mkdir -p "$stale_bin"
+cat >"$stale_bin/mkdir" <<'STUB'
+#!/bin/sh
+# Fails for the private runtime directory, the script's first setup step.
+[ "$1" != -m ] || exit 4
+PATH="${PATH#*:}"
+exec mkdir "$@"
+STUB
+chmod +x "$stale_bin/mkdir"
+stale_files="24-close-dialog.json 24-close-dialog.png close-dialog-failure.png compositor-state.json nested.log window-Hung.log"
+# Usage: stale_run MODE: which stale files a failed run in MODE keeps.
+stale_run() {
+    stale_out="$TMP/stale$1"
+    mkdir -p "$stale_out"
+    for file in $stale_files; do echo stale >"$stale_out/$file"; done
+    got=0
+    TUNA_PARITY_PRIVATE_BUS=1 GITHUB_ACTIONS=true PATH="$stale_bin:$cd_bin:$PATH" \
+        "$ROOT/scripts/tuna-parity-capture" "$1" --out "$stale_out" >"$stale_out.stdout" 2>"$stale_out.stderr" || got=$?
+    expect "$got" 4
+    (cd "$stale_out" && grep -lx stale -- * || true) | paste -sd' '
+}
+expect "$(stale_run --close-dialog-only)" ''
+expect "$(grep '^::' "$TMP/stale--close-dialog-only.stderr")" \
+    '::error title=tuna-parity-capture::setting up the session failed with exit status 4 (overview_open=unknown focused_app_id=unknown windows=unknown)'
+# The failed run's own screenshot is the only frame left.
+expect "$(cd "$TMP/stale--close-dialog-only" && echo *)" close-dialog-failure.png
+expect "$(stale_run --workspace-insertion-only)" "$stale_files"
+
 # The script runs these, and only in its --close-dialog-only path.
 for call in close_dialog_close_overview close_dialog_wait_focus 'close_dialog_provoke '; do
     [ "$(sed -n '/^if \[ "\$CLOSE_DIALOG_ONLY" = 1 \]; then$/,/^fi$/p' "$ROOT/scripts/tuna-parity-capture" | grep -c "^    $call")" = 1 ]

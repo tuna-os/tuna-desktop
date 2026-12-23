@@ -70,8 +70,9 @@ capture_fail() {
 if [ "$CLOSE_DIALOG_ONLY" = 1 ]; then
     # shellcheck source=scripts/lib/tuna-parity-close-dialog.sh
     . "$ROOT/scripts/lib/tuna-parity-close-dialog.sh"
-    # An earlier run's files would pass for this one's.
-    rm -f "$OUT/nested.log" "$OUT/window-Hung.log" "$OUT/compositor-state.json" "$OUT/close-dialog-failure.png"
+    # An earlier run's files would pass for this one's: every file this mode writes.
+    rm -f "$OUT/24-close-dialog.png" "$OUT/24-close-dialog.json" "$OUT/close-dialog-failure.png" \
+        "$OUT/nested.log" "$OUT/window-Hung.log" "$OUT/compositor-state.json"
     # Exit on a signal: cleanup then runs once, from the EXIT trap.
     trap 'close_dialog_exit $?' EXIT
     trap 'exit 129' HUP
