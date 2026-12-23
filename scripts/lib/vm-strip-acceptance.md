@@ -15,7 +15,10 @@ width preset, navigation, continuous pointer width, pointer reorder, actual VT
 cancellation, and independent floating geometry restoration. Strip columns
 follow stacking, so the focus click leaves Alpha last; after strip enable, actual
 Super+Shift+arrow column moves carry it, one observed slot at a time, until Beta
-is its right neighbor. Endpoint captures
+is its right neighbor. A dragged window leaves the strip after 8px and the other
+columns close up (`move-leaves-layout`, on by default), so each drag's drop
+target is computed from the settled strip observed after its first 12px, never
+from the layout before the press. Endpoint captures
 are not kernel presentation or completed-action latency measurements.
 Between the column consume and height captures, uncaptured endpoints walk
 niri's remaining column chords on actual keys (V-STRIP-COLUMN-CHORDS):

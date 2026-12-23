@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Global gaps: wl_seat (9/10), gtk_shell1 (missing). wl_seat waits for a Smithay that implements 10 (#1047); gtk_shell1 is not planned. dmabuf feedback has no scanout tranches, as nothing is scanned out directly (`docs/protocols.md`). Offered only where Mutter offers them: syncobj with a timeline-syncobj renderer device, DRM lease on the native backend, the Xwayland keyboard grab to Xwayland alone (P-SY-09). Shortcut inhibition uses the GTK shell's consent dialog and GNOME PermissionStore (G-SHORTCUT-CONSENT); Xwayland grabs follow Mutter's `xwayland-grab-access-rules` instead (P-SY-09). Native reference uses the derived Marlin GNOME 51 baseline, four-vCPU/6-GiB/1280×800 KVM; Bochs still advertises dmabuf v3, so GPU-capable native-backend feedback remains unqualified (#364). Row owner #588
+**Owner:** Global gap: gtk_shell1 (missing), not planned. xdg_wm_base 7, wl_seat 10 and text-input 2 are at Mutter's versions (P-SY-09). dmabuf feedback has no scanout tranches, as nothing is scanned out directly (`docs/protocols.md`). Offered only where Mutter offers them: syncobj with a timeline-syncobj renderer device, DRM lease on the native backend, the Xwayland keyboard grab to Xwayland alone (P-SY-09). Shortcut inhibition uses the GTK shell's consent dialog and GNOME PermissionStore (G-SHORTCUT-CONSENT); Xwayland grabs follow Mutter's `xwayland-grab-access-rules` instead (P-SY-09). Native reference uses the derived Marlin GNOME 51 baseline, four-vCPU/6-GiB/1280×800 KVM; Bochs still advertises dmabuf v3, so GPU-capable native-backend feedback remains unqualified (#364). Row owner #588
 
 **Tests:**
 
