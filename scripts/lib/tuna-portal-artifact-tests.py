@@ -510,6 +510,14 @@ for n in 0 1 2 3 4 5 6 7 8 9; do
     { seq -f "log$n line %g." 1 24; printf 'log%s line 25.' "$n"; } > "$dir/log$n.log"
     touch -d "2026-01-01 00:00:0$n" "$dir/log$n.log"
 done
+if [ -n "${FAKE_JOURNEY:-}" ]; then
+    echo 'nested noise' > "$dir/nested/journey-nested.log"
+    : > "$dir/journey-empty.log"
+    echo 'older journey' > "$dir/journey-initial.log"
+    touch -d '2025-01-01' "$dir/journey-initial.log"
+    printf '%b' "$FAKE_JOURNEY" > "$dir/journey-restarted.log"
+    touch -d '2025-01-02' "$dir/journey-restarted.log"
+fi
 exit 37
 """
 
@@ -526,10 +534,10 @@ exit 37
             path.write_text(text)
             path.chmod(0o755)
 
-    def run_stages(self, fail=''):
+    def run_stages(self, fail='', journey=''):
         script = Path(__file__).resolve().parents[1] / 'tuna-portal-security'
         env = {**os.environ, 'PATH': f'{self.root}/bin:{os.environ["PATH"]}',
-               'FAKE_RUNS': str(self.runs), 'FAKE_FAIL': fail}
+               'FAKE_RUNS': str(self.runs), 'FAKE_FAIL': fail, 'FAKE_JOURNEY': journey}
         result = subprocess.run(
             [script, '--candidate', self.root / 'candidate', '--out', self.out],
             env=env, capture_output=True, text=True, timeout=30)
@@ -557,9 +565,78 @@ exit 37
                 self.assertEqual(lines[-1], f'tuna-portal-security: stage {name} failed with status 37')
                 self.assertEqual([line for line in lines if line.startswith('--- ')],
                                  [f'--- log{n}.log' for n in range(2, 10)])
-                self.assertEqual(lines[-21:-1], [f'log9 line {n}.' for n in range(6, 26)])
+                # Without a journey log the annotation has only the status.
+                self.assertEqual(lines[-2], f'::error title=portal-security {name}::failed with status 37')
+                self.assertEqual(lines[-22:-2], [f'log9 line {n}.' for n in range(6, 26)])
                 self.assertNotIn('log9 line 5.', lines)
                 self.assertNotIn('nested noise', lines)
+
+    def test_failing_stage_is_annotated_with_its_newest_journeys_reason(self):
+        for journey, reason in (
+                (r'Traceback\nRuntimeError: 50% of\ra level\n\n  \n', 'RuntimeError: 50%25 of%0Da level'),
+                # Cut before escaping, so that no escape is cut in half.
+                ('%%' * 600, '%25' * 1000),
+                (r'\n \n', 'failed with status 37')):
+            with self.subTest(reason=reason[:40]):
+                self.setUp()
+                result, _ = self.run_stages('sound-run.sh', journey)
+                self.assertEqual(result.returncode, 37)
+                lines = result.stderr.split('\n')
+                self.assertEqual(lines[-3:], [
+                    f'::error title=portal-security stock-sound::{reason}',
+                    'tuna-portal-security: stage stock-sound failed with status 37', ''])
+                self.assertEqual(result.stderr.count('::error'), 1)
+
+
+class ReportOnlyJourneyTests(unittest.TestCase):
+    """The report-only step of sound-run.sh, with a fake journey command."""
+    PORTAL = Path(__file__).resolve().parents[2] / 'tests/portal-reference'
+    PASS = 'V-FAKE pass 100% of the journey'
+
+    def run_journey(self, body):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        log, assertions = Path(temp.name) / 'journey.log', Path(temp.name) / 'assertions.txt'
+        assertions.write_text('V-OTHER pass\n')
+        result = subprocess.run(
+            ['bash', '-euo', 'pipefail', '-c',
+             '. "$1"; shift; report_only_journey "$@"; echo "the stage goes on"', 'bash',
+             self.PORTAL / 'journey-report.sh', log, assertions, self.PASS, 'sh', '-c', body],
+            capture_output=True, text=True, timeout=30)
+        return result, assertions.read_text()
+
+    def test_a_failing_journey_warns_and_writes_no_assertion(self):
+        for body, log, reason in (
+                ("echo first; echo 'Error: 5% off' >&2; echo; exit 3", 'first\nError: 5% off\n\n', 'Error: 5%25 off'),
+                ('exit 3', '', 'failed with status 3')):
+            with self.subTest(reason=reason):
+                result, assertions = self.run_journey(body)
+                self.assertEqual((result.returncode, result.stderr), (0, log))
+                self.assertEqual(result.stdout,
+                                 f'::warning title=V-FAKE (report-only)::{reason}\nthe stage goes on\n')
+                self.assertEqual(assertions, 'V-OTHER pass\n')
+
+    def test_a_passing_journey_adds_its_one_assertion_and_no_warning(self):
+        result, assertions = self.run_journey('echo noise')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, 'the stage goes on\n', ''))
+        self.assertEqual(assertions, f'V-OTHER pass\n{self.PASS}\n')
+
+    def test_only_the_surround_journey_of_the_sound_stage_is_report_only(self):
+        script = (self.PORTAL / 'sound-run.sh').read_text()
+        blocking, report_only = script.split('\nreport_only_journey ')
+        for phase in ('initial', 'restarted'):
+            self.assertIn(f'tuna-stock-sound-proof.py {phase} > /out/journey-{phase}.log 2>&1 || {{', blocking)
+        self.assertTrue(blocking.index('proof.py restarted') < blocking.index('> /out/assertions.txt'))
+        for name in ('MIXER', 'BALANCE', 'ALERT-VOLUME', 'ALERT'):
+            self.assertIn(f"'V-STOCK-SOUND-{name} pass ", blocking)
+        self.assertNotIn('V-STOCK-SOUND-SURROUND pass', blocking)
+        self.assertIn("'V-STOCK-SOUND-SURROUND pass ", report_only)
+        self.assertIn('tuna-stock-sound-proof.py surround', report_only)
+        proof = ast.parse(Path(__file__).with_name('tuna-stock-sound-proof.py').read_text())
+        callers = [node.name for node in proof.body if isinstance(node, ast.FunctionDef)
+                   and any(isinstance(call, ast.Call) and getattr(call.func, 'id', '') == 'surround'
+                           for call in ast.walk(node))]
+        self.assertEqual(callers, [])
 
 
 if __name__ == '__main__':

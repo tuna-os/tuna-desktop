@@ -497,7 +497,8 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertTrue({"portal-security", "arch-package", *m.CORE, *m.rotation(run, 2)}
                                     <= set(pr(path, run=run)))
-        self.assertIn("portal-security", pr("tests/portal-reference/sound-run.sh"))
+        for path in ("tests/portal-reference/sound-run.sh", "tests/portal-reference/journey-report.sh"):
+            self.assertIn("portal-security", pr(path))
         # Control: other shell code reaches it only by rotation.
         self.assertNotIn("portal-security", pr("crates/shell-gtk/src/audio_devices.rs", run=0))
         # Control: other compositor code reaches hotplug only by rotation.
