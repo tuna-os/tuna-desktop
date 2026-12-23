@@ -3,6 +3,7 @@
 
 Usage:
   scripts/ci-select-lanes [--event NAME] [--run-number N] [--size K] [--changed FILE|-] [--draft]
+                          [--core-apps-only]
 
 Prints `lanes=<JSON array>`, the marlin-vm legs as `vm_matrix=<JSON>`
 (VM_PRIMARY etc. below) and `core_apps=true|false` for $GITHUB_OUTPUT; the
@@ -24,7 +25,11 @@ its full gtk-shell job proves -- batched (#2062): ci.yml passes
 --push-battery light when a full push battery already ran in the last
 3 hours, and a light push runs the merge queue's fast battery (check
 plus gtk-shell-smoke) instead. schedule and workflow_dispatch always
-run every lane but the smoke. A merge group
+run every lane but the smoke, except a dispatch with ci.yml's core_apps_only
+input (--core-apps-only): it measures the native Core consumer alone. It
+selects arch-package and marlin-vm, the lane the consumer's jobs key on;
+ci.yml skips the VM lifecycle matrix and names the gate core-apps-gate, so
+the run never passes for a full one. A merge group
 (merge_group) runs MERGE_QUEUE only: check plus one GTK session, the fast
 battery the queue waits for; every other lane runs on the push to main the
 group becomes. A pull_request runs
@@ -118,6 +123,10 @@ NEEDS = {
                       "remote-security", "portal-security", "blur-parity", "session-restore-gtk"],
     "docs-shots": ["journey", "desktop-proofs"],
 }
+
+# A core_apps_only dispatch (tuna-desktop#2140): the Core consumer's lane and
+# the package its image installs.
+CORE_APPS_ONLY = ["arch-package", "marlin-vm"]
 
 # marlin-vm matrix legs; ci.yml names each leg's job and artifact after
 # `artifact`. A marlin-vm run always has the primary lifecycle leg, the
@@ -986,8 +995,15 @@ def main():
                         help="push only: light runs the fast battery (batched, #2062)")
     parser.add_argument("--draft", action="store_true",
                         help="a draft pull request: no proof lane until it is ready for review")
+    parser.add_argument("--core-apps-only", action="store_true",
+                        help="workflow_dispatch only: the native Core consumer and what it needs")
     args = parser.parse_args()
-    if args.draft:
+    if args.core_apps_only and args.event != "workflow_dispatch":
+        parser.error(f"--core-apps-only needs the event workflow_dispatch, not {args.event}")
+    if args.core_apps_only:
+        changed, lanes = [], list(CORE_APPS_ONLY)
+        reason = "workflow_dispatch: core_apps_only, the native Core image, legs and join; not a full run"
+    elif args.draft:
         changed, lanes, reason = [], [], "draft pull request (check job only) or skipped nightly (no check or proof lane)"
     else:
         changed = changed_files(args.changed) if args.event == "pull_request" else []

@@ -14,6 +14,11 @@ on:
   schedule:
     - cron: "7 5 * * *"
   workflow_dispatch:
+    inputs:
+      core_apps_only:
+        description: Run only the native Core image, legs and join, plus what they need. A measurement, not a full run.
+        type: boolean
+        default: false
   # Merge queue: GitHub builds a temporary branch holding main plus the
   # queued pull requests ahead of an entry and requires this workflow's
   # ci-gate on it. Without this trigger the required check never reports
@@ -24,7 +29,7 @@ on:
   merge_group:
 
 concurrency:
-  # Scheduled and dispatched runs are full measurements: each gets its own
+  # Scheduled and dispatched runs are measurements: each gets its own
   # group. GitHub keeps one pending run per group, so in main's group a
   # pending full run was replaced by the next push to main (#2140).
   group: ${{ github.workflow }}-${{ github.ref }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format('-{0}', github.run_id) || '' }}
@@ -122,7 +127,8 @@ jobs:
           fi
           echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
       # Which proof lanes this run executes (scripts/ci-select-lanes):
-      # every lane on main, nightly and dispatch; the gtk-shell smoke alone
+      # every lane on main, nightly and dispatch (a core_apps_only dispatch
+      # runs the native Core consumer alone); the gtk-shell smoke alone
       # in a merge group; on a pull request only what the change can
       # affect, with a rotating slice of the end-to-end lanes for code
       # changes (repo variable CI_ROUND_ROBIN_SIZE, default 2).
@@ -133,6 +139,7 @@ jobs:
           NIGHTLY_SKIP: ${{ steps.nightly.outputs.skip }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DRAFT: ${{ github.event.pull_request.draft }}
+          CORE_APPS_ONLY: ${{ inputs.core_apps_only }}
           # Set only for a pull request in a GitHub stack (docs/ci-runners.md).
           STACK_POSITION: ${{ github.event.pull_request.stack.position }}
           STACK_SIZE: ${{ github.event.pull_request.stack.size }}
@@ -235,6 +242,8 @@ jobs:
           elif [ -n "$BASE_SHA" ]; then
             git fetch --no-tags --quiet origin "$BASE_SHA"
             git diff --name-only "$BASE_SHA...HEAD" | scripts/ci-select-lanes --changed - --base "$BASE_SHA" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$CORE_APPS_ONLY" = true ]; then
+            scripts/ci-select-lanes --core-apps-only >> "$GITHUB_OUTPUT"
           else
             scripts/ci-select-lanes --push-battery "$PUSH_BATTERY" >> "$GITHUB_OUTPUT"
           fi
@@ -3640,7 +3649,9 @@ jobs:
       matrix: ${{ fromJSON(needs.select-lanes.outputs.vm_matrix) }}
     runs-on: ubuntu-26.04
     needs: [select-lanes, arch-package, gdm51-native-package]
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
+    # A core_apps_only dispatch selects the lane for the Core consumer's
+    # jobs and skips this matrix.
+    if: ${{ !cancelled() && !inputs.core_apps_only && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -4413,8 +4424,8 @@ jobs:
     runs-on: *runner-24
     needs: [select-lanes, marlin-vm]
     # The two reference members it downloads are not built on pull requests
-    # (select-lanes' vm_matrix).
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
+    # (select-lanes' vm_matrix), nor on a core_apps_only dispatch.
+    if: ${{ !cancelled() && !inputs.core_apps_only && github.event_name != 'pull_request' && github.event_name != 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -4788,8 +4799,9 @@ jobs:
     # run and show red there, but their hosted queue (hours in Dec 2026) no
     # longer holds a merge. The check named "ci-gate" on those events, the
     # one ruleset 28229332 requires, is pr-gate below. Requiring
-    # "proof-lanes" too makes the lanes block merges again.
-    name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'proof-lanes' || 'ci-gate' }}
+    # "proof-lanes" too makes the lanes block merges again. A core_apps_only
+    # dispatch reports "core-apps-gate": it must never pass for a full run.
+    name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'proof-lanes' || inputs.core_apps_only && 'core-apps-gate' || 'ci-gate' }}
     timeout-minutes: 10
     # One stable status for the run: lanes the selection skipped report
     # skipped, any failed or cancelled job fails the gate. The native Core

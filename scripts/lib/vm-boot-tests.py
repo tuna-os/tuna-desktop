@@ -176,6 +176,31 @@ class FailureReport(unittest.TestCase):
             self.assertNotIn("\n", line)
             self.assertLess(len(line), 2100)
 
+    def test_each_failed_assertion_is_one_escaped_annotation(self):
+        results = {"V-NOPANIC": (False, "50% done\r\n::error::x, y" + " x" * 5000),
+                   "V-PANEL": (True, "drawn"),
+                   "V:ODD,ID%": (False, "no frame")}
+        lines = lane.failure_annotations(results)
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith("::error title=V-NOPANIC::50%25 done ::error::x, y x"))
+        self.assertEqual(lines[1], "::error title=V%3AODD%2CID%25::no frame")
+        for line in lines:
+            self.assertNotRegex(line, r"[\r\n]")
+            self.assertLess(len(line), 2100)
+        self.assertEqual(lane.failure_annotations({"V-PANEL": (True, "drawn")}), [])
+
+    def test_annotations_go_to_stdout_only_under_github_actions(self):
+        results = {"V-COLOUR": (False, "no frame"), "V-PANEL": (True, "drawn")}
+        for value, stdout in (("true", "::error title=V-COLOUR::no frame\n"), ("false", ""), ("", ""), (None, "")):
+            with self.subTest(value=value), patch.dict(os.environ), \
+                    patch("sys.stdout", io.StringIO()) as out, patch("sys.stderr", io.StringIO()) as err:
+                os.environ.pop("GITHUB_ACTIONS", None)
+                if value is not None:
+                    os.environ["GITHUB_ACTIONS"] = value
+                lane.report_failures(results)
+                self.assertEqual(out.getvalue(), stdout)
+                self.assertEqual(err.getvalue(), "tuna-vm-lane: V-COLOUR FAIL: no frame\n")
+
 
 class StrictPublishedQualification(unittest.TestCase):
     """Behavioral policy/receipt classification, not native guest qualification."""

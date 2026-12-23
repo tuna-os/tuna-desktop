@@ -28,15 +28,15 @@ _loader.exec_module(pac)
 COLOUR_SOURCES = ("crates/compositor/src/color_manager", "crates/compositor/src/screencast.rs")
 COLOUR_LANES = ["drm-smoke", "gtk-shell", "arch-package", "marlin-vm"]
 
-def evaluate(expression, event, check_on_github=""):
+def evaluate(expression, event, check_on_github="", core_apps_only=False):
     """A job's `if:` or `name:` for an event: the subset of GitHub's
     expression syntax ci.yml's gates use (event name, CI_CHECK_ON_GITHUB,
-    !cancelled(), ==, !=, &&, ||, which return an operand)."""
+    the core_apps_only dispatch input, !cancelled(), ==, !=, &&, ||, which return an operand)."""
     body = str(expression).strip()
     if body.startswith("${{"):
         body = body[3:-2]
     names = {"github.event_name": repr(event), "vars.CI_CHECK_ON_GITHUB": repr(check_on_github),
-             "!cancelled()": "True", "&&": " and ", "||": " or ", "!": " not "}
+             "inputs.core_apps_only": repr(core_apps_only), "!cancelled()": "True", "&&": " and ", "||": " or ", "!": " not "}
     tokens = re.findall(r"'[^']*'|!cancelled\(\)|[\w.-]+|&&|\|\||==|!=|!|[()]|\S", body)
     python = []
     for token in tokens:
@@ -465,6 +465,31 @@ class Selection(unittest.TestCase):
         self.assertEqual((lanes, core), (["gtk-shell-smoke"], False))
         lanes, _, core = run("--event", "merge_group")
         self.assertEqual((lanes, core), (["gtk-shell-smoke"], False))
+
+    def test_a_core_apps_only_dispatch_selects_the_core_consumer_alone(self):
+        def run(*argv):
+            return subprocess.run([str(ROOT / "scripts/ci-select-lanes"), *argv], capture_output=True,
+                                  text=True, cwd=ROOT, env={"PATH": os.environ["PATH"]})
+
+        def outputs(result):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return {key: json.loads(value) for key, value in
+                    (line.split("=", 1) for line in result.stdout.splitlines())}
+        narrow = run("--event", "workflow_dispatch", "--core-apps-only")
+        # An empty matrix is a workflow error even for a skipped job's need.
+        self.assertEqual(outputs(narrow), {"lanes": ["arch-package", "marlin-vm"], "core_apps": True,
+                                           "vm_matrix": m.vm_matrix("workflow_dispatch")})
+        self.assertTrue(m.vm_matrix("workflow_dispatch")["include"])
+        self.assertIn("reason: workflow_dispatch: core_apps_only", narrow.stderr)
+        # Without the flag a dispatch is still the full measurement.
+        self.assertEqual(outputs(run("--event", "workflow_dispatch")),
+                         {"lanes": [lane for lane in m.LANES if lane not in m.MERGE_QUEUE], "core_apps": True,
+                          "vm_matrix": m.vm_matrix("workflow_dispatch")})
+        for event in ("push", "schedule", "pull_request", "merge_group"):
+            with self.subTest(event=event):
+                refused = run("--event", event, "--core-apps-only")
+                self.assertEqual((refused.returncode, refused.stdout), (2, ""))
+                self.assertIn("--core-apps-only needs the event workflow_dispatch", refused.stderr)
 
     def test_greeter_code_and_fixtures_always_run_its_orca_gate(self):
         # G-GREETER-ORCA runs only in orca-speech (--orca-only), a rotated
@@ -1589,6 +1614,18 @@ class FastRequiredGate(unittest.TestCase):
         for event in ("push", "schedule", "workflow_dispatch"):
             self.assertEqual(evaluate(self.jobs["pr-gate"]["name"], event), "pr-gate")
 
+    def test_a_core_apps_only_run_reports_no_ci_gate(self):
+        # tuna-beta-plan accepts a commit on a green "ci-gate"; a run of the
+        # Core legs alone must not supply one.
+        gate, required = self.jobs["ci-gate"], self.jobs["pr-gate"]
+        self.assertEqual(evaluate(gate["name"], "workflow_dispatch", core_apps_only=True), "core-apps-gate")
+        self.assertEqual(evaluate(gate["name"], "workflow_dispatch"), "ci-gate")
+        self.assertFalse(evaluate(required["if"], "workflow_dispatch", core_apps_only=True))
+        # The input is empty on every other event.
+        for event, name in (("push", "ci-gate"), ("schedule", "ci-gate"),
+                            ("pull_request", "proof-lanes"), ("merge_group", "proof-lanes")):
+            self.assertEqual(evaluate(gate["name"], event, core_apps_only=""), name, event)
+
     def test_the_required_gate_waits_only_for_selection_and_check(self):
         gate = self.jobs["pr-gate"]
         self.assertEqual(set(gate["needs"]), {"select-lanes", "check", "check-scripts", "check-lint"})
@@ -1675,7 +1712,7 @@ class ScheduleGate(unittest.TestCase):
             self.assertEqual(self.jobs[name]["if"],
                              "${{ !cancelled() && needs.select-lanes.outputs.skip != 'true' }}", name)
 
-    def started(self, event, **forced):
+    def started(self, event, core_apps_only="", lanes=m.LANES, **forced):
         """The jobs GitHub starts when every lane and reusable workflow is
         selected and each started job succeeds, but for the results FORCED.
 
@@ -1684,7 +1721,7 @@ class ScheduleGate(unittest.TestCase):
         """
         forced = {name.replace("_", "-"): result for name, result in forced.items()}
         outputs = {"select-lanes": {"skip": "false", "core_apps": "true",
-                                    "lanes": json.dumps(m.LANES),
+                                    "lanes": json.dumps(lanes),
                                     "workflows": json.dumps([n for n, j in self.jobs.items() if "uses" in j])},
                    "package-proofs": dict.fromkeys(PACKAGE_LANES, "success")}
         results, ancestors, started = {}, {}, set()
@@ -1699,7 +1736,7 @@ class ScheduleGate(unittest.TestCase):
                 settle(need)
             ancestors[name] = set(needs).union(*(ancestors[need] for need in needs))
             good = all(results[need] == "success" for need in ancestors[name])
-            contexts = {"github": {"event_name": event},
+            contexts = {"github": {"event_name": event}, "inputs": {"core_apps_only": core_apps_only},
                         "needs": {need: {"result": results[need], "outputs": outputs.get(need, {})}
                                   for need in needs}}
             runs = pac.condition(job.get("if"), pac.Evaluator(contexts, lambda: "success" if good else "failure"))
@@ -1721,6 +1758,43 @@ class ScheduleGate(unittest.TestCase):
             for result in ("failure", "cancelled", "skipped"):
                 with self.subTest(event=event, gate=result):
                     self.assertEqual(expected - self.started(event, gate=result), set())
+
+    def test_a_core_apps_only_dispatch_starts_only_the_core_consumer(self):
+        # marlin-vm stays a selected lane, because the Core jobs key on it,
+        # but its VM matrix and the reference context that reads the matrix's
+        # artifacts must not run.
+        lanes = ["arch-package", "marlin-vm"]
+        core = {"gate", "select-lanes", "check", "check-scripts", "check-lint", "arch-package",
+                "gdm51-native-package", "core-apps-image", "core-apps-leg", "native-core-apps", "ci-gate"}
+        self.assertEqual(self.started("workflow_dispatch", core_apps_only=True, lanes=lanes), core)
+        # Only the input removes them: the same lanes without it, and a full
+        # dispatch, still run both.
+        matrix = {"marlin-vm", "native-reference-context"}
+        self.assertEqual(self.started("workflow_dispatch", core_apps_only=False, lanes=lanes),
+                         core | matrix | {"sound-feedback-report"})
+        for event in ("push", "schedule", "workflow_dispatch"):
+            self.assertLessEqual(matrix, self.started(event, core_apps_only=False if event == "workflow_dispatch" else ""))
+
+    def test_the_core_apps_only_input_reaches_the_selector_through_env(self):
+        # PyYAML reads the key `on` as the boolean True.
+        inputs = self.workflow[True]["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(inputs), {"core_apps_only"})
+        self.assertEqual((inputs["core_apps_only"]["type"], inputs["core_apps_only"]["default"]), ("boolean", False))
+        step = next(s for s in self.jobs["select-lanes"]["steps"] if s.get("id") == "lanes")
+        self.assertEqual(step["env"]["CORE_APPS_ONLY"], "${{ inputs.core_apps_only }}")
+        self.assertNotIn("${{", step["run"])
+        for event, value, narrow in (("workflow_dispatch", "true", True), ("workflow_dispatch", "false", False),
+                                     ("workflow_dispatch", "", False), ("schedule", "true", False),
+                                     ("schedule", "", False)):
+            with self.subTest(event=event, value=value), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "output")
+                env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), "GITHUB_EVENT_NAME": event,
+                       "GITHUB_STEP_SUMMARY": str(Path(tmp, "summary")), "CORE_APPS_ONLY": value}
+                subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, check=True, cwd=ROOT,
+                               capture_output=True, text=True)
+                lanes = json.loads(output.read_text().splitlines()[0].removeprefix("lanes="))
+                self.assertEqual(lanes, ["arch-package", "marlin-vm"] if narrow else
+                                 [lane for lane in m.LANES if lane not in m.MERGE_QUEUE])
 
     def test_a_failed_need_still_skips_its_consumers(self):
         # The explicit conditions replace success(): they must keep it for
