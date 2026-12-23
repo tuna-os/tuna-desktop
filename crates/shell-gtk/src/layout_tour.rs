@@ -127,7 +127,7 @@ const SCROLLING: [Step; 12] = [
     },
     Step {
         ask: "Make the column a little wider or narrower",
-        rows: &["Widen the column", "Narrow the column"],
+        rows: &["Grow the column", "Shrink the column"],
         done: Event::ColumnWidthAdjusted,
     },
     Step {
@@ -145,7 +145,10 @@ const SCROLLING: [Step; 12] = [
     },
     Step {
         ask: "Slide the view along the strip",
-        rows: &["Slide the view left", "Slide the view right"],
+        rows: &[
+            "Slide the view left without moving focus",
+            "Slide the view right without moving focus",
+        ],
         done: Event::ViewMoved,
     },
     Step {
@@ -248,14 +251,15 @@ fn chord(entries: &[Entry], title: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::keybindings::{self, Action, Binding, Target};
-    use crate::shortcuts_overlay::{entries, Sources};
+    use crate::shortcuts_overlay::{entries, tests::strip_keys, Sources};
     use crate::test_settings::SettingsFixture;
 
-    /// GNOME 51's default bindings.
+    /// GNOME 51's default bindings, and the strip's.
     fn defaults() -> Sources {
         Sources {
             bindings: keybindings::bindings(None, None, None, None, false, &[]),
             overlay_key: Some("Super_L".into()),
+            strip: strip_keys(|_| ()),
             ..Sources::default()
         }
     }
@@ -373,6 +377,32 @@ mod tests {
         assert_eq!(prompt(&sources), "Switch to another workspace: Ctrl+F9");
         sources.bindings.clear();
         assert_eq!(prompt(&sources), "Switch to another workspace");
+    }
+
+    #[test]
+    fn a_strip_prompt_follows_the_strip_keybindings() {
+        let tour = tour_at(Event::ColumnWidthAdjusted);
+        let prompt = |strip| {
+            let sources = Sources {
+                strip,
+                ..Sources::default()
+            };
+            tour.prompt(&entries(&sources)).unwrap()
+        };
+        assert_eq!(
+            prompt(strip_keys(|_| ())),
+            "Make the column a little wider or narrower: Super+= or Super+-"
+        );
+        let rebound = strip_keys(|settings| {
+            settings
+                .set_strv("increase-column-width", ["<Super>F7"])
+                .unwrap();
+            settings.set_strv("decrease-column-width", [""; 0]).unwrap();
+        });
+        assert_eq!(
+            prompt(rebound),
+            "Make the column a little wider or narrower: Super+F7"
+        );
     }
 
     #[test]

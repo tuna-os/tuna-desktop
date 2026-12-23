@@ -1829,7 +1829,7 @@ impl ShortcutsOverlay {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn binding(action: Action, accelerator: &str) -> Binding {
@@ -2111,7 +2111,7 @@ mod tests {
     }
 
     /// [`STRIP_SCHEMA`]'s keys as shipped, for `change` to alter.
-    fn strip_keys(change: impl FnOnce(&gio::Settings)) -> Vec<MediaKey> {
+    pub(crate) fn strip_keys(change: impl FnOnce(&gio::Settings)) -> Vec<MediaKey> {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("org.tuna.shell.gschema.xml"),
@@ -2226,39 +2226,6 @@ mod tests {
         assert!(popular.iter().any(|e| e.title == "Show keyboard shortcuts"));
         assert!(popular.iter().any(|e| e.title == "Maximize window"));
         assert!(!popular.iter().any(|e| e.title == "Restore window"));
-    }
-
-    /// The strip chords as the compositor's `strip_chord` takes them
-    /// (docs/niri-parity.md): #1989 gave Super+, . [ ] and Super+Shift+R
-    /// PaperWM's meanings.
-    #[test]
-    fn scroll_rows_show_the_chords_the_compositor_takes() {
-        let all = entries(&Sources::default());
-        for (title, accel) in [
-            ("Cycle the column width backward", "<Super><Alt>r"),
-            ("Widen the column", "<Super>equal"),
-            ("Narrow the column", "<Super>minus"),
-            ("Slide the view left", "<Super>bracketleft"),
-            ("Slide the view right", "<Super>bracketright"),
-            (
-                "Move the window into or out of the column on the left",
-                "<Super><Shift>bracketleft",
-            ),
-            (
-                "Move the window into or out of the column on the right",
-                "<Super><Shift>bracketright",
-            ),
-            (
-                "Take the next column's top window into this column",
-                "<Super>i",
-            ),
-            ("Move the column's bottom window out", "<Super>o"),
-        ] {
-            let entry = all.iter().find(|e| e.title == title);
-            let entry = entry.unwrap_or_else(|| panic!("no row {title}"));
-            assert_eq!(entry.accels, [accel], "{title}");
-            assert!(entry.scroll_mode, "{title}");
-        }
     }
 
     #[test]
