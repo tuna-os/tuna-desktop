@@ -3861,7 +3861,8 @@ jobs:
           # The approved commit fixes the image. A second copy of the digest
           # here was updated on its own and stopped this job (2026-12-23).
           image = factory['targets']['arch']['probe_images']['x86_64']
-          if not re.fullmatch(r'docker\.io/library/archlinux@sha256:[0-9a-f]{64}', image):
+          if not isinstance(image, str) or not re.fullmatch(
+                  r'docker\.io/library/archlinux@sha256:[0-9a-f]{64}', image):
               raise RuntimeError('factory Arch image is not pinned by digest')
           if recipe.get('architectures') != {'arch': ['x86_64']}:
               raise RuntimeError('GDM native architecture admission changed')
