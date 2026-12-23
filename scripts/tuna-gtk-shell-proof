@@ -921,6 +921,9 @@
 #                    sideways swipes, or none, live (#2028)
 #   G-SCROLL-SWIPE-TUNING strip-swipe-sensitivity scales a held swipe and
 #                    strip-swipe-friction its coast, live (#2028)
+#   G-SCROLL-WORKSPACE-SWIPE-FINGERS workspace-swipe-fingers switches
+#                    workspaces with four-finger up and down swipes, or
+#                    none, and the overview keeps the rest, live (#2028)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
