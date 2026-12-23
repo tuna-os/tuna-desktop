@@ -12,7 +12,8 @@
 //!
 //! Calls newer than the pinned bindings' libinput 1.19 API are resolved
 //! from the libinput the compositor runs against (custom acceleration
-//! curves, 1.23; the disable-while-typing timeout, 1.31), or passed as
+//! curves, 1.23; a tablet tool's pressure range, 1.26, and eraser button,
+//! 1.29; the disable-while-typing timeout, 1.31), or passed as
 //! raw values (sticky tap drag lock, 1.27). Where the running libinput
 //! lacks one, the device keeps its default and the device snapshot
 //! reports the option unavailable.
@@ -20,8 +21,11 @@
 use std::ffi::CStr;
 
 use smithay::reexports::input as li;
+use smithay::reexports::input::event::tablet_tool::TabletTool;
 use smithay::reexports::input::AsRaw;
 use tuna_shell_control as shell;
+
+use crate::tablet::{EraserButtonMode, BTN_STYLUS3};
 
 /// A libinput function newer than the pinned bindings, from the libinput
 /// this process runs against.
@@ -872,6 +876,80 @@ pub fn device_state(device: &li::Device) -> serde_json::Value {
         "pointer_buttons": buttons,
         "scroll_button_lock": device.config_scroll_button_lock() == li::ScrollButtonLockState::Enabled,
     })
+}
+
+type PressureRangeSet = unsafe extern "C" fn(*mut li::ffi::libinput_tablet_tool, f64, f64) -> u32;
+type PressureRangeAvailable = unsafe extern "C" fn(*mut li::ffi::libinput_tablet_tool) -> i32;
+type EraserGetModes = unsafe extern "C" fn(*mut li::ffi::libinput_tablet_tool) -> u32;
+type EraserSetMode = unsafe extern "C" fn(*mut li::ffi::libinput_tablet_tool, u32) -> u32;
+type EraserSetButton = unsafe extern "C" fn(*mut li::ffi::libinput_tablet_tool, u32) -> u32;
+
+/// `libinput_tablet_tool_config_pressure_range_is_available` and `_set`
+/// (libinput 1.26).
+fn pressure_range_calls() -> Option<(*mut libc::c_void, *mut libc::c_void)> {
+    Some((
+        libinput_symbol(c"libinput_tablet_tool_config_pressure_range_is_available")?,
+        libinput_symbol(c"libinput_tablet_tool_config_pressure_range_set")?,
+    ))
+}
+
+/// Whether this libinput can set a tool's pressure range.
+pub(super) fn has_pressure_range_config() -> bool {
+    pressure_range_calls().is_some()
+}
+
+/// Set a tool's pressure range, where libinput and the tool have one.
+pub(super) fn set_pressure_range(tool: &TabletTool, range: [f64; 2]) {
+    let Some((available, set)) = pressure_range_calls() else {
+        return;
+    };
+    // SAFETY: the symbols are libinput's own, with these C signatures
+    // (libinput.h since 1.26); the tool pointer is live for the call.
+    unsafe {
+        let available: PressureRangeAvailable = std::mem::transmute(available);
+        let set: PressureRangeSet = std::mem::transmute(set);
+        let raw = tool.as_raw_mut();
+        if available(raw) != 0 {
+            set(raw, range[0], range[1]);
+        }
+    }
+}
+
+/// Whether a tool has a firmware eraser button libinput can turn into a
+/// button (`meta_input_device_tool_native_new`); `None` without the call.
+pub(super) fn has_eraser_button(tool: &TabletTool) -> Option<bool> {
+    let get_modes = libinput_symbol(c"libinput_tablet_tool_config_eraser_button_get_modes")?;
+    // SAFETY: libinput.h since 1.29; the tool pointer is live for the call.
+    unsafe {
+        let get_modes: EraserGetModes = std::mem::transmute(get_modes);
+        // LIBINPUT_CONFIG_ERASER_BUTTON_BUTTON
+        Some(get_modes(tool.as_raw_mut()) & 1 != 0)
+    }
+}
+
+/// `meta_input_device_tool_native_set_eraser_button_action_in_impl`.
+/// Does nothing where libinput lacks the calls.
+pub(super) fn set_eraser_button(tool: &TabletTool, mode: EraserButtonMode) {
+    let (Some(set_mode), Some(set_button)) = (
+        libinput_symbol(c"libinput_tablet_tool_config_eraser_button_set_mode"),
+        libinput_symbol(c"libinput_tablet_tool_config_eraser_button_set_button"),
+    ) else {
+        return;
+    };
+    // SAFETY: libinput.h since 1.29; the tool pointer is live for the call.
+    unsafe {
+        let set_mode: EraserSetMode = std::mem::transmute(set_mode);
+        let set_button: EraserSetButton = std::mem::transmute(set_button);
+        let raw = tool.as_raw_mut();
+        set_mode(
+            raw,
+            match mode {
+                EraserButtonMode::Default => 0,
+                EraserButtonMode::Button => 1,
+            },
+        );
+        set_button(raw, BTN_STYLUS3);
+    }
 }
 
 #[cfg(test)]
