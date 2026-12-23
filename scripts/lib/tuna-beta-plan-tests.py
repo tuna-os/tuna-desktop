@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Offline tests for scripts/tuna-beta-plan's pure rules (no git, no gh)."""
+"""Offline tests for scripts/tuna-beta-plan's rules (local git only, no gh)."""
 
+import contextlib
 import importlib.machinery
 import importlib.util
 import pathlib
 import re
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 PATH = pathlib.Path(__file__).resolve().parents[1] / "tuna-beta-plan"
@@ -51,6 +55,46 @@ class UserFacing(unittest.TestCase):
         self.assertTrue(plan.SKIP_TRAILER.search("fix: x\n\nRelease: skip\n"))
         self.assertTrue(plan.SKIP_TRAILER.search("fix: x\n\nrelease:skip"))
         self.assertFalse(plan.SKIP_TRAILER.search("fix: do not release: skip this"))
+
+
+class Limitations(unittest.TestCase):
+    ROW = "# {0}\n\n**Behavior:** Does {0}\n\n**Status:** {1}\n\n**Owner:** —\n\n**Tests:**\n\n**Evidence:**\n\nx\n"
+
+    def limitations(self, files):
+        """The rows ledger_limitations lists at a commit that holds `files`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*argv):
+                return subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                       "-c", "commit.gpgsign=false", *argv],
+                                      check=True, capture_output=True, text=True).stdout.strip()
+            git("init", "-q")
+            for name, text in files.items():
+                (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / name).write_text(text)
+            git("add", "-A")
+            git("commit", "-qm", "ledger")
+            for name in files:  # the commit is read, not the checkout
+                (Path(tmp) / name).unlink()
+            with contextlib.chdir(tmp):
+                return plan.ledger_limitations(git("rev-parse", "HEAD"))
+
+    def test_rows_that_are_not_pass_come_from_the_row_files(self):
+        self.assertEqual(self.limitations({
+            "docs/parity-ledger.md": "# Parity ledger\n",
+            "docs/parity/P-A-01.md": self.ROW.format("P-A-01", "pass"),
+            "docs/parity/P-A-02.md": self.ROW.format("P-A-02", "pass (nested)"),
+            "docs/parity/P-EX-B.md": self.ROW.format("P-EX-B", "partial"),
+        }), ["- P-A-02 (pass (nested)): Does P-A-02", "- P-EX-B (partial): Does P-EX-B"])
+
+    def test_a_commit_from_before_the_row_files_still_lists_its_table(self):
+        self.assertEqual(self.limitations({"docs/parity-ledger.md": (
+            "| ID | GNOME 51 behavior | Tuna Desktop status | Tests | Evidence / notes | Deviation and owner |\n"
+            "|---|---|---|---|---|---|\n| P-A-01 | One | partial | | x | — |\n| P-A-02 | Two | pass | cargo:t | x | — |\n")}),
+            ["- P-A-01 (partial): One"])
+
+    def test_no_rows_is_an_error_not_a_release_without_limitations(self):
+        with self.assertRaises(SystemExit):
+            self.limitations({"docs/parity-ledger.md": "# Parity ledger\n"})
 
 
 class GreenCi(unittest.TestCase):

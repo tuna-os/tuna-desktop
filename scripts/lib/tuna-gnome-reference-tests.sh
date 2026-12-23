@@ -643,8 +643,8 @@ close_dialog_case() {
     mkdir -p "$CD_DIR/out"
     : >"$CD_DIR/xdotool.log"
     if [ "$3" != none ]; then
-        printf '{"overview_open":%s,"focused_app_id":null,"focused_rect":null,"windows":%s,"layers":[]}\n' \
-            "$3" "${CD_WINDOWS:-[]}" >"$CD_DIR/out/compositor-state.json"
+        printf '{"overview_open":%s,"focused_app_id":null,"focused_rect":null,"windows":%s,"layers":%s}\n' \
+            "$3" "${CD_WINDOWS:-[]}" "${CD_LAYERS:-[]}" >"$CD_DIR/out/compositor-state.json"
     fi
     for n in $(seq 70); do echo "nested line $n"; done >"$CD_DIR/out/nested.log"
     got=0
@@ -680,7 +680,7 @@ expect "$(jq .overview_open "$CD_DIR/out/compositor-state.json")" false
 # last, and keeps its exit status.
 CD_ESCAPE_WORKS=0 close_dialog_case stuck 1 true \
     'close_dialog_close_overview; echo "::error::from the app" >"$OUT/window-Hung.log"; close_dialog_fail "100% stuck"'
-cause='100% stuck (overview_open=true focused_app_id=null windows=0)'
+cause='100% stuck (overview_open=true focused_app_id=null windows=0 layers=none)'
 expect "$(tail -n 2 "$CD_DIR/log" | head -n 1)" "tuna-parity-capture: $cause"
 expect "$(grep '^::' "$CD_DIR/log")" "::error title=tuna-parity-capture::${cause/\%/%25}"
 grep -Fxq '  | nested line 11' "$CD_DIR/log"
@@ -691,7 +691,7 @@ grep -Fq '"overview_open":true' "$CD_DIR/log"
 
 # Outside GitHub Actions the cause is the last line; no state is no obstacle.
 CD_ACTIONS='' close_dialog_case no-state 1 none close_dialog_close_overview
-expect "$(tail -n 1 "$CD_DIR/log")" 'tuna-parity-capture: the compositor never wrote its state (overview_open=unknown focused_app_id=unknown windows=unknown)'
+expect "$(tail -n 1 "$CD_DIR/log")" 'tuna-parity-capture: the compositor never wrote its state (overview_open=unknown focused_app_id=unknown windows=unknown layers=unknown)'
 if grep -q '^::' "$CD_DIR/log"; then echo 'annotation outside GitHub Actions' >&2; exit 1; fi
 
 # A command that fails on its own is named by its step, with its status.
@@ -705,7 +705,7 @@ close_dialog_case exited 1 false '(exit 9) & HUNG_PID=$!; close_dialog_wait_focu
 grep -Fq "::the Hung window's process exited with status 9 before the window took focus (" "$CD_DIR/log"
 CD_WAIT=1 CD_WINDOWS='[{"app_id":"tuna-test-hung","rect":[1,2,3,4]}]' close_dialog_case unfocused 1 false \
     'sleep 60 & HUNG_PID=$!; echo $! >"$CD_DIR/pid"; kill -STOP $!; close_dialog_wait_focus'
-grep -Fq '::the Hung window is mapped but never took focus (overview_open=false focused_app_id=null windows=1)' "$CD_DIR/log"
+grep -Fq '::the Hung window is mapped but never took focus (overview_open=false focused_app_id=null windows=1 layers=none)' "$CD_DIR/log"
 # The stopped client is gone (or a zombie its new parent has yet to reap).
 state="$(sed 's/.*) //; s/ .*//' "/proc/$(cat "$CD_DIR/pid")/stat" 2>/dev/null || true)"
 case "$state" in ''|Z|X) ;; *) echo "the stopped client survived: $state" >&2; exit 1 ;; esac
@@ -715,6 +715,13 @@ CD_DIALOG_MOVES=5 close_dialog_case dialog 0 false 'close_dialog_provoke 100 200
 expect "$(grep -c '^mousemove --window 7 1[0-9]* 200$' "$CD_DIR/xdotool.log")" 5
 CD_WAIT=2 close_dialog_case no-dialog 1 false 'close_dialog_provoke 100 200'
 grep -Fq '::no close dialog for the stopped window (' "$CD_DIR/log"
+
+# The welcome dialog covers the output and takes the pointer motion: its layer
+# fails the run at once, and the annotation lists every layer.
+CD_LAYERS='[{"namespace":"tuna-panel"},{"namespace":"tuna-welcome"}]' \
+    close_dialog_case welcome 1 false close_dialog_check_welcome
+grep -Fxq '::error title=tuna-parity-capture::the welcome dialog is open and would cover the Hung window (overview_open=false focused_app_id=null windows=0 layers=tuna-panel,tuna-welcome)' "$CD_DIR/log"
+CD_LAYERS='[{"namespace":"tuna-panel"}]' close_dialog_case no-welcome 0 false close_dialog_check_welcome
 
 # The script itself, failing before it has a session: nothing an earlier run
 # left passes for this one's, and the other modes leave the directory alone.
@@ -742,16 +749,34 @@ stale_run() {
 }
 expect "$(stale_run --close-dialog-only)" ''
 expect "$(grep '^::' "$TMP/stale--close-dialog-only.stderr")" \
-    '::error title=tuna-parity-capture::setting up the session failed with exit status 4 (overview_open=unknown focused_app_id=unknown windows=unknown)'
+    '::error title=tuna-parity-capture::setting up the session failed with exit status 4 (overview_open=unknown focused_app_id=unknown windows=unknown layers=unknown)'
 # The failed run's own screenshot is the only frame left.
 expect "$(cd "$TMP/stale--close-dialog-only" && echo *)" close-dialog-failure.png
 expect "$(stale_run --workspace-insertion-only)" "$stale_files"
 
 # The script runs these, and only in its --close-dialog-only path.
-for call in close_dialog_close_overview close_dialog_wait_focus 'close_dialog_provoke '; do
+for call in close_dialog_close_overview close_dialog_check_welcome close_dialog_wait_focus 'close_dialog_provoke '; do
     [ "$(sed -n '/^if \[ "\$CLOSE_DIALOG_ONLY" = 1 \]; then$/,/^fi$/p' "$ROOT/scripts/tuna-parity-capture" | grep -c "^    $call")" = 1 ]
     [ "$(grep -c "$call" "$ROOT/scripts/tuna-parity-capture")" = 1 ]
 done
+# Usage: capture_line PATTERN: the line of the script's one match.
+capture_line() {
+    capture_match="$(grep -n -- "$1" "$ROOT/scripts/tuna-parity-capture" | cut -d: -f1)"
+    case "$capture_match" in
+        ''|*[!0-9]*) echo "tuna-parity-capture: expected one line matching $1" >&2; exit 1 ;;
+    esac
+    echo "$capture_match"
+}
+# Every mode marks the welcome dialog as shown before the session starts, and
+# the check comes between the overview's close and the Hung window.
+welcome_line="$(capture_line "^tuna_gsettings_set org.gnome.shell welcome-dialog-last-shown-version \"'99999'\"\$")"
+compositor_line="$(capture_line "^\"\$BIN_DIR/tuna-compositor\" ")"
+[ "$welcome_line" -lt "$compositor_line" ]
+closed_line="$(capture_line '"the startup overview did not close"$')"
+check_line="$(capture_line '^    close_dialog_check_welcome$')"
+hung_line="$(capture_line 'tuna-test-window.py" Hung ')"
+[ "$closed_line" -lt "$check_line" ]
+[ "$check_line" -lt "$hung_line" ]
 
 python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"

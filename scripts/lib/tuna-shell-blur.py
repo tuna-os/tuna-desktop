@@ -5,8 +5,8 @@ Usage: tuna-shell-blur.py OUT
 
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
 off-overview, on, overview, near, on-again, parts, parts-menu and off-again
-(run-shell.sh), plus datemenu, banner, banner-off, dialog, dialog-off, osk,
-osk-off, osk-disabled, lock, lock-pipeline and lock-off, shell-compositor.log (with the shell's WAYLAND_DEBUG=client
+(run-shell.sh), plus datemenu, banner, banner-off, dialog, dialog-off,
+screenshot, screenshot-off, osk, osk-off, osk-disabled, lock, lock-pipeline and lock-off, shell-compositor.log (with the shell's WAYLAND_DEBUG=client
 requests) and shell-off.offset (its size when the key was set). The
 wallpaper is one-pixel black and white columns at scale 1, so a bar pixel
 shows whether the blur covers it: unblurred, neighbours differ by the
@@ -40,6 +40,12 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       smoothed under the vignette (against dialog-off, dimmed
                       alike) and white text keeps 4.5:1 on the card;
                       blur-behind-dialogs false leaves the card's region alone
+  G-SHELL-BLUR-SCREENSHOT the screenshot UI's panel shows the stripes of the
+                      frozen screen behind it smoothed, while those beside it
+                      stay sharp, with white text at 4.5:1; reopened with
+                      blur-screenshot false it is opaque. By pixels alone:
+                      GTK blurs that picture inside the window, so there
+                      may be no blur region
   G-SHELL-BLUR-OSK    the tuna-osk layer commits a region and the stripes
                       behind its keyless margins are blurred, with white
                       text at 4.5:1; blur-keyboard false, and disabling the
@@ -97,7 +103,7 @@ def mean_step(image, columns, rows):
 # ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
 TEXT_CONTRAST = 4.5
 EXTRA = ("on-again", "datemenu", "banner", "banner-off", "parts", "parts-menu",
-         "dialog", "dialog-off", "osk", "osk-off", "osk-disabled",
+         "dialog", "dialog-off", "screenshot", "screenshot-off", "osk", "osk-off", "osk-disabled",
          "lock", "lock-pipeline", "lock-off")
 
 
@@ -266,6 +272,60 @@ def judge_dialog(on_meta, off_meta, on, off):
             f"{TEXT_CONTRAST}:1 on the card (median grey {grey}), and the switch leaves the dialog "
             f"showing ({shown[1]}) with its card's region alone ({len(card)} rectangles, covering "
             f"the layer {full[1]})")
+    return ok, report, text
+
+
+# The screenshot UI's panel (crates/shell-gtk/src/screenshot_ui.rs PANEL_W,
+# PANEL_H, PANEL_BOTTOM) and its side padding and corners (style.css).
+SHOT_PANEL_W, SHOT_PANEL_H, SHOT_PANEL_BOTTOM = 329, 168, 59
+SHOT_PADDING, SHOT_CORNER = 18, 32
+# Half of SHARP: the selection's 50% shade may dim the stripes there.
+SHOT_SHARP = SHARP / 2
+
+
+def screenshot_strips(rect):
+    """(inside, outside): the panel's left and right padding, which no
+    glyph reaches, and as wide a strip beside each, all between its
+    corners. region_stats insets them a few pixels more."""
+    x, y, width, height = rect
+    left = x + (width - SHOT_PANEL_W) // 2
+    right = left + SHOT_PANEL_W
+    top = y + height - SHOT_PANEL_BOTTOM - SHOT_PANEL_H + SHOT_CORNER
+    tall = SHOT_PANEL_H - 2 * SHOT_CORNER
+    # The border is one pixel wide.
+    inside = [[left + 1, top, SHOT_PADDING, tall],
+              [right - 1 - SHOT_PADDING, top, SHOT_PADDING, tall]]
+    outside = [[left - SHOT_PADDING, top, SHOT_PADDING, tall],
+               [right, top, SHOT_PADDING, tall]]
+    return inside, outside
+
+
+def judge_screenshot(on_meta, off_meta, on, off):
+    """G-SHELL-BLUR-SCREENSHOT: (passed, report, text) from the screenshot
+    and screenshot-off layers and frames. The UI paints the frozen screen in
+    its own surface and GTK blurs that, so a region is only reported."""
+    layers = [[layer for layer in meta["layers"] if layer["namespace"] == "tuna-screenshot-ui"]
+              for meta in (on_meta, off_meta)]
+    shown = [len(found) == 1 for found in layers]
+    inside, outside = screenshot_strips(layers[0][0]["rect"]) if shown[0] else ([], [])
+    step, grey = region_stats(on, inside)
+    off_step, off_grey = region_stats(off, inside)
+    beside_step, _ = region_stats(on, outside)
+    report = {"shown": shown[0], "shown_when_off": shown[1], "strips": inside,
+              "strips_beside": outside, "mean_step": step, "median_grey": grey,
+              "off_mean_step": off_step, "off_median_grey": off_grey,
+              "beside_mean_step": beside_step,
+              "regions": regions_of(on_meta, "tuna-screenshot-ui"),
+              "regions_when_off": regions_of(off_meta, "tuna-screenshot-ui")}
+    ok = all(shown) and step is not None \
+        and beside_step > SHOT_SHARP and step < SMOOTH \
+        and off_step < 1 and grey > off_grey \
+        and (1.05 / (luminance(grey) + 0.05)) >= TEXT_CONTRAST
+    text = (f"the screenshot UI's panel blurs the frozen stripes behind it (mean step "
+            f"{round(step or 0, 2)} in its side padding against {round(beside_step or 0, 2)} "
+            f"beside it), white text keeps {TEXT_CONTRAST}:1 (median grey {grey}), and reopened "
+            f"with blur-screenshot false it is opaque (shown {shown[1]}, mean step "
+            f"{round(off_step or 0, 2)}, grey {off_grey})")
     return ok, report, text
 
 
@@ -473,6 +533,10 @@ def main():
         extra_meta["dialog"], extra_meta["dialog-off"],
         extra_img["dialog"], extra_img["dialog-off"])
     verdict("G-SHELL-BLUR-DIALOG", dialog_ok, dialog_text)
+    shot_ok, report["screenshot"], shot_text = judge_screenshot(
+        extra_meta["screenshot"], extra_meta["screenshot-off"],
+        extra_img["screenshot"], extra_img["screenshot-off"])
+    verdict("G-SHELL-BLUR-SCREENSHOT", shot_ok, shot_text)
     osk_ok, report["osk"], osk_text = judge_osk(
         extra_meta["osk"], extra_meta["osk-off"], extra_meta["osk-disabled"],
         extra_img["osk"], extra_img["osk-off"], extra_img["osk-disabled"],

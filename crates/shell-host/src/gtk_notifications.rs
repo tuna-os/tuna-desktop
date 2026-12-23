@@ -26,7 +26,7 @@
 //!   notification without a default action opens its app.
 //! - `RemoveNotification(app_id, id)` takes it away.
 //!
-//! Where Tuna differs, documented in docs/parity-ledger.md: GNOME 51 plays
+//! Where Tuna differs, documented in docs/parity/P-NT-06.md: GNOME 51 plays
 //! no sound for these, and neither does Tuna for the portal's `default`;
 //! a `("file", path)` sound plays like a freedesktop `sound-file`, and
 //! `silent` stays silent. `bytes` icons are written once to the runtime

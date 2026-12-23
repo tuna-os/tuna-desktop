@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use smithay::reexports::input as li;
 use smithay::utils::{Logical, Point};
 
+use super::input_event::{over_stage, DeviceId};
 use crate::input_mapper::{
     pick_monitor, stage_size, AbsoluteMapping, InputIdentity, InputKind, Monitor, Picked,
 };
@@ -30,7 +31,7 @@ pub fn touchscreen_settings_path(vendor: u32, product: u32) -> String {
 }
 
 struct Touchscreen {
-    device: li::Device,
+    id: DeviceId,
     identity: InputIdentity,
     vendor: u32,
     product: u32,
@@ -53,17 +54,21 @@ pub struct Touchscreens {
 
 impl Touchscreens {
     /// A libinput device arrived: a touchscreen joins and is mapped.
-    pub fn device_added(&mut self, device: &li::Device) {
+    pub fn device_added(&mut self, id: DeviceId, device: &li::Device) {
         if !device.has_capability(li::DeviceCapability::Touch) {
             return;
         }
-        let (vendor, product) = (device.id_vendor(), device.id_product());
+        let identity = InputIdentity {
+            name: device.name().to_owned(),
+            size_mm: device.size(),
+        };
+        self.add(id, identity, device.id_vendor(), device.id_product());
+    }
+
+    fn add(&mut self, id: DeviceId, identity: InputIdentity, vendor: u32, product: u32) {
         let mut touchscreen = Touchscreen {
-            device: device.clone(),
-            identity: InputIdentity {
-                name: device.name().to_owned(),
-                size_mm: device.size(),
-            },
+            id,
+            identity,
             vendor,
             product,
             path: touchscreen_settings_path(vendor, product),
@@ -78,8 +83,8 @@ impl Touchscreens {
         self.devices.push(touchscreen);
     }
 
-    pub fn device_removed(&mut self, device: &li::Device) {
-        if let Some(index) = self.devices.iter().position(|t| t.device == *device) {
+    pub fn device_removed(&mut self, id: DeviceId) {
+        if let Some(index) = self.devices.iter().position(|t| t.id == id) {
             let gone = self.devices.remove(index);
             eprintln!(
                 "tuna-compositor: touchscreen: removed {}",
@@ -155,11 +160,20 @@ impl Touchscreens {
         }
     }
 
-    /// Where a contact of `device` lands, given its position normalized
-    /// over the device; `None` for a device that is no touchscreen.
-    pub fn position(&self, device: &li::Device, norm: (f64, f64)) -> Option<Point<f64, Logical>> {
-        let touchscreen = self.devices.iter().find(|t| t.device == *device)?;
-        Some(touchscreen.mapping.translate(norm, self.stage))
+    /// Where a contact of device `id` lands, given its position normalized
+    /// over the device: through the touchscreen's mapping, or over the
+    /// whole desktop for a device the mapper does not know. `None` with no
+    /// desktop to land on.
+    pub fn position(&self, id: DeviceId, norm: (f64, f64)) -> Option<Point<f64, Logical>> {
+        let (w, h) = self.stage;
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let (x, y) = over_stage(norm, self.stage);
+        Some(match self.devices.iter().find(|t| t.id == id) {
+            Some(touchscreen) => touchscreen.mapping.translate((x / w, y / h), self.stage),
+            None => (x / w * w, y / h * h).into(),
+        })
     }
 
     /// The desktop extents a contact is normalized over.
@@ -189,6 +203,7 @@ impl Touchscreens {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smithay::utils::Rectangle;
 
     #[test]
     fn touchscreen_settings_paths_follow_mutter() {
@@ -196,5 +211,47 @@ mod tests {
             touchscreen_settings_path(0x4f3, 0x2c82),
             "/org/gnome/desktop/peripherals/touchscreens/04f3:2c82/"
         );
+    }
+
+    fn monitor(connector: &str, x: i32, builtin: bool) -> Monitor {
+        Monitor {
+            connector: connector.into(),
+            vendor: "Vendor".into(),
+            product: connector.into(),
+            serial: connector.into(),
+            width_mm: 300,
+            height_mm: 200,
+            rect: Rectangle::new((x, 0).into(), (1000, 800).into()),
+            transform: 0,
+            mode: (1000, 800),
+            builtin,
+        }
+    }
+
+    #[test]
+    fn touch_contacts_use_their_device_ids_mapping_or_the_whole_desktop() {
+        let mut ids = crate::drm::input_event::test_ids();
+        let (panel, unknown) = (ids.next().unwrap(), ids.next().unwrap());
+        let mut touchscreens = Touchscreens::default();
+        let identity = InputIdentity {
+            name: "Panel".into(),
+            size_mm: None,
+        };
+        touchscreens.add(panel, identity, 1, 2);
+        // No monitor, no desktop to land on.
+        assert_eq!(touchscreens.position(panel, (0.5, 0.5)), None);
+        touchscreens.set_monitors(
+            1,
+            vec![monitor("DP-1", 0, false), monitor("eDP-1", 1000, true)],
+        );
+        // The built-in panel is the right half of the desktop.
+        let at = |touchscreens: &Touchscreens, id| touchscreens.position(id, (0.5, 0.25));
+        assert_eq!(at(&touchscreens, panel), Some((1500.0, 200.0).into()));
+        assert_eq!(at(&touchscreens, unknown), Some((1000.0, 200.0).into()));
+        // Another device's removal changes nothing; its own ends the mapping.
+        touchscreens.device_removed(unknown);
+        assert_eq!(at(&touchscreens, panel), Some((1500.0, 200.0).into()));
+        touchscreens.device_removed(panel);
+        assert_eq!(at(&touchscreens, panel), Some((1000.0, 200.0).into()));
     }
 }
