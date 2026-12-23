@@ -1591,6 +1591,33 @@ jobs:
           name: accounts-portal
           path: ${{ runner.temp }}/accounts-portal/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # The signed identity binding (P-EX-IDENTITY, #1547): the built
+      # tuna-identityd on a private dbus-daemon, with stand-ins for Online
+      # Accounts, the Secret Service and the homeserver.
+      - name: Verify the signed identity binding
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/identity"
+          if cargo test --locked -p tuna-identityd --test contract -- --exact \
+            the_daemon_signs_the_binding_with_the_p2panda_and_device_keys \
+            a_peers_daemon_refuses_a_binding_tampered_with_on_the_server > "$RUNNER_TEMP/identity/test.log" 2>&1 \
+            && grep -q '^test result: ok. 2 passed' "$RUNNER_TEMP/identity/test.log"; then
+            cat "$RUNNER_TEMP/identity/test.log"
+            printf '%s\n' 'G-IDENTITY-DEVICE-SIGNED pass WhoAmI returns a binding signed by the p2panda key and by the published Matrix device key, and the same one after a restart' > "$RUNNER_TEMP/identity/assertions.txt"
+            printf '%s\n' 'G-IDENTITY-TAMPER pass A peer reads a published binding as unverified, and gets no key once it is tampered with on the homeserver' >> "$RUNNER_TEMP/identity/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/identity/test.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: identity
+          path: ${{ runner.temp }}/identity/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # The same portal in a nested session (#2457): an installed Flatpak built
       # on the spot, xdg-desktop-portal-gtk's own dialog, and Playwright's
       # Chromium as the default browser. Only org.tunaos.Identity1 is a
@@ -4952,6 +4979,10 @@ jobs:
         with:
           name: accounts-flatpak
           path: ledger-in/accounts-flatpak
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: identity
+          path: ledger-in/identity
       - name: Require the successful GTK job's proof artifact
         env:
           GTK_PROOF_ARTIFACT_ID: ${{ needs.gtk-shell.outputs.proof_artifact_id }}
@@ -5039,6 +5070,7 @@ jobs:
             --assertions ledger-in/agent-proof/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \
             --assertions ledger-in/accounts-flatpak/assertions.txt \
+            --assertions ledger-in/identity/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \
             --assertions ledger-in/gtk-shell/a11y/assertions.txt \
             --assertions ledger-in/gtk-shell/scale/assertions.txt \
