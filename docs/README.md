@@ -310,6 +310,8 @@ format. Architecture decisions are recorded there, not in other documents.
   workspaces vertically, as niri does. Proposed.
 - [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
+- [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace
+  GTK4 and libadwaita in the shell. Proposed.
 
 Design proposals, not yet decisions:
 
