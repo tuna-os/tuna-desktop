@@ -390,6 +390,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-wm-gates"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_shell_gates.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_search_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lockdown_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
