@@ -29,6 +29,10 @@ Runa's part:
 | `runa/src/prompt.rs` | The dialog with fields. What is typed is only here until it is sent |
 | `runa/src/dialogs.rs` | Permission uses the dialog that logging out uses |
 
+`main` has since changed `polkit.rs`: while the session is locked, a parent's approval of more
+screen time shows on the lock screen, and other requests wait. This branch still has the version
+before that, so the split has to be done again on the new one before any of this goes further.
+
 ## What must hold
 
 | | Checked by |
