@@ -591,6 +591,7 @@ gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-METHOD
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-MULTISTEP
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-NO-PRINTS
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD
+gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-HINT
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-REMOVED
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WEB-LOGIN
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WRONG-CODE
