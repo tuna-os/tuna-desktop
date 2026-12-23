@@ -63,6 +63,8 @@ tempfile = "3"
 tuna-wallpaper = { path = "../wallpaper" }
 tuna-magnifier = { path = "../magnifier", version = "0.1.0" }
 serde_json.workspace = true
+# Window rules (#2007): linear-time, as clients choose the text matched.
+regex = "1"
 # Source identity must distinguish same-size edits with coalesced timestamps.
 sha2 = "0.11"
 rustix.workspace = true

@@ -1035,6 +1035,10 @@ impl Host {
             Err(fault) => self.fault(id, generation, fault),
             Ok(Outcome::Nothing) => {}
             Ok(Outcome::Welcome(event)) => {
+                // Before the extension can react to the welcome.
+                if let Some(dev) = self.development.borrow().get(id) {
+                    dev.lease.report_welcome(id, &event);
+                }
                 self.send(id, &event);
                 let actions = self.registry.borrow_mut().welcomed(id, generation);
                 self.run(actions);
@@ -2493,7 +2497,51 @@ mod tests {
         keeps_contribution_and_menu_bounds_under_a_hostile_sequence();
         draws_subtitles_switches_and_progress_in_both_menus();
         an_indeterminate_bar_moves_only_while_it_is_on_screen();
+        a_development_session_reports_its_welcome();
         a_subscribed_extension_is_sent_restart_pending_on_change();
+    }
+
+    /// `tuna-extensions dev` streams what the shell writes to the lease:
+    /// each welcome says the API, the grants left and the features.
+    fn a_development_session_reports_its_welcome() {
+        use std::io::Read;
+
+        const ID: &str = "org.tuna.extensions.Developed";
+        let declared = [Capability::AddIndicator, Capability::SendNotification];
+        let host = Host::headless();
+        let _events = connected(&host, ID, &declared);
+        let manifest = test_manifest(ID, &declared);
+        let revoked = BTreeSet::from([Capability::SendNotification]);
+        host.conns.borrow_mut().get_mut(ID).unwrap().session =
+            Session::new(&manifest, &revoked, Instant::now());
+        let (stream, mut cli) = std::os::unix::net::UnixStream::pair().unwrap();
+        cli.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let installed = Installed {
+            manifest,
+            path: PathBuf::from("/dev.toml"),
+            origin: Origin::User,
+        };
+        let lease = dev::Lease::new(stream);
+        host.development
+            .borrow_mut()
+            .insert(ID.into(), Development { installed, lease });
+        let hello = Request::Hello {
+            api: tuna_extension::API_VERSION,
+            id: ID.into(),
+        };
+        host.frame(ID, 0, &serde_json::to_vec(&hello).unwrap());
+        host.development.borrow_mut().clear();
+        let mut streamed = String::new();
+        cli.read_to_string(&mut streamed).unwrap();
+        let features = tuna_extension::protocol::FEATURES.join(", ");
+        assert_eq!(
+            streamed,
+            format!(
+                "tuna-shell-gtk: {ID} started with extension API 1\n\
+                 tuna-shell-gtk: capabilities: add-indicator\n\
+                 tuna-shell-gtk: features: {features}\n"
+            )
+        );
     }
 
     fn a_subscribed_extension_is_sent_restart_pending_on_change() {

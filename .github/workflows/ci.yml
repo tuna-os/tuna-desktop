@@ -1636,7 +1636,12 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows super_shift_c_centers_the_focused_column_at_once -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows edge_focus_mode_aligns_the_focused_column_to_the_nearer_edge -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --lib strip_swipe::tests::edge_snap_focuses_the_column_it_aligned -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1; then
+            && cargo test --locked -p tuna-compositor --lib strip_swipe::tests::edge_snap_focuses_the_column_it_aligned -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows -- --exact \
+              client_resize::strip_window_rule_sets_the_width_of_matching_windows_only \
+              client_resize::strip_window_rule_zero_lets_only_the_matching_window_choose \
+              client_resize::strip_window_rule_matches_an_app_id_sent_before_the_first_commit > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
+            && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log"; then
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1650,10 +1655,12 @@ jobs:
             printf '%s\n' 'G-SCROLL-DRIFT pass A held Super+[ or Super+] keeps sliding the strip view at drift-speed until released, and Reduced Motion gives one step' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-ANIMATIONS pass Scroll-mode settings time window open and close, with GNOME effects as the default and Reduced Motion fades only' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-WINDOW-RULES pass A window rule matched on app id or title sets the width of new columns, and other windows keep the default' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
+            cat "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" || true
             exit 1
           fi
       - name: Verify opt-in corner tiling

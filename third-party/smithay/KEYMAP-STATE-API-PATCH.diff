@@ -1,8 +1,21 @@
 diff --git a/src/input/keyboard/mod.rs b/src/input/keyboard/mod.rs
-index 87b1f806..b14b2cc4 100644
+index 87b1f806..c54166a4 100644
 --- a/src/input/keyboard/mod.rs
 +++ b/src/input/keyboard/mod.rs
-@@ -514,6 +514,39 @@ impl XkbContext<'_> {
+@@ -172,6 +172,12 @@ impl Xkb {
+             .unwrap_or_default()
+     }
+ 
++    /// Get the locked layout of the keyboard: the one a layout switch or a
++    /// group toggle chose, without a group that is only held or latched.
++    pub fn locked_layout(&self) -> Layout {
++        Layout(self.state.serialize_layout(xkb::STATE_LAYOUT_LOCKED))
++    }
++
+     /// Get the human readable name for the layout.
+     pub fn layout_name(&self, layout: Layout) -> &str {
+         self.keymap.layout_get_name(layout.0)
+@@ -514,6 +520,39 @@ impl XkbContext<'_> {
          *self.leds_changed = self.leds_state.update_with(&xkb.state, self.leds_mapping);
      }
  
@@ -42,7 +55,7 @@ index 87b1f806..b14b2cc4 100644
      /// Switches layout forward cycling when it reaches the end.
      pub fn cycle_next_layout(&mut self) {
          let xkb = self.xkb.lock().unwrap();
-@@ -770,12 +803,32 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
+@@ -770,12 +809,32 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
      }
  
      fn update_xkb_state(&self, data: &mut D, keymap: xkb::Keymap) {
@@ -75,7 +88,7 @@ index 87b1f806..b14b2cc4 100644
  
          let led_mapping = LedMapping::from_keymap(&keymap);
          internal.led_mapping = led_mapping;
-@@ -838,6 +891,21 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
+@@ -838,6 +897,21 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
          Ok(())
      }
  

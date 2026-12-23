@@ -397,6 +397,20 @@
         Columns already open keep their widths when this changes.
       </description>
     </key>
+    <key name="window-rules" type="aa{sv}">
+      <default>[]</default>
+      <summary>How the windows of chosen apps open</summary>
+      <description>
+        A list of rules, as niri's window-rule and PaperWM's winprops. A
+        rule names the windows it is for with "app-id", "title" or both,
+        and sets "default-column-width" for their new columns, written as
+        in the key of that name. A name is matched exactly, or as a
+        regular expression when put between slashes. The last matching
+        rule wins; a rule that is not valid is skipped. Columns already
+        open keep their widths when this changes. For example:
+        [{'app-id': &lt;'org.gnome.Nautilus'&gt;, 'default-column-width': &lt;0.33&gt;}]
+      </description>
+    </key>
     <key name="focus-follows-mouse-max-scroll" type="d">
       <range min="0.0" max="1.0"/>
       <default>0.0</default>
