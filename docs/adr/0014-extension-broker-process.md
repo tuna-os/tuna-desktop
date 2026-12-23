@@ -1,8 +1,9 @@
 # ADR 0014: Run the extension broker outside the shell
 
-- Status: Proposed (#1902); owner decision pending
+- Status: Accepted (#1902) for wiring behind an opt-in switch; replacing
+  the in-shell broker by default is a separate later decision
 - Date: 2026-12-20
-- Owner: project (decision pending)
+- Owner: project
 - Dependent speks: 005 (extension broker and public API)
 - Related: [extensions](../extensions.md),
   [ADR 0002](0002-shell-control-ipc-envelope.md),
@@ -35,9 +36,12 @@ runs as the user, as the shell does ([ADR 0010](0010-same-uid-trusted-identity.m
 
 **Link.** The session gives the broker an initial shell socket inherited
 on stdin, and configures `TUNA_EXTENSION_BROKER_SOCKET` to a
-session-owned Unix socket path. The broker listens there for a fresh
-shell endpoint after a shell restart; each accepted connection receives
-a full snapshot before deltas. Frames are the existing length-prefixed
+session-owned Unix socket path. The socket's parent must be a real
+directory (not a symlink) owned by the broker's user with no group or
+other permissions (mode 0700); otherwise the broker exits with status 2.
+It neither creates nor changes that directory. The broker listens there
+for a fresh shell endpoint after a shell restart; each accepted connection
+receives a full snapshot before deltas. Frames are the existing length-prefixed
 JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
 
 - Broker to shell: a snapshot first on every connection, then
@@ -70,6 +74,20 @@ JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
   it launches no extension until the first one arrives. It remembers the
   setting across shell links, and relaunches a running extension whose set
   changed without charging its restart budget.
+  `SetExtensions` carries the absolute manifest paths of every enabled
+  extension. It too is the whole set, not a delta; the shell sends it
+  after `SetRevoked` on every connection and again when the set or a
+  manifest changes. The broker compares it with what it has by manifest
+  id. An unchanged extension keeps its process, restart budget and
+  disabled state. A running one whose manifest changed is relaunched
+  without charging its budget; a pending restart stays pending and a
+  disabled one stays disabled. One left out is stopped and forgotten, and
+  starts with a fresh budget if it is added again. A new one is launched
+  at once, or with the first `SetRevoked` if none has arrived. A path that
+  is not absolute, or a manifest that is unreadable or duplicate, is logged
+  and skipped, so its extension counts as left out. The broker remembers
+  the set across shell links. Manifests on its command line are the
+  initial set, which may be empty.
 - Extension processes and their sockets stay owned by the broker; they
   see no change.
 
@@ -105,7 +123,7 @@ restart the shell is in grace, then shows a fresh snapshot.
   reads from one today (granted capabilities, tray supersession, notices)
   must be added to the link before the in-shell broker is removed.
 - A same-UID process that can reach the reconnect socket can press rows;
-  its path is owned by the session runtime.
+  the private directory keeps other users out.
 
 ## Status of the work
 
@@ -115,8 +133,7 @@ extensions, owns their sessions, sends a snapshot and deltas over its
 initial shell link inherited on stdin, and accepts a fresh shell endpoint
 at `TUNA_EXTENSION_BROKER_SOCKET` with a fresh snapshot. It is not wired
 into `tuna-shell-gtk`: the shell still uses its in-process broker, so
-default behavior is unchanged. Shell wiring and session supervision
-remain follow-up work. Evidence:
+default behavior is unchanged. Evidence:
 `crates/extension/tests/broker.rs` (the real binary keeps the broker and
 hello extension PIDs stable across a fresh shell connection, restores
 the toggle contribution, and routes a press back to that process),
@@ -124,7 +141,10 @@ the toggle contribution, and routes a press back to that process),
 (grace, finite budget).
 
 The binary withholds revoked capabilities, as the in-shell broker does
-(the `SetRevoked` tests in `crates/extension/tests/broker.rs`).
+(the `SetRevoked` tests in `crates/extension/tests/broker.rs`). It follows
+extensions being enabled, disabled and updated at run time (the
+`SetExtensions` tests there) and refuses a reconnect socket outside a
+private directory (`the_reconnect_socket_needs_a_private_directory`).
 
 After each launch the binary also asks the systemd user manager, through
 `busctl`, to put the extension in the same resource-limited scope the
@@ -133,10 +153,18 @@ effort and happens only when the broker runs in `session.slice`. CI has no
 systemd user manager, so the tests prove the request, not the enforced
 limit.
 
-The reconnect socket on a filesystem path is a provisional choice of this
-unwired prototype. It replaces the earlier inherited-only proposal because
-a new shell process needs a way to reach a broker that outlived the old
-one. Before the shell or the session is wired to it, the socket must live
-in a per-user directory with mode 0700 under `XDG_RUNTIME_DIR`, and the
-owner must decide this ADR. Until then no session starts the broker and
-default behaviour is unchanged.
+The reconnect socket sits on a filesystem path because a new shell process
+needs a way to reach a broker that outlived the old one. The broker
+enforces the 0700 directory rule; choosing a path under `XDG_RUNTIME_DIR`
+is the job of whoever starts it.
+
+What remains, each as follow-up work:
+
+- wiring `tuna-shell-gtk` to the broker behind an opt-in switch
+- session supervision of the broker
+- manual restart of an extension
+- development extensions
+- broker-reported fault reasons for the Extensions window
+
+Until the wiring lands no session starts the broker and default behaviour
+is unchanged.
