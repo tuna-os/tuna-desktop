@@ -53,7 +53,7 @@ pub fn link_reader() -> FrameReader {
 /// [`ToShell::SnapshotBegin`], then for every extension an
 /// [`ToShell::Available`] followed by its [`ToShell::Upsert`]s or an
 /// [`ToShell::Unavailable`], then [`ToShell::SnapshotEnd`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToShell {
     /// Always the first frame on a new connection.
@@ -243,7 +243,7 @@ pub enum LinkState {
 }
 
 /// What the shell draws for one contribution.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Shown<'a> {
     pub contribution: &'a Contribution,
     /// False during the grace period.
