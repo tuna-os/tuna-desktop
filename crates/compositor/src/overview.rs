@@ -3353,6 +3353,28 @@ mod tests {
     }
 
     #[test]
+    fn switching_the_layout_rearranges_an_open_overview_at_once() {
+        let mut motion = OverviewMotion::default();
+        motion.snap(true);
+        let cues = OverviewCues {
+            open: true,
+            app_grid: false,
+            search: false,
+            motion: MotionPolicy::default(),
+        };
+        let away = Point::from((0.0, 0.0));
+        let mut drawn = |mode| {
+            let base = motion.resting(1, false, |_, _| arranged(mode, false));
+            motion.step_scene(16.0, &base, cues, None, away);
+            motion.scene(&base, None, away, output(), 32, &[])
+        };
+        for mode in [SessionMode::Scroll, SessionMode::Gnome, SessionMode::Scroll] {
+            // The first frame in the new layout is already at rest there.
+            assert_eq!(drawn(mode), arranged(mode, false), "{mode:?}");
+        }
+    }
+
+    #[test]
     fn right_to_left_moves_a_columns_thumbnails_but_not_its_order() {
         let ltr = arranged(SessionMode::Scroll, false);
         let rtl = arranged(SessionMode::Scroll, true);

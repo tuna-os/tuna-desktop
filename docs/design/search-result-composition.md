@@ -307,9 +307,11 @@ The marlin-vm lifecycle boot asserts all of them but
 [vm-lifecycle](../vm-lifecycle.md)) with deterministic fixture providers.
 There a failed activation is a bus name without an owner, and the gate
 reads its D-Bus error itself, because the shell does not log it yet
-(#1760). Still open in #1756: the same journey with the FlatPark builds of
-the five suite apps, whose sandbox activation no fixture stands in for,
-and Compass.
+(#1760). The FlatPark builds of Letters, Tables and Decks, whose sandbox
+activation no fixture stands in for, have a report-only leg that has not run
+yet ([vm-lifecycle](../vm-lifecycle.md#report-only-flatpark-suite-search)).
+Still open in #1756: its first run, Lifafa and Mandelbrot once FlatPark
+lists them, and Compass.
 
 | Assertion | What it must prove on the installed image |
 |---|---|

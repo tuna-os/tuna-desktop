@@ -314,6 +314,42 @@ Each interface checks its caller itself. The main policies:
 Neither `UNRESTRICTED` variable is set by the packaged session
 (`share/wayland-sessions/tuna.desktop`, `crates/compositor/src/bin/tuna-session.rs`).
 
+#### Keyring system prompter (`org.gnome.keyring.SystemPrompter`)
+
+The GTK shell owns this name as GNOME Shell's `components/keyring.js` does,
+and serves gcr's `org.gnome.keyring.internal.Prompter` so gnome-keyring and
+other gcr clients can ask for a password, a new password or a yes/no in a
+system-modal dialog over the dimmed screen (`shell-gtk/src/keyring_prompter.rs`,
+`keyring_dialog.rs`). Any process of the session may be a client; that is
+the protocol. What it gets and what it cannot get:
+
+- A prompt is the pair (the caller's unique bus name, its callback path).
+  The bus supplies the name, so a client cannot answer, change, stop or take
+  the turn of another client's prompt; `PerformPrompt` and `StopPrompting` find
+  the prompt by that pair. Prompts queue one at a time; a client has at most
+  four and the session 32; property text is cut at 8 KiB and never parsed as
+  markup. A client that leaves the bus ends its prompts at once.
+- The answer is called back only on the unique name that began the prompt,
+  inside a gcr `sx-aes-1` secret exchange: 1536-bit MODP Diffie-Hellman
+  (RFC 3526 group 5), HKDF-SHA256, AES-128-CBC (`keyring_exchange.rs`; known
+  answers from an independent Python implementation that is itself checked
+  against libgcr, `scripts/lib/keyring-sx-aes-tests.py`). A process that only
+  reads the bus sees ciphertext (G-KEYRING-ISOLATION runs `dbus-monitor` against
+  it). Public keys are not authenticated, so a process that can rewrite
+  messages on the session bus could substitute its own key. gcr has the same
+  limit: the exchange keeps a bus eavesdropper out, and the session bus
+  itself stays the same-user trust boundary.
+- The password exists in this process only: in the dialog's entry, then in
+  zeroizing buffers until it is encrypted. `num-bigint` and GTK's text widget
+  do not zeroize; copies of the private exponent's integer form and of the
+  entry's text may linger in freed memory.
+- The name is requested without queueing: if another process owns it, the
+  shell does nothing and serves nothing. It allows replacement; a replaced
+  prompter tells its clients they are done. While the session is locked every
+  prompt is cancelled at once, as GNOME's `KeyringDummyDialog` does.
+- Cancel or Escape after the answer closes the dialog even if the client never
+  calls `StopPrompting`, so a client that hangs cannot hold the keyboard.
+
 ### Decorating shell controls
 
 Extension API v1 `decorate-shell` lets an extension add a tone and a
@@ -346,6 +382,36 @@ Evidence: unit tests in `crates/extension/src/decoration.rs`,
 `crates/extension/src/broker/tests.rs` (allowlist, tone, badge, one per
 anchor, revocation) and `crates/extension/src/capability.rs` (the prompt
 names every anchor).
+
+### System status topics
+
+Extension API v1 `read-system-status` lets an extension subscribe to facts
+the shell reads for it. They are read-only: nothing an extension sends
+selects a path or a program, and it receives no file contents. What each
+topic reveals:
+
+| Topic | Reveals | Does not reveal |
+|---|---|---|
+| `restart-pending` | That an update is staged, when it was staged, and which mechanism staged it. That tells an extension which kind of system this is, and that it is running without its latest update, possibly a security fix | The image, version, packages or changes |
+| `uptime` | Seconds since boot, on subscribing and then hourly, so when the machine was started | Suspend, idle or login times |
+
+- **Granted and revocable.** The Extensions window names both facts in the
+  capability's description. Revoking it ends the subscriptions.
+- **A short list.** `Topic::ALL` (`crates/extension/src/system_status.rs`)
+  is the only one. A new topic needs an entry here, because it widens a
+  grant users already gave.
+- **Not a secrecy boundary yet.** An unconfined extension can read the same
+  facts itself, and a confined one can still read `/proc/uptime` and check
+  whether the markers exist ([sandbox](extensions.md#sandbox)). The
+  capability lets extensions stop doing so before the sandbox denies it.
+- **The program it runs.** Only `/usr/bin/bootc status --format=json`, as
+  the user, at most every 5 minutes, limited to 10 s and 1 MiB of output.
+  `TUNA_SYSTEM_STATUS_ROOT` moves the root for proofs; whoever can set the
+  shell's environment already runs code as the user
+  ([ADR 0010](adr/0010-same-uid-trusted-identity.md)).
+
+Evidence: unit tests in `crates/extension/src/system_status.rs` and
+`crates/extension/src/broker/tests.rs`, and proof `G-SYSTEM-STATUS`.
 
 ### Native CI reference observer (not product authority)
 

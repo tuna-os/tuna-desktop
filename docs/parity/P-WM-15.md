@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** niri's negative struts are not accepted; window open and close animations and PaperWM's `drift-speed` in #2025. niri's border (with its own gradients) and separate top and bottom selection radii are tracked in #2027. PaperWM's edge-snap focus mode is missing (#2009).
+**Owner:** niri's negative struts are not accepted. niri's border (with its own gradients) and separate top and bottom selection radii are tracked in #2027.
 
 **Tests:**
 
@@ -37,6 +37,9 @@
 - cargo:super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved
 - cargo:super_shift_c_centers_the_focused_column_at_once
 - cargo:centering_nicks_round_trip
+- proof:G-SCROLL-FOCUS-EDGE
+- cargo:edge_focus_mode_aligns_the_focused_column_to_the_nearer_edge
+- cargo:edge_snap_focuses_the_column_it_aligned
 - cargo:a_stale_read_does_not_undo_a_focus_mode_cycle
 - cargo:focus_mode_writes_are_read_back_live
 - cargo:strip_focus_mode::tests::every_focus_mode_has_its_own_icon_and_tooltip
@@ -65,6 +68,29 @@
 - cargo:a_new_size_or_position_does_not_restart_the_other_axes
 - cargo:animation_settings_override_each_action_and_the_shared_time
 - proof:G-SCROLL-ANIMATIONS
+- cargo:strip_animation_settings_drift_tap_moves_one_eighth
+- cargo:strip_animation_settings_drift_hold_slides_at_the_set_speed_until_release
+- cargo:strip_animation_settings_drift_stops_at_the_strips_ends
+- cargo:strip_animation_settings_drift_is_one_step_at_speed_zero_or_without_motion
+- cargo:strip_animation_settings_drift_speed_applies_live
+- cargo:strip_animation_settings_drift_ends_with_whatever_takes_over
+- cargo:a_schema_without_drift_speed_keeps_the_strip_keys
+- proof:G-SCROLL-DRIFT
+- cargo:strip_window_animation_keys_default_to_gnomes_effect_and_parse_like_the_others
+- cargo:strip_window_animation_settings_drive_open_and_close_in_scroll_mode_only
+- cargo:strip_window_animation_default_is_gnomes_effect
+- cargo:strip_window_animation_easing_replaces_only_the_timing
+- cargo:strip_window_animation_spring_ends_when_it_settles
+- cargo:strip_window_animation_overshoot_keeps_opacity_and_scale_in_range
+- cargo:strip_window_animation_cubic_bezier_follows_css
+- cargo:strip_window_animation_cubic_bezier_ends_are_exact
+- cargo:strip_window_animation_cubic_bezier_keeps_opacity_and_scale_in_range
+- cargo:strip_window_animation_cubic_bezier_rejects_malformed_values
+- cargo:strip_window_animation_off_is_instant
+- cargo:strip_window_animation_reduced_motion_only_fades
+- cargo:strip_window_animation_slowdown_stretches_easings_and_springs
+- cargo:strip_window_animation_running_effects_keep_their_own_timing
+- proof:G-SCROLL-WINDOW-ANIMATIONS
 
 **Evidence:**
 
@@ -72,8 +98,12 @@ The `org.tuna.shell.strip` centering mode, gap, struts, preset widths and defaul
 the struts (0 by default) inset the area the strip is laid out and scrolled in;
 layout and gesture snap points follow centering mode, and the default width (or, at 0, the window's own) applies to columns opened afterwards.
 With sloppy or mouse focus, hovering focuses a window only if showing its column scrolls the view by at most the live `focus-follows-mouse-max-scroll` (0 by default).
+`edge` (PaperWM's edge focus mode) keeps the focused column at the nearer edge of the work area, also after a swipe.
 Super+Shift+C cycles the centering mode, applies it at once and writes it back, and a top-panel icon shows it in scroll mode (also asserted by scripts/tuna-scroll-proof).
 The nested proof verifies a live layout change;
 the struts and the scroll limit are proven by compositor tests.
-`animation-time` and an off, easing or spring setting each for workspace switches, view movement, window movement and window resize are read live and proven by compositor tests;
-Reduced Motion wins over them.
+`animation-time` and an off, easing or spring setting each for workspace switches, view movement, window movement, window resize, window open and window close are read live and proven by compositor tests;
+an easing takes niri's named curves or `cubic-bezier(x1,y1,x2,y2)`;
+open and close keep GNOME's effects by default, and Reduced Motion wins over them all.
+Super+[ and Super+] slide the view by an eighth of the work area, and held they keep sliding it at the live `drift-speed` (PaperWM's, 2 px/ms by default) until released or at the strip's end;
+`drift-speed` 0 and Reduced Motion leave the single step.

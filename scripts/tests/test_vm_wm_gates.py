@@ -1,6 +1,6 @@
 """Harness logic of the installed window-manager gates (V-WINDOW-MENU,
 V-X11-INPUT-FOCUS, V-X11-ICONIC, V-X11-RESTART, V-WORKSPACES-FIXED,
-V-MODAL-DIM, V-X11-CLEANUP; scripts/lib/vm_wm_gates.py).
+V-MODAL-DIM, V-A11Y-DWELL, V-X11-CLEANUP; scripts/lib/vm_wm_gates.py).
 
 The checkers are tested against observations of the behaviour each gate
 proves and of the behaviour before it existed (X input focus left at
@@ -38,6 +38,14 @@ BAR = {"namespace": "tuna-panel", "rect": [0, 0, 1280, 32]}
 LAYER = [0, 0, 1280, 800]
 ROWS = ("Take Screenshot", "Hide", "Maximize", "Move", "Resize", "Always on Top",
         "Always on Visible Workspace", "Move to Workspace Right", "Close")
+
+
+# The top bar's chooser: its button, and the popover the compositor maps,
+# whose rows are centred in it.
+DWELL_ORIGINAL = {"dwell-click-enabled": "false", "dwell-mode": "gesture", "dwell-time": "0.80000000000000004",
+                  "dwell-threshold": "15"}
+DWELL_BUTTON, DWELL_POPUP = [1000, 0, 40, 32], [930, 36, 180, 164]
+CLICK_TYPES = ("Single Click", "Double Click", "Drag", "Secondary Click")
 
 
 def menu_nodes(x, y, maximized=False, labels=ROWS, insensitive=()):
@@ -227,15 +235,95 @@ class Session:
         # compositor's provisional 800x600 with no buffer, then placed at
         # its own size ("late buffer", run 46216730804), or never drawn.
         self.start = "drawn"
+        # Hover click: the user's own values, not GNOME's defaults.
+        self.dwell_settings = dict(DWELL_ORIGINAL)
+        self.click_type, self.dwell_clicks = "primary", 0
+        self.dwell = None  # (starts, ends) of the running dwell
+        self.gesture_ends = None
+        self.chooser_open = False
+        self.launched = {"presses": 0, "releases": 0, "last_button": 0}
+        self.started = set()
+
+    # hover click, on the simulated clock
+    def dwell_on(self):
+        return self.dwell_settings["dwell-click-enabled"] == "true" and self.old != "ignores hover click"
+
+    def motion(self, x, y):
+        self.advance()
+        if (x, y) == self.pointer:
+            return  # the kernel drops an unchanged absolute position
+        self.pointer = (x, y)
+        self.dwell = None
+        if self.dwell_on() and self.gesture_ends is None:
+            self.arm_dwell(base.time.monotonic())
+
+    def arm_dwell(self, now):
+        self.dwell = (now + 0.1, now + 0.1 + float(self.dwell_settings["dwell-time"]))
+
+    def press_fixture(self, button):
+        if any(w["id"] == 16 and base.inside(self.pointer, w["rect"]) for w in self.windows):
+            self.launched["presses"] += 1
+            self.launched["releases"] += 1
+            self.launched["last_button"] = button
+
+    def advance(self):
+        now = base.time.monotonic()
+        if not self.dwell_on():
+            self.dwell = self.gesture_ends = None
+            return
+        if self.gesture_ends is not None and now >= self.gesture_ends:
+            self.gesture_ends = None
+        if self.dwell is None or now < self.dwell[1]:
+            return
+        ended, self.dwell = self.dwell[1], None
+        if self.dwell_settings["dwell-mode"] == "gesture":
+            self.gesture_ends = ended + float(self.dwell_settings["dwell-time"])
+            return
+        self.dwell_clicks += 1
+        self.press_fixture({"primary": 1, "secondary": 3}[self.click_type])
+        self.click_type = "primary"
+        if self.old == "dwells twice" and self.dwell_clicks == 1:
+            self.arm_dwell(now)
+
+    def dwell_scene(self):
+        """The snapshot's hover-click state, and the pie timer's layer."""
+        self.advance()
+        dwelling = self.dwell is not None and base.time.monotonic() >= self.dwell[0]
+        gesture = self.gesture_ends is not None
+        x, y = self.pointer
+        pie = [{"namespace": wm.PIE_NAMESPACE, "rect": [x - 60, y - 60, 120, 120]}]
+        crosshair = gesture and self.old != "no crosshair"
+        return {"input_aids": {"pointer": {
+                    "dwell_click": self.dwell_on(), "dwell_gesture": self.dwell_settings["dwell-mode"] == "gesture",
+                    "dwell_ms": round(float(self.dwell_settings["dwell-time"]) * 1000), "click_type": self.click_type,
+                    "dwelling": dwelling, "gesture": gesture, "dwell_clicks": self.dwell_clicks}},
+                "cursor": {"name": "crosshair", "source": "gesture"} if crosshair
+                else {"name": "default", "source": "client"},
+                "pointer_position": [x, y]}, pie if (dwelling or gesture) and self.old != "no pie" else []
+
+    def chooser_nodes(self):
+        """The top bar's Dwell Click button and, open, its popover's rows:
+        GTK gives those in the popover's own frame, shadow included."""
+        if not (self.dwell_on() and self.dwell_settings["dwell-mode"] == "window"):
+            return []
+        nodes = [{"role": "toggle button", "name": "Dwell Click", "toplevel": "Top Bar", "extents": DWELL_BUTTON}]
+        if self.chooser_open:
+            for index, label in enumerate(CLICK_TYPES):
+                rect = [30, 40 + 36 * index, 160, 36]
+                nodes += [{"role": "button", "name": label, "toplevel": "Top Bar", "extents": rect},
+                          {"role": "label", "name": label, "toplevel": "Top Bar", "extents": [70, rect[1] + 8, 90, 20]}]
+        return nodes
 
     # compositor model
     def scene(self):
         previews = [{"id": w["id"], "rect": [100 + 200 * n, 300, 180, 120]}
                     for n, w in enumerate(self.windows)] if self.overview else []
-        layers = [BAR] + ([{"namespace": wm.MENU_NAMESPACE, "rect": LAYER}] if self.menu else [])
+        aids, pie = self.dwell_scene()
+        bar = {**BAR, "popups": [{"rect": DWELL_POPUP}] if self.chooser_open else []}
+        layers = [bar] + ([{"namespace": wm.MENU_NAMESPACE, "rect": LAYER}] if self.menu else []) + pie
         windows = [{**{k: v for k, v in w.items() if k != "unbuffered"},
                     "buffer_rect": None if w.get("unbuffered") else w["rect"]} for w in self.windows]
-        return {"windows": windows, "focused": self.focused,
+        return {**aids, "windows": windows, "focused": self.focused,
                 "minimized": sorted(self.minimized), "above": sorted(self.above), "outputs": [PRIMARY],
                 "layers": layers, "overview_open": self.overview, "overview_progress": 1 if self.overview else 0,
                 "previews": previews, "x11_ready": self.ready, "x11_display": ":0", "locked": False,
@@ -318,7 +406,18 @@ class Session:
 
     # QMP input
     def click(self, x, y, button):
-        self.pointer = (x, y)
+        self.motion(x, y)
+        self.dwell = self.gesture_ends = None  # a real press cancels both
+        if self.chooser_open:
+            self.chooser_open = False
+            top = DWELL_POPUP[1] + (DWELL_POPUP[3] - 4 * 36) // 2
+            row = (y - top) // 36
+            if base.inside((x, y), DWELL_POPUP) and 0 <= row < 4 and self.old != "ignores the chooser":
+                self.click_type = ("primary", "double", "drag", "secondary")[row]
+            return
+        if self.chooser_nodes() and base.inside((x, y), DWELL_BUTTON):
+            self.chooser_open = True
+            return
         if self.menu:
             for name, (rx, ry, rw, rh) in self.menu_rects().items():
                 if rx <= x < rx + rw and ry <= y < ry + rh:
@@ -411,10 +510,16 @@ class Agent:
         self.calls.append((action, args))
         s = self.s
         if action == "gates-start":
+            if args[0] in s.started:
+                return {"gates_error": "RuntimeError: fixture already exists"}
+            s.started.add(args[0])
             app_id = f"org.tuna.VmGates.n{args[1]}.{args[0]}"
             if args[0] == "modal-parent":
                 s.map(14, app_id=app_id, rect=[320, 206, 640, 420])
                 return {"fixture": {"app_id": app_id}, "window": wm.window_of(s.scene(), 14), "scene": s.scene()}
+            if args[0] == "launched":
+                s.map(16, app_id=app_id, rect=[320, 206, 640, 420])
+                return {"fixture": {"app_id": app_id}, "window": wm.window_of(s.scene(), 16), "scene": s.scene()}
             s.gtk_alive = True
             if args[0] == "bystander":
                 s.map(12, app_id=app_id, rect=[100, 100, 400, 300])
@@ -428,7 +533,16 @@ class Agent:
                 s.window(10).update(rect=[360, 236, 560, 360], unbuffered=False)
             return started
         if action == "gates-state":
-            return {"fixtures": {"main": {"alive": s.gtk_alive}}, "scene": s.scene()}
+            s.advance()
+            return {"fixtures": {"main": {"alive": s.gtk_alive}, "launched": dict(s.launched)}, "scene": s.scene()}
+        if action == "gates-a11y":
+            return {"nodes": s.chooser_nodes(), "scene": s.scene()}
+        if action == "wm-dwell":
+            if args[0] == "get":
+                return dict(s.dwell_settings)
+            s.advance()
+            s.dwell_settings[args[1]] = args[2]
+            return {args[1]: args[2]}
         if action == "wm-multitasking":
             if args[0] == "get":
                 return dict(s.settings)
@@ -449,8 +563,8 @@ class Agent:
                 s.focus(s.mru[0])
             return {"dialog_open": s.dialog_open}
         if action == "gates-stop":
-            s.windows = [w for w in s.windows if w["id"] not in (12, 14, 15)]
-            s.mru = [i for i in s.mru if i not in (12, 14, 15)]
+            s.windows = [w for w in s.windows if w["id"] not in (12, 14, 15, 16)]
+            s.mru = [i for i in s.mru if i not in (12, 14, 15, 16)]
         if action in ("gates-stop", "wm-stop"):
             return {"confirmed": True}
         if action == "wm-state":
@@ -517,7 +631,7 @@ class Qmp:
         if command == "input-send-event":
             axes = {e["data"]["axis"]: e["data"]["value"] for e in arguments["events"] if e["type"] == "abs"}
             if axes:
-                self.s.pointer = (round(axes["x"] * 1280 / 32767), round(axes["y"] * 800 / 32767))
+                self.s.motion(round(axes["x"] * 1280 / 32767), round(axes["y"] * 800 / 32767))
 
 
 class Clock:
@@ -563,6 +677,9 @@ class Run(unittest.TestCase):
         self.assertEqual(session.settings, {"num-workspaces": "4", "dynamic-workspaces": "true",
                                             "workspaces-only-on-primary": "false"})
         self.assertEqual(session.attach_modal, "false")
+        self.assertEqual(session.dwell_settings, DWELL_ORIGINAL)
+        # A primary, then the chosen secondary; the gesture clicked nothing.
+        self.assertEqual(session.launched, {"presses": 2, "releases": 2, "last_button": 3})
         self.assertTrue(steps)
         self.assertIn(("alt", "spc"), session.keys_sent)
 
@@ -580,6 +697,16 @@ class Run(unittest.TestCase):
             "ignores attach-modal-dialogs": {"V-MODAL-DIM"},
             # The state says dimmed, the parent's pixels never change.
             "draws no dim": {"V-MODAL-DIM"},
+            # Hover click's settings never reach the compositor.
+            "ignores hover click": {"V-A11Y-DWELL"},
+            # The dwell clicks without GNOME's pie timer.
+            "no pie": {"V-A11Y-DWELL"},
+            # A pointer left still clicks again.
+            "dwells twice": {"V-A11Y-DWELL"},
+            # Picking Secondary Click changes nothing.
+            "ignores the chooser": {"V-A11Y-DWELL"},
+            # The gesture is read under the ordinary cursor.
+            "no crosshair": {"V-A11Y-DWELL"},
             # No window menu: V-X11-ICONIC's Hide step uses it too.
             "no window menu": {"V-WINDOW-MENU", "V-X11-ICONIC"},
         }
@@ -588,6 +715,7 @@ class Run(unittest.TestCase):
                 records, session, _ = self.run_gates(old)
                 self.assertEqual(set(records), set(wm.GATES))
                 self.assertEqual(session.attach_modal, "false")
+                self.assertEqual(session.dwell_settings, DWELL_ORIGINAL)
                 self.assertEqual({name for name, (ok, _) in records.items() if not ok}, failing, records)
 
     def run_with_start(self, start):
@@ -644,6 +772,33 @@ class Run(unittest.TestCase):
                    read_ppm=session.read_ppm)
         self.assertEqual({name for name, (ok, _) in records.items() if not ok}, {"V-MODAL-DIM"})
         self.assertIn("gsettings", records["V-MODAL-DIM"][1])
+
+    def test_hover_click_goes_off_first_and_every_value_is_tried_on_restore(self):
+        """One value that cannot be put back fails the gate without keeping
+        the others from being restored."""
+        session = Session()
+        agent = Agent(session)
+        original = agent.run
+
+        def run(action, *args, timeout=30):
+            if action == "wm-dwell" and args[1:] == ("dwell-mode", "gesture") and "restoring" in seen:
+                return {"gates_error": "CalledProcessError: gsettings set returned 1"}
+            if action == "wm-dwell" and args[1:] == ("dwell-click-enabled", "false"):
+                seen.append("restoring")
+            if action == "wm-dwell" and args[0] == "set" and "restoring" in seen:
+                restored.append(args[1])
+            return original(action, *args, timeout=timeout)
+        seen, restored, records = [], [], {}
+        agent.run = run
+        with tempfile.TemporaryDirectory() as out, simulated_time():
+            wm.run(Qmp(session), agent, out, lambda n, ok, d: records.__setitem__(n, (ok, d)),
+                   read_ppm=session.read_ppm)
+            evidence = json.loads(Path(out, "wm-gates", "a11y-dwell.json").read_text())
+        self.assertEqual({name for name, (ok, _) in records.items() if not ok}, {"V-A11Y-DWELL"})
+        self.assertIn("dwell-mode", records["V-A11Y-DWELL"][1])
+        self.assertEqual(restored[0], "dwell-click-enabled")
+        self.assertEqual(session.dwell_settings, {**DWELL_ORIGINAL, "dwell-mode": "gesture"})
+        self.assertEqual(evidence["original"], DWELL_ORIGINAL)
 
     def test_unconfirmed_cleanup_raises_after_recording(self):
         session = Session()
@@ -705,6 +860,85 @@ class ModalProbe(unittest.TestCase):
                 with self.subTest(running), self.assertRaises(RuntimeError):
                     self.guest.modal(base, self.KEY)
             kill.assert_not_called()
+
+
+class DwellProbe(unittest.TestCase):
+    """The guest probe's V-A11Y-DWELL action, and the gate's own checks."""
+    SCHEMA = "org.gnome.desktop.a11y.mouse"
+
+    def setUp(self):
+        loader = importlib.machinery.SourceFileLoader("tuna_vm_wm_gates_guest", str(GUEST))
+        self.guest = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(self.guest)
+
+    def test_only_the_four_hover_click_keys_are_written(self):
+        base = mock.Mock()
+        base.call_user.return_value = "true"
+        for name, value in (("dwell-click-enabled", "true"), ("dwell-click-enabled", "false"),
+                            ("dwell-mode", "window"), ("dwell-mode", "gesture"), ("dwell-time", "2.0"),
+                            ("dwell-time", "60.0"), ("dwell-threshold", "10")):
+            with self.subTest(name=name, value=value):
+                self.guest.dwell(base, "set", name, value)
+                base.call_user.assert_any_call("gsettings", "set", self.SCHEMA, name, value)
+        base.reset_mock()
+        for args in (("set",), ("set", "dwell-time"), ("reset",), ("get", "dwell-time"),
+                     ("set", "secondary-click-enabled", "true"), ("set", "num-workspaces", "4"),
+                     ("set", "dwell-click-enabled", "1"), ("set", "dwell-click-enabled", "true\n"),
+                     ("set", "dwell-mode", "'window'"), ("set", "dwell-mode", "none"),
+                     ("set", "dwell-time", "2"), ("set", "dwell-time", "-1.0"), ("set", "dwell-time", "1e3"),
+                     ("set", "dwell-time", "nan"), ("set", "dwell-time", "6000.0"),
+                     ("set", "dwell-threshold", "-1"), ("set", "dwell-threshold", "10.5"),
+                     ("set", "dwell-threshold", "1000")):
+            with self.subTest(args), self.assertRaises(ValueError):
+                self.guest.dwell(base, *args)
+        base.call_user.assert_not_called()
+
+    def test_what_get_returns_can_be_set_again(self):
+        printed = {"dwell-click-enabled": "false", "dwell-mode": "'window'", "dwell-time": "0.80000000000000004",
+                   "dwell-threshold": "int32 10"}
+        base = mock.Mock()
+        base.call_user.side_effect = lambda *command: printed[command[3]]
+        values = self.guest.dwell(base, "get")
+        self.assertEqual(values, {"dwell-click-enabled": "false", "dwell-mode": "window",
+                                  "dwell-time": "0.80000000000000004", "dwell-threshold": "10"})
+        for name, value in values.items():
+            self.assertEqual(self.guest.dwell(base, "set", name, value), {name: value})
+
+    def test_the_multitasking_table_is_its_own_three_keys(self):
+        self.assertEqual(set(self.guest.MULTITASKING),
+                         {"num-workspaces", "dynamic-workspaces", "workspaces-only-on-primary"})
+        with self.assertRaises(ValueError):
+            self.guest.multitasking(mock.Mock(), "set", "dwell-mode", "window")
+
+    def test_the_scene_and_the_fixture_carry_what_the_gate_reads(self):
+        for key in ("input_aids", "cursor", "pointer_position"):
+            self.assertIn(key, self.guest.SCENE_KEYS)
+        source = (GUEST.parent / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('"presses": 0, "releases": 0, "last_button": 0,', source)
+        self.assertIn('state["last_button"] = gesture.get_current_button()', source)
+
+    def test_the_pie_is_one_layer_centred_on_the_pointer(self):
+        def scene(*rects, pointer=(640, 400)):
+            return {"pointer_position": pointer, "layers": [BAR] + [{"namespace": wm.PIE_NAMESPACE, "rect": list(r)}
+                                                                    for r in rects]}
+        self.assertEqual(wm.pie_problems(scene((580, 340, 120, 120))), [])
+        self.assertEqual(wm.pie_problems(scene((591, 340, 120, 120))), [])
+        self.assertTrue(wm.pie_problems(scene((592, 340, 120, 120))))
+        self.assertTrue(wm.pie_problems(scene()))
+        self.assertTrue(wm.pie_problems(scene((580, 340, 120, 120), (580, 340, 120, 120))))
+        self.assertTrue(wm.pie_problems(scene((580, 340, 120, 120), pointer=None)))
+
+    def test_a_row_is_placed_by_the_popup_the_compositor_mapped(self):
+        nodes = [{"role": "button", "name": label, "extents": [30, 40 + 36 * i, 160, 36]}
+                 for i, label in enumerate(CLICK_TYPES)]
+        rows = wm.chooser_rows(nodes)
+        self.assertEqual(wm.chooser_point(rows, DWELL_POPUP, "Single Click"), (1020, 64))
+        self.assertEqual(wm.chooser_point(rows, DWELL_POPUP, "Secondary Click"), (1020, 172))
+        self.assertIsNone(wm.chooser_rows(nodes[1:]))
+        self.assertIsNone(wm.chooser_rows(nodes + nodes[:1]))
+        self.assertIsNone(wm.chooser_rows(nodes[:3] + [{**nodes[3], "extents": [0, 0, 0, 0]}]))
+        with self.assertRaises(base.GateError):
+            wm.chooser_point(rows, [930, 36, 180, 60], "Secondary Click")
 
 
 class Wiring(unittest.TestCase):

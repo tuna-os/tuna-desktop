@@ -503,14 +503,16 @@ mkdir -p "$TMP/pair/gnome" "$TMP/pair/tuna"
 cat >"$TMP/fake-python" <<'STUB'
 #!/usr/bin/env bash
 shift 4
+echo 'state mean off%'
 printf 'compared %s\n' "$@"
 STUB
 chmod +x "$TMP/fake-python"
+# Usage: compare_pair APP_ID RECT [GITHUB_ACTIONS]
 compare_pair() {
     printf '{"windows":[{"title":"Hung","rect":[320,206,640,420]}]}\n' >"$TMP/pair/gnome/24-close-dialog.state.json"
-    printf '{"windows":[{"app_id":"%s","rect":%s}]}\n' "$1" "$2" >"$TMP/pair/tuna/24-close-dialog.json"
+    printf '{"windows":[{"app_id":"%s","rect":%s}],"layers":[{"namespace":"tuna-panel","rect":[0,0,1280,32]},{"namespace":"tuna-close-dialog","rect":[0,0,1280,800]}]}\n' "$1" "$2" >"$TMP/pair/tuna/24-close-dialog.json"
     rm -f "$TMP/pair/summary"
-    GITHUB_STEP_SUMMARY="$TMP/pair/summary" TUNA_COMPARE_PYTHON="$TMP/fake-python" \
+    GITHUB_ACTIONS="${3:-}" GITHUB_STEP_SUMMARY="$TMP/pair/summary" TUNA_COMPARE_PYTHON="$TMP/fake-python" \
         "$ROOT/scripts/lib/tuna-close-dialog-compare" "$TMP/pair/gnome" "$TMP/pair/tuna" "$TMP/pair/out" \
         >"$TMP/pair/stdout" 2>"$TMP/pair/stderr"
 }
@@ -528,6 +530,59 @@ for text in DIFFER 'compared 24-close-dialog:320,206,640,420' 'compared 24-close
 done
 if compare_pair other-app '[320,206,640,420]'; then
     echo 'expected a pair without the hung window to fail' >&2
+    exit 1
+fi
+
+# In GitHub Actions the result is also readable from the job's notices.
+pair_expect() { [ "$1" = "$2" ] || { printf 'close-dialog pair: expected %s, got %s\n' "$2" "$1" >&2; exit 1; }; }
+pair_notice() { sed -n "s/^::notice title=P-WM-11 $1:://p" "$TMP/pair/stdout"; }
+# The last two entries are outside the dialog, or in it without being asked for.
+cat >"$TMP/pair/gnome/24-close-dialog.json" <<'JSON'
+[{"class":"panel","name":"panel","type":"Panel","rect":[0,0,1280,32],"fg":"#ffffffff"},
+ {"class":"modal-dialog close-dialog","name":null,"type":"StBoxLayout","rect":[440,300,400,220],"font":"Sans 11","fg":"#ffffffff","bg":"#36363aff"},
+ {"class":"message-dialog-title","name":null,"type":"StLabel","rect":[470,320,340,30],"text":"100%\n“Hung” Is Not Responding","font":"Sans Bold 15","fg":"#ffffffff","bg":"#00000000"},
+ {"class":"message-dialog-description","name":null,"type":"StLabel","rect":[470,360,340,60],"text":"You may choose","font":"Sans 11","fg":"#ffffffff","bg":"#00000000"},
+ {"class":"modal-dialog-button","name":null,"type":"StButton","rect":[460,460,170,40],"text":"Force Quit","font":"Sans Bold 11","fg":"#ffffffff","bg":"#4a4a4eff"},
+ {"class":"modal-dialog-button","name":null,"type":"StButton","rect":[650,460,170,40],"text":"Wait","font":"Sans Bold 11","fg":"#ffffffff","bg":"#4a4a4eff"},
+ {"class":"modal-dialog-button-box","name":null,"type":"StBoxLayout","rect":[440,450,400,60]},
+ {"class":"button","name":null,"type":"StButton","rect":[10,10,50,20],"text":"Wait"}]
+JSON
+compare_pair tuna-test-hung '[320,200,640,420]'
+if grep -q '^::' "$TMP/pair/stdout"; then
+    echo 'close-dialog comparison printed workflow commands outside GitHub Actions' >&2
+    exit 1
+fi
+pair_expect "$(cat "$TMP/pair/stdout")" "$(cat "$TMP/pair/out/comparison.txt")"
+compare_pair tuna-test-hung '[320,200,640,420]' true
+pair_expect "$(grep -c '^::' "$TMP/pair/stdout")" 3
+pair_expect "$(pair_notice 'close dialog comparison')" \
+    'Hung window (x,y,w,h): GNOME 51 320,206,640,420, Tuna Desktop 320,200,640,420%0AThe window rectangles DIFFER: the crop is compared at both.%0Astate mean off%25%0Acompared 24-close-dialog%0Acompared 24-close-dialog:320,206,640,420%0Acompared 24-close-dialog:320,200,640,420'
+gnome_notice="$(pair_notice 'GNOME 51 dialog')"
+[[ "$gnome_notice" == *'"text":"100%25\n“Hung” Is Not Responding"'* ]]
+pair_expect "$(printf '%s\n' "$gnome_notice" | sed 's/%25/%/g' | jq -c '[.[] | [.class, .rect[0]]]')" \
+    '[["modal-dialog close-dialog",440],["message-dialog-title",470],["message-dialog-description",470],["modal-dialog-button",460],["modal-dialog-button",650]]'
+pair_expect "$(printf '%s\n' "$gnome_notice" | sed 's/%25/%/g' | jq -c '.[4]')" \
+    '{"class":"modal-dialog-button","type":"StButton","rect":[650,460,170,40],"text":"Wait","font":"Sans Bold 11","fg":"#ffffffff","bg":"#4a4a4eff"}'
+pair_expect "$(pair_notice 'Tuna Desktop dialog')" \
+    '{"window":[320,200,640,420],"layers":[{"namespace":"tuna-close-dialog","rect":[0,0,1280,800]}]}'
+if grep '^::' "$TMP/pair/out/comparison.txt" "$TMP/pair/summary"; then
+    echo 'close-dialog notices reached comparison.txt or the step summary' >&2
+    exit 1
+fi
+# A dialog detail that is missing, malformed or too long does not fail the pair.
+jq '.[1].font = ("x" * 4000)' "$TMP/pair/gnome/24-close-dialog.json" >"$TMP/pair/long.json"
+for bad in missing '' 'not json' '[]' '{"error":1}' long; do
+    case "$bad" in
+        missing) rm "$TMP/pair/gnome/24-close-dialog.json" ;;
+        long) cp "$TMP/pair/long.json" "$TMP/pair/gnome/24-close-dialog.json" ;;
+        *) printf '%s' "$bad" >"$TMP/pair/gnome/24-close-dialog.json" ;;
+    esac
+    compare_pair tuna-test-hung '[320,206,640,420]' true
+    pair_expect "$(grep -c '^::' "$TMP/pair/stdout")" 3
+    [[ "$(pair_notice 'GNOME 51 dialog')" == 'not available'* ]]
+done
+if compare_pair other-app '[320,206,640,420]' true || grep '^::' "$TMP/pair/stdout"; then
+    echo 'expected a pair without the hung window to fail without notices' >&2
     exit 1
 fi
 

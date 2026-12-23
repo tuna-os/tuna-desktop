@@ -1,11 +1,13 @@
 # ADR 0020: One cloud drive service, with a replaceable engine
 
-- Status: Accepted for the contract, mock and record store slices, as directed
-  on [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977). The mechanism
-  is revisable, and the D-Bus contract is unstable until a real engine ships.
+- Status: Accepted for the contract, mock, record store and new local files
+  slices, as directed on
+  [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977). The mechanism is
+  revisable, and the D-Bus contract is unstable until a real engine ships.
 - Date: 2026-12-23. First numbered 0017, which the Google Drive ADR keeps.
 - Owner: project
 - Related: [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977),
+  [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978) (shell),
   [#1979](https://github.com/tuna-os/tuna-desktop/issues/1979) (file actions),
   [#1980](https://github.com/tuna-os/tuna-desktop/issues/1980),
   [accounts design](../design/accounts-collab-office.md)
@@ -33,7 +35,8 @@ talks to a storage service sits behind a Rust trait and can be replaced.
   name, the local one `name (conflicted copy).ext`, with a number if that name
   is taken. If a file is saved twice while its local content is being dropped,
   the later save has the original name and the earlier one is the copy. Every
-  conflict copy is signalled and uploaded by the next sync.
+  conflict copy is signalled and uploaded by the next sync, unless it is held
+  (below).
 - Disabling an account must never discard unsynced local changes without
   asking. The slice that adds accounts must implement this.
 - Remote names are untrusted. Absolute paths, `..`, empty components and NUL
@@ -45,15 +48,18 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | Member | Signature | Meaning |
 | --- | --- | --- |
 | `ListFolders` | `() → a(ss)` | Each drive's name and local root |
-| `GetState` | `s → s` | `online-only`, `syncing`, `synced` or `error` |
+| `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` |
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
+| `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
+| `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
+| `StatusChanged` (signal) | `su` | What `GetStatus` now returns |
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
-`UnsyncedChanges`, `NoWebUrl`, `Offline` or `Failed`. `Pin`, `FreeUpSpace` and
+`UnsyncedChanges`, `NoWebUrl`, `WebOnly`, `Offline` or `Failed`. `Pin`, `FreeUpSpace` and
 `GetWebUrl` take files, not folders. A file changed on one side and waiting for a sync is `syncing`.
 
 **Data safety in the sync core.**
@@ -72,20 +78,64 @@ Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
 - `FreeUpSpace` needs the local content to equal the last synced content and
   the remote to confirm that revision, so it does not work offline.
 - A missing local file becomes a placeholder. It does not delete the remote
-  file.
+  file. A renamed file is therefore a new file, and a placeholder at the old
+  name; a pinned one is downloaded there again.
 - If the remote file is deleted, an unchanged local copy goes too; a changed
   one is uploaded again.
 - A temporary file left by a crash is never deleted automatically, because it
   may hold the user's content.
 
+**New local files.** Each `Drive::sync` lists the remote and then scans the
+drive's folder. A file without a record is uploaded as one that must not exist
+on the remote yet, so a file created there meanwhile is a conflict and both are
+kept. Offline, nothing is scanned, and the next sync does it. No other
+operation scans.
+
+- The scan follows no symlink and opens only folders. It does not enter another
+  mounted file system, and follows folders as deep as the remote listing does
+  (128 levels).
+- It leaves out, without a report: symlinks, devices, pipes and sockets; the
+  core's own temporary files (`.tuna-clouddrive-*.tmp`); and names starting
+  with `.goutputstream-`, GLib's temporary files. Other hidden files are
+  ordinary files.
+- It reports in `SyncReport::skipped`, and goes on after: a name that is not
+  UTF-8, a folder that cannot be read, is too deep or is on another file
+  system. What vanishes during the scan is not reported.
+- Empty folders are not synced.
+- A new or changed file is not uploaded where the remote has a folder, or below
+  a path where the remote has a file. It is reported as failed, and both sides
+  stay as they are.
+
+**Held local files.** Without a trusted store the core cannot tell whose files
+are in the folder. They may be another account's, and a scan would upload all of
+them to this one. So a drive opened over a folder that is not empty, with no
+store or a rejected one, holds new local files.
+
+- A local file is of known origin once it was synced with this remote, or if it
+  is a conflict copy of such a file. Those sync as usual, and so do
+  placeholders.
+- Any other local file is held. If the remote has the same content at its path,
+  it is recorded as synced. Otherwise nothing is uploaded, replaced or renamed,
+  and `SyncReport::held` lists it. This includes a file the remote has with
+  other content: a conflict copy of it would be uploaded by the next sync.
+- `Pin` of a held file fails with `Failed` and uploads nothing, so the hold
+  cannot be passed one file at a time over D-Bus.
+- A file saved at a placeholder's path during its download becomes a conflict
+  copy, which is held too.
+- To compare a held file, each sync downloads the remote one without storing it.
+- `Drive::accept_local_files` lifts the hold, once that is saved. The service
+  must ask the user first; how is left to the slice that adds accounts.
+- A drive that starts with an empty folder holds nothing. If the core cannot
+  tell whether the folder is empty, the drive does not open.
+
 **Stored records.** `Drive::with_store` keeps what must survive a restart in
 one JSON file. The caller chooses the file, and an identity for the account
 and remote that is not a secret.
 
-- The file holds a format version, the identity, the drive's root and, for
-  each path, the pin and the base: the revision and SHA-256 digest both sides
-  last agreed on. A conflict copy not uploaded yet is listed without a base.
-  Credentials and error texts are never stored.
+- The file holds a format version (now 2), the identity, the drive's root,
+  whether local files are held and, for each path, the pin and the base: the
+  revision and SHA-256 digest both sides last agreed on. A conflict copy not uploaded
+  yet is listed without a base. Credentials and error texts are never stored.
 - The file must be outside the drive, with symlinks in its folder resolved.
   It has mode 0600 and is replaced in one rename, with the file and its folder
   synced to disk.
@@ -96,6 +146,9 @@ and remote that is not a secret.
   its old place with `.rejected-1` (or the next free number) added to its
   name, and `Drive::rejected_store` tells the caller. If it cannot be read or
   moved, the drive does not open.
+- Without a trusted store, opening the drive writes a new one, so that a restart
+  neither loses the hold nor adds one to a drive that started empty. Version 1
+  was never deployed and is rejected like any unknown version.
 - A stored record without a local file is a placeholder, downloaded again if
   it is pinned. It never deletes the remote file.
 - `Pin`, `FreeUpSpace`, open and sync save once before they return, also when
@@ -123,19 +176,82 @@ link.
 - GVFS locations are not covered yet: the method takes local paths below a
   cloud folder.
 
-Later slices:
+**Web-only items (#1979).** Native Google Docs, Sheets and Slides have no bytes.
+The engine says which items are like that; the core knows no provider's types.
 
-1. Mark native Google Docs, Sheets and Slides as web-only items without bytes,
-   so that they are never downloaded as an empty file and open in the browser
-   by default.
-2. Files menu entries for Open in browser and Copy link, only on cloud items.
+- Such an item is `web-only`. It is never downloaded, so there is never an empty
+  or partial file for it. `Pin` and open fail with `WebOnly`, set no pin and
+  leave the state as it is. A sync skips it without a failure, and `GetWebUrl`
+  works.
+- The engine also refuses to give a revision or content, or to take an upload,
+  so an item that changes kind after the listing is just as safe.
+- A local file already at that path is never overwritten, deleted, renamed or
+  uploaded. Its state is `error`, each sync reports it, and `FreeUpSpace` is
+  refused. This is so for a held file too.
+- As with any remote file, nothing is uploaded below its path.
+- If the item becomes an ordinary file, it syncs again by the usual rules, with
+  the pin it had before. `FreeUpSpace` drops such an old pin.
+- The store does not hold the kind: the next listing tells it again.
+
+Later slices of #1979:
+
+1. Files menu entries for Open in browser and Copy link, only on cloud items.
+2. Opening a web-only item in the browser by default. This also needs the Files
+   integration: so far the core only refuses to download it.
 3. Version history: list revisions, then restore one.
 4. Share: people, link scope, and view or edit access. This changes who can
    see a file, so it needs its own design and security review.
 5. Send to a cloud folder from the share portal.
 
+**Overall status and pause (#1978).**
+
+- The state is the first that applies of:
+  1. `paused`;
+  2. `error`: a file failed, or the last listing of the remote failed for a
+     reason other than being offline;
+  3. `offline`: the last attempt to reach the service found it offline;
+  4. `syncing`: at least one file is syncing or waiting for a sync;
+  5. `up-to-date`.
+- The number of files is given in every state. Neither member names a file or
+  an account, or repeats an engine's error text.
+- `GetStatus` uses the states last reported for the files. It reads no file,
+  asks the engine nothing and answers during a transfer. So a local change or a
+  new file is not counted until an operation notices it, and after a start
+  nothing is counted before the first one. A held file counts as waiting if
+  the remote has its name too, as `GetState` says `syncing` for it.
+- An answer from the service ends `offline`. Only a listing that works ends the
+  error of a failed one. A new file that failed before it had a record is an
+  error until a later sync gets through without such a failure.
+- `StatusChanged` is sent only if the state or the number differs from the last
+  one sent, or, for the first, from that at the start. The service checks after
+  each file event, at the end of each call about a file, and after `SetPaused`.
+- `SetPaused` does not wait for a transfer, and repeating a value is not an
+  error. While paused, a sync contacts no engine, and says so in
+  `SyncReport::paused`. A sync that is running finishes its current file and
+  stops before the next. `Pin`, `FreeUpSpace` and opening a file are a person's
+  explicit requests and still work.
+- Limits: the pause is kept in memory only, so it ends with the service. And
+  `SetPaused(false)` starts no sync, because nothing schedules syncs yet.
+
+**Shell integration (#1978).** Nothing in the shell uses this yet. Later slices,
+in order:
+
+1. A "Cloud drives" row in Quick Settings, with Pause/Resume and Open folder.
+   It is hidden while no service owns the bus name or the service lists no
+   folder. Proved in the nested shell against a stub service.
+2. Notifications for conflicts, with Show conflict, and for errors. Sign in
+   again waits for the GOA slice.
+3. Automatic pause on metered connections and in power-saver mode, with an
+   override, and the reason shown in the row.
+4. Remote search and Recent, once a real engine and GOA accounts exist. Search
+   is served as `org.gnome.Shell.SearchProvider2`, which the shell already
+   queries asynchronously with a deadline (`crates/shell-gtk/src/providers.rs`),
+   so it cannot hold up local results. No remote request is made for an account
+   whose Files switch is off in GOA.
+
 **So far.** `crates/clouddrive` is a library with the contract, the `Engine`
-trait, the sync core and its store, tested against an in-memory remote.
+trait, the sync core with its store and its scan for new local files, tested
+against an in-memory remote.
 Nothing is installed or started. A placeholder is a record and an explicit
 open call, not a file on disk.
 
@@ -144,8 +260,9 @@ open call, not a file on disk.
 1. An rclone engine behind the `Engine` trait, tested against a local remote
    served by rclone. First answer how it gives revisions and refuses stale
    uploads.
-2. Noticing local changes and new files.
-3. GOA accounts, and what happens to unsynced changes when one is disabled.
+2. When to sync: noticing local changes by a watch or a timer.
+3. GOA accounts, what happens to unsynced changes when one is disabled, and
+   asking about held local files.
 4. Placeholders on disk, and the document portal.
 5. The Files menu, emblems and conflict notifications.
 
@@ -183,8 +300,8 @@ None of these has been verified. For the rclone slice:
 
 For the service itself:
 
-- How are local changes and new files noticed (a watch, a scan, or FUSE)?
-  Today the core looks at the files it knows when it is asked to sync.
+- When does a sync run: on a watch, a timer, or both? Each sync scans for local
+  changes and new files, but nothing starts one yet.
 - Should deleting a local file delete the remote one, and how is that told
   apart from a lost or unmounted folder?
 
@@ -195,21 +312,29 @@ For the service itself:
 - An engine must provide a revision for each file and refuse a stale upload.
   A service without conditional uploads needs a check in its engine, and has a
   race that the engine must document.
+- Each sync walks the whole folder, and reads and hashes every file in it.
 - `GetState` reads and hashes a downloaded file. Emblems for large folders
   will need a cheaper check first.
+- The overall status goes through all records after each file event. Large
+  drives will need a running count first.
 - The exchange rename needs `RENAME_EXCHANGE` from the file system. Without
   it a download over an existing file fails and changes nothing.
 
 ## Evidence
 
 - `crates/clouddrive/tests/sync.rs`: states, pinning, free up space,
-  conflicts, races, hostile names, symlinks and web addresses.
+  conflicts, races, hostile names, symlinks, new local files, what the scan
+  leaves out or reports, clashes of a file with a folder, web addresses,
+  web-only items, the overall status and pausing.
+- `crates/clouddrive/src/tree.rs`: the scan's limits on depth, unreadable
+  folders and other file systems.
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
-  stores, and failed saves.
+  stores, held local files, and failed saves.
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
-  `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART` and `G-CLOUDDRIVE-WEB-URL`
-  for ledger row
+  `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
+  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-WEB-ONLY` and `G-CLOUDDRIVE-STATUS` for
+  ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
 - Open: a real engine, accounts, Files integration, notifications and the
   Flatpak portal journey.

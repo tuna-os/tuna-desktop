@@ -24,7 +24,9 @@
 - proof:G-SOUND-ALERT-THEME
 - proof:V-STOCK-SOUND-MIXER
 - proof:V-STOCK-SOUND-BALANCE
+- proof:V-STOCK-SOUND-ALERT-VOLUME
 - proof:V-STOCK-SOUND-ALERT
+- proof:V-STOCK-SOUND-SURROUND
 - cargo:media_keys::tests::amplified_output_obeys_live_limit_and_preserves_unmute_level
 - cargo:media_keys::tests::unmute_cannot_bypass_disabled_amplification
 - cargo:media_keys::balance_tests::a_key_step_keeps_an_unbalanced_sinks_ratio
@@ -35,6 +37,11 @@
 - cargo:audio_state::tests::amplified_backend_level_is_not_silently_truncated
 - cargo:audio_state::tests::an_unbalanced_sink_reads_at_its_loudest_channel
 - cargo:audio_state::tests::a_volume_write_keeps_the_balance_of_an_unbalanced_sink
+- cargo:audio_state::tests::a_volume_write_after_zero_restores_the_balance
+- cargo:audio_state::tests::steps_through_rounded_levels_keep_the_balance
+- cargo:audio_state::tests::a_balanced_node_has_no_balance_after_zero
+- cargo:audio_state::tests::a_newer_balance_replaces_the_remembered_one
+- cargo:audio_state::tests::a_remembered_balance_stays_with_its_device
 - cargo:audio_state::tests::balanced_mono_and_silent_nodes_have_no_balance_to_keep
 - cargo:audio_state::tests::a_balanced_write_targets_the_active_route_else_the_node
 - cargo:audio_state::tests::a_microphone_write_targets_the_default_source
@@ -72,12 +79,13 @@ G-QS-MIC-FEEDBACK drags the microphone slider and gets the same single drag-end 
 one known difference is that Shell 51.0 plays slider feedback from its own `audio-volume-change.oga` file (`play_from_file`) while tuna plays the `audio-volume-change` theme sound;
 G-SOUND-ALERT-THEME writes the `__custom` sound theme stock Settings writes for a chosen alert and sees the next bell and the shell's own player ask for it live, after a shell restart (focused run only) and not after a reset, with nothing played while `audible-bell` is off.
 V-STOCK-SOUND-MIXER drives the unmodified GNOME 51 Settings Sound panel with real keys in the portal-security container ([stock sound](../../tests/portal-reference/stock-sound.md)): choosing an output or input and moving Balance change the private PipeWire's defaults and channel volumes, the shell slider follows, a playing application's slider on the Volume Levels page changes only that stream and neither a device nor a second playing stream, an untouched panel or Volume Levels page changes nothing, the choices and volumes survive a restart of the desktop and audio daemons, and a removed output falls back in Settings and the shell.
-V-STOCK-SOUND-BALANCE then moves the shell's own volume slider with real keys: like libgvc it scales every channel together, so the balance set in Settings stays, and the level and balance survive the same restart (a device with an active route is written through that route, which only unit tests cover).
+V-STOCK-SOUND-BALANCE then moves the shell's own volume slider with real keys: like libgvc it scales every channel together, so the balance set in Settings stays, and the level and balance survive the same restart (a device with an active route is written through that route, which only unit tests prove; V-SOUND-BALANCE drives it on the Marlin VM's HDA card, but as a report-only marlin-vm gate no run has yet passed, so it does not count as proof here).
+The same gate takes the slider to zero and back up, and the balance returns, unlike in GNOME 51, where `_sliderChanged` (`js/ui/status/volume.js`) sets the stream to 0 and libgvc's `pa_cvolume_scale` then gives the silent channels one level (read from the Shell 51.0, libgnome-volume-control and PulseAudio sources, not measured in a GNOME session): the shell remembers each node's last audible channel ratio until its route or another client's volumes replace it (`audio_state.rs`), while the native media keys, which read the graph anew for each key, still lose it at zero.
+V-STOCK-SOUND-ALERT-VOLUME moves the System Sounds slider on that Volume Levels page with real keys: Settings stores it as PulseAudio's `sink-input-by-media-role:event` stream-restore entry, WirePlumber applies it to the next compositor bell and the next notification sound, which `canberra-gtk-play` really plays there, no device or playing application changes, an untouched page changes nothing, and the level survives the same restart.
 V-STOCK-SOUND-ALERT chooses an alert on that panel's Alert Sound page with real keys: Settings writes its `__custom` sound theme, the next bell from a Wayland client asks for that theme exactly once, reopening the page untouched changes nothing, and the choice survives the same restart.
+V-STOCK-SOUND-SURROUND chooses a six-channel null output on that panel and moves its Fade and Subwoofer sliders with real keys: Fade lowers only the front channels and its centre restores them, Subwoofer lowers only LFE, the shell slider stays at the loudest channel after the fade, no other device or default changes, a stereo output shows neither slider, and an untouched panel changes nothing.
 Their scope is null devices in a nested session, not hardware.
-Sound playback in these gates is a logging `canberra-gtk-play` stand-in, not real audio;
+Sound playback in the `G-*` gates is a logging `canberra-gtk-play` stand-in, not real audio;
 the delivered nine-case audio proof ([native-sound-proof.md](../testing/native-sound-proof.md)) runs outside CI.
-Still missing: physical-device and installed-image qualification, real-sink playback through the libcanberra GTK3 module (now a declared deb/rpm dependency, with `check-deb-clean-install` asserting it is installed and loads; the image version/digest stay with #1072; V-SOUND-FEEDBACK plays a GTK3 dialog's sound through that module on the Marlin image's HDA sink, with a module-absent control, but as a report-only marlin-vm gate no run has yet passed, so it does not count as proof here), and, in the stock Settings Sound panel, device profiles (V-SOUND-PROFILE and V-SOUND-PROFILE-RESTART drive the Configuration row on a USB card hotplugged into the Marlin VM, whose HDA card has a single output profile and so no such row; they are report-only marlin-vm gates no run has yet passed, so they do not count as proof here),
-fade and subwoofer;
-the shell's native media keys (used without gsd-media-keys) and the over-amplification clamp also still write one level to every channel, which resets a balance set in Settings;
+Still missing: physical-device and installed-image qualification, real-sink playback through the libcanberra GTK3 module (now a declared deb/rpm dependency, with `check-deb-clean-install` asserting it is installed and loads; the image version/digest stay with #1072; V-SOUND-FEEDBACK plays a GTK3 dialog's sound through that module on the Marlin image's HDA sink, with a module-absent control, but as a report-only marlin-vm gate no run has yet passed, so it does not count as proof here), and, in the stock Settings Sound panel, device profiles (V-SOUND-PROFILE and V-SOUND-PROFILE-RESTART drive the Configuration row on a USB card hotplugged into the Marlin VM, whose HDA card has a single output profile and so no such row; they are report-only marlin-vm gates no run has yet passed, so they do not count as proof here);
 the GTK proof's gsd-media-keys and gsd-xsettings are the runner distribution's, not 51.0 ([#353](https://github.com/tuna-os/tuna-desktop/issues/353))

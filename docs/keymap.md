@@ -47,7 +47,7 @@ bridge yet.
 | Chord | Effect |
 |---|---|
 | Super tap | Toggle the overview |
-| Super+PgUp / Super+PgDn | Switch workspace (plus Shift: move the focused window and follow) |
+| Super+PgUp / Super+PgDn | Switch workspace (plus Shift: move the focused window and follow; in strip mode, move the workspace, below) |
 | Alt+Tab / Shift+Alt+Tab | Step the window switcher; Alt release commits, Escape cancels |
 | Super+Up / Super+Down | Maximize / restore the focused window |
 | Super+Left / Super+Right | Tile the focused window left / right half |
@@ -57,12 +57,12 @@ bridge yet.
 | Super+= / Super+- | Strip mode: widen / narrow the focused column (plus Shift: make the focused window taller / shorter) |
 | Super+Left / Super+Right | Strip mode: select the column left / right (plus Shift: move the column). Releasing Super focuses the selected window, Escape goes back to the one you started on (PaperWM) |
 | Super+Up / Super+Down | Strip mode, in a shared column: focus the window above / below (plus Shift: move it); a lone window keeps the gnome meaning above |
-| Super+[ / Super+] | Strip mode: slide the view without moving focus (PaperWM drift) |
+| Super+[ / Super+] | Strip mode: slide the view without moving focus (PaperWM drift); hold to keep sliding |
 | Super+Shift+[ / Super+Shift+] | Strip mode: a lone window joins the bottom of the column on that side; a window sharing a column leaves it for a new column on that side (niri `consume-or-expel-window-left/right`) |
-| Super+, / Super+. | Strip mode: focus the column on the left / right (plus Shift or Ctrl: move the column) |
+| Super+, / Super+. | Strip mode: select the column left / right (plus Shift or Ctrl: move the column) |
 | Super+I / Super+O | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`); Super+Shift+O sends the focused window out |
 | Super+F / Super+C | Strip mode: give the focused column the full work-area width and back / center it (niri `maximize-column` / `center-column`) |
-| Super+Shift+C | Strip mode: switch how the focused column is positioned: scroll only as needed, centered, centered when too wide (PaperWM's focus-mode switch). Saved in `org.tuna.shell.strip center-focused-column`; a top-panel icon shows the mode |
+| Super+Shift+C | Strip mode: switch how the focused column is positioned: scroll only as needed, centered, at the nearest edge, centered when too wide (PaperWM's focus-mode switch). Saved in `org.tuna.shell.strip center-focused-column`; a top-panel icon shows the mode |
 | Super+Ctrl+B | Strip mode: hide the top bar on every monitor, or show it again (PaperWM). Its strip of the work area stays, so no window moves; the bar still shows in the overview, while one of its menus is open and while it has the keyboard. The choice lasts for the session |
 | Super+Ctrl+F / Super+Ctrl+C | Strip mode: widen the focused column by what the other whole columns in view leave free / center those columns as a group (niri `expand-column-to-available-width` / `center-visible-columns`) |
 | Super+Ctrl+Shift+R / Super+Ctrl+R | Strip mode: step the window through the height presets / give it its automatic height back (full height when alone in its column) (niri `switch-preset-window-height` / `reset-window-height`) |
@@ -71,12 +71,46 @@ bridge yet.
 | Super+wheel | Strip mode, mouse wheel only: right/left (or Shift+down/up) focuses the next/previous column, down/up the next/previous workspace (niri's default wheel binds); with Ctrl added, each moves the focused column there instead; plain scrolling always reaches the window under the pointer |
 | Super+Ctrl+Home / Super+Ctrl+End | Strip mode: move the focused column to the first / last place (niri `move-column-to-first` / `move-column-to-last`) |
 | Super+Ctrl+PgDn / Super+Ctrl+PgUp | Strip mode: move the focused column, with every window in it, to the next / previous workspace and follow it (niri `move-column-to-workspace-down` / `-up`) |
+| Super+Shift+PgDn / Super+Shift+PgUp | Strip mode: swap the active workspace with the next / previous one and stay on it (niri `move-workspace-down` / `-up`). Nothing happens at the first workspace, or at the last one with windows when workspaces are dynamic. Workspace names stay with their position. Super+Shift+Alt+Right / Left moves only the focused window |
 | Super+Return | Strip mode: open another window of the focused app (PaperWM `new-window`); nothing for an app with a single main window or no desktop file. Outside strip mode the keys reach the app |
 | Three-finger swipe | Strip mode, outside the overview: sideways moves the strip with momentum, snapping to a column edge and focusing the furthest whole column; up/down switches workspace. Four fingers, and every swipe outside strip mode, keep GNOME's gestures (`org.tuna.shell.strip touchpad-swipe`). `strip-swipe-fingers` moves the strip with four fingers instead, or never, and `workspace-swipe-fingers` switches workspace with four, or never |
 | One-finger drag along the top bar (touchscreen) | Strip mode, outside the overview: sideways scrolls the strip under the finger, settling on a column as the three-finger swipe does (PaperWM). A tap or a vertical drag still reaches the bar |
 | Super+left-drag | Move a window; in strip mode drop it at the nearest column gap, or into a column at the nearest window edge. The modifier follows `mouse-button-modifier` |
 | Super+middle-drag | Resize from the edges of the window third under the pointer; its middle third is a plain click. Strip mode: the column width, or the window's height (from the bottom only for the topmost or only window of a column); a double click toggles the column's full width (side) or resets the height (top or bottom). Right instead of middle with `resize-with-right-button` |
 | Super+right-click | GNOME's window menu, in both modes. Middle instead of right with `resize-with-right-button` |
+
+Every strip-mode chord above except Super+Shift+T, Super+Return and the
+wheel, drag and swipe rows is a key of
+`org.tuna.shell.strip.keybindings`, which lists accelerators as GNOME's
+keybinding keys do and is read live. An empty list unbinds the action. For
+example, to add niri's H, J, K and L to the arrows (H and L are GNOME's
+minimize and lock, which the strip then takes in strip mode only):
+
+```sh
+gsettings set org.tuna.shell.strip.keybindings focus-column-left "['<Super>Left', '<Super>comma', '<Super><Alt>Left', '<Super><Control><Alt>Left', '<Super>h']"
+gsettings set org.tuna.shell.strip.keybindings focus-window-down "['<Super>Down', '<Super><Alt>Down', '<Super><Control><Alt>Down', '<Super>j']"
+gsettings set org.tuna.shell.strip.keybindings focus-window-up "['<Super>Up', '<Super><Alt>Up', '<Super><Control><Alt>Up', '<Super>k']"
+gsettings set org.tuna.shell.strip.keybindings focus-column-right "['<Super>Right', '<Super>period', '<Super><Alt>Right', '<Super><Control><Alt>Right', '<Super>l']"
+```
+
+`gsettings reset` on a key brings its default back.
+
+These keys are empty by default, so their actions have no chord until you
+set one ([niri-parity.md](niri-parity.md) names their niri and PaperWM
+equivalents):
+
+| Key | Effect |
+|---|---|
+| `focus-window-or-workspace-up` / `-down` | Select the window above / below in the column; at the column's end, go to the previous / next workspace |
+| `swap-window-left` / `-right` | Swap the focused window with the active one of the column on that side |
+| `focus-column-left-or-last` / `focus-column-right-or-first` | Select the column left / right, going round at the strip's ends |
+| `focus-window-up-or-bottom` / `focus-window-down-or-top` | Select the window above / below, going round inside the column |
+| `focus-column-second`, `-third`, `-fourth`, `-fifth`, `-sixth`, `-seventh`, `-eighth`, `-ninth`, `-tenth`, `-eleventh` | Select that column of the workspace; nothing when there is none |
+
+A letter means the key that types it on the active layout, so Super+R is
+the key labelled R on Dvorak too. On a layout without Latin letters, such
+as Russian, it is the key that types it on another configured layout, or
+else on the US one.
 
 ## GTK shell: top bar, menus, overview
 
@@ -102,7 +136,7 @@ through its settings key (`org.gnome.shell.keybindings`,
 | Super+A | App grid: Tab or Down from the search entry focuses the first tile, arrows and Tab walk the tiles across pages, PgUp/PgDn turn pages, Home/End go to the first/last page with the focus kept on the icon (appDisplay.js), Enter launches, Escape leaves |
 | Tab / Down, overview entry, no search | Into the window previews (the app grid on Super+A), named by window title; arrows and Tab move between them, Enter activates the window, Up from the top row or Shift+Tab from the first returns to the entry, typing returns to it with the text (overviewControls.js focus chain) |
 | Super+1..9 / Super+Ctrl+1..9 | Dash app: switch-or-launch / open a new window |
-| Super+? (Super+Shift+/) | Tuna's keyboard shortcuts overlay (`org.tuna.shell.keybindings show-keyboard-shortcuts`): every live binding by category (scroll mode's chords come from the table the compositor dispatches from, `crates/shell-control-schema/src/scroll_chords.rs`), typing searches, holding Super/Ctrl/Alt/Shift lights the shortcuts using it; Escape or Super+? closes |
+| Super+? (Super+Shift+/) | Tuna's keyboard shortcuts overlay (`org.tuna.shell.keybindings show-keyboard-shortcuts`): every live binding by category (scroll mode's chords are read from `org.tuna.shell.strip.keybindings`, its wheel binds from the table the compositor dispatches from, `crates/shell-control-schema/src/scroll_chords.rs`), typing searches, holding Super/Ctrl/Alt/Shift lights the shortcuts using it; Escape or Super+? closes |
 | (unbound) | Open the default coding agent in a terminal (`org.tuna.shell.keybindings open-agent`, empty by default as GNOME 51 has no such key; an image may bind it, for example `['<Shift><Control><Super>a']`). Does nothing while `org.tuna.shell default-agent` is empty ([default-agent.md](default-agent.md)) |
 | (unbound) | Turn off the displays until the next key press, click, scroll, touch or pointer motion (`org.tuna.shell.keybindings power-off-monitors`, empty by default as GNOME 51 has no such key; niri uses `['<Shift><Super>p']`). Letting go of the shortcut does not wake them. Does not lock the session, and does nothing while it is locked |
 | (unbound) | Tile the focused window to a quarter of the work area, or restore it (`org.tuna.shell.keybindings toggle-tiled-top-left`, `toggle-tiled-top-right`, `toggle-tiled-bottom-left`, `toggle-tiled-bottom-right`, empty by default as GNOME 51 has no such keys). They work whether or not `org.tuna.shell.wm corner-tiling`, which governs dragging, is on |
@@ -149,7 +183,7 @@ focused control.
 | Overview | Search entry, result click | Typing, Enter (top hit), Tab/Down to a row + Enter | searchController.js `_onKeyPress` | G-OV-LAUNCH, G-SEARCH-ACTIVATE | Done |
 | Overview | Window preview click | Super, Tab/Down from the search entry, arrows/Tab + Enter (Up or Shift+Tab back to the entry); or Alt+Tab | windowPreview.js Return `activate`, focus chain overviewControls.js `vfunc_navigate_focus` | G-ORCA-SPEECH-PREVIEWS, G-WINDOW-SWITCHER, G-SWITCHER | Done |
 | Overview | Window preview close button | Alt+Tab to the window, Alt+F4 | none: the close St.Button is not `can_focus` (windowPreview.js) | G-WM-KEYS | Parity |
-| Overview | Drag a preview to another workspace | Super+Shift+PgUp/PgDn | none (drag only, dnd.js) | G-WM-KEYS | Parity |
+| Overview | Drag a preview to another workspace | Super+Shift+PgUp/PgDn; in strip mode Super+Shift+Alt+Left/Right | none (drag only, dnd.js) | G-WM-KEYS | Parity |
 | Overview | Workspace thumbnail click | Super+PgUp/PgDn, Ctrl+Alt+arrows | none: thumbnails are not focusable (workspaceThumbnail.js) | G-WS-POPUP, J-WS-NEXT | Parity |
 | Overview | Dash item click / Show Apps | Super+1..9 / Super+Ctrl+1..9, Super+A; Ctrl+Alt+Tab to the Dash group, arrows/Tab, Enter | Dash Ctrl+Alt+Tab group (dash.js); `toggle-application-view` | G-KEYBINDINGS, G-CTRL-ALT-TAB | Done |
 | App grid | Icon click, page arrows/dots | Super+A (or Ctrl+Alt+Tab to the Apps group), Tab/Down from the search entry, arrows/Tab across pages, PgUp/PgDn turn pages, Home/End go to the first/last page with the focus kept on the icon, Enter launches, Escape leaves | arrows/Tab (St focus), PgUp/PgDn/Home/End (appDisplay.js AppDisplay bindings, `goToPage`) | G-ORCA-SPEECH-GRID, G-APP-GRID-HOME-END, G-CTRL-ALT-TAB | Done |

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use tuna_extension::broker::{Fault, Outcome, Session};
-use tuna_extension::broker_process::RECONNECT_SOCKET_ENV;
+use tuna_extension::broker_process::{follow_owner, RECONNECT_SOCKET_ENV};
 use tuna_extension::bus_proxy::BusProxy;
 use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
 use tuna_extension::link::{write_link_frame, FromShell, Hub, ToShell};
@@ -24,6 +24,7 @@ use tuna_extension::manifest::{Manifest, MAX_MANIFEST_BYTES};
 use tuna_extension::protocol::{write_frame, Event, FrameError, FrameReader};
 use tuna_extension::scope::Placer;
 use tuna_extension::supervisor::{launch, Decision, Launched, RestartBudget};
+use tuna_extension::system_status::{Monitor, Topic, POLL};
 use tuna_extension::Capability;
 
 const HEARTBEAT: Duration = Duration::from_secs(5);
@@ -301,6 +302,9 @@ struct Broker {
     resync: bool,
     startup_deadline: Instant,
     last_extension_frame: Instant,
+    monitor: Monitor,
+    /// When to read the system status next; `None` with no subscriber.
+    next_status: Option<Instant>,
 }
 
 struct ReconnectListener {
@@ -427,6 +431,8 @@ impl Broker {
             resync: false,
             startup_deadline: now + INITIAL_SNAPSHOT_TIMEOUT,
             last_extension_frame: now,
+            monitor: Monitor::from_env(),
+            next_status: None,
         };
         for (path, manifest) in manifests {
             broker.hub.mark_down(&manifest.id);
@@ -656,6 +662,7 @@ impl Broker {
             let now = Instant::now();
             self.restart_due(now);
             self.poll_extensions(now);
+            self.poll_status(Instant::now());
             self.accept_reconnect(now);
             self.poll_link();
             if !self.snapshot_sent && Instant::now() >= self.initial_snapshot_at() {
@@ -688,7 +695,7 @@ impl Broker {
         } else {
             (!self.snapshot_sent).then(|| self.initial_snapshot_at())
         };
-        extensions.chain(link).min()
+        extensions.chain(link).chain(self.next_status).min()
     }
 
     /// Block until a descriptor is ready or the next deadline passes.
@@ -753,6 +760,46 @@ impl Broker {
                 if let Err(error) = self.launch_extension(index) {
                     self.fail_extension(index, error, now);
                 }
+            }
+        }
+    }
+
+    /// Read the subscribed topics when due and queue what each extension
+    /// is owed; [`Self::wait`] wakes at once to write it.
+    fn poll_status(&mut self, now: Instant) {
+        if self.next_status.is_none_or(|at| now < at) {
+            return;
+        }
+        let mut subscribers = Vec::new();
+        let mut topics: Vec<Topic> = Vec::new();
+        for (index, extension) in self.extensions.iter().enumerate() {
+            if let Some(session) = self.hub.session_mut(&extension.manifest.id) {
+                let before = topics.len();
+                topics.extend(session.topics());
+                if topics.len() > before {
+                    subscribers.push(index);
+                }
+            }
+        }
+        self.next_status = (!subscribers.is_empty()).then(|| now + POLL);
+        if subscribers.is_empty() {
+            return;
+        }
+        let readings = self.monitor.read(&topics, now);
+        for index in subscribers {
+            let extension = &mut self.extensions[index];
+            let (Some(running), Some(session)) = (
+                extension.running.as_mut(),
+                self.hub.session_mut(&extension.manifest.id),
+            ) else {
+                continue;
+            };
+            let queued = session
+                .status_due(&readings, now)
+                .iter()
+                .try_for_each(|event| running.writer.queue(event));
+            if let Err(error) = queued {
+                self.fail_extension(index, format!("status write failed: {error}"), now);
             }
         }
     }
@@ -831,6 +878,9 @@ impl Broker {
                                             actions,
                                         },
                                     )),
+                                    Ok(Outcome::Subscribed) => {
+                                        self.next_status = Some(Instant::now())
+                                    }
                                     Ok(Outcome::Nothing) => {}
                                     Err(error) => {
                                         failure = Some(error.to_string());
@@ -1027,6 +1077,7 @@ fn shell_link_from_stdin() -> Result<UnixStream, String> {
 }
 
 fn run() -> Result<(), String> {
+    follow_owner()?;
     let args = parse_args(std::env::args_os().skip(1))?;
 
     let manifests = read_manifests(args.manifests, &[], read_manifest);

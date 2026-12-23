@@ -25,6 +25,7 @@ pub const SETTINGS_SCHEMAS: &[&str] = &[
     "org.tuna.shell.pointer",
     "org.tuna.shell.quick-settings",
     "org.tuna.shell.strip",
+    "org.tuna.shell.strip.keybindings",
     "org.tuna.shell.updates",
     "org.tuna.shell.workspaces",
     "org.tuna.shell.wm",
@@ -74,6 +75,8 @@ pub const READ_ONLY_KEYS: &[(&str, &str)] = &[
     ("org.tuna.shell.caffeine", "migrated"),
     ("org.tuna.shell.wm", "previous-layout-mode"),
     ("org.tuna.shell.wm", "last-selected-layout-mode"),
+    ("org.tuna.shell.wm", "scrolling-tour-offer"),
+    ("org.tuna.shell.wm", "mosaic-tour-offer"),
     ("org.gnome.shell", "command-history"),
     ("org.gnome.shell", "welcome-dialog-last-shown-version"),
 ];

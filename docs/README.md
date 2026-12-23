@@ -308,7 +308,8 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0015](adr/0015-off-main-loop-hardware-cursor.md) — hardware cursor off
   the compositor's main loop. Accepted.
 - [0016](adr/0016-scroll-mode-vertical-workspaces.md) — scroll mode stacks
-  workspaces vertically, as niri does. Proposed.
+  workspaces vertically, as niri does. Its Page_Down/Up binds are accepted
+  and implemented (#2003); the rest is proposed.
 - [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
 - [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace
@@ -316,8 +317,13 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0019](adr/0019-scroll-mode-output-model.md) — scroll mode keeps a
   strip per output on one shared workspace list. Proposed.
 - [0020](adr/0020-cloud-drive-service.md) — cloud drive D-Bus contract, with
-  the sync engine behind a trait. Accepted for the contract, mock and
-  record store slices.
+  the sync engine behind a trait. Accepted for the contract, mock,
+  record store and new local files slices.
+- [0021](adr/0021-dynamic-screencast-target.md) — switching what a running
+  screencast shows needs its own consent. Declined for now.
+- [0022](adr/0022-attended-remote-assistance.md) — attended remote help over
+  p2panda: attended only, no default relay, and consent stays with the
+  portal. Accepted for the invitation slice.
 
 Design proposals, not yet decisions:
 
@@ -356,9 +362,9 @@ Design proposals, not yet decisions:
   surfaces, enrolment, compliance reporting and candidate servers.
   Research.
 - [design/remote-assist.md](design/remote-assist.md) — Quick Assist-style
-  attended help over p2panda: invitations, verified identity, consent on
-  the existing portal path, and the relay and unattended-access decisions
-  it leaves open (#1825). Proposed.
+  attended help over p2panda: invitations, verified identity and consent on
+  the existing portal path (#1825). Only the invitation library exists;
+  [ADR 0022](adr/0022-attended-remote-assistance.md) has the decisions.
 - [design/extensions-marketplace.md](design/extensions-marketplace.md) —
   finding, installing and updating Tuna extensions from a signed
   catalogue: verification, permission prompts, revocation and the

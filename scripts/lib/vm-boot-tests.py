@@ -202,6 +202,70 @@ class FailureReport(unittest.TestCase):
                 self.assertEqual(err.getvalue(), "tuna-vm-lane: V-COLOUR FAIL: no frame\n")
 
 
+class ReportOnlyVerdicts(unittest.TestCase):
+    """The lane's last lines: report-only verdicts beside, never in, its result."""
+
+    def setUp(self):
+        import vm_shell_gates
+        self.gates = vm_shell_gates.REPORT_ONLY_GATES
+        self.verdicts = vm_shell_gates.VERDICTS
+        self.verdicts.clear()
+        self.addCleanup(self.verdicts.clear)
+
+    def finish(self, results, *, tour=True, video="tour.webm", actions="true"):
+        """(exit status, stdout lines, stderr) of the lane's ending."""
+        status, before = None, dict(results)
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": actions}), \
+                patch("sys.stdout", io.StringIO()) as out, patch("sys.stderr", io.StringIO()) as err:
+            try:
+                lane.finish(results, tour=tour, video=video, serial="", reached="session up after 9s", ok="up",
+                            timeout=60)
+            except SystemExit as stop:
+                status = stop.code
+        self.assertEqual(results, before)
+        return status, out.getvalue().splitlines(), err.getvalue()
+
+    def test_all_passing_verdicts_are_one_notice(self):
+        self.verdicts.update({gate: (True, "heard") for gate in self.gates})
+        status, out, _ = self.finish({"V-PANEL": (True, "drawn")})
+        self.assertIsNone(status)
+        lines = [f"{gate} (report-only): PASS heard" for gate in self.gates]
+        self.assertEqual([line for line in out if "(report-only)" in line and not line.startswith("::")], lines)
+        self.assertEqual([line for line in out if line.startswith("::")],
+                         ["::notice title=Report-only sound gates::" + "%0A".join(lines)])
+
+    def test_a_failed_verdict_is_an_error_that_leaves_the_status_alone(self):
+        self.verdicts.update({gate: (True, "heard") for gate in self.gates})
+        self.verdicts["V-SOUND-BALANCE"] = (False, "50% off\r\n::error::x" + " y" * 2000)
+        status, out, _ = self.finish({"V-PANEL": (True, "drawn")})
+        self.assertIsNone(status, "a report-only FAIL never fails the lane")
+        annotation, = (line for line in out if line.startswith("::"))
+        self.assertTrue(annotation.startswith("::error title=Report-only sound gates::"))
+        self.assertIn("V-SOUND-BALANCE (report-only): FAIL 50%25 off ::error::x y", annotation)
+        self.assertLess(len(annotation), 4000)
+
+    def test_gates_that_never_ran_are_not_reached_on_a_failed_lane_too(self):
+        status, out, err = self.finish({"V-PANEL": (False, "blank")})
+        self.assertIn("FAILED V-PANEL", status)
+        self.assertIn("V-PANEL FAIL: blank", err)
+        self.assertEqual([line for line in out if not line.startswith("::")],
+                         [f"{gate} (report-only): FAIL not reached" for gate in self.gates])
+        self.assertTrue(out[-1].startswith("::error title=Report-only sound gates::"))
+
+    def test_verdicts_change_no_status_and_belong_to_the_lifecycle_run_only(self):
+        for passed in (True, False):
+            self.verdicts.update({gate: (passed, "x") for gate in self.gates})
+            with self.subTest(passed=passed):
+                self.assertIsNone(self.finish({"V-PANEL": (True, "drawn")})[0])
+                self.assertIn("video was not produced", self.finish({"V-PANEL": (True, "drawn")}, video=None)[0])
+                self.assertIn("FAILED V-PANEL", self.finish({"V-PANEL": (False, "blank")})[0])
+        _, out, _ = self.finish({"V-PANEL": (True, "drawn")}, tour=False)
+        self.assertFalse([line for line in out if "report-only" in line.lower()])
+        _, out, _ = self.finish({"V-PANEL": (True, "drawn")}, actions="false")
+        self.assertFalse([line for line in out if line.startswith("::")])
+        self.assertEqual(len([line for line in out if "(report-only)" in line]), len(self.gates))
+
+
 class StrictPublishedQualification(unittest.TestCase):
     """Behavioral policy/receipt classification, not native guest qualification."""
 
@@ -1716,11 +1780,17 @@ class PublicOrcaNavigation(unittest.TestCase):
         prepare("Take Screenshot", "push button")
         self.assertEqual(keys, [("tab",)] * 4 + [("shift", "tab")])
 
+    def test_screenshot_route_goes_round_the_menu_when_it_opens_on_the_target(self):
+        target = {"label": "Take Screenshot", "role": "push button", "focused": True}
+        prepare, keys = self.tab_preparation(iter([[]] * 20 + [[target], []]))
+        prepare("Take Screenshot", "push button")
+        self.assertEqual(keys, [("tab",)] * 21 + [("shift", "tab")])
+
     def test_screenshot_route_stays_bounded_and_rejects_failed_departure(self):
-        prepare, keys = self.tab_preparation(iter([[]] * 16))
+        prepare, keys = self.tab_preparation(iter([[]] * 48))
         with self.assertRaisesRegex(RuntimeError, "bounded physical Tab"):
             prepare("Take Screenshot", "push button")
-        self.assertEqual(keys, [("tab",)] * 16)
+        self.assertEqual(keys, [("tab",)] * 48)
         target = {"label": "Take Screenshot", "role": "push button", "focused": True}
         prepare, keys = self.tab_preparation(iter([[target], [target]]))
         with self.assertRaisesRegex(RuntimeError, "reverse Tab"):

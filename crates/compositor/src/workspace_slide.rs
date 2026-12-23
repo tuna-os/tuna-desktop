@@ -714,6 +714,16 @@ impl WorkspaceSlide {
         self.strip.clear();
     }
 
+    /// The active workspace is `active` after a renumbering, not a switch:
+    /// settle as a suspended [`observe`](Self::observe) does, at the last
+    /// stepped frame, so the next one starts no slide.
+    pub fn renumbered(&mut self, active: u32) {
+        self.seen = Some(active);
+        if !matches!(self.phase, Phase::Idle) {
+            self.archive(self.frame.unwrap_or_default());
+        }
+    }
+
     /// Track the active workspace once a frame: a change starts the
     /// switch animation or retargets one already running from where it
     /// is drawn. `suspended` (the overview is up) settles at once.

@@ -52,6 +52,7 @@ Fixture state files (mode 0600, the session's runtime
 directory) hold counts, GTK's own state and widget bounds, nothing else.
 """
 import array
+import ast
 import hashlib
 import json
 import os
@@ -116,6 +117,22 @@ NM_CONF_FILE = NM_CONF_DIR / "zz-tuna-vm-captive-portal.conf"
 PORTAL_HELPER_NAME = "org.gnome.Shell.PortalHelper"
 PORTAL_HELPER_PATH = "/org/gnome/Shell/PortalHelper"
 SCALE_VALUES = ("1.0", "1.25")
+# V-BACKGROUND-COLORS and V-ACCENT-COLOR: each key's schema and the new values
+# it accepts. The first `get` keeps the originals, which `set` always accepts;
+# a picture URI takes nothing else.
+COLOR = re.compile(r"#[0-9a-f]{6}")
+APPEARANCE_SAVED = pathlib.Path("/run/tuna-vm-appearance.json")
+APPEARANCE = {
+    "picture-uri": ("org.gnome.desktop.background", ()),
+    "picture-uri-dark": ("org.gnome.desktop.background", ()),
+    "picture-options": ("org.gnome.desktop.background",
+                        ("none", "wallpaper", "centered", "scaled", "stretched", "zoom", "spanned")),
+    "primary-color": ("org.gnome.desktop.background", COLOR),
+    "secondary-color": ("org.gnome.desktop.background", COLOR),
+    "color-shading-type": ("org.gnome.desktop.background", ("horizontal", "vertical", "solid")),
+    "accent-color": ("org.gnome.desktop.interface",
+                     ("blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate")),
+}
 # V-SOUND-FEEDBACK: what the evidence names, and one bounded capture, 8 s of
 # the sink's monitor in signed 16-bit mono.
 SOUND_PACKAGES = ("libcanberra", "gtk3", "tuna-desktop")
@@ -184,7 +201,7 @@ def window_fixture(role, key, connector=None):
     state = {"role": role, "nonce": key, "pid": os.getpid(), "uid": os.getuid(),
              "app_id": app_id(role, key), "mapped": False, "active": False, "size": [0, 0],
              "maximized": False, "fullscreen": False, "tiled": False, "surface": [0, 0],
-             "presses": 0, "releases": 0, "keys": 0, "nav_keys": 0,
+             "presses": 0, "releases": 0, "last_button": 0, "keys": 0, "nav_keys": 0,
              "popover_shows": 0, "popover_hides": 0, "popover_visible": False, "minimize_requests": 0,
              "dialog_open": False, "bounds": {}, "connector": connector, "connectors": [], "errors": []}
     publish = publisher(state_path(role, key), state)
@@ -275,8 +292,9 @@ def window_fixture(role, key, connector=None):
         clicks.set_button(0)
         clicks.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
 
-        def pressed(*_):
+        def pressed(gesture, *_):
             state["presses"] += 1
+            state["last_button"] = gesture.get_current_button()
             publish()
 
         def released(*_):
@@ -1064,6 +1082,27 @@ def motion_settings(action, *values):
     elif action != "get" or values:
         raise ValueError("unknown motion settings action")
     return {name: call_user("gsettings", "get", schema, name).strip("'") for schema, name, _ in keys}
+
+
+def appearance(action, key=None, value=None):
+    """The desktop background's keys and accent-color, as plain values:
+    gsettings prints and takes strings and enums as quoted GVariant text."""
+    def read(name):
+        return ast.literal_eval(call_user("gsettings", "get", APPEARANCE[name][0], name))
+    if action == "get" and key is None:
+        values = {name: read(name) for name in APPEARANCE}
+        if not APPEARANCE_SAVED.exists():
+            APPEARANCE_SAVED.write_text(json.dumps(values))
+        return values
+    if action != "set" or key not in APPEARANCE or not isinstance(value, str):
+        raise ValueError("invalid appearance request")
+    schema, accepted = APPEARANCE[key]
+    saved = json.loads(APPEARANCE_SAVED.read_text()) if APPEARANCE_SAVED.exists() else {}
+    known = accepted.fullmatch(value) if accepted is COLOR else value in accepted
+    if not known and value != saved.get(key):
+        raise ValueError(f"invalid {key}")
+    call_user("gsettings", "set", schema, key, repr(value))
+    return {key: read(key)}
 
 
 def night_light_settings(action, enabled=None, temperature=None):
@@ -2563,6 +2602,63 @@ def profile(action, key):
     return {"stopped": stopped, "released": True}
 
 
+# ---- V-SOUND-BALANCE -------------------------------------------------------
+
+def balance_saved(key):
+    return pathlib.Path(f"/run/tuna-vm-balance-{key}.json")
+
+
+def balance_reading(objects):
+    """The default sink's identity and channel volumes, on its node and on its
+    device's active output Route (None without one). The volumes are linear."""
+    node = one_sink(objects)
+    props, volume = node["info"]["props"], node["info"]["params"]["Props"][0]
+    device, port = props.get("device.id"), props.get("card.profile.device")
+    routes = [route for obj in objects if device is not None and str(obj["id"]) == str(device)
+              for route in ((obj.get("info") or {}).get("params") or {}).get("Route") or []
+              if route.get("direction") == "Output" and str(route.get("device")) == str(port)]
+    return {"sink": {"defaults": [props["node.name"]], "sinks": [sink_receipt(node)]},
+            "node": volume["channelVolumes"], "muted": bool(volume.get("mute", False)),
+            "route": {"device": int(device), "index": routes[0]["index"], "port": int(port),
+                      "volumes": routes[0]["props"]["channelVolumes"]} if len(routes) == 1 else None}
+
+
+def balance(action, key):
+    """V-SOUND-BALANCE: the default sink's volumes, a balanced mid level to
+    start from, and the saved level and mute state put back. Settings itself
+    is opened and read by gates-profile. Waits stay below the lane's 60 s."""
+    saved = balance_saved(key)
+
+    def at_level(level):
+        """A reading once every channel is at `level` (cubic, as wpctl's), or None."""
+        now = balance_reading(pw_objects())
+        volumes = now["node"] + (now["route"]["volumes"] if now["route"] else [])
+        return now if all(abs(volume ** (1 / 3) - level) <= 0.02 for volume in volumes) else None
+    if action == "read":
+        return balance_reading(pw_objects())
+    if action == "start":
+        if saved.exists():
+            raise RuntimeError("a balance case already exists")
+        now = balance_reading(pw_objects())
+        saved.write_text(json.dumps({"level": max(now["node"]) ** (1 / 3), "muted": now["muted"]}))
+        set_sink_volume(0.5, False)
+        return wait_for(lambda: at_level(0.5), 10, "the sink never took the 50% starting level")
+    if action == "close":
+        return {"closed": terminate(owned_processes("gnome-control-center"), "Settings")}
+    if action != "release":
+        raise ValueError("unknown balance action")
+    if not saved.exists():
+        return {"released": True, "restored": None}
+    try:
+        terminate(owned_processes("gnome-control-center"), "Settings")
+    finally:
+        volume = json.loads(saved.read_text())
+        set_sink_volume(volume["level"], volume["muted"])  # one level for every channel: balanced again
+        restored = wait_for(lambda: at_level(volume["level"]), 10, "the sink's saved level was not restored")
+        saved.unlink()
+    return {"released": True, "restored": restored}
+
+
 def stop(key):
     """Retire every fixture of this nonce, the tray stub, the notification
     monitor and waiters, the captive-portal stub, the sound client and recorder,
@@ -2647,6 +2743,8 @@ def main():
         result = motion_settings(*args)
     elif action == "gates-night-light":
         result = night_light_settings(*args)
+    elif action == "gates-appearance":
+        result = appearance(*args)
     elif action.startswith("gates-tray-"):
         result = tray(action.removeprefix("gates-tray-"), nonce(args[0]))
     elif action == "gates-a11y":
@@ -2669,6 +2767,8 @@ def main():
         result = sound(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-profile":
         result = profile(args[0], nonce(args[1]))
+    elif action == "gates-balance":
+        result = balance(args[0], nonce(args[1]))
     elif action == "gates-password-entry":
         result = password_entry_state()
     elif action == "gates-lockdown-setting":

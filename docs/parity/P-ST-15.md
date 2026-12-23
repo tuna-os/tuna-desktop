@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Deliberate: GNOME reports a period of use when it ends; Tuna also reports the open one every 5 min, so a crash or a killed shell loses at most that much. Lock-screen authentication refusal, the parent-extension flow and the compositor logind `Unlock` guard are pending ([#1637](https://github.com/tuna-os/tuna-desktop/issues/1637)); until they land the user can still unlock with their password
+**Owner:** Deliberate: GNOME reports a period of use when it ends; Tuna also reports the open one every 5 min, so a crash or a killed shell loses at most that much. The parent-extension flow, the lock-screen presentation for it (the password entry still shows, and the right password is answered with the reason) and a live logind `Unlock` proof are pending ([#1637](https://github.com/tuna-os/tuna-desktop/issues/1637))
 
 **Tests:**
 
@@ -27,6 +27,17 @@
 - cargo:parental_limit_release_does_not_lock_and_the_extended_deadline_locks_again
 - cargo:parental_limit_already_passed_at_session_start_locks_on_the_first_poll
 - cargo:parental_limit_losing_timerd_after_the_limit_does_not_lock_again
+- cargo:parental_limit_verdict_is_unknown_until_the_feed_answers
+- cargo:parental_limit_verdict_holds_from_the_limit_until_its_release
+- cargo:parental_limit_reaches_the_compositor_before_the_lock
+- cargo:parental_limit_unconfirmed_verdict_is_retried_soon
+- cargo:parental_lock_has_one_correlated_request_and_retries_a_lost_reply
+- cargo:parental_lock_is_sent_again_after_a_reconnect
+- cargo:parental_lock_is_not_sent_to_a_compositor_without_it
+- cargo:set_parental_lock_is_applied_and_handed_over_once
+- cargo:parental_lock_reaches_the_poll_outcome_once_and_a_disconnect_sends_nothing
+- cargo:parental_limit_refuses_verified_and_logind_unlocks_until_cleared
+- cargo:actual_main_runtime_pam_conversation_relay
 - cargo:malcontent_limit_type_enables_session_limits
 - cargo:malcontent_limit_type_of_another_type_is_unreadable
 - cargo:malcontent_estimate_is_the_login_sessions_end
@@ -67,6 +78,11 @@
 `crates/shell-gtk/src/wellbeing.rs` models `GetEstimatedTimes("login-session")` and `EstimatedTimesChanged` as a pure state machine;
 the GTK wellbeing runtime consumes its events, posting a 60 s warning and a reached notice separate from the wellbeing ones (P-ST-02).
 Reaching the limit also locks the screen once, through the compositor's `Lock` command, which `disable-lock-screen` still denies.
+While the limit is reached the compositor refuses to unlock, both after a successful authentication and on logind's `Unlock` (`unlock_decision` in `crates/compositor/src/lock.rs`):
+the shell sends its verdict as `SetParentalLock` (control protocol 0.95) before the `Lock`, and only an explicit release clears it, so a shell that crashes or restarts does not.
+A restarted shell sends nothing until AccountsService or timerd has answered.
+A right password is answered with "Screen time limit reached. Ask a parent for more time.", not as a wrong one;
+the single-password fallback has no message of its own to say so.
 Nothing unlocks it automatically: after an extension the session stays locked until the user authenticates.
 `unlock_allowed()` stays false until timerd reports an extended deadline, no limit, or limits disabled;
 losing timerd keeps the limit, also when the deadline passed before the loss was noticed.
@@ -75,6 +91,7 @@ A call timerd fails to answer keeps the last estimate;
 failed calls are retried after 5 s, doubling up to 5 min.
 While limits are on, `crates/shell-gtk/src/malcontent_usage.rs` reports active time with `RecordUsage` when a period ends, before each estimate read that timerd did not announce, every 5 min of continuous use and at shutdown;
 it does not depend on `history-enabled`.
-`G-WELLBEING-PARENTAL` drives that path with AccountsService and timerd stubs and asserts that timerd is neither asked nor sent usage while limits are off, that usage is recorded once they are on, also with the history off, without a feedback loop or a refused record, the warning, the reached state and the screen lock it causes, that losing timerd or a failed call keeps the limit, its release by an extension, a policy edit with limits still on and the retry after a failed call, and that the session stays locked after each release until the password is typed.
-Authentication and logind `Unlock` do not consult `unlock_allowed()` yet, so the password also unlocks the session while the limit is still reached.
+`G-WELLBEING-PARENTAL` drives that path with AccountsService and timerd stubs and asserts that timerd is neither asked nor sent usage while limits are off, that usage is recorded once they are on, also with the history off, without a feedback loop or a refused record, the warning, the reached state, the screen lock it causes and the refusal of the right password there, that losing timerd or a failed call keeps the limit, its release by an extension, a policy edit with limits still on and the retry after a failed call, and that the session stays locked after each release until the password is typed.
+The nested session has no logind, so the `Unlock` guard is unit-tested only;
+`crates/compositor/tests/auth_owner_runtime.rs` has the actual runtime refuse a conversation PAM accepted and unlock after the release.
 Tuna's run dialog has none of GNOME's internal commands (`run_dialog.rs`), so there is nothing to disable there.

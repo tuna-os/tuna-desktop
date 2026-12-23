@@ -1,8 +1,8 @@
 # ADR 0014: Run the extension broker outside the shell
 
-- Status: Proposed (#1902); owner decision pending
+- Status: Accepted for an opt-in prototype (#1902); default unchanged
 - Date: 2026-12-20
-- Owner: project (decision pending)
+- Owner: project
 - Dependent speks: 005 (extension broker and public API)
 - Related: [extensions](../extensions.md),
   [ADR 0002](0002-shell-control-ipc-envelope.md),
@@ -25,9 +25,8 @@ Move the broker and supervisor into a small process,
 `tuna-extension-broker`, and keep the policy code in the toolkit-free
 `tuna-extension` crate so both processes link it.
 
-**Who starts and supervises it.** The session starts the broker next to
-the shell, as a sibling unit, so a shell restart does not touch it. The
-compositor's supervisor owns the broker's lifecycle in nested runs. The
+**Who starts and supervises it.** The compositor starts the broker next
+to the shell it supervises, so a shell restart does not touch it. The
 broker is supervised with the extension restart policy: three restarts
 in 60 s with 1, 2, 4 s backoff, then off for the session
 (`RestartBudget`). The broker is not a trusted identity of its own: it
@@ -136,9 +135,33 @@ The toolkit-free `tuna-extension-broker` binary now lives in
 `crates/extension/src/bin/broker.rs`. It launches and supervises
 extensions, owns their sessions, sends a snapshot and deltas over its
 initial shell link inherited on stdin, and accepts a fresh shell endpoint
-at `TUNA_EXTENSION_BROKER_SOCKET` with a fresh snapshot. It is not wired
-into `tuna-shell-gtk`: the shell still uses its in-process broker, so
-default behavior is unchanged. Evidence:
+at `TUNA_EXTENSION_BROKER_SOCKET` with a fresh snapshot.
+
+It is off by default: without the switch the shell runs its in-process
+broker as before. With `TUNA_EXTENSION_BROKER=1` in the session's
+environment, and never on the login screen, the compositor
+(`crates/compositor/src/extension_broker.rs`) finds the binary beside its
+own or on `PATH`, creates the private directory
+`$XDG_RUNTIME_DIR/tuna-extension-broker-$WAYLAND_DISPLAY`, supervises the
+broker from the turn that supervises the shell, and passes the socket to
+every shell. If the binary or the directory cannot be prepared it logs why
+and passes nothing. The broker ends with the compositor, even one that was
+killed: it is given the compositor's pid in
+`TUNA_EXTENSION_BROKER_OWNER_PID`, asks the kernel to be killed with it, and
+exits at once if it is already gone.
+
+A shell given the socket (`crates/shell-gtk/src/extensions/remote.rs`)
+launches no extension itself. It reads and writes the link on threads,
+waits up to 3 s for the socket before it counts a loss, and draws the
+broker's contributions with the same code as its own: panel indicators and
+menus, Quick Settings toggles and indicators, decorations and
+notifications. Extensions the crash guard holds back are left out of
+`SetExtensions`, and never drawn even if a snapshot still has them. `G-EXTENSION-BROKER-SHELL`
+(`scripts/lib/tuna-extension-broker-proof.sh`) kills a real shell and
+checks that the broker and extension PIDs stay, the contribution returns
+and a press still reaches the extension.
+
+Evidence for the broker itself:
 `crates/extension/tests/broker.rs` (the real binary keeps the broker and
 hello extension PIDs stable across a fresh shell connection, restores
 the toggle contribution, and routes a press back to that process),
@@ -154,9 +177,9 @@ private directory (`the_reconnect_socket_needs_a_private_directory`).
 After each launch the binary also asks the systemd user manager, through
 `busctl`, to put the extension in the same resource-limited scope the
 in-shell broker gives it (`crates/extension/src/scope.rs`). This is best
-effort and happens only when the broker runs in `session.slice`. CI has no
-systemd user manager, so the tests prove the request, not the enforced
-limit.
+effort and happens only when the broker runs in `session.slice`. The
+broker's tests prove the request; `scripts/tuna-extension-memory-proof`
+proves the enforced memory limit under a real user manager.
 
 `tuna_extension::broker_process::BrokerProcess` supervises the binary for
 whichever process outlives the shell. It starts the broker with an initial
@@ -164,21 +187,21 @@ link that is already closed, so every shell connects through the socket.
 `a_crashing_broker_is_restarted_a_finite_number_of_times` kills the real
 broker until the budget is spent: contributions come back after each of the
 three restarts, and after the fourth crash the shell's view (`ShellView`)
-is unavailable and draws nothing. No session uses it yet.
+is unavailable and draws nothing.
 
 The reconnect socket sits on a filesystem path because a new shell process
 needs a way to reach a broker that outlived the old one. The broker
-enforces the 0700 directory rule; choosing a path under `XDG_RUNTIME_DIR`
-is the job of whoever starts it.
+enforces the 0700 directory rule; the compositor chooses the path.
 
-What remains, each as follow-up work:
+What remains, each as follow-up work. In broker mode the shell logs that
+the first two are not supported, and otherwise ignores them:
 
-- wiring `tuna-shell-gtk` to the broker behind an opt-in switch
-- starting `BrokerProcess` from the session or the compositor
-- manual restart of an extension
-- development extensions
-- broker-reported fault reasons for the Extensions window
-
-The owner must decide this ADR before the shell or the session is wired to
-the broker. Until then no session starts it and default behaviour is
-unchanged.
+- manual restart of one extension (Restart in the Extensions window or a
+  notice), so an extension held back after a shell crash stays off until
+  the next login
+- development extensions (`tuna-extensions dev`)
+- broker-reported fault reasons, sandbox status and the "was turned off"
+  notice: an extension whose own restart budget is spent shows as
+  restarting or starting
+- restarting an extension when its executable is replaced
+- turning the switch on by default, a separate decision

@@ -48,6 +48,11 @@ checking the same user-visible claim on the real Marlin session:
                                  shell's output list shows it. The lane's own
                                  HDA card has one output profile, for which
                                  Settings hides that row
+  V-SOUND-BALANCE     P-SN-01    (report-only) on the lane's own HDA card, a
+                                 balance set with real keys in stock Settings
+                                 stays when real keys move the shell's
+                                 quick-settings volume slider, on the device's
+                                 active Route and on the sink node
   V-SOUND-PROFILE-RESTART P-SN-01 (report-only) after the guest has rebooted
                                  and logged in again, the same card comes back
                                  with the profile chosen in Settings
@@ -65,6 +70,10 @@ checking the same user-visible claim on the real Marlin session:
                                  left edges, Super+drag moves it without the
                                  client, and the screen edges show GNOME's tile
                                  preview and tile or maximize on drop
+  V-ACCENT-COLOR      P-ST-11    accent-color blue, red and blue again recolours
+                                 the tile preview a held left-edge drag shows,
+                                 live, and leaves the desktop beside it alone;
+                                 the accent and the window are put back
   V-A11Y-TREE         P-A11Y-01  the shell's AT-SPI tree at the panel, the
                                  overview and quick settings has the nested
                                  goldens' (tests/a11y/*.txt) frames, controls
@@ -90,17 +99,20 @@ import time
 import uuid
 from pathlib import Path
 
-from vm_desktop_gates import (GateError, Gates, HEIGHT, WIDTH, contains, fixture_window, inside, primary_output,
-                              top_bar, work_area)
+from vm_desktop_gates import (GateError, Gates, HEIGHT, REPAINT_SECONDS, WIDTH, clear_point, contains, fixture_window,
+                              inside, near_color, primary_output, top_bar, work_area)
 from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
-         "V-CAPTIVE-PORTAL", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-A11Y-TREE")
+         "V-CAPTIVE-PORTAL", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-ACCENT-COLOR",
+         "V-A11Y-TREE")
 
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SOUND-FEEDBACK", "V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART")
+REPORT_ONLY_GATES = ("V-SOUND-FEEDBACK", "V-SOUND-PROFILE", "V-SOUND-BALANCE", "V-SOUND-PROFILE-RESTART")
+# Their verdicts, gate -> (passed, detail), for the lane's last lines.
+VERDICTS = {}
 # QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
 # while V-SOUND-PROFILE runs. libgnome-volume-control lists one Configuration
 # per canonical profile of a port, and Settings hides the row below two: the
@@ -109,6 +121,12 @@ PROFILE_CARD = {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tu
 PROFILE_CARD_LABEL = "USB Audio"
 SETTINGS_APP_ID = "org.gnome.Settings"
 SOUND_MENU_BUTTON = "Open sound output menu"
+VOLUME_SLIDER = "Volume"
+# V-SOUND-BALANCE, on the cubic scale of the sliders and wpctl. The quieter
+# channel must be at most this share of the louder one to count as unbalanced;
+# the share may then change by no more than the tolerance (the codec's volume
+# steps are coarse), while ten key steps must lower the level by at least MOVED.
+UNBALANCED_SHARE, SHARE_TOLERANCE, SHELL_STEPS, MOVED = 0.8, 0.02, 10, 0.05
 # Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
 # (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
 # sound at full sink volume peaks in the thousands. A capture between the two
@@ -477,6 +495,30 @@ def resize_problems(before, after, grow, origin_shift=(0, 0)):
     return problems
 
 
+def accent_preview_problems(name, blue, seen):
+    """The tile preview under accent `name`, against its first, blue frame. It
+    draws the accent at half opacity, so red #e62d42 for blue #3584e4 is +88
+    red and -81 blue whatever is under it (the nested G-ACCENT-COLOR)."""
+    if name == "red":
+        good = seen[0] - blue[0] >= 60 and blue[2] - seen[2] >= 60
+    else:
+        good = near_color(seen, blue, 6)
+    return [] if good else [f"accent-color {name} left the held tile preview at {seen}; its blue frame was {blue}"]
+
+
+def accent_desktop_problems(first, seen):
+    return [] if near_color(seen, first, 6) else [f"the desktop beside the preview went from {first} to {seen}"]
+
+
+def accent_points(scene, preview):
+    """A point of the tile preview clear of the dragged window, and a desktop
+    point outside it."""
+    x, y, w, h = preview
+    rows = range(y + h - 20, y + 20, -10)
+    return {"preview": clear_point(scene, range(x + w - 40, x + 40, -20), rows),
+            "desktop": clear_point(scene, range(WIDTH - 20, x + w + 40, -20), rows)}
+
+
 def shadow_problems(surface, rect):
     """GTK draws its resize handles in the invisible border outside the window
     geometry: the surface must be larger than the geometry on both axes, by
@@ -560,7 +602,11 @@ def sound_identity_problems(identity):
     problems = [f"{name} is not installed" for name, version in identity["packages"].items() if not version]
     if identity["libcanberra_shipped"] is not True:
         problems.append("libcanberra is not among the image's shipped packages (shipped-packages.txt)")
-    defaults, sinks = identity["sink"]["defaults"], identity["sink"]["sinks"]
+    return problems + hda_sink_problems(identity["sink"])
+
+
+def hda_sink_problems(sink):
+    defaults, sinks, problems = sink["defaults"], sink["sinks"], []
     if len(defaults) != 1 or len(sinks) != 1:
         problems.append(f"{len(defaults)} default sink entries naming {len(sinks)} Audio/Sink nodes, not one default")
     elif not str(sinks[0].get("factory.name")).startswith("api.alsa") \
@@ -659,6 +705,45 @@ def shell_output_problems(nodes, before, now):
     problems = [f"the shell's output list lacks {name!r}" for name in now if name not in shown]
     return problems + [f"the shell's output list still shows {name!r}" for name in before
                        if name not in now and name in shown]
+
+
+def balance_sink_problems(reading):
+    """The default sink is the HDA card's, in stereo, with an active Route."""
+    problems = hda_sink_problems(reading["sink"])
+    if reading["route"] is None:
+        problems.append("the default sink's device has no active output Route")
+    elif len(reading["route"]["volumes"]) != 2 or len(reading["node"]) != 2:
+        problems.append(f"the sink has not two channels: Route {reading['route']['volumes']}, node {reading['node']}")
+    return problems
+
+
+def channel_levels(volumes):
+    """PipeWire's linear channel volumes on the sliders' cubic scale."""
+    return [volume ** (1 / 3) for volume in volumes]
+
+
+def unbalanced(reading):
+    """Both channels sound, one of them clearly quieter."""
+    levels = channel_levels(reading["route"]["volumes"])
+    return 0 < min(levels) <= UNBALANCED_SHARE * max(levels)
+
+
+def balance_problems(before, after):
+    """The shell's slider lowered the loudest channel of the device's Route,
+    kept the left/right ratio, and the sink node agrees with the Route."""
+    problems = balance_sink_problems(after)
+    if problems:
+        return problems
+    old, new = channel_levels(before["route"]["volumes"]), channel_levels(after["route"]["volumes"])
+    if max(old) - max(new) < MOVED:
+        problems.append(f"the Route's loudest channel did not follow the shell's slider down: {old} to {new}")
+    # Each channel's share of the loudest, so that swapped channels differ too.
+    if any(abs(a / max(old) - b / (max(new) or 1)) > SHARE_TOLERANCE for a, b in zip(old, new)):
+        problems.append(f"the channels' ratio changed: Route levels {old} to {new}")
+    node = channel_levels(after["node"])
+    if any(abs(a - b) > SHARE_TOLERANCE for a, b in zip(node, new)):
+        problems.append(f"the sink node's levels {node} disagree with the Route's {new}")
+    return problems
 
 
 # ---- the gates on a live guest ---------------------------------------------
@@ -1180,11 +1265,19 @@ class ShellGates(Gates):
                      f"the shell's output list did not follow the profile to {now}")
             self.frame("sound-profile-shell")
         finally:
-            for _ in range(3):  # the menu, then quick settings
-                if not has(self.dump()["nodes"], SOUND_MENU_BUTTON):
-                    break
-                self.qmp.keys("esc")
-                time.sleep(0.6)
+            self.close_quick_settings(SOUND_MENU_BUTTON)
+
+    def close_quick_settings(self, control):
+        for _ in range(3):  # an open menu, then quick settings
+            if not has(self.dump()["nodes"], control):
+                break
+            self.qmp.keys("esc")
+            time.sleep(0.6)
+
+    def open_sound_settings(self):
+        self.guest("gates-profile", "settings", self.key, timeout=60)
+        self.wait(lambda v: any(w["id"] == v["scene"]["focused"] and w.get("app_id") == SETTINGS_APP_ID
+                                for w in v["scene"]["windows"]), 30, "Settings never took the focus")
 
     def sound_profile(self):
         self.idle_desktop()
@@ -1196,9 +1289,7 @@ class ShellGates(Gates):
             self.qmp.cmd("device_add", **PROFILE_CARD)
             plugged = True
             start = evidence["start"] = self.guest("gates-profile", "attach", self.key, timeout=90)
-            self.guest("gates-profile", "settings", self.key, timeout=60)
-            self.wait(lambda v: any(w["id"] == v["scene"]["focused"] and w.get("app_id") == SETTINGS_APP_ID
-                                    for w in v["scene"]["windows"]), 30, "Settings never took the focus")
+            self.open_sound_settings()
             chosen = self.choose_configuration(start["card"])
             deadline = time.monotonic() + 20
             while True:
@@ -1223,6 +1314,93 @@ class ShellGates(Gates):
                 evidence["released"] = self.guest("gates-profile", "release", self.key, timeout=60)
             finally:
                 self.save("sound-profile.json", evidence)
+
+    # ---- V-SOUND-BALANCE --------------------------------------------------
+    def balance(self, action):
+        return self.guest("gates-balance", action, self.key, timeout=60)
+
+    def balance_when(self, problems_of, timeout):
+        """The first reading without problems, or a failure naming them."""
+        deadline = time.monotonic() + timeout
+        while True:
+            now = self.balance("read")
+            problems = problems_of(now)
+            if not problems:
+                return now
+            if time.monotonic() > deadline:
+                raise GateError("; ".join(problems))
+            time.sleep(0.5)
+
+    def set_settings_balance(self):
+        """Move stock Settings' Balance slider off centre by keys alone."""
+        for _ in range(60):
+            if any(n["role"] == "slider" and n["name"] == "Balance" and n["focused"] for n in self.settings_tree()):
+                break
+            self.qmp.keys("tab")
+            time.sleep(0.2)
+        else:
+            raise GateError("Tab never focused Settings' Balance slider")
+        for _ in range(40):
+            self.qmp.keys("right")
+            time.sleep(0.5)
+            now = self.balance("read")
+            if not balance_sink_problems(now) and unbalanced(now):
+                break
+        else:
+            raise GateError(f"Settings' Balance slider never unbalanced the card's Route: {now['route']}")
+        self.frame("sound-balance-settings")
+
+    def sound_balance(self):
+        evidence = {}
+        try:
+            return self.balance_kept(evidence)
+        except Exception as error:
+            evidence["failure"] = f"{type(error).__name__}: {error}"  # even if the cleanup fails too
+            raise
+        finally:
+            try:
+                self.close_quick_settings(VOLUME_SLIDER)
+            finally:
+                try:
+                    evidence["released"] = self.balance("release")
+                finally:
+                    self.save("sound-balance.json", evidence)
+
+    def balance_kept(self, evidence):
+        self.idle_desktop()
+        # The default output returns to the HDA card once V-SOUND-PROFILE's is unplugged.
+        evidence["initial"] = self.balance_when(balance_sink_problems, 15)
+        evidence["start"] = self.balance("start")
+        self.open_sound_settings()
+        self.set_settings_balance()
+        evidence["settings_closed"] = self.balance("close")
+        self.wait(lambda v: not any(w.get("app_id") == SETTINGS_APP_ID for w in v["scene"]["windows"]), 15,
+                  "Settings' window stayed after it exited")
+        before = evidence["balanced"] = self.balance("read")
+        if balance_sink_problems(before) or not unbalanced(before):
+            raise GateError(f"the balance set in Settings did not stay: {before['route']}")
+
+        def volume(node):
+            return node.get("role") == "slider" and node.get("name") == VOLUME_SLIDER
+        self.qmp.keys("meta_l", "s")
+        self.see(lambda n: any(map(volume, n)), "quick settings showed no volume slider")
+        self.focus_node(volume, [(("tab",), 40), (("shift", "tab"), 40)],
+                        "the keyboard never reached the shell's volume slider")
+        for _ in range(SHELL_STEPS):
+            self.qmp.keys("left")
+            time.sleep(0.2)
+        evidence["moved"] = self.balance_when(lambda now: balance_problems(before, now), 15)
+        self.frame("sound-balance-shell")
+        self.close_quick_settings(VOLUME_SLIDER)
+        # Again once the last key's write has landed.
+        after = evidence["final"] = self.balance("read")
+        problems = balance_problems(before, after)
+        if problems:
+            raise GateError("; ".join(problems))
+        return (f"with the balance set by keys in stock Settings, the shell's volume slider moved "
+                f"{after['sink']['defaults'][0]}'s Route {after['route']['index']} from "
+                f"{before['route']['volumes']} to {after['route']['volumes']}: the ratio held within "
+                f"{SHARE_TOLERANCE} and the sink node agrees (shell-gates/sound-balance.json)")
 
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
@@ -1442,6 +1620,87 @@ class ShellGates(Gates):
                 "client, the left and top screen edges show the tile preview and tile or maximize on drop, and leaving "
                 "the edge cancels it (shell-gates/move-resize.json)")
 
+    # ---- V-ACCENT-COLOR ---------------------------------------------------
+    def accent_color(self):
+        """The maximized bystander leaves no desktop to compare with, so the
+        main window is carried to the empty workspace after it and back."""
+        original = self.guest("gates-appearance", "get")["accent-color"]
+        value = self.focus_main()
+        _, window = self.main(value)
+        ident, rect, home = window["id"], window["rect"], value["scene"]["active_workspace"]
+        spaces = list(value["scene"]["workspaces"] or [])
+        left, _ = half_rects(work_area(value["scene"]))
+        origin = (rect[0] + 30, rect[1] + 22)
+        evidence = {"original": original}
+
+        def previewed(v):
+            return (v["scene"].get("tile_preview") or {}).get("rect") == left
+
+        def recolour(name, label, blue):
+            self.set_appearance(accent_color=name)
+            deadline = time.monotonic() + REPAINT_SECONDS
+            while True:
+                seen = evidence[label] = self.pixels(f"accent-{label}", evidence["points"])
+                problems = accent_desktop_problems(blue["desktop"], seen["desktop"])
+                if problems:
+                    raise GateError("; ".join(problems))
+                problems = accent_preview_problems(name, blue["preview"], seen["preview"])
+                if not problems:
+                    return
+                if time.monotonic() >= deadline:
+                    raise GateError("; ".join(problems))
+                time.sleep(0.3)
+
+        def held():
+            try:
+                self.wait(previewed, 5, f"no tile preview {left}")
+                time.sleep(1)  # the preview eases in over 200 ms
+                evidence["points"] = accent_points(self.state()["scene"], left)
+                blue = evidence["blue"] = self.pixels("accent-blue", evidence["points"])
+                recolour("red", "red", blue)
+                recolour("blue", "blue-again", blue)
+                if not previewed(self.state()):
+                    raise GateError("the tile preview went while the accent changed")
+            finally:
+                # Off the edge again, so that the drop tiles nothing.
+                self.move(*origin)
+                time.sleep(0.5)
+        try:
+            self.set_appearance(accent_color="blue")
+            self.qmp.keys("meta_l", "shift", "pgdn")
+            self.wait(lambda v: v["scene"]["active_workspace"] == home + 1 and v["scene"]["focused"] == ident
+                      and self.main(v)[1].get("workspace") == home + 1, 10,
+                      f"Super+Shift+PageDown did not carry the main window to workspace {home + 1}")
+            self.popup_gone()
+            time.sleep(1)  # the switch's slide
+            self.drag(origin, (1, origin[1] + 40), during=held)
+        finally:
+            self.save("accent-color.json", evidence)
+            self.unwind(lambda: self.button(False), lambda: self.set_appearance(accent_color=original),
+                        lambda: self.return_window(ident, rect), lambda: self.put_back(ident, home))
+        self.wait(lambda v: v["scene"]["active_workspace"] == home and list(v["scene"]["workspaces"] or []) == spaces
+                  and self.main(v)[1].get("workspace") == home and near(self.main(v)[1]["rect"], rect), 10,
+                  f"the main window did not end at {rect} on workspace {home}")
+        return ("accent-color recolours the tile preview of a held left-edge drag from blue to red and back live on "
+                "the installed framebuffer; the desktop beside it does not change (shell-gates/accent-*.png, "
+                "accent-color.json)")
+
+    def return_window(self, ident, rect):
+        """The focused window back at `rect`: Super+Down out of a tile, then a
+        Super+drag, which moves a window by exactly the pointer's travel."""
+        current = window_of(self.state()["scene"], ident)["rect"]
+        if near(current, rect):
+            return
+        if not near(current[2:], rect[2:]):
+            self.qmp.keys("meta_l", "down")
+            time.sleep(1.0)
+            current = window_of(self.state()["scene"], ident)["rect"]
+        # A point on screen both before and after the move.
+        start = [max(low + 60, min(centre, high - 60)) for centre, low, high in (
+            (current[0] + current[2] // 2, max(0, current[0]), min(WIDTH, current[0] + current[2])),
+            (current[1] + current[3] // 2, max(0, current[1]), min(HEIGHT, current[1] + current[3])))]
+        self.drag(start, (start[0] + rect[0] - current[0], start[1] + rect[1] - current[1]), keys=("meta_l",))
+
     # ---- V-OVERVIEW-FOCUS -------------------------------------------------
     def overview_focus(self):
         problems = []
@@ -1618,15 +1877,21 @@ class ShellGates(Gates):
 
 
 def _report(name, passed, detail, save):
-    """One job-log line and the result file; never a lane record."""
+    """One job-log line, the result file and VERDICTS; never a lane record."""
     detail = detail if isinstance(detail, str) else json.dumps(detail, default=str)
     detail = detail[:900]
     try:
         save({"gate": name, "report_only": True, "passed": passed, "detail": detail})
     except (OSError, ValueError, TypeError) as error:
         detail = f"{detail} (result file not written: {error})"[:900]
+    VERDICTS[name] = (passed, detail)
     print(f"{name} (report-only): {'PASS' if passed else 'FAIL'} {detail}", flush=True)
     return passed
+
+
+def report_only_verdicts():
+    """(gate, passed, detail) of every report-only gate, one that never ran included."""
+    return [(gate, *VERDICTS.get(gate, (False, "not reached"))) for gate in REPORT_ONLY_GATES]
 
 
 def _report_only(self, name, filename, body):
@@ -1684,7 +1949,7 @@ ShellGates.report_only = _report_only
 
 
 def run(qmp, agent, out, record, read_ppm):
-    """All ten gates; each records pass or fail on its own. Raises only when
+    """Every gate; each records pass or fail on its own. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
     window baseline changed."""
     gates = ShellGates(qmp, agent, out, record, read_ppm)
@@ -1704,10 +1969,12 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-TILING-KEYS", gates.tiling)
         gates.gate("V-WORKSPACE-KEYS", gates.workspaces)
         gates.gate("V-WINDOW-MOVE-RESIZE", gates.move_resize)
+        gates.gate("V-ACCENT-COLOR", gates.accent_color)
         gates.gate("V-OVERVIEW-FOCUS", gates.overview_focus)
         gates.gate("V-OVERVIEW-PICKER", gates.picker)
         gates.gate("V-APP-GRID", gates.app_grid)
         gates.report_only("V-SOUND-PROFILE", "sound-profile-result.json", gates.sound_profile)
+        gates.report_only("V-SOUND-BALANCE", "sound-balance-result.json", gates.sound_balance)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:

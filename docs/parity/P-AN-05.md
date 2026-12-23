@@ -2,14 +2,15 @@
 
 **Behavior:** Workspace switch slide, finger-following swipe, switcher popup fade and Activities dots
 
-**Status:** partial
+**Status:** pass (nested)
 
-**Owner:** —
+**Owner:** Reduced Motion crossfades key switches where GNOME 51 slides, deliberately, under the shared motion policy ([#523](https://github.com/tuna-os/tuna-desktop/issues/523)), owner: compositor; installed-image evidence ([#1072](https://github.com/tuna-os/tuna-desktop/issues/1072)) and physical touchpad/GPU hardware ([#1049](https://github.com/tuna-os/tuna-desktop/issues/1049)) remain missing, so the row is nested only
 
 **Tests:**
 
 - proof:G-WORKSPACE-SLIDE
 - proof:G-WORKSPACE-SLIDE-GNOME51
+- proof:G-SWIPE-GNOME51
 - proof:G-WS-POPUP-CLOCK
 - proof:G-WS-POPUP-POLICY
 - proof:G-WS-DOTS-CLOCK
@@ -28,6 +29,7 @@
 - cargo:prepends_only_for_left_on_first_dynamic_workspace
 - cargo:a_key_switch_slides_both_workspaces_for_250_ms
 - cargo:a_key_switch_matches_the_gnome_51_capture
+- cargo:a_swipe_matches_the_gnome_51_capture
 - cargo:each_output_slides_by_its_own_width_plus_spacing
 - cargo:fade_placement_ignores_the_output_width
 - cargo:output_of_follows_overlap_and_defaults_to_primary
@@ -39,6 +41,7 @@
 - cargo:a_swipe_cannot_drag_past_the_last_workspace
 - cargo:swipe_bounds_follow_gnomes_get_bounds
 - cargo:a_held_swipe_slides_under_every_motion_policy
+- cargo:motion_off_switches_instantly_and_fade_crossfades_in_place
 - cargo:swipe_phases_tell_the_dots_where_the_strip_is
 - cargo:workspace_progress_follows_seat_touch_mode_and_is_bounded
 - cargo:the_pill_fades_over_100_ms_ease_out_quad
@@ -70,5 +73,5 @@ With `workspaces-only-on-primary` false, each monitor slides its own windows by 
 `workspace_slide.in_flight.per_output` reports each output's slide distance (0 for secondary outputs under primary-only), and D-WORKSPACE-SLIDE-EVERY flips both CRTCs through a key switch with a client on each, checks each output's reported distance and that the popup stays on the primary.
 Shift+Super+Page_Up on the first workspace prepends a workspace under dynamic workspaces only, moves the window onto it and follows (windowManager.js:1824-1829 at 51.0; fixed workspaces keep the no-op; GNOME's once-per-popup guard is not mirrored).
 The key switch's slide positions are paired with a gnome-shell 51.2 capture at 0/31/62/125/188/250 ms (`tests/gnome-reference/workspace-motion-reference.json`, recorded by `.github/workflows/gnome-motion-reference.yml`): progress within 0.001 and the drawn offset within 2 px in cargo, and G-WORKSPACE-SLIDE-GNOME51 steps the running session's frozen clock through 31/62/125/188 ms and the settled 250 ms; positions and timing only, neither pixels nor the popup's fade.
-Remains: the paired held and released swipe gate (the capture is scripted in `tests/gnome-reference/workspace-swipe.js`; no reference is committed yet);
-Reduced Motion crossfades key switches (#523) where GNOME 51 slides ([#497](https://github.com/tuna-os/tuna-desktop/issues/497), [#596](https://github.com/tuna-os/tuna-desktop/issues/596))
+A slow sideways swipe and a sideways flick are paired with GNOME 51 too (the two horizontal cases of `tests/gnome-reference/swipe-motion-reference.json`, shared with P-IN-02): G-SWIPE-GNOME51 replays them through the nested session's gesture handler and `a_swipe_matches_the_gnome_51_capture` through the trackers, requiring the held positions within 0.001 of a workspace, the same release target and the release duration within 1 ms, and in cargo the strip's offset within 1 px; the input is synthetic events, not a physical touchpad, and pixels are not compared.
+The release's part-way positions are checked in cargo against GNOME's measured key-switch curve applied to the captured release target and duration, within 0.005 of a workspace; GNOME's release itself was not sampled part way, and `tests/gnome-reference/workspace-swipe.js` can record that directly as optional confirmation.

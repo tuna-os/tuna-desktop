@@ -122,9 +122,9 @@ impl Extension {
         self.granted.contains(&cap)
     }
 
-    /// Whether the shell draws the API 1 addition `feature`, such as
-    /// [`FEATURE_MENU_ITEM_KINDS`](crate::protocol::FEATURE_MENU_ITEM_KINDS).
-    pub fn has_feature(&self, feature: &str) -> bool {
+    /// Whether the shell says it implements the API 1 addition `feature`,
+    /// one of [`FEATURES`](crate::protocol::FEATURES).
+    pub fn supports(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
     }
 
@@ -215,7 +215,7 @@ mod tests {
     use super::*;
     use crate::broker::{Outcome, Session};
     use crate::manifest::Manifest;
-    use crate::protocol::{FrameReader, FEATURE_MENU_ITEM_KINDS};
+    use crate::protocol::{FrameReader, FEATURE_MENU_ITEM_KINDS, FEATURE_NOTIFICATION_ACTIONS};
     use std::collections::BTreeSet;
     use std::path::Path;
 
@@ -253,8 +253,9 @@ mod tests {
         let mut ext = Extension::over(ext, "org.example.Sdk").unwrap();
         assert!(ext.granted(Capability::AddIndicator));
         assert!(!ext.granted(Capability::SendNotification));
-        assert!(ext.has_feature(FEATURE_MENU_ITEM_KINDS));
-        assert!(!ext.has_feature("window-borders"));
+        assert!(ext.supports(FEATURE_MENU_ITEM_KINDS));
+        assert!(ext.supports(FEATURE_NOTIFICATION_ACTIONS));
+        assert!(!ext.supports("window-borders"));
         ext.send(&Request::SetIndicator {
             key: "cell".into(),
             icon: "face-smile-symbolic".into(),

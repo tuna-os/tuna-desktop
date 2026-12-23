@@ -77,6 +77,7 @@ reads the clipboard.
 | `set-clipboard` | Menu rows that, when the user chooses one, put the row's `copy` text on the clipboard. Write only, and only on that choice |
 | `supersede-tray-items` | Hide the StatusNotifier tray items named in the manifest while the extension runs |
 | `decorate-shell` | Add a tone and a badge to an allowlisted shell-owned control (see [Decorating shell controls](#decorating-shell-controls)) |
+| `read-system-status` | Subscribe to read-only facts about the system: a pending restart and the uptime (see [System status](#system-status)) |
 
 A request for a capability the manifest never declared is a protocol
 violation and closes the connection. A request for a declared capability
@@ -87,7 +88,8 @@ that has been revoked is refused, and the extension keeps running.
 Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 64 KiB (`crates/extension/src/protocol.rs`). The first request must be
 `hello` with `api` 1 and the manifest's `id`. The shell answers
-`welcome` with the capabilities granted now.
+`welcome` with the capabilities granted now and the
+[features](#features) it implements.
 
 | Extension to shell | Needs |
 |---|---|
@@ -96,16 +98,18 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `set-panel-menu {key, icon, label, tooltip, items, placement}` | `add-panel-menu` |
 | `set-toggle {key, title, subtitle, icon, active, menu_title, items}` | `add-quick-settings-toggle` |
 | `set-decoration {key, anchor, tone, badge}` | `decorate-shell` |
+| `subscribe {topic}`, `unsubscribe {topic}` | `read-system-status` |
 | `remove {key}` | none |
 | `notify {title, body, icon, id, actions}` | `send-notification` |
 | `pong {serial}` | none |
 
 | Shell to extension | When |
 |---|---|
-| `welcome {api, granted, features}` | after hello; `features` names the API 1 additions this shell draws (`menu-item-kinds`), and an older shell sends none |
+| `welcome {api, granted, features}` | after hello; `features` names the API 1 additions this shell implements ([Features](#features)), and an older shell sends none |
 | `activate {key, active}` | an indicator or menu button was pressed, or a toggle switched (`active` is the requested state) |
 | `menu-item {key, item, value}` | a menu row was chosen; only rows the extension drew are ever reported. `value` comes only from a slider |
 | `notification-action {id, action}` | a button on a notification the extension sent was pressed; only actions it sent on that `id` are reported, and a dismissal reports nothing |
+| `status {topic, value}` | once after `subscribe`, and again when the value changes |
 | `ping {serial}` | heartbeat, every 5 s |
 | `denied {request, reason}` | a request was refused; the extension keeps running |
 | `shutdown` | the extension is being turned off |
@@ -163,6 +167,31 @@ tooltip, as in GNOME: its label, or else its tooltip, is its accessible
 name. An area the shell doesn't know becomes `panel`, and so does every
 area on a shell that predates `area`.
 
+#### Features
+
+API 1 only grows, and a shell ignores a field it does not know. So
+`welcome` lists one stable name per addition the shell implements, and an
+extension picks a fallback when a name is missing
+(`Extension::supports(name)` in the Rust SDK). Shells from before the list
+send none, even for additions they have.
+
+| Feature | Covers | Added in |
+|---|---|---|
+| `menu-item-detail` | `detail` and `detail_icon` on menu rows | #1552 |
+| `panel-menu-placement` | `placement` on `set-panel-menu` | #1678 |
+| `indicator-area` | `area` on `set-indicator` | #1780 |
+| `notification-actions` | `id` and `actions` on `notify`, and the `notification-action` event | #1951 |
+| `menu-controls` | The row kinds `submenu`, `slider`, `segment` and `gauge`, `parent` and `value` on rows, and `value` on the `menu-item` event | #2048 |
+| `menu-item-copy` | `copy` on menu rows | #2048 |
+| `menu-item-show-applications` | `show_applications` on menu rows | #2048 |
+| `decorations` | `set-decoration` | #2048 |
+| `menu-item-kinds` | The row kinds `switch` and `progress`, and `subtitle` and `fraction` on rows | #2380 |
+| `system-status` | `subscribe` and `unsubscribe`, and the `status` event ([System status](#system-status)) | #2485 |
+
+A new addition appends its name to `FEATURES` in
+`crates/extension/src/protocol.rs` and its row here; a unit test compares
+the two.
+
 ### Icons
 
 Icon names resolve in the user's icon theme first. An extension can
@@ -211,13 +240,13 @@ notification.
 
 `MenuItem::switch(id, label, on)`, `MenuItem::progress(id, label, fraction)`
 and `with_subtitle(text)` build the `menu-item-kinds` rows, and
-`Extension::has_feature` says whether the shell draws them:
+`Extension::supports` says whether the shell draws them:
 
 ```rust
 use tuna_extension::protocol::{MenuItem, FEATURE_MENU_ITEM_KINDS};
 
 let mut items = vec![MenuItem::action("open", "Open").with_subtitle("In a window")];
-if ext.has_feature(FEATURE_MENU_ITEM_KINDS) {
+if ext.supports(FEATURE_MENU_ITEM_KINDS) {
     items.push(MenuItem::switch("share", "Share", sharing));
     // `None` while the size is unknown.
     items.push(MenuItem::progress("copy", "Copying", Some(0.4)).with_subtitle("2 of 5"));
@@ -249,6 +278,15 @@ tuna-extensions dev ./org.example.Hello.toml
 The shell runs it for as long as the command is open. Rebuild the executable
 in place (an atomic rename over it works too) and the shell restarts that
 extension. The command streams the extension's raw stderr to your terminal.
+Each time the extension says hello, the shell adds its API version, the
+capabilities it granted and its [features](#features) to the same stream:
+
+```text
+tuna-shell-gtk: org.example.Hello started with extension API 1
+tuna-shell-gtk: capabilities: add-indicator
+tuna-shell-gtk: features: menu-item-detail, panel-menu-placement, …
+```
+
 If the extension crashes, the shell waits for the next rebuild instead of
 retrying automatically or spending the installed extension crash budget.
 Press Ctrl+C to stop the extension and remove its contributions and its
@@ -340,6 +378,20 @@ extension's 1.5 s window quarantines that extension for the session, and
 a crash that GTK defers past the window names nothing; the second crash
 then turns on safe mode.
 
+### Extensions that outlive the shell (opt-in)
+
+By default the shell runs every extension, so a shell restart restarts
+them all. With `TUNA_EXTENSION_BROKER=1` in the session's environment the
+compositor runs `tuna-extension-broker` beside the shell and the broker
+runs them instead ([ADR 0014](adr/0014-extension-broker-process.md)):
+after a shell crash the extensions keep running and the new shell draws
+what they show. While the broker is away their items stay in place,
+insensitive; when its restart budget is spent they go, and the Extensions
+window lists them as failed. The crash guard above still applies. This is
+a prototype: Restart for one extension, `tuna-extensions dev`, the reason
+an extension failed and picking up a replaced executable do not work in
+this mode yet.
+
 ### Process environment
 
 The shell rebuilds the environment from an allowlist: home, locale,
@@ -419,12 +471,14 @@ confined ([below](#in-tree-extensions)):
 - **cgroup scope:** after spawning, the shell moves the extension into a
   transient user scope `app-tuna-ext-<escaped id>-<pid>.scope` in
   `app.slice` (`StartTransientUnit`, as for apps), limited to 512 MiB
-  (`MemoryMax`), 256 tasks (`TasksMax`) and one CPU (`CPUQuotaPerSecUSec`).
+  (`MemoryMax`) with no swap (`MemorySwapMax`), 256 tasks (`TasksMax`) and
+  one CPU (`CPUQuotaPerSecUSec`). The kernel kills an extension that
+  exceeds the memory limit, which counts as one failure
+  (`scripts/tuna-extension-memory-proof`).
   It applies only when the shell runs in `session.slice`; otherwise, or
   when the user manager or bus is unavailable, it is logged and the
   extension keeps running in the direct spawn. The 2 GiB address-space
-  limit stays. The memory-hog acceptance test is not automated yet: CI has
-  no systemd user manager.
+  limit stays.
 
 Needs beyond the default are declared in the manifest. The keys are
 append-only and unknown keys are still refused:
@@ -445,7 +499,7 @@ programs outside the sandbox.
 
 | Extension | Sandbox | Why |
 |---|---|---|
-| Power Status | confined, nothing declared | It checks restart markers for existence, reads `/proc/uptime` and calls the session manager over D-Bus |
+| Power Status | confined, nothing declared | It checks restart markers for existence and age, reads `/proc/uptime` and calls the session manager over D-Bus |
 | Syncthing | confined: dconf and `127.0.0.1:8384` | It reads its settings and the health endpoint; `systemctl --user` uses Unix sockets. A `port` setting other than 8384 also needs that port in the manifest's `net-connect`, or the tile shows Error |
 | Valent | confined: dconf | It reads its settings and drives Valent over D-Bus; icons and desktop files are only checked for existence |
 | BudsLink | confined: dconf | It reads its settings and reaches BlueZ and the BudsLink app over D-Bus; icons are looked up under `/usr/share/icons` |
@@ -489,6 +543,56 @@ more. `set-decoration {key, anchor, tone, badge}` marks `anchor`; `remove
 Code: `crates/extension/src/decoration.rs` (allowlist, tones, badges,
 ownership), `crates/extension/src/broker.rs` (validation),
 `crates/shell-gtk/src/extensions/mod.rs` (rendering).
+
+### System status
+
+An extension that reacts to the system's state subscribes to a topic
+instead of reading files, running programs and polling, which its
+[sandbox](#sandbox) may deny. It needs `read-system-status`. `subscribe
+{topic}` is answered with a `status {topic, value}` event, and another one
+follows each change until `unsubscribe`. Subscribing again sends the value
+again.
+
+| Topic | Value | Sent again |
+|---|---|---|
+| `restart-pending` | `{pending, since, source}` | When any of them changes, seen within about 5 s (`bootc`: 5 minutes) |
+| `uptime` | `{seconds}` since boot | Hourly |
+
+- `pending` says whether an update waits for a restart. When it is false,
+  the other two are left out.
+- `source` is what says so, the first of:
+  - `ostree`: `/run/ostree/staged-deployment`;
+  - `composefs`: `/run/composefs/staged-deployment`;
+  - `reboot-required`: `/run/reboot-required` or `/var/run/reboot-required`;
+  - `bootc`: a staged deployment in `bootc status`, which the shell runs
+    only while it finds none of those files. bootc may refuse to answer
+    an ordinary user, which counts as nothing staged.
+- `since` is when the update was staged, in Unix seconds: the file's
+  modification time. It is left out when unknown, as with `bootc`, which
+  reports when the image was built and not when it was staged.
+- The first `restart-pending` waits for bootc's first answer, so an
+  extension is never told `false` before the shell knows.
+- An unknown topic is refused with `denied`, and the extension keeps
+  running, so an extension can probe for a topic. The feature name
+  `system-status` in `welcome` says that the shell has topics at all.
+- With no subscriber the shell reads nothing.
+
+```rust
+use tuna_extension::protocol::{Event, Request};
+use tuna_extension::system_status::{RestartPending, Topic};
+
+ext.send(&Request::Subscribe { topic: Topic::RestartPending.as_str().into() })?;
+while let Some(event) = ext.next_event()? {
+    if let Event::Status { value, .. } = event {
+        let restart: RestartPending = serde_json::from_value(value)?;
+        eprintln!("pending {} since {:?}", restart.pending, restart.since);
+    }
+}
+```
+
+What each topic reveals is in the
+[security model](security-model.md#system-status-topics); a new topic
+needs an entry there. Code: `crates/extension/src/system_status.rs`.
 
 ### Superseding tray items
 
@@ -688,6 +792,10 @@ Each page lists only keys the port reads.
     dbus-talk reaches only declared services"): only declared names
     answer, the real bus socket is closed (Landlock ABI 9), and the proxy
     ends with its extension.
+- System status: `crates/extension/src/system_status.rs` (each source and
+  none under fixture roots), the broker tests (grant, unknown topic) and
+  proof `G-SYSTEM-STATUS` (a fixture marker appears in a nested session and
+  the sample extension receives `restart-pending` with `since`).
 - `cargo test -p tuna-shell-gtk extensions:: tray::`: the lifecycle
   (enable, disable, crash loop, notice, manual restart, stale
   connections) and tray superseding on hide, restore, crash and revoke.

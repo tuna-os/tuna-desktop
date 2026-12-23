@@ -86,6 +86,92 @@ class GraphTests(unittest.TestCase):
         self.assertIsNone(sound.node_state([playing], 'radio'))
 
 
+SURROUND = ('FL', 'FR', 'FC', 'LFE', 'RL', 'RR')
+
+
+def surround(volumes, positions=SURROUND):
+    """A graph whose one sink has these channels."""
+    sink = node('surround', volumes)
+    if positions is not None:
+        sink['info']['params']['Props'][0]['channelMap'] = list(positions)
+    return [sink]
+
+
+class ChannelTests(unittest.TestCase):
+    LEVEL = dict.fromkeys(SURROUND, .216)
+
+    def test_volumes_are_paired_with_the_nodes_own_map(self):
+        volumes = [.1, .2, .3, .4, .5, .6]
+        self.assertEqual(sound.channels(surround(volumes), 'surround'), dict(zip(SURROUND, volumes)))
+        self.assertEqual(sound.channels(surround(volumes, SURROUND[::-1]), 'surround')['LFE'], .3)
+        self.assertIsNone(sound.channels(surround(volumes), 'vanished'))
+
+    def test_a_missing_or_mismatched_map_is_refused(self):
+        for positions in (None, (), SURROUND[:2], (*SURROUND[:5], 'FL')):
+            with self.subTest(positions), self.assertRaisesRegex(ValueError, 'surround maps'):
+                sound.channels(surround([.216] * 6, positions), 'surround')
+        with self.assertRaisesRegex(ValueError, 'no channel volumes'):
+            sound.channels(surround([]), 'surround')
+
+    def test_only_the_channels_that_moved_are_changed(self):
+        self.assertEqual(sound.changed_channels(self.LEVEL, {**self.LEVEL, 'LFE': .2161}, 1e-3), set())
+        self.assertEqual(sound.changed_channels(self.LEVEL, {**self.LEVEL, 'LFE': .064}, 1e-3), {'LFE'})
+        front = dict.fromkeys(('FL', 'FR', 'FC'), .074)
+        self.assertEqual(sound.changed_channels(self.LEVEL, {**self.LEVEL, **front}, 1e-3), {'FL', 'FR', 'FC'})
+
+    def test_a_wrong_channel_that_moved_shows(self):
+        moved = {**self.LEVEL, 'LFE': .064, 'RL': .3}
+        self.assertEqual(sound.changed_channels(self.LEVEL, moved, 1e-3), {'LFE', 'RL'})
+
+    def test_another_channel_layout_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'channels changed'):
+            sound.changed_channels(self.LEVEL, {'FL': .216, 'FR': .216}, 1e-3)
+
+
+def alert(identifier, event, volumes=None, state='suspended', role='Notification'):
+    return {'id': identifier, 'type': 'PipeWire:Interface:Node',
+            'info': {'state': state, 'props': {'node.name': 'player', 'media.role': role, 'event.id': event},
+                     'params': {'Props': [{'channelVolumes': volumes}] if volumes else []}}}
+
+
+def monitored(*updates):
+    return '\n'.join(json.dumps(update, indent=2) for update in updates)
+
+
+class PlayedAlertTests(unittest.TestCase):
+    def test_updates_are_consecutive_arrays_without_a_partial_last_one(self):
+        text = monitored(GRAPH, [alert(50, 'bell')])
+        self.assertEqual(sound.monitor_updates(text), [GRAPH, [alert(50, 'bell')]])
+        self.assertEqual(sound.monitor_updates(text[:-4]), [GRAPH])
+        self.assertEqual(sound.monitor_updates(''), [])
+
+    def test_an_alert_is_its_last_level_once_it_has_played_and_gone(self):
+        gone = {'id': 50, 'info': None}
+        updates = [GRAPH, [alert(50, 'bell')], [alert(50, 'bell', [1.0])], [alert(50, 'bell', [.064])],
+                   [alert(50, 'bell', [.064], 'running')]]
+        self.assertEqual(sound.played_alerts(updates, 'bell'), [])
+        self.assertEqual(sound.played_alerts(updates + [[gone]], 'bell'), [[.064]])
+        self.assertEqual(sound.played_alerts(updates + [[gone]], 'message'), [])
+        # The identifier is free again: a later stream is another alert.
+        again = [[alert(50, 'bell', [.5], 'running')], [gone]]
+        self.assertEqual(sound.played_alerts(updates + [[gone]] + again, 'bell'), [[.064], [.5]])
+
+    def test_an_alert_that_never_ran_or_has_another_role_does_not_count(self):
+        gone = {'id': 50, 'info': None}
+        self.assertEqual(sound.played_alerts([[alert(50, 'bell', [1.0])], [gone]], 'bell'), [])
+        self.assertEqual(sound.played_alerts([[alert(50, 'bell', [1.0], 'running', 'Music')], [gone]], 'bell'), [])
+        with self.assertRaisesRegex(ValueError, 'no channel volumes'):
+            sound.played_alerts([[alert(50, 'bell', None, 'running')], [gone]], 'bell')
+
+    def test_the_stored_level_is_the_system_sounds_entry(self):
+        stored = {'mute': False, 'volumes': [.421875], 'channels': ['MONO']}
+        for value in (stored, json.dumps(stored)):
+            graph = [metadata('default', [entry(sound.SYSTEM_SOUNDS, {'volumes': [1.0]})]),
+                     metadata('route-settings', [entry(sound.SYSTEM_SOUNDS, value)])]
+            self.assertEqual(sound.system_sounds(graph), stored)
+        self.assertIsNone(sound.system_sounds(GRAPH))
+
+
 def record(role, name, ancestors, showing=True):
     return {'role': role, 'name': name, 'ancestors': ancestors, 'showing': showing}
 

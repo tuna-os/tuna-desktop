@@ -62,6 +62,27 @@ The specification has no capability for the image hints, so
 `GetCapabilities` does not list one. `org.gtk.Notifications` senders use the
 notification's `icon` instead.
 
+## Inline reply
+
+As a Tuna addition, beyond GNOME 51, a `Notify` sender can take a typed reply
+in the banner, through the extension KDE Plasma introduced:
+
+- `GetCapabilities` lists `inline-reply`.
+- An action with the key `inline-reply` is drawn as a button with its label
+  ("Reply" when empty). It opens a one-line field in the banner with a Send
+  button. Enter sends; Escape collapses the field. The banner stays while the
+  field is open, and an update (`replaces_id`) keeps what was typed.
+- Sending emits `NotificationReplied(id, text)` with the text as typed, instead
+  of `ActionInvoked`, and dismisses the banner. A notification takes one reply;
+  a blank one is not sent. Like the interface's other signals it is broadcast
+  on the session bus, not addressed to the sender alone.
+
+The lock screen never offers the field, and locking the session discards an
+unsent reply. Date menu cards draw no actions, so they take no reply either.
+KDE's `x-kde-reply-*` hints are not read. `org.gtk.Notifications`, and so the
+portal's `im.reply-with-text` button purpose, has no inline reply yet
+([#1981](https://github.com/tuna-os/tuna-desktop/issues/1981)).
+
 ## Conversations
 
 The date menu groups notifications per app, as GNOME 51 does. As a Tuna

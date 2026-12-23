@@ -21,12 +21,45 @@ use crate::limits::MAX_FRAME;
 #[cfg(doc)]
 use crate::API_VERSION;
 
-/// [`Event::Welcome`]'s name for [`MenuItem::subtitle`],
-/// [`MenuItemKind::Switch`] and [`MenuItemKind::Progress`].
+/// [`MenuItem::detail`] and [`MenuItem::detail_icon`].
+pub const FEATURE_MENU_ITEM_DETAIL: &str = "menu-item-detail";
+/// `placement` on [`Request::SetPanelMenu`].
+pub const FEATURE_PANEL_MENU_PLACEMENT: &str = "panel-menu-placement";
+/// `area` on [`Request::SetIndicator`].
+pub const FEATURE_INDICATOR_AREA: &str = "indicator-area";
+/// `id` and `actions` on [`Request::Notify`], and
+/// [`Event::NotificationAction`].
+pub const FEATURE_NOTIFICATION_ACTIONS: &str = "notification-actions";
+/// [`MenuItemKind::Submenu`], `Slider`, `Segment` and `Gauge`, with
+/// [`MenuItem::parent`] and [`MenuItem::value`].
+pub const FEATURE_MENU_CONTROLS: &str = "menu-controls";
+/// [`MenuItem::copy`].
+pub const FEATURE_MENU_ITEM_COPY: &str = "menu-item-copy";
+/// [`MenuItem::show_applications`].
+pub const FEATURE_MENU_ITEM_SHOW_APPLICATIONS: &str = "menu-item-show-applications";
+/// [`Request::SetDecoration`].
+pub const FEATURE_DECORATIONS: &str = "decorations";
+/// [`MenuItem::subtitle`], [`MenuItemKind::Switch`] and
+/// [`MenuItemKind::Progress`].
 pub const FEATURE_MENU_ITEM_KINDS: &str = "menu-item-kinds";
+/// [`Request::Subscribe`], [`Request::Unsubscribe`] and [`Event::Status`].
+pub const FEATURE_SYSTEM_STATUS: &str = "system-status";
 
-/// Every API 1 addition this shell names in [`Event::Welcome`].
-pub const FEATURES: [&str; 1] = [FEATURE_MENU_ITEM_KINDS];
+/// Every API 1 addition this shell names in [`Event::Welcome`], oldest
+/// first. Names are stable: append one per addition, with its row in
+/// docs/extensions.md's features table, and never rename or drop one.
+pub const FEATURES: &[&str] = &[
+    FEATURE_MENU_ITEM_DETAIL,
+    FEATURE_PANEL_MENU_PLACEMENT,
+    FEATURE_INDICATOR_AREA,
+    FEATURE_NOTIFICATION_ACTIONS,
+    FEATURE_MENU_CONTROLS,
+    FEATURE_MENU_ITEM_COPY,
+    FEATURE_MENU_ITEM_SHOW_APPLICATIONS,
+    FEATURE_DECORATIONS,
+    FEATURE_MENU_ITEM_KINDS,
+    FEATURE_SYSTEM_STATUS,
+];
 
 /// One row of a declarative menu.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -347,6 +380,13 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         actions: Vec<NotifyAction>,
     },
+    /// Needs [`Capability::ReadSystemStatus`]. Sends [`Event::Status`]
+    /// for `topic` ([`crate::system_status::Topic`]) once and on every
+    /// change; a topic this shell does not know is refused. Added within
+    /// v1 ([`FEATURE_SYSTEM_STATUS`]).
+    Subscribe { topic: String },
+    /// Needs [`Capability::ReadSystemStatus`]. Ends a subscription.
+    Unsubscribe { topic: String },
     /// The answer to [`Event::Ping`].
     Pong { serial: u64 },
 }
@@ -360,6 +400,9 @@ impl Request {
             Request::SetToggle { .. } => Some(Capability::AddQuickSettingsToggle),
             Request::Notify { .. } => Some(Capability::SendNotification),
             Request::SetDecoration { .. } => Some(Capability::DecorateShell),
+            Request::Subscribe { .. } | Request::Unsubscribe { .. } => {
+                Some(Capability::ReadSystemStatus)
+            }
             Request::Hello { .. } | Request::Remove { .. } | Request::Pong { .. } => None,
         }
     }
@@ -374,6 +417,8 @@ impl Request {
             Request::Remove { .. } => "remove",
             Request::Notify { .. } => "notify",
             Request::SetDecoration { .. } => "set-decoration",
+            Request::Subscribe { .. } => "subscribe",
+            Request::Unsubscribe { .. } => "unsubscribe",
             Request::Pong { .. } => "pong",
         }
     }
@@ -411,6 +456,12 @@ pub enum Event {
     /// actions the extension sent are reported; a dismissal reports
     /// nothing.
     NotificationAction { id: String, action: String },
+    /// A subscribed topic's value: [`crate::system_status::RestartPending`]
+    /// or [`crate::system_status::Uptime`].
+    Status {
+        topic: String,
+        value: serde_json::Value,
+    },
     /// Heartbeat; answer with [`Request::Pong`] (the SDK does).
     Ping { serial: u64 },
     /// A request was refused; the extension keeps running.
@@ -551,7 +602,7 @@ pub fn decode_request(frame: &[u8]) -> Result<Request, DecodeError> {
     serde_json::from_value(value).map_err(|e| DecodeError::Malformed(e.to_string()))
 }
 
-const KNOWN_REQUESTS: [&str; 8] = [
+const KNOWN_REQUESTS: [&str; 10] = [
     "hello",
     "set-indicator",
     "set-panel-menu",
@@ -559,6 +610,8 @@ const KNOWN_REQUESTS: [&str; 8] = [
     "set-decoration",
     "remove",
     "notify",
+    "subscribe",
+    "unsubscribe",
     "pong",
 ];
 
@@ -775,6 +828,35 @@ mod tests {
                 features: vec![],
             }
         );
+    }
+
+    #[test]
+    fn welcome_features_round_trip() {
+        let welcome = Event::Welcome {
+            api: 1,
+            granted: vec![Capability::AddIndicator],
+            features: FEATURES.iter().map(|f| f.to_string()).collect(),
+        };
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &welcome).unwrap();
+        assert_eq!(decode_event(&wire[4..]).unwrap(), welcome);
+    }
+
+    /// Every feature is a unique key with a row in docs/extensions.md.
+    #[test]
+    fn every_feature_is_documented() {
+        let docs = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/extensions.md");
+        let docs = std::fs::read_to_string(docs).unwrap();
+        let table = docs.split("#### Features\n").nth(1).expect("no table");
+        let documented: Vec<&str> = table
+            .lines()
+            .skip_while(|l| !l.starts_with("|---"))
+            .skip(1)
+            .map_while(|l| l.strip_prefix("| `")?.split('`').next())
+            .collect();
+        assert_eq!(documented, FEATURES);
+        let unique: std::collections::BTreeSet<_> = FEATURES.iter().collect();
+        assert_eq!(unique.len(), FEATURES.len());
     }
 
     #[test]

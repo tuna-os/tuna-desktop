@@ -5,7 +5,9 @@
 //! into the shared [`NotificationCenter`]. Banner presses route back
 //! through [`NotificationBus::invoke_action`] and
 //! [`NotificationBus::dismiss_banner`], which report to the sending app
-//! as `ActionInvoked` / `NotificationClosed` signals.
+//! as `ActionInvoked` / `NotificationClosed` signals, and a reply typed
+//! into a banner through [`NotificationBus::reply`] as
+//! `NotificationReplied`.
 //!
 //! The core ([`NotificationCenter`], queueing, paint) is wire-free. This
 //! D-Bus edge mirrors [`WatcherBus`](crate::watcher::WatcherBus): the
@@ -41,6 +43,12 @@ pub const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 /// `NotificationClosed` reason for a notification its app closed with
 /// `CloseNotification` (GNOME's `SOURCE_CLOSED`).
 const CLOSED_BY_CALL: u32 = 3;
+
+/// The action key a sender offers to take a typed reply, and the
+/// capability that says the shell does (KDE Plasma's extension of the
+/// specification, which GNOME lacks). The reply goes back as
+/// `NotificationReplied`.
+pub const INLINE_REPLY: &str = "inline-reply";
 
 /// Pair a freedesktop `actions` list (`[id, label, ...]`) into
 /// invokable actions. A trailing odd entry carries no label and is
@@ -234,10 +242,12 @@ impl Notifications {
     /// `sound-name` or `sound-file`). `x-tuna-thread`, in the
     /// specification's form for vendor capabilities, says that the hint
     /// of that name groups a conversation ([`thread_hint`]).
+    /// [`INLINE_REPLY`] is Tuna's too: GNOME takes no typed reply.
     fn get_capabilities(&self) -> Vec<String> {
         vec![
             "actions".to_owned(),
             "body-markup".to_owned(),
+            INLINE_REPLY.to_owned(),
             "persistence".to_owned(),
             "sound".to_owned(),
             "x-tuna-thread".to_owned(),
@@ -263,6 +273,15 @@ impl Notifications {
         emitter: &SignalEmitter<'_>,
         id: u32,
         action_key: String,
+    ) -> zbus::Result<()>;
+
+    /// A reply was typed into a banner (emitted by
+    /// [`NotificationBus::reply`]).
+    #[zbus(signal)]
+    async fn notification_replied(
+        emitter: &SignalEmitter<'_>,
+        id: u32,
+        text: String,
     ) -> zbus::Result<()>;
 
     /// A banner left the queue (emitted by
@@ -487,6 +506,19 @@ impl NotificationBus {
         })
     }
 
+    /// Send the reply typed for a notification's [`INLINE_REPLY`] action:
+    /// spend the action, which dismisses the banner, then tell the app the
+    /// text. Replay-guarded like [`NotificationBus::invoke_action`], and
+    /// reported as `NotificationReplied` instead of `ActionInvoked`.
+    pub fn reply(&self, id: u32, text: &str) -> Result<(), NotificationError> {
+        self.center
+            .lock()
+            .map_err(|_| NotificationError::UnknownNotification)?
+            .invoke_action(id as u64, INLINE_REPLY)?;
+        self.emit_notification_replied(id, text);
+        Ok(())
+    }
+
     /// Banner dismissal: drop the banner, then tell the app why it
     /// closed (2 dismissed by the user, 1 expired, 3 closed by a
     /// `CloseNotification` call, 4 undefined).
@@ -526,6 +558,24 @@ impl NotificationBus {
             &(id, action.to_owned()),
         )) {
             eprintln!("tuna-shell-host: notification signal ActionInvoked failed: {e}");
+        }
+    }
+
+    /// Broadcast `NotificationReplied` for a typed reply. Same
+    /// log-and-keep-mutation rule as
+    /// [`NotificationBus::emit_action_invoked`]; the text is never logged.
+    fn emit_notification_replied(&self, id: u32, text: &str) {
+        let Some(conn) = self.conn.as_ref() else {
+            return;
+        };
+        if let Err(e) = zbus::block_on(conn.emit_signal(
+            None::<&str>,
+            NOTIFICATIONS_PATH,
+            NOTIFICATIONS_NAME,
+            "NotificationReplied",
+            &(id, text),
+        )) {
+            eprintln!("tuna-shell-host: notification signal NotificationReplied failed: {e}");
         }
     }
 
@@ -575,6 +625,104 @@ mod tests {
         let n = &center.history()[0];
         assert_eq!(n.body_pango(), "<b>Ada</b> &lt;blink&gt;");
         assert_eq!(n.body_text(), "Ada <blink>");
+    }
+
+    /// The capability list, whole: a sender decides what to send by it.
+    #[test]
+    fn capabilities_list_what_a_sender_may_use() {
+        let daemon = Notifications {
+            center: Arc::new(Mutex::new(NotificationCenter::new())),
+            on_change: None,
+            deliver_in: None,
+        };
+        assert_eq!(
+            daemon.get_capabilities(),
+            [
+                "actions",
+                "body-markup",
+                "inline-reply",
+                "persistence",
+                "sound",
+                "x-tuna-thread",
+            ]
+        );
+    }
+
+    /// A typed reply reaches the sender once as `NotificationReplied`,
+    /// with its text as typed, and takes the banner away. Over a
+    /// peer-to-peer connection, so it needs no bus daemon.
+    #[test]
+    fn a_reply_reaches_the_sender_once_as_notification_replied() {
+        use futures_lite::{future, StreamExt};
+
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        let (shell, app) = zbus::block_on(future::try_zip(
+            zbus::connection::Builder::unix_stream(ours)
+                .server(zbus::Guid::generate())
+                .p2p()
+                .build(),
+            zbus::connection::Builder::unix_stream(theirs).p2p().build(),
+        ))
+        .expect("peer connection");
+        let mut signals = zbus::MessageStream::from(&app);
+
+        let center = Arc::new(Mutex::new(NotificationCenter::new()));
+        let mut bus = NotificationBus::new(center.clone());
+        bus.conn = Some(shell);
+        let file = |key: &str| {
+            center.lock().unwrap().deliver(Incoming {
+                app: "Chat".to_owned(),
+                title: "Ada".to_owned(),
+                actions: pair_actions(&[key.to_owned(), "Reply".to_owned()]),
+                ..Default::default()
+            }) as u32
+        };
+        let plain = file("open");
+        let id = file(INLINE_REPLY);
+
+        assert_eq!(
+            bus.reply(plain, "hi"),
+            Err(NotificationError::UnknownAction),
+            "only a notification that offers a reply takes one"
+        );
+        assert_eq!(bus.reply(id, "On my way, 5 min ☕"), Ok(()));
+        let msg = zbus::block_on(signals.next())
+            .expect("a signal arrives")
+            .expect("the signal decodes");
+        assert_eq!(
+            msg.header().member().map(|m| m.as_str()),
+            Some("NotificationReplied")
+        );
+        assert_eq!(
+            msg.header().interface().map(|i| i.as_str()),
+            Some(NOTIFICATIONS_NAME)
+        );
+        let body: (u32, String) = msg.body().deserialize().expect("reply signal body");
+        assert_eq!(body, (id, "On my way, 5 min ☕".to_owned()));
+        assert!(
+            center
+                .lock()
+                .unwrap()
+                .banners()
+                .iter()
+                .all(|n| n.id != id as u64),
+            "a reply dismisses the banner"
+        );
+
+        // Sent twice, it is told once: the next signal is another one's.
+        assert_eq!(
+            bus.reply(id, "again"),
+            Err(NotificationError::ActionReplayed)
+        );
+        bus.dismiss_banner(plain, 2)
+            .expect("the other banner closes");
+        let msg = zbus::block_on(signals.next())
+            .expect("a signal arrives")
+            .expect("the signal decodes");
+        assert_eq!(
+            msg.header().member().map(|m| m.as_str()),
+            Some("NotificationClosed")
+        );
     }
 
     #[test]
@@ -962,6 +1110,7 @@ mod tests {
                 vec![
                     "actions".to_owned(),
                     "body-markup".to_owned(),
+                    "inline-reply".to_owned(),
                     "persistence".to_owned(),
                     "sound".to_owned(),
                     "x-tuna-thread".to_owned()

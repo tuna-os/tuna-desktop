@@ -121,6 +121,7 @@ pub mod edge_resistance;
 pub mod edid;
 #[cfg(feature = "drm")]
 pub mod explicit_sync;
+pub mod extension_broker;
 pub(crate) mod focus_caret;
 pub mod focus_policy;
 mod focus_selection;
@@ -182,6 +183,7 @@ mod performance_trace;
 pub mod pointer_aids;
 mod pointer_grab;
 pub mod popup;
+pub mod popup_focus;
 pub mod power_save;
 pub mod privacy_screen;
 #[cfg(feature = "drm")]
@@ -210,6 +212,7 @@ pub mod startup;
 pub mod state;
 mod state_snapshot;
 pub mod strip_swipe;
+pub mod strip_view;
 pub mod supervise;
 mod suspend;
 pub mod tablet;
@@ -229,6 +232,7 @@ pub mod wallpaper;
 pub mod wellbeing_effects;
 pub mod window_icons;
 pub mod window_lifecycle;
+pub mod window_rules;
 pub mod windows;
 pub(crate) mod wm_preferences;
 pub mod workspace_policy;
@@ -358,6 +362,8 @@ pub struct State {
     /// Set when the last grabbed popup went away, so the manager hands
     /// keyboard focus back to the focused window on its next reconcile.
     pub(crate) popup_refocus: bool,
+    /// Leaves owed to the panel after its menus closed ([`popup_focus`]).
+    panel_leaves: popup_focus::PanelLeaves,
     /// Touch points delivered to a client and still down, by slot: the
     /// `wl_touch.down` serial, its surface and where it touched, so a
     /// header-bar drag begun by touch can start a move (Mutter's
@@ -833,6 +839,7 @@ impl XdgShellHandler for State {
         }
         let target = surface.wl_surface().clone();
         self.popup_grab.push(surface);
+        self.note_popup_grab_layer();
         // A new grab supersedes a pending hand-back from a popup that
         // closed earlier in the same tick (menu to menu on the panel).
         self.popup_refocus = false;
@@ -1244,6 +1251,7 @@ impl SeatHandler for State {
     /// Super+Escape applies again once its surface is focused anew, as
     /// in Mutter (#89).
     fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&wl_surface::WlSurface>) {
+        osk::trace_keyboard_focus(focused);
         if let Some(surface) = focused {
             self.reactivate_inhibitor(surface);
         }
@@ -1411,6 +1419,14 @@ impl State {
         let popup = self.popup_grab.first()?;
         smithay::desktop::find_popup_root_surface(&smithay::desktop::PopupKind::Xdg(popup.clone()))
             .ok()
+    }
+
+    /// Whether a grabbed popup of the layer surface that holds the
+    /// keyboard exclusively is open: a shell menu, such as the dock's
+    /// window previews.
+    pub(crate) fn shell_menu_open(&self) -> bool {
+        self.popup_grab_root()
+            .is_some_and(|root| crate::layer::exclusive_keyboard_layer(self) == Some(root))
     }
 
     /// Whether `surface` is a popup holding (part of) the explicit grab.
@@ -1626,6 +1642,7 @@ impl State {
             popup_grab: Vec::new(),
             lock_focus_surface: None,
             popup_refocus: false,
+            panel_leaves: popup_focus::PanelLeaves::default(),
             touch_presses: std::collections::HashMap::new(),
             held_focus: None,
             window_origins: std::collections::HashMap::new(),

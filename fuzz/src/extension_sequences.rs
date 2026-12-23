@@ -580,7 +580,12 @@ impl Model {
                 assert!(valid_text(&body, MAX_BODY, true));
                 assert!(icon.is_empty() || valid_icon_name(&icon));
             }
-            Ok(Outcome::Nothing | Outcome::Reply(_) | Outcome::Welcome(_)) => {}
+            Ok(
+                Outcome::Nothing
+                | Outcome::Subscribed
+                | Outcome::Reply(_)
+                | Outcome::Welcome(_),
+            ) => {}
             Err(fault) => {
                 let actions = self.registry.failed(id, generation, &fault, self.now);
                 self.apply(actions, 0);
