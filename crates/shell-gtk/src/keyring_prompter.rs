@@ -53,6 +53,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use gtk4 as gtk;
 use gtk4::prelude::*;
@@ -724,7 +725,18 @@ impl Prompter {
     /// prompter can take over; the clients are then told they are done.
     pub fn own(self: &Rc<Self>, conn: &gio::DBusConnection) {
         let (acquired, lost) = (self.clone(), self.clone());
-        let _owner = gio::bus_own_name_on_connection(
+        // GLib calls the lost handler with a NULL connection once the bus
+        // closes (session end), which `bus_own_name_on_connection` unwraps:
+        // the shell panicked at logout. This handler is connected before
+        // GLib's own, so the name is given up before that call.
+        let owner = Arc::new(Mutex::new(None));
+        let closing = owner.clone();
+        conn.connect_closed(move |_, _, _| {
+            if let Some(id) = closing.lock().ok().and_then(|mut id| id.take()) {
+                gio::bus_unown_name(id);
+            }
+        });
+        let id = gio::bus_own_name_on_connection(
             conn,
             BUS_NAME,
             gio::BusNameOwnerFlags::ALLOW_REPLACEMENT | gio::BusNameOwnerFlags::DO_NOT_QUEUE,
@@ -738,6 +750,9 @@ impl Prompter {
                 lost.stop();
             },
         );
+        if let Ok(mut owner) = owner.lock() {
+            *owner = Some(id);
+        };
     }
 
     fn serve(self: &Rc<Self>, conn: &gio::DBusConnection) {
@@ -1983,6 +1998,20 @@ mod bus_tests {
             pump_until("the replacement", || taken.get());
             pump_until("PromptDone", || client.done.get());
             assert!(prompter.registration.borrow().is_none());
+        });
+    }
+
+    /// Session end: the bus goes away under the name. GLib's lost handler
+    /// aborted the shell there (the Marlin VM lane's V-NOPANIC).
+    #[test]
+    fn a_closed_bus_does_not_abort_the_prompter() {
+        in_context(|| {
+            let bus = TestBus::spawn();
+            let seen = Rc::new(Seen::default());
+            let (_prompter, server) = prompter(&bus, &seen);
+            drop(bus);
+            pump_until("the connection to close", || server.is_closed());
+            pump_for(300);
         });
     }
 }

@@ -21,6 +21,7 @@ use gtk4::prelude::*;
 use gtk4::{self as gtk, gio, glib};
 
 use crate::mount_operation::{PasswordDialog, PasswordResponse, QuestionDialog};
+use crate::services::{bus_watch_name, NameWatch, WatchBus};
 
 pub const NAME: &str = "org.gtk.MountOperationHandler";
 pub const PATH: &str = "/org/gtk/MountOperationHandler";
@@ -201,7 +202,7 @@ struct Handler {
     entries: RefCell<Prompts<Entry>>,
     /// A name watch per caller with a prompt open, so its prompts go when
     /// it leaves the bus.
-    watches: RefCell<HashMap<String, gio::WatcherId>>,
+    watches: RefCell<HashMap<String, NameWatch>>,
 }
 
 impl Handler {
@@ -211,18 +212,19 @@ impl Handler {
             return;
         }
         let me = Rc::downgrade(self);
-        let id = gio::bus_watch_name_on_connection(
-            &invocation.connection(),
+        let name = sender.to_owned();
+        let watch = bus_watch_name(
+            WatchBus::Connection(&invocation.connection()),
             sender,
             gio::BusNameWatcherFlags::NONE,
-            |_, _, _| {},
-            move |_, name| {
+            || {},
+            move || {
                 if let Some(me) = me.upgrade() {
-                    me.sender_left(name);
+                    me.sender_left(&name);
                 }
             },
         );
-        self.watches.borrow_mut().insert(sender.to_owned(), id);
+        self.watches.borrow_mut().insert(sender.to_owned(), watch);
     }
 
     /// Stop watching `sender` once it has no prompt open.
@@ -230,9 +232,9 @@ impl Handler {
         if self.entries.borrow().has_sender(sender) {
             return;
         }
-        if let Some(id) = self.watches.borrow_mut().remove(sender) {
+        if let Some(watch) = self.watches.borrow_mut().remove(sender) {
             // Not inside GIO's own callback: unwatch on the next idle.
-            glib::idle_add_local_once(move || gio::bus_unwatch_name(id));
+            glib::idle_add_local_once(move || watch.unwatch());
         }
     }
 
