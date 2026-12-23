@@ -62,7 +62,8 @@ react live; no restart or logout is needed.
     `border-active-color, border-inactive-color, border-urgent-color,
     border-active-gradient, border-inactive-gradient,
     border-urgent-gradient` (as the ring's),
-    `touchpad-swipe, strip-swipe-fingers` (`three`, `four` or `disabled`),
+    `touchpad-swipe, strip-swipe-fingers, workspace-swipe-fingers`
+    (`three`, `four` or `disabled` for each finger count),
     `strip-swipe-sensitivity, strip-swipe-friction` (multipliers from 0.1
     to 10, default 1.0) — scrolling's options.
   - `org.tuna.shell.mosaic overflow` (`transient` or `new-workspace`) —

@@ -1363,6 +1363,9 @@ pub struct Runtime {
     /// `org.tuna.shell.strip strip-swipe-fingers`: the sideways swipe
     /// that scrolls the strip while `strip_swipe_niri`.
     strip_swipe_fingers: crate::touchpad_swipe::StripSwipeFingers,
+    /// `org.tuna.shell.strip workspace-swipe-fingers`: the up or down
+    /// swipe that switches workspaces while `strip_swipe_niri`.
+    workspace_swipe_fingers: crate::touchpad_swipe::StripSwipeFingers,
     /// `org.tuna.shell.strip strip-swipe-sensitivity` and
     /// `strip-swipe-friction`, for the next strip swipe.
     strip_swipe_tuning: crate::strip_swipe::SwipeTuning,
@@ -2308,6 +2311,7 @@ impl Runtime {
             shell_swipe: Default::default(),
             strip_swipe_niri: true,
             strip_swipe_fingers: Default::default(),
+            workspace_swipe_fingers: Default::default(),
             strip_swipe_tuning: Default::default(),
             animation_keys: None,
             swipe_target: SwipeTarget::None,
@@ -3135,6 +3139,9 @@ impl Runtime {
     }
 
     fn route_manager_input(&mut self, input: ManagerInput) {
+        // Ahead of every early return: also input an accessibility client
+        // consumes, and input to the lock screen.
+        self.power_save_input(crate::power_save::input_wakes(&input));
         if let Some(monitor) = &self.a11y_keyboard {
             monitor.set_locked(self.is_locked());
             if self
@@ -3861,6 +3868,7 @@ impl Runtime {
             }),
             "strip_swipe": self.manager.strip_swiping(),
             "strip_swipe_fingers": self.strip_swipe_fingers.count(),
+            "workspace_swipe_fingers": self.workspace_swipe_fingers.count(),
             "strip_swipe_sensitivity": self.strip_swipe_tuning.sensitivity,
             "strip_swipe_friction": self.strip_swipe_tuning.friction,
             // How the focused column is marked (#1497), and where
@@ -5000,9 +5008,10 @@ impl Runtime {
     /// moves the strip's view, vertical switches workspaces. Other swipes
     /// keep GNOME's trackers, so a four-finger vertical swipe opens the
     /// overview as niri's does. `org.tuna.shell.strip strip-swipe-fingers`
-    /// gives the strip four-finger horizontal swipes instead, or none
-    /// (#2028); `touchpad-swipe 'gnome'` keeps GNOME's mapping in scroll
-    /// mode too.
+    /// gives the strip four-finger horizontal swipes instead, or none, and
+    /// `workspace-swipe-fingers` does the same for the vertical swipes
+    /// that switch workspaces (#2028); `touchpad-swipe 'gnome'` keeps
+    /// GNOME's mapping in scroll mode too.
     fn begin_swipe_target(&mut self, orientation: crate::touchpad_swipe::Orientation, time: u32) {
         use crate::touchpad_swipe::{Orientation, ScrollModeSwipe};
         match self.scroll_mode_swipe(orientation) {
@@ -5105,6 +5114,7 @@ impl Runtime {
                 orientation,
                 self.shell_swipe.fingers(),
                 self.strip_swipe_fingers,
+                self.workspace_swipe_fingers,
             )
         } else {
             ScrollModeSwipe::Gnome
@@ -6862,7 +6872,26 @@ impl Runtime {
     /// them back.
     fn set_power_save_mode(&mut self, mode: i32) {
         let transition = self.power_save.request(mode);
-        self.power_save_share.publish(self.power_save.mode());
+        self.apply_power_save(transition);
+    }
+
+    /// The `power-off-monitors` key (#2031): off until the next input.
+    fn power_off_monitors(&mut self) {
+        let transition = self.power_save.request_by_key();
+        self.apply_power_save(transition);
+    }
+
+    /// The user's input ends a blank the key made. Nobody else would:
+    /// gsd relights only what it blanked.
+    fn power_save_input(&mut self, wakes: bool) {
+        if self.power_save.wakes(wakes) {
+            self.set_power_save_mode(crate::power_save::ON);
+        }
+    }
+
+    fn apply_power_save(&mut self, transition: crate::power_save::Transition) {
+        let mode = self.power_save.mode();
+        self.power_save_share.publish(mode);
         match transition {
             crate::power_save::Transition::Unchanged => return,
             crate::power_save::Transition::PowerOff { disable_outputs } => {
@@ -7798,6 +7827,10 @@ impl Runtime {
                 self.rotate_monitor();
             }
         }
+        // `power-off-monitors` (#2031).
+        if outcome.power_off_monitors && !self.is_locked() {
+            self.power_off_monitors();
+        }
         // The shell's pad OSD (P-IN-05): shown on request, closed by it.
         for (pad, edition_mode) in outcome.pad_osd_requests {
             self.request_pad_osd(pad, edition_mode);
@@ -8543,6 +8576,7 @@ impl Runtime {
         use crate::tablet::TabletEvent;
         let mut waking_blank = false;
         self.flush_motion();
+        self.power_save_input(crate::power_save::tablet_wakes(&event));
         if let Some(time) = event.time() {
             waking_blank = self.blank_alpha() > 0.0;
             self.lock.note_input(u64::from(time));
@@ -8924,6 +8958,15 @@ impl Runtime {
                     .unwrap_or_default();
                 if fingers != self.strip_swipe_fingers {
                     self.strip_swipe_fingers = fingers;
+                    self.publish_state();
+                }
+                let fingers = strip
+                    .workspace_swipe_fingers
+                    .as_deref()
+                    .map(crate::touchpad_swipe::StripSwipeFingers::from_nick)
+                    .unwrap_or_default();
+                if fingers != self.workspace_swipe_fingers {
+                    self.workspace_swipe_fingers = fingers;
                     self.publish_state();
                 }
                 let tuning = crate::strip_swipe::SwipeTuning {

@@ -393,6 +393,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_shell_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_search_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lockdown_gates.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_input_aids.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-input-aids"),
+                         ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The goldens the nested gtk-shell proof checks are the installed V-A11Y-TREE's
@@ -818,8 +821,9 @@ class Selection(unittest.TestCase):
 
     def test_the_libinput_boundary_always_runs_drm_smoke(self):
         # #1931: only drm-smoke's uinput devices reach the DRM backend's
-        # event conversion and touch mapping; drm/* alone gives hotplug.
-        for name in ("input_event", "input_drain", "touch"):
+        # event conversion, touch mapping and tablets (D-TABLET); drm/*
+        # alone gives hotplug.
+        for name in ("input_event", "input_drain", "touch", "tablet"):
             for run in range(len(m.ROTATION)):
                 lanes = pr(f"crates/compositor/src/drm/{name}.rs", run=run)
                 self.assertIn("drm-smoke", lanes, (name, run))

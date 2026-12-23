@@ -5627,7 +5627,10 @@ fn strip_swipe_fingers_choose_which_swipe_scrolls_the_strip() {
             panic!("the swipe did not commit to an axis");
         };
         let strip = StripSwipeFingers::from_nick(nick);
-        if ScrollModeSwipe::of(orientation, swipe.fingers(), strip) == ScrollModeSwipe::Strip {
+        let workspace = StripSwipeFingers::default();
+        if ScrollModeSwipe::of(orientation, swipe.fingers(), strip, workspace)
+            == ScrollModeSwipe::Strip
+        {
             assert!(f
                 .manager
                 .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
