@@ -357,6 +357,30 @@
         "niri".
       </description>
     </key>
+    <key name="strip-swipe-sensitivity" type="d">
+      <range min="0.1" max="10.0"/>
+      <default>1.0</default>
+      <summary>How far a swipe moves the strip of columns</summary>
+      <description>
+        Multiplies how far the strip moves for the same finger travel. 1
+        is niri's distance: 1200 touchpad units move the strip by the
+        work area's width. 2 moves it twice as far. This multiplies
+        Tuna's default; it is not the raw number of PaperWM's
+        swipe-sensitivity. Used only while touchpad-swipe is "niri".
+      </description>
+    </key>
+    <key name="strip-swipe-friction" type="d">
+      <range min="0.1" max="10.0"/>
+      <default>1.0</default>
+      <summary>How quickly the strip of columns stops after a swipe</summary>
+      <description>
+        How strongly the strip slows once the fingers lift. 1 is niri's
+        deceleration; 2 coasts half as far. The strip still settles on a
+        column. Movement while the fingers are down does not change. This
+        multiplies Tuna's default; it is not the raw number of PaperWM's
+        swipe-friction. Used only while touchpad-swipe is "niri".
+      </description>
+    </key>
     <key name="animation-time" type="d">
       <range min="0.0" max="10.0"/>
       <default>0.25</default>
@@ -505,11 +529,12 @@
         Blur my Shell's popup component does: the top bar's and the dash's
         menus, the date menu, notification banners, on-screen displays,
         the Alt+Tab switcher, the shell's dialogs and the dimmed screen
-        behind them, IBus candidates and the on-screen keyboard. Each
+        behind them, IBus candidates, the on-screen keyboard and the
+        screenshot UI's panel. Each
         follows Blur my Shell's own switch for it (blur-menus,
         blur-calendar, blur-notifications, blur-osds, blur-switchers,
         blur-dialogs, blur-behind-dialogs, blur-candidates,
-        blur-keyboard).
+        blur-keyboard, blur-screenshot).
       </description>
     </key>
     <key name="app-folder" type="b">
@@ -758,6 +783,18 @@
     <key name="blur-keyboard" type="b">
       <default>true</default>
       <summary>Blur behind the on-screen keyboard</summary>
+    </key>
+    <key name="blur-screenshot" type="b">
+      <default>true</default>
+      <summary>Blur behind the screenshot UI's panel</summary>
+    </key>
+    <key name="screenshot-corner-radius" type="i">
+      <default>32</default>
+      <summary>Corner radius of the blurred screenshot UI panel</summary>
+      <description>
+        In logical pixels, drawn between 0 and 84 (half the panel's
+        height). Without the blur the panel keeps GNOME's 32.
+      </description>
     </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.appfolder" path="/org/gnome/shell/extensions/blur-my-shell/appfolder/">
