@@ -397,7 +397,8 @@ class Proof:
         before = self.identity_calls(), len(self.server.requests)
         self.refused(APP, "GetIdentity")
         self.refused(APP, "SignIn", self.origin + SIGN_IN, "")
-        time.sleep(1)  # a page opened in error would be requested by now
+        # A slow browser may take a while to request a page opened in error: watch for 10 seconds.
+        wait_for(lambda: (self.identity_calls(), len(self.server.requests)) != before, 10)
         after = self.identity_calls(), len(self.server.requests)
         require(after == before, f"(identity reads, pages) went from {before} to {after}")
 
