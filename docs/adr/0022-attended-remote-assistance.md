@@ -9,7 +9,8 @@
   [design](../design/remote-assist.md),
   [ADR 0004](0004-no-split-preserve-seams.md) (one repository),
   [ADR 0011](0011-lock-auth-and-capture-grant-lifecycle.md) (capture grants),
-  [capture security](../capture-security.md)
+  [ADR 0023](0023-remote-assistance-pairing-handshake.md) (pairing handshake,
+  proposed), [capture security](../capture-security.md)
 
 ## Context
 

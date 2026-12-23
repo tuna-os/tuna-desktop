@@ -327,6 +327,9 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0022](adr/0022-attended-remote-assistance.md) — attended remote help over
   p2panda: attended only, no default relay, and consent stays with the
   portal. Accepted for the invitation slice.
+- [0023](adr/0023-remote-assistance-pairing-handshake.md) — pairing handshake
+  for remote help: a password-authenticated key exchange over the code, then
+  identity signatures. Proposed; needs a security review before any code.
 
 Design proposals, not yet decisions:
 

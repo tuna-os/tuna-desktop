@@ -3,7 +3,9 @@
 Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Only the
 invitation library exists (`crates/assist`, slice 1a): no transport, service,
 app, consent dialog or media, and nothing is installed. The decisions are in
-[ADR 0022](../adr/0022-attended-remote-assistance.md). Tracking: #1825.
+[ADR 0022](../adr/0022-attended-remote-assistance.md). The pairing handshake is
+proposed in [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md) and
+needs a security review before any code. Tracking: #1825.
 
 The owner asked for a Linux/GNOME/Tuna equivalent of Windows Quick Assist
 and Apple Remote Desktop, on "the latest best tech", with p2panda as the
@@ -78,9 +80,9 @@ Two constraints matter just as much:
    tokio runtime, because zbus's tokio feature would change the whole
    workspace's runtime (`crates/identityd/Cargo.toml`). The remote-assist
    service should be its own process with its own runtime, not a new
-   dependency in `tuna-identityd`. Current CI builds on stable; adopting
-   p2panda 0.8.3 means checking what stable is at implementation time
-   *(to verify)*.
+   dependency in `tuna-identityd`. CI builds on stable, which was 1.100.1 on
+   2026-12-23, so 1.96 is met. LAN pairing uses iroh directly, which also needs
+   tokio ([ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#transport)).
 
 ## The gap this fills
 
@@ -103,20 +105,23 @@ three things that RDP-over-a-port does not give:
 
 `tuna-assisted` is a session service, like `tuna-identityd`:
 no Wayland, GTK, compositor or workspace crate, no capture authority of
-its own. It owns the p2panda endpoint, the invitations, and the helper
+its own. It owns the QUIC endpoint, the invitations, and the helper
 session state. The screen and input stay where the security model puts
 them: the portal backend, the compositor and grd.
 
 It is not part of `tuna-identityd`. That process holds the person's
 keys. The assist service holds a session capability instead, so a
-compromise of a helper's session does not reach the key store. It asks
+compromise of a helper's session does not reach the key store. It will ask
 the identity service for a signature through a narrow D-Bus method
-rather than reading the key.
+rather than reading the key. That method does not exist yet:
+`org.tunaos.Identity1` signs nothing for a caller today.
+[ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#orgtunaosidentity1-signs-nothing)
+proposes one that signs only a pairing transcript.
 
 ```text
 helper's Tuna Desktop                        helped person's Tuna Desktop
 ┌───────────────────────┐                   ┌───────────────────────────┐
-│ tuna-assisted (helper)│  p2panda/iroh     │ tuna-assisted (host)      │
+│ tuna-assisted (helper)│       iroh        │ tuna-assisted (host)      │
 │  · invitation code    │ ◄──────────────►  │  · invitation code        │
 │  · helper identity    │   encrypted QUIC  │  · host consent state     │
 └─────────┬─────────────┘                   └─────────────┬─────────────┘
@@ -143,8 +148,8 @@ media path is the existing RDP one, or a later negotiated transport.
    because five wrong codes end the invitation. It does not resist offline
    guessing, so nothing derived directly from it may be published: not a
    `Topic`, and not a value a guess can be checked against. How the two
-   sides find each other and prove the code is part of slice 1b's
-   handshake.
+   sides find each other and prove the code is proposed in
+   [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md).
 3. The code goes to the helper by any channel: a phone call, chat, or
    QR. It is not published anywhere.
 4. The helper enters it. Both sides discover each other over mDNS on a
@@ -159,9 +164,10 @@ key. A claim is not consent: that stays with the portal, below.
 
 ### Identity and consent
 
-- The invitation names the helped person's key. The helper's side shows
-  that key, or the Matrix ID its binding resolves to through
-  `org.tunaos.Identity1.ResolveUser`, before it connects.
+- The invitation belongs to the helped person's key, but neither the code nor
+  the mDNS announcement names it. The helper's side learns that key during
+  pairing and shows it, or the Matrix ID it resolves to through
+  `org.tunaos.Identity1.ResolveKey`, once the host has proved it.
 - The host's consent dialog names the helper. When the helper has a
   verified Matrix binding, it shows `@user:server` and a verified mark.
   When it does not, it shows a key fingerprint and no verified mark. The
@@ -222,13 +228,18 @@ requires.
      use, expiry, cancelling, the limit on wrong codes, and the binding to
      one helper key. The gate is its contract test (`G-ASSIST-*`, ledger row
      [P-EX-ASSIST](../parity/P-EX-ASSIST.md)).
-   - **1b. LAN pairing.** The `tuna-assisted` service pairs two machines on
-     a LAN, with no relay. Its handshake is a reviewed password-authenticated
-     key exchange, or an equivalent, that also proves possession of both
-     p2panda keys; it needs its own security review first. The service
-     reports the helper's verified Matrix ID when one exists. The gate is
-     two nested sessions that pair, plus a fake `org.tunaos.Identity1` for
-     the verified identity path.
+   - **1b. LAN pairing**, with no relay. The handshake is proposed in
+     [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md) and needs a
+     security review before any of these steps. Each is one pull request with
+     its own tests and gate:
+     1. The handshake as a transport-free state machine in `crates/assist`,
+        not installed.
+     2. The narrow signing method in `tuna-identityd`.
+     3. The `tuna-assisted` service with LAN discovery. It reports the
+        helper's verified Matrix ID when one exists. The gate is two instances
+        that pair, a wrong code that does not, and proof that no relay is
+        contacted, plus a fake `org.tunaos.Identity1` for the verified identity
+        path.
 2. **Consent and view-only.** The host asks for consent, the portal
    grants ScreenCast only, and the helper sees the screen through the
    existing stack. Lock and Stop revoke it. The gate extends the
