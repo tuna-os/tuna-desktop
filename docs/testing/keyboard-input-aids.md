@@ -28,6 +28,18 @@ Its seat filter uses keysyms for modifier and keypad roles and processes
 Sticky, Slow, Bounce, Toggle, Mouse Keys, and Shift shortcuts. Settings
 timeout fields remain ignored, matching the original implementation's scope.
 
+Mouse Keys deviates from Mutter 51 in one way, on purpose. Mutter's
+`handle_mousekeys_press` calls `stop_mousekeys_move` on every press that is not
+synthetic, and the seat's own autorepeat presses are not. Once a held keypad key
+starts to repeat, each repeat restarts the acceleration and the pointer moves
+1 px per repeat. Tuna Desktop uses the same acceleration curve but keeps
+accelerating while the key is held, as `mousekeys-accel-time` describes. The
+paired comparison (`scripts/lib/vm_input_aids.py compare`) accepts exactly this
+difference, reported as `PASS (explained: …)`: GNOME's path must speed up over
+its first steps and then move 1 px or less for at least five steps, and every
+other step must match. Main run 51407449215 recorded both paths
+([P-A11Y-04](../parity/P-A11Y-04.md)).
+
 The retained real nested input proof gates are G-A11Y-STICKY,
 G-A11Y-SHORTCUTS, G-A11Y-SLOW, G-A11Y-BOUNCE, and G-A11Y-MOUSEKEYS.
 G-A11Y-KEYMAP checks a real GTK Control latch across repeat changes, release

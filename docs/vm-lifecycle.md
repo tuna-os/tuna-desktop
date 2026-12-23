@@ -1371,9 +1371,12 @@ After the switcher, both members also run the keyboard input aids' sequence
 runs `vm_input_aids.py compare`, which writes `input-aids-pair.json`. Its
 verdict is FAIL when a member is missing or incomplete, when GNOME 51 did not do
 what the installed gates require, or when a client was sent different input on
-the two. The comparison is report-only (`--report-only`) until a run records a
-match: read the verdict from the `P-A11Y-04 input aids pair` annotation and the
-JSON, not from the job's colour.
+the two. One difference is accepted, as `PASS (explained: …)`: Mutter 51 restarts
+Mouse Keys' acceleration at every key autorepeat and Tuna Desktop does not
+([keyboard-input-aids.md](testing/keyboard-input-aids.md)). The comparison is
+report-only (`--report-only`) until a run records a match: read the verdict from
+the `P-A11Y-04 input aids pair` annotation and the JSON, not from the job's
+colour.
 Mouse Keys distances are recorded, not compared. Toggle Keys' bell is not
 visible on GNOME, so the pair compares only that Caps Lock still works.
 
