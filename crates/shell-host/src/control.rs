@@ -98,6 +98,8 @@ pub enum Handled {
     WindowMenu(WindowMenuRequest),
     /// Connector under the compositor pointer changed.
     PointerOutput,
+    /// The scroll-mode strip's columns changed (`None`: no strip).
+    StripLayout(Option<tuna_shell_control::StripLayout>),
     /// Show or dismiss the shortcut consent dialog.
     ShortcutConsent(Option<(u64, String)>),
     /// Show or dismiss the clipboard-history access consent dialog (#1651).
@@ -203,7 +205,7 @@ pub enum Handled {
     /// Where scroll mode's view is in the strip (0.93), for the top bar's
     /// position bar; `None` while there is no strip to show.
     StripView(Option<tuna_shell_control::StripView>),
-    /// The user did something in scroll mode (0.99), for its tour (#2015).
+    /// The user did something in scroll mode (0.100), for its tour (#2015).
     LayoutEvent(tuna_shell_control::LayoutEvent),
     /// An overview window drag started or ended (0.67): the dash fades.
     OverviewWindowDrag(bool),
@@ -1706,6 +1708,7 @@ impl ControlClient {
                 self.pointer_output = name;
                 Ok(Handled::PointerOutput)
             }
+            Message::StripLayout { layout } => Ok(Handled::StripLayout(layout)),
             Message::ShortcutConsent { request } => Ok(Handled::ShortcutConsent(request)),
             Message::ClipboardConsent { request } => Ok(Handled::ClipboardConsent(request)),
             Message::InputSourceChanged { index } => Ok(if self.input_source_pending.is_some() {
@@ -2136,6 +2139,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::WorkspaceProgress { .. } => "WorkspaceProgress",
         Message::ScreenReader { .. } => "ScreenReader",
         Message::PointerOutput { .. } => "PointerOutput",
+        Message::StripLayout { .. } => "StripLayout",
         Message::ShortcutConsent { .. } => "ShortcutConsent",
         Message::ConfirmDisplayChange { .. } => "ConfirmDisplayChange",
         Message::AuthEvent { .. } => "AuthEvent",

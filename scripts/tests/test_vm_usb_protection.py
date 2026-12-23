@@ -29,12 +29,20 @@ class Session:
         self.fault = fault
         self.locked = self.protection = self.running = False
         self.sticks, self.nodes, self.actions, self.inputs, self.plugs = {}, set(), [], [], []
+        self.keyboards = []
         self.stopped = 0
         self.dark = fault in ("blanked", "blanks-again", "stays-dark")
         # The inventory after which a "slow-unlock" password takes effect.
         self.looks, self.unlocks_at = 0, None
         # gsd missed its one attempt to open the policy; a restart is another.
         self.opened = fault not in ("opens-after-restart", "never-opens", "restart-fails", "diagnose-fails")
+
+    @property
+    def session_is_locked(self):
+        """The manager's SessionIsLocked, which gsd reads for a keyboard."""
+        if self.fault == "never-says-locked":
+            return False
+        return self.locked or (self.fault == "stays-session-locked" and "seen-lock" in self.actions)
 
     @property
     def parameter(self):
@@ -49,13 +57,26 @@ class Session:
             assert arguments["driver"] == "null-co", arguments
             self.nodes.add(arguments["node-name"])
         elif command == "device_add":
-            assert arguments["driver"] == "usb-storage" and arguments["drive"] in self.nodes, arguments
+            keyboard = arguments["driver"] == "usb-kbd"
+            assert keyboard or (arguments["driver"] == "usb-storage" and arguments["drive"] in self.nodes), arguments
             assert arguments["bus"] == "xhci.0", arguments
             allowed = self.parameter == "apply-policy"
             if self.fault == "blocks-when-off" and not self.protection:
                 allowed = False
-            self.plugs.append((self.protection, self.locked))
-            self.sticks[arguments["id"]] = {"serial": arguments["serial"], "allowed": allowed}
+            if keyboard:
+                assert not self.sticks, "the keyboard is plugged in alone"
+                self.keyboards.append((self.protection, self.locked, self.session_is_locked))
+                # gsd authorizes a HID only device while SessionIsLocked.
+                allowed = allowed or (self.session_is_locked and self.fault != "keyboard-stays-blocked")
+            else:
+                self.plugs.append((self.protection, self.locked))
+                if self.fault == "admits-disk-while-locked" and self.protection:
+                    allowed = True
+                if self.fault == "admits-second-disk" and self.keyboards:
+                    allowed = True
+            self.sticks[arguments["id"]] = {"serial": arguments["serial"], "allowed": allowed, "keyboard": keyboard}
+            if keyboard and self.fault == "observe-fails-with-keyboard":
+                self.fault = "observe-fails"
         elif command == "device_del":
             if self.sticks.pop(arguments["id"], None) is None:
                 raise RuntimeError("device_del: not found")
@@ -68,14 +89,17 @@ class Session:
         devices, decisions = [dict(TABLET)], ['4: allow id 0627:0001 serial "28754" name "QEMU USB Tablet"']
         for index, stick in enumerate(self.sticks.values()):
             allowed = stick["allowed"]
-            devices.append({"name": f"1-{index + 5}", "vendor": "46f4", "product": "0001", "serial": stick["serial"],
-                            "authorized": int(allowed), "interfaces": {"1-5:1.0": "usb-storage"} if allowed else {}})
-            decisions.append(f'{index + 9}: {"allow" if allowed else "block"} id 46f4:0001 serial "{stick["serial"]}"')
+            vendor, driver = ("0627", "usbhid") if stick["keyboard"] else ("46f4", "usb-storage")
+            devices.append({"name": f"1-{index + 5}", "vendor": vendor, "product": "0001", "serial": stick["serial"],
+                            "authorized": int(allowed), "interfaces": {"1-5:1.0": driver} if allowed else {}})
+            decisions.append(f'{index + 9}: {"allow" if allowed else "block"} id {vendor}:0001 '
+                             f'serial "{stick["serial"]}"')
         return {"available": True, "parameter": self.parameter, "devices": devices, "decisions": decisions,
                 "rules": ['1: allow id 0627:0001']
                 + ['7: allow id *:* label "GNOME_SETTINGS_DAEMON_RULE"'] * self.opened,
                 "settings": {"usb-protection": str(self.protection).lower(), "usb-protection-level": "'lockscreen'"},
                 "locked": self.locked, "screensaver_active": self.locked,
+                "session_is_locked": self.session_is_locked,
                 "power_save_mode": self.power_save_mode}
 
     @property
@@ -95,6 +119,8 @@ class Session:
             self.protection = arguments == ("true",)
             return {}
         if action == "usbguard-observe":
+            if self.fault == "observe-fails":
+                return {"fixture_error": "usbguard list-devices exited 1"}
             return self.observation()
         if action == "usbguard-diagnose":
             assert self.running and int(arguments[0]) >= 1, "collected before usbguard-stop, since the gate started"
@@ -121,6 +147,7 @@ class Session:
                 self.actions.append("seen-lock")
             return {}
         if action == "unlock-session":
+            assert not any(stick["keyboard"] for stick in self.sticks.values()), "the keyboard goes before the unlock"
             self.locked = False
             if self.fault == "admits-on-unlock":
                 for stick in self.sticks.values():
@@ -198,8 +225,10 @@ class Drive(unittest.TestCase):
         ok, detail, written, error = self.drive(session)
         self.assertTrue(ok, detail)
         self.assertIsNone(error)
-        # Off while locked (control), on while locked, on once unlocked.
-        self.assertEqual(session.plugs, [(False, True), (True, True), (True, False)])
+        # Off while locked (control), on while locked before and after the
+        # keyboard, on once unlocked.
+        self.assertEqual(session.plugs, [(False, True), (True, True), (True, True), (True, False)])
+        self.assertEqual(session.keyboards, [(True, True, True)])
         # No input until the gate's own steps are over; then only the key that
         # gives the next gate a fresh idle timer, though the session was lit.
         self.assertEqual(session.inputs, [("ctrl",)])
@@ -226,7 +255,7 @@ class Drive(unittest.TestCase):
         self.assertIs(written["setup_retry"]["opened"], True)
         self.assertEqual(written["setup_retry"]["last"]["step"], "off-unlocked")
         self.assertEqual(written["diagnostics"], {"off-unlocked": {"usbguard.service": "a journal tail"}})
-        self.assertEqual(session.plugs, [(False, True), (True, True), (True, False)])
+        self.assertEqual(session.plugs, [(False, True), (True, True), (True, True), (True, False)])
 
     def test_a_policy_that_never_opens_fails_with_its_last_state(self):
         session = Session("never-opens")
@@ -330,6 +359,30 @@ class Drive(unittest.TestCase):
     def test_a_stick_admitted_by_the_unlock_alone_fails(self):
         self.fails("admits-on-unlock", "authorized by the unlock")
 
+    def test_a_keyboard_that_stays_blocked_while_locked_fails(self):
+        written, error = self.fails("keyboard-stays-blocked", "a keyboard plugged in while locked was not admitted")
+        self.assertIsNone(error)
+        self.assertEqual(written["samples"][-1]["step"], "unplugged", "the later steps still run")
+
+    def test_a_disk_admitted_while_locked_fails(self):
+        self.fails("admits-disk-while-locked", "a device plugged in while locked did not stay blocked")
+        self.fails("admits-second-disk", "a device plugged in while locked after the keyboard did not stay blocked")
+
+    def test_a_session_manager_that_never_says_locked_fails(self):
+        written, _ = self.fails("never-says-locked", "SessionIsLocked was not true on the locked session")
+        self.assertFalse(any(value["session_is_locked"] for value in written["samples"]))
+
+    def test_a_session_is_locked_that_outlives_the_lock_fails(self):
+        self.fails("stays-session-locked", "SessionIsLocked was not false after the unlock")
+
+    def test_a_failure_with_the_keyboard_plugged_in_still_removes_it(self):
+        session = Session("observe-fails-with-keyboard")
+        ok, detail, _, error = self.drive(session)
+        self.assertFalse(ok)
+        self.assertIsNone(error)
+        self.assertIn("usbguard list-devices exited 1", detail)
+        self.assertEqual(len(session.keyboards), 1)
+
     def test_an_image_that_ships_usbguard_fails_the_disposition(self):
         self.fails("shipped", "ships usbguard")
 
@@ -397,6 +450,12 @@ class Problems(unittest.TestCase):
         held[-1]["stick"].update(authorized=1, interfaces={"1-5:1.0": "usb-storage"})
         self.assertIn("did not stay blocked", "; ".join(gate.problems(self.report)))
 
+    def test_the_keyboard_counts_only_while_the_lock_and_the_block_hold(self):
+        for change in ({"locked": False}, {"parameter": "apply-policy"}, {"session_is_locked": False}):
+            report = copy.deepcopy(self.report)
+            [value for value in report["samples"] if value["step"] == "on-locked-keyboard"][-1].update(change)
+            self.assertIn("a keyboard plugged in while locked", "; ".join(gate.problems(report)), change)
+
     def test_a_missing_stick_is_not_a_blocked_one(self):
         for value in self.report["samples"]:
             if value["step"] == "on-locked-plugged":
@@ -452,6 +511,26 @@ class Guest(unittest.TestCase):
                       await_fixture=lambda predicate, timeout, what: steps.append(predicate()))
         scope["usbguard_restart_plugin"]()
         self.assertEqual(steps, ["restart", True])
+
+    def test_only_gsds_usb_notices_are_closed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            queue, closed = Path(temporary, ".local/state/tuna-shell/notifications.json"), []
+            queue.parent.mkdir(parents=True)
+
+            def call(*args, user=False):
+                self.assertTrue(user)
+                self.assertEqual(args[6:8], ("CloseNotification", "u"))
+                closed.append(args[8])
+                kept = [row for row in json.loads(queue.read_text())["notifications"] if str(row["id"]) != args[8]]
+                queue.write_text(json.dumps({"notifications": kept}))
+            scope = guest("usb_protection_notices", "close_usb_protection_notices", json=json, call=call,
+                          OWNER=SimpleNamespace(pw_dir=temporary), await_fixture=lambda predicate, *_: self.assertTrue(predicate()))
+            scope["close_usb_protection_notices"]()
+            queue.write_text(json.dumps({"notifications": [
+                {"id": 3, "app": "Mail"}, {"id": 4, "app": "USB Protection"}]}))
+            scope["close_usb_protection_notices"]()
+            self.assertEqual(closed, ["4"])
+            self.assertEqual(json.loads(queue.read_text())["notifications"], [{"id": 3, "app": "Mail"}])
 
     def test_the_bridge_is_ready_only_once_the_daemon_answers_through_it(self):
         # usbguard-dbus owns its name before it reaches the daemon.

@@ -41,6 +41,9 @@ pub struct Snapshot {
     pub windows: BTreeSet<u64>,
     /// The windows an `open-on-workspace` rule moved, not the user.
     pub sent: BTreeSet<u64>,
+    /// The windows still opening, whose `window-rules` may yet set their
+    /// column's width.
+    pub opening: BTreeSet<u64>,
     /// The focused window, or the one its dialog belongs to.
     pub focused: Option<u64>,
     /// Where the active workspace's view is going.
@@ -168,6 +171,7 @@ pub fn between(before: &Snapshot, after: Option<&Snapshot>) -> Vec<LayoutEvent> 
         .workspaces
         .values()
         .flatten()
+        .filter(|column| column.windows.iter().all(|id| !before.opening.contains(id)))
         .map(|column| (column.id, column.width))
         .collect();
     let mut cycled = false;
@@ -464,6 +468,20 @@ mod tests {
             ..Width::default()
         };
         check(&widened(&opened, asked), &widened(&opened, chosen), &[]);
+    }
+
+    #[test]
+    fn a_width_set_while_a_window_opens_is_no_event() {
+        let opened = layout(&[&[&[1]]], 1);
+        let opening = with(opened.clone(), |s| {
+            s.opening.insert(1);
+        });
+        let full = Width {
+            full: true,
+            ..Width::default()
+        };
+        check(&opening, &widened(&opened, full), &[]);
+        check(&opened, &widened(&opened, full), &[E::ColumnWidthCycled]);
     }
 
     #[test]

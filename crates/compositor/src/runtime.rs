@@ -3377,7 +3377,8 @@ impl Runtime {
             // first, as GNOME's menus do: it closes the menu and the
             // overview stays. So does a running search: the shell's
             // search takes it and clears (searchController.js `reset`),
-            // and the next Escape closes the overview (#1516).
+            // and the next Escape closes the overview (#1516). The welcome
+            // dialog a login opens over the overview takes it too (#2530).
             if let ManagerInput::Key {
                 keycode: ESCAPE_KEYCODE,
                 pressed: true,
@@ -3387,6 +3388,7 @@ impl Runtime {
                 if self.control.overview_open()
                     && !self.state.popup_grab_active()
                     && !self.overview_search
+                    && !self.state.welcome_dialog_open()
                 {
                     self.control.set_overview(false);
                     return;
@@ -4454,7 +4456,7 @@ impl Runtime {
         doc["input_devices"] = serde_json::Value::Array(self.input_device_states());
         #[cfg(feature = "drm")]
         if let Backend::Drm(drm) = &self.backend {
-            doc["tablets"] = drm.tablets_introspect();
+            doc["tablets"] = drm.tablets_introspect(self.is_locked());
             doc["touchscreens"] = drm.touchscreens_introspect();
             if let Some(planes) = drm.cursor_planes(self.is_locked()) {
                 doc["cursor_planes"] = serde_json::json!(planes);
@@ -7583,6 +7585,11 @@ impl Runtime {
             self.state.startup.next_deadline(),
             // The held OSK delete key's next deletion (#1201).
             self.osk_delete_deadline(),
+            // The held key's next repeat for wl_seat 10 clients.
+            self.state
+                .seat
+                .get_keyboard()
+                .and_then(|keyboard| keyboard.next_key_repeat()),
             // The shell's window activation tokens, before they expire.
             self.control.token_deadline(self.manager.model()),
             // A crashed extension broker's restart.
@@ -7753,6 +7760,11 @@ impl Runtime {
         // Motion folded since the last frame reaches the window manager
         // now, before client requests and this tick's frame.
         self.flush_motion_if_due();
+        // The input sources ran before this tick: a release already read
+        // stops the held key.
+        if let Some(keyboard) = self.state.seat.get_keyboard() {
+            keyboard.repeat_key_if_due(Instant::now());
+        }
         let requests = self
             .display
             .dispatch_clients(&mut self.state)
@@ -8118,6 +8130,10 @@ impl Runtime {
         }
         for (window, action) in outcome.window_actions {
             self.manager.window_action(&mut self.state, window, action);
+        }
+        for action in outcome.strip_actions {
+            let done = self.manager.strip_action(&mut self.state, action);
+            eprintln!("tuna-compositor: strip action {action:?}: {done}");
         }
         if let Some(thumbnails) = outcome.switcher_thumbnails {
             // A fade frame landing after the lock engaged draws nothing.
@@ -8536,6 +8552,8 @@ impl Runtime {
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_dock_overlap();
+        self.control
+            .set_strip_layout(self.manager.strip_layout_info(&self.state));
         let blurred = self.manager.blurred_windows(&self.blur_policy);
         self.state
             .protocols
@@ -9060,7 +9078,7 @@ impl Runtime {
                 }
                 // Read when the next strip move starts: nothing to redraw.
                 self.manager
-                    .set_move_leaves_layout(strip.move_leaves_layout.unwrap_or(false));
+                    .set_move_leaves_layout(strip.move_leaves_layout.unwrap_or(true));
                 let rules = strip.window_rules.clone().unwrap_or_default();
                 if self.window_rules != rules {
                     let (parsed, skipped) = crate::window_rules::WindowRules::from_raw(&rules);

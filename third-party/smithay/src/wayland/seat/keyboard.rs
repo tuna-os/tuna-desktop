@@ -1,4 +1,9 @@
-use std::{collections::HashMap, fmt, sync::atomic::Ordering};
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 
 use tracing::{instrument, trace, warn};
 use wayland_server::{
@@ -17,9 +22,106 @@ use crate::{
         keyboard::{KeyboardHandle, KeyboardTarget, KeysymHandle, ModifiersState},
         Seat, SeatHandler, SeatState,
     },
-    utils::{iter::new_locked_obj_iter_from_vec, Serial},
+    utils::{iter::new_locked_obj_iter_from_vec, Serial, SERIAL_COUNTER},
     wayland::{input_method::InputMethodSeat, text_input::TextInputSeat},
 };
+
+/// The `wl_keyboard` version whose clients take a held key's repeats from the
+/// seat, as `key_state.repeated`, instead of repeating it themselves.
+const SEAT_REPEAT_VERSION: u32 = 10;
+
+/// Tell `kbd` the repeat rate and delay: none from [`SEAT_REPEAT_VERSION`]
+/// on, as Mutter's `notify_key_repeat_for_resource`, since the seat repeats.
+pub(crate) fn send_repeat_info(kbd: &WlKeyboard, rate: i32, delay: i32) {
+    if kbd.version() >= SEAT_REPEAT_VERSION {
+        kbd.repeat_info(0, 0);
+    } else if kbd.version() >= 4 {
+        kbd.repeat_info(rate, delay);
+    }
+}
+
+/// A key held on the focused surface and when it repeats next.
+#[derive(Debug)]
+struct HeldKey {
+    surface: WlSurface,
+    keycode: Keycode,
+    /// The press's event time, and when it was sent.
+    time: u32,
+    sent: Instant,
+    next: Instant,
+}
+
+/// The seat's own key repeat, for `wl_keyboard` version 10 clients.
+///
+/// Taken while the keyboard's internal lock is held, never before it.
+#[derive(Debug)]
+pub(crate) struct SeatKeyRepeat {
+    rate: i32,
+    delay: i32,
+    held: Option<HeldKey>,
+}
+
+impl SeatKeyRepeat {
+    pub(crate) fn new(rate: i32, delay: i32) -> Self {
+        SeatKeyRepeat {
+            rate,
+            delay,
+            held: None,
+        }
+    }
+
+    pub(crate) fn configure(&mut self, rate: i32, delay: i32) {
+        self.rate = rate;
+        self.delay = delay;
+        if self.interval().is_none() {
+            self.held = None;
+        }
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.held = None;
+    }
+
+    /// The time between repeats, or `None` with repeat turned off.
+    fn interval(&self) -> Option<Duration> {
+        let rate = u32::try_from(self.rate).ok().filter(|rate| *rate > 0)?;
+        Some(Duration::from_secs(1) / rate)
+    }
+
+    fn press(&mut self, surface: &WlSurface, keycode: Keycode, time: u32) {
+        let sent = Instant::now();
+        self.held = self.interval().map(|_| HeldKey {
+            surface: surface.clone(),
+            keycode,
+            time,
+            sent,
+            next: sent + Duration::from_millis(self.delay.max(0) as u64),
+        });
+    }
+
+    fn release(&mut self, keycode: Keycode) {
+        if self.held.as_ref().is_some_and(|held| held.keycode == keycode) {
+            self.held = None;
+        }
+    }
+
+    /// The repeat due at `now` as (surface, key, event time), scheduling the
+    /// next one. A late caller gets one repeat, not those it missed.
+    fn due(&mut self, now: Instant) -> Option<(WlSurface, Keycode, u32)> {
+        let interval = self.interval()?;
+        let held = self.held.as_mut().filter(|held| held.next <= now)?;
+        held.next += interval;
+        if held.next <= now {
+            held.next = now + interval;
+        }
+        let elapsed = now.saturating_duration_since(held.sent).as_millis() as u32;
+        Some((
+            held.surface.clone(),
+            held.keycode,
+            held.time.wrapping_add(elapsed),
+        ))
+    }
+}
 
 /// Read-only evidence for one live `wl_keyboard` binding, not client consumption.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,9 +304,7 @@ where
         };
 
         let guard = self.arc.internal.lock().unwrap();
-        if kbd.version() >= 4 {
-            kbd.repeat_info(guard.repeat_rate, guard.repeat_delay);
-        }
+        send_repeat_info(&kbd, guard.repeat_rate, guard.repeat_delay);
         if let Some((focused, serial)) = guard.focus.as_ref() {
             if focused.same_client_as(&kbd.id()) {
                 let serialized = guard.mods_state.serialized;
@@ -226,6 +326,43 @@ where
 }
 
 impl<D: SeatHandler + 'static> KeyboardHandle<D> {
+    /// When the held key repeats next for the focused client's version 10
+    /// keyboards; `None` while no such keyboard was sent a held key.
+    ///
+    /// The compositor calls [`KeyboardHandle::repeat_key_if_due`] then.
+    pub fn next_key_repeat(&self) -> Option<Instant> {
+        self.arc.key_repeat.lock().unwrap().held.as_ref().map(|h| h.next)
+    }
+
+    /// Send the held key's repeat if it is due at `now`, to version 10
+    /// keyboards only: older clients repeat by themselves. Returns whether
+    /// one was due. Handle pending input first, so that a release stops it.
+    pub fn repeat_key_if_due(&self, now: Instant) -> bool {
+        let internal = self.arc.internal.lock().unwrap();
+        let mut repeat = self.arc.key_repeat.lock().unwrap();
+        let Some((surface, keycode, time)) = repeat.due(now) else {
+            return false;
+        };
+        // An input method may keep the release of a key it handed back.
+        if !surface.is_alive() || !internal.pressed_keys.contains(&keycode) {
+            repeat.cancel();
+            return false;
+        }
+        drop(repeat);
+        drop(internal);
+        let serial = SERIAL_COUNTER.next_serial();
+        for kbd in &*self.arc.known_kbds.lock().unwrap() {
+            let Ok(kbd) = kbd.upgrade() else {
+                continue;
+            };
+            if kbd.version() >= SEAT_REPEAT_VERSION && kbd.id().same_client_as(&surface.id()) {
+                kbd.key(serial.into(), time, keycode.raw() - 8, WlKeyState::Repeated);
+                record_key_emission::<D>(&kbd);
+            }
+        }
+        true
+    }
+
     /// Attempt to retrieve a [`KeyboardHandle`] from an existing resource
     ///
     /// May return `None` for a valid `WlKeyboard` that was created without
@@ -397,7 +534,9 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
     }
 
     fn leave(&self, seat: &Seat<D>, state: &mut D, serial: Serial) {
-        *seat.get_keyboard().unwrap().arc.last_enter.lock().unwrap() = None;
+        let keyboard = seat.get_keyboard().unwrap();
+        *keyboard.arc.last_enter.lock().unwrap() = None;
+        keyboard.arc.key_repeat.lock().unwrap().cancel();
         for_each_focused_kbds(seat, self, |kbd| kbd.leave(serial.into(), self));
         let text_input = seat.text_input();
         let input_method = seat.input_method();
@@ -419,10 +558,23 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
         serial: Serial,
         time: u32,
     ) {
+        let mut seat_repeats = false;
         for_each_focused_kbds(seat, self, |kbd| {
             kbd.key(serial.into(), time, key.raw_code().raw() - 8, state.into());
             record_key_emission::<D>(&kbd);
-        })
+            seat_repeats |= kbd.version() >= SEAT_REPEAT_VERSION;
+        });
+        let Some(keyboard) = seat.get_keyboard() else {
+            return;
+        };
+        let mut repeat = keyboard.arc.key_repeat.lock().unwrap();
+        match state {
+            KeyState::Pressed if seat_repeats && key.repeats() => {
+                repeat.press(self, key.raw_code(), time);
+            }
+            KeyState::Pressed => {}
+            KeyState::Released => repeat.release(key.raw_code()),
+        }
     }
 
     fn modifiers(&self, seat: &Seat<D>, _data: &mut D, modifiers: ModifiersState, serial: Serial) {

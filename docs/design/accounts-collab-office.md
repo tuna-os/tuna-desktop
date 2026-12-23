@@ -443,6 +443,10 @@ keys.
   - `ResolveKey(p2panda_key)`, which returns `(user_id, verified)`
   - `ResolveUser(user_id)`, which returns its keys and whether they are
     verified
+  - `ListAccounts()`, the Matrix IDs signed in to Online Accounts, and
+    `SetAccount(user_id)`, which chooses the one to bind and remembers it.
+    Without a choice the first is bound. The p2panda key stays the same, so
+    a switch is refused while the current ID still publishes it
   - `Changed` signals
 - **Why not reuse a p2panda nested group?** Nested groups model several
   devices inside p2panda. They do not say whose devices they are. The

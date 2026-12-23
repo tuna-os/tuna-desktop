@@ -31,7 +31,8 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)); a `core_apps_only` dispatch (below) does not.
+[Merge queue](#merge-queue)); a `core_apps_only` or `sound_gates_only`
+dispatch (below) does not.
 `select-lanes` and `check` always run, except that the nightly
 (05:07 UTC) skips `check` and every proof lane when a push,
 nightly or dispatch already passed the full battery on the same commit; only
@@ -46,7 +47,7 @@ same (`scripts/lib/ci-select-lanes-tests.py` checks it). Such a skipped
 nightly also misses drift in the base images and the native Core consumer,
 which pushes do not run; dispatch `ci` to check those.
 
-To measure only the native Core consumer, dispatch `ci` with its one input:
+To measure only the native Core consumer, dispatch `ci` with one input:
 `gh workflow run ci.yml --ref main -f core_apps_only=true`. That runs the
 Core image, its legs and their join, plus `check` and the packages they need
 (`scripts/ci-select-lanes --core-apps-only`), and skips the VM lifecycle
@@ -54,7 +55,19 @@ matrix. It is a measurement, not a full run: its gate reports as
 `core-apps-gate`, never `ci-gate`, and its `parity-ledger` is skipped, so
 neither the beta plan nor the nightly counts it as a passed battery. While it
 runs, or if it fails, `scripts/tuna-beta-plan` does hold back a beta of that
-commit, as for any `ci` run. A dispatch without the input runs every lane.
+commit, as for any `ci` run. A dispatch without either input runs every lane.
+
+To measure only the installed-VM sound gates (V-SOUND-FEEDBACK,
+V-SOUND-PROFILE, V-SOUND-BALANCE and V-SOUND-PROFILE-RESTART), dispatch
+`gh workflow run ci.yml --ref main -f sound_gates_only=true`. That runs the
+`marlin-vm` lifecycle leg alone, plus `check` and the packages it needs
+(`scripts/ci-select-lanes --sound-gates-only`), and the four
+`sound-*-report` jobs. In this dispatch only, a report whose gate did not pass
+fails, and its log ends with the evidence and the verdict line. It is a
+measurement too: its gate reports as `sound-gates-gate`, never `ci-gate`, and
+does not wait for the reports, `parity-ledger` is skipped, and a run that
+fails holds back a beta of its commit in the same way. The two inputs cannot
+be combined: `select-lanes` fails.
 
 `check` is three jobs side by side: `check` (the Rust tests), `check-scripts`
 (the scripts' own tests) and `check-lint` (formatting, clippy, the vendored
@@ -119,10 +132,11 @@ when any selected job fails or is cancelled. Only unselected proof lanes may
 be skipped, and `check` only on a [skipped nightly](#which-lanes-a-pull-request-runs);
 the `native-core-apps` join in particular must succeed whenever
 its consumer was selected, so a skipped join fails the gate too. To run
-every lane on a branch, dispatch `ci` on it without `core_apps_only`.
+every lane on a branch, dispatch `ci` on it without either input.
 
 On push, schedule and dispatch that job reports as the check `ci-gate`, except
-that a `core_apps_only` dispatch reports it as `core-apps-gate`. On a
+that a `core_apps_only` dispatch reports it as `core-apps-gate` and a
+`sound_gates_only` one as `sound-gates-gate`. On a
 pull request or merge group it reports as `proof-lanes`, and the check named
 `ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
 only for `select-lanes` and `check`. A pull request therefore merges on
@@ -467,7 +481,10 @@ G-XDG-FOREIGN-V1: a GTK 3 `zxdg_exporter_v1` handle imported through
 `parent_window_id`), revoking the export destroys the import and unparents,
 a v2 handle imports through v1 and an unknown v1 handle is destroyed.
 G-WL-FIXES: `wl_fixes` 1 destroys a second registry and the connection
-carries on. G-BACKGROUND-BLUR: `ext_background_effect_manager_v1` offers
+carries on. G-WL-SEAT-10: with a real key held for two seconds, a version 10
+`wl_keyboard` is told repeat rate 0 and hears `repeated` keys until the
+release and none after it, while a version 9 one is told the seat's rate and
+hears the press and release alone. G-BACKGROUND-BLUR: `ext_background_effect_manager_v1` offers
 blur, and a clear window whose surface is a blur region smooths the
 one-pixel stripes of a maximized window behind it (mean step between
 neighbouring pixels below 16) while beside it they stay sharp (above 128),
@@ -1212,11 +1229,12 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
 | `desktop-proofs` | `scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/agent-proof"` | `python3-gi` | [Agent tools](agent-testing.md) in a live session: controls clicked by role and name, `tuna-mcp` changing the running shell and undoing it, the `tuna-agent` MCP server; writes `assertions.txt`, uploaded as `agent-proof` |
 | `desktop-proofs` | `scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-portal"` | `apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal` | The Accounts portal on a private bus with the real permission store, called by a bubblewrap app with a `/.flatpak-info`: consent asked once, refusal remembered, nothing after revocation, `SignIn`'s prefilled URL, no token in any reply; the dialog, identity service and browser launcher are stand-ins; writes `assertions.txt`, uploaded as `accounts-portal` |
-| `desktop-proofs` | `cargo test --locked -p tuna-identityd --test contract` | `dbus` | The built `tuna-identityd` on a private bus: its binding is signed by the p2panda key and by the Matrix device key the homeserver publishes, a restart keeps both keys, and a second person's daemon returns no key for a binding tampered with on the server; Online Accounts, the Secret Service and the homeserver are stand-ins; the job writes `assertions.txt`, uploaded as `identity` |
+| `desktop-proofs` | `cargo test --locked -p tuna-identityd --test contract` | `dbus` | The built `tuna-identityd` on a private bus: its binding is signed by the p2panda key and by the Matrix device key the homeserver publishes, a restart keeps both keys, and a second person's daemon returns no key for a binding tampered with on the server, and with two Matrix accounts the one chosen with `SetAccount` is bound to the same p2panda key and stays bound after a restart; Online Accounts, the Secret Service and the homeserver are stand-ins; the job writes `assertions.txt`, uploaded as `identity` |
 | `desktop-proofs` | `scripts/tuna-accounts-flatpak-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-flatpak" --browser CHROMIUM` | `apparmor bubblewrap flatpak openssl python3-gi xdg-desktop-portal-gtk`, `python3-venv` for Playwright's Chromium (pinned by hash in `scripts/lib/playwright-requirements.txt`), and what [`scripts/tuna-agent`](agent-testing.md) needs | The Accounts portal in a nested session with an installed Flatpak built on the spot: the real Access dialog names the app and is allowed or denied with the pointer, nothing after revocation, `SignIn` opens Chromium with `login_hint` filled in, no token in any reply; only `org.tunaos.Identity1` is a stand-in; writes `assertions.txt`, uploaded as `accounts-flatpak` |
 | `gtk-shell-shard` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --shard N --artifacts gtk-shell-artifacts`, N = 1 to 4 ([Proof shards](#proof-shards)) | gtk4-layer-shell (`scripts/ci-install-gtk4-layer-shell`), `xwayland pipewire wireplumber at-spi2-core python3-pyatspi fonts-cantarell ffmpeg libpam-wrapper` and the GStreamer PipeWire plugins; see the job for the full list | GTK shell panel, calendar, quick settings, overview, notifications, lock and unlock, AT-SPI trees; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
+| `gtk-shell` | `scripts/tuna-thunderbolt-proof --bin-dir <target>/debug --artifacts <dir>` | `bolt umockdev gir1.2-umockdev-1.0 python3-dbusmock`, as above | GNOME 51's Thunderbolt authorisation against the distribution's boltd over a umockdev Thunderbolt domain (emulated evidence, ADR 0008), with python-dbusmock's polkitd on a private system bus: G-THUNDERBOLT-UNAUTHORIZED, G-THUNDERBOLT-ENROLL (the shell's `EnrollDevice` reaches boltd and the device is authorized) and G-THUNDERBOLT-LOCKED; writes `assertions.txt` |
 | `gtk-shell-smoke` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts gtk-shell-smoke-artifacts` | as for `gtk-shell` | The merge queue's battery: bar, app windows, overview, lock and unlock through PAM; writes `assertions.txt` |
 | `fedora-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts fedora-package-artifacts`, after `make -f .copr/Makefile srpm outdir="$PWD/fedora-rpms" VERSION=1.0.0-beta.999`, `dnf builddep` + `rpmbuild --rebuild` of the source RPM and `dnf install` of the RPM (see the job) | as for `gtk-shell`, on Fedora 45 | The `gtk-shell-smoke` gates on the installed RPM; writes `assertions.txt` |
 | `aur-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts aur-package-artifacts`, after `scripts/tuna-aur-recipe --source-url "file://$PWD#commit=$(git rev-parse HEAD)" DIR`, `makepkg --syncdeps` in `DIR` and `pacman -U` of the package (see the job) | as for `gtk-shell`, on Arch Linux | The `gtk-shell-smoke` gates on the installed `tuna-desktop-git` package; writes `assertions.txt` |
@@ -1225,7 +1243,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `drm-smoke` | `scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt` | as above, after `scripts/tuna-drm-smoke` (its vkms card and debug build) | Idle wakeup budget (#1542): a DRM session with `tuna-shell-gtk` left alone for 90 s, then every thread's voluntary context switches over 60 s; `tuna-compositor` and `tuna-shell-gtk` must each stay under 1 wakeup/s. `threads.txt` names the thread that broke it; appends D-IDLE-WAKEUPS to drm-smoke's `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-extension-memory-proof --artifacts drm-smoke-artifacts/extension-memory --assertions drm-smoke-artifacts/assertions.txt` | `jq dbus-user-session` and a running systemd user manager (any desktop login; CI uses `loginctl enable-linger`); needs neither vkms nor `sudo` | An extension's memory limit, enforced by the kernel (#1903): `crates/extension/tests/memory_limit.rs` runs in the user manager's `session.slice`, where the real broker launches an extension that takes 1 GiB; its scope's 512 MiB limit must kill it and the broker must count one failure. Appends D-EXTENSION-MEMORY to drm-smoke's `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt` | as above; Linux 6.19 or newer for vkms configfs (the job pins `ubuntu-26.04`) | Two connectors of a vkms configfs device: mirroring, disabling and kept layouts, workspaces on the primary only, the workspace slide and touchpad swipes per monitor, right-to-left swipes, mixed fractional/integer scale, the screenshot UI's per-monitor screen selectors; appends to drm-smoke's `assertions.txt` |
-| `hotplug` | `scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts` | as for `drm-smoke`, plus `libpam-wrapper colord pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools xdg-desktop-portal-gnome`; Linux 6.19+ for vkms configfs (the job pins `ubuntu-26.04`) | Connector hotplug on vkms: outputs, window re-homing, a full unplug, lock, colord and screencast gates (see [Output hotplug storm](#output-hotplug-storm)); writes `assertions.txt` |
+| `hotplug` | `scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts` | as for `drm-smoke`, plus `libpam-wrapper colord pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools xdg-desktop-portal-gnome`; Linux 6.19+ for vkms configfs (the job pins `ubuntu-26.04`) | Connector hotplug on vkms: outputs, window re-homing, a full unplug, lock, colord, screencast and tablet switch-monitor gates (see [Output hotplug storm](#output-hotplug-storm)); writes `assertions.txt` |
 
 The `desktop-proofs` app content and scroll-mode strip proofs download
 Playwright and Chromium into a temporary venv on every run, so they need
@@ -1395,7 +1413,15 @@ swipe follows under reduced motion and with animations off.
 `D-TOUCHPAD-PINCH-HOLD` uses the same session: two resting fingers reach
 the GTK 4 client as a hold, and two- and three-finger pinches reach it
 with their finger count and a growing scale. The shell takes neither, as
-in GNOME 51. The emulator also runs on its own and reads commands
+in GNOME 51. A second client (`scripts/lib/tuna-touchpad-client.py
+--effects`) then shows what they do in a toolkit widget. A fast two-finger
+scroll leaves its `GtkScrolledWindow` coasting; the same scroll with two
+fingers put back down must stop within 50 ms of the hold's begin, while the
+first, the control, was still moving at that time after its lift
+(`scripts/lib/drm_touchpad_fling.py`, tested by
+`scripts/tests/test_drm_input_startup.py`). Its `GtkGestureZoom` must pass
+a scale of 1.2 as the fingers spread and fall below 0.8 as they close. The
+emulator also runs on its own and reads commands
 (`down N`, `move DX DY MS`, `spread D MS`, `hold MS`, `up`,
 `swipe N DX DY MS [PAUSE]`, `scroll`, `pinch N D MS`, `tap`, `click`)
 on stdin, in millimetres and milliseconds. Other phases can import `create_touchpad()` from it.
@@ -2114,7 +2140,7 @@ unplug the second head with `org.qemu.Display1.Console.SetUIInfo`, which is
 real DRM connector hotplug in the guest. Guest fixtures
 (`packaging/marlin/vm-lane/tuna-vm-picker`, `tuna-vm-introspect-watch`,
 `tuna-vm-sandbox-client` and `tuna-vm-shortcuts-client` packaged as the
-Flatpaks `org.tuna.VmSandbox` and `org.tuna.VmShortcuts` in a local
+Flatpaks `org.tuna.VmSandbox`, `org.tuna.VmSandboxHost` and `org.tuna.VmShortcuts` in a local
 repository, and the root probe `tuna-vm-app-integration`, reached
 through `tuna-vm-lifecycle app-*`) only launch clients and read state; every
 click and key is QEMU input.
@@ -2127,14 +2153,16 @@ click and key is QEMU input.
 | `V-X11-CLIPBOARD` | Real `c`, Alt+Tab and `v`: the text the X11 app copies pastes in the Wayland app, and the Wayland app's in the X11 app |
 | `V-X11-CAPTURE` | Real Alt+Print saves one picture in `Pictures/Screenshots`, of exactly the X11 window's size and showing its colour at the centre and near all four corners |
 | `V-PICKER` | For an X11 (`GDK_BACKEND=x11`) and a native Wayland GTK 4 caller, each opening the installed GNOME FileChooser portal (Nautilus) through its own parent handle: the caller is allocated its requested 1100x700 (the X11 caller, with no title bar of its own, is framed by `tuna-x11-frames` and its managed rectangle is that size grown by the frame's `_NET_FRAME_EXTENTS`); for OpenFile and SaveFile, cancel (Escape) and accept (type-ahead and Enter), the dialog maps as the focused transient child of the caller, horizontally centred on it; a click on the exposed parent is blocked; the portal answers 1 with no URI or 0 with the chosen file (SaveFile's file is then written by the caller); focus returns to the caller and a real key and click reach it; an unrelated bystander app receives nothing |
-| `V-PICKER-LOCKED` | For the same X11 and native Wayland callers, with the Nautilus OpenFile dialog open as the focused modal child, the owner's `loginctl lock-session` locks the session; a real pointer click on the exposed parent and a real key reach neither the caller nor answer the picker; after `loginctl unlock-session` the same dialog is still the only focused modal child of the caller, Escape answers 1 with no URI, focus returns to the caller and a real key and click reach it. Multi-output, scale and Flatpak document-grant journeys remain under #404 |
+| `V-PICKER-LOCKED` | For the same X11 and native Wayland callers, with the Nautilus OpenFile and then SaveFile dialog open as the focused modal child, the owner's `loginctl lock-session` locks the session; a real pointer click on the exposed parent and a real key reach neither the caller nor answer the picker; the framebuffer shows the caller's solid colour before the lock and nowhere in its rectangle while locked; a real Alt+Print saves no picture; after `loginctl unlock-session` the same dialog is still the only focused modal child of the caller, Escape answers 1 with no URI, focus returns to the caller and a real key and click reach it (`app-integration/picker-locked-*.json`). Flatpak document-grant and published-image journeys remain under #404 |
 | `V-INTROSPECT-SCREEN` | A session-bus client subscribed to Introspect `PropertiesChanged` sees `ScreenSize` equal the union of Mutter `GetCurrentState` logical monitors initially (1280x800), after hotplugging a 1024x768 second head, after rotating it 90° through `ApplyMonitorsConfig`, and after unplugging it, with no notification that repeats an unchanged size |
 | `V-MULTI-OUTPUT` | During V-INTROSPECT-SCREEN's hotplug: with two outputs the compositor's snapshot shows GNOME 51's one top bar across the primary output and none on the new one (GNOME's `layout.js` keeps `panelBox` on the primary monitor); a GTK window fullscreened on the new output's connector (`tuna-vm-desktop-gates --window placed`) fills it; after the unplug it survives on the remaining output, still fullscreen as in Mutter, so the top bar is hidden while it covers that output (`layout.js` hides `panelBox` while its monitor is in fullscreen) (`app-integration/multi-output.json`) |
 | `V-INTROSPECT-SANDBOX` | After installing the local Flatpak, xdg-desktop-portal-gnome's `Background.GetAppState` omits an unsandboxed client claiming the app ID `org.tuna.VmSandbox`, reports the Flatpak-sandboxed one as running or active, and drops it after it exits |
-| `V-SERVICE-BOUNDARY` | On the installed Marlin image, the session user's ordinary app (`tuna-vm-service-boundary`, never the compositor or a portal) is denied `ServiceChannel.OpenWaylandServiceConnection` roles 1-3 and Introspect `GetWindows`, ScreenCast `CreateSession`, Screenshot and Screencast, while two ordinary tagged `OpenWaylandConnection` displays complete a real `wl_display.sync`. It then requests the forged names `org.freedesktop.impl.portal.desktop.gnome`, `org.gnome.Settings.GlobalShortcutsProvider` and `org.gnome.Nautilus`, records each as acquired/queued/already-owned/refused, and re-runs all seven denial controls while holding any name it did get. Refused or already-owned names ran no controls and are reported as such, not as passes. Source-built image only: it does not qualify the published image, wrong-type or bounds cases, disconnect/restart, locked capture or remote-input denial, or document grants (#776 stays open for those); no result generalises to other variants (ADR 0008) |
+| `V-INTROSPECT-TRANSIENT` | Two local Flatpaks: `org.tuna.VmSandboxHost` exports its window through xdg-foreign and `org.tuna.VmSandbox` maps only a dialog on it. xdg-desktop-portal-gnome's `Background.GetAppState` lists the host and not the dialog's app; it adds the app while that also has a standalone window, drops it again when that window closes, and lists it alone once the host exits and the dialog has no parent. Closing the standalone window happens inside `loginctl lock-session`, because the backend asks Introspect again only when the running apps change: `GetAppState` must then fail with `org.freedesktop.portal.Error.Failed`, and answer again after unlocking. Unlocked and locked, the session user's ordinary `gdbus` must get `AccessDenied` for `GetRunningApplications` and `GetWindows` on both `org.gnome.Shell` and `org.gnome.Shell.Introspect` (`app-integration/introspect-transient.json`). Source-built image only; Snap confinement and picking a window in the portal's dialog are not covered |
+| `V-SERVICE-BOUNDARY` | On the installed Marlin image, the session user's ordinary app (`tuna-vm-service-boundary`, never the compositor or a portal) must be denied eight controls with `AccessDenied`: `ServiceChannel.OpenWaylandServiceConnection` roles 1-3, Introspect `GetWindows`, ScreenCast and RemoteDesktop `CreateSession`, Screenshot and Screencast. Service types 0 and 4 and a 1025-byte `window-tag` must return `InvalidArgs`; two ordinary tagged displays, a 1024-byte tag and a tag of the wrong type must complete a real `wl_display.sync`. It then opens ordinary connections until `LimitsExceeded` (the bound of 32 is shared by the session, so it records how many opened), closes one and must get a working connection in its place within 10 s. It requests the forged names `org.freedesktop.impl.portal.desktop.gnome`, `org.gnome.Settings.GlobalShortcutsProvider` and `org.gnome.Nautilus`, records each as acquired/queued/already-owned/refused, and re-runs all eight controls while holding any name it did get; a name it did not get is reported as unmeasured, not as a pass. Finally the lane locks the session with `loginctl lock-session`, re-runs the eight controls, checks the session is still locked and unlocks it. The caller is untrusted throughout, so the locked pass shows that a lock opens no way in, not that a lock revokes anything. Source-built image only. Not covered: the published image, provider restart, document grants, and revocation on lock of a capture session that was already granted (#776 stays open); no result generalises to other variants (ADR 0008) |
 | `V-GLOBAL-SHORTCUTS` | One binary (`tuna-vm-shortcuts-client`, which states no app ID) calls the installed `org.freedesktop.portal.GlobalShortcuts` as a host process outside any app unit, as a native app (desktop entry and `app-` systemd user unit) and as a Flatpak. The first is refused with `NotAllowed`. Each app gets GNOME Settings' own dialog: a real Escape binds and saves nothing and the chord stays dead; Add, reached by real Tab and Enter, saves the chord under that app's ID in `org.gnome.settings-daemon.global-shortcuts`, and the held and released chord delivers Activated then one Deactivated to that session. `ConfigureShortcuts` opens the dialog again, a second chord typed in GNOME's shortcut editor (after the shell's shortcut-inhibit question) arrives as ShortcutsChanged and is saved, and the first chord goes dead. The rebound chord comes back with no dialog, although the app still prefers the first, after the app restarts and after the portal, its GNOME backend and the provider all restart under a live session. The portal, backend and provider are recorded by PID, start time, root-owned executable, SHA-256 and pacman package. `app-integration/global-shortcuts.json` lists every case as passed, failed or unmeasured (never reached). Source-built image only; the Settings app page is not used, and the rest of #776 stays open |
 | `V-SWITCH-MONITOR` | With the 1024x768 second head hotplugged, a real Super+P (QEMU key events, Super held) maps the shell's switch-monitor popup (layer namespace `tuna-monitor-switch` in the compositor's state); P pressed until Mirror is selected (switchMonitor.js `_initialSelection`: the hotplug layout is no switch choice, so it opens on Join Displays) and Super released leaves Mutter `GetCurrentState` with one primary logical monitor at 0,0 showing both heads at the largest mode both offer; Super+P again opens on Join Displays and its release leaves one logical monitor per head at its preferred mode, the primary first at 0,0 and the other beside it; neither choice awaits a Keep Changes confirmation. Evidence: `switch-monitor.json` and `switch-monitor-*.png` |
 | `V-SCALE-MIXED` | On the installed Marlin image with QEMU virtio-gpu hotplug (`scripts/lib/vm_app_integration.py`), exercises denied/unsupported `ApplyMonitorsConfig` scales (1.3, 2.0 on 1280x800, stale serial) and Revert Settings without writing `tuna/monitors.xml`; saves persistent 125% (single head) and mixed-DPI 150%+200% (two heads) to `tuna/monitors.xml` via `Keep Changes`; verifies `1280x720`+`960x540` logical geometry, `tuna-panel` at 150% (48 physical px tall in head-0 `screendump`), a GTK 4 Wayland client switching `wp_fractional_scale_v1` (1.5 -> 2.0 -> 1.5) when `Super+drag`ged across the 150%/200% boundary with matching logical pointer events and physical scanout pixels on both heads, a genuine X11 GTK 4 client painting and receiving clicks at 150%, and per-topology scale restoration across unplug/replug (`app-integration/scale-mixed.json`) |
+| `V-PICKER-OUTPUTS` | Runs last. With a 1920x1080 second head hotplugged and set to 125% (1536x864 logical) beside the 100% primary one, the X11 and the native Wayland caller each open on the second output (the Wayland one at `wp_fractional_scale` 1.25), the bystander on the primary; all four `V-PICKER` cases then pass there, and each dialog also lies within the second output and is stacked above its caller. The scale Nautilus itself draws at is not measured (`app-integration/picker-outputs.json`) |
 
 The `marlin-vm-integration` artifact holds `fresh-accounts/` and
 `app-integration/`. The lifecycle artifact (`marlin-vm`) holds `serial.log`, `tuna-lines.log` (every
@@ -2904,6 +2932,19 @@ draws (`frame_cost`) must hold no window or layer (`content_roots` 0, no
 unplugged, then the session unlocks through a real PAM stack (pam_wrapper
 serving `tuna-lock` from a private password file, typed on the uinput
 keyboard); the clients must draw on A again and Super open the overview.
+
+Last, with A, B and C in a row, `H-TABLET-CYCLE` (P-IN-05) rests the pen of
+an emulated Wacom Intuos Pro M (`scripts/lib/tuna-uinput-tablet.py
+intuos-pro-m`) on the desktop and presses its upper button, which a private
+GSettings keyfile sets to `switch-monitor`. An external tablet, unlike
+D-TABLET's display-integrated Cintiq, also stops at the span of all monitors
+(Mutter's `cycle_logical_monitors`). Two laps must each visit A, B, C and
+the span once, in the same order (`scripts/lib/tuna_tablet_cycle.py`). After
+every press the state's `tablets` must name the output, a pen a quarter in
+and half down the tablet must land there on it, and the tablet's `output`
+key must hold it. C is then unplugged while the tablet is on it: the tablet
+spans A and B and cycles only them, and once C is plugged back it is in the
+cycle again.
 
 Pull requests and dispatches run 4 rounds, nightly 30; a dispatch's
 `hotplug_rounds` input (and `churn_rounds` for the churn lane) runs

@@ -12,6 +12,12 @@
 //!   imports through v1; an unknown v1 handle is destroyed.
 //! - `wl-fixes`: wl_fixes 1 destroys a second registry and the connection
 //!   carries on.
+//! - `wl-seat-10 --state FILE`: maps a window with a version 10 and a
+//!   version 9 wl_keyboard and prints `ready` once focused; the proof holds
+//!   a real letter key and lets go. The version 10 keyboard is told rate 0
+//!   and hears `repeated` keys until the release and none after it; the
+//!   version 9 one is told the seat's rate and hears the press and the
+//!   release alone, as Mutter 51 sends them.
 //! - `background-blur --state FILE`: ext_background_effect_manager_v1
 //!   offers blur; a maximized window of one-pixel stripes is mapped with a
 //!   clear window above it whose whole surface is a blur region. Prints
@@ -61,6 +67,7 @@ use wayland_client::{
         wl_data_offer::WlDataOffer,
         wl_data_source::{self, WlDataSource},
         wl_fixes::WlFixes,
+        wl_keyboard::{self, WlKeyboard},
         wl_pointer::{self, WlPointer},
         wl_region::WlRegion,
         wl_registry::{self, WlRegistry},
@@ -146,6 +153,10 @@ struct Probe {
     text_input_entered: bool,
     text_input_left: bool,
     synced: bool,
+    /// wl_keyboard.repeat_info as (binding version, rate, delay).
+    repeat_info: Vec<(u32, i32, i32)>,
+    /// wl_keyboard.key as (binding version, key, state).
+    keys: Vec<(u32, u32, wl_keyboard::KeyState)>,
     /// The serial of the last pointer button press.
     press_serial: Option<u32>,
     /// The drag source's events, by name, in arrival order.
@@ -545,6 +556,98 @@ fn wl_fixes() {
     let _wm: XdgWmBase = client.bind("xdg_wm_base", 1);
     client.roundtrip();
     println!("ok wl_fixes 1 destroyed a registry and the connection carries on");
+}
+
+fn wl_seat_10(state: &Path) {
+    // Mutter 51 (meta-wayland-keyboard.c): notify_key_repeat_for_resource
+    // tells a version 10 keyboard rate 0, and broadcast_key sends it the
+    // seat's repeats as `repeated`, skipping older keyboards.
+    use wl_keyboard::KeyState::{Pressed, Released, Repeated};
+    let mut client = Client::connect();
+    let ten: WlSeat = client.bind("wl_seat", 10);
+    let name = client.probe.global("wl_seat", 10);
+    let nine: WlSeat = client.registry.bind(name, 9, &client.qh(), ());
+    let _ten = ten.get_keyboard(&client.qh(), ());
+    let _nine = nine.get_keyboard(&client.qh(), ());
+    let wm: XdgWmBase = client.bind("xdg_wm_base", 1);
+    let app_id = "tuna-probe-wl-seat";
+    let index = client.window(&wm, app_id, Fill::Solid(0xff25_3040), (320, 200));
+    let window = await_state(
+        &mut [&mut client],
+        state,
+        app_id,
+        "the window to map",
+        |_| true,
+    )["id"]
+        .clone();
+    await_session(&mut [&mut client], state, "the window to focus", |s| {
+        if s["focused"] == window {
+            Ok(())
+        } else {
+            Err(format!("focus is {}", s["focused"]))
+        }
+    });
+    let told = |p: &Probe, version: u32| -> Option<(i32, i32)> {
+        p.repeat_info
+            .iter()
+            .rev()
+            .find(|(v, ..)| *v == version)
+            .map(|(_, rate, delay)| (*rate, *delay))
+    };
+    if told(&client.probe, 10) != Some((0, 0)) {
+        fail(format!(
+            "a version 10 keyboard's repeat_info is {:?}, want rate 0 and delay 0",
+            told(&client.probe, 10)
+        ));
+    }
+    let rate = match told(&client.probe, 9) {
+        Some((rate, _)) if rate > 0 => rate,
+        info => fail(format!(
+            "a version 9 keyboard's repeat_info is {info:?}, want the seat's rate"
+        )),
+    };
+    client.probe.keys.clear();
+    println!("ready");
+    let _ = std::io::stdout().flush();
+    client.until("a held key's release", |p| {
+        p.keys
+            .iter()
+            .any(|(version, _, state)| *version == 10 && *state == Released)
+    });
+    // A repeat after the release would be a stuck key.
+    pause(&mut client, Duration::from_secs(1));
+    let heard = |version: u32| -> Vec<(u32, wl_keyboard::KeyState)> {
+        client
+            .probe
+            .keys
+            .iter()
+            .filter(|(v, ..)| *v == version)
+            .map(|(_, key, state)| (*key, *state))
+            .collect()
+    };
+    let old = heard(9);
+    let key = match old[..] {
+        [(down, Pressed), (up, Released)] if down == up => down,
+        _ => fail(format!(
+            "a version 9 keyboard heard {old:?}, want one press and one release"
+        )),
+    };
+    let new = heard(10);
+    let repeats = new.len().saturating_sub(2);
+    if repeats < 3
+        || new[0] != (key, Pressed)
+        || new[new.len() - 1] != (key, Released)
+        || new[1..new.len() - 1].iter().any(|k| *k != (key, Repeated))
+    {
+        fail(format!(
+            "a version 10 keyboard heard {new:?}, want the press, three or more repeats and the release"
+        ));
+    }
+    println!(
+        "ok wl_seat 10: rate 0 and {repeats} repeats of the held key; version 9 is told rate {rate} and hears none"
+    );
+    client.probe.windows[index].top.destroy();
+    client.roundtrip();
 }
 
 fn background_blur(state: &Path) {
@@ -1047,6 +1150,7 @@ fn main() {
         Some("xdg-wm-base-7") => xdg_wm_base_7(),
         Some("xdg-foreign-v1") => xdg_foreign_v1(&need_state()),
         Some("wl-fixes") => wl_fixes(),
+        Some("wl-seat-10") => wl_seat_10(&need_state()),
         Some("background-blur") => background_blur(&need_state()),
         Some("syncobj-unoffered") => syncobj_unoffered(),
         #[cfg(feature = "xwayland")]
@@ -1057,7 +1161,7 @@ fn main() {
         Some("text-input-v2") => text_input_v2(&need_state()),
         Some("toplevel-drag") => toplevel_drag(&need_state()),
         other => fail(format!(
-            "unknown check {other:?}: xdg-wm-base-7, xdg-foreign-v1, wl-fixes, background-blur, syncobj-unoffered, xwayland-grab, text-input-v2, toplevel-drag"
+            "unknown check {other:?}: xdg-wm-base-7, xdg-foreign-v1, wl-fixes, wl-seat-10, background-blur, syncobj-unoffered, xwayland-grab, text-input-v2, toplevel-drag"
         )),
     }
 }
@@ -1278,6 +1382,29 @@ wayland_client::delegate_noop!(Probe: XdgToplevelDragManagerV1);
 wayland_client::delegate_noop!(Probe: ignore XdgToplevelDragV1);
 wayland_client::delegate_noop!(Probe: ignore WlDataDeviceManager);
 wayland_client::delegate_noop!(Probe: ignore WlDataOffer);
+
+impl Dispatch<WlKeyboard, ()> for Probe {
+    fn event(
+        probe: &mut Self,
+        keyboard: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                probe.repeat_info.push((keyboard.version(), rate, delay));
+            }
+            wl_keyboard::Event::Key {
+                key,
+                state: wayland_client::WEnum::Value(state),
+                ..
+            } => probe.keys.push((keyboard.version(), key, state)),
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<WlPointer, ()> for Probe {
     fn event(

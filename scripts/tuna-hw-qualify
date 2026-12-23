@@ -4,15 +4,22 @@
   tuna-hw-qualify init   DIR            capture kernel/GPU/driver/firmware/outputs
   tuna-hw-qualify step   DIR NAME [--result R] [--note T] [-- CMD...]
   tuna-hw-qualify report DIR            validate and print the support-matrix row
+  tuna-hw-qualify gpu-reset DIR --state unlocked|locked --card cardN --uid UID --yes
+  tuna-hw-qualify gpu-reset DIR --state unlocked|locked --observed pass|fail --note T
 
 `step` with a command runs it, keeps its output in DIR/NAME.log and records the
 exit status; without one it records the operator's --result. A perf step's
 command prints one JSON object of numeric metrics as its last stdout line.
 Output topology is snapshotted before and after every step.
+
+`gpu-reset --yes` RESETS THE GPU of an amdgpu machine, as root, and records
+whether the Tuna session of UID recovered (#2295); the session and unsaved work
+may be lost. With --observed it resets nothing and stores what the operator saw.
 """
 import argparse
 import datetime
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -30,6 +37,36 @@ def save(d, rec):
     (d / "record.json").write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n")
 
 
+def gpu_reset(ap, d, a):
+    if not (d / "record.json").is_file():
+        ap.error(f"{d} has no record.json: make it with `tuna-hw-qualify init` first")
+    rec = load(d)
+
+    def store():
+        save(d, rec)
+        os.sync()  # the reset may take the machine down
+
+    try:
+        if a.observed:
+            if a.yes:
+                ap.error("--observed triggers no reset: drop --yes")
+            hq.gpu_reset_observe(rec, a.state, a.observed, a.note)
+            store()
+            print(f"gpu-reset-{a.state}: observation {a.observed}")
+            return 0
+        if a.card is None or a.uid is None:
+            ap.error("a reset needs --card and --uid")
+        hq.gpu_reset(rec, d, a.state, a.card, a.uid, a.yes, hq.GpuResetHost(), store, a.wait)
+    except hq.Refused as e:
+        ap.error(f"refused: {e}")
+    step = rec["steps"][f"gpu-reset-{a.state}"]
+    print(f"gpu-reset-{a.state}: {step['result']} ({step['reason']})")
+    for note in step["notes"]:
+        print(f"note: {note}")
+    print("now record what you see on the screen with --observed pass|fail --note")
+    return 0 if step["result"] == "pass" else 1
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -39,8 +76,21 @@ def main():
     st.add_argument("--result", choices=hq.RESULTS); st.add_argument("--note", default="")
     st.add_argument("argv", nargs="*")
     sub.add_parser("report").add_argument("dir")
+    gr = sub.add_parser("gpu-reset", allow_abbrev=False)
+    gr.add_argument("dir")
+    gr.add_argument("--state", choices=("unlocked", "locked"), required=True)
+    gr.add_argument("--card", help="the amdgpu card, as in /sys/class/drm")
+    gr.add_argument("--uid", type=int, help="the user of the Tuna session")
+    gr.add_argument("--yes", action="store_true", help="accept that the session and unsaved work may be lost")
+    gr.add_argument("--wait", type=int, default=hq.RESET_WAIT, help="seconds to wait for the recovery line")
+    gr.add_argument("--observed", choices=("pass", "fail"), help="record what you saw; triggers no reset")
+    gr.add_argument("--note", default="")
     a, rest = ap.parse_known_args()
     d = Path(a.dir)
+    if a.cmd == "gpu-reset":
+        if rest:
+            ap.error(f"unknown arguments: {' '.join(rest)}")
+        return gpu_reset(gr, d, a)
     if a.cmd == "init":
         d.mkdir(parents=True, exist_ok=False)
         save(d, {"schema": hq.SCHEMA, "date": datetime.date.today().isoformat(),
