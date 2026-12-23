@@ -496,6 +496,9 @@ jobs:
       - run: shellcheck -x scripts/tuna-lock-auth-proof scripts/tuna-magnifier-proof scripts/tuna-osk-proof scripts/tuna-greeter-proof
       # The locked wayland-protocols XML stager's integrity checks (#1744).
       - run: python3 scripts/tests/test_protocol_xml_stage.py
+      # docs/protocols.md, the P-SY-06 row and G-WAYLAND-INFO's floors list
+      # the same gaps against GNOME 51 (#588).
+      - run: python3 scripts/tests/test_protocol_gaps.py
       # The dual-GPU second-compositor explicit-sync VM proof contracts (#1015).
       - run: python3 scripts/tests/test_explicit_sync_vm.py
       # The real-browser xdg_toplevel_drag proof's parsing and geometry checks (#1742).
@@ -2666,8 +2669,10 @@ jobs:
         run: scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts gtk-shell-artifacts/airplane-kbd
       # Mutter 51's protocols (#364, #588), each answering a real client:
       # xdg_wm_base 7 edge states, xdg-foreign v1, wl_fixes, the
-      # background blur drawn behind a clear window and an X11 client's
-      # keyboard grab under Mutter's Xwayland access rules.
+      # background blur drawn behind a clear window, an X11 client's
+      # keyboard grab under Mutter's Xwayland access rules, viewports,
+      # fifo and presentation-time, idle inhibitors, modal dialogs and
+      # activation tokens.
       - name: Mutter 51 protocols answer a real client
         if: ${{ matrix.shard == 4 && !cancelled() && steps.proof-binaries.outcome == 'success' }}
         timeout-minutes: 6

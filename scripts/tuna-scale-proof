@@ -11,6 +11,9 @@
 #   S-WINDOW   the window paints at its scaled physical position
 #   S-INPUT    a click at a control's physical position reaches it (the
 #              window's menu opens): input maps physical to logical
+#   S-FRACTIONAL  a client told the scale by wp_fractional_scale_v1 and
+#              drawing at it under a wp_viewport is shown pixel for pixel:
+#              its one-pixel stripes stay black and white
 #   S-CURSOR-GNOME51 (scales 1 and 2) the Adwaita cursor shapes a client
 #              requests are drawn with GNOME 51's own pixels: each capture
 #              matches tests/gnome-reference/cursor (GNOME Shell 51's
@@ -39,7 +42,7 @@ while [ $# -gt 0 ]; do
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --scale) SCALE="$2"; shift 2 ;;
-        --help|-h) sed -n '2,14p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,17p' "$0"; exit 0 ;;
         *) echo "tuna-scale-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -66,8 +69,10 @@ COMPOSITOR_PID=""
 NATIVE_PID=""
 X11_PID=""
 CURSOR_PID=""
+FRACTIONAL_PID=""
 OWNED_RUNTIME=""
 cleanup() {
+    if [ -n "$FRACTIONAL_PID" ]; then kill "$FRACTIONAL_PID" 2>/dev/null || true; fi
     if [ -n "$CURSOR_PID" ]; then kill "$CURSOR_PID" 2>/dev/null || true; fi
     if [ -n "$X11_PID" ]; then kill "$X11_PID" 2>/dev/null || true; fi
     if [ -n "$NATIVE_PID" ]; then kill "$NATIVE_PID" 2>/dev/null || true; fi
@@ -127,6 +132,7 @@ fi
 # its title bar from it, at this scale.
 # tuna-wallpaper-svg rasterizes the scalable cursors as GNOME Shell does.
 cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk -p tuna-x11-frames -p tuna-wallpaper-svg
+cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor --example protocol-probe
 "$ROOT/target/debug/tuna-compositor" --backend winit --socket "tuna-scale-proof-$$" \
     --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$LOG" 2>&1 &
 COMPOSITOR_PID=$!
@@ -250,6 +256,49 @@ sleep 0.5
 scrot "$ARTIFACTS/05-x11-click.png" >/dev/null
 snapshot_state "$CSTATE" "$ARTIFACTS/scaled-native-x11-state.json"
 pass S-X11-INPUT "physical pointer coordinates reached the X11 button at scale $SCALE"
+
+# A client that renders at the output's scale (#588): told the scale in
+# 120ths, it draws one-pixel stripes at that scale under a viewport of its
+# logical size. Any resampling greys them.
+fractional_log="$ARTIFACTS/protocol-fractional-scale.log"
+WAYLAND_DISPLAY="$SOCKET_NAME" "$ROOT/target/debug/examples/protocol-probe" fractional-scale \
+    --expect "$(awk -v s="$SCALE" 'BEGIN { printf "%d", s * 120 + 0.5 }')" --state "$CSTATE" \
+    >"$fractional_log" 2>&1 &
+FRACTIONAL_PID=$!
+end=$(($(date +%s) + 30))
+until grep -qx ready "$fractional_log"; do
+    if ! kill -0 "$FRACTIONAL_PID" 2>/dev/null || [ "$(date +%s)" -gt "$end" ]; then
+        why="$(grep -m1 '^FAIL' "$fractional_log" || true)"
+        fail S-FRACTIONAL "${why:-the probe never drew its window}"
+    fi
+    sleep 0.2
+done
+cstate '.focused == ([.windows[] | select(.app_id == "tuna-probe-fractional") | .id][0])' "stripes focused" ||
+    fail S-FRACTIONAL "the striped window never took focus"
+xdotool mousemove --window "$WID" $((WIDTH - 2)) $((HEIGHT - 2))
+sleep 2
+scrot "$ARTIFACTS/06-fractional.png" >/dev/null
+rect="$(jq -r '.windows[] | select(.app_id == "tuna-probe-fractional") | .rect | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$CSTATE")"
+# shellcheck disable=SC2086
+set -- $rect
+# The middle of the window, clear of its edges.
+crop_w="$(phys $(($3 / 2)))" crop_h="$(phys $(($4 / 2)))"
+stripes="$(ffmpeg -loglevel error -i "$ARTIFACTS/06-fractional.png" \
+    -vf "crop=$crop_w:$crop_h:$(phys $(($1 + $3 / 4))):$(phys $(($2 + $4 / 4)))" -f rawvideo -pix_fmt gray - |
+    "$PY" -c '
+import sys
+width, raw = int(sys.argv[1]), sys.stdin.buffer.read()
+rows = [raw[i:i + width] for i in range(0, len(raw), width)]
+print(min(abs(a - b) for row in rows for a, b in zip(row, row[1:])))' "$crop_w")" ||
+    fail S-FRACTIONAL "could not sample the stripes"
+[ "$stripes" -ge 250 ] ||
+    fail S-FRACTIONAL "neighbouring one-pixel stripes differ by as little as $stripes of 255 at scale $SCALE: the buffer was resampled"
+kill "$FRACTIONAL_PID" 2>/dev/null || true
+wait "$FRACTIONAL_PID" 2>/dev/null || true
+FRACTIONAL_PID=""
+cstate '(.windows | any(.app_id == "tuna-probe-fractional")) | not' "stripes closed" ||
+    fail S-FRACTIONAL "the striped window did not close"
+pass S-FRACTIONAL "a wp_fractional_scale_v1 client drawing at scale $SCALE is shown pixel for pixel"
 
 # GNOME 51's cursor pixels (#1523): GNOME Shell rasterizes the Adwaita
 # cursors with librsvg (st-cursor.c); tests/gnome-reference/cursor holds

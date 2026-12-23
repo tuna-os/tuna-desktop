@@ -579,6 +579,27 @@ GNOME's version.
 | zwp_linux_dmabuf_feedback_v1 scanout tranches | per-surface feedback adds a scanout tranche for a direct-scanout candidate (`meta_wayland_dma_buf_surface_feedback`) | default feedback only | Tuna Desktop has no direct scanout of client buffers: every surface is composited, so a scanout tranche would point clients at planes nothing uses; it comes with direct scanout (perf lane) |
 | gtk_shell1 | 7 | missing | not planned: GTK4 needs none of it on a GNOME session |
 
+### Real clients
+
+The protocols P-SY-06 names, each with the gate in which a real client uses
+it. Being listed (G-WAYLAND-INFO) does not count as use.
+
+| Protocol | Gate | What the client sees |
+|---|---|---|
+| dmabuf | V-SYNCOBJ | on a virtio GPU in the `marlin-vm` job, GBM buffers imported through feedback (v5) and legacy v3 are presented; the nested session renders in software and proves no import |
+| xdg-activation | G-XDG-ACTIVATION | the focused client's token focuses another client's window, once; without a serial or focus the window demands attention |
+| viewporter | G-VIEWPORTER | a cropped source fills a window of the viewport's size; the protocol's three errors |
+| fractional-scale | S-FRACTIONAL | the output's scale in 120ths, and a buffer drawn at it shown pixel for pixel, at 1, 1.25, 1.5 and 2 |
+| cursor-shape | G-CURSOR-SHAPE | the theme's shape drawn, animated, and a fallback for a missing one |
+| idle-inhibit | G-IDLE-INHIBITOR | no idleness under a shown window's inhibitor; it lapses while minimized |
+| presentation-time, fifo | G-FRAME-PACING | updates behind barriers each presented in turn; without barriers the superseded ones are discarded |
+| keyboard-shortcuts-inhibit | G-SHORTCUT-CONSENT | the consent dialog's Allow and Deny, and Super+Escape |
+| xdg-foreign | G-XDG-FOREIGN-V1 | handles exported through v1 and v2 parent another client's window until revoked |
+| xdg-dialog | G-XDG-DIALOG | a modal dialog dims its parent and keeps its focus until no longer modal |
+
+These qualify the nested session (V-SYNCOBJ: a virtual GPU). Direct scanout
+and physical GPUs are not measured by them.
+
 ## Deliberate differences
 
 - **xdg-decoration is absent,** as in Mutter. GNOME is client-side

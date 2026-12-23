@@ -487,7 +487,18 @@ G-TOPLEVEL-DRAG: a real button press in the probe's window starts a drag-and-dro
 attached through `xdg_toplevel_drag_v1` at offset (30, 15); as xdotool
 moves the pointer the window's origin is the pointer less that offset,
 and releasing over nothing sends `dnd_drop_performed` then `cancelled`
-and leaves the window where it fell. CI runs the slice in the `gtk-shell`
+and leaves the window where it fell.
+G-VIEWPORTER: the green right half of a red and green buffer fills a window
+of the viewport's size, and `viewport_exists`, `bad_value` and
+`out_of_buffer` are raised. G-FRAME-PACING: five updates committed at once
+behind `wp_fifo_v1` barriers are each presented in turn, while without
+barriers only the last is. G-IDLE-INHIBITOR: with a one second
+`ext_idle_notifier_v1` timeout, a shown window's inhibitor holds idleness off,
+and lapses while the window is minimized. G-XDG-DIALOG: a modal dialog dims
+its parent and keeps the focus the parent asks for until `unset_modal`.
+G-XDG-ACTIVATION: a focused client's token focuses another client's window
+once; one without a serial or focus only demands attention.
+CI runs the slice in the `gtk-shell`
 job; its `protocols/assertions.txt` feeds the ledger.
 
 `scripts/tuna-toplevel-drag-proof` (#1742) is the real-client counterpart:
