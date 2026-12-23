@@ -7,7 +7,8 @@
 //! - [`drive::Drive`] keeps a local folder in step with an engine, uploads
 //!   the new files it finds there, and keeps its pins and synced versions
 //!   across a restart.
-//! - [`service`] serves drives as `org.tuna.CloudDrive1`.
+//! - [`service`] serves drives as `org.tuna.CloudDrive1`, and syncs them by
+//!   itself on a [`schedule::Schedule`] once told to start.
 //!
 //! This is a library only: nothing installs or starts it.
 
@@ -21,6 +22,7 @@ mod support;
 
 pub mod drive;
 pub mod engine;
+pub mod schedule;
 pub mod service;
 mod store;
 mod tree;
