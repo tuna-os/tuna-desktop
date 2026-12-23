@@ -80,9 +80,11 @@ Two constraints matter just as much:
    tokio runtime, because zbus's tokio feature would change the whole
    workspace's runtime (`crates/identityd/Cargo.toml`). The remote-assist
    service should be its own process with its own runtime, not a new
-   dependency in `tuna-identityd`. CI builds on stable, which was 1.100.1 on
-   2026-12-23, so 1.96 is met. LAN pairing uses iroh directly, which also needs
-   tokio ([ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#transport)).
+   dependency in `tuna-identityd`. LAN pairing would use iroh directly, which
+   also needs tokio.
+   [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#transport)
+   compares these Rust versions with each CI toolchain, including the
+   distributions' own.
 
 ## The gap this fills
 
@@ -152,7 +154,7 @@ media path is the existing RDP one, or a later negotiated transport.
    [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md).
 3. The code goes to the helper by any channel: a phone call, chat, or
    QR. It is not published anywhere.
-4. The helper enters it. Both sides discover each other over mDNS on a
+4. The helper enters it. The helper's side finds the host over mDNS on a
    shared LAN, or later over p2panda's confidential discovery on a topic
    that is not derived from the code. The direct QUIC connection is end-to-end encrypted by iroh's
    self-certified TLS, and the p2panda identity keys authenticate the
