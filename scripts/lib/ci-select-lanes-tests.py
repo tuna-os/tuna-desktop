@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import parity_ledger
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1470,7 +1471,10 @@ class WorkflowSync(unittest.TestCase):
             recorded.add(gate)
             if f"{paths.get(artifact)}/{file}" in inputs:
                 read.add(gate)
-        cited = set(re.findall(r"\b(?:proof|journey):([A-Z0-9-]+)", (ROOT / "docs/parity-ledger.md").read_text()))
+        rows, errors = parity_ledger.load(ROOT / "docs/parity")
+        self.assertEqual(errors, [])
+        cited = {ref.split(":", 1)[1] for row in rows for ref in row["tests"]
+                 if ref.startswith(("proof:", "journey:"))}
         self.assertIn("G-LOCK-POWER-MENU", cited)
         self.assertEqual((cited & recorded) - read, set())
 
