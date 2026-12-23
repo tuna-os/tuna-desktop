@@ -1,8 +1,8 @@
 //! `tuna-extension-hello`: the sample extension (docs/extensions.md).
 //!
 //! As `org.tuna.extensions.Hello` it shows a top-bar cell that counts
-//! presses and a Quick Settings toggle with a small menu, and posts a
-//! notification when the toggle turns on. To try it, build it and put
+//! presses and a Quick Settings toggle with a small menu (a switch that
+//! moves a progress bar among its rows), and posts a notification when the toggle turns on. To try it, build it and put
 //! a manifest in `~/.local/share/tuna/extensions/` (the proof
 //! `G-EXTENSIONS` in `scripts/tuna-gtk-shell-proof` writes one), then
 //! enable `org.tuna.extensions.Hello` in Extensions.
@@ -206,7 +206,7 @@ fn cell(presses: u32) -> Request {
     }
 }
 
-fn toggle(on: bool) -> Request {
+fn toggle(on: bool, loud: bool) -> Request {
     Request::SetToggle {
         key: "toggle".into(),
         title: "Hello".into(),
@@ -216,7 +216,12 @@ fn toggle(on: bool) -> Request {
         menu_title: "Hello".into(),
         items: vec![
             MenuItem::header("Say"),
-            MenuItem::check("loud", "Loudly", false),
+            MenuItem::switch("loud", "Loudly", loud).with_subtitle(if loud {
+                "Everyone hears"
+            } else {
+                "Only you hear"
+            }),
+            MenuItem::progress("loudness", "Loudness", Some(if loud { 1.0 } else { 0.25 })),
             MenuItem::separator(),
             MenuItem::action("reset", "Reset counter"),
         ],
@@ -225,14 +230,14 @@ fn toggle(on: bool) -> Request {
 
 fn hello(id: &str) -> io::Result<()> {
     let mut ext = Extension::connect(id)?;
-    let (mut presses, mut on) = (0, false);
+    let (mut presses, mut on, mut loud) = (0, false, false);
     ext.send(&cell(presses))?;
-    ext.send(&toggle(on))?;
+    ext.send(&toggle(on, loud))?;
     while let Some(event) = ext.next_event()? {
         match event {
             Event::Activate { key, active } if key == "toggle" => {
                 on = active;
-                ext.send(&toggle(on))?;
+                ext.send(&toggle(on, loud))?;
                 if on {
                     ext.send(&Request::Notify {
                         title: "Hello".into(),
@@ -246,6 +251,10 @@ fn hello(id: &str) -> io::Result<()> {
             Event::Activate { .. } => {
                 presses += 1;
                 ext.send(&cell(presses))?;
+            }
+            Event::MenuItem { item, .. } if item == "loud" => {
+                loud = !loud;
+                ext.send(&toggle(on, loud))?;
             }
             Event::MenuItem { item, .. } if item == "reset" => {
                 presses = 0;

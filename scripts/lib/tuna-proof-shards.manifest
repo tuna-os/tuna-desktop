@@ -425,6 +425,7 @@ gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-LIST
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFF
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFFLOAD
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-PIPELINE
+gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-REFRACTION
 gtk-shell	blur-apps/assertions.txt	G-BLUR-OVERVIEW
 gtk-shell	blur-apps/assertions.txt	G-BLUR-PIPELINE
 gtk-shell	blur-apps/assertions.txt	G-BLUR-STYLE

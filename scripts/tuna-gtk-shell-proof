@@ -120,7 +120,8 @@
 #   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
 #   and G-SHELL-STABLE only.
 #   --blur-apps-only runs panel readiness, Blur my Shell's applications
-#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE, G-BLUR-STYLE;
+#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE,
+#   G-BLUR-APPS-REFRACTION, G-BLUR-STYLE;
 #   scripts/lib/tuna-blur-apps-proof.sh) and G-SHELL-STABLE only.
 #   --color-filter-only runs panel readiness, Tuna's colour-vision filter
 #   gates (G-COLOR-FILTER-OFF, G-COLOR-FILTER-MENU, G-COLOR-FILTER-PIXELS,
@@ -454,7 +455,9 @@
 #                  60 s warns, the deadline reaches the non-authenticating
 #                  hard-lock state, losing timerd or a failed call keeps it,
 #                  and an extension, a policy edit with limits still on or
-#                  the retry after a failed call clears it (#1637)
+#                  the retry after a failed call clears it. Active time is
+#                  recorded with timerd only while limits are on, also with
+#                  the screen-time history off, and never in a loop (#1637)
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
 #                  10 min warning, reaching (Time for bed + grayscale),
 #                  leaving at 03:00 rollover, and earliest-wins with a
@@ -840,7 +843,8 @@
 #   G-EXTENSIONS the shell notices live manifest and executable changes,
 #                shows and removes an extension's Quick Settings toggle,
 #               restarting only the affected extension without resetting
-#               its crash budget. Its indicator reacts to a press and
+#               its crash budget. The toggle menu's switch row reports and
+#               its progress row follows in place. Its indicator reacts to a press and
 #               supersedes a tray item only while it runs. The dev CLI
 #               streams stderr across rebuilds and removes its extension
 #               on exit (docs/extensions.md).
@@ -1449,7 +1453,7 @@ fail() {
 extension_broker_gate() {
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --lib --bin tuna-extension-broker --test broker -- --test-threads=1 ||
         fail G-EXTENSION-BROKER "the standalone broker's lifecycle, notification-link or resource-scope tests failed"
-    pass G-EXTENSION-BROKER "the standalone broker withholds revoked capabilities, restarts pre-Hello extensions, routes notifications and their actions, and asks for a resource-limited scope on every launch"
+    pass G-EXTENSION-BROKER "the standalone broker follows whole-set extension changes without disturbing the others, refuses a non-private socket directory, withholds revoked capabilities, restarts pre-Hello extensions, routes notifications and their actions, and asks for a resource-limited scope on every launch"
 }
 
 showing() {
@@ -4080,7 +4084,30 @@ EXT
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     ext_retry ext_qs_toggle_visible "Hello" ||
         ext_fail "the extension's Quick Settings toggle did not appear"
+    # Its menu's switch row toggles and reports, and the progress row
+    # follows on the same accessible objects while the menu stays open.
+    ext_dump --press "Hello Menu" || ext_fail "could not open the toggle's menu"
+    ext_menu_rows() {
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-menu-rows.py" tuna-shell-gtk "$@" >"$ARTIFACTS/ext-menu-rows.json"
+    }
+    ext_retry ext_menu_rows "Loudly=off" "Loudness=0.25" ||
+        ext_fail "the menu does not show its switch off and its progress at a quarter"
+    cp "$ARTIFACTS/ext-menu-rows.json" "$ARTIFACTS/ext-menu-rows-before.json"
+    ext_dump --press "Loudly" || ext_fail "could not press the switch row"
+    ext_retry ext_menu_rows "Loudly=on" "Loudness=1" ||
+        ext_fail "the switch row did not toggle and move the progress row"
+    cmp -s "$ARTIFACTS/ext-menu-rows-before.json" "$ARTIFACTS/ext-menu-rows.json" ||
+        ext_fail "the switch and progress rows were replaced, not updated in place"
+    ext_dump && jq -e 'any(.[]; .showing and .name == "Everyone hears")' "$ARTIFACTS/a11y-ext.json" >/dev/null ||
+        ext_fail "the switch row's subtitle did not follow"
+    scrot "$ARTIFACTS/03c-extension-menu-rows.png" >/dev/null
     xdotool key Escape
+    # The first Escape may only close the toggle's menu.
+    sleep 0.5
+    if ext_qs_toggle_visible "Hello"; then
+        xdotool key Escape
+    fi
+    ext_retry ext_qs_toggle_absent "Hello" || ext_fail "Escape did not close Quick Settings"
     ext_retry ext_shows hidden "Tuna Desktop Tray Probe" ||
         ext_fail "the superseded tray item stayed while the extension ran"
     ext_dump --press "Hello" || ext_fail "could not press the indicator"
@@ -4202,7 +4229,7 @@ EXT
             ext_fail "dev changed extension settings"
         EXT_DEV_EVIDENCE="; dev streamed raw stderr across a rebuild and removed its extension on exit"
     fi
-    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
+    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
 }
 
 # Shell crash recovery (#1900, docs/extensions.md "Shell crash recovery and

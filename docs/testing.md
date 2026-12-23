@@ -580,7 +580,11 @@ sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
 `sigma` 30 blurs with radius 60). G-BLUR-APPS-PIPELINE gives the
 applications part a half-red pipeline of its own, live: red leads green by
 more than 60 behind the window, and by under 10 before it and with a
-pipeline that does not exist.
+pipeline that does not exist. G-BLUR-APPS-REFRACTION gives it a pipeline of
+refraction alone and raises its strength from 0 to 1, live: the 12 pixels
+inside the window's left edge at mid-height change by more than 40 grey
+levels on average, its centre (60 px or more from every edge) by under 4,
+and the stripes stay sharp.
 
 `scripts/tuna-gtk-shell-proof --color-filter-only --artifacts DIR` maps a
 window of three bands (red, green, blue) and reads them back from the

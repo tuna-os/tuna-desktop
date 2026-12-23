@@ -312,6 +312,8 @@ format. Architecture decisions are recorded there, not in other documents.
   the sync engine behind a trait. Accepted for the contract and mock slice.
 - [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
+- [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace
+  GTK4 and libadwaita in the shell. Proposed.
 - [0018](adr/0018-scroll-mode-output-model.md) — scroll mode keeps a
   strip per output on one shared workspace list. Proposed.
 
