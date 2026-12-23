@@ -386,7 +386,8 @@
 #                  responding" dialog, which goes once it answers again
 #   G-CLOSE-DIALOG a Wayland window that answers its pings gets no close
 #                  dialog; held with SIGSTOP it gets GNOME's "not responding"
-#                  dialog. Wait hides it and leaves the app running, it comes
+#                  dialog, its card and buttons the sizes measured on GNOME
+#                  51. Wait hides it and leaves the app running, it comes
 #                  back while the app stays hung, and Force Quit kills the app
 #   G-SUBSURFACE-STACKING a subsurface placed above its window shows over
 #                  it and one placed below shows under it, on the desktop,
@@ -3030,6 +3031,38 @@ close_dialog_click() {
         ' "$ARTIFACTS/a11y-close-dialog-$2.json")" || return 1
     xdotool mousemove --window "$WID" "${close_xy% *}" "${close_xy#* }" click 1
 }
+# close_dialog_sizes TREE: compare the dialog's sizes in TREE with GNOME 51's
+# measured ones. Sizes only, as GTK's origins vary (close_dialog_click). The
+# card's height is compared without its two labels, whose line height is the
+# font's. Prints measured against expected; fails on a mismatch.
+close_dialog_sizes() {
+    jq -r --slurpfile gnome "$ROOT/tests/gnome-reference/close-dialog-reference.json" '
+        "“tuna-test-hung” Is Not Responding" as $title
+        | def size(f): [.[] | select(.showing and (.bounds[2] // 0) > 0 and f)][0].bounds
+            | if . == null then null else .[2:4] end;
+        def rest($card; $title; $text):
+            if $card and $title and $text then $card[1] - $title[1] - $text[1] else null end;
+        size(.role != "label" and .name == $title) as $card
+        | size(.role != "label" and .name == "Force Quit") as $force
+        | size(.role != "label" and .name == "Wait") as $wait
+        | size(.role == "label" and .name == $title) as $heading
+        | size(.role == "label" and (.name | startswith("You may choose to wait"))) as $text
+        | $gnome[0] as $g
+        | ($g.buttons | map({key: .label, value: .rect}) | from_entries) as $b
+        | [
+            ["card width", $card[0], $g.card.rect[2], 2],
+            ["Force Quit width", $force[0], $b["Force Quit"][2], 2],
+            ["Force Quit height", $force[1], $b["Force Quit"][3], 2],
+            ["Wait width", $wait[0], $b["Wait"][2], 2],
+            ["Wait height", $wait[1], $b["Wait"][3], 2],
+            ["card height without its labels", rest($card; $heading; $text),
+                $g.card.rect[3] - $g.title.rect[3] - $g.description.rect[3], 3]
+          ]
+        | map(. + [.[1] != null and (.[1] - .[2] | fabs) <= .[3]])
+        | (map("\(.[0]) \(.[1] // "missing"), GNOME \(.[2]) +/-\(.[3])\(if .[4] then "" else " MISMATCH" end)") | join("; ")),
+          (if all(.[]; .[4]) then empty else halt_error(1) end)
+        ' "$1" 2>/dev/null
+}
 close_dialog_gate() {
     ping_before="$(jq -c '[.windows[] | .id]' "$CSTATE")"
     WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Hung "#1a5fb4" \
@@ -3055,6 +3088,9 @@ close_dialog_gate() {
         fail G-CLOSE-DIALOG "no close dialog for a Wayland window that stopped answering xdg_wm_base.ping"
     close_dialog_click Wait wait ||
         fail G-CLOSE-DIALOG "the dialog does not offer Force Quit and Wait for the hung app"
+    close_sizes="$(close_dialog_sizes "$ARTIFACTS/a11y-close-dialog-wait.json")" ||
+        fail G-CLOSE-DIALOG "the dialog is not the size of GNOME 51's: ${close_sizes:-its tree could not be read}"
+    echo "close dialog sizes: $close_sizes"
     close_dialog_hidden "Wait hid the dialog" 4 ||
         fail G-CLOSE-DIALOG "Wait left the close dialog up"
     # Still stopped (T), not killed, and still mapped.
@@ -3079,7 +3115,7 @@ close_dialog_gate() {
     HUNG_PID=""
     [ "$hung_status" = 137 ] ||
         fail G-CLOSE-DIALOG "the hung app ended with status $hung_status, not Force Quit's SIGKILL"
-    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog, Wait hid it and left the app running, it came back, and Force Quit killed the app"
+    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog, Wait hid it and left the app running, it came back, and Force Quit killed the app; its card and buttons are the size of GNOME 51's"
 }
 
 # The globals a client finds (P-SY-06, #89): wayland-info against this

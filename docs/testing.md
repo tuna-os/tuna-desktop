@@ -727,7 +727,8 @@ in `search-keynav-{steps,pixels}.txt`. The navigation itself is St's
 G-CLOSE-DIALOG (#1035, P-WM-11), GNOME 51's "not responding" dialog for a
 Wayland app. A libadwaita window must answer its pings for 8 s of pointer
 motion with no dialog. Held with SIGSTOP, it must get the dialog with Force
-Quit and Wait. A pointer click on Wait must hide the dialog and leave the app
+Quit and Wait, its card and buttons the sizes measured on GNOME 51
+(`tests/gnome-reference/close-dialog-reference.json`). A pointer click on Wait must hide the dialog and leave the app
 running, the dialog must come back while the app is still hung, and a click
 on Force Quit must end the app with SIGKILL and close its window.
 `close-dialog-{wait,force-quit}.png` in DIR show the dialog both times. The
