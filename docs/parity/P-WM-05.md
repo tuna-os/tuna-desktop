@@ -1,0 +1,23 @@
+# P-WM-05
+
+**Behavior:** Window close, minimize, maximize via server-side or client decorations
+
+**Status:** partial
+
+**Owner:** —
+
+**Tests:**
+
+- proof:G-WINDOW-MENU
+- cargo:window_menu::tests::rows_follow_gnome_51
+- cargo:window_menu_actions_follow_gnome
+- proof:V-WINDOW-BUTTONS
+
+**Evidence:**
+
+client decorations close, maximize and minimize (xdg set_minimized, Super+H);
+GNOME's window menu on a header-bar right click (Hide, Maximize/Restore, Move, Resize, Always on Top, Always on Visible Workspace, Move to Workspace, Close);
+recorded against GNOME 51 in `docs/gnome-parity.md`: three decorated windows 0.4% off, the window menu 0.2%;
+on the installed Marlin image (V-WINDOW-BUTTONS, marlin-vm lifecycle) QMP clicks on GTK's own title buttons maximize to the work area, restore the original rectangle, minimize (Alt+Tab restores and focuses) and close the app;
+V-WINDOW-BUTTONS (#1153) exercises the decoration buttons;
+until it merges, no citation presses a titlebar button ([#581](https://github.com/tuna-os/tuna-desktop/issues/581))
