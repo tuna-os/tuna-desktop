@@ -1355,6 +1355,13 @@ class WorkflowSync(unittest.TestCase):
                     self.assertIn("marlin-vm", selected)
                     self.assertIn("arch-package", selected)
 
+    def test_night_light_geoclue_feed_selects_its_live_daemon_lane(self):
+        # V-NIGHT-LIGHT-GEOCLUE (marlin-vm-autotz) alone runs a real GeoClue (#1204).
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertIn("marlin-vm", pr("crates/compositor/src/night_light_geoclue.rs",
+                                              run=run, size=0))
+
     def test_only_full_runs_get_their_own_concurrency_group(self):
         # GitHub keeps one pending run per group and replaces the older one,
         # so a push to main cancelled a waiting nightly or dispatched run

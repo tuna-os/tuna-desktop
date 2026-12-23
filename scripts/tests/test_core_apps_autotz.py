@@ -875,5 +875,220 @@ class FilterAction(unittest.TestCase):
         self.assertEqual(self.decide("?", sender=":1.1"), "pass")
 
 
+class NightLightDesktop:
+    """A scripted desktop for run(): real host logic, not a live GeoClue daemon."""
+
+    def __init__(self, *, fix=(40.7, -74.0), master_off=(91.0, 181.0), owner=77, broken=()):
+        self.fix, self.master_off, self.owner, self.broken = fix, master_off, owner, set(broken)
+        self.calls, self.retained = [], {}
+        self.settings = {"master": False, "automatic": False}
+        self.zone = AUTOTZ.MANUAL_ZONE
+
+    def shell_actor(self):
+        return {"uid": 1000}
+
+    def tree(self, actor):
+        return {"nodes": []}
+
+    def observe(self, label, actor=None):
+        return {"label": label}
+
+    def retain(self, label, value):
+        if label in self.broken:
+            raise OSError("evidence disk full")
+        self.retained[label] = copy.deepcopy(value)
+
+    def await_state(self, label, read, predicate, timeout=10):
+        if timeout not in (10, 30, 180):
+            raise ValueError("readiness budget must be explicitly designed")
+        value = read()
+        if not predicate(value):
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+        return value
+
+    def guest(self, domain, operation, **arguments):
+        self.calls.append(operation)
+        if operation in self.broken:
+            raise RuntimeError("guest " + operation + " failed\nsecond line")
+        if operation == "configure":
+            self.settings = arguments
+            if arguments == {"master": True, "automatic": True}:
+                self.zone = AUTOTZ.AUTOMATIC_ZONE
+        if operation == "night-light-seed":
+            return {"latitude": 91.0, "longitude": 181.0}
+        if operation == "night-light-read":
+            latitude, longitude = self.fix if self.settings["master"] else self.master_off
+            return {"latitude": latitude, "longitude": longitude,
+                    "color_service": {"unique_owner": ":1.9", "pid": self.owner}, "compositor_pid": 77}
+        if operation == "night-light-restore":
+            return {"restored": True}
+        if operation == "geocode-stub-start":
+            return copy.deepcopy(STUB)
+        value = observation()
+        value.update(settings=dict(self.settings), prepared=True, restored=True, stopped=True,
+                     hosts_restored=True)
+        value["timedate"].update(zone=self.zone, epoch=1000)
+        return value
+
+
+class NightLightGeoclueControls(unittest.TestCase):
+    """V-NIGHT-LIGHT-GEOCLUE's host verdict and its isolation from V-AUTOTZ."""
+
+    def stage(self, desktop, night_light=None):
+        ticks = iter(range(0, 100000, 20))
+        reading = {"delta_seconds": 0, "stale_delta_seconds": 9999}
+        with mock.patch.object(AUTOTZ, "panel_reading", return_value=reading), \
+                mock.patch.object(AUTOTZ, "NEGATIVE_SECONDS", 30), \
+                mock.patch.object(AUTOTZ.time, "monotonic", side_effect=lambda: next(ticks)), \
+                mock.patch.object(AUTOTZ.time, "sleep"):
+            return AUTOTZ.run(desktop, night_light=night_light)
+
+    def failed(self, desktop):
+        """V-AUTOTZ still qualifies while the Night Light result fails."""
+        night_light = {}
+        self.assertTrue(self.stage(desktop, night_light)["qualified"])
+        self.assertIs(night_light["qualified"], False)
+        self.assertNotIn("\n", night_light["detail"])
+        self.assertIn("night-light-restore", desktop.calls)
+        return night_light
+
+    def test_fix_near_the_fixture_passes_with_its_negative_control(self):
+        desktop, night_light = NightLightDesktop(), {}
+        self.assertTrue(self.stage(desktop, night_light)["qualified"])
+        self.assertIs(night_light["qualified"], True, night_light)
+        self.assertIs(desktop.retained["night-light-geoclue-stage"]["qualified"], True)
+        calls = desktop.calls
+        self.assertLess(calls.index("manual-baseline"), calls.index("night-light-seed"))
+        reads = [index for index, call in enumerate(calls) if call == "night-light-read"]
+        self.assertEqual(len(reads), 2)
+        self.assertLess(reads[1], calls.index("geocode-stub-start"))
+        # The feed is off again before the saved value returns.
+        self.assertEqual(calls[calls.index("night-light-restore") - 1], "configure")
+
+    def test_without_the_keyword_no_night_light_operation_runs(self):
+        desktop = NightLightDesktop()
+        self.assertTrue(self.stage(desktop)["qualified"])
+        self.assertFalse([call for call in desktop.calls if call.startswith("night-light")])
+        self.assertNotIn("night-light-geoclue-stage", desktop.retained)
+
+    def test_sentinel_far_or_nonfinite_coordinates_fail(self):
+        for fix in ((91.0, 181.0), (51.5, -0.12), (float("nan"), -74.0), (40.7, float("inf")),
+                    (True, -74.0), ("40.7", -74.0), (None, None)):
+            with self.subTest(fix=fix):
+                night_light = self.failed(NightLightDesktop(fix=fix))
+                self.assertIn("night-light-geoclue-coordinates", night_light["detail"])
+                self.assertIn(repr(fix[0]), night_light["detail"])
+
+    def test_another_color_service_owner_fails(self):
+        self.assertIn("org.gnome.SettingsDaemon.Color",
+                      self.failed(NightLightDesktop(owner=78))["detail"])
+
+    def test_key_changed_while_master_is_off_fails(self):
+        desktop = NightLightDesktop(master_off=(40.7, -74.0))
+        self.assertIn("Location Services", self.failed(desktop)["detail"])
+        self.assertEqual(desktop.calls.count("night-light-read"), 1)
+
+    def test_every_guest_failure_stays_in_the_night_light_result(self):
+        for operation in ("night-light-seed", "night-light-read", "night-light-restore"):
+            with self.subTest(operation=operation):
+                self.failed(NightLightDesktop(broken={operation}))
+
+    def test_unretained_evidence_does_not_pass(self):
+        self.failed(NightLightDesktop(broken={"night-light-geoclue-stage"}))
+
+    def test_timezone_failure_keeps_an_obtained_night_light_result(self):
+        desktop, night_light = NightLightDesktop(broken={"watch-start"}), {}
+        with self.assertRaisesRegex(RuntimeError, "automatic-timezone stage failed"):
+            self.stage(desktop, night_light)
+        self.assertIs(night_light["qualified"], True, night_light)
+
+    def test_timezone_failure_before_the_poll_is_not_a_pass(self):
+        desktop, night_light = NightLightDesktop(broken={"manual-baseline"}), {}
+        with self.assertRaises(RuntimeError):
+            self.stage(desktop, night_light)
+        self.assertIs(night_light["qualified"], False)
+        self.assertNotIn("night-light-restore", desktop.calls)
+
+
+class NightLightGuestControls(unittest.TestCase):
+    """The guest operations over a mocked gsettings and session bus."""
+
+    def setUp(self):
+        self.value = "(12.5, -7.25)"
+        self.ignore_set = False
+        self.state = {"commands": []}
+        self.saved = []
+        patches = (
+            mock.patch.object(GUEST, "_load", side_effect=lambda context: (Path("/run/x"), self.state)),
+            mock.patch.object(GUEST, "_persist",
+                              side_effect=lambda directory, state: self.saved.append(copy.deepcopy(state))),
+            mock.patch.object(GUEST, "_user_bus", side_effect=self.bus),
+        )
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.context = mock.Mock(uid=1000)
+        self.context.user.side_effect = self.user
+        self.context.identity.return_value = {"compositor": {"pid": 77}}
+
+    def user(self, argv, timeout=15, check=True):
+        self.assertEqual(argv[2:4], ["org.gnome.settings-daemon.plugins.color",
+                                     "night-light-last-coordinates"])
+        if argv[1] == "set":
+            # The original must be durable before the key first changes.
+            self.assertEqual(self.saved[-1]["night_light_original"], "(12.5, -7.25)")
+            if not self.ignore_set:
+                self.value = argv[4]
+        return subprocess.CompletedProcess(argv, 0, self.value + "\n", "")
+
+    def bus(self, context, method, name, signature):
+        if method == "GetNameOwner":
+            self.assertEqual((name, signature), ("org.gnome.SettingsDaemon.Color", "s"))
+            return ":1.9"
+        self.assertEqual((method, name, signature), ("GetConnectionUnixProcessID", ":1.9", "u"))
+        return 77
+
+    def dispatch(self, operation):
+        return GUEST.dispatch(operation, {}, self.context)
+
+    def test_seed_read_and_restore_round_trip(self):
+        self.assertEqual(self.dispatch("night-light-seed"), {"latitude": 91.0, "longitude": 181.0})
+        # A second seed must not save the sentinel as the original.
+        self.dispatch("night-light-seed")
+        self.value = "(40.689312899999999, -74.044553100000002)"
+        observed = self.dispatch("night-light-read")
+        self.assertEqual((observed["latitude"], observed["longitude"]), (40.6893129, -74.0445531))
+        self.assertEqual(observed["color_service"]["pid"], observed["compositor_pid"])
+        self.assertIs(self.dispatch("night-light-restore")["restored"], True)
+        self.assertEqual(self.value, "(12.5, -7.25)")
+
+    def test_unapplied_writes_are_reported(self):
+        self.ignore_set = True
+        with self.assertRaisesRegex(RuntimeError, "sentinel"):
+            self.dispatch("night-light-seed")
+        self.value = "(1.0, 2.0)"
+        with self.assertRaisesRegex(RuntimeError, "restored"):
+            self.dispatch("night-light-restore")
+
+    def test_restore_without_a_saved_value_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "never saved"):
+            self.dispatch("night-light-restore")
+
+    def test_malformed_or_nonfinite_output_is_rejected(self):
+        for value in ("", "nothing", "(1.0,)", "(1.0, 2.0, 3.0)", "(nan, 2.0)", "(1.0, inf)",
+                      "(1e999, 2.0)", "[1.0, 2.0]", "(1.0, 2.0) x", "(1.0, 'a')"):
+            with self.subTest(value=value):
+                self.value = value
+                with self.assertRaises(RuntimeError):
+                    self.dispatch("night-light-read")
+        self.value = "(1e-05, -2.0)"
+        self.assertEqual(self.dispatch("night-light-read")["latitude"], 1e-05)
+
+    def test_operations_take_no_arguments(self):
+        for operation in ("night-light-seed", "night-light-read", "night-light-restore"):
+            with self.assertRaises(ValueError):
+                GUEST.dispatch(operation, {"latitude": 1}, self.context)
+
+
 if __name__ == "__main__":
     unittest.main()

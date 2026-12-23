@@ -2,6 +2,7 @@
 import hashlib
 import importlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -26,6 +27,10 @@ SETTINGS = {
     'master': ('org.gnome.system.location', 'enabled'),
     'automatic': ('org.gnome.desktop.datetime', 'automatic-timezone'),
 }
+COLOR_NAME = 'org.gnome.SettingsDaemon.Color'
+NIGHT_LIGHT_KEY = ('org.gnome.settings-daemon.plugins.color', 'night-light-last-coordinates')
+# The key's schema default: no location known.
+NIGHT_LIGHT_SENTINEL = (91.0, 181.0)
 
 
 def _gio():
@@ -1637,6 +1642,57 @@ def _restore(context, directory, state):
     return result
 
 
+def _coordinates(text):
+    """The (latitude, longitude) that `gsettings get` prints for a `(dd)` key."""
+    number = r'(-?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?)'
+    match = re.fullmatch(r'\(' + number + ', ' + number + r'\)', text.strip())
+    values = tuple(float(value) for value in match.groups()) if match else ()
+    if not values or not all(math.isfinite(value) for value in values):
+        raise RuntimeError('actual Night Light coordinates malformed: ' + repr(text))
+    return values
+
+
+def _night_light_get(context):
+    return _command(context, ['gsettings', 'get', *NIGHT_LIGHT_KEY], user=True).stdout.strip()
+
+
+def _night_light_set(context, directory, state, text):
+    _command(context, ['gsettings', 'set', *NIGHT_LIGHT_KEY, text],
+             user=True, directory=directory, state=state)
+    return _coordinates(_night_light_get(context))
+
+
+def _night_light_seed(context, directory, state):
+    if 'night_light_original' not in state:
+        original = _night_light_get(context)
+        _coordinates(original)
+        state['night_light_original'] = original
+        _persist(directory, state)
+    observed = _night_light_set(context, directory, state, str(NIGHT_LIGHT_SENTINEL))
+    if observed != NIGHT_LIGHT_SENTINEL:
+        raise RuntimeError('Night Light coordinates did not take the sentinel: ' + repr(observed))
+    return dict(zip(('latitude', 'longitude'), observed))
+
+
+def _night_light_read(context):
+    latitude, longitude = _coordinates(_night_light_get(context))
+    owner = _user_bus(context, 'GetNameOwner', COLOR_NAME, 's')
+    return {'latitude': latitude, 'longitude': longitude,
+            'color_service': {'name': COLOR_NAME, 'unique_owner': owner,
+                              'pid': _user_bus(context, 'GetConnectionUnixProcessID', owner, 'u')},
+            'compositor_pid': context.identity()['compositor']['pid']}
+
+
+def _night_light_restore(context, directory, state):
+    if 'night_light_original' not in state:
+        raise RuntimeError('original Night Light coordinates were never saved')
+    original = state['night_light_original']
+    observed = _night_light_set(context, directory, state, original)
+    if observed != _coordinates(original):
+        raise RuntimeError('original Night Light coordinates were not restored: ' + repr(observed))
+    return {'restored': True, 'latitude': observed[0], 'longitude': observed[1]}
+
+
 def dispatch(operation, arguments, context):
     if not isinstance(arguments, dict):
         raise ValueError('typed timezone arguments required')
@@ -1666,11 +1722,18 @@ def dispatch(operation, arguments, context):
         observed['save_reused'] = False
         return observed
     if operation not in ('configure', 'manual-baseline', 'snapshot', 'watch-start',
-                         'geocode-stub-start', 'geocode-stub-stop', 'restore'):
+                         'geocode-stub-start', 'geocode-stub-stop', 'restore',
+                         'night-light-seed', 'night-light-read', 'night-light-restore'):
         raise ValueError('unknown automatic-timezone operation')
     directory, state = _load(context)
     if operation == 'restore':
         return _restore(context, directory, state)
+    if operation == 'night-light-seed':
+        return _night_light_seed(context, directory, state)
+    if operation == 'night-light-read':
+        return _night_light_read(context)
+    if operation == 'night-light-restore':
+        return _night_light_restore(context, directory, state)
     if operation == 'configure':
         _configure(context, arguments, directory, state)
     elif operation == 'manual-baseline':

@@ -2487,7 +2487,8 @@ from `check` and the `assertions.txt` files from the proofs, including all
 five marlin-vm legs it cites: `marlin-vm` (its lifecycle carries the
 V-ORCA-* gates on the image's own Arch Orca 51), `marlin-vm-integration`
 (`app-integration/assertions.txt`, the app-integration gates),
-`marlin-vm-autotz` (V-AUTOTZ), `native-colour` (the P-DS-03 native colour
+`marlin-vm-autotz` (V-AUTOTZ, and V-NIGHT-LIGHT-GEOCLUE: the packaged GeoClue
+daemon's fix reaching Night Light's coordinates), `native-colour` (the P-DS-03 native colour
 capture gates) and `native-explicit-sync` (V-SYNCOBJ on the second
 virtio-bound compositor). A pull request that runs `parity-ledger` adds no VM leg
 (`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`
