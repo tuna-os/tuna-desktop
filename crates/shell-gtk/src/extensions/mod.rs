@@ -53,7 +53,7 @@ use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUE
 use tuna_extension::link::{FromShell, ToShell};
 use tuna_extension::protocol::{
     Event, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, NotifyAction, PanelBox,
-    PanelPlacement,
+    PanelPlacement, SearchResult,
 };
 use tuna_extension::supervisor::Decision;
 use tuna_extension::system_status::{Monitor, Topic};
@@ -66,7 +66,7 @@ use crate::services;
 pub const SCHEMA: &str = "org.tuna.shell.extensions";
 pub const BUS_NAME: &str = "org.tuna.Shell.Extensions";
 pub const BUS_PATH: &str = "/org/tuna/Shell/Extensions";
-const NOTICE_ICON: &str = "application-x-addon-symbolic";
+pub const NOTICE_ICON: &str = "application-x-addon-symbolic";
 const WATCH_QUIET: Duration = Duration::from_millis(150);
 /// Extensions' icons, under each extensions directory.
 pub const ICONS_SUBDIR: &str = "icons";
@@ -146,6 +146,20 @@ pub struct DecorationTarget {
     /// falls back to the shutdown button on a machine with no battery.
     pub fallback: Option<(gtk::Widget, gtk::Label)>,
 }
+
+/// What the overview's search hears about the extensions it asked.
+pub enum SearchUpdate<'a> {
+    /// The rows for the current query; may be none.
+    Results {
+        extension: &'a str,
+        results: &'a [SearchResult],
+    },
+    /// The extension stopped: nothing of it may stay on screen.
+    Gone { extension: &'a str },
+}
+
+/// Draws search answers ([`Host::set_search_sink`]).
+type SearchSink = dyn Fn(SearchUpdate);
 
 /// From the reader threads.
 enum Msg {
@@ -242,6 +256,8 @@ pub struct Host {
     settings: Option<gio::Settings>,
     /// Opens the app grid, once the overview exists.
     show_applications: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Draws search answers, once the overview exists.
+    search_sink: RefCell<Option<Rc<SearchSink>>>,
     tx: async_channel::Sender<Msg>,
     bus: RefCell<Option<gio::DBusConnection>>,
     /// This session's crash-recovery files ([`crash_guard`]).
@@ -295,6 +311,7 @@ impl Host {
             open_submenus: RefCell::new(BTreeSet::new()),
             settings: crate::settings(SCHEMA),
             show_applications: RefCell::new(None),
+            search_sink: RefCell::new(None),
             tx,
             bus: RefCell::new(None),
             guard_dir: crash_guard::default_session_dir(),
@@ -474,6 +491,67 @@ impl Host {
     /// How a menu row's `show_applications` opens the app grid.
     pub fn set_show_applications(&self, show: impl Fn() + 'static) {
         *self.show_applications.borrow_mut() = Some(Rc::new(show));
+    }
+
+    /// Who draws search answers.
+    pub fn set_search_sink(&self, sink: impl Fn(SearchUpdate) + 'static) {
+        *self.search_sink.borrow_mut() = Some(Rc::new(sink));
+    }
+
+    fn search_update(&self, update: SearchUpdate) {
+        let sink = self.search_sink.borrow().clone();
+        if let Some(sink) = sink {
+            sink(update);
+        }
+    }
+
+    /// The overview's search text is now `query` (`""` when it ends). Each
+    /// extension's [`Session::search`] decides whether it is told and
+    /// what. The extensions asked: (id, name), by name.
+    pub fn search(self: &Rc<Self>, query: &str) -> Vec<(String, String)> {
+        let events: Vec<(String, Event)> = self
+            .conns
+            .borrow_mut()
+            .iter_mut()
+            .filter_map(|(id, c)| Some((id.clone(), c.session.search(query)?)))
+            .collect();
+        for (id, event) in &events {
+            self.send(id, event);
+        }
+        // Sending can end a connection whose queue is full.
+        let conns = self.conns.borrow();
+        let mut asked: Vec<(String, String)> = events
+            .into_iter()
+            .filter(|(id, _)| conns.contains_key(id))
+            .map(|(id, _)| {
+                let name = self.display_name(&id);
+                (id, name)
+            })
+            .collect();
+        asked.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
+        asked
+    }
+
+    /// The user chose the search result `result` of `id`.
+    pub fn activate_search_result(self: &Rc<Self>, id: &str, result: &str) {
+        self.mark(id);
+        let event = self
+            .conns
+            .borrow()
+            .get(id)
+            .and_then(|c| c.session.activate_result(result));
+        if let Some(event) = event {
+            self.send(id, &event);
+        }
+    }
+
+    /// The manifest's name for `id`.
+    fn display_name(&self, id: &str) -> String {
+        self.registry
+            .borrow()
+            .entry(id)
+            .map(|e| e.installed.manifest.name.clone())
+            .unwrap_or_else(|| id.to_owned())
     }
 
     pub fn attach_quick_settings(&self, hooks: QsHooks) {
@@ -1030,6 +1108,7 @@ impl Host {
             self.system.remove(&status);
         }
         self.relayout();
+        self.search_update(SearchUpdate::Gone { extension: id });
         let _ = conn.out.try_send(encode(&Event::Shutdown));
         drop(conn.out);
         if let Some(mut child) = conn.child.take() {
@@ -1235,6 +1314,13 @@ impl Host {
             }
             Ok(Outcome::Subscribed) => self.send_status(now),
             Ok(Outcome::Reply(event)) => self.send(id, &event),
+            Ok(Outcome::SearchResults(results)) => {
+                self.mark(id);
+                self.search_update(SearchUpdate::Results {
+                    extension: id,
+                    results: &results,
+                });
+            }
             Ok(Outcome::Notify {
                 title,
                 body,
@@ -1267,12 +1353,7 @@ impl Host {
         actions: &[NotifyAction],
     ) {
         self.mark(id);
-        let name = self
-            .registry
-            .borrow()
-            .entry(id)
-            .map(|e| e.installed.manifest.name.clone())
-            .unwrap_or_else(|| id.to_owned());
+        let name = self.display_name(id);
         let icon = if icon.is_empty() { NOTICE_ICON } else { icon };
         // The headless test host has no notification surface.
         let Some(notify) = self.notify.as_ref() else {
@@ -1817,7 +1898,8 @@ impl Host {
                     "error": e.state.held().map(str::to_owned).or_else(|| e.last_error.clone()),
                     "capabilities": m.capabilities.iter().map(|c| serde_json::json!({
                         "name": c.as_str(),
-                        "description": c.describe(),
+                        "description": m.describe(*c),
+                        "sensitive": c.sensitive(),
                         "revoked": revoked.contains(c),
                     })).collect::<Vec<_>>(),
                     "granted": granted,
@@ -2525,8 +2607,13 @@ mod tests {
             .iter()
             .map(|c| format!("\"{}\"", c.as_str()))
             .collect();
+        let prefix = if capabilities.contains(&Capability::AddSearchProvider) {
+            "search-prefix = \"ts \"\n"
+        } else {
+            ""
+        };
         let text = format!(
-            "id = \"{id}\"\nname = \"{id}\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [{}]\n",
+            "id = \"{id}\"\nname = \"{id}\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [{}]\n{prefix}",
             caps.join(", ")
         );
         // The file stem must match the id, as discovery requires.
@@ -2752,6 +2839,7 @@ mod tests {
         an_indeterminate_bar_moves_only_while_it_is_on_screen();
         a_development_session_reports_its_welcome();
         a_subscribed_extension_is_sent_restart_pending_on_change();
+        a_search_reaches_only_the_addressed_extension_and_its_rows_go_with_it();
         broker_mode_draws_presses_dims_and_gives_up();
     }
 
@@ -2876,6 +2964,77 @@ mod tests {
                  tuna-shell-gtk: features: {features}\n"
             )
         );
+    }
+
+    fn a_search_reaches_only_the_addressed_extension_and_its_rows_go_with_it() {
+        let host = Host::headless();
+        let id = "org.example.Devices";
+        let sent = connected(&host, id, &[Capability::AddSearchProvider]);
+        let other = connected(&host, "org.example.Other", &[Capability::AddIndicator]);
+        let next = || {
+            sent.try_recv()
+                .ok()
+                .map(|f| serde_json::from_slice::<serde_json::Value>(&f[4..]).unwrap())
+        };
+        let parent = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let selection = Rc::new(crate::search_nav::Selection::new(
+            vec![parent.clone().upcast()],
+            parent.clone().upcast(),
+        ));
+        let closed = Rc::new(Cell::new(0));
+        let count = closed.clone();
+        let search = crate::extension_search::ExtensionSearch::new(
+            host.clone(),
+            parent.clone(),
+            selection.clone(),
+            Rc::new(move || count.set(count.get() + 1)),
+        );
+        for typed in ["t", "ts", "ts ", "secret", "my ts lap"] {
+            search.query(typed);
+            assert_eq!(next(), None, "{typed:?} reached the extension");
+            assert_eq!(children(&parent), 0);
+        }
+        let answer = |serial| Request::SearchResults {
+            serial,
+            results: vec![SearchResult {
+                id: "ssh:laptop".into(),
+                label: "SSH".into(),
+                subtitle: "laptop".into(),
+                icon: String::new(),
+            }],
+        };
+        search.query("ts Lap");
+        let event = next().expect("the addressed extension is asked");
+        assert_eq!(
+            event,
+            serde_json::json!({"type": "search", "serial": 1, "terms": ["lap"]})
+        );
+        render(&host, id, &answer(1));
+        // Attributed to the extension, and the default result.
+        assert_eq!(shown_text(&parent), [id, "SSH", "laptop"]);
+        let row = selection.default_result().expect("a default result");
+        row.downcast::<gtk::Button>().unwrap().emit_clicked();
+        assert_eq!(
+            next().unwrap(),
+            serde_json::json!({"type": "activate-result", "id": "ssh:laptop"})
+        );
+        assert_eq!(closed.get(), 1);
+        // A late answer to an older query draws nothing.
+        search.query("ts lapt");
+        search.query("ts lapto");
+        render(&host, id, &answer(2));
+        assert_eq!(selection.default_result(), None);
+        render(&host, id, &answer(3));
+        assert!(selection.default_result().is_some());
+        // Disabled: its rows go at once and nothing asks it again.
+        host.stop(id, 0);
+        assert_eq!(children(&parent), 0);
+        assert_eq!(selection.default_result(), None);
+        while next().is_some() {}
+        search.query("ts laptop");
+        assert_eq!(next(), None);
+        assert_eq!(children(&parent), 0);
+        assert!(other.try_recv().is_err(), "only the addressed one is told");
     }
 
     fn a_subscribed_extension_is_sent_restart_pending_on_change() {

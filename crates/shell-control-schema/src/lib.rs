@@ -42,15 +42,16 @@ pub const MAX_TITLE_LEN: usize = 512;
 
 pub mod layer_namespaces;
 pub use layer_namespaces::{
-    APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLIPBOARD_CONSENT_NAMESPACE, CLOSE_DIALOG_NAMESPACE,
-    CTRL_ALT_TAB_NAMESPACE, DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE,
-    DOCK_NAMESPACE, END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE,
-    GTK_PANEL_NAMESPACE, IBUS_CANDIDATES_NAMESPACE, INITIAL_SETUP_PANEL_NAMESPACE,
-    KBD_A11Y_NAMESPACE, KEYRING_PROMPT_NAMESPACE, MOUNT_OPERATION_NAMESPACE,
-    NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE,
-    PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE,
-    SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
-    SWITCHER_THUMBNAILS_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    close_dialog_namespace, close_dialog_window, APP_GRID_NAMESPACE, BANNER_NAMESPACE,
+    CLIPBOARD_CONSENT_NAMESPACE, CLOSE_DIALOG_NAMESPACE, CTRL_ALT_TAB_NAMESPACE, DASH_NAMESPACE,
+    DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE, DOCK_NAMESPACE, END_SESSION_NAMESPACE,
+    FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, IBUS_CANDIDATES_NAMESPACE,
+    INITIAL_SETUP_PANEL_NAMESPACE, KBD_A11Y_NAMESPACE, KEYRING_PROMPT_NAMESPACE,
+    MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE,
+    OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
+    POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE,
+    SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE,
+    WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
 /// Panel height in pixels (compositor ↔ shell contract).
@@ -414,12 +415,15 @@ impl ProtocolVersion {
     /// ways, so the shell and the compositor cannot drift apart (#346).
     /// `SwitchInputSource` keeps its bytes, for the greeter.
     /// Positional postcard peers must ship together.
-    /// `0.97` appends `AuthService::Passkey` and `AuthEvent::Passkey`: SSSD's
+    /// `0.97` appends `CommandKind::FocusStripColumn`: a wheel step over the
+    /// top bar moves between scroll mode's columns (#2010). Positional
+    /// postcard peers must ship together.
+    /// `0.98` appends `AuthService::Passkey` and `AuthEvent::Passkey`: SSSD's
     /// passkey on the lock screen through GDM, on web login's conversation
     /// (#366). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 97,
+        minor: 98,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -879,6 +883,12 @@ pub enum CommandKind {
     /// now (#346). An index outside the keymap changes nothing. Tokenless,
     /// like `SwitchInputSource`.
     SetInputSource { index: u32 },
+    /// Since 0.97: a wheel step over the top bar (#2010). In scroll mode,
+    /// with the overview closed, focus the column to the right (positive
+    /// `step`) or left (negative) of the focused one; only the sign is
+    /// read. Applied without effect elsewhere and past the strip's ends.
+    /// Denied for 0 and while locked.
+    FocusStripColumn { step: i32 },
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -1389,7 +1399,7 @@ pub enum AuthService {
     /// GDM's `gdm-switchable-auth`), only in a session GDM started. It runs
     /// beside the password, as the fingerprint does.
     WebLogin,
-    /// Since 0.97: SSSD's passkey, offered by the conversation that
+    /// Since 0.98: SSSD's passkey, offered by the conversation that
     /// [`Self::WebLogin`] begins (GDM has one for all of SSSD's mechanisms).
     /// It names the offer, its answer and the choice in Login Options; a
     /// [`CommandKind::BeginVerification`] of it is refused.
@@ -1506,7 +1516,7 @@ pub enum AuthEvent {
         url: String,
         code: Option<String>,
     },
-    /// Since 0.97: a passkey is offered, on web login's request. Without the
+    /// Since 0.98: a passkey is offered, on web login's request. Without the
     /// key (`key_connected` false) there is only `init_instruction` to show
     /// and nothing to answer. With it `pin_prompt` asks for the PIN, which
     /// goes back once with [`CommandKind::AnswerQuery`] of
@@ -4266,11 +4276,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_97() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 97));
-        // A 0.96 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 96).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_98() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 98));
+        // A 0.97 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 99).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5640,7 +5650,7 @@ mod auth_conversation_wire_tests {
         assert_eq!(index(AuthService::Smartcard), 2);
         // 0.92 appends web login.
         assert_eq!(index(AuthService::WebLogin), 3);
-        // 0.97 appends the passkey.
+        // 0.98 appends the passkey.
         assert_eq!(index(AuthService::Passkey), 4);
     }
 
@@ -5893,7 +5903,7 @@ mod auth_conversation_wire_tests {
             let mut buffer = [0_u8; 256];
             postcard::to_slice(event, &mut buffer).unwrap()[0]
         };
-        // 0.97 sits after 0.92's web login.
+        // 0.98 sits after 0.92's web login.
         let web = web_login(None, "", "http://a", None);
         for connected in [false, true] {
             let message = passkey(connected, ["Insert it", "PIN", "Touch it"]);
@@ -7194,6 +7204,27 @@ mod workspace_edge_wire_tests {
         let edge =
             postcard::to_slice(&CommandKind::WorkspaceEdge { direction: -1 }, &mut buffer).unwrap();
         assert_eq!(edge[0], effects + 1);
+    }
+}
+
+#[cfg(test)]
+mod focus_strip_column_wire_tests {
+    use super::*;
+
+    #[test]
+    fn focus_strip_column_follows_set_input_source_and_round_trips() {
+        let mut buffer = [0_u8; 64];
+        let source = CommandKind::SetInputSource { index: 0 };
+        let source = postcard::to_slice(&source, &mut buffer).unwrap()[0];
+        for step in [-1, 1] {
+            let kind = CommandKind::FocusStripColumn { step };
+            assert_eq!(
+                postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+                source + 1
+            );
+            let message = Message::Command { id: 10, kind };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
     }
 }
 

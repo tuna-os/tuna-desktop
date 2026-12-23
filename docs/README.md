@@ -119,6 +119,9 @@ and plans under `.spektacular/` are historical records, not current state
   (niri, cosmic-comp, Mutter, GNOME Shell); never copy their source.
 - [research/README.md](research/README.md) — evidence rules for research
   notes and upstream reports.
+- [upstream-reports/bazaar-launcher-entry.md](upstream-reports/bazaar-launcher-entry.md)
+  — why install progress on Bazaar's dock icon is left to Bazaar (#1712),
+  with the issue and merge request drafts to file there. Not filed yet.
 - [visual-capture-refresh.md](visual-capture-refresh.md) — how README and
   walkthrough media are produced and refreshed.
 - [visual-capture-matrix.md](visual-capture-matrix.md) — which frame
@@ -308,7 +311,8 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0015](adr/0015-off-main-loop-hardware-cursor.md) — hardware cursor off
   the compositor's main loop. Accepted.
 - [0016](adr/0016-scroll-mode-vertical-workspaces.md) — scroll mode stacks
-  workspaces vertically, as niri does. Proposed.
+  workspaces vertically, as niri does. Its Page_Down/Up binds are accepted
+  and implemented (#2003); the rest is proposed.
 - [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
 - [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace

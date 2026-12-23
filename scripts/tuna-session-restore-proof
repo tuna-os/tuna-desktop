@@ -22,6 +22,10 @@ their first commit.
   G-SESSION-RESTORE-STATE  `aux` comes back maximized on workspace 1
   G-SESSION-RESTORE-OPTIN  the same app without a session is placed as
                            usual: nothing is restored for it
+  G-SESSION-RESTORE-ORDER  the compositor's log tells a shutdown it exits
+                           first in (both windows recorded) from one the app
+                           leaves first in (its windows not recorded), as the
+                           installed journey reads it (#1632)
 
 Without --bin-dir the compositor and client are built into the Cargo target
 directory first. Assertions go to DIR/assertions.txt for the parity ledger.
@@ -44,6 +48,9 @@ if not os.environ.get("TUNA_PROOF_SESSION"):
     os.execv(session, [session, "--", sys.executable, *sys.argv])
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import session_restore_evidence as evidence  # noqa: E402
+
 WIDTH, HEIGHT, PANEL = 1280, 800, 32
 APP_ID = "org.tuna.SessionRestoreProof"
 
@@ -173,6 +180,12 @@ def stop(proc, label, seconds=15):
         raise AssertionError(f"{label} did not exit on SIGTERM")
 
 
+def shutdown_order(name):
+    """The installed journey's verdict on this compositor's log, taken as a reboot's journal."""
+    lines = ["logind Reboot sent", *(art / f"{name}.log").read_text(errors="replace").splitlines()]
+    return evidence.parse_shutdown_ordering("".join(f"{at}.0 {line}\n" for at, line in enumerate(lines, 1)))
+
+
 def first(events, prefix):
     return next((i for i, e in enumerate(events) if e.startswith(prefix)), None)
 
@@ -239,7 +252,12 @@ try:
     assert toplevels["main"]["state"] == 1 and toplevels["main"]["floating-rect"] == saved_main["rect"], toplevels
     assert toplevels["main"]["workspace"] == 1, toplevels
     assert toplevels["aux"]["state"] == 2, toplevels
+    problems = evidence.verify_store_session(saved, session_id, *(w["rect"] for w in proof_windows(arranged)))
+    assert not problems, problems
     receipt["store"] = saved
+    order = shutdown_order("compositor-1")
+    assert (order["order"], order["recorded_at_exit"]) == ("compositor_before_scope", 2), order
+    receipt["compositor_first"] = order
 
     # Run 2: login again; the app comes back with its session id.
     core, window = start_compositor("compositor-2")
@@ -270,6 +288,14 @@ try:
     assert all(w["rect"] != saved_main["rect"] for w in fresh), fresh
     assert core.poll() is None, "compositor-2 exited"
     receipt["runs"].append({"opt_out": fresh, "events": plain_events})
+
+    # A shutdown that ends the app before the compositor.
+    stop(client, "client-2")
+    settle(lambda d: len(proof_windows(d)) == 2, "client-2's windows gone")
+    assert stop(core, "compositor-2") == 0, "compositor-2 exited uncleanly"
+    order = shutdown_order("compositor-2")
+    assert (order["order"], order["left_unrecorded"]) == ("scope_before_compositor", 2), order
+    receipt["app_first"] = order
     success = True
 finally:
     for proc in reversed(children):
@@ -293,5 +319,7 @@ finally:
     "G-SESSION-RESTORE pass a restarted compositor restores the session window's moved and resized geometry "
     "and workspace; restored precedes the first configure, which carries the saved size\n"
     "G-SESSION-RESTORE-STATE pass a maximized session window comes back maximized on its workspace\n"
-    "G-SESSION-RESTORE-OPTIN pass the same app without a session is placed as usual, nothing restored\n")
+    "G-SESSION-RESTORE-OPTIN pass the same app without a session is placed as usual, nothing restored\n"
+    "G-SESSION-RESTORE-ORDER pass the compositor's log tells a shutdown it exits first in, both windows recorded, "
+    "from one the app leaves first in, its windows not recorded\n")
 print(f"session restore proof passed: {art}")

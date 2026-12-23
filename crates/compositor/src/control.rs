@@ -375,6 +375,8 @@ pub struct Session<'a> {
     blur_part_styles: Vec<tuna_shell_control::BlurPartStyle>,
     /// The last `WorkspaceEdge` direction, drained by the hub (#1726).
     workspace_edge: Option<i32>,
+    /// The sum of the `FocusStripColumn` steps, drained by the hub (#2010).
+    strip_column_steps: i32,
     /// Blur my Shell's overview blur (sigma, brightness), `Some(None)`
     /// turning it off, when the shell changed it.
     overview_blur: Option<Option<(u32, u32)>>,
@@ -526,6 +528,7 @@ impl<'a> Session<'a> {
             blur_effects: None,
             blur_part_styles: Vec::new(),
             workspace_edge: None,
+            strip_column_steps: 0,
             overview_blur: None,
             lock_blur: None,
             dock_pressure: None,
@@ -663,6 +666,12 @@ impl<'a> Session<'a> {
     /// the last call (#1726).
     pub fn take_workspace_edge(&mut self) -> Option<i32> {
         self.workspace_edge.take()
+    }
+
+    /// The columns to move the strip's focus by since the last call:
+    /// positive to the right (#2010).
+    pub fn take_strip_column_steps(&mut self) -> i32 {
+        std::mem::take(&mut self.strip_column_steps)
     }
 
     /// Whether the shell woke the locked screen since the last call.
@@ -1258,6 +1267,36 @@ impl<'a> Session<'a> {
                     CommandStatus::Applied
                 };
                 let applied = matches!(status, CommandStatus::Applied);
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::FocusStripColumn { step },
+            } => {
+                if self.peer_minor < 97 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "focus-strip-column requires negotiated minor 97".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                let status = if self.locked.get() {
+                    CommandStatus::Denied {
+                        reason: "locked".into(),
+                    }
+                } else if step == 0 {
+                    CommandStatus::Denied {
+                        reason: "focus strip column needs a direction".into(),
+                    }
+                } else {
+                    self.strip_column_steps = self.strip_column_steps.saturating_add(step.signum());
+                    CommandStatus::Applied
+                };
+                let applied = status == CommandStatus::Applied;
                 self.conn
                     .write_frame(&Message::CommandResult { id, status })?;
                 Ok(Handled::CommandResult { id, applied })
@@ -2400,6 +2439,7 @@ fn apply_command(
         | CommandKind::SetRefractedBlurEffects { .. }
         | CommandKind::SetRefractedBlurPartStyle { .. }
         | CommandKind::WorkspaceEdge { .. }
+        | CommandKind::FocusStripColumn { .. }
         | CommandKind::SetOverviewBlur { .. }
         | CommandKind::SetLockBlur { .. }
         | CommandKind::SetDockPressure { .. }
@@ -2477,6 +2517,9 @@ pub struct PollOutcome {
     pub blur_part_styles: Vec<tuna_shell_control::BlurPartStyle>,
     /// The edge a shell-owned workspace key ran into (`-1` or `1`).
     pub workspace_edge: Option<i32>,
+    /// Columns to move the strip's focus by, positive to the right: wheel
+    /// steps over the top bar (#2010).
+    pub strip_column_steps: i32,
     /// Blur my Shell's overview blur (sigma, brightness thousandths; `None`:
     /// off), when changed.
     pub overview_blur: Option<Option<(u32, u32)>>,
@@ -3328,11 +3371,11 @@ impl ControlHub {
         }
     }
 
-    /// Whether the shell of `origin` knows the passkey (0.97).
+    /// Whether the shell of `origin` knows the passkey (0.98).
     pub fn takes_passkey(&self, origin: crate::auth_owner::Origin) -> bool {
         self.sessions
             .iter()
-            .any(|s| s.connection_id == origin.connection && s.peer_minor >= 97)
+            .any(|s| s.connection_id == origin.connection && s.peer_minor >= 98)
     }
 
     /// Relay one conversation step to the connection that owns `origin`,
@@ -3359,7 +3402,7 @@ impl ControlHub {
         // runtime asks `takes_passkey` before it sends a passkey.)
         let since = match (service, &event) {
             (tuna_shell_control::AuthService::Passkey, _)
-            | (_, tuna_shell_control::AuthEvent::Passkey { .. }) => 97,
+            | (_, tuna_shell_control::AuthEvent::Passkey { .. }) => 98,
             (tuna_shell_control::AuthService::WebLogin, _)
             | (_, tuna_shell_control::AuthEvent::WebLogin { .. }) => 92,
             (_, tuna_shell_control::AuthEvent::ChoiceQuery { .. }) => 88,
@@ -3708,6 +3751,9 @@ impl ControlHub {
                     if let Some(edge) = session.take_workspace_edge() {
                         outcome.workspace_edge = Some(edge);
                     }
+                    outcome.strip_column_steps = outcome
+                        .strip_column_steps
+                        .saturating_add(session.take_strip_column_steps());
                     if let Some(effects) = session.blur_effects.take() {
                         outcome.blur_effects = Some(effects);
                     }
@@ -4608,10 +4654,10 @@ mod auth_origin_tests {
             }
         }
     }
-    /// The passkey is new in 0.97: a 0.96 shell is sent nothing of it and
+    /// The passkey is new in 0.98: a 0.97 shell is sent nothing of it and
     /// still gets web login, and no shell begins it by itself.
     #[test]
-    fn passkey_requires_minor97_and_is_never_begun() {
+    fn passkey_requires_minor98_and_is_never_begun() {
         use tuna_shell_control::{AuthEvent, AuthService};
         let web = || AuthEvent::WebLogin {
             sequence: 1,
@@ -4628,7 +4674,7 @@ mod auth_origin_tests {
             pin_attempts: 0,
             touch_instruction: "Touch it".into(),
         };
-        for minor in [96, 97] {
+        for minor in [97, 98] {
             let (_dir, mut hub, mut model) = setup();
             let mut client = connect_as(&mut hub, &mut model, ProtocolVersion::new(0, minor));
             let begin = |client: &mut ControlConn, id, service| {
@@ -4650,12 +4696,12 @@ mod auth_origin_tests {
             let [(origin, AuthService::WebLogin)] = begun[..] else {
                 panic!("0.{minor} begins web login: {begun:?}");
             };
-            assert_eq!(hub.takes_passkey(origin), minor == 97);
+            assert_eq!(hub.takes_passkey(origin), minor == 98);
             let sent = hub.send_auth_event(origin, AuthService::Passkey, passkey());
-            assert_eq!(sent, minor == 97);
+            assert_eq!(sent, minor == 98);
             assert!(hub.send_auth_event(origin, AuthService::WebLogin, web()));
             let mut expected = vec![(AuthService::WebLogin, web())];
-            if minor == 97 {
+            if minor == 98 {
                 expected.insert(0, (AuthService::Passkey, passkey()));
             }
             for (service, event) in expected {

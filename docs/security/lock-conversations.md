@@ -229,13 +229,13 @@ empty answer. `web_login_valid` bounds it to 256 bytes for the button and the
 code, 2048 for an http or https URL and 4096 for the message; decoding refuses
 anything else. A shell older than 0.92 cannot begin it and is sent neither.
 
-Protocol 0.97 appends the service `Passkey` and the step `Passkey { sequence,
+Protocol 0.98 appends the service `Passkey` and the step `Passkey { sequence,
 key_connected, init_instruction, pin_prompt, pin_attempts, touch_instruction }`
 on web login's request, answered by `AnswerQuery` of `Passkey` with the PIN. It
 is sent before the request's `WebLogin`, or before `Unavailable` of `WebLogin`
 when the request has none. `passkey_valid` bounds each text to 4096 bytes and
 wants the one shown first (the PIN's prompt, or the instruction to insert the
-key) not empty; decoding refuses anything else. A shell older than 0.97 is sent
+key) not empty; decoding refuses anything else. A shell older than 0.98 is sent
 nothing of it and still gets web login.
 
 ## Password conversation
@@ -489,7 +489,7 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   `a_cancelled_empty_stale_or_keyless_passkey_stays_locked` and
   `a_passkey_and_a_web_login_share_one_request_and_one_answer`; the runtime's
   own check `a_passkey_takes_only_a_pin_for_its_own_offer`;
-  `passkey_requires_minor97_and_is_never_begun` in `control.rs`; the prompt's
+  `passkey_requires_minor98_and_is_never_begun` in `control.rs`; the prompt's
   tests in `crates/auth-prompt/src/lib.rs`, among them
   `a_passkey_pin_and_the_typed_password_never_mix`; on real GTK widgets
   `actual_gtk_passkey_asks_for_the_key_the_pin_and_the_touch`; and

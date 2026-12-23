@@ -84,6 +84,10 @@ checking the same user-visible claim on the real Marlin session:
                                  Activities within 3 logical px of the left
                                  edge, the clock centred to 1 physical px and
                                  System within 3 logical px of the right edge
+  V-PANEL-STATUS-CLICK P-PN-01   after the tour, once the media-key OSD has
+                                 gone, a tablet click at (1240, 12), at points
+                                 around it and at System's centre each opens
+                                 Quick Settings (#1994)
 
 Every key, click and drag is a QMP input event on the VM's own tablet and
 keyboard; the guest probe (packaging/marlin/vm-lane/tuna-vm-desktop-gates)
@@ -136,6 +140,11 @@ PORTAL_APP_ID = "org.gnome.Shell.PortalHelper"
 CONNECTIVITY_PORTAL = 2
 CONNECTIVITY_FULL = 4
 PANEL_LAYOUT_GATE = "V-PANEL-LAYOUT"
+STATUS_CLICK_GATE = "V-PANEL-STATUS-CLICK"
+# The point the tour clicked and scripts/tuna-baseline clicks (#1994), then its neighbours.
+STATUS_POINT = (WIDTH - 40, 12)
+STATUS_OFFSETS = (-16, -8, 8, 16)
+OSD_NAMESPACE = "tuna-osd"
 GOLDEN = Path(__file__).resolve().parents[2] / "tests" / "a11y"
 # The compositor snapshot's layer namespace of each AT-SPI top-level frame
 # the lane clicks in (overview.rs, notify.rs, the panel).
@@ -2161,3 +2170,117 @@ def run_panel_layout(qmp, agent, out, record, read_ppm):
             if ok:
                 record(PANEL_LAYOUT_GATE, False, f"scale restore failed: {restore_error}"[:900])
             raise RuntimeError(f"panel-layout scale restore failed: {restore_error}")
+
+
+class StatusClicks(Gates):
+    """Clicks on the status area, each from a parked pointer with Quick Settings closed."""
+
+    def __init__(self, *args):
+        super().__init__(*args, name="status-click")
+        self.clicks, self.points = [], []
+
+    def quick_settings(self, want, timeout):
+        """Whether the shell's public tree shows Quick Settings open (`want`) or closed in time."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if has(self.guest("gates-a11y", "Top Bar", timeout=60)["nodes"], "Take Screenshot") is want:
+                return True
+            time.sleep(0.3)
+        return False
+
+    def close(self):
+        if self.quick_settings(False, 0.1):
+            return
+        self.qmp.keys("esc")
+        if not self.quick_settings(False, 10):
+            raise GateError("Escape did not close Quick Settings")
+
+    def osd_showing(self):
+        return any(layer.get("namespace") == OSD_NAMESPACE for layer in self.state()["scene"].get("layers") or [])
+
+    def await_osd(self, want, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.osd_showing() is want:
+                return True
+            time.sleep(0.15)
+        return False
+
+    def click(self, case, point, osd=False):
+        """Mute and unmute (as the tour's last media keys do), then click `point`
+        once the OSD has gone, or with `osd` while it shows. Returns whether
+        Quick Settings opened."""
+        self.close()
+        self.move(WIDTH // 2, HEIGHT // 2)
+        for _ in range(2):
+            self.qmp.keys("audiomute")
+            time.sleep(1)
+        seen = self.await_osd(True, 4)
+        if not osd and not self.await_osd(False, 15):
+            raise GateError("the media-key OSD never disappeared")
+        mice = self.qmp.cmd("query-mice")
+        row = {"case": case, "point": list(point), "osd_seen": seen, "osd_showing": self.osd_showing(),
+               "mouse": next((m.get("name") for m in mice if m.get("current")), None)
+               if isinstance(mice, list) else None}
+        self.clicks.append(row)
+        self.qmp.click(*point)
+        row["opened"] = self.quick_settings(True, 10)
+        row["pointer"] = self.state()["scene"].get("pointer_position")
+        self.close()
+        return row["opened"]
+
+    def outcome(self, case):
+        row = next(r for r in self.clicks if r["case"] == case)
+        pointer = row["pointer"] and tuple(round(v) for v in row["pointer"])
+        text = "opened" if row["opened"] else f"missed, pointer at {pointer}"
+        return f"{case}: {text}" + ("" if row["osd_showing"] is (case == "osd-showing") else
+                                    f" (OSD showing: {row['osd_showing']})")
+
+    def tally(self, point):
+        rows = [r for r in self.clicks if r["case"] == "tablet" and r["point"] == list(point)]
+        opened = sum(r["opened"] for r in rows)
+        if opened == len(rows):
+            return f"{point} opened {opened} of {len(rows)}"
+        pointer = next(r["pointer"] for r in rows if not r["opened"])
+        return (f"{point} missed {len(rows) - opened} of {len(rows)}, "
+                f"pointer at {pointer and tuple(round(v) for v in pointer)}")
+
+    def body(self, with_tablet):
+        dump = self.guest("gates-a11y", "Top Bar", timeout=60)
+        centre = node_point(dump["nodes"], "System", dump["scene"], "Top Bar", ("push button", "toggle button"))
+        x, y = STATUS_POINT
+        self.points = list(dict.fromkeys([STATUS_POINT, *((x + dx, y) for dx in STATUS_OFFSETS), centre]))
+        # Diagnostic: the mouse QEMU had current when the tour's click missed.
+        self.click("tour-routing", STATUS_POINT)
+
+        def tablet():
+            opened = [self.click("tablet", point) for point in self.points]
+            if not all(opened):
+                # Again: a gap misses the same point twice, lost input need not.
+                for point in self.points:
+                    self.click("tablet", point)
+            # Diagnostic: does the OSD take the press?
+            self.click("osd-showing", STATUS_POINT, osd=True)
+        with_tablet(tablet)
+        tablet_rows = [r for r in self.clicks if r["case"] == "tablet"]
+        detail = "; ".join([*map(self.tally, self.points), self.outcome("tour-routing"), self.outcome("osd-showing")])
+        if not any(r["opened"] for r in tablet_rows):
+            raise GateError(f"no point opened Quick Settings: {detail}")
+        if not all(r["opened"] for r in tablet_rows):
+            raise GateError(f"the status area is not one hit target: {detail}")
+        return f"every tablet click with the OSD gone opened Quick Settings: {detail} (status-click/status-click.json)"
+
+
+def run_status_click(qmp, agent, out, record, read_ppm, with_tablet):
+    """V-PANEL-STATUS-CLICK (#1994): the pointer path to Quick Settings.
+
+    The verdict is the tablet clicks with the OSD gone. The click with the
+    tour's own mouse routing and the one under the OSD are diagnostics: they
+    are reported, never judged. `with_tablet(body)` runs body with QMP routed
+    to the tablet and restores the mouse after it."""
+    gates = StatusClicks(qmp, agent, out, record, read_ppm)
+    try:
+        gates.gate(STATUS_CLICK_GATE, gates.body, with_tablet)
+    finally:
+        gates.save("status-click.json", {"points": gates.points, "clicks": gates.clicks})
+        gates.save("steps.json", gates.log)

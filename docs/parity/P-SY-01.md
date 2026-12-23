@@ -38,6 +38,7 @@
 - proof:V-SUSPEND
 - proof:V-SUSPEND-GPU-PM
 - proof:V-SUSPEND-GPU-UPLOAD
+- proof:V-SLEEP-CLIENT-REPAINT
 - proof:V-SHELL-FAIL-CLOSED
 - proof:V-LOGOUT
 - proof:V-LIFECYCLE

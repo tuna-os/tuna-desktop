@@ -737,11 +737,14 @@ G-CLOSE-DIALOG (#1035, P-WM-11), GNOME 51's "not responding" dialog for a
 Wayland app. A libadwaita window must answer its pings for 8 s of pointer
 motion with no dialog. Held with SIGSTOP, it must get the dialog with Force
 Quit and Wait, its card and buttons the sizes measured on GNOME 51
-(`tests/gnome-reference/close-dialog-reference.json`). A pointer click on Wait must hide the dialog and leave the app
-running, the dialog must come back while the app is still hung, and a click
-on Force Quit must end the app with SIGKILL and close its window.
-`close-dialog-{wait,force-quit}.png` in DIR show the dialog both times. The
-slice takes about half a minute; CI runs the gate in the full proof (part 1),
+(`tests/gnome-reference/close-dialog-reference.json`). Escape with no click
+first, then a pointer click on Wait, must hide the dialog and leave the app
+running, and the dialog must come back while the app is still hung. A window
+maximized over the hung one must cover the dialog and get the click on its
+Wait button. A click on Force Quit must end the app with SIGKILL and close its
+window, and so must Enter, with no click, for a second hung app.
+`close-dialog-{wait,covered,force-quit}.png` in DIR show the dialog each time.
+The slice takes about a minute; CI runs the gate in the full proof (part 1),
 from the source build and from the installed `.deb`. G-X11-PING, also in
 part 1, covers an X11 app's `_NET_WM_PING`.
 
@@ -1900,7 +1903,8 @@ their receipts before `V-CORE-APPS` is written
 ([Required native Core applications](vm-lifecycle.md#required-native-core-applications)).
 The partition, the per-leg share and the join verdict are covered by
 `scripts/tests/test_core_apps_legs.py`, and selection by
-`scripts/lib/ci-select-lanes-tests.py`; the split itself has not yet run in CI.
+`scripts/lib/ci-select-lanes-tests.py`. The split has run in CI, but only the
+`basic` leg has passed ([#1881](https://github.com/tuna-os/tuna-desktop/issues/1881)).
 
 Connections' clipboard is checked from local to remote only: the URI copied
 from its own entry must reach the VNC server's clipboard, which Connections
@@ -2267,8 +2271,13 @@ offset, within 2 px. Both pair positions and timing, not pixels, and not the
 popup's fade: the capture's popup is opaque at every sample. The
 `gnome-motion-reference` workflow records the capture and
 `scripts/tuna-workspace-motion-reference` distils it. `G-SWIPE-GNOME51`, described
-below, pairs the finger-following swipe's holds and release the same way; the
-strip's positions part way through a release are not paired yet.
+below, pairs the finger-following swipe's holds, release target and release time.
+`cargo:a_swipe_matches_the_gnome_51_capture` also checks the strip's positions
+part way through a release, within 0.005 of a workspace, against the measured
+key-switch curve applied to the captured release target and time. GNOME's
+release itself was not sampled part way;
+`tests/gnome-reference/workspace-swipe.js` can record it as optional
+confirmation.
 
 The workspace popup's 100 ms fade starts at the display/fade request, not
 the first GTK tick. A delayed first frame therefore samples the fade's
@@ -2574,8 +2583,8 @@ covers the merge and the check.
 The `parity-ledger` job runs `scripts/tuna-ledger` against the test list
 from `check` and the `assertions.txt` files from the proofs. Those include
 the installed-package journey's (`tuna-deb-installed-proof`,
-`controls/assertions.txt`), the only run of `G-LOCK-POWER-MENU`: the
-`gtk-shell` host's GNOME schema has no `restart-enabled`. They also include all
+`controls/assertions.txt`). Both it and `gtk-shell` run `G-LOCK-POWER-MENU`: a
+schema overlay supplies `restart-enabled` on older hosts. They also include all
 five marlin-vm legs it cites: `marlin-vm` (its lifecycle carries the
 V-ORCA-* gates on the image's own Arch Orca 51), `marlin-vm-integration`
 (`app-integration/assertions.txt`, the app-integration gates),

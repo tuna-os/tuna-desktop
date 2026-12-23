@@ -943,6 +943,8 @@ pub struct OverviewUi {
     /// `org.gnome.desktop.search-providers`, kept so its `changed`
     /// reloads the providers.
     _provider_settings: Option<gio::Settings>,
+    /// Extensions' results, once their host exists.
+    extension_search: RefCell<Option<Rc<crate::extension_search::ExtensionSearch>>>,
     /// Cancels the in-flight provider search on the next keystroke.
     search_cancel: RefCell<Option<gio::Cancellable>>,
     /// Whether the compositor was last told search is active.
@@ -1275,6 +1277,7 @@ impl OverviewUi {
             provider_box,
             remotes,
             _provider_settings: provider_settings,
+            extension_search: RefCell::new(None),
             search_cancel: RefCell::new(None),
             search_active: std::cell::Cell::new(false),
             public_diagnostic: RefCell::new(crate::public_search_diagnostic::Capture::new()),
@@ -1960,6 +1963,31 @@ impl OverviewUi {
         }
     }
 
+    /// List the results of `host`'s extensions beside the providers'.
+    pub fn attach_extension_search(&self, host: Rc<crate::extensions::Host>) {
+        let actions = self.actions.clone();
+        *self.extension_search.borrow_mut() = Some(crate::extension_search::ExtensionSearch::new(
+            host,
+            self.provider_box.clone(),
+            self.selection.clone(),
+            Rc::new(move || actions.close_overview()),
+        ));
+    }
+
+    /// Tell the extensions the query addresses; `""` ends their search.
+    /// GNOME's `disable-external` turns them off with every other
+    /// provider.
+    fn search_extensions(&self, query: &str) {
+        let off = self
+            ._provider_settings
+            .as_ref()
+            .is_some_and(|s| s.boolean("disable-external"));
+        let search = self.extension_search.borrow().clone();
+        if let Some(search) = search {
+            search.query(if off { "" } else { query });
+        }
+    }
+
     /// Ask every provider, in order; each fills its own section when it
     /// answers. A newer query cancels this one.
     fn search_providers(&self, query: &str) {
@@ -1970,6 +1998,8 @@ impl OverviewUi {
             self.provider_box.remove(&child);
         }
         *self.first_remote_hit.borrow_mut() = None;
+        // First: the query names the extension it is for.
+        self.search_extensions(query);
         let terms = providers::terms(query);
         if terms.is_empty() {
             self.provider_box.set_visible(false);
@@ -3695,6 +3725,7 @@ impl OverviewUi {
             if let Some(search) = me.search_cancel.borrow_mut().take() {
                 search.cancel();
             }
+            me.search_extensions("");
             for list in [&me.results, &me.provider_box] {
                 while let Some(child) = list.first_child() {
                     list.remove(&child);
@@ -4010,30 +4041,11 @@ fn fill_section(
     section.append(&provider);
     let rows = gtk::Box::new(gtk::Orientation::Vertical, 4);
     for meta in metas {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let icon = match &meta.icon {
             Some(icon) => gtk::Image::from_gicon(icon),
             None => gtk::Image::from_icon_name("text-x-generic"),
         };
-        icon.set_pixel_size(32);
-        row.append(&icon);
-        let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let title = gtk::Label::new(Some(&meta.name));
-        title.set_halign(gtk::Align::Start);
-        title.add_css_class("provider-result-name");
-        text.append(&title);
-        if let Some(desc) = &meta.description {
-            let d = gtk::Label::new(Some(desc));
-            d.set_halign(gtk::Align::Start);
-            d.add_css_class("caption");
-            d.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-            d.set_max_width_chars(48);
-            text.append(&d);
-        }
-        row.append(&text);
-        let button = gtk::Button::builder().child(&row).build();
-        button.add_css_class("provider-result");
-        button.update_property(&[gtk::accessible::Property::Label(&meta.name)]);
+        let button = result_row(&icon, &meta.name, meta.description.as_deref());
         let (remote, terms, actions, id) = (
             remote.clone(),
             terms.to_vec(),
@@ -4047,6 +4059,31 @@ fn fill_section(
         rows.append(&button);
     }
     section.append(&rows);
+}
+
+/// One result: its icon, its name, and a line about it.
+pub fn result_row(icon: &gtk::Image, name: &str, description: Option<&str>) -> gtk::Button {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    icon.set_pixel_size(32);
+    row.append(icon);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let title = gtk::Label::new(Some(name));
+    title.set_halign(gtk::Align::Start);
+    title.add_css_class("provider-result-name");
+    text.append(&title);
+    if let Some(description) = description {
+        let d = gtk::Label::new(Some(description));
+        d.set_halign(gtk::Align::Start);
+        d.add_css_class("caption");
+        d.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        d.set_max_width_chars(48);
+        text.append(&d);
+    }
+    row.append(&text);
+    let button = gtk::Button::builder().child(&row).build();
+    button.add_css_class("provider-result");
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+    button
 }
 
 struct GridReflow {

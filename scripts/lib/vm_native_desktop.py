@@ -57,7 +57,13 @@ class NativeDesktop:
 
     def _execute(self, action, arguments, label, request):
         if self._uncertain is not None:
-            raise RuntimeError('previous owned guest-exec child retirement unconfirmed; VM retirement required')
+            first = self._uncertain
+            name = ' '.join(first['request'][key] for key in ('domain', 'operation', 'action')
+                            if key in first['request'])
+            raise RuntimeError('previous owned guest-exec child retirement unconfirmed; VM retirement required'
+                               f"; first failure: {name}: {first['error_type']}"
+                               f" (guest_exec_state {first['guest_exec_state']}): "
+                               + ' '.join(first['message'].split())[:200])
         deadline = time.monotonic() + 30
         if self._deadline is not None:
             deadline = min(deadline, self._deadline)

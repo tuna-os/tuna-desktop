@@ -51,7 +51,7 @@ class CiAptGet(unittest.TestCase):
         result, calls = self.run_script("install", "-y", "zstd")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [
-            [AZURE, "75", ["install", "--download-only", "-y", "zstd"]],
+            [AZURE, "40", ["install", "--download-only", "-y", "zstd"]],
             [AZURE, None, ["install", "-y", "zstd"]],
         ])
 
@@ -59,7 +59,7 @@ class CiAptGet(unittest.TestCase):
         result, calls = self.run_script("install", "-y", "zstd", slow=AZURE)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [
-            [AZURE, "75", ["install", "--download-only", "-y", "zstd"]],
+            [AZURE, "40", ["install", "--download-only", "-y", "zstd"]],
             [ARCHIVE, "90", ["update", "-qq"]],
             [ARCHIVE, "150", ["install", "--download-only", "-y", "zstd"]],
             [ARCHIVE, None, ["install", "-y", "zstd"]],
@@ -69,7 +69,7 @@ class CiAptGet(unittest.TestCase):
         result, calls = self.run_script("install", "zstd", slow=f"{AZURE},{ARCHIVE}")
         self.assertEqual(result.returncode, 0, result.stderr)
         downloads = [(source, limit) for source, limit, words in calls if "--download-only" in words]
-        self.assertEqual(downloads, [(AZURE, "75"), (ARCHIVE, "150"), (AZURE, "300"), (ARCHIVE, None)])
+        self.assertEqual(downloads, [(AZURE, "40"), (ARCHIVE, "150"), (AZURE, "300"), (ARCHIVE, None)])
 
     def test_a_slow_update_moves_too(self):
         result, calls = self.run_script("update", "-qq", slow=AZURE)

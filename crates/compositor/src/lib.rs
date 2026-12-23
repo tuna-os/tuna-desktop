@@ -611,8 +611,9 @@ pub(crate) enum WindowRequest {
         Serial,
         smithay::utils::Point<f64, smithay::utils::Logical>,
     ),
-    /// A valid xdg-activation request: focus and raise (#89).
-    Activate,
+    /// A valid xdg-activation request: focus and raise (#89). Carries
+    /// when its token was made.
+    Activate(std::time::Instant),
     /// An xdg-activation request with a token that may not activate:
     /// demand attention instead (mutter's `maybe_activate`).
     DemandAttention,
@@ -1251,6 +1252,7 @@ impl SeatHandler for State {
     /// Super+Escape applies again once its surface is focused anew, as
     /// in Mutter (#89).
     fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&wl_surface::WlSurface>) {
+        osk::trace_keyboard_focus(focused);
         if let Some(surface) = focused {
             self.reactivate_inhibitor(surface);
         }

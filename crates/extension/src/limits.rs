@@ -17,6 +17,10 @@ pub const MAX_NOTIFY_ACTIONS: usize = 3;
 /// Keyed notifications with actions the broker remembers per extension;
 /// the oldest is forgotten first.
 pub const MAX_NOTIFY_KEYS: usize = 16;
+/// Rows in one answer to a search.
+pub const MAX_SEARCH_RESULTS: usize = 5;
+/// The word in a manifest's `search-prefix`, without its space.
+pub const MAX_SEARCH_PREFIX: usize = 16;
 /// Themed icon names.
 pub const MAX_ICON: usize = 128;
 /// Live contributions (indicators, menus and toggles together).
@@ -58,6 +62,19 @@ pub fn valid_key(key: &str) -> bool {
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+}
+
+/// A manifest's `search-prefix`: one lowercase word of at least two
+/// characters and the space that ends it (`ts `), so nothing typed before
+/// the word is complete, or as part of a longer one, matches.
+pub fn valid_search_prefix(prefix: &str) -> bool {
+    prefix.strip_suffix(' ').is_some_and(|word| {
+        (2..=MAX_SEARCH_PREFIX).contains(&word.len())
+            && !word.starts_with('-')
+            && word
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
 }
 
 /// Characters that are not Cc controls but still break a line or reorder

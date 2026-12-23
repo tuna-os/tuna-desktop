@@ -20,19 +20,24 @@
 //! the window, follows it and hides with it. The shell's GTK dialog is a
 //! layer surface, so the compositor sends the window's frame (output
 //! local) whenever it changes and hides the dialog while the window is
-//! not on screen (minimized, another workspace, the overview).
+//! not on screen (minimized, another workspace, the overview). The surface
+//! names its window, so the compositor draws it right above that window
+//! (`scene_elements`), gives it the input there, and gives it the keyboard
+//! while its window has focus (`meta_window_focus` and
+//! `meta_window_show_close_dialog` → closeDialog.js `vfunc_focus`).
 
 use std::collections::HashMap;
 use std::time::Instant;
 
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource as _};
-use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, Rectangle, Size, SERIAL_COUNTER};
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use smithay::wayland::shell::PingError;
 use tuna_shell_control::{CloseDialogResponse, Message, MAX_CLOSE_DIALOG_SIDE};
 
 use super::{WindowManager, WindowSurface};
+use crate::popup::SurfacePlacement;
 use crate::unresponsive::{self, AliveChecks, Event, Response};
 use crate::State;
 
@@ -43,6 +48,15 @@ enum PingTarget {
     /// `_NET_WM_PING` to an X11 window that supports it.
     #[cfg(feature = "xwayland")]
     X11(smithay::xwayland::X11Surface),
+}
+
+/// A close dialog as a frame draws it.
+pub(crate) struct DrawnCloseDialog {
+    pub(crate) surface: WlSurface,
+    /// Its own size, unscaled.
+    pub(crate) size: Size<i32, Logical>,
+    pub(crate) placement: SurfacePlacement,
+    pub(crate) alpha: f32,
 }
 
 /// Where a shown close dialog sits, as last sent to the shell.
@@ -338,6 +352,150 @@ impl WindowManager {
                 (side(frame.size.w), side(frame.size.h)).into(),
             ),
         })
+    }
+
+    /// `id`'s close dialog where the shell placed it, over its window at
+    /// rest: none in the overview or over a miniature in Mosaic's stash.
+    pub(crate) fn close_dialog_over(
+        &self,
+        state: &State,
+        id: u64,
+    ) -> Option<(WlSurface, Rectangle<i32, Logical>)> {
+        if self.overview_open || self.mosaic_stash(id).is_some() {
+            return None;
+        }
+        crate::layer::close_dialog_layer(state, id)
+    }
+
+    /// `id`'s close dialog as this frame draws it. Drawing, hit-testing
+    /// and input all go by this. A child of the window actor in GNOME, it
+    /// moves, scales and fades with its window: along with a workspace
+    /// switch, a mosaic spring, a size change and the restore and map
+    /// effects. None while the window minimizes: the shell hides it then.
+    pub(crate) fn close_dialog_drawn(&self, state: &State, id: u64) -> Option<DrawnCloseDialog> {
+        let (surface, rect) = self.close_dialog_over(state, id)?;
+        let window = self.windows.get(&id)?;
+        let effects = &self.window_lifecycle;
+        if effects.is_minimizing(id) {
+            return None;
+        }
+        // The frame the shell placed it over, and where that is drawn.
+        let rest = self.shifted(id, window.geometry);
+        let slide = Point::from((f64::from(self.slide_dx(id)), 0.0));
+        let drawn = self.drawn(id, window.geometry).to_f64();
+        let from = drawn.loc + slide;
+        let mut alpha = self.render_alpha(&window.surface);
+        let (to, scale) = if let Some((frame, _)) = self.size_changes.frame(id) {
+            (frame.live.loc + slide, frame.live_scale)
+        } else if effects.arriving(id) {
+            // These effects scale the whole buffer, shadows included.
+            let root = self.surface_of(id)?;
+            let size = crate::windows::buffer_size(&root).unwrap_or(rest.size);
+            let shadow = crate::popup::window_geometry_loc(&root).to_f64();
+            let buffer = Rectangle::new(from - shadow, size.to_f64());
+            let (r, fade) = effects.restoring_frame(id, buffer).or_else(|| {
+                let frame = effects.opening_frame(id)?;
+                let r = crate::window_lifecycle::rect(buffer.to_i32_round(), frame);
+                Some((r, frame.alpha))
+            })?;
+            alpha *= fade;
+            let scale = (r.size.w / buffer.size.w, r.size.h / buffer.size.h);
+            let shadow = Point::from((shadow.x * scale.0, shadow.y * scale.1));
+            (r.loc + shadow, scale)
+        } else {
+            // Scaled only by a mosaic spring.
+            let rest = rest.size.to_f64();
+            (from, (drawn.size.w / rest.w, drawn.size.h / rest.h))
+        };
+        if !(scale.0.is_finite() && scale.1.is_finite() && scale.0 > 0.0 && scale.1 > 0.0) {
+            return None;
+        }
+        // The shell may have placed it a frame ago, off the window's frame.
+        let offset = (rect.loc - rest.loc).to_f64();
+        Some(DrawnCloseDialog {
+            surface,
+            size: rect.size,
+            placement: SurfacePlacement {
+                origin: to + Point::from((offset.x * scale.0, offset.y * scale.1)),
+                scale,
+            },
+            alpha,
+        })
+    }
+
+    /// Where every close dialog is drawn, for the pointer's repick: they
+    /// move with their windows' effects, under a pointer at rest too.
+    pub(super) fn close_dialog_places(&self, state: &State) -> Vec<(u64, SurfacePlacement)> {
+        state
+            .panel_surfaces
+            .iter()
+            .filter_map(|record| record.window)
+            .filter_map(|id| Some((id, self.close_dialog_drawn(state, id)?.placement)))
+            .collect()
+    }
+
+    /// The close dialog of `id`, the window at `pos`, where it takes the
+    /// input there, with the origin to report for it.
+    pub(crate) fn close_dialog_hit(
+        &self,
+        state: &State,
+        id: u64,
+        pos: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let dialog = self.close_dialog_drawn(state, id)?;
+        Rectangle::from_size(dialog.size)
+            .to_f64()
+            .contains(dialog.placement.to_local(pos))
+            .then(|| (dialog.surface, dialog.placement.focus(pos)))
+    }
+
+    /// Whether `id`'s attached modal dialog keeps a press at `pos` from
+    /// it. The close dialog is the shell's, not the blocked window's.
+    pub(super) fn modal_blocks(&self, state: &State, id: u64, pos: Point<f64, Logical>) -> bool {
+        self.modal_target(id) != id && self.close_dialog_hit(state, id, pos).is_none()
+    }
+
+    /// The surface that has the keyboard while `id` has focus: its close
+    /// dialog, else its own.
+    pub(super) fn keyboard_surface(&self, state: &State, id: u64) -> Option<WlSurface> {
+        self.close_dialog_over(state, id)
+            .map(|(dialog, _)| dialog)
+            .or_else(|| self.surface_of(id))
+    }
+
+    /// Give the focused window's close dialog the keyboard as it shows,
+    /// and the window as it hides. Whoever else holds the keyboard (the
+    /// lock, the overview, a menu, a dialog of the shell) keeps it.
+    pub(super) fn reconcile_close_dialog_focus(&mut self, state: &mut State) {
+        if self.session_locked
+            || self.overview_open
+            || self.overview_held.is_some()
+            || self.exclusive_held.is_some()
+            || state.popup_grab_active()
+        {
+            return;
+        }
+        let focused = self.model.focused();
+        let dialog = focused
+            .and_then(|id| self.close_dialog_over(state, id))
+            .map(|(surface, _)| surface);
+        if dialog == self.close_dialog_held {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.close_dialog_held, dialog);
+        let Some(keyboard) = self.keyboard.clone() else {
+            return;
+        };
+        let holder = keyboard.current_focus();
+        let window = focused.and_then(|id| self.surface_of(id));
+        if holder.is_some() && holder != previous && holder != window {
+            return;
+        }
+        let target = self.close_dialog_held.clone().or(window);
+        if holder != target {
+            keyboard.set_focus(state, target.clone(), SERIAL_COUNTER.next_serial());
+            state.sync_selection_focus(target.as_ref());
+        }
     }
 
     /// Bring the shell's dialogs in line with the shown ones: show new

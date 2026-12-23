@@ -255,6 +255,8 @@
 #   G-NOTIFY-CLEAR   Clear empties the list
 #   G-NOTIFY-SEND    GetServerInformation answers; real notify-send shows a banner
 #   G-NOTIFY-MARKUP  a body-markup body is drawn sanitized (#1982)
+#   G-NOTIFY-LINK-A11Y the shell outlives an assistive tool connecting
+#                    after a notification with a link is gone (#2385)
 #   G-NOTIFY-BLOCKED the banner hides while the date menu is open
 #   G-NOTIFY-IMAGE   image-data and image-path pictures are drawn (#1982)
 #   G-NOTIFY-REPLY   a reply typed into a banner reaches the sender (#1981)
@@ -390,8 +392,11 @@
 #   G-CLOSE-DIALOG a Wayland window that answers its pings gets no close
 #                  dialog; held with SIGSTOP it gets GNOME's "not responding"
 #                  dialog, its card and buttons the sizes measured on GNOME
-#                  51. Wait hides it and leaves the app running, it comes
-#                  back while the app stays hung, and Force Quit kills the app
+#                  51. Wait (a click, or Escape with no click first)
+#                  hides it and leaves the app running, it comes back while
+#                  the app stays hung, and Force Quit (a click, or Enter with
+#                  no click first) kills the app. A window over the hung one
+#                  covers the dialog and gets the clicks there
 #   G-SUBSURFACE-STACKING a subsurface placed above its window shows over
 #                  it and one placed below shows under it, on the desktop,
 #                  in the overview's preview and in the window's screenshot
@@ -874,6 +879,12 @@
 #   G-SYSTEM-STATUS a fixture restart marker appears and the SystemStatus
 #               sample, subscribed to `restart-pending`, receives it with
 #               `since`; a revoked grant ends it (docs/extensions.md)
+#   G-EXT-BUDSLINK the BudsLink port against a stand-in BlueZ and BudsLink
+#               app: its menu shows the connected earbuds, through the
+#               port's D-Bus filter
+#   G-EXTENSION-SEARCH the Search sample is sent only what is typed after
+#               its manifest's prefix, its row reports back when chosen,
+#               and goes when the extension is disabled
 #   G-EXT-POWER-STATUS an update staged just now turns the power button
 #                   yellow, one staged 8 days ago red (checked in pixels),
 #                   and a top-bar menu says why
@@ -921,6 +932,9 @@
 #                    the 'ring' indicator live (#2027)
 #   G-SCROLL-FOCUS-RING-GRADIENT focus-ring-active-gradient colours the ring
 #                    from its top to its bottom live (#2027)
+#   G-SCROLL-BORDER  border-width and border-active-color put a border
+#                    around the strip's windows live, in room of its own
+#                    (#2027)
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
@@ -935,12 +949,18 @@
 #   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
 #                    last workspace-names entry, plus an empty one, live
 #                    in scroll mode (#2006)
+#   G-SCROLL-WS-OPEN open-on-workspace opens an app's window on its named
+#                    workspace without switching to it or taking focus
+#                    (#2006)
 #   G-SCROLL-WS-VERTICAL Ctrl+Alt+Down and Up switch workspace in scroll
 #                    mode only, with the switcher popup a column, and a
 #                    layout switch re-arranges an open overview (#2004)
 #   G-SCROLL-POSITION the top bar's position bar names the focused column
 #                    and the visible range of the strip, and draws it, at
 #                    both ends of the strip (PaperWM, #2010)
+#   G-SCROLL-PANEL-WHEEL a wheel over the top bar focuses a column to the
+#                    right (down) or left (up) in scroll mode, and the view
+#                    follows (PaperWM, #2010)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still
@@ -1366,6 +1386,7 @@ SCREENSAVER_PID=""
 ICON_PID=""
 HINTS_PID=""
 HUNG_PID=""
+COVER_PID=""
 PERMISSIONS_PID=""
 DATEMENU_STUB_PID=""
 INHIBITOR_PID=""
@@ -1391,6 +1412,7 @@ cleanup() {
     if [ -n "$HINTS_PID" ]; then kill "$HINTS_PID" 2>/dev/null || true; fi
     # Held with SIGSTOP, which leaves TERM pending.
     if [ -n "$HUNG_PID" ]; then kill -KILL "$HUNG_PID" 2>/dev/null || true; fi
+    if [ -n "$COVER_PID" ]; then kill "$COVER_PID" 2>/dev/null || true; fi
     if [ -n "$INHIBITOR_PID" ]; then kill "$INHIBITOR_PID" 2>/dev/null || true; fi
     if [ -n "$PERMISSIONS_PID" ]; then kill "$PERMISSIONS_PID" 2>/dev/null || true; fi
     if [ -n "$DATEMENU_STUB_PID" ]; then kill "$DATEMENU_STUB_PID" 2>/dev/null || true; fi
@@ -1564,6 +1586,18 @@ fail() {
     annotation_error "$1" "$2" || true
     exit 1
 }
+# Fail gate $1 with message $2, keeping what was on screen: a screenshot,
+# the accessibility tree and the compositor's state (#2385). The compositor
+# restarts a shell that aborts, so the tree and the end of the log can be the
+# next shell's: the errors and exits so far are kept and printed too.
+notify_fail() {
+    scrot -o "$ARTIFACTS/$1-fail.png" >/dev/null || true
+    cp "$CSTATE" "$ARTIFACTS/$1-fail-state.json" || true
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/$1-fail-a11y.json" 20 || true
+    grep -E -- '-(CRITICAL|ERROR) |panicked at|shell supervision:' "$LOG" >"$ARTIFACTS/$1-fail-shell.log" || true
+    tail -20 "$ARTIFACTS/$1-fail-shell.log" >&2 || true
+    fail "$1" "$2"
+}
 
 extension_broker_gate() {
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --lib --bin tuna-extension-broker --test broker -- --test-threads=1 ||
@@ -1589,13 +1623,16 @@ focused() {
     jq -e --arg n "$2" 'any(.[]; .name == $n and .focused)' "$1" >/dev/null
 }
 
+# Wait up to ${3:-20} s for the state to match $1; $2 says what for. A caller
+# may tolerate the timeout and go on, so the state printed here can be long
+# out of date by the time a later gate fails: hence the time (#2385).
 cstate() {
     end=$(($(date +%s) + ${3:-20}))
     while [ "$(date +%s)" -le "$end" ]; do
         [ -s "$CSTATE" ] && jq -e "$1" "$CSTATE" >/dev/null 2>&1 && return 0
         sleep 0.3
     done
-    echo "tuna-gtk-shell-proof: compositor state was:" >&2
+    echo "tuna-gtk-shell-proof: $(date +%T) waiting for ${2:-$1}; compositor state was:" >&2
     cat "$CSTATE" >&2 2>/dev/null || true
     return 1
 }
@@ -3006,15 +3043,18 @@ x11_ping_gate() {
 # the window. Wait (meta_window_ensure_close_dialog_timeout) hides the
 # dialog, which comes back check-alive-timeout later while the app is
 # still hung; Force Quit (meta_window_kill) sends its process SIGKILL.
+# The dialog is part of its window (#2498): it has the keyboard while the
+# window has focus, so Escape is Wait and Enter Force Quit with no click,
+# and a window over the hung one covers it and gets the clicks there.
 close_dialog_shown() {
     cstate 'any(.layers[]; .namespace == "tuna-close-dialog")' "$1" 20
 }
 close_dialog_hidden() {
     cstate 'all(.layers[]; .namespace != "tuna-close-dialog")' "$1" "${2:-20}"
 }
-# close_dialog_click BUTTON STEP: click BUTTON of the shown dialog, whose
-# tree is kept as a11y-close-dialog-STEP.json.
-close_dialog_click() {
+# close_dialog_button BUTTON STEP: close_xy is BUTTON of the shown dialog,
+# whose tree is kept as a11y-close-dialog-STEP.json.
+close_dialog_button() {
     # Let the new layer surface take its allocation.
     sleep 1
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-close-dialog-$2.json" 20 || return 1
@@ -3035,10 +3075,13 @@ close_dialog_click() {
         | box("Not Responding") as $frame
         | "\($ox + ($frame[2] - $card[2]) / 2 + $pad + $button[0] - $left + $button[2] / 2 | floor) \($oy + ($frame[3] + $card[3]) / 2 - $pad - $button[3] / 2 | floor)"
         ' "$ARTIFACTS/a11y-close-dialog-$2.json")" || return 1
+}
+close_dialog_click() {
+    close_dialog_button "$1" "$2" || return 1
     xdotool mousemove --window "$WID" "${close_xy% *}" "${close_xy#* }" click 1
 }
 # close_dialog_sizes TREE: compare the dialog's sizes in TREE with GNOME 51's
-# measured ones. Sizes only, as GTK's origins vary (close_dialog_click). The
+# measured ones. Sizes only, as GTK's origins vary (close_dialog_button). The
 # card's height is compared without its two labels, whose line height is the
 # font's. Prints measured against expected; fails on a mismatch.
 close_dialog_sizes() {
@@ -3069,7 +3112,8 @@ close_dialog_sizes() {
           (if all(.[]; .[4]) then empty else halt_error(1) end)
         ' "$1" 2>/dev/null
 }
-close_dialog_gate() {
+# Open the Wayland probe; ping_id is its window.
+close_dialog_probe() {
     ping_before="$(jq -c '[.windows[] | .id]' "$CSTATE")"
     WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Hung "#1a5fb4" \
         >"$ARTIFACTS/window-Hung.log" 2>&1 &
@@ -3079,6 +3123,84 @@ close_dialog_gate() {
     ping_id="$(jq -r .focused "$CSTATE")"
     jq -e ".windows[] | select(.id == $ping_id) | .x11_window_id == null" "$CSTATE" >/dev/null ||
         fail G-CLOSE-DIALOG "the probe is an X11 window, not a Wayland one"
+}
+# Hang the probe and wait for its dialog.
+close_dialog_hang() {
+    kill -STOP "$HUNG_PID"
+    ping_move 5
+    sleep 1
+    ping_move 9
+    close_dialog_shown "close dialog for the hung Wayland window" ||
+        fail G-CLOSE-DIALOG "no close dialog for a Wayland window that stopped answering xdg_wm_base.ping"
+}
+# close_dialog_waited HOW: Wait, answered by HOW, hid the dialog and left
+# the app stopped (T) and mapped; the dialog then comes back.
+close_dialog_waited() {
+    close_dialog_hidden "$1 hid the dialog" 4 ||
+        fail G-CLOSE-DIALOG "$1 left the close dialog up"
+    if ! grep -q '^State:[[:space:]]*T' "/proc/$HUNG_PID/status" ||
+        ! jq -e "any(.windows[]; .id == $ping_id)" "$CSTATE" >/dev/null; then
+        fail G-CLOSE-DIALOG "$1 did not leave the hung app running"
+    fi
+    close_dialog_shown "the dialog came back after $1" ||
+        fail G-CLOSE-DIALOG "the dialog did not come back for an app still hung after $1"
+}
+# close_dialog_killed HOW: Force Quit, answered by HOW, killed the app.
+close_dialog_killed() {
+    cstate "all(.windows[]; .id != $ping_id)" "$1 closed the hung window" ||
+        fail G-CLOSE-DIALOG "the hung window stayed after $1"
+    close_dialog_hidden "the dialog went with its window" ||
+        fail G-CLOSE-DIALOG "the close dialog stayed after $1"
+    # A stopped process would never be reaped: require its end first.
+    if grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$HUNG_PID/status" 2>/dev/null; then
+        fail G-CLOSE-DIALOG "$1 left the hung app's process running"
+    fi
+    hung_status=0
+    wait "$HUNG_PID" || hung_status=$?
+    HUNG_PID=""
+    [ "$hung_status" = 137 ] ||
+        fail G-CLOSE-DIALOG "the hung app ended with status $hung_status after $1, not Force Quit's SIGKILL"
+}
+# A window over the hung one covers the shown dialog and gets the click on
+# its Wait button.
+close_dialog_covered() {
+    close_dialog_button Wait covered ||
+        fail G-CLOSE-DIALOG "the dialog to be covered does not offer Force Quit and Wait"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Cover "#2a9d3a" \
+        >"$ARTIFACTS/window-Cover.log" 2>&1 &
+    COVER_PID=$!
+    cstate '.focused_app_id == "tuna-test-cover"' "covering window focused" ||
+        fail G-CLOSE-DIALOG "the covering window never took focus"
+    cover_id="$(jq -r .focused "$CSTATE")"
+    xdotool key super+Up
+    # It holds the hung window's rectangle, below its own header bar.
+    cstate "(.windows[] | select(.id == $ping_id) | .rect) as \$h | (.windows[] | select(.id == $cover_id) | .rect) as \$c
+        | \$c[0] <= \$h[0] and \$c[1] <= \$h[1] and \$c[0] + \$c[2] >= \$h[0] + \$h[2] and \$c[1] + \$c[3] >= \$h[1] + \$h[3]" "hung window covered" ||
+        fail G-CLOSE-DIALOG "the maximized window does not cover the hung one"
+    sleep 1
+    close_dialog_shown "the covered dialog is still up" ||
+        fail G-CLOSE-DIALOG "the dialog went when its window was covered"
+    scrot -o "$ARTIFACTS/close-dialog-covered.png" >/dev/null
+    # Left of the dialog's card, in its shade: the cover's plain body.
+    cover_xy="$(jq -r ".windows[] | select(.id == $ping_id) | .rect | \"\(.[0] + 12) \(.[1] + .[3] * 3 / 4 | floor)\"" "$CSTATE")"
+    cover_rgb="$(px "$ARTIFACTS/close-dialog-covered.png" "${cover_xy% *}" "${cover_xy#* }")"
+    printf '%s\n' "$cover_rgb" | awk '
+        function off(a, b) { return a > b ? a - b : b - a }
+        { ok = NF == 3 && off($1, 42) <= 8 && off($2, 157) <= 8 && off($3, 58) <= 8 }
+        END { exit !ok }' ||
+        fail G-CLOSE-DIALOG "the close dialog shows over the window above its own (pixel $cover_rgb at $cover_xy)"
+    xdotool mousemove --window "$WID" "${close_xy% *}" "${close_xy#* }" click 1
+    sleep 1
+    jq -e "any(.layers[]; .namespace == \"tuna-close-dialog\") and .focused == $cover_id" "$CSTATE" >/dev/null ||
+        fail G-CLOSE-DIALOG "a click on the window above reached the close dialog beneath it"
+    kill "$COVER_PID" 2>/dev/null || true
+    wait "$COVER_PID" 2>/dev/null || true
+    COVER_PID=""
+    cstate ".focused == $ping_id" "the hung window has focus again" ||
+        fail G-CLOSE-DIALOG "the hung window did not get focus back"
+}
+close_dialog_gate() {
+    close_dialog_probe
     # Responsive: motion over it for longer than the timeout.
     for step in 0 1 2 3 4 5 6 7; do
         ping_move "$((step * 3))"
@@ -3086,42 +3208,27 @@ close_dialog_gate() {
     done
     close_dialog_hidden "no dialog for a responsive window" 0 ||
         fail G-CLOSE-DIALOG "a close dialog showed for a Wayland window that answers its pings"
-    kill -STOP "$HUNG_PID"
-    ping_move 5
+    close_dialog_hang
+    # The focused window's dialog has the keyboard: nothing clicked it.
     sleep 1
-    ping_move 9
-    close_dialog_shown "close dialog for the hung Wayland window" ||
-        fail G-CLOSE-DIALOG "no close dialog for a Wayland window that stopped answering xdg_wm_base.ping"
+    xdotool key Escape
+    close_dialog_waited Escape
     close_dialog_click Wait wait ||
         fail G-CLOSE-DIALOG "the dialog does not offer Force Quit and Wait for the hung app"
     close_sizes="$(close_dialog_sizes "$ARTIFACTS/a11y-close-dialog-wait.json")" ||
         fail G-CLOSE-DIALOG "the dialog is not the size of GNOME 51's: ${close_sizes:-its tree could not be read}"
     echo "close dialog sizes: $close_sizes"
-    close_dialog_hidden "Wait hid the dialog" 4 ||
-        fail G-CLOSE-DIALOG "Wait left the close dialog up"
-    # Still stopped (T), not killed, and still mapped.
-    if ! grep -q '^State:[[:space:]]*T' "/proc/$HUNG_PID/status" ||
-        ! jq -e "any(.windows[]; .id == $ping_id)" "$CSTATE" >/dev/null; then
-        fail G-CLOSE-DIALOG "Wait did not leave the hung app running"
-    fi
-    close_dialog_shown "the dialog came back after Wait" ||
-        fail G-CLOSE-DIALOG "the dialog did not come back for an app still hung after Wait"
+    close_dialog_waited "a click on Wait"
+    close_dialog_covered
     close_dialog_click "Force Quit" force-quit ||
         fail G-CLOSE-DIALOG "the dialog shown again does not offer Force Quit and Wait"
-    cstate "all(.windows[]; .id != $ping_id)" "Force Quit closed the hung window" ||
-        fail G-CLOSE-DIALOG "the hung window stayed after Force Quit"
-    close_dialog_hidden "the dialog went with its window" ||
-        fail G-CLOSE-DIALOG "the close dialog stayed after Force Quit"
-    # A stopped process would never be reaped: require its end first.
-    if grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$HUNG_PID/status" 2>/dev/null; then
-        fail G-CLOSE-DIALOG "Force Quit left the hung app's process running"
-    fi
-    hung_status=0
-    wait "$HUNG_PID" || hung_status=$?
-    HUNG_PID=""
-    [ "$hung_status" = 137 ] ||
-        fail G-CLOSE-DIALOG "the hung app ended with status $hung_status, not Force Quit's SIGKILL"
-    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog, Wait hid it and left the app running, it came back, and Force Quit killed the app; its card and buttons are the size of GNOME 51's"
+    close_dialog_killed "a click on Force Quit"
+    close_dialog_probe
+    close_dialog_hang
+    sleep 1
+    xdotool key Return
+    close_dialog_killed Enter
+    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog; Escape with no click, then a click on Wait, hid it and left the app running, and it came back; a window over the hung one covered it and got the click there; a click on Force Quit killed the app, and Enter with no click killed a second one; its card and buttons are the size of GNOME 51's"
 }
 
 # The globals a client finds (P-SY-06, #89): wayland-info against this
@@ -4571,6 +4678,8 @@ valent_gate() {
     jq -e 'any(.[]; .showing and (.name == "Pixel 8"))' "$VALENT_DUMP" >/dev/null ||
         valent_fail "the tile's subtitle does not name the connected device"
     manifest_sandboxed "$VALENT_MANIFEST" || valent_fail "the Valent manifest does not declare its sandbox needs"
+    manifest_talks_to "$VALENT_MANIFEST" org.tunaos.valent ||
+        valent_fail "the Valent manifest does not declare Valent's bus name"
     scrot "$ARTIFACTS/03d-valent-tile.png" >/dev/null
     extension_shot org.tuna.extensions.Valent tile right
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 --press "Valent Menu" >/dev/null 2>&1 ||
@@ -5179,6 +5288,98 @@ EXT
     pass G-SYSTEM-STATUS "an extension subscribed to restart-pending is sent it at once, again with since when a restart marker appears and when it goes, and nothing once read-system-status is revoked; an unknown topic is refused"
 }
 
+# Extensions in overview search (docs/extensions.md, "Answering searches"):
+# the Search sample (tuna-extension-hello under that id) declares the
+# prefix "hi " and says in its top-bar cell how many searches it was sent,
+# the last one's terms and the row chosen.
+extension_search_gate() {
+    XS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
+    if [ "$GRID_CANCEL_ONLY" = 1 ] || { [ ! -x "$XS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; }; then
+        echo "tuna-gtk-shell-proof: G-EXTENSION-SEARCH skipped: no sample extension in this slice"
+        return 0
+    fi
+    [ -x "$XS_BIN" ] || fail G-EXTENSION-SEARCH "no sample extension at $XS_BIN"
+    XS_ID=org.tuna.extensions.Search
+    XS_DUMP="$ARTIFACTS/a11y-extension-search.json"
+    XS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/$XS_ID.toml"
+    mkdir -p "$XDG_DATA_HOME/tuna/extensions"
+    cat >"$XS_MANIFEST" <<EXT
+id = "$XS_ID"
+name = "Search sample"
+description = "Proof sample"
+exec = "$XS_BIN"
+api = 1
+capabilities = ["add-indicator", "add-search-provider"]
+search-prefix = "hi "
+EXT
+    xs_fail() {
+        scrot "$ARTIFACTS/03k-extension-search-fail.png" >/dev/null 2>&1 || true
+        xdotool key Escape key Escape
+        tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
+        rm -f "$XS_MANIFEST"
+        fail G-EXTENSION-SEARCH "$1"
+    }
+    xs_dump() { "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$XS_DUMP" 20 "$@" >/dev/null 2>&1; }
+    # xs_wait FILTER: a showing node's name matches the jq regex.
+    xs_wait() {
+        for _ in $(seq 1 40); do
+            xs_dump && jq -e --arg re "$1" 'any(.[]; .showing and (.name | test($re)))' "$XS_DUMP" >/dev/null && return 0
+            sleep 0.5
+        done
+        return 1
+    }
+    xs_open() {
+        xdotool key Super_L
+        cstate '.overview_open' "extension search overview" || xs_fail "the overview did not open"
+        sleep 1
+    }
+    # The first Escape clears the search, the next closes the overview.
+    xs_close() {
+        xdotool key Escape
+        cstate '.overview_open | not' "extension search closed" 3 && return 0
+        xdotool key Escape
+        cstate '.overview_open | not' "extension search closed" || xs_fail "the overview did not close"
+    }
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$XS_ID']"
+    xs_wait '^searches=0 last= chosen=$' || xs_fail "the sample never showed its cell"
+    # Text without the prefix reaches nothing: not the words, not a count.
+    xs_open
+    xdotool type --delay 40 "wor hi wor"
+    sleep 2
+    xs_dump || xs_fail "accessibility dump failed"
+    hidden "$XS_DUMP" "Greet wor" || xs_fail "a search without the prefix was answered"
+    xs_close
+    xs_wait '^searches=0 last= chosen=$' || xs_fail "a search without the prefix reached the extension"
+    # With it, only the words after it.
+    xs_open
+    xdotool type --delay 40 "hi wor"
+    xs_wait '^Greet wor$' || xs_fail "the extension's result is not listed"
+    xs_wait '^Search sample$' || xs_fail "the result does not name its extension"
+    scrot "$ARTIFACTS/03k-extension-search.png" >/dev/null
+    xs_dump --press "Greet wor" || xs_fail "could not press the result"
+    cstate '.overview_open | not' "extension search activated" || xs_fail "the overview stayed open after the result was chosen"
+    xs_wait '^searches=[1-9][0-9]* last=wor chosen=greet$' ||
+        xs_fail "the chosen result, or only the words after the prefix, did not reach the extension"
+    # Disabled while its row shows: the row goes, and does not come back.
+    xs_open
+    xdotool type --delay 40 "hi bye"
+    xs_wait '^Greet bye$' || xs_fail "the extension did not answer a second search"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
+    xs_gone=0
+    for _ in $(seq 1 20); do
+        xs_dump && hidden "$XS_DUMP" "Greet bye" && xs_gone=1 && break
+        sleep 0.5
+    done
+    [ "$xs_gone" = 1 ] || xs_fail "the result stayed after the extension was disabled"
+    xdotool type --delay 40 "s"
+    sleep 2
+    xs_dump || xs_fail "accessibility dump failed"
+    hidden "$XS_DUMP" "Greet byes" || xs_fail "a disabled extension still answered"
+    xs_close
+    rm -f "$XS_MANIFEST"
+    pass G-EXTENSION-SEARCH "an extension with add-search-provider is sent only the words typed after its manifest's prefix and nothing of any other search; its row is listed under its name, reports back when chosen and goes at once when the extension is disabled"
+}
+
 if [ "$EXTENSIONS_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "extensions desktop ready" ||
         fail G-EXTENSIONS "desktop never became ready"
@@ -5193,6 +5394,7 @@ if [ "$EXTENSIONS_ONLY" = 1 ]; then
     power_status_gate
     decoration_gate
     system_status_gate
+    extension_search_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

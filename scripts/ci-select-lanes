@@ -361,6 +361,10 @@ OWNED = [
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     # What read-system-status tells extensions: G-SYSTEM-STATUS.
     ("crates/extension/src/system_status.rs", ["gtk-shell"]),
+    # Which searches an extension is sent, and their results in the
+    # overview: G-EXTENSION-SEARCH.
+    ("crates/extension/src/broker.rs", ["gtk-shell"]),
+    ("crates/shell-gtk/src/extension_search.rs", ["gtk-shell"]),
     # The dbus-talk filter and the sandbox it is part of: gtk-shell runs
     # their process tests (#1903).
     ("crates/extension/src/bus_proxy.rs", ["gtk-shell"]),
@@ -450,6 +454,9 @@ OWNED = [
     ("share/ibus/*", ["gtk-shell", *PACKAGE_CONSUMERS]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
+    # The installed journey's store and log checks, which that proof holds to
+    # the real compositor's output (G-SESSION-RESTORE-ORDER, #1632).
+    ("scripts/lib/session_restore_evidence.py", ["gtk-shell"]),
     # G-OSK-* (the IBus source path included, #981; surrounding-text
     # auto-capitalisation and word-wise delete, #1201) and their helpers.
     ("scripts/tuna-osk-proof", ["gtk-shell"]),
@@ -751,6 +758,7 @@ OWNED = [
     ("scripts/tuna-vm-lane", ["marlin-vm"]),
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
+    ("scripts/lib/vm_retention.py", ["marlin-vm"]),
     ("scripts/lib/vm_guest_agent.py", ["marlin-vm"]),
     # The fresh-accounts journey (tuna-vm-lane --fresh-accounts).
     ("scripts/lib/fresh_accounts.py", ["marlin-vm"]),

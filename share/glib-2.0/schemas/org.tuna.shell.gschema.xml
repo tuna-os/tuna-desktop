@@ -195,8 +195,8 @@
       <default>10</default>
       <summary>Size of PaperWM's selection, in logical pixels</summary>
       <description>
-        How far the selection reaches past the focused window when
-        focus-indicator is "paperwm". 0 draws no selection. What reaches
+        How far the selection reaches past the focused window and its
+        border when focus-indicator is "paperwm". 0 draws no selection. What reaches
         past the gap lies beneath the neighbouring columns.
       </description>
     </key>
@@ -216,8 +216,8 @@
       <default>4</default>
       <summary>Width of the focus ring, in logical pixels</summary>
       <description>
-        How far the ring reaches outside the focused column when
-        focus-indicator is "ring". 0 draws no ring. What reaches past the
+        How far the ring reaches outside the focused column and its border
+        when focus-indicator is "ring". 0 draws no ring. What reaches past the
         gap lies beneath the neighbouring columns.
       </description>
     </key>
@@ -272,6 +272,67 @@
       <summary>Focus ring gradient while the window is urgent</summary>
       <description>
         Drawn instead of focus-ring-urgent-color, in the form of
+        focus-ring-active-gradient. Empty, the default, or any other value
+        draws the plain colour.
+      </description>
+    </key>
+    <key name="border-width" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Width of the border around every column's windows, in logical pixels</summary>
+      <description>
+        niri's border. Unlike the focus ring, every window in the
+        scrolling layout has one and the layout makes room for it: the
+        gap is left outside the borders. 0, the default, draws none.
+      </description>
+    </key>
+    <key name="border-active-color" type="s">
+      <default>'#ffc87f'</default>
+      <summary>Border colour of the window with the keyboard</summary>
+      <description>
+        As "#rrggbb". Any other value acts as the default.
+      </description>
+    </key>
+    <key name="border-inactive-color" type="s">
+      <default>'#505050'</default>
+      <summary>Border colour of the other windows</summary>
+      <description>
+        Also the focused window's while a part of the shell, such as an
+        open menu, holds the keyboard. As "#rrggbb". Any other value acts
+        as the default.
+      </description>
+    </key>
+    <key name="border-urgent-color" type="s">
+      <default>'#9b0000'</default>
+      <summary>Border colour of urgent windows</summary>
+      <description>
+        Used for every window that asks for attention, focused or not. As
+        "#rrggbb". Any other value acts as the default.
+      </description>
+    </key>
+    <key name="border-active-gradient" type="s">
+      <default>''</default>
+      <summary>Border gradient of the window with the keyboard</summary>
+      <description>
+        Drawn instead of border-active-color, in the form of
+        focus-ring-active-gradient, across the window's whole border.
+        Empty, the default, or any other value draws the plain colour.
+      </description>
+    </key>
+    <key name="border-inactive-gradient" type="s">
+      <default>''</default>
+      <summary>Border gradient of the other windows</summary>
+      <description>
+        Drawn instead of border-inactive-color, in the form of
+        focus-ring-active-gradient. Empty, the default, or any other value
+        draws the plain colour.
+      </description>
+    </key>
+    <key name="border-urgent-gradient" type="s">
+      <default>''</default>
+      <summary>Border gradient of urgent windows</summary>
+      <description>
+        Drawn instead of border-urgent-color, in the form of
         focus-ring-active-gradient. Empty, the default, or any other value
         draws the plain colour.
       </description>
@@ -356,6 +417,16 @@
         new column would open, or part of the column it would join.
       </description>
     </key>
+    <key name="move-leaves-layout" type="b">
+      <default>false</default>
+      <summary>Take a moved window out of the scrolling layout</summary>
+      <description>
+        During a scroll-mode window move the window leaves the strip and
+        the other columns close up, as in niri. When off, the window keeps
+        its place in the strip until it is dropped. A change applies from
+        the next move.
+      </description>
+    </key>
     <key name="edge-preview-enable" type="b">
       <default>true</default>
       <summary>Preview off-screen columns at the screen edges</summary>
@@ -409,6 +480,20 @@
         even when empty, as niri's named workspaces do. One empty
         workspace follows them. At most 36 are kept. Applies only to the
         scrolling layout with dynamic workspaces.
+      </description>
+    </key>
+    <key name="open-on-workspace" type="a{ss}">
+      <default>{}</default>
+      <summary>Named workspaces that apps open on in the scrolling layout</summary>
+      <description>
+        Maps an app id to a workspace name from
+        org.gnome.desktop.wm.preferences workspace-names, for example
+        {'org.gnome.Geary': 'Mail'}. New windows of the app open there,
+        without focus and without switching workspace. A name whose
+        workspace does not exist changes nothing; keep-named-workspaces
+        makes sure that named workspaces exist. Dialogs stay with their
+        parent, and windows already open never move. Applies only to the
+        scrolling layout.
       </description>
     </key>
     <key name="default-column-width" type="d">
@@ -610,18 +695,14 @@
     <key name="focus-column-left" type="as">
       <default>[
         '&lt;Super&gt;Left',
-        '&lt;Super&gt;comma',
-        '&lt;Super&gt;&lt;Alt&gt;Left',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Left'
+        '&lt;Super&gt;comma'
       ]</default>
       <summary>Focus the column on the left</summary>
     </key>
     <key name="focus-column-right" type="as">
       <default>[
         '&lt;Super&gt;Right',
-        '&lt;Super&gt;period',
-        '&lt;Super&gt;&lt;Alt&gt;Right',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Right'
+        '&lt;Super&gt;period'
       ]</default>
       <summary>Focus the column on the right</summary>
     </key>
@@ -662,9 +743,7 @@
         '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Left',
         '&lt;Super&gt;&lt;Shift&gt;comma',
         '&lt;Super&gt;&lt;Control&gt;comma',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;comma',
-        '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Left',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Left'
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;comma'
       ]</default>
       <summary>Move the column left</summary>
     </key>
@@ -675,9 +754,7 @@
         '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Right',
         '&lt;Super&gt;&lt;Shift&gt;period',
         '&lt;Super&gt;&lt;Control&gt;period',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;period',
-        '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Right',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Right'
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;period'
       ]</default>
       <summary>Move the column right</summary>
     </key>
@@ -696,6 +773,14 @@
     <key name="move-column-to-workspace-down" type="as">
       <default>['&lt;Super&gt;&lt;Control&gt;Page_Down']</default>
       <summary>Move the column to the next workspace</summary>
+    </key>
+    <key name="move-workspace-up" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;Page_Up']</default>
+      <summary>Move the workspace up</summary>
+    </key>
+    <key name="move-workspace-down" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;Page_Down']</default>
+      <summary>Move the workspace down</summary>
     </key>
     <key name="move-window-up" type="as">
       <default>[

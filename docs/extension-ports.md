@@ -88,7 +88,9 @@ v1 must never grant:
 
 Out-of-process search providers already exist for apps
 (`org.gnome.Shell.SearchProvider2`, `crates/shell-gtk/src/providers.rs`).
-An `add-search-provider` capability is left for a later API minor.
+A Tuna extension can answer searches that start with its own prefix, with
+`add-search-provider` ([extensions](extensions.md#answering-searches)). No
+port uses it yet.
 
 ## How settings carry over
 
@@ -464,8 +466,8 @@ no importer. Re-pair once:
 The phone keeps its KDE Connect settings. GSConnect's old pairing data
 under `~/.config/gsconnect` can be removed afterwards.
 
-The extension runs sandboxed, with only its dconf settings granted
-([extensions](extensions.md#sandbox)).
+The extension runs sandboxed, with only its dconf settings and Valent's bus
+names granted ([extensions](extensions.md#sandbox)).
 
 Proof `G-VALENT-QS` drives the tile against a stand-in Valent
 (`scripts/lib/tuna-valent-mock.py`). Two devices are paired: one connected
@@ -544,8 +546,8 @@ Known gap:
 - The panel label is the battery level when `enable-battery-indicator-text`
   is set. Rows call `UiAction` on the device.
 - With no device, there is no menu.
-- It runs sandboxed, with only its dconf settings granted
-  ([extensions](extensions.md#sandbox)).
+- It runs sandboxed, with only its dconf settings and the bus names of
+  BlueZ and the BudsLink app granted ([extensions](extensions.md#sandbox)).
 - Not ported: custom level colours, the hover popup and the system-tray
   indicator mode.
 - Upstream schema shipped unchanged:
