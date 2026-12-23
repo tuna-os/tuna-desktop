@@ -1394,6 +1394,41 @@ fn hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor() {
     ));
 }
 
+/// The background menu (#1184) reaches live shells of minor 99 and is
+/// never sent to an older peer, which could not decode it.
+#[test]
+fn background_menu_reaches_current_peers_and_is_gated_at_minor99() {
+    let menu = Message::BackgroundMenu {
+        connector: Some("DP-1".into()),
+        x: 40,
+        y: 60,
+    };
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    hub.queue_message(menu.clone());
+    hub.poll(&mut model);
+    assert_eq!(client_read(&mut client), menu);
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 98),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    session.send_window_menu(&menu).unwrap();
+    session.send_overview(true).unwrap();
+    assert_eq!(client_read(&mut old), Message::Overview { open: true });
+}
+
 /// Force Quit and Wait reach the window manager for a known window only.
 #[test]
 fn close_dialog_answers_reach_the_hub_outcome_for_known_windows() {

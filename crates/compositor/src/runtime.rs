@@ -7560,6 +7560,9 @@ impl Runtime {
             self.dnd_overview.deadline(),
             // Mutter's alive checks: a ping timing out, Wait, re-pings.
             self.manager.alive_deadline(),
+            // A held primary press on the bare wallpaper: GNOME's long
+            // press that opens the background menu.
+            self.manager.background_menu_deadline(),
             // Window sessions are written 3 s after a change (Mutter).
             self.state.window_sessions().save_deadline(),
             // The lock conversation's shared idle/total deadline.
@@ -8145,6 +8148,15 @@ impl Runtime {
                     mosaic_floated: self.manager.mosaic_floated(window),
                     mosaic_can_toggle: self.manager.mosaic_can_toggle(window),
                 });
+        }
+        // Right clicks and long presses on the bare wallpaper: GNOME's
+        // background menu, drawn by the shell.
+        let locked = self.is_locked();
+        for message in self
+            .manager
+            .take_background_menus(&self.state, Instant::now(), locked)
+        {
+            self.control.queue_message(message);
         }
         if !self.control.overview_open() {
             self.overview_search = false;

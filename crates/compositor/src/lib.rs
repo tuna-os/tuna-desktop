@@ -90,6 +90,7 @@ pub mod app_restore;
 mod auth_owner;
 mod background_blur;
 pub mod background_effect;
+pub mod background_menu;
 mod bell;
 pub mod buffer_upload;
 pub mod capture_security;

@@ -421,9 +421,12 @@ impl ProtocolVersion {
     /// `0.98` appends `AuthService::Passkey` and `AuthEvent::Passkey`: SSSD's
     /// passkey on the lock screen through GDM, on web login's conversation
     /// (#366). Positional postcard peers must ship together.
+    /// `0.99` appends compositor-to-shell `BackgroundMenu`: a right click or
+    /// long press on the bare wallpaper opens gnome-shell's background menu
+    /// (#1184). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 98,
+        minor: 99,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -2370,6 +2373,18 @@ pub enum Message {
     /// One read before the result of a later `SetInputSource` is overtaken
     /// by that command.
     InputSourceChanged { index: u32 },
+    /// Since 0.99: a right click, or a primary press or touch held 500 ms
+    /// within 36 px, on the bare wallpaper (no window, layer surface or
+    /// popup there): open gnome-shell 51's background menu
+    /// (`backgroundMenu.js`: "Change Background…", "Display Settings",
+    /// "Settings") at that point. `x`/`y` are logical pixels local to the
+    /// output `connector` (`None`: the primary output). Sent only to peers
+    /// advertising minor >= 99, never while locked.
+    BackgroundMenu {
+        connector: Option<String>,
+        x: i32,
+        y: i32,
+    },
 }
 
 /// [`StripView`] positions are fractions of the strip times this.
@@ -3933,6 +3948,11 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             }
         }
         Message::HideCloseDialog { .. } | Message::LockScreenShown { .. } => {}
+        Message::BackgroundMenu { connector, .. } => {
+            if let Some(connector) = connector {
+                check_title(connector)?;
+            }
+        }
         Message::RemoteAccess { handles } => {
             if handles.len() > MAX_REMOTE_ACCESS_HANDLES {
                 return Err(DecodeError::CollectionTooLong {
@@ -4276,11 +4296,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_98() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 98));
-        // A 0.97 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 99).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_99() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 99));
+        // A 0.98 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 100).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -7329,5 +7349,52 @@ mod strip_view_wire_tests {
             let frame = encode_frame(&Message::StripView { view: Some(view) });
             assert!(decode_frame(&frame).is_err(), "{view:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod background_menu_wire_tests {
+    use super::*;
+
+    #[test]
+    fn background_menu_follows_input_source_changed_and_roundtrips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 256];
+        let layout =
+            tag(
+                postcard::to_slice(&Message::InputSourceChanged { index: 1 }, &mut buffer).unwrap(),
+            );
+        let menu = Message::BackgroundMenu {
+            connector: Some("DP-1".into()),
+            x: 640,
+            y: 360,
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&menu, &mut buffer).unwrap()),
+            layout + 1
+        );
+        for message in [
+            menu,
+            Message::BackgroundMenu {
+                connector: None,
+                x: 0,
+                y: 0,
+            },
+        ] {
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn background_menu_connector_is_bounded() {
+        let long = Message::BackgroundMenu {
+            connector: Some("a".repeat(MAX_TITLE_LEN + 1)),
+            x: 0,
+            y: 0,
+        };
+        assert!(matches!(
+            decode_frame(&encode_frame(&long)),
+            Err(DecodeError::TitleTooLong { .. })
+        ));
     }
 }

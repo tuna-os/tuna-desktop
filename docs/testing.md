@@ -383,6 +383,13 @@ dimmed. G-KEYRING-ISOLATION has a second client try to perform, stop and take
 over the first one's prompt while `dbus-monitor` watches the bus.
 `keyring-password.png` and `keyring-new.png` in DIR show the dialog.
 
+`scripts/tuna-gtk-shell-proof --background-menu-only --artifacts DIR` runs
+G-BACKGROUND-MENU (#1184): a right click, then a primary press held past
+500 ms, on the wallpaper must open "Change Background…", "Display Settings"
+and "Settings". Each row must run a stand-in `gnome-control-center` with its
+panel, Escape must close the menu, and a short click must open nothing.
+`background-menu.png` in DIR shows the menu.
+
 `scripts/tuna-gtk-shell-proof --clipboard-only --artifacts DIR` runs the
 clipboard history gates (#1556, `docs/design/clipboard-history.md`) with a
 GTK client (`scripts/lib/tuna-clipboard-client.py`) that copies and pastes

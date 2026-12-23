@@ -1235,6 +1235,9 @@ pub struct WindowManager {
     /// Window-menu requests `(window, x, y)` in global logical pixels,
     /// drained by the runtime for the shell.
     menu_requests: Vec<(u64, i32, i32)>,
+    /// The wallpaper's right click and long press (GNOME's background
+    /// menu); the runtime drains what they recognized for the shell.
+    background: crate::background_menu::Gestures,
     /// The active workspace at the last reconcile.
     last_active_workspace: Option<u32>,
     /// The Alt-Tab switcher: its chords, session and drive events.
@@ -1748,6 +1751,7 @@ impl WindowManager {
             lock_swipe: false,
             tablet: tablet_input::TabletFocus::default(),
             menu_requests: Vec::new(),
+            background: crate::background_menu::Gestures::default(),
             last_active_workspace: None,
             switcher: switcher::Switcher::default(),
             modifiers: modifiers::HeldModifiers::default(),
@@ -7063,6 +7067,7 @@ impl WindowManager {
         };
         let travelled = (pos.x - self.pointer_pos.x).hypot(pos.y - self.pointer_pos.y);
         self.pointer_pos = pos;
+        self.background.motion(pos);
         // A window attached to the drag follows before the drag finds its
         // target (the toplevel drag's handler sees motion first).
         self.toplevel_drag_motion(state, pos);
@@ -7567,6 +7572,11 @@ impl WindowManager {
     pub fn pointer_button(&mut self, state: &mut State, button: u32, pressed: bool, time: u32) {
         if pressed {
             self.cancel_edge_dwell();
+            // A new press ends any long press in progress; one that lands
+            // on the bare wallpaper begins its own below.
+            self.background.cancel();
+        } else {
+            self.background.release(button);
         }
         let trace = std::env::var_os("TUNA_POINTER_TRACE").is_some();
         if trace {
@@ -7761,6 +7771,10 @@ impl WindowManager {
         }
         if pressed && !on_popup {
             self.press_focus(state, self.pointer_pos, press_raise);
+            if self.on_bare_wallpaper(state, self.pointer_pos) {
+                self.background
+                    .press(button, self.pointer_pos, std::time::Instant::now());
+            }
         }
         // Mapping, closing or restacking a surface can change what lies
         // under a stationary pointer. Refresh enter/focus before the press;
@@ -7801,6 +7815,16 @@ impl WindowManager {
         }
         // A release that dropped the drag ends its window drag.
         self.end_finished_toplevel_drag(state);
+    }
+
+    /// Whether a press at `pos` lands on the wallpaper itself: nothing of
+    /// a client's or the shell's is there, and the overview is closed.
+    fn on_bare_wallpaper(&self, state: &State, pos: Point<f64, Logical>) -> bool {
+        !self.overview_open
+            && !self.lock_input_active
+            && self.popup_at(state, pos).is_none()
+            && self.chrome_at(state, pos).is_none()
+            && self.window_at(pos).is_none()
     }
 
     /// A primary press (or touch begin) at `pos` takes focus: a layer
@@ -8041,11 +8065,17 @@ impl WindowManager {
             return;
         }
         self.touch_points.insert(slot, pos);
+        // A second finger ends the wallpaper's long press.
+        self.background.cancel();
         if self.touch_begin_focus(state, slot, pos, time) {
             if self.touch_grab != Some(slot) {
                 self.touch_swallowed.insert(slot);
             }
             return;
+        }
+        if self.touch_points.len() == 1 && self.on_bare_wallpaper(state, pos) {
+            self.background
+                .press(crate::tablet::BTN_LEFT, pos, std::time::Instant::now());
         }
         let focus = self.touch_target(state, pos);
         let serial = SERIAL_COUNTER.next_serial();
@@ -8091,6 +8121,7 @@ impl WindowManager {
         }
         if let Some(point) = self.touch_points.get_mut(&slot) {
             *point = pos;
+            self.background.motion(pos);
         }
         if self.touch_grab == Some(slot) {
             self.grab_pos = pos;
@@ -8131,6 +8162,7 @@ impl WindowManager {
     /// A touch point lifted.
     pub fn touch_up(&mut self, state: &mut State, slot: u32, time: u32) {
         self.touch_points.remove(&slot);
+        self.background.release(crate::tablet::BTN_LEFT);
         state.touch_presses.remove(&slot);
         let swallowed = self.touch_swallowed.remove(&slot);
         if self.touch_grab == Some(slot) {
@@ -8173,6 +8205,7 @@ impl WindowManager {
     /// nothing more of them (`meta_wayland_touch_cancel`). The fingers'
     /// later events go nowhere until they lift.
     pub fn cancel_client_touches(&mut self, state: &mut State) {
+        self.background.cancel();
         let Some(touch) = self.touch.clone() else {
             return;
         };
@@ -9451,6 +9484,54 @@ impl WindowManager {
     /// Window-menu requests since the last call: `(window, x, y)`.
     pub fn take_menu_requests(&mut self) -> Vec<(u64, i32, i32)> {
         std::mem::take(&mut self.menu_requests)
+    }
+
+    /// When an armed long press on the wallpaper is due.
+    pub fn background_menu_deadline(&self) -> Option<std::time::Instant> {
+        self.background.deadline()
+    }
+
+    /// The shell's `BackgroundMenu` messages for the right clicks and long
+    /// presses on the bare wallpaper recognized by `now`: where each
+    /// opens, local to the output it is on. Nothing opens over the lock
+    /// screen.
+    pub fn take_background_menus(
+        &mut self,
+        state: &State,
+        now: std::time::Instant,
+        locked: bool,
+    ) -> Vec<tuna_shell_control::Message> {
+        if self.overview_open {
+            // Opened from the keyboard while the press was held.
+            self.background.cancel();
+        }
+        if locked || self.lock_input_active {
+            self.background.cancel();
+            self.background.take();
+            return Vec::new();
+        }
+        self.background.tick(now);
+        let slices = state.output_slices();
+        self.background
+            .take()
+            .into_iter()
+            .map(|at| {
+                let (x, y) = (at.x.floor() as i32, at.y.floor() as i32);
+                let slice = slices
+                    .iter()
+                    .find(|(_, area)| area.contains((x, y)))
+                    .or_else(|| slices.first());
+                let (connector, origin) = match slice {
+                    Some((name, area)) => (Some(name.clone()), area.loc),
+                    None => (None, (0, 0).into()),
+                };
+                tuna_shell_control::Message::BackgroundMenu {
+                    connector,
+                    x: x - origin.x,
+                    y: y - origin.y,
+                }
+            })
+            .collect()
     }
 
     /// Replace the accelerator grabs (org.gnome.Shell GrabAccelerators).
