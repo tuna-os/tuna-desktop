@@ -15,6 +15,7 @@
 - cargo:extension_broker_refuses_a_directory_that_is_not_private
 - cargo:extension_broker_resolves_beside_the_compositor_then_on_path
 - cargo:a_broker_does_not_outlive_a_killed_owner
+- cargo:a_broker_whose_owner_is_already_gone_exits
 - cargo:a_crashed_extension_broker_says_when_it_restarts
 - cargo:shell_never_inherits_an_outer_extension_broker_socket
 - cargo:remote_draws_only_what_changed

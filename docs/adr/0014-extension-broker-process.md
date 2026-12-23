@@ -146,7 +146,9 @@ own or on `PATH`, creates the private directory
 broker from the turn that supervises the shell, and passes the socket to
 every shell. If the binary or the directory cannot be prepared it logs why
 and passes nothing. The broker ends with the compositor, even one that was
-killed.
+killed: it is given the compositor's pid in
+`TUNA_EXTENSION_BROKER_OWNER_PID`, asks the kernel to be killed with it, and
+exits at once if it is already gone.
 
 A shell given the socket (`crates/shell-gtk/src/extensions/remote.rs`)
 launches no extension itself. It reads and writes the link on threads,
