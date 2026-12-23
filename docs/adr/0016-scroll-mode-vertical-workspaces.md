@@ -116,10 +116,11 @@ renumbers the rest:
   grid's cards stay in a row, and touchpad swipes stay sideways at 400
   units until #2004's follow-ups. Opening it already settles a running
   slide, so the two are never drawn together.
-- **Workspace popup.** Super+Page_Down/Up keeps GNOME's popup, still a row
-  of dots: it shows an index and a count, not a direction. The new binds
-  show it too, since both change the active workspace's position. As with
-  Super+Page_Down/Up at an end, it also appears when the move does nothing.
+- **Workspace popup.** Super+Page_Down/Up keeps GNOME's popup, with its dots
+  in a column in scroll mode, the first workspace on top (#2004); this ADR
+  first proposed keeping the row. The new binds show it too, since both
+  change the active workspace's position. As with Super+Page_Down/Up at an
+  end, it also appears when the move does nothing.
 - **`org.tuna.shell.strip touchpad-swipe`** (#1648) and
   **`strip-swipe-fingers`** (#2028). Neither changes meaning. Together they
   decide what a touchpad swipe does in scroll mode, outside the overview:
