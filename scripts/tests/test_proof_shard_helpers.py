@@ -54,7 +54,11 @@ class FailureEvidence(unittest.TestCase):
                 tool = tmp / name
                 tool.write_text(f"#!/bin/sh\n{body}\n")
                 tool.chmod(0o755)
-            (tmp / "log").write_text("last log line\n")
+            # An aborted shell, then more of the next one's lines than fail prints.
+            (tmp / "log").write_text(
+                "(tuna-shell-gtk:7): GLib-ERROR **: 12:10:48.768: g_variant_new: expected '(so)'\n"
+                "tuna-compositor: shell supervision: ShellExited { code: None }\n"
+                + "tuna-shell-gtk: starting\n" * 40)
             (tmp / "state.json").write_text('{"overview_open": true}\n')
             env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_ACTIONS": "",
                    "ARTIFACTS": td, "ASSERTIONS": f"{td}/assertions.txt", "LOG": f"{td}/log",
@@ -71,6 +75,11 @@ class FailureEvidence(unittest.TestCase):
         self.assertEqual(files["G-X-fail-a11y.json"], "tree\n")
         self.assertIn("overview_open", files["G-X-fail-state.json"])
         self.assertEqual(files["assertions.txt"], "G-X fail no button\n")
+        # A press that fails because the shell died says so.
+        for text in (files["G-X-fail-shell.log"], run.stderr):
+            self.assertIn("GLib-ERROR", text)
+            self.assertIn("ShellExited", text)
+        self.assertNotIn("starting", files["G-X-fail-shell.log"])
         # Evidence that cannot be had does not hide the failure itself.
         run, files = self.run_sh(script, [("scrot", "exit 1"), ("fake-py", "exit 1")])
         self.assertEqual(run.returncode, 1)

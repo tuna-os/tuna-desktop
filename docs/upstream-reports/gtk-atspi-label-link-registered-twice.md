@@ -21,6 +21,11 @@ Gtk-CRITICAL: gtk_at_spi_root_to_ref: assertion 'GTK_IS_AT_SPI_ROOT (self)' fail
 GLib-ERROR: g_variant_new: expected GVariant of type '(so)' but received value has type '(null)'
 ```
 
+In Tuna's shell (#2385), on a `tuna-agent`-style nested session with GTK 4.22.5:
+read a notification with a link, clear it, then connect another tool. The shell
+aborts with the lines above while that tool is connecting. The tool reports the
+button it was asked to press as missing, and the compositor starts a new shell.
+
 With `G_DBUS_DEBUG=message`, one `GetChildAtIndex` that returns the label emits
 three `AddAccessible` signals: the label, its link, and the label again under a
 new path. A label without links emits one.

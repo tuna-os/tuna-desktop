@@ -1528,11 +1528,15 @@ fail() {
     exit 1
 }
 # Fail gate $1 with message $2, keeping what was on screen: a screenshot,
-# the accessibility tree and the compositor's state (#2385).
+# the accessibility tree and the compositor's state (#2385). The compositor
+# restarts a shell that aborts, so the tree and the end of the log can be the
+# next shell's: the errors and exits so far are kept and printed too.
 notify_fail() {
     scrot -o "$ARTIFACTS/$1-fail.png" >/dev/null || true
     cp "$CSTATE" "$ARTIFACTS/$1-fail-state.json" || true
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/$1-fail-a11y.json" 20 || true
+    grep -E -- '-(CRITICAL|ERROR) |panicked at|shell supervision:' "$LOG" >"$ARTIFACTS/$1-fail-shell.log" || true
+    tail -20 "$ARTIFACTS/$1-fail-shell.log" >&2 || true
     fail "$1" "$2"
 }
 
