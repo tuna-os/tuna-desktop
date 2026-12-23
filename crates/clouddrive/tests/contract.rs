@@ -2,8 +2,8 @@
 //! test, over the WebDAV engine and a test server (G-CLOUDDRIVE-WEBDAV,
 //! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
 //! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
-//! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS). The
-//! Files menu test needs `/usr/bin/python3` with PyGObject, and fails without.
+//! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS,
+//! G-CLOUDDRIVE-SCHEDULE). The Files menu test needs `/usr/bin/python3` with PyGObject, and fails without.
 
 mod support;
 
@@ -17,7 +17,8 @@ use support::webdav::DavServer;
 use support::MockRemote;
 use tuna_clouddrive::drive::Drive;
 use tuna_clouddrive::engine::Engine;
-use tuna_clouddrive::service::{self, Folder};
+use tuna_clouddrive::schedule::Schedule;
+use tuna_clouddrive::service::{self, Folder, Syncing};
 use zbus::connection::Builder;
 use zbus::Connection;
 
@@ -124,10 +125,19 @@ impl<E: Engine + 'static> Session<E> {
         self.server = Some(zbus::block_on(builder.build()).unwrap());
     }
 
+    fn start_syncing(&self, schedule: Schedule) -> Syncing {
+        let server = self.server.as_ref().unwrap();
+        zbus::block_on(service::start_syncing(server, schedule)).unwrap()
+    }
+
     /// Ends the service and waits until its drive is gone too.
     fn stop(&mut self) {
         let server = self.server.take().unwrap();
         zbus::block_on(server.graceful_shutdown());
+        self.wait_for_the_drive_to_go();
+    }
+
+    fn wait_for_the_drive_to_go(&self) {
         let deadline = Instant::now() + Duration::from_secs(10);
         // The drive holds the only other reference.
         while Arc::strong_count(&self.remote) > 1 {
@@ -556,4 +566,245 @@ fn the_overall_status_and_pause_are_served_over_the_bus() {
     assert!(web_url.unwrap_err().contains("NoWebUrl"));
     assert_eq!(session.status(), status("up-to-date", 0));
     assert_eq!(status_signals(&mut stream), [status("up-to-date", 0)]);
+}
+
+/// Many syncs a second.
+const FAST: Schedule = Schedule {
+    shortest: Duration::from_millis(10),
+    longest: Duration::from_millis(50),
+};
+
+/// The first sync, and then none that a test could see.
+const ONCE: Schedule = Schedule {
+    shortest: Duration::from_secs(3600),
+    longest: Duration::from_secs(3600),
+};
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "not in time: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Time for a sync that must not come. Being too short cannot fail a test.
+fn give_it_time() {
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+impl Session {
+    fn write(&self, name: &str, content: &str) {
+        std::fs::write(self.path(name), content).unwrap();
+    }
+
+    fn wait_for_upload(&self, name: &str, content: &str) {
+        wait_until(name, || self.remote.read(name).as_deref() == Some(content));
+    }
+}
+
+#[test]
+fn a_scheduled_sync_runs_without_a_call_over_the_bus() {
+    let session = Session::start(&[]);
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.tuna.CloudDrive1")
+        .member("ItemStateChanged")
+        .build()
+        .unwrap();
+    let stream = zbus::MessageStream::for_match_rule(rule, &session.client, None);
+    let mut stream = zbus::block_on(stream).unwrap();
+    let mut wait_for_synced = |name: &str| {
+        let expected = (session.path(name), "synced".to_owned());
+        let signal = async {
+            loop {
+                let message = stream.next().await.unwrap().unwrap();
+                if message.body().deserialize::<(String, String)>().unwrap() == expected {
+                    return;
+                }
+            }
+        };
+        let timeout = async {
+            blocking::unblock(|| std::thread::sleep(Duration::from_secs(20))).await;
+            panic!("no synced signal for {name}");
+        };
+        zbus::block_on(future::or(signal, timeout));
+    };
+
+    let _syncing = session.start_syncing(FAST);
+    session.write("a.txt", "one");
+    wait_for_synced("a.txt");
+    session.wait_for_upload("a.txt", "one");
+
+    session.set_paused(true);
+    session.write("b.txt", "two");
+    give_it_time();
+    assert_eq!(session.remote.read("b.txt"), None);
+    assert_eq!(session.status().0, "paused");
+    session.set_paused(false);
+    wait_for_synced("b.txt");
+    session.wait_for_upload("b.txt", "two");
+    wait_until("up to date", || session.status().0 == "up-to-date");
+}
+
+#[test]
+fn scheduled_syncs_follow_changes_on_both_sides() {
+    let session = Session::start(&[("a.txt", "one"), ("b.txt", "one")]);
+    session.pin("a.txt").unwrap();
+    session.pin("b.txt").unwrap();
+    let _syncing = session.start_syncing(FAST);
+    // Two rounds, so not only the first sync.
+    for content in ["two", "three"] {
+        session.write("a.txt", content);
+        session.write("new.txt", content);
+        session.remote.write("b.txt", content);
+        session.wait_for_upload("a.txt", content);
+        session.wait_for_upload("new.txt", content);
+        let file = session.path("b.txt");
+        wait_until("the remote change", || {
+            std::fs::read_to_string(&file).unwrap() == content
+        });
+    }
+}
+
+#[test]
+fn a_service_syncs_nothing_by_itself_until_told_to_start() {
+    let session = Session::start(&[]);
+    session.write("a.txt", "one");
+    session.set_paused(true);
+    session.set_paused(false);
+    give_it_time();
+    assert!(session.remote.paths().is_empty());
+}
+
+#[test]
+fn only_the_end_of_a_pause_starts_a_sync_at_once() {
+    let session = Session::start(&[]);
+    session.write("a.txt", "one");
+    let _syncing = session.start_syncing(ONCE);
+    // The first sync has looked for new files, so it finds no later one.
+    session.wait_for_upload("a.txt", "one");
+
+    session.write("b.txt", "two");
+    session.set_paused(false);
+    give_it_time();
+    assert_eq!(session.remote.read("b.txt"), None, "it was not paused");
+    session.set_paused(true);
+    give_it_time();
+    assert_eq!(session.remote.read("b.txt"), None, "it is paused");
+    session.set_paused(false);
+    session.wait_for_upload("b.txt", "two");
+}
+
+#[test]
+fn a_resume_during_a_running_sync_leads_to_one_more() {
+    let session = Session::start(&[]);
+    session.write("a.txt", "one");
+    let (client, later) = (session.client.clone(), session.path("later.txt"));
+    // On the thread of the sync: the calls do not wait for its end.
+    session.remote.during_next_upload(move || {
+        std::fs::write(later, "two").unwrap();
+        call::<_, ()>(&client, "SetPaused", &(true,)).unwrap();
+        call::<_, ()>(&client, "SetPaused", &(false,)).unwrap();
+    });
+    let before = session.remote.listings();
+    let _syncing = session.start_syncing(ONCE);
+    session.wait_for_upload("later.txt", "two");
+    give_it_time();
+    assert_eq!(session.remote.listings() - before, 2);
+}
+
+#[test]
+fn failed_syncs_come_ever_later_and_a_resume_retries_at_once() {
+    let session = Session::start(&[]);
+    session.write("a.txt", "one");
+    session.remote.set_failure(Some("wrong password"));
+    let before = session.remote.listings();
+    let started = Instant::now();
+    let shortest = Duration::from_millis(30);
+    let _syncing = session.start_syncing(Schedule { shortest, ..ONCE });
+    wait_until("the fourth sync", || {
+        session.remote.listings() - before >= 4
+    });
+    assert!(started.elapsed() >= shortest * (2 + 4 + 8));
+
+    session.remote.set_failure(None);
+    session.set_paused(true);
+    session.set_paused(false);
+    session.wait_for_upload("a.txt", "one");
+}
+
+#[test]
+fn dropping_the_handle_stops_syncing_and_releases_the_drives() {
+    let mut session = Session::start(&[]);
+    session.write("a.txt", "one");
+    let (entered, uploading) = mpsc::channel();
+    let (finish, finished) = mpsc::channel::<()>();
+    session.remote.during_next_upload(move || {
+        entered.send(()).unwrap();
+        // An error is a failed test that has let go of the sender.
+        let _ = finished.recv();
+    });
+    let syncing = session.start_syncing(FAST);
+    uploading.recv_timeout(Duration::from_secs(20)).unwrap();
+
+    // Does not wait for the running sync, which finishes.
+    drop(syncing);
+    session.write("b.txt", "two");
+    session.set_paused(true);
+    session.set_paused(false);
+    finish.send(()).unwrap();
+    session.wait_for_upload("a.txt", "one");
+    give_it_time();
+    session.stop();
+    assert_eq!(session.remote.paths(), ["a.txt"]);
+
+    // Also from a wait.
+    let drive = session.open_drive();
+    session.serve(drive);
+    let syncing = session.start_syncing(ONCE);
+    session.wait_for_upload("b.txt", "two");
+    drop(syncing);
+    session.stop();
+}
+
+#[test]
+fn syncing_ends_when_the_connection_closes() {
+    for paused in [false, true] {
+        let mut session = Session::start(&[]);
+        session.write("a.txt", "one");
+        let _syncing = session.start_syncing(ONCE);
+        session.wait_for_upload("a.txt", "one");
+        session.set_paused(paused);
+        let server = session.server.take().unwrap();
+        zbus::block_on(server.close()).unwrap();
+        session.wait_for_the_drive_to_go();
+    }
+}
+
+#[test]
+fn a_slow_drive_does_not_delay_another() {
+    let mut session = Session::start(&[]);
+    session.write("a.txt", "one");
+    session.stop();
+    let other = tempfile::tempdir().unwrap();
+    let other_remote = MockRemote::with(&[]);
+    let other_drive = Drive::new(other.path(), other_remote.clone()).unwrap();
+    let (finish, finished) = mpsc::channel::<()>();
+    session.remote.during_next_upload(move || {
+        let _ = finished.recv();
+    });
+    let folders = vec![
+        Folder::new("Slow", session.open_drive()),
+        Folder::new("Other", other_drive),
+    ];
+    let builder = service::serve(connect(&session.address), folders);
+    session.server = Some(zbus::block_on(builder.build()).unwrap());
+
+    let _syncing = session.start_syncing(FAST);
+    std::fs::write(other.path().join("b.txt"), "two").unwrap();
+    wait_until("the other drive", || other_remote.read("b.txt").is_some());
+    assert_eq!(session.remote.read("a.txt"), None);
+    finish.send(()).unwrap();
+    session.wait_for_upload("a.txt", "one");
 }
