@@ -1164,13 +1164,19 @@ impl ControlClient {
 
     /// A wheel step over the top bar in scroll mode (0.96, #2010): focus
     /// the column to the right (`1`) or left (`-1`) of the focused one.
-    pub fn focus_strip_column(&mut self, step: i32) -> Result<u64, ControlError> {
+    /// Returns the request id, or `None` for a compositor older than 0.96:
+    /// it cannot decode the command and is sent nothing. `WouldBlock` until
+    /// the compositor's `Hello` says which it is.
+    pub fn focus_strip_column(&mut self, step: i32) -> Result<Option<u64>, ControlError> {
+        if self.peer_minor.ok_or(ControlError::WouldBlock)? < 96 {
+            return Ok(None);
+        }
         let id = self.alloc_request_id();
         self.write_message(&Message::Command {
             id,
             kind: CommandKind::FocusStripColumn { step },
         })?;
-        Ok(id)
+        Ok(Some(id))
     }
 
     /// Ask the compositor to show the pad OSD for `target`
@@ -1930,7 +1936,8 @@ impl ControlClient {
                         kind: CommandKind::SetRefractedBlurEffects { .. }
                             | CommandKind::SetRefractedBlurPartStyle { .. }
                             | CommandKind::SetBlurEffects { .. }
-                            | CommandKind::SetBlurPartStyle { .. },
+                            | CommandKind::SetBlurPartStyle { .. }
+                            | CommandKind::FocusStripColumn { .. },
                         ..
                     }
                 ) {
@@ -3891,6 +3898,59 @@ mod tests {
         let next = client.next_request_id;
         assert!(client.reconcile_parental_lock(true).unwrap());
         assert_eq!(client.next_request_id, next, "nothing was sent");
+    }
+
+    /// Whether a nonblocking `peer` has nothing to read.
+    fn nothing_sent(peer: &mut UnixStream) -> bool {
+        let read = peer.read(&mut [0_u8; 1]);
+        matches!(read, Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+    }
+
+    #[test]
+    fn strip_column_steps_are_not_sent_to_a_compositor_without_them() {
+        let (mut client, mut peer) = pair();
+        peer.set_nonblocking(true).unwrap();
+        // Its minor is unknown before its Hello.
+        assert!(matches!(
+            client.focus_strip_column(1),
+            Err(ControlError::WouldBlock)
+        ));
+        assert!(nothing_sent(&mut peer));
+        // 0.95 reports the strip view but cannot decode the command.
+        hello_from(&mut peer, &mut client, 95);
+        assert_eq!(client.focus_strip_column(1).unwrap(), None);
+        assert!(nothing_sent(&mut peer));
+
+        hello_from(&mut peer, &mut client, 96);
+        let id = client.focus_strip_column(-1).unwrap().expect("sent");
+        assert_eq!(
+            server_read(&mut peer),
+            Message::Command {
+                id,
+                kind: CommandKind::FocusStripColumn { step: -1 },
+            }
+        );
+    }
+
+    /// A step chosen for the old compositor is not repeated to the one that
+    /// replaced it, whose minor is not known yet.
+    #[test]
+    fn strip_column_step_is_dropped_when_it_finds_the_compositor_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, listener) = listener_at(&dir);
+        let mut client = ControlClient::connect(&path).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        hello_from(&mut peer, &mut client, 96);
+        drop(peer);
+
+        assert!(matches!(
+            client.focus_strip_column(1),
+            Err(ControlError::WouldBlock)
+        ));
+        let (mut peer, _) = listener.accept().unwrap();
+        assert!(matches!(server_read(&mut peer), Message::Hello { .. }));
+        peer.set_nonblocking(true).unwrap();
+        assert!(nothing_sent(&mut peer));
     }
 
     #[test]

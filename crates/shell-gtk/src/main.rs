@@ -3820,10 +3820,13 @@ fn build(app: &adw::Application) {
             let Some(step) = strip_view::wheel_step(dy, strip_view_bar.view()) else {
                 return glib::Propagation::Proceed;
             };
-            if let Some(control) = shell.borrow_mut().control.as_mut() {
-                let _ = control.focus_strip_column(step);
+            let mut shell = shell.borrow_mut();
+            let sent = shell.control.as_mut().map(|c| c.focus_strip_column(step));
+            match sent {
+                Some(Ok(Some(_))) => glib::Propagation::Stop,
+                // Not sent: no compositor, or one too old for the command.
+                _ => glib::Propagation::Proceed,
             }
-            glib::Propagation::Stop
         });
         bar.add_controller(scroll);
         // Activities is left out, as in PaperWM. Not DISCRETE: part of a
