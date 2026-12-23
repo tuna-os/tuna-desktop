@@ -1,8 +1,9 @@
 name: gnome-orca-reference
 
-# Records one real GNOME 51 Orca session (dash, app grid, calendar and the
-# Ctrl+Alt+Tab group switcher) with scripts/tuna-gnome-reference --orca and
-# uploads spoken.log. Non-gating: it asserts nothing. It runs on manual
+# Records one real GNOME 51 Orca session (dash, app grid, calendar, the
+# Ctrl+Alt+Tab group switcher, top bar, search, window previews, app grid
+# tiles, quick settings, Alt+Tab and a notification) with
+# scripts/tuna-gnome-reference --orca and uploads spoken.log. Non-gating: it asserts nothing. It runs on manual
 # dispatch and on pull requests that touch the recorder itself. The
 # G-ORCA-SPEECH gate strings in scripts/tuna-orca-speech-proof are taken
 # from the uploaded recording by a maintainer (issue #352).

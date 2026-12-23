@@ -379,6 +379,18 @@ class GnomeReferenceRecorder(unittest.TestCase):
         for required in ("overview", "dash-first", "app-grid", "calendar", "calendar-day",
                          "calendar-arrow", "group-switcher", "group-switcher-overview"):
             self.assertIn(required, steps)
+        # The surfaces scripts/tuna-orca-speech-proof gates, after the first
+        # recording's steps so that one stays comparable.
+        self.assertEqual(steps[steps.index("group-switcher-overview") + 1:], [
+            "panel", "panel-next", "panel-leave",
+            "search", "search-type", "search-next", "search-default",
+            "search-clear", "search-close",
+            "previews", "previews-first", "previews-next", "previews-back",
+            "previews-up", "previews-close",
+            "grid", "grid-first", "grid-next", "grid-up", "grid-close",
+            "qs", "qs-next", "qs-next-2", "qs-close",
+            "switcher", "switcher-next", "switcher-release",
+            "notify", "notify-focus", "notify-close"])
         # The recorder's format: a mark line, then speech-dispatcher's lines.
         log = "".join(f"=== {name}\nspoken {name}\n" for name in steps)
         for name in steps:
@@ -393,7 +405,14 @@ class GnomeReferenceRecorder(unittest.TestCase):
                               ("'dash-close'", "'app-grid'"),
                               ("'app-grid-close'", "'calendar'"),
                               ("'calendar-close'", "'group-switcher'"),
-                              ("'group-switcher'", "'group-switcher-overview'")):
+                              ("'group-switcher'", "'group-switcher-overview'"),
+                              ("'group-switcher-overview'", "'panel'"),
+                              ("'panel-leave'", "'search'"),
+                              ("'search-close'", "'previews'"),
+                              ("'previews-close'", "'grid'"),
+                              ("'grid-close'", "'qs'"),
+                              ("'qs-close'", "'switcher'"),
+                              ("'switcher-release'", "'notify'")):
             between = session[session.index(before):session.index(after)]
             self.assertIn("await showDesktop();", between, f"{before} to {after}")
 
