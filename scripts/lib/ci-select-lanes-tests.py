@@ -515,7 +515,8 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertTrue({"portal-security", "arch-package", *m.CORE, *m.rotation(run, 2)}
                                     <= set(pr(path, run=run)))
-        self.assertIn("portal-security", pr("tests/portal-reference/sound-run.sh"))
+        for path in ("tests/portal-reference/sound-run.sh", "tests/portal-reference/journey-report.sh"):
+            self.assertIn("portal-security", pr(path))
         # V-STOCK-SCREEN-READER (#352): only portal-security turns Orca on in
         # stock Settings; the reader's source keeps the lanes it had.
         for path in ("crates/compositor/src/orca.rs", "scripts/lib/tuna-stock-screen-reader-proof.py"):
