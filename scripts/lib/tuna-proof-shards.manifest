@@ -245,6 +245,7 @@ gtk-shell	assertions.txt	G-PANEL-TRANSITION
 gtk-shell	assertions.txt	G-POINTER-TRACE-PRIVATE
 gtk-shell	assertions.txt	G-POLKIT
 gtk-shell	assertions.txt	G-POLKIT-FOCUS
+gtk-shell	assertions.txt	G-POLKIT-LOCKED
 gtk-shell	assertions.txt	G-PORTAL-CONSENT
 gtk-shell	assertions.txt	G-PORTAL-LOCKED
 gtk-shell	assertions.txt	G-POWER-DIALOG
@@ -469,6 +470,12 @@ gtk-shell	blur-apps/assertions.txt	G-BLUR-PIPELINE
 gtk-shell	blur-apps/assertions.txt	G-BLUR-STYLE
 gtk-shell	blur-apps/assertions.txt	G-SHELL-CAIRO
 gtk-shell	blur-apps/assertions.txt	G-SHELL-STABLE
+gtk-shell	capture-exclusion/assertions.txt	G-CAPEXCL-CAST
+gtk-shell	capture-exclusion/assertions.txt	G-CAPEXCL-MENU
+gtk-shell	capture-exclusion/assertions.txt	G-CAPEXCL-OFF
+gtk-shell	capture-exclusion/assertions.txt	G-CAPEXCL-SCREENSHOT
+gtk-shell	capture-exclusion/assertions.txt	G-CAPEXCL-UI
+gtk-shell	capture-exclusion/assertions.txt	G-CAPEXCL-UNDO
 gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-CLEAR
 gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-DBUS
 gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-EDIT
@@ -541,6 +548,7 @@ gtk-shell	greeter/assertions.txt	G-GREETER-INPUT-SOURCE
 gtk-shell	greeter/assertions.txt	G-GREETER-LARGE-TEXT
 gtk-shell	greeter/assertions.txt	G-GREETER-LIVE-USERS
 gtk-shell	greeter/assertions.txt	G-GREETER-LOGO
+gtk-shell	greeter/assertions.txt	G-GREETER-MENU-MOTION
 gtk-shell	greeter/assertions.txt	G-GREETER-MULTISTEP
 gtk-shell	greeter/assertions.txt	G-GREETER-NO-SHELL
 gtk-shell	greeter/assertions.txt	G-GREETER-NOT-LISTED
@@ -624,6 +632,7 @@ gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WRONG-CODE
 gtk-shell	lock-auth/assertions.txt	G-LOCK-OTHER-USER
 gtk-shell	lock-curtain/assertions.txt	LOCK-CURTAIN
 gtk-shell	lock-idle-frames/assertions.txt	LOCK-IDLE-FRAMES
+gtk-shell	lock-polkit/assertions.txt	LOCK-POLKIT
 gtk-shell	lock-power-card/assertions.txt	LOCK-POWER-CARD
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-OFF
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-SETTINGS
@@ -897,6 +906,7 @@ journey-shots	greeter/assertions.txt	G-GREETER-INPUT-SOURCE
 journey-shots	greeter/assertions.txt	G-GREETER-LARGE-TEXT
 journey-shots	greeter/assertions.txt	G-GREETER-LIVE-USERS
 journey-shots	greeter/assertions.txt	G-GREETER-LOGO
+journey-shots	greeter/assertions.txt	G-GREETER-MENU-MOTION
 journey-shots	greeter/assertions.txt	G-GREETER-MULTISTEP
 journey-shots	greeter/assertions.txt	G-GREETER-NO-SHELL
 journey-shots	greeter/assertions.txt	G-GREETER-NOT-LISTED
@@ -1143,6 +1153,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-PANEL-TRANSITION
 tuna-deb-installed-proof	controls/assertions.txt	G-POINTER-TRACE-PRIVATE
 tuna-deb-installed-proof	controls/assertions.txt	G-POLKIT
 tuna-deb-installed-proof	controls/assertions.txt	G-POLKIT-FOCUS
+tuna-deb-installed-proof	controls/assertions.txt	G-POLKIT-LOCKED
 tuna-deb-installed-proof	controls/assertions.txt	G-PORTAL-CONSENT
 tuna-deb-installed-proof	controls/assertions.txt	G-PORTAL-LOCKED
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-DIALOG
