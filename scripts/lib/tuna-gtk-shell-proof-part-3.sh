@@ -1444,6 +1444,25 @@ cstate '.focus_indicator == "ring"' "ring indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'ring' was not applied live"
 sleep 0.5
 scrot "$ARTIFACTS/24j-scroll-ring.png" >/dev/null
+# The ring's own keys (#2027): 8px of red reaches 6px out, where the
+# default 4px ring draws nothing.
+tuna_gsettings_set org.tuna.shell.strip focus-ring-width 8
+tuna_gsettings_set org.tuna.shell.strip focus-ring-active-color '#ff0000'
+cstate '.focus_ring == {"width": 8, "color": [255, 0, 0]}' "ring width and colour" ||
+    fail G-SCROLL-FOCUS-RING "the focus-ring keys were not applied live: $(jq -c .focus_ring "$CSTATE")"
+sleep 0.5
+scrot "$ARTIFACTS/24j-scroll-ring-red.png" >/dev/null
+ring_px="$(px "$ARTIFACTS/24j-scroll-ring-red.png" $((fx - 6)) $((fy + 200)))"
+read -r ring_r ring_g ring_b <<PIXEL
+$ring_px
+PIXEL
+{ [ "${ring_r:-0}" -ge 200 ] && [ "${ring_g:-255}" -le 60 ] && [ "${ring_b:-255}" -le 60 ]; } ||
+    fail G-SCROLL-FOCUS-RING "the 8px red ring does not show 6px left of the column (pixel $ring_px)"
+tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
+tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-color
+cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]}' "default ring" ||
+    fail G-SCROLL-FOCUS-RING "niri's default ring did not come back: $(jq -c .focus_ring "$CSTATE")"
+pass G-SCROLL-FOCUS-RING "focus-ring-width and focus-ring-active-color restyle the ring live"
 tuna_gsettings_set org.tuna.shell.strip focus-indicator paperwm
 cstate '.focus_indicator == "paperwm"' "paperwm indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'paperwm' was not restored"
@@ -1594,6 +1613,30 @@ xdotool key super+shift+Left
 sleep 1
 moved_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
 [ "$moved_x" -lt "$probe_x" ] || fail G-SCROLL-COLUMNS "Super+Shift+Left did not move the column"
+# niri's move-column-to-last and -first (#2019): the focused column ends
+# right, then left, of every other one, and keeps the focus. Super+Shift+Right
+# then takes it back to the order the gates below expect.
+COLUMN_ORDER='(.active_workspace as $ws | [.windows[] | select(.workspace == $ws) | {id, x: .rect[0]}] | sort_by(.x) | map(.id))'
+column_order() { jq -c "$COLUMN_ORDER" "$CSTATE"; }
+# Move the focused column right, a slot at a time, back to order $1.
+restore_columns() {
+    for _ in 1 2 3 4 5 6 7 8; do
+        order_now="$(column_order)"
+        [ "$order_now" != "$1" ] || return 0
+        xdotool key super+shift+Right
+        cstate "$COLUMN_ORDER != $order_now" "column moved right" 5 || return 1
+    done
+    [ "$(column_order)" = "$1" ]
+}
+order_before="$(column_order)"
+xdotool key super+ctrl+End
+cstate ".focused == $scroll_probe and ${COLUMN_ORDER}[-1] == $scroll_probe" "column moved last" ||
+    fail G-SCROLL-COLUMNS "Super+Ctrl+End did not move the column to the last place"
+xdotool key super+ctrl+Home
+cstate ".focused == $scroll_probe and ${COLUMN_ORDER}[0] == $scroll_probe" "column moved first" ||
+    fail G-SCROLL-COLUMNS "Super+Ctrl+Home did not move the column to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-COLUMNS "the columns did not return to $order_before (now $(column_order))"
 # Plain scrolling is the client's in scroll mode, as in niri: the strip
 # and focus stay put. Only niri's Super wheel binds act on the strip.
 wheel_before="$(jq .strip_offset "$CSTATE")"
@@ -1620,7 +1663,18 @@ xdotool keydown super keydown shift click 5 keyup shift keyup super
 cstate ".focused != $left_focus and (.focused_rect[0] + .strip_offset) > $left_abs" "Super+Shift+wheel down" ||
     fail G-SCROLL-WHEEL "Super+Shift+wheel down did not focus a column to the right (focus was $left_focus at $left_abs, now $(jq -c '[.focused, .focused_rect[0], .strip_offset]' "$CSTATE"))"
 strip_whole "wheel-focused column whole after down" || fail G-SCROLL-WHEEL "the view did not follow the wheel focus to the right"
-pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel up focuses a column to the left ($wheel_focus to $left_focus) and down one to the right, without changing membership"
+# With Ctrl the same wheel moves the focused column instead (#2019). One
+# nested click may move it several slots, so Super+Shift+Right then takes it
+# back to its place for the gates below.
+ctrl_focus="$(jq .focused "$CSTATE")"
+ctrl_abs="$(jq '.focused_rect[0] + .strip_offset' "$CSTATE")"
+order_before="$(column_order)"
+xdotool keydown super keydown ctrl keydown shift click 4 keyup shift keyup ctrl keyup super
+cstate ".focused == $ctrl_focus and (.focused_rect[0] + .strip_offset) < $ctrl_abs" "Super+Ctrl+Shift+wheel up" ||
+    fail G-SCROLL-WHEEL "Super+Ctrl+Shift+wheel up did not move the focused column left"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WHEEL "the columns did not return to $order_before (now $(column_order))"
+pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel up focuses a column to the left ($wheel_focus to $left_focus) and down one to the right, without changing membership; with Ctrl the wheel moves the column"
 # niri's three-finger swipe in scroll mode (#1648), through the real
 # gesture handler with synthetic phases (natural scrolling, GNOME's
 # default): sideways moves the view with the fingers, then snaps to a
@@ -1802,7 +1856,7 @@ xdotool key super+ctrl+c
 sizes_are "((\$a[0] - $(((WIDTH - 2 * sizes_third - 16) / 2))) | fabs) <= 1 and \$b[0] == \$a[0] + $((sizes_third + 16))" "group centered" \
     "Super+Ctrl+C did not center the two whole columns together"
 scrot "$ARTIFACTS/24k-scroll-centered-group.png" >/dev/null
-# Heights need a shared column: P1 takes P2 in, then sends it out again.
+# Heights in a shared column: P1 takes P2 in, then sends it out again.
 xdotool key super+i
 sizes_are "\$a[0] == \$b[0] and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "shared column" "Super+I did not make an evenly shared column"
 xdotool key super+shift+equal
@@ -1841,6 +1895,12 @@ xdotool key super+ctrl+r
 sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset" "Super+Ctrl+R did not reset the window's height"
 xdotool key super+o
 sizes_are "\$b[0] == \$a[0] + \$a[2] + 16 and \$a[3] == $((HEIGHT - 64)) and \$b[3] == $((HEIGHT - 64))" "column split" "Super+O did not send P2 out again"
+# Alone in its column P1 shortens too, and the reset fills the column again.
+cstate ".focused == $sizes_p1" "P1 focused alone" || fail G-SCROLL-SIZES "Super+O did not leave the focus on P1"
+xdotool key super+shift+minus
+sizes_are "\$a[3] == $((HEIGHT - 64 - (HEIGHT - 32) / 10)) and \$b[3] == $((HEIGHT - 64))" "lone window shorter" "Super+Shift+- did not shorten the lone window by a tenth"
+xdotool key super+ctrl+r
+sizes_are "\$a[3] == $((HEIGHT - 64)) and \$b[3] == $((HEIGHT - 64))" "lone window full height" "Super+Ctrl+R did not give the lone window its full height back"
 # Close them and leave the strip as the gate found it.
 for sizes_pid in $SIZES_PIDS; do kill "$sizes_pid" 2>/dev/null || true; done
 SIZES_PIDS=""
@@ -1849,7 +1909,7 @@ cstate "(.windows | length) == $sizes_count and .focused == $full_column" "sizes
 xdotool key super+c
 strip_whole "focused column whole after the sizes gate" || fail G-SCROLL-SIZES "the focused column is not whole after the gate"
 cstate ".focused_rect[2] == $full_before" "width kept" || fail G-SCROLL-SIZES "the gate changed another column's width"
-pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets, Super+Ctrl+R resets the height, and a Super+middle double click toggles the full width on a side and resets the height on the bottom"
+pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets, Super+Ctrl+R resets the height, a window alone in its column shortens and resets too, and a Super+middle double click toggles the full width on a side and resets the height on the bottom"
 # niri's Mod+W tabbed display (#1667): the focused window stays the shown
 # tab, and the display survives a Super+Shift+T round trip.
 xdotool key super+w
@@ -2020,7 +2080,7 @@ pass G-SCROLL-DIALOG "a GTK alert and file chooser float over their parent in th
 kill "$SCROLL_PROBE_PID" 2>/dev/null || true
 SCROLL_PROBE_PID=""
 cstate ".windows | length == $scroll_count" "scroll column closed" || fail G-SCROLL-COLUMNS "column did not close"
-pass G-SCROLL-COLUMNS "new columns insert right of focus, move with Super+Shift+Left and close"
+pass G-SCROLL-COLUMNS "new columns insert right of focus, move with Super+Shift+Left, go to either end with Super+Ctrl+Home and End, and close"
 xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating again" || fail G-SCROLL "Super+Shift+T did not leave scroll mode"
 pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus, the focus mark, presets and focus moves"
@@ -2059,6 +2119,39 @@ cstate '.session_mode == "gnome"' "floating after the toggle" ||
     fail G-SCROLL-SETTING "Super+Shift+T did not leave scroll mode after the toggle"
 layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
 pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
+sleep 1
+
+# Scroll mode's workspace name (#2006): GNOME's workspace-names, by
+# position, shown after Activities for the active workspace in scroll mode
+# only. The names start at the current workspace's position.
+ws_name_shows() {
+    a11y_until "$ARTIFACTS/a11y-scroll-ws-name-$1.json" \
+        "[.[] | select(.showing and .role == \"label\" and (.name == \"Gate Mail\" or .name == \"Gate Code\")) | .name] == $2 and any(.[]; .showing and .name == \"Activities\")"
+}
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-name.json"
+ws_name_home="$(jq .active_workspace "$ARTIFACTS/scroll-ws-name.json")"
+ws_name_list="$(jq -r '. as $s | (.workspaces | index($s.active_workspace)) as $at |
+    [range($at) | "\u0027\u0027"] + ["\u0027Gate Mail\u0027", "\u0027Gate Code\u0027"] | "[" + join(", ") + "]"' "$ARTIFACTS/scroll-ws-name.json")"
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+ws_name_shows floating '[]' || fail G-SCROLL-WS-NAME "a workspace name shows outside scroll mode"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate '.session_mode == "scroll"' "scroll for the workspace name" ||
+    fail G-SCROLL-WS-NAME "layout-mode scrolling did not enter scroll mode"
+ws_name_shows first '["Gate Mail"]' || fail G-SCROLL-WS-NAME "the panel does not show the first workspace's name"
+scrot "$ARTIFACTS/24o-scroll-workspace-name.png" >/dev/null
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_name_home" "second named workspace" ||
+    fail G-SCROLL-WS-NAME "Ctrl+Alt+Right did not switch workspace"
+ws_name_shows second '["Gate Code"]' || fail G-SCROLL-WS-NAME "the second workspace's name did not replace the first"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate '.session_mode == "gnome"' "floating after the workspace name" ||
+    fail G-SCROLL-WS-NAME "layout-mode windowed did not leave scroll mode"
+ws_name_shows off '[]' || fail G-SCROLL-WS-NAME "a workspace name still shows after scroll mode"
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_name_home" "workspace restored after the names" ||
+    fail G-SCROLL-WS-NAME "Ctrl+Alt+Left did not return to the first workspace"
+pass G-SCROLL-WS-NAME "the panel shows the active workspace's workspace-names entry in scroll mode only and follows a switch"
 sleep 1
 
 # GNOME's workspace switcher popup: a dark pill above the bottom edge

@@ -891,6 +891,23 @@ mod shell_bin_tests {
     }
 
     #[test]
+    fn the_lock_blur_is_bounded_and_never_brighter_than_gnomes() {
+        let blur = LockBlur::from_wire(15, 300);
+        assert_eq!((blur.sigma, blur.brightness), (15.0, 0.3));
+        // Blur my Shell's light pipeline (brightness 1), and anything wild.
+        let light = LockBlur::from_wire(15, 1000);
+        assert_eq!(light.brightness, tuna_wallpaper::LOCK_BRIGHTNESS);
+        let wild = LockBlur::from_wire(u32::MAX, u32::MAX);
+        assert_eq!(
+            (wild.sigma, wild.brightness),
+            (100.0, tuna_wallpaper::LOCK_BRIGHTNESS)
+        );
+        // The locked fallback colour is dimmed alike.
+        assert_eq!(lock_brightness(None), tuna_wallpaper::LOCK_BRIGHTNESS);
+        assert_eq!(lock_brightness(Some(blur)), 0.3);
+    }
+
+    #[test]
     fn initial_setup_supervises_the_greeter_as_a_panel_it_can_lose() {
         // #1442: GNOME's initial-setup mode keeps a panel; the greeter
         // draws it when told so, and the login screen gets no mode.
@@ -1112,6 +1129,9 @@ pub struct Runtime {
     /// Blur my Shell's overview blur (`SetOverviewBlur`): the wallpaper
     /// blurred behind the overview, or `None` for GNOME's flat backdrop.
     overview_blur: Option<OverviewBlur>,
+    /// Blur my Shell's lock-screen blur (`SetLockBlur`), or `None` for
+    /// GNOME's own look.
+    lock_blur: Option<LockBlur>,
     /// Dash to Dock's pressure threshold the shell asked for (0: off), and
     /// the barriers for backends without relative motion.
     dock_pressure_threshold: u32,
@@ -1171,8 +1191,9 @@ pub struct Runtime {
     /// because the loop outlives the runtime in `run`.
     loop_handle: LoopHandle<'static, Runtime>,
     /// Calloop timers armed through [`Runtime::arm_timer`] and not fired
-    /// yet. They are not descriptors, so the idle wait cannot see one
-    /// fall due: while any is armed the loop keeps dispatching.
+    /// yet, and the proof-only main-loop stall's. They are not descriptors,
+    /// so the idle wait cannot see one fall due: while any is armed the loop
+    /// keeps dispatching.
     loop_timers: usize,
     /// Consecutive idle ticks: ticks after a wait that nothing ended
     /// (see [`idle_fallback`]).
@@ -1339,6 +1360,8 @@ pub struct Runtime {
     /// `org.tuna.shell.strip strip-swipe-fingers`: the sideways swipe
     /// that scrolls the strip while `strip_swipe_niri`.
     strip_swipe_fingers: crate::touchpad_swipe::StripSwipeFingers,
+    /// `org.tuna.shell.strip`'s animation keys as last applied.
+    animation_keys: Option<crate::animation_settings::AnimationKeys>,
     swipe_target: SwipeTarget,
     /// The overview's animations (#499): the open/close transition,
     /// the swipe driving it, and the settled scene's own motion.
@@ -2170,6 +2193,7 @@ impl Runtime {
             dock_rects: Default::default(),
             blur_policy: Default::default(),
             overview_blur: None,
+            lock_blur: None,
             dock_pressure_threshold: 0,
             dock_pressure: Default::default(),
             display,
@@ -2276,6 +2300,7 @@ impl Runtime {
             shell_swipe: Default::default(),
             strip_swipe_niri: true,
             strip_swipe_fingers: Default::default(),
+            animation_keys: None,
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
@@ -2384,6 +2409,16 @@ impl Runtime {
             && [crate::animation_clock::CLOCK_ENV, "TUNA_PROOF_SWIPE_INPUT"]
                 .iter()
                 .any(|key| std::env::var_os(key).is_some());
+        #[cfg(feature = "drm")]
+        if let (Backend::Drm(_), Some(path)) = (
+            &runtime.backend,
+            crate::drm::main_loop_stall::file_from_env(),
+        ) {
+            crate::drm::main_loop_stall::register(&event_loop.handle(), path)
+                .map_err(RuntimeError::Loop)?;
+            // It stays armed, so the loop never waits on descriptors alone.
+            runtime.loop_timers += 1;
+        }
         // The shell's idle-blank settings and wallpaper drop live in the
         // runtime dir: any change there wakes the loop, and either file
         // is read again only when one of them changed. A state document
@@ -3715,6 +3750,9 @@ impl Runtime {
         let overview_blur_json = self
             .overview_blur
             .map(|blur| serde_json::json!({ "sigma": blur.sigma, "brightness": blur.brightness }));
+        let lock_blur_json = self
+            .lock_blur
+            .map(|blur| serde_json::json!({ "sigma": blur.sigma, "brightness": blur.brightness }));
         // Launcher placement rule (#1686): configured app ids, sorted.
         let mut launcher_app_ids: Vec<&str> = self
             .manager
@@ -3808,6 +3846,15 @@ impl Runtime {
                 crate::windows::FocusIndicator::PaperWm => "paperwm",
                 crate::windows::FocusIndicator::Ring => "ring",
                 crate::windows::FocusIndicator::None => "none",
+            },
+            // The ring's width and its colour now (#2027), drawn only when
+            // it is the indicator.
+            "focus_ring": {
+                "width": self.manager.focus_ring().width,
+                "color": self
+                    .manager
+                    .focus_ring_color(&self.state)
+                    .map(|color| color.map(|channel| (channel * 255.0).round() as u8)),
             },
             "high_contrast": self.manager.high_contrast(),
             "selection_rect": self
@@ -3945,6 +3992,9 @@ impl Runtime {
             // Blur my Shell's overview backdrop (`SetOverviewBlur`), or
             // null for GNOME's flat grey.
             "overview_blur": overview_blur_json,
+            // Blur my Shell's lock background (`SetLockBlur`), or null for
+            // GNOME's own.
+            "lock_blur": lock_blur_json,
             // GNOME's controls state: 0 desktop, 1 window picker, 2 app grid.
             "overview_state": self.overview_motion.controls_state(self.overview_app_grid),
             "workspace_cards": workspace_cards,
@@ -3957,7 +4007,8 @@ impl Runtime {
                 .map(|p| p.alpha)
                 .collect::<Vec<_>>(),
             // GNOME's tile preview while a dragged window is over a
-            // snap edge: the window and the area it would fill.
+            // snap edge or a Mosaic slot: the window and the area it
+            // would fill.
             "tile_preview": self.manager.tile_preview(&self.state).map(|(id, r)| {
                 serde_json::json!({
                     "window": id,
@@ -4481,8 +4532,8 @@ impl Runtime {
         let model = self.manager.model();
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
-        let slide = self.manager.workspace_slide_mut();
-        slide.observe(active, &workspaces, width, policy, suspended, now);
+        self.manager
+            .observe_workspace_slide(width, policy, suspended, now);
         // A key that ran into the first or last workspace: with
         // `edge-feedback` on, the strip bumps. Not under the overview or
         // the lock (they settle the strip), and a switch drawn this
@@ -5653,9 +5704,12 @@ impl Runtime {
             elements
                 .tile
                 .extend(tab_indicator_elements(&self.manager, view, accent));
-            elements
-                .tile
-                .extend(focus_ring_elements(&self.manager, view, accent));
+            elements.tile.extend(focus_ring_elements(
+                &self.manager,
+                &self.state,
+                view,
+                accent,
+            ));
         }
         elements.top = switcher_elements(
             renderer,
@@ -5685,6 +5739,7 @@ impl Runtime {
             view,
             overview.is_none(),
             cards,
+            None,
             None,
             overview_blur,
         );
@@ -7449,7 +7504,8 @@ impl Runtime {
     }
 
     /// Run `fire` once, `after` from now, on the loop's own timer. Timers
-    /// are armed only here, where they are counted for `producer_wake`.
+    /// are armed only here, where they are counted for `producer_wake`; the
+    /// proof-only main-loop stall counts its own.
     fn arm_timer(
         &mut self,
         after: Duration,
@@ -7788,6 +7844,15 @@ impl Runtime {
             self.overview_blur =
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
             eprintln!("tuna-compositor: overview blur: {:?}", self.overview_blur);
+        }
+        if let Some(blur) = outcome.lock_blur {
+            let blur = blur.map(|(sigma, brightness)| LockBlur::from_wire(sigma, brightness));
+            if self.lock_blur != blur {
+                self.lock_blur = blur;
+                // The lock screen may be showing with nothing moving.
+                self.active_at = Instant::now();
+                eprintln!("tuna-compositor: lock blur: {blur:?}");
+            }
         }
         if let Some(threshold) = outcome.dock_pressure {
             eprintln!("tuna-compositor: dock pressure threshold {threshold}");
@@ -8706,7 +8771,11 @@ impl Runtime {
                         .as_deref()
                         .unwrap_or_default(),
                 ));
-            let look = (self.manager.focus_indicator(), self.manager.high_contrast());
+            let look = (
+                self.manager.focus_indicator(),
+                self.manager.focus_ring(),
+                self.manager.high_contrast(),
+            );
             self.manager
                 .set_high_contrast(raw.high_contrast.unwrap_or(false));
             if let Some(strip) = &raw.strip {
@@ -8714,6 +8783,13 @@ impl Runtime {
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(
                         &strip.focus_indicator,
                     ));
+                self.manager.set_focus_ring(
+                    strip
+                        .focus_ring
+                        .as_ref()
+                        .map(crate::windows::FocusRing::from)
+                        .unwrap_or_default(),
+                );
                 let center = strip
                     .center_focused_column
                     .as_deref()
@@ -8747,6 +8823,18 @@ impl Runtime {
                     .set_insert_hint(strip.insert_hint.unwrap_or(true))
                 {
                     self.active_at = now;
+                }
+                let keys = strip.animations.clone().unwrap_or_default();
+                if self.animation_keys.as_ref() != Some(&keys) {
+                    let (settings, invalid) =
+                        crate::animation_settings::AnimationSettings::from_keys(&keys);
+                    for key in invalid {
+                        eprintln!(
+                            "tuna-compositor: org.tuna.shell.strip {key} is not valid; using its default"
+                        );
+                    }
+                    self.manager.set_animation_settings(settings);
+                    self.animation_keys = Some(keys);
                 }
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
                 let fingers = strip
@@ -8794,7 +8882,13 @@ impl Runtime {
                 raw.launcher_app_ids.as_deref().unwrap_or_default(),
             );
             // A new look repaints at once, even with nothing else moving.
-            if look != (self.manager.focus_indicator(), self.manager.high_contrast()) {
+            if look
+                != (
+                    self.manager.focus_indicator(),
+                    self.manager.focus_ring(),
+                    self.manager.high_contrast(),
+                )
+            {
                 self.active_at = now;
             }
         }
@@ -9047,10 +9141,11 @@ impl Runtime {
         let lock_curtain = self.transitions.curtain().filter(|_| locked);
         let overlay_visible = self.overlay.visible;
         let background = if locked {
-            // GNOME's lock screen dims the desktop to 65%; without a
-            // picture that is the dimmed primary-color.
+            // GNOME's lock screen dims the desktop to 65% (Blur my
+            // Shell's pipeline may dim it more); without a picture that
+            // is the dimmed primary-color.
             let c = self.desktop_color();
-            let k = tuna_wallpaper::LOCK_BRIGHTNESS;
+            let k = lock_brightness(self.lock_blur);
             Color32F::new(c.r() * k, c.g() * k, c.b() * k, 1.0)
         } else if overlay_visible {
             Color32F::new(0.20, 0.08, 0.10, 1.0)
@@ -9137,6 +9232,7 @@ impl Runtime {
         };
         let overview = (show_content && !overlay_visible && drawn).then(|| self.overview_layout());
         let overview_blur = self.overview_blur_frame(overview.is_some());
+        let lock_blur = self.lock_blur.map(|blur| (blur.sigma, blur.brightness));
         // While search shows results, the workspace view steps aside.
         let cards = overview
             .as_ref()
@@ -9308,9 +9404,12 @@ impl Runtime {
                         elements
                             .tile
                             .extend(tab_indicator_elements(&self.manager, view, accent));
-                        elements
-                            .tile
-                            .extend(focus_ring_elements(&self.manager, view, accent));
+                        elements.tile.extend(focus_ring_elements(
+                            &self.manager,
+                            &self.state,
+                            view,
+                            accent,
+                        ));
                     }
                     elements.top = switcher_elements(
                         renderer,
@@ -9345,6 +9444,7 @@ impl Runtime {
                         show_paper,
                         cards,
                         lock_curtain,
+                        lock_blur,
                         overview_blur,
                     );
                     elements.effects = self.transitions.overlay(
@@ -9355,6 +9455,7 @@ impl Runtime {
                         background_geometry(size, view, desktop),
                         None,
                         locked,
+                        lock_blur,
                     );
                     let cursor = self.cursor.elements(
                         renderer,
@@ -9805,9 +9906,12 @@ impl Runtime {
                         elements
                             .tile
                             .extend(tab_indicator_elements(&self.manager, view, accent));
-                        elements
-                            .tile
-                            .extend(focus_ring_elements(&self.manager, view, accent));
+                        elements.tile.extend(focus_ring_elements(
+                            &self.manager,
+                            &self.state,
+                            view,
+                            accent,
+                        ));
                     }
                     elements.top = switcher_elements(
                         renderer,
@@ -9842,6 +9946,7 @@ impl Runtime {
                         show_paper,
                         cards,
                         lock_curtain,
+                        lock_blur,
                         overview_blur,
                     );
                     elements.effects = self.transitions.overlay(
@@ -9852,6 +9957,7 @@ impl Runtime {
                         background_geometry(logical, view, desktop),
                         Some(out.name.as_str()),
                         locked,
+                        lock_blur,
                     );
                     let mut cursor = self.cursor.elements(
                         renderer,
@@ -11187,6 +11293,7 @@ mod open_position_follow_tests {
 /// ring, or nothing. Drawn with the tile preview, beneath the windows.
 fn focus_ring_elements(
     manager: &WindowManager,
+    state: &State,
     view: View,
     accent: [f32; 3],
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
@@ -11197,7 +11304,7 @@ fn focus_ring_elements(
         crate::windows::FocusIndicator::PaperWm => {
             selection_elements(manager, view, accent, manager.high_contrast())
         }
-        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, view),
+        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, view),
         crate::windows::FocusIndicator::None => Vec::new(),
     }
 }
@@ -11367,41 +11474,67 @@ fn selection_elements(
     })
 }
 
-/// niri's focus ring in scroll mode (its default `focus-ring`): 4px of
-/// #7fc8ff around the focused column, outside its edges, where the
-/// strip's 16px gaps leave room.
+/// niri's focus ring in scroll mode, around the focused column, in the
+/// width and colours of `org.tuna.shell.strip focus-ring-*` (#2027).
 fn niri_ring_elements(
     manager: &WindowManager,
+    state: &State,
+    view: View,
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    let rect = manager
+        .strip_selected()
+        .and_then(|id| manager.render_geometry(id));
+    match (rect, manager.focus_ring_color(state)) {
+        (Some(rect), Some(color)) => ring_elements(rect, manager.focus_ring().width, color, view),
+        _ => Vec::new(),
+    }
+}
+
+/// A ring `width` logical pixels wide just outside `rect`, as four
+/// solids: top, bottom, left and right.
+fn ring_elements(
+    rect: Rectangle<i32, Logical>,
+    width: i32,
+    color: [f32; 3],
     view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::element::Id;
-    const WIDTH: i32 = 4;
-    let Some(rect) = manager
-        .model()
-        .focused()
-        .and_then(|id| manager.render_geometry(id))
-    else {
+    use smithay::backend::renderer::utils::CommitCounter;
+    if width <= 0 {
         return Vec::new();
-    };
-    let outer = view.physical(f64::from(rect.loc.x - WIDTH), f64::from(rect.loc.y - WIDTH));
+    }
+    let outer = view.physical(f64::from(rect.loc.x - width), f64::from(rect.loc.y - width));
     let outer_end = view.physical(
-        f64::from(rect.loc.x + rect.size.w + WIDTH),
-        f64::from(rect.loc.y + rect.size.h + WIDTH),
+        f64::from(rect.loc.x + rect.size.w + width),
+        f64::from(rect.loc.y + rect.size.h + width),
     );
     let r = Rectangle::from_extremities(outer, outer_end);
-    let b = (f64::from(WIDTH) * view.scale).round().max(1.0) as i32;
+    let b = (f64::from(width) * view.scale).round().max(1.0) as i32;
     let (w, h) = (r.size.w, r.size.h);
     if w <= 2 * b || h <= 2 * b {
         return Vec::new();
     }
-    let color = Color32F::new(0x7f as f32 / 255.0, 0xc8 as f32 / 255.0, 1.0, 1.0);
+    let [red, green, blue] = color;
+    let color = Color32F::new(red, green, blue, 1.0);
     let at = |x: i32, y: i32, w: i32, h: i32| -> Rectangle<i32, smithay::utils::Physical> {
         Rectangle::new((r.loc.x + x, r.loc.y + y).into(), (w, h).into())
     };
+    // Stable ids keep damage tracking quiet at rest. A new colour moves
+    // nothing, so it damages the ring only through a new commit.
     thread_local! {
         static IDS: [Id; 4] = std::array::from_fn(|_| Id::new());
+        static LAST: std::cell::RefCell<(CommitCounter, Color32F)> =
+            std::cell::RefCell::new((CommitCounter::default(), Color32F::TRANSPARENT));
     }
+    let commit = LAST.with(|last| {
+        let (commit, last) = &mut *last.borrow_mut();
+        if *last != color {
+            *last = color;
+            commit.increment();
+        }
+        *commit
+    });
     IDS.with(|ids| {
         [
             at(0, 0, w, b),
@@ -11412,10 +11545,93 @@ fn niri_ring_elements(
         .into_iter()
         .zip(ids.iter())
         .map(|(geo, id)| {
-            SolidColorRenderElement::new(id.clone(), geo, 0usize, color, Kind::Unspecified)
+            SolidColorRenderElement::new(id.clone(), geo, commit, color, Kind::Unspecified)
         })
         .collect()
     })
+}
+
+#[cfg(test)]
+mod focus_ring_tests {
+    use super::*;
+    use crate::windows::FocusRing;
+    use smithay::backend::renderer::element::Element;
+
+    const VIEW: View = View {
+        offset: (0, 0),
+        scale: 2.0,
+    };
+
+    fn draw(
+        ring: FocusRing,
+        active: bool,
+        urgent: bool,
+    ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+        let rect = Rectangle::new((100, 50).into(), (300, 200).into());
+        ring_elements(rect, ring.width, ring.color(active, urgent), VIEW)
+    }
+
+    #[test]
+    fn focus_ring_width_changes_the_drawn_ring() {
+        let left = |width| {
+            let ring = FocusRing {
+                width,
+                ..FocusRing::default()
+            };
+            draw(ring, true, false)
+                .get(2)
+                .map(|element| element.geometry(1.0.into()))
+        };
+        // Outside the column, at twice its logical size.
+        assert_eq!(
+            left(FocusRing::default().width),
+            Some(Rectangle::new((192, 100).into(), (8, 400).into()))
+        );
+        assert_eq!(
+            left(10),
+            Some(Rectangle::new((180, 100).into(), (20, 400).into()))
+        );
+        assert_eq!(left(0), None);
+    }
+
+    /// A new colour moves nothing, so only a new commit repaints the ring.
+    #[test]
+    fn focus_ring_colors_change_and_damage_the_drawn_ring() {
+        let ring = FocusRing::from_keys(4, "#ff0000", "#00ff00", "#0000ff");
+        let active = draw(ring, true, false);
+        let still = draw(ring, true, false);
+        let inactive = draw(ring, false, false);
+        let urgent = draw(ring, true, true);
+        for index in 0..4 {
+            assert_eq!(active[index].color(), Color32F::new(1.0, 0.0, 0.0, 1.0));
+            assert_eq!(inactive[index].color(), Color32F::new(0.0, 1.0, 0.0, 1.0));
+            assert_eq!(urgent[index].color(), Color32F::new(0.0, 0.0, 1.0, 1.0));
+            assert_eq!(active[index].id(), urgent[index].id());
+            assert_eq!(
+                active[index].current_commit(),
+                still[index].current_commit()
+            );
+            assert_ne!(
+                active[index].current_commit(),
+                inactive[index].current_commit()
+            );
+            assert_ne!(
+                inactive[index].current_commit(),
+                urgent[index].current_commit()
+            );
+        }
+    }
+
+    #[test]
+    fn focus_ring_keys_fall_back_to_niris_defaults() {
+        let default = FocusRing::default();
+        assert_eq!(
+            FocusRing::from_keys(4, "#7fc8ff", "#505050", "#9b0000"),
+            default
+        );
+        assert_eq!(FocusRing::from_keys(4, "blue", "", "#12"), default);
+        assert_eq!(FocusRing::from_keys(-3, "", "", "").width, 0);
+    }
 }
 
 /// Window and layer-shell elements for one output whose top-left sits
@@ -11980,6 +12196,7 @@ fn backdrop(
     show_paper: bool,
     cards: Option<&crate::overview::OverviewLayout>,
     curtain: Option<crate::transitions::CurtainFrame>,
+    lock_blur: Option<(f32, f32)>,
     overview_blur: Option<(OverviewBlur, f32)>,
 ) -> Vec<smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>>
 {
@@ -11992,9 +12209,9 @@ fn backdrop(
         return wallpaper
             .lock_element(
                 renderer,
-                size.w,
-                size.h,
+                (size.w, size.h),
                 geometry,
+                lock_blur,
                 curtain.lift_px(size.h),
                 curtain.alpha,
             )
@@ -12065,6 +12282,33 @@ impl OverviewBlur {
             brightness: brightness_milli.min(1000) as f32 / 1000.0,
         }
     }
+}
+
+/// Blur my Shell's lock background as the shell set it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LockBlur {
+    /// Gaussian sigma, logical pixels.
+    sigma: f32,
+    /// What the blurred wallpaper is multiplied by.
+    brightness: f32,
+}
+
+impl LockBlur {
+    /// From `SetLockBlur`: sigma at most 100, brightness in thousandths
+    /// at most GNOME's own, so the clock and the prompt never sit on a
+    /// brighter backdrop than in GNOME.
+    fn from_wire(sigma: u32, brightness_milli: u32) -> Self {
+        Self {
+            sigma: sigma.min(100) as f32,
+            brightness: (brightness_milli.min(1000) as f32 / 1000.0)
+                .min(tuna_wallpaper::LOCK_BRIGHTNESS),
+        }
+    }
+}
+
+/// What the lock background is multiplied by: `blur`'s, or GNOME's.
+fn lock_brightness(blur: Option<LockBlur>) -> f32 {
+    blur.map_or(tuna_wallpaper::LOCK_BRIGHTNESS, |blur| blur.brightness)
 }
 
 /// Clear, wallpaper (own pass: mixing element types in one list needs

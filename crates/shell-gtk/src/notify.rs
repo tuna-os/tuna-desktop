@@ -649,8 +649,10 @@ fn card(n: &Notification) -> Card {
     summary.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     summary.set_max_width_chars(48);
     content.append(&summary);
-    let body = (!n.body().is_empty()).then(|| {
-        let body = gtk::Label::new(Some(n.body()));
+    let text = n.body_text();
+    let body = (!text.is_empty()).then(|| {
+        let body = gtk::Label::new(None);
+        body.set_markup(&n.body_pango());
         body.add_css_class("message-body");
         body.set_xalign(0.0);
         body.set_wrap(true);
@@ -670,8 +672,8 @@ fn card(n: &Notification) -> Card {
         None => card.append(&content),
     }
     card.update_property(&[gtk::accessible::Property::Label(n.summary())]);
-    if !n.body().is_empty() {
-        card.update_property(&[gtk::accessible::Property::Description(n.body())]);
+    if !text.is_empty() {
+        card.update_property(&[gtk::accessible::Property::Description(&text)]);
     }
     let keys = gtk::EventControllerKey::new();
     {
@@ -1130,6 +1132,31 @@ impl NotifyUi {
                 hook(app_id, *open_app);
             }
         }
+    }
+
+    /// Open the links in a card's `body` with their default app, then
+    /// hide the overview and close the calendar as a GTK activation does.
+    /// `opened` is set for the click that did it, which the card's own
+    /// click gesture still sees after the label.
+    fn open_links(self: &Rc<Self>, body: Option<&gtk::Label>, opened: Rc<Cell<bool>>) {
+        let Some(body) = body else {
+            return;
+        };
+        let me = Rc::downgrade(self);
+        body.connect_activate_link(move |_, uri| {
+            opened.set(true);
+            let context = tuna_shell_host::apps::application_launch_context();
+            if let Err(e) = gio::AppInfo::launch_default_for_uri(uri, Some(&context)) {
+                eprintln!("tuna-shell-gtk: could not open a notification's link: {e}");
+            }
+            if let Some(me) = me.upgrade() {
+                me.gtk_followup(&Invoked::Gtk {
+                    app_id: String::new(),
+                    open_app: false,
+                });
+            }
+            glib::Propagation::Stop
+        });
     }
 
     /// Register a local callback for one shell-own (notice, action key).
@@ -1646,7 +1673,7 @@ impl NotifyUi {
             let step = tray_step(self.tray.get(), self.showing.get(), &queue);
             let card = match step {
                 TrayStep::Show(id) => center.banners().into_iter().find(|n| n.id == id).map(|n| {
-                    let spoken = announcement(&source_of(n).0, n.summary(), n.body());
+                    let spoken = announcement(&source_of(n).0, n.summary(), &n.body_text());
                     let expanded =
                         center.banner_opens_expanded(id) || self.banner_expanded.get() == Some(id);
                     (self.banner_card(n, expanded), spoken)
@@ -1919,10 +1946,21 @@ impl NotifyUi {
                 me.refresh();
             })
         };
+        // A click on a link opens the link only.
+        let link_opened = Rc::new(Cell::new(false));
+        self.open_links(body.as_ref(), link_opened.clone());
         let click = gtk::GestureClick::new();
         {
+            let link_opened = link_opened.clone();
+            click.connect_pressed(move |_, _, _, _| link_opened.set(false));
+        }
+        {
             let activate = activate.clone();
-            click.connect_released(move |_, _, _, _| activate());
+            click.connect_released(move |_, _, _, _| {
+                if !link_opened.replace(false) {
+                    activate();
+                }
+            });
         }
         c.add_controller(click);
         let keys = gtk::EventControllerKey::new();
@@ -1995,8 +2033,12 @@ impl NotifyUi {
                 // A group of one is just its card.
                 [n] => {
                     let Card {
-                        widget: c, close, ..
+                        widget: c,
+                        close,
+                        body,
+                        ..
                     } = card(n);
+                    self.open_links(body.as_ref(), Rc::default());
                     let item = crate::transient::MotionBin::new(&c);
                     let (me, id, weak) = (self.clone(), n.id, item.downgrade());
                     close.connect_clicked(move |_| {
@@ -2366,8 +2408,17 @@ impl NotifyUi {
         members: &[&Notification],
     ) -> (gtk::Button, gtk::Button) {
         let Card {
-            widget: top, close, ..
+            widget: top,
+            close,
+            body,
+            ..
         } = card(members[0]);
+        // Collapsed, the whole card is one button: its links wait for it
+        // to be expanded.
+        if let Some(body) = &body {
+            body.set_can_target(false);
+            body.set_focusable(false);
+        }
         let layout = stack_layout(members.len());
         let reveal = layout.last().map_or(0, |&(_, reach)| reach);
         top.set_margin_bottom(reveal);
@@ -2462,8 +2513,12 @@ impl NotifyUi {
         group.append(&header);
         for n in members {
             let Card {
-                widget: c, close, ..
+                widget: c,
+                close,
+                body,
+                ..
             } = card(n);
+            self.open_links(body.as_ref(), Rc::default());
             let item = crate::transient::MotionBin::new(&c);
             let (me, id, weak) = (self.clone(), n.id, item.downgrade());
             close.connect_clicked(move |_| {
@@ -2592,6 +2647,36 @@ mod media_list_tests {
 #[cfg(test)]
 mod group_tests {
     use super::*;
+
+    #[test]
+    fn hostile_bodies_are_valid_pango_showing_their_plain_text() {
+        for body in [
+            "<b>Ada</b> <i>wrote</i> <u>now</u>",
+            "<a href=\"https://a.example/?a=1&b='2'\">x</a>",
+            "<a href=\"javascript:alert(1)\">x</a>",
+            "<b><i>x</b></i></u><a>",
+            "<<b <span size='1'>&nbsp;&#0;&amp;amp; & <img src='x'/><!--",
+            "tab\t newline\n escape\u{1b} nul\0 \u{202e}rtl",
+            &"<b>".repeat(5000),
+            &("<i>".repeat(2000) + &"</i>".repeat(2000)),
+        ] {
+            let mut center = NotificationCenter::new();
+            center.deliver(tuna_shell_host::notifications::Incoming {
+                body: body.to_owned(),
+                markup: true,
+                ..Default::default()
+            });
+            let n = &center.history()[0];
+            // `<a>` is GtkLabel's own, which Pango alone does not know.
+            let pango = n
+                .body_pango()
+                .replace("<a href=", "<span font_features=")
+                .replace("</a>", "</span>");
+            let (_, text, _) = gtk::pango::parse_markup(&pango, '\0')
+                .unwrap_or_else(|e| panic!("{body:?} gave {pango:?}: {e}"));
+            assert_eq!(text, n.body_text(), "{body:?}");
+        }
+    }
 
     #[test]
     fn banner_announcement_is_role_then_source_title_and_body() {
@@ -3136,6 +3221,24 @@ mod gtk_action_lifecycle_tests {
         find(root.as_ref()).expect("a banner card with a body gesture")
     }
 
+    /// The one message body label under `root`.
+    fn body_label(root: &impl IsA<gtk::Widget>) -> gtk::Label {
+        fn find(widget: &gtk::Widget) -> Option<gtk::Label> {
+            if widget.has_css_class("message-body") {
+                return widget.clone().downcast().ok();
+            }
+            let mut child = widget.first_child();
+            while let Some(widget) = child {
+                if let Some(found) = find(&widget) {
+                    return Some(found);
+                }
+                child = widget.next_sibling();
+            }
+            None
+        }
+        find(root.as_ref()).expect("a message body")
+    }
+
     /// Every label's text under `root`, in widget order.
     fn labels(root: &impl IsA<gtk::Widget>) -> Vec<String> {
         fn collect(widget: &gtk::Widget, found: &mut Vec<String>) {
@@ -3376,6 +3479,42 @@ mod gtk_action_lifecycle_tests {
         assert_eq!(opened.get(), 1, "the body activates exactly once");
         assert!(ui.local_actions.borrow().handlers.is_empty());
         assert!(ui.local_actions.borrow().live.is_empty());
+        ui.clear.emit_clicked();
+        // A sender's body-markup is drawn on the banner and the list card,
+        // what is not markup as text, and a click on its link opens the
+        // link without activating the banner.
+        settle(&ui);
+        let marked = center
+            .lock()
+            .unwrap()
+            .deliver(tuna_shell_host::notifications::Incoming {
+                app: "Markup fixture".to_owned(),
+                title: "Markup".to_owned(),
+                body: "<b>Ada</b> <blink> <a href=\"https://a.example\">link</a>".to_owned(),
+                markup: true,
+                ..Default::default()
+            });
+        ui.refresh();
+        settle(&ui);
+        assert_eq!(ui.showing.get(), Some(marked));
+        ui.sync_history();
+        for root in [
+            ui.banner_box.upcast_ref::<gtk::Widget>(),
+            ui.list.upcast_ref(),
+        ] {
+            let body = body_label(root);
+            assert_eq!(body.text(), "Ada <blink> link");
+            assert!(body.label().starts_with("<b>Ada</b> &lt;blink&gt; <a "));
+        }
+        // No app handles this scheme, so nothing is started.
+        body_label(&ui.banner_box).emit_by_name::<bool>("activate-link", &[&"x-tuna-no-handler:x"]);
+        let click = banner_body(&ui.banner_box);
+        click.emit_by_name::<()>("released", &[&1i32, &0f64, &0f64]);
+        assert_eq!(ui.showing.get(), Some(marked), "the banner stays");
+        click.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
+        click.emit_by_name::<()>("released", &[&1i32, &0f64, &0f64]);
+        settle(&ui);
+        assert_eq!(ui.showing.get(), None, "the next click activates it");
         ui.clear.emit_clicked();
         // A resident notice updated in place (GNOME's screen-time warning
         // turning into "Limit Reached") shows again on the banner already

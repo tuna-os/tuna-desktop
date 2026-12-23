@@ -1,4 +1,4 @@
-//! Critically damped spring for view motion (scrollable-tiling spec).
+//! Damped spring for view and window motion (scrollable-tiling spec).
 //!
 //! niri animates horizontal view movement with a spring; its default
 //! `view-movement` animation is `spring damping-ratio=1.0
@@ -11,7 +11,8 @@
 //! ```
 //!
 //! which is niri's own critically damped branch (its `beta` equals
-//! `omega0` there). Positions are in whatever unit the caller uses
+//! `omega0` there). Other damping ratios (animation settings, #2025) use
+//! its under- and overdamped branches. Positions are in whatever unit the caller uses
 //! (logical pixels for the strip view); time is in seconds, so the
 //! spring can be stepped and tested without a wall clock.
 
@@ -22,9 +23,9 @@ pub const VIEW_STIFFNESS: f64 = 800.0;
 pub const VIEW_EPSILON: f64 = 0.0001;
 /// Hard stop: a spring that has not settled by now snaps (guards
 /// against a non-finite input ever keeping frames alive).
-const MAX_SECONDS: f64 = 2.0;
+const MAX_SECONDS: f64 = crate::animation_settings::MAX_SECONDS;
 
-/// One critically damped spring from `from` toward `to`, starting with
+/// One spring from `from` toward `to`, starting with
 /// `velocity` (units per second).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spring {
@@ -36,6 +37,8 @@ pub struct Spring {
     pub velocity: f64,
     /// Natural frequency `sqrt(stiffness / mass)`, mass 1.
     omega: f64,
+    /// Below 1 the spring overshoots, above 1 it creeps.
+    damping_ratio: f64,
     /// Settle threshold relative to the motion's scale.
     epsilon: f64,
 }
@@ -53,24 +56,55 @@ impl Spring {
             to,
             velocity,
             omega: stiffness.max(f64::EPSILON).sqrt(),
+            damping_ratio: 1.0,
             epsilon,
         }
     }
 
+    /// The same spring with another damping ratio.
+    pub fn with_damping_ratio(self, damping_ratio: f64) -> Self {
+        Self {
+            damping_ratio,
+            ..self
+        }
+    }
+
+    /// Displacement from `to` and velocity at `t` seconds.
+    fn state_at(&self, t: f64) -> (f64, f64) {
+        let (x0, v0, w) = (self.from - self.to, self.velocity, self.omega);
+        let ratio = self.damping_ratio;
+        if (ratio - 1.0).abs() < 1e-4 {
+            let decay = (-w * t).exp();
+            let slope = v0 + w * x0;
+            return ((x0 + slope * t) * decay, (v0 - w * slope * t) * decay);
+        }
+        let beta = ratio * w;
+        let split = (beta * beta - w * w).abs().sqrt();
+        let c = (beta * x0 + v0) / split;
+        if ratio < 1.0 {
+            let decay = (-beta * t).exp();
+            let (sin, cos) = (split * t).sin_cos();
+            return (
+                (x0 * cos + c * sin) * decay,
+                (v0 * cos - (x0 * split + beta * c) * sin) * decay,
+            );
+        }
+        // Two decaying exponentials: cosh and sinh would overflow.
+        let slow = (x0 + c) / 2.0 * ((split - beta) * t).exp();
+        let fast = (x0 - c) / 2.0 * (-(split + beta) * t).exp();
+        (slow + fast, (split - beta) * slow - (split + beta) * fast)
+    }
+
     /// Value at `t` seconds.
     pub fn value_at(&self, t: f64) -> f64 {
-        let x0 = self.from - self.to;
-        let w = self.omega;
-        self.to + (x0 + (self.velocity + w * x0) * t) * (-w * t).exp()
+        self.to + self.state_at(t).0
     }
 
     /// Velocity (units per second) at `t` seconds: the derivative of
     /// [`value_at`](Self::value_at), carried into a retargeted spring
     /// so motion stays smooth when the target moves mid-flight.
     pub fn velocity_at(&self, t: f64) -> f64 {
-        let x0 = self.from - self.to;
-        let w = self.omega;
-        (self.velocity - w * (self.velocity + w * x0) * t) * (-w * t).exp()
+        self.state_at(t).1
     }
 
     /// The scale the epsilon is relative to: the distance to travel,
@@ -169,5 +203,34 @@ mod tests {
     fn at_rest_is_already_done() {
         assert!(Spring::view_movement(10.0, 10.0, 0.0).done_at(0.0));
         assert_eq!(Spring::view_movement(10.0, 10.0, 0.0).settle_time(), 0.0);
+    }
+
+    #[test]
+    fn damping_ratio_overshoots_below_one_and_creeps_above() {
+        let peak = |ratio: f64| {
+            let spring = Spring::view_movement(0.0, 100.0, 0.0).with_damping_ratio(ratio);
+            assert_eq!(spring.value_at(0.0), 0.0);
+            for ms in [5u32, 50, 200] {
+                let (t, h) = (f64::from(ms) / 1000.0, 1e-6);
+                let numeric = (spring.value_at(t + h) - spring.value_at(t - h)) / (2.0 * h);
+                assert!(
+                    (numeric - spring.velocity_at(t)).abs() < 1e-3 * numeric.abs().max(1.0),
+                    "ratio {ratio} at {ms} ms"
+                );
+            }
+            let settle = spring.settle_time();
+            assert!((spring.value_at(settle) - 100.0).abs() < 0.05, "{ratio}");
+            let peak = (0..1000)
+                .map(|ms| spring.value_at(f64::from(ms) / 1000.0))
+                .fold(0.0, f64::max);
+            (peak, settle)
+        };
+        // A damped oscillator overshoots by e^(-pi r / sqrt(1 - r^2)).
+        let (bouncy, _) = peak(0.5);
+        assert!((bouncy - 116.3).abs() < 0.1, "{bouncy}");
+        let (critical, quick) = peak(1.0);
+        let (over, slow) = peak(3.0);
+        assert!(critical <= 100.0 && over <= 100.0);
+        assert!(slow > quick);
     }
 }

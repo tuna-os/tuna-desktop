@@ -31,8 +31,9 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)). `select-lanes` and `check` always run, except
-that the nightly (05:07 UTC) skips `check` and every proof lane when a push,
+[Merge queue](#merge-queue)); a `core_apps_only` dispatch (below) does not.
+`select-lanes` and `check` always run, except that the nightly
+(05:07 UTC) skips `check` and every proof lane when a push,
 nightly or dispatch already passed the full battery on the same commit; only
 `gate`, `select-lanes` and `ci-gate` run then. The `gate` job
 (tuna-os/ci's shared schedule gate) looks for a successful `ci` run, and
@@ -44,6 +45,17 @@ implicit `success()` would also require `gate`. A new job there must do the
 same (`scripts/lib/ci-select-lanes-tests.py` checks it). Such a skipped
 nightly also misses drift in the base images and the native Core consumer,
 which pushes do not run; dispatch `ci` to check those.
+
+To measure only the native Core consumer, dispatch `ci` with its one input:
+`gh workflow run ci.yml --ref main -f core_apps_only=true`. That runs the
+Core image, its legs and their join, plus `check` and the packages they need
+(`scripts/ci-select-lanes --core-apps-only`), and skips the VM lifecycle
+matrix. It is a measurement, not a full run: its gate reports as
+`core-apps-gate`, never `ci-gate`, and its `parity-ledger` is skipped, so
+neither the beta plan nor the nightly counts it as a passed battery. While it
+runs, or if it fails, `scripts/tuna-beta-plan` does hold back a beta of that
+commit, as for any `ci` run. A dispatch without the input runs every lane.
+
 `check` is three jobs side by side: `check` (the Rust tests), `check-scripts`
 (the scripts' own tests) and `check-lint` (formatting, clippy, the vendored
 crates and the dependency audit). The required gate needs all three; elsewhere
@@ -104,9 +116,10 @@ when any selected job fails or is cancelled. Only unselected proof lanes may
 be skipped, and `check` only on a [skipped nightly](#which-lanes-a-pull-request-runs);
 the `native-core-apps` join in particular must succeed whenever
 its consumer was selected, so a skipped join fails the gate too. To run
-every lane on a branch, dispatch `ci` on it.
+every lane on a branch, dispatch `ci` on it without `core_apps_only`.
 
-On push, schedule and dispatch that job reports as the check `ci-gate`. On a
+On push, schedule and dispatch that job reports as the check `ci-gate`, except
+that a `core_apps_only` dispatch reports it as `core-apps-gate`. On a
 pull request or merge group it reports as `proof-lanes`, and the check named
 `ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
 only for `select-lanes` and `check`. A pull request therefore merges on
@@ -917,8 +930,9 @@ The focused private-helper proof is
 `TUNA_REQUIRE_PAM_WRAPPER=1 cargo test -p tuna-compositor --test pam_helper`.
 An authenticated reply is provisional until the helper exits, its process
 group has no live members, and its leader is reaped. The bounded `/proc`
-scan tolerates only process-disappearance errors (`ENOENT`, or `ESRCH`
-when a process is reaped between opening and reading its `stat` file);
+scan tolerates only process disappearance (`ENOENT`; `ESRCH` when a
+process is reaped between opening and reading its `stat` file; or the
+process group `-1` the kernel prints for one released during that read);
 other scan failures keep retirement quarantined. Its 500 ms cleanup budget
 is separate from the conversation deadline and is not extended on a race.
 
@@ -1142,11 +1156,13 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `desktop-proofs` | `scripts/tuna-app-content --artifacts "$RUNNER_TEMP/app-content-artifacts"` | `python3-venv`; the script installs Playwright and Chromium itself | Chromium maps as a Wayland client, tiles with Super+Left, closes with Alt+F4; uploaded as `app-content-shots` |
 | `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
 | `desktop-proofs` | `scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/agent-proof"` | `python3-gi` | [Agent tools](agent-testing.md) in a live session: controls clicked by role and name, `tuna-mcp` changing the running shell and undoing it, the `tuna-agent` MCP server; writes `assertions.txt`, uploaded as `agent-proof` |
+| `desktop-proofs` | `scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-portal"` | `apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal` | The Accounts portal on a private bus with the real permission store, called by a bubblewrap app with a `/.flatpak-info`: consent asked once, refusal remembered, nothing after revocation, `SignIn`'s prefilled URL, no token in any reply; the dialog, identity service and browser launcher are stand-ins; writes `assertions.txt`, uploaded as `accounts-portal` |
 | `gtk-shell-shard` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --shard N --artifacts gtk-shell-artifacts`, N = 1 to 4 ([Proof shards](#proof-shards)) | gtk4-layer-shell (`scripts/ci-install-gtk4-layer-shell`), `xwayland pipewire wireplumber at-spi2-core python3-pyatspi fonts-cantarell ffmpeg libpam-wrapper` and the GStreamer PipeWire plugins; see the job for the full list | GTK shell panel, calendar, quick settings, overview, notifications, lock and unlock, AT-SPI trees; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
 | `gtk-shell-smoke` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts gtk-shell-smoke-artifacts` | as for `gtk-shell` | The merge queue's battery: bar, app windows, overview, lock and unlock through PAM; writes `assertions.txt` |
 | `fedora-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts fedora-package-artifacts`, after `dnf builddep` + `rpmbuild -ba packaging/copr/tuna-desktop.spec` and `dnf install` of the RPM (see the job) | as for `gtk-shell`, on Fedora 45 | The `gtk-shell-smoke` gates on the installed RPM; writes `assertions.txt` |
+| `aur-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts aur-package-artifacts`, after `scripts/tuna-aur-recipe --source-url "file://$PWD#commit=$(git rev-parse HEAD)" DIR`, `makepkg --syncdeps` in `DIR` and `pacman -U` of the package (see the job) | as for `gtk-shell`, on Arch Linux | The `gtk-shell-smoke` gates on the installed `tuna-desktop-git` package; writes `assertions.txt` |
 | `nix-package` | `TUNA_PROOF_BIN_DIR="$PWD/nix-proof-bin" TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts nix-package-artifacts`, after `nix build .#nested` (see the job for `nix-proof-bin`) | as for `gtk-shell`, plus Nix with flakes | The `gtk-shell-smoke` gates on the session `nix run .#nested` starts; writes `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-drm-smoke --artifacts drm-smoke-artifacts` | `seatd jq ffmpeg kmod python3-evdev python3-gi gir1.2-gtk-4.0 gsettings-desktop-schemas acl`; run `scripts/ci-install-vkms` after `apt-get update` to ensure vkms for the running kernel | Hardware backend on the vkms virtual KMS device; needs `sudo` for `modprobe`, seatd, uinput and the card's seat ACL (`setfacl`, which a logind seat session would grant; the DRM lease device opens its own non-master fd) |
 | `drm-smoke` | `scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt` | as above, after `scripts/tuna-drm-smoke` (its vkms card and debug build) | Idle wakeup budget (#1542): a DRM session with `tuna-shell-gtk` left alone for 90 s, then every thread's voluntary context switches over 60 s; `tuna-compositor` and `tuna-shell-gtk` must each stay under 1 wakeup/s. `threads.txt` names the thread that broke it; appends D-IDLE-WAKEUPS to drm-smoke's `assertions.txt` |
@@ -1431,6 +1447,19 @@ of motion to move it by exactly that much. Twenty moves may draw at most ten
 frames, where the composited cursor repaints for each. A card without a
 cursor plane fails the gate. The plane is still moved from the main loop, so
 this does not prove that the cursor survives a stall.
+
+`D-CURSOR-STALL-CONTROL` measures that in the same session. It is a control:
+it passes because the cursor still freezes. The script writes `3000` to the
+session's `TUNA_PROOF_STALL_FILE`, and the compositor's main thread sleeps
+that long, between a `main loop stall begin` and a `main loop stall end` log
+line. The gate injects 40,30 px of motion during the sleep and requires the
+kernel's plane not to move. It fails if the stall ended before the plane was
+read. After the stall the pointer and the plane must reach the exact final
+position, so no motion was lost. The kernel's state during and after the
+stall is kept as `cursor-stall-kernel-during.txt` and
+`cursor-stall-kernel-after.txt`. Once the input thread moves the plane
+(ADR 0015 slice (b2)), `D-CURSOR-STALL` replaces this gate and requires the
+plane to follow during the stall.
 
 `D-OVERVIEW-EXIT` starts a session in the overview, as a GDM login does,
 and presses Escape once on an emulated USB keyboard
@@ -2473,7 +2502,8 @@ from `check` and the `assertions.txt` files from the proofs, including all
 five marlin-vm legs it cites: `marlin-vm` (its lifecycle carries the
 V-ORCA-* gates on the image's own Arch Orca 51), `marlin-vm-integration`
 (`app-integration/assertions.txt`, the app-integration gates),
-`marlin-vm-autotz` (V-AUTOTZ), `native-colour` (the P-DS-03 native colour
+`marlin-vm-autotz` (V-AUTOTZ, and V-NIGHT-LIGHT-GEOCLUE: the packaged GeoClue
+daemon's fix reaching Night Light's coordinates), `native-colour` (the P-DS-03 native colour
 capture gates) and `native-explicit-sync` (V-SYNCOBJ on the second
 virtio-bound compositor). A pull request that runs `parity-ledger` adds no VM leg
 (`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`
@@ -2541,6 +2571,23 @@ step is missing or Orca said nothing; it asserts no utterance. The
 touch the recorder. The recording is the reference for `G-ORCA-SPEECH-DASH` in
 `scripts/tuna-orca-speech-proof` and for a future `G-ORCA-SPEECH-CALENDAR`
 gate there.
+
+`scripts/tuna-gnome-reference --swipe-motion` records GNOME 51's three-finger
+touchpad swipes on a host with podman (`tests/gnome-reference/swipe-motion.js`).
+The input is synthetic events handed to GNOME's own `TouchpadSwipeGesture`, with
+fixed timestamps and natural scrolling on: it exercises GNOME's recogniser,
+tracker and drawing, not libinput or a physical touchpad. Four swipes start on
+the desktop: a slow one up and a slow one sideways, each held at two positions
+and released to settle back, and a flick each way that opens the overview or
+switches workspace. `swipe-motion.json` has every event, what GNOME drew at each
+hold (the overview state, or the workspace strip's progress and x), the
+release's duration and target, and the settled state, with a frame per hold and
+per settled state. `scripts/tuna-swipe-motion-reference` distils it to
+`swipe-motion-reference.json` and rejects a failed or incomplete capture, a hold
+that never moved and a swipe that ended in the wrong place. The manual
+`gnome-motion-reference` workflow runs both and prints the distilled JSON in its
+log. No reference has been recorded yet and no gate compares Tuna Desktop with
+one.
 
 ## Rounded background blur parity
 
@@ -2611,7 +2658,7 @@ columns, changes the key live through dconf, and
 `scripts/lib/tuna-shell-blur.py` appends to `assertions.txt`
 (`shell-report.json`, `shell-<step>.png` for off, off-overview, on,
 overview, near, on-again, parts, parts-menu, dialog, dialog-off, osk,
-osk-off, osk-disabled and off-again):
+osk-off, osk-disabled, off-again, lock, lock-pipeline and lock-off):
 
 - G-SHELL-BLUR-OFF: with the key unset, GNOME 51's default, no shell
   surface commits a blur region with the overview open or closed, the
@@ -2643,6 +2690,14 @@ osk-off, osk-disabled and off-again):
   and then disabling the whole blur live, each remove the region and leave
   the keyboard showing, opaque. Its judge is
   unit-tested by `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-LOCK, last, as nothing unlocks: with the blur on and no
+  pipelines Super+L shows GNOME's lock background (`lock_blur` null in the
+  state snapshot, the stripes blurred at 0.65 of the wallpaper's mean); a
+  lockscreen pipeline of brightness 0.3 set while locked draws it at 0.3,
+  still smooth; `lockscreen blur false` brings GNOME's back. It reads the
+  side margins, clear of the clock, once pointer motion has lit off the
+  manual lock's fade to black. Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`.
 
 Run it all locally on a build with `mkdir -p
 cand/usr/bin cand/usr/share/glib-2.0/schemas && cp
@@ -2784,12 +2839,31 @@ needs, with no checkout, network or timing. The same results always give the
 same verdict, so it can recover only when a job it needs recovers, or when
 its runner is lost. For nearly all of that week (until #2110 on 2026-12-19)
 the check named `ci-gate` on a pull request needed every proof lane, so each
-lane's flake was also counted against it. The audit's other candidates,
-`colour-native` (3), `journey` (2) and `gtk-shell-shard (3)` (2), account for
-at most 7 of the 10. This follows from the workflow's definition and history.
+lane's flake was also counted against it.
 
-Still open in #2112: which job failed in each of the 10 runs. At least 3 of
-them are unexplained. The report mode of
+The [report of 2026-12-22](https://github.com/tuna-os/tuna-desktop/actions/runs/51197235103)
+agrees. It found 11 recovered `ci-gate` attempts (the audit counted 10), and
+each had another red or cancelled job in the same attempt:
+
+| Run | Attempt | Other jobs in the attempt |
+| --- | --- | --- |
+| 49053672419 | 1 | `coverage / coverage` failed |
+| 49835691196 | 1 | `check` failed |
+| 50168988702 | 1 | `marlin-vm` failed |
+| 50179591369 | 1 | `journey` and `gtk-shell` failed |
+| 50211527310 | 1 | `colour-native` failed |
+| 50295284234 | 1 | `colour-native` failed |
+| 50310821490 | 1 | `gtk-shell-shard (3)` failed |
+| 50345069301 | 2 | `journey-shard (3)` failed |
+| 50413931112 | 1 | `journey-package` failed |
+| 50423486775 | 1 | `ratchet / Ratchet` failed |
+| 50430590448 | 1 | none failed; `marlin-vm` was cancelled |
+
+So no recovery shows a flake of `ci-gate` itself. Being red in the same
+attempt does not by itself prove that a job caused the gate's failure: which
+jobs the gate needs changed in #2110.
+
+The report mode of
 [`scripts/tuna-ci-rerun`](../scripts/tuna-ci-rerun) lists, for every rerun of
 the `ci` runs created on the given UTC dates (both included, at most 14 days),
 each job that failed or was cancelled, the first step that did, and its
@@ -2820,7 +2894,8 @@ GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
 Since then a pull request's `ci-gate` needs only `select-lanes` and the three
 `check` jobs, and the lanes report as `proof-lanes`, so a lane's flake no
 longer reaches the required check. When `ci-gate` is red, look for the red job
-it lists. Its quarantine entry counts only when none is red.
+it lists. The gate is not in the quarantine list: a flake belongs to the job
+that failed.
 
 If the compositor cannot start the shell at all, for example because
 `--shell-bin` or `TUNA_PROOF_BIN_DIR` names a missing binary, `nested.log`
@@ -2845,14 +2920,24 @@ Phases, in order (`--phases` runs a subset):
   beside a healthy popup client: malformed opcodes, zero and huge buffers,
   out-of-order destruction, invalid and never-acknowledged configures,
   death mid-transaction, 5,000 unthrottled commits each, 300 freshly
-  written 2 MiB SHM buffers each, 1,000 connections held open at once, and
+  written 2 MiB SHM buffers each, 1,000 connections held open at once,
+  64 image descriptions each from a 32 MiB ICC profile against the 64 MiB
+  per-client budget (held by descriptions, then by surfaces alone, then
+  given back), 8,000 surfaces each created and destroyed in waves of 2,000
+  under a 5 s response deadline per wave, and
   a seeded fuzzer: per attacker 100 sessions of up to 256 random requests
   to every bound global and the objects they create, shaped by each
   request's signature and kept valid in type and lifetime except one
   request in 32 (wrong-typed, destroyed or null objects, edge integers);
   requests that ended earlier sessions are picked less often, and every
   request must be answered within 5 s (the day's seeds are in the report).
-- `dbus`: 1,000 notifications, 2,000 `ShowOSD` calls, accelerator grab and
+- `dbus`: 1,000 notifications, 100 `org.gtk.Notifications` calls with
+  oversized activation data and distinct 1 MiB `bytes` icons (their files go
+  with the notifications), `org.gtk.MountOperationHandler` prompts up to the
+  per-sender and total caps, 40 MPRIS players with over 2.5 MiB of metadata
+  each while locked (the shell follows 32, stays within 48 MiB, and follows
+  the rest once those leave),
+  2,000 `ShowOSD` calls, accelerator grab and
   ungrab floods (then a live grab fires and a departed caller's grab is
   released), 300 tray items registered from their own connections and
   pruned after leaving, a search-provider query flood with every other

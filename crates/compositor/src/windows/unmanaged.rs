@@ -242,7 +242,7 @@ impl WindowManager {
     /// The model id of the managed window whose client window, or the
     /// window carrying its surface (its frame), is X11 window `xid`.
     fn x11_managed_id(&self, xid: u32) -> Option<u64> {
-        self.x11_index.get(&xid).copied().or_else(|| {
+        self.x11.id_of(xid).or_else(|| {
             self.windows.iter().find_map(|(id, window)| {
                 window
                     .surface

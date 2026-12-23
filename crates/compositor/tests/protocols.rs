@@ -801,9 +801,16 @@ impl Dispatch<wayland_client::protocol::wl_callback::WlCallback, ()> for DmabufC
 /// Import one 4x4 buffer into a compositor whose renderer accepts buffers
 /// or not; the replies in order, and the protocol error's code if any.
 fn import_dmabuf(importable: bool, immediate: bool) -> (Vec<&'static str>, Option<u32>) {
+    import_regular_file(Box::new(move |_| importable), immediate)
+}
+
+/// Import a regular file as one 4x4 buffer, answered by `check`.
+fn import_regular_file(
+    check: tuna_compositor::protocols::DmabufImportCheck,
+    immediate: bool,
+) -> (Vec<&'static str>, Option<u32>) {
     let mut comp = TestCompositor::new();
-    comp.state
-        .set_dmabuf_import_check(Box::new(move |_| importable));
+    comp.state.set_dmabuf_import_check(check);
     comp.state.enable_dmabuf(
         vec![smithay::backend::allocator::Format {
             code: Fourcc::Argb8888,
@@ -863,6 +870,39 @@ fn a_dmabuf_the_renderer_cannot_import_is_refused() {
     assert_eq!(
         error,
         Some(zwp_linux_buffer_params_v1::Error::InvalidWlBuffer as u32)
+    );
+}
+
+/// V-SYNCOBJ's failed-dmabuf case (#1015) with the check the runtime
+/// installs, on a real EGL display: a plane FD that is a regular file is
+/// answered `failed` once, never `created`, with no frame drawn, and the
+/// connection still answers the next request.
+#[cfg(feature = "drm")]
+#[test]
+fn a_regular_file_fails_the_real_renderer_import_check() {
+    use smithay::backend::egl::{native::EGLSurfacelessDisplay, EGLContext, EGLDisplay};
+    use smithay::backend::renderer::gles::GlesRenderer;
+    // SAFETY: the surfaceless platform has no native display to outlive, and
+    // the context is current on no other thread.
+    let renderer = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }
+        .and_then(|display| EGLContext::new(&display))
+        .ok()
+        .and_then(|context| unsafe { GlesRenderer::new(context) }.ok());
+    let Some(renderer) = renderer else {
+        eprintln!("regular file import test skipped: no surfaceless EGL");
+        return;
+    };
+    let check = || tuna_compositor::protocols::renderer_import_check(&renderer);
+    assert_eq!(
+        import_regular_file(check(), false),
+        (vec!["failed", "sync"], None)
+    );
+    assert_eq!(
+        import_regular_file(check(), true),
+        (
+            vec![],
+            Some(zwp_linux_buffer_params_v1::Error::InvalidWlBuffer as u32)
+        )
     );
 }
 

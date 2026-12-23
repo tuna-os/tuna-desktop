@@ -19,6 +19,9 @@
 #   D-FRAMES   a real active Wayland client receives 240 page-flip presentations
 #   D-GPU-RESET a proof-injected GPU reset rebuilds the renderer while the
 #              compositor and its native client continue presenting frames
+#   D-GPU-RESET-LOCK the same reset met by a locked session: it stays
+#              locked, sampled scanout frames never have the colour of the
+#              window under the lock, and the lock screen is drawn again
 #   D-SCANOUT-MAPPED on software GL (llvmpipe, as on vkms) the scanout
 #              buffers stay mapped between frames, so Mesa's kms_swrast does
 #              not map and fault them in again for every frame (#503)
@@ -58,6 +61,11 @@
 #              same pixels, to the position the compositor state reports,
 #              without a frame per move (#1931, ADR 0015). A card without a
 #              cursor plane fails
+#   D-CURSOR-STALL-CONTROL the control for the stall proof #1931 still
+#              needs: with the main loop held for 3 s
+#              (TUNA_PROOF_STALL_FILE) the same kernel plane stays put
+#              under injected motion, so the cursor still freezes and the
+#              measurement sees it; after the stall no motion is lost
 #   D-TABLET   an emulated (uinput, ADR 0008) Wacom Cintiq 22HD pen and pad
 #              (P-IN-05): libwacom identity and pen/pad pairing, a GTK 4
 #              GtkGestureStylus client's position, pressure, tilt and tool
@@ -161,7 +169,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --seconds) SECONDS_UP="$2"; shift 2 ;;
-        --help|-h) sed -n '2,119p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,154p' "$0"; exit 0 ;;
         *) echo "tuna-drm-smoke: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -1511,12 +1519,14 @@ if grep -q panicked "$CORNER_LOG"; then fail D-NOPANIC "panic in the hot-corner 
 # motion is exact pixels) at scale 1. The kernel is the witness: the card's
 # debugfs `state` file, not only what the compositor says of itself.
 PLANE_LOG="$ARTIFACTS/compositor-cursor-plane.log"
+STALL_FILE="$ARTIFACTS/main-loop-stall"
+rm -f "$STALL_FILE" "$STALL_FILE.new"
 CSTATE="$ARTIFACTS/compositor-state-cursor-plane.json"
 LOG="$PLANE_LOG"
 env -u DISPLAY -u WAYLAND_DISPLAY \
     XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-plane" XDG_DATA_HOME="$ARTIFACTS/data" \
     LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
-    TUNA_HW_CURSOR=1 TUNA_SCALE=1 \
+    TUNA_HW_CURSOR=1 TUNA_SCALE=1 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
     "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-plane \
     --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$PLANE_LOG" 2>&1 &
 COMP_PID=$!
@@ -1532,21 +1542,23 @@ PLANE_STATE="/sys/kernel/debug/dri/${CARD#/dev/dri/card}/state"
 sudo test -r "$PLANE_STATE" || fail D-CURSOR-PLANE "no $PLANE_STATE for $CARD"
 # plane_at X Y: within 5 s the pointer is at (X, Y), the compositor has it on
 # the plane, and the kernel's cursor plane has a framebuffer at the same
-# position. Leaves that position in plane_x and plane_y.
+# position. Leaves that position in plane_x and plane_y. A miss fails
+# $plane_gate.
+plane_gate=D-CURSOR-PLANE
 plane_at() {
     state ".pointer_position == [$1, $2]" 5 ||
-        fail D-CURSOR-PLANE "the pointer did not reach ($1, $2): $(jq -c .pointer_position "$CSTATE")"
+        fail "$plane_gate" "the pointer did not reach ($1, $2): $(jq -c .pointer_position "$CSTATE")"
     end=$(($(date +%s) + 5))
     while :; do
         kernel_planes="$(sudo python3 "$ROOT/scripts/lib/drm_cursor_plane.py" "$CARD" "$PLANE_STATE" 2>&1)" ||
-            fail D-CURSOR-PLANE "$kernel_planes"
+            fail "$plane_gate" "$kernel_planes"
         plane_position="$(jq -c '.cursor_planes[0] | select(.in_use) | .position' "$CSTATE")"
         if [ -n "$plane_position" ] && printf '%s' "$kernel_planes" | jq -e --argjson at "$plane_position" \
             'any(.[]; .fb != 0 and .crtc != null and .position == $at)' >/dev/null; then
             break
         fi
         [ "$(date +%s)" -le "$end" ] ||
-            fail D-CURSOR-PLANE "with the pointer at ($1, $2) the kernel has $kernel_planes, the compositor $(jq -c .cursor_planes "$CSTATE")"
+            fail "$plane_gate" "with the pointer at ($1, $2) the kernel has $kernel_planes, the compositor $(jq -c .cursor_planes "$CSTATE")"
         sleep 0.1
     done
     plane_x="$(printf '%s' "$plane_position" | jq '.[0]')"
@@ -1575,6 +1587,45 @@ sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-plane-kernel-moved.txt" >/dev/n
 [ "$plane_frames" -le 10 ] ||
     fail D-CURSOR-PLANE "20 pointer moves on the plane still drew $plane_frames frames"
 pass D-CURSOR-PLANE "the kernel's cursor plane has a framebuffer and followed 140,100 px of injected motion from $first_x,$first_y to $plane_x,$plane_y, as the compositor reports; 20 moves drew $plane_frames frames"
+
+# The control for a stalled main loop (#1931, ADR 0015 slice (c)). The plane
+# is still moved from the main loop, so it must NOT follow motion injected
+# while that loop sleeps: this proves the measurement sees a frozen cursor,
+# not that the cursor survives. Slice (b) replaces this gate with
+# D-CURSOR-STALL, which asserts that the plane follows during the stall.
+plane_gate=D-CURSOR-STALL-CONTROL
+STALL_BEGIN='tuna-compositor: proof: main loop stall begin 3000'
+STALL_END='tuna-compositor: proof: main loop stall end'
+# stall_logged LINE SECONDS: the compositor logs LINE within SECONDS.
+stall_logged() {
+    end=$(($(date +%s) + $2))
+    until grep -qxF "$1" "$PLANE_LOG"; do
+        kill -0 "$COMP_PID" 2>/dev/null || return 1
+        [ "$(date +%s)" -le "$end" ] || return 1
+        sleep 0.05
+    done
+}
+stall_x=$plane_x stall_y=$plane_y
+echo 3000 >"$STALL_FILE.new"
+mv "$STALL_FILE.new" "$STALL_FILE"
+stall_logged "$STALL_BEGIN" 5 || fail D-CURSOR-STALL-CONTROL "the main loop never took the stall request"
+pemu move mouse -4 -3 10 20
+# Long enough for anything that still moves the plane to have done so.
+sleep 0.5
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-stall-kernel-during.txt" >/dev/null
+if grep -qxF "$STALL_END" "$PLANE_LOG"; then
+    fail D-CURSOR-STALL-CONTROL "the measurement missed the stall window: the main loop was running again before the kernel's plane was read"
+fi
+kernel_planes="$(sudo python3 "$ROOT/scripts/lib/drm_cursor_plane.py" "$CARD" "$ARTIFACTS/cursor-stall-kernel-during.txt" 2>&1)" ||
+    fail D-CURSOR-STALL-CONTROL "$kernel_planes"
+printf '%s' "$kernel_planes" | jq -e "any(.[]; .fb != 0 and .crtc != null and .position == [$stall_x, $stall_y])" >/dev/null ||
+    fail D-CURSOR-STALL-CONTROL "the plane left $stall_x,$stall_y while the main loop stalled: $kernel_planes. If the cursor now moves off the main loop, replace this control with D-CURSOR-STALL"
+stall_logged "$STALL_END" 10 || fail D-CURSOR-STALL-CONTROL "the main loop never came back from the stall"
+plane_at $((MODE_W - 481)) $((MODE_H - 431))
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-stall-kernel-after.txt" >/dev/null
+[ $((stall_x - plane_x)) = 40 ] && [ $((stall_y - plane_y)) = 30 ] ||
+    fail D-CURSOR-STALL-CONTROL "40,30 px of motion during the stall moved the kernel's plane from $stall_x,$stall_y to $plane_x,$plane_y"
+pass D-CURSOR-STALL-CONTROL "control only, the cursor still freezes while the main loop stalls: the kernel's plane stayed at $stall_x,$stall_y through 40,30 px of motion injected during a 3000 ms stall, and reached $plane_x,$plane_y after it with no motion lost"
 exec 7>&-
 wait "$POINTER_EMU_PID" 2>/dev/null || true
 POINTER_EMU_PID=""
@@ -1925,6 +1976,168 @@ kill -TERM "$COMP_PID"
 wait "$COMP_PID" || true
 COMP_PID=""
 if grep -q panicked "$TABLET_LOG"; then fail D-NOPANIC "panic in the tablet session"; fi
+
+# D-GPU-RESET-LOCK (#1639, ADR 0011): the injected reset again, met by a
+# locked session over a mapped fullscreen window of one known colour, on the
+# tablet session's private bus. The scanout is sampled with kmsgrab: the
+# window's colour must be there before the lock and in no sample after it.
+LOG="$ARTIFACTS/compositor-gpu-reset-lock.log"
+CSTATE="$ARTIFACTS/compositor-state-gpu-reset-lock.json"
+reset_lock_started=$(date +%s)
+env -u DISPLAY -u WAYLAND_DISPLAY \
+    XDG_RUNTIME_DIR="$RUNTIME" \
+    XDG_STATE_HOME="$ARTIFACTS/state" XDG_DATA_HOME="$ARTIFACTS/data" \
+    LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
+    TUNA_PROOF_INJECT_GPU_RESET=40 \
+    "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-reset-lock \
+    --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$LOG" 2>&1 &
+COMP_PID=$!
+state '.layers | any(.namespace == "tuna-panel")' 30 ||
+    fail D-GPU-RESET-LOCK "the GTK shell never mapped its panel"
+env -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-reset-lock \
+    "$ROOT/target/debug/examples/tuna-color-pixel-client" >"$ARTIFACTS/gpu-reset-lock-client.txt" \
+    2>"$ARTIFACTS/gpu-reset-lock-client.stderr" &
+COLOR_PID=$!
+end=$(($(date +%s) + 15))
+until grep -q '^READY' "$ARTIFACTS/gpu-reset-lock-client.txt"; do
+    kill -0 "$COLOR_PID" 2>/dev/null || fail D-GPU-RESET-LOCK "colour client exited (see gpu-reset-lock-client.stderr)"
+    [ "$(date +%s)" -le "$end" ] || fail D-GPU-RESET-LOCK "colour client never presented"
+    sleep 0.2
+done
+secret_rgb="$(sed -n 's/^READY [0-9]* [0-9]* [0-9]* \([0-9]* [0-9]* [0-9]*\)$/\1/p' \
+    "$ARTIFACTS/gpu-reset-lock-client.txt" | head -1)"
+[ -n "$secret_rgb" ] || fail D-GPU-RESET-LOCK "colour client printed no complete READY line"
+# grab_centre: the scanned-out centre pixel in centre_rgb; fails without one
+# (kmsgrab has no frame while the CRTC is off).
+grab_centre() {
+    centre_rgb="$(grab -vf 'hwdownload,format=bgra,crop=1:1:iw/2:ih/2,format=rgb24' -f rawvideo - |
+        od -An -tu1 | tr -s ' \n' ' ' | sed 's/^ //;s/ $//')"
+    [ -n "$centre_rgb" ]
+}
+# The grabbed centre is the client's colour within 2 per channel.
+centre_is_secret() {
+    awk -v want="$secret_rgb" -v got="$centre_rgb" 'BEGIN {
+        split(want, w, " "); split(got, g, " ")
+        for (i = 1; i <= 3; i++) { d = w[i] - g[i]; if (d > 2 || d < -2) exit 1 }
+    }'
+}
+# One sample of the locked scanout; a failed grab is skipped, not counted.
+locked_samples=0
+sample_locked() {
+    grab_centre || return 0
+    if centre_is_secret; then
+        fail D-GPU-RESET-LOCK "the locked session scanned out the window's colour $centre_rgb $1"
+    fi
+    locked_samples=$((locked_samples + 1))
+}
+# Positive control: unlocked, the samples do see the window.
+end=$(($(date +%s) + 10))
+until grab_centre && centre_is_secret; do
+    [ "$(date +%s)" -le "$end" ] ||
+        fail D-GPU-RESET-LOCK "before the lock the centre pixel was '$centre_rgb', not the window's $secret_rgb"
+    sleep 0.2
+done
+
+# After the compositor and the client, so neither holds the pipe open.
+POINTER_EMU_OUT="$ARTIFACTS/gpu-reset-lock-emulator.log"
+start_pointer_emulator "$ARTIFACTS/gpu-reset-lock-emulator.fifo"
+pemu add mouse
+state 'any(.input_devices[]?; .name == "Tuna D-POINTER Mouse")' 15 ||
+    fail D-GPU-RESET-LOCK "the emulated mouse did not arrive"
+# The shell takes the name after it maps its panel.
+end=$(($(date +%s) + 10))
+until gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.Lock >/dev/null 2>&1; do
+    [ "$(date +%s)" -le "$end" ] || fail D-GPU-RESET-LOCK "could not lock"
+    sleep 0.2
+done
+state '.locked' || fail D-GPU-RESET-LOCK "the session did not lock"
+end=$(($(date +%s) + 10))
+until grab_centre && ! centre_is_secret; do
+    [ "$(date +%s)" -le "$end" ] || fail D-GPU-RESET-LOCK "the lock screen never covered the window"
+    sleep 0.2
+done
+# A manual lock fades to black once its curtain has landed, which would hide
+# a leaked window as well as the lock screen. Input lights it off again
+# (screenShield.js _onUserBecameActive). The pointer ends in the bottom-right
+# corner, outside everything sampled below.
+state '.transitions.manual_fade.phase == "lit"' ||
+    fail D-GPU-RESET-LOCK "the manual lock's fade never ended: $(jq -c .transitions.manual_fade "$CSTATE")"
+pemu move mouse 5000 5000 2 20
+state '.transitions.manual_fade.phase == "off" and .transitions.manual_fade.value == 0' ||
+    fail D-GPU-RESET-LOCK "input did not light the lock screen again: $(jq -c .transitions.manual_fade "$CSTATE")"
+if grep -q "$RESET_RECOVERED" "$LOG"; then
+    fail D-GPU-RESET-LOCK "the reset was recovered before the lock screen was up; the proof would not cover a locked session"
+fi
+
+# The status is read only after a submitted frame, and a still lock screen
+# submits none: once the reset is due, blanking and relighting repaints.
+# relight: a PowerSaveMode 3 then 0 cycle; blank_frames is the counter while off.
+relight() {
+    power_save_set 3 || fail D-GPU-RESET-LOCK "PowerSaveMode 3 refused"
+    state '.power_save_mode == 3' || fail D-GPU-RESET-LOCK "the compositor did not apply PowerSaveMode 3"
+    blank_frames=$(jq -er '.rendered_frames' "$CSTATE")
+    power_save_set 0 || fail D-GPU-RESET-LOCK "PowerSaveMode 0 refused"
+}
+relight_at=$((reset_lock_started + 41))
+reset_deadline=$((relight_at + 20)) # state() uses $end
+until grep -q "$RESET_RECOVERED" "$LOG"; do
+    kill -0 "$COMP_PID" 2>/dev/null || fail D-GPU-RESET-LOCK "compositor exited before GPU reset recovery"
+    now=$(date +%s)
+    [ "$now" -le "$reset_deadline" ] || fail D-GPU-RESET-LOCK "the injected GPU reset was not recovered within 20 s of falling due"
+    # Again every 5 s: the reset's clock starts a little after ours.
+    if [ "$now" -ge "$relight_at" ]; then
+        relight
+        relight_at=$((now + 5))
+    fi
+    sample_locked "before the recovery was logged"
+    sleep 0.1
+done
+# Only samples after the recovery count towards the minimum: some at once,
+# some after one more full repaint.
+locked_samples=0
+for _ in 1 2 3 4 5; do sample_locked "right after the recovery"; done
+relight
+state ".power_save_mode == 0 and .rendered_frames > $blank_frames" ||
+    fail D-GPU-RESET-LOCK "no frame was rendered after the recovery"
+end=$(($(date +%s) + 10))
+relit_samples=$((locked_samples + 3))
+until [ "$locked_samples" -ge 5 ] && [ "$locked_samples" -ge "$relit_samples" ]; do
+    [ "$(date +%s)" -le "$end" ] ||
+        fail D-GPU-RESET-LOCK "only $locked_samples scanout samples after the recovery (see kmsgrab.log)"
+    sample_locked "after the recovery and a repaint"
+    sleep 0.1
+done
+# The lock screen itself is drawn again, not only its plain background. The
+# middle half of the screen has its clock and leaves out the pointer.
+end=$(($(date +%s) + 5))
+until grab -vf 'hwdownload,format=bgra,crop=iw/2:ih:iw/4:0,format=rgb24' -f rawvideo - |
+    python3 -c 'import sys
+data = sys.stdin.buffer.read()
+sys.exit(not data or data == data[:3] * (len(data) // 3))'; do
+    [ "$(date +%s)" -le "$end" ] ||
+        fail D-GPU-RESET-LOCK "the lock screen was not drawn again: the scanout is one uniform colour"
+    sleep 0.2
+done
+grab -vf 'hwdownload,format=bgra' "$ARTIFACTS/gpu-reset-lock.png" ||
+    fail D-GPU-RESET-LOCK "kmsgrab failed (see kmsgrab.log)"
+sudo chown "$(id -u):$(id -g)" "$ARTIFACTS/gpu-reset-lock.png"
+[ "$(grep -c "$RESET_RECOVERED" "$LOG")" -eq 1 ] ||
+    fail D-GPU-RESET-LOCK "expected exactly one recovered line"
+state '.locked' 1 || fail D-GPU-RESET-LOCK "the session did not stay locked"
+kill -0 "$COLOR_PID" 2>/dev/null || fail D-GPU-RESET-LOCK "the colour client did not survive the reset"
+kill -0 "$COMP_PID" 2>/dev/null || fail D-GPU-RESET-LOCK "compositor exited after recovery"
+exec 7>&-
+wait "$POINTER_EMU_PID" 2>/dev/null || true
+POINTER_EMU_PID=""
+kill "$COLOR_PID" 2>/dev/null || true
+wait "$COLOR_PID" 2>/dev/null || true
+COLOR_PID=""
+kill -TERM "$COMP_PID"
+wait "$COMP_PID" || true
+COMP_PID=""
+if grep -q panicked "$LOG"; then fail D-GPU-RESET-LOCK "panic in the locked GPU-reset session"; fi
+pass D-GPU-RESET-LOCK "injected Innocent reset recovered while locked; the session stayed locked, repainted its lock screen, and none of $locked_samples sampled scanout frames after the recovery (samples, not every frame) had the window's colour $secret_rgb, seen before the lock"
 
 # Touchscreens and panel orientation (P-DS-04, #345), emulated per ADR
 # 0008: a uinput touchscreen and tablet-mode switch, a mock

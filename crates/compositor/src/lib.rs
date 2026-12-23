@@ -85,6 +85,7 @@ pub mod a11y_keyboard;
 mod a11y_shadow;
 pub mod animation;
 pub mod animation_clock;
+pub mod animation_settings;
 pub mod app_restore;
 mod auth_owner;
 mod background_blur;
@@ -2111,6 +2112,11 @@ impl State {
 }
 
 impl TestCompositor {
+    /// How many live surfaces colour management tracks.
+    pub fn tracked_color_surfaces(&self) -> usize {
+        self.state.protocols.color.tracked_surfaces().count()
+    }
+
     /// Create the display and advertise compositor, shm, xdg-shell,
     /// layer-shell, and the data-device manager.
     pub fn new() -> Self {

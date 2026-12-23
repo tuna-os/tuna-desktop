@@ -6,7 +6,7 @@ overview mode compares only the known five-character fixture query in scratch
 memory; no buffer is retained. The explicit end-session mode adds the power
 menu and end-session dialog controls. Personalized Log Out labels are compared
 with AccountsService in scratch memory and canonicalized before recording; no
-user name is retained. The separate notification-banner mode names only the
+user name is retained but the second fixture account's two fixed ones. The separate notification-banner mode names only the
 fixed Notifications frame and its Close control, never banner content.
 Native QMP input performs every action.
 The explicit notification-banner-fixture mode additionally compares only the
@@ -28,6 +28,9 @@ PUBLIC_ROLES = {"entry", "text", "push button", "slider", "frame"}
 # Log Out using AccountsService; accept only that account's exact name and
 # canonicalize it to the generic vocabulary so receipts contain no user data.
 END_SESSION_LABELS = {"Suspend", "Restart…", "Power Off…", "Log Out…", "Cancel", "Restart", "Power Off", "Log Out"}
+# The rows tuna-vm-lifecycle's end-session-other-user fixture gives Restart…
+# (OTHER_USER_NAMES there). Any other user's name stays out of the receipts.
+OTHER_USER_LABELS = {"Tuna Other Proof (console)", "Tuna Other Live (console)"}
 COUNTDOWN = re.compile(r"(?:The system will (?:restart|power off)|You will be logged out) "
                        r"automatically in [0-9]{1,2} seconds?")
 
@@ -77,6 +80,8 @@ def public_node(name, role, showing, focused, active, end_session=False, logout_
             name = "Log Out"
         elif logout is not None:
             name = f"You will be logged out automatically in {logout[1]} {logout[2]}"
+        elif name in OTHER_USER_LABELS:
+            pass
         elif COUNTDOWN.fullmatch(name) is None or name.startswith("You will be logged out"):
             return None
     elif role not in PUBLIC_ROLES or (name not in PUBLIC_LABELS

@@ -6,7 +6,10 @@ name: gnome-reference-capture
 # artifact (read-only token; no release is written). close-dialog takes the
 # "not responding" dialog in GNOME 51 and in Tuna Desktop on one runner for
 # P-WM-11 (#1035), compares the frames and uploads both as the
-# gnome51-close-dialog artifact.
+# gnome51-close-dialog artifact. pointer-a11y takes GNOME 51's hover-click pie
+# timer and click-type chooser for P-A11Y-07 (#1203), prints the distilled
+# reference in the job log and uploads it with its frames as the
+# gnome51-pointer-a11y artifact.
 on:
   workflow_dispatch:
     inputs:
@@ -16,6 +19,7 @@ on:
         options:
           - overview-motion
           - close-dialog
+          - pointer-a11y
         default: overview-motion
   # No `pull_request` or `schedule` trigger: the capture is not a check of
   # the pull request (scripts/ci-select-workflows).
@@ -75,6 +79,26 @@ jobs:
         with:
           name: gnome51-overview-motion
           path: ${{ runner.temp }}/overview-motion/
+          retention-days: 90
+      - name: Capture the GNOME 51 pie timer and click-type chooser
+        if: inputs.mode == 'pointer-a11y'
+        env:
+          OUT: ${{ runner.temp }}/pointer-a11y
+        run: |
+          status=0
+          PODMAN='sudo -n podman' scripts/tuna-gnome-reference --pointer-a11y --out "$OUT" || status=$?
+          sudo chown -R "$(id -u):$(id -g)" "$OUT"
+          exit "$status"
+      - name: Validate the pointer accessibility capture and print its reference
+        if: inputs.mode == 'pointer-a11y'
+        env:
+          OUT: ${{ runner.temp }}/pointer-a11y
+        run: scripts/tuna-pointer-a11y-reference --capture "$OUT" --out "$OUT/pointer-a11y-reference.json"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && inputs.mode == 'pointer-a11y'
+        with:
+          name: gnome51-pointer-a11y
+          path: ${{ runner.temp }}/pointer-a11y/
           retention-days: 90
       # close-dialog: both sides of the pair, on this runner.
       - name: Capture the GNOME 51 close dialog

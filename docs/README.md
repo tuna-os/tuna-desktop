@@ -102,6 +102,8 @@ and plans under `.spektacular/` are historical records, not current state
   changes update `crates/compositor/tests/protocols.rs` too.
 - [portal-service-integration.md](portal-service-integration.md) — adding or
   changing a D-Bus interface or portal backend.
+- [notifications.md](notifications.md) — the body markup, sizes and counts
+  a notification may use.
 - [extensions.md](extensions.md) — the current Rhai script host and the
   planned extension architecture.
 - [extension-ports.md](extension-ports.md) — where each of Dakota's GNOME
@@ -306,6 +308,8 @@ format. Architecture decisions are recorded there, not in other documents.
   the compositor's main loop. Accepted.
 - [0016](adr/0016-scroll-mode-vertical-workspaces.md) — scroll mode stacks
   workspaces vertically, as niri does. Proposed.
+- [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
+  Files through a Drive v3 gvfs backend. Accepted, not implemented.
 
 Design proposals, not yet decisions:
 
@@ -347,6 +351,11 @@ Design proposals, not yet decisions:
   attended help over p2panda: invitations, verified identity, consent on
   the existing portal path, and the relay and unattended-access decisions
   it leaves open (#1825). Proposed.
+- [design/extensions-marketplace.md](design/extensions-marketplace.md) —
+  finding, installing and updating Tuna extensions from a signed
+  catalogue: verification, permission prompts, revocation and the
+  untrusted-code threat model (#1574). Proposed; waits for spek 005
+  (its other prerequisite, #1573, is met).
 
 ## Releases
 

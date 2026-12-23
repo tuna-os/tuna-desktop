@@ -418,16 +418,27 @@ pub fn renderer_main_device(
     std::fs::metadata(path).ok().map(|meta| meta.rdev())
 }
 
-/// A check that imports the buffer as an EGL image on `renderer`'s display
-/// and drops the image again. It needs no current context, so it can answer
-/// while the request is dispatched, before any later reply.
+/// Whether the kernel's dma-buf filesystem backs `fd` (`DMA_BUF_MAGIC` in
+/// linux/magic.h).
+fn is_dmabuf_fd(fd: std::os::fd::BorrowedFd<'_>) -> bool {
+    rustix::fs::fstatfs(fd).is_ok_and(|stat| stat.f_type == 0x444d_4142)
+}
+
+/// A check that every plane is a dma-buf, then imports the buffer as an EGL
+/// image on `renderer`'s display and drops the image again. Mesa's software
+/// EGL also imports a regular file, so EGL alone does not refuse one. It
+/// needs no current context, so it can answer while the request is
+/// dispatched, before any later reply.
 pub fn renderer_import_check(
     renderer: &smithay::backend::renderer::gles::GlesRenderer,
 ) -> DmabufImportCheck {
     use smithay::backend::egl::ffi;
     let display = renderer.egl_context().display().clone();
-    Box::new(
-        move |dmabuf| match display.create_image_from_dmabuf(dmabuf) {
+    Box::new(move |dmabuf| {
+        if !dmabuf.handles().all(is_dmabuf_fd) {
+            return false;
+        }
+        match display.create_image_from_dmabuf(dmabuf) {
             Ok(image) => {
                 // SAFETY: the image was just created on this display, which the
                 // closure keeps alive, and nothing else holds it.
@@ -435,8 +446,8 @@ pub fn renderer_import_check(
                 true
             }
             Err(_) => false,
-        },
-    )
+        }
+    })
 }
 
 impl State {

@@ -181,7 +181,7 @@ impl WindowManager {
     /// `meta_window_x11_client_message`).
     #[cfg(feature = "xwayland")]
     pub(super) fn x11_demands_attention_request(&mut self, xid: u32, demands: bool) {
-        let Some(id) = self.x11_index.get(&xid).copied() else {
+        let Some(id) = self.x11.id_of(xid) else {
             return;
         };
         if demands {
@@ -201,7 +201,7 @@ impl WindowManager {
     /// the same process, and demands attention otherwise.
     #[cfg(feature = "xwayland")]
     pub(super) fn x11_activate_request(&mut self, state: &mut State, xid: u32, source: u32) {
-        let Some(id) = self.x11_index.get(&xid).copied() else {
+        let Some(id) = self.x11.id_of(xid) else {
             return;
         };
         if self.x11_may_activate(id, source) {
@@ -227,5 +227,117 @@ impl WindowManager {
             _ => None,
         };
         pid(id).is_some() && pid(id) == pid(focused)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface as ServerSurface;
+    use smithay::utils::SERIAL_COUNTER;
+    use wayland_client::{
+        protocol::{
+            wl_compositor::WlCompositor,
+            wl_registry::{self, WlRegistry},
+            wl_surface::WlSurface,
+        },
+        Connection, Dispatch, Proxy, QueueHandle,
+    };
+
+    use crate::{windows::FocusRing, TestCompositor};
+
+    /// A client that only makes a surface.
+    #[derive(Default)]
+    struct Client {
+        compositor: Option<WlCompositor>,
+    }
+
+    impl Dispatch<WlRegistry, ()> for Client {
+        fn event(
+            client: &mut Self,
+            registry: &WlRegistry,
+            event: wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            qh: &QueueHandle<Self>,
+        ) {
+            if let wl_registry::Event::Global {
+                name, interface, ..
+            } = event
+            {
+                if interface == "wl_compositor" {
+                    client.compositor = Some(registry.bind(name, 4, qh, ()));
+                }
+            }
+        }
+    }
+    wayland_client::delegate_noop!(Client: WlCompositor);
+    wayland_client::delegate_noop!(Client: ignore WlSurface);
+
+    /// #2027: `focus-ring-urgent-color` while the focused window is
+    /// `urgent` or demands attention, each on its own, whoever holds the
+    /// keyboard; the colour before it once the flag clears.
+    #[test]
+    fn focus_ring_is_urgent_while_the_focused_window_asks_for_attention() {
+        const ACTIVE: Option<[f32; 3]> = Some([1.0, 0.0, 0.0]);
+        const INACTIVE: Option<[f32; 3]> = Some([0.0, 1.0, 0.0]);
+        const URGENT: Option<[f32; 3]> = Some([0.0, 0.0, 1.0]);
+
+        let mut comp = TestCompositor::new();
+        let mut manager = comp.window_manager();
+        manager.set_focus_ring(FocusRing::from_keys(4, "#ff0000", "#00ff00", "#0000ff"));
+        let workspace = manager.model.active_workspace();
+        let focused = manager.model.insert("focused", None, workspace);
+        let other = manager.model.insert("other", None, workspace);
+        assert!(manager.model.set_focused(Some(focused)));
+
+        // The surface a shell menu would take the keyboard with.
+        let (stream, server) = UnixStream::pair().unwrap();
+        let server = comp.add_client(server);
+        let conn = Connection::from_socket(stream).unwrap();
+        let mut queue = conn.new_event_queue::<Client>();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        conn.flush().unwrap();
+        comp.pump();
+        queue.prepare_read().unwrap().read().unwrap();
+        let mut client = Client::default();
+        queue.dispatch_pending(&mut client).unwrap();
+        let menu = client.compositor.unwrap().create_surface(&qh, ());
+        conn.flush().unwrap();
+        comp.pump();
+        let menu: ServerSurface = server
+            .object_from_protocol_id(&comp.display.handle(), menu.id().protocol_id())
+            .unwrap();
+
+        for (keyboard, calm) in [(None, ACTIVE), (Some(menu), INACTIVE)] {
+            let seat = comp.state.seat.get_keyboard().unwrap();
+            seat.set_focus(&mut comp.state, keyboard, SERIAL_COUNTER.next_serial());
+            assert_eq!(manager.focus_ring_color(&comp.state), calm);
+
+            manager.attention.urgent.insert(focused);
+            assert_eq!(manager.focus_ring_color(&comp.state), URGENT);
+            manager.attention.urgent.remove(&focused);
+            assert_eq!(manager.focus_ring_color(&comp.state), calm);
+
+            manager.attention.demands.insert(focused);
+            assert_eq!(manager.focus_ring_color(&comp.state), URGENT);
+            manager.unset_demands_attention(focused);
+            assert_eq!(manager.focus_ring_color(&comp.state), calm);
+
+            // Another window's flags leave the ring alone.
+            manager.attention.urgent.insert(other);
+            manager.attention.demands.insert(other);
+            assert_eq!(manager.focus_ring_color(&comp.state), calm);
+
+            // Until strip navigation selects it and the ring moves there.
+            manager.strip_preview = vec![other];
+            assert_eq!(manager.strip_selected(), Some(other));
+            assert_eq!(manager.focus_ring_color(&comp.state), URGENT);
+            manager.forget_attention(other);
+            assert_eq!(manager.focus_ring_color(&comp.state), calm);
+            manager.strip_preview.clear();
+        }
     }
 }

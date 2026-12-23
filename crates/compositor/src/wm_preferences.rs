@@ -14,6 +14,7 @@
 //! and the consumer on GNOME 51's defaults ([`FocusPolicy::default`]).
 //!
 //! [`FocusPolicy::default`]: crate::focus_policy::FocusPolicy
+use crate::animation_settings::AnimationKeys;
 use crate::focus_policy::{RawFocusSettings, MUTTER_SCHEMA, WM_SCHEMA};
 use crate::night_light::ReadError;
 use crate::night_light_settings::CacheStatus;
@@ -61,8 +62,17 @@ const KEY_STRUT_TOP: &str = "strut-top";
 const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_FOCUS_RING_WIDTH: &str = "focus-ring-width";
+const KEY_FOCUS_RING_ACTIVE_COLOR: &str = "focus-ring-active-color";
+const KEY_FOCUS_RING_INACTIVE_COLOR: &str = "focus-ring-inactive-color";
+const KEY_FOCUS_RING_URGENT_COLOR: &str = "focus-ring-urgent-color";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
+const KEY_ANIMATION_TIME: &str = "animation-time";
+const KEY_WORKSPACE_SWITCH_ANIMATION: &str = "workspace-switch-animation";
+const KEY_VIEW_MOVEMENT_ANIMATION: &str = "view-movement-animation";
+const KEY_WINDOW_MOVEMENT_ANIMATION: &str = "window-movement-animation";
+const KEY_WINDOW_RESIZE_ANIMATION: &str = "window-resize-animation";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`).
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
 /// Where a window Mosaic has no room for goes (#2177).
@@ -123,11 +133,32 @@ pub(crate) struct RawLayout {
     pub(crate) previous: LayoutMode,
 }
 
+/// `org.tuna.shell.strip focus-ring-*` as read.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RawFocusRing {
+    /// `focus-ring-width`.
+    pub(crate) width: i32,
+    /// `focus-ring-active-color`, unparsed.
+    pub(crate) active: String,
+    /// `focus-ring-inactive-color`, unparsed.
+    pub(crate) inactive: String,
+    /// `focus-ring-urgent-color`, unparsed.
+    pub(crate) urgent: String,
+}
+
+impl From<&RawFocusRing> for crate::windows::FocusRing {
+    fn from(raw: &RawFocusRing) -> Self {
+        Self::from_keys(raw.width, &raw.active, &raw.inactive, &raw.urgent)
+    }
+}
+
 /// `org.tuna.shell.strip` as read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RawStripSettings {
     /// `focus-indicator`'s nick.
     pub(crate) focus_indicator: String,
+    /// The `focus-ring-*` keys; `None` when the schema lacks them.
+    pub(crate) focus_ring: Option<RawFocusRing>,
     /// `touchpad-swipe`'s nick; `None` when the schema lacks the key.
     pub(crate) touchpad_swipe: Option<String>,
     /// `strip-swipe-fingers`' nick; `None` when the schema lacks the key.
@@ -148,6 +179,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) default_column_width: Option<f64>,
     /// `focus-follows-mouse-max-scroll`; `None` when the schema lacks it.
     pub(crate) focus_follows_mouse_max_scroll: Option<f64>,
+    /// The animation keys; `None` when the schema lacks any of them.
+    pub(crate) animations: Option<AnimationKeys>,
 }
 
 #[derive(Clone, Copy)]
@@ -576,6 +609,8 @@ struct GioReader {
     layout: Option<gio::Settings>,
     /// `org.tuna.shell.strip`, when installed with `focus-indicator`.
     strip: Option<gio::Settings>,
+    /// Whether `strip` has the `focus-ring-*` keys (an integer, strings).
+    focus_ring: bool,
     /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
     touchpad_swipe: bool,
     /// Whether `strip` has `strip-swipe-fingers` (an enum).
@@ -596,6 +631,8 @@ struct GioReader {
     strip_default_width: bool,
     /// Whether `strip` has `focus-follows-mouse-max-scroll` (a double).
     strip_hover_max_scroll: bool,
+    /// Whether `strip` has every animation key (added together, #2025).
+    strip_animations: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `overflow`.
@@ -737,6 +774,18 @@ impl GioReader {
         self.strip = strip
             .filter(|schema| schema_matches(schema, &[(KEY_FOCUS_INDICATOR, "s")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
+        self.focus_ring = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_FOCUS_RING_WIDTH, "i"),
+                        (KEY_FOCUS_RING_ACTIVE_COLOR, "s"),
+                        (KEY_FOCUS_RING_INACTIVE_COLOR, "s"),
+                        (KEY_FOCUS_RING_URGENT_COLOR, "s"),
+                    ],
+                )
+            });
         self.touchpad_swipe = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_TOUCHPAD_SWIPE, "s")]));
         self.strip_swipe_fingers = self.strip.is_some()
@@ -773,6 +822,19 @@ impl GioReader {
         self.strip_hover_max_scroll = self.strip.is_some()
             && strip.is_some_and(|schema| {
                 schema_matches(schema, &[(KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "d")])
+            });
+        self.strip_animations = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_ANIMATION_TIME, "d"),
+                        (KEY_WORKSPACE_SWITCH_ANIMATION, "s"),
+                        (KEY_VIEW_MOVEMENT_ANIMATION, "s"),
+                        (KEY_WINDOW_MOVEMENT_ANIMATION, "s"),
+                        (KEY_WINDOW_RESIZE_ANIMATION, "s"),
+                    ],
+                )
             });
         self.a11y = a11y
             .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
@@ -816,6 +878,7 @@ impl GioReader {
             wayland,
             layout: None,
             strip: None,
+            focus_ring: false,
             touchpad_swipe: false,
             strip_swipe_fingers: false,
             open_position: false,
@@ -826,6 +889,7 @@ impl GioReader {
             strip_insert_hint: false,
             strip_default_width: false,
             strip_hover_max_scroll: false,
+            strip_animations: false,
             a11y: None,
             mosaic: None,
             launcher: None,
@@ -952,6 +1016,20 @@ impl NativeReader for GioReader {
                     .value(KEY_FOCUS_INDICATOR)
                     .get::<String>()
                     .ok_or_else(error)?,
+                focus_ring: if self.focus_ring {
+                    let color = |key| strip.value(key).get::<String>().ok_or_else(error);
+                    Some(RawFocusRing {
+                        width: strip
+                            .value(KEY_FOCUS_RING_WIDTH)
+                            .get::<i32>()
+                            .ok_or_else(error)?,
+                        active: color(KEY_FOCUS_RING_ACTIVE_COLOR)?,
+                        inactive: color(KEY_FOCUS_RING_INACTIVE_COLOR)?,
+                        urgent: color(KEY_FOCUS_RING_URGENT_COLOR)?,
+                    })
+                } else {
+                    None
+                },
                 touchpad_swipe: if self.touchpad_swipe {
                     Some(
                         strip
@@ -1040,6 +1118,21 @@ impl NativeReader for GioReader {
                             .get::<f64>()
                             .ok_or_else(error)?,
                     )
+                } else {
+                    None
+                },
+                animations: if self.strip_animations {
+                    let text = |key| strip.value(key).get::<String>().ok_or_else(error);
+                    Some(AnimationKeys {
+                        time: strip
+                            .value(KEY_ANIMATION_TIME)
+                            .get::<f64>()
+                            .ok_or_else(error)?,
+                        workspace_switch: text(KEY_WORKSPACE_SWITCH_ANIMATION)?,
+                        view_movement: text(KEY_VIEW_MOVEMENT_ANIMATION)?,
+                        window_movement: text(KEY_WINDOW_MOVEMENT_ANIMATION)?,
+                        window_resize: text(KEY_WINDOW_RESIZE_ANIMATION)?,
+                    })
                 } else {
                     None
                 },
@@ -1474,8 +1567,12 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 14] = [
+        const CHANGES: [(&str, &str); 23] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
+            (KEY_FOCUS_RING_WIDTH, "8"),
+            (KEY_FOCUS_RING_ACTIVE_COLOR, "'#ff0000'"),
+            (KEY_FOCUS_RING_INACTIVE_COLOR, "'#00ff00'"),
+            (KEY_FOCUS_RING_URGENT_COLOR, "'#0000ff'"),
             (KEY_CENTER_FOCUSED_COLUMN, "'on-overflow'"),
             (KEY_STRIP_GAPS, "24"),
             (KEY_STRUT_LEFT, "40"),
@@ -1489,6 +1586,11 @@ mod tests {
             (KEY_OPEN_WINDOW_POSITION, "'left'"),
             (KEY_TOUCHPAD_SWIPE, "'gnome'"),
             (KEY_STRIP_SWIPE_FINGERS, "'four'"),
+            (KEY_ANIMATION_TIME, "0.1"),
+            (KEY_WORKSPACE_SWITCH_ANIMATION, "'spring'"),
+            (KEY_VIEW_MOVEMENT_ANIMATION, "'off'"),
+            (KEY_WINDOW_MOVEMENT_ANIMATION, "'off'"),
+            (KEY_WINDOW_RESIZE_ANIMATION, "'off'"),
         ];
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -1536,9 +1638,22 @@ mod tests {
             assert_ne!(after, before, "{key} was re-read but not picked up");
             before = after;
         }
+        let last = before.unwrap();
+        // Each part of the ring reads its own key.
+        assert_eq!(
+            last.focus_ring
+                .as_ref()
+                .map(crate::windows::FocusRing::from),
+            Some(crate::windows::FocusRing {
+                width: 8,
+                active: [1.0, 0.0, 0.0],
+                inactive: [0.0, 1.0, 0.0],
+                urgent: [0.0, 0.0, 1.0],
+            })
+        );
         // Each edge reads its own key.
         assert_eq!(
-            before.unwrap().struts,
+            last.struts,
             Some(crate::windows::StripStruts {
                 left: 40,
                 right: 24,

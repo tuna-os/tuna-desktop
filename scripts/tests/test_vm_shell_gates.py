@@ -17,6 +17,7 @@ or framebuffer qualification: the marlin-vm lane proves the gates.
 import ast
 import importlib.machinery
 import importlib.util
+import inspect
 import json
 import sys
 import tempfile
@@ -131,6 +132,20 @@ class Points(unittest.TestCase):
         grid = {"layers": [BAR, {"namespace": "tuna-shell-appgrid", "rect": [0, 120, 1280, 600]}]}
         tile = [{"name": "App", "role": "button", "toplevel": "App Grid", "extents": [100, 50, 96, 96]}]
         self.assertEqual(shell.node_point(tile, "App", grid, "App Grid"), (148, 218))
+
+    def test_a_banner_read_while_it_slides_in_is_clicked_as_one_control(self):
+        # marlin-vm run 51157699763: the title's x was read a frame after the banner's.
+        nodes = [{"name": "Sign in to Network", "role": "alert", "toplevel": "Notifications",
+                  "extents": [2, 9, 513, 102]},
+                 {"name": "Sign in to Network", "role": "label", "toplevel": "Notifications",
+                  "extents": [1, 47, 487, 19]}]
+        scene = {"layers": [{"namespace": "tuna-shell-banners", "rect": [380, 40, 521, 110]}]}
+        with self.assertRaises(shell.GateError):
+            shell.node_point(nodes, "Sign in to Network", scene, "Notifications")
+        self.assertEqual(shell.node_point(nodes, "Sign in to Network", scene, "Notifications", roles=("alert",)),
+                         (638, 100))
+        gate = inspect.getsource(shell.ShellGates.captive_portal)
+        self.assertIn('roles=("alert",)', gate)
 
     def test_ambiguous_missing_or_unplaceable_controls_are_refused(self):
         scene = {"layers": [BAR]}
@@ -306,6 +321,8 @@ def sound_case(present=True, peak=None, **changes):
     peak = (9000 if present else 0) if peak is None else peak
     return {"module": "present" if present else "absent", "backend": "wayland", "sink": SINK,
             "module_maps": [MODULE] if present else [], "shown": True, "streams": [],
+            "settings": {"gtk-enable-event-sounds": True, "gtk-enable-input-feedback-sounds": True,
+                         "gtk-sound-theme-name": "freedesktop"},
             "pcm": {"bytes": 384000, "expected_bytes": 384000, "sha256": "cd" * 32, "peak": peak, "rms": peak / 20},
             **changes}
 
@@ -317,6 +334,14 @@ class SoundFeedback(unittest.TestCase):
 
     def test_both_cases_good_pass(self):
         self.assertEqual(self.problems(), [])
+
+    def test_a_silent_module_reports_the_clients_settings_and_streams(self):
+        silent = sound_case(peak=0, streams=[{"id": 52}, {"id": 53}])
+        message, = self.problems(positive=silent)
+        self.assertTrue(message.startswith("with the module, the sink's monitor peaked at 0 (RMS 0.0), not a sound"))
+        self.assertIn(str(silent["settings"]), message)
+        self.assertIn("2 output streams seen", message)
+        self.assertIn("0 output streams seen", "; ".join(self.problems(positive=sound_case(peak=0))))
 
     def test_each_broken_observation_is_named(self):
         sink = sound_identity()["sink"]["sinks"][0]
@@ -923,6 +948,8 @@ class World:
             expanded = inside(self.pointer, self.BANNER) and "no-hover-expand" not in self.quirks
             for note in self.banners():
                 extents = (10, 10, 200, 20) if note["title"] == "Sign in to Network" else (0, 0, 20, 20)
+                # The banner is an alert named by its title.
+                add("Notifications", "alert", note["title"], extents=extents)
                 add("Notifications", "label", note["title"], extents=extents, focused=self.banner_focus)
                 if note.get("body"):
                     add("Notifications", "label", note["body"], extents=(10, 35, 200, 20))
@@ -1332,6 +1359,18 @@ class SoundGuest(unittest.TestCase):
                                                      if getattr(n, "name", None) == "sound_client"))
         for player in ("subprocess", "canberra-gtk-play", "os.system", "GSound", "Gst", "beep"):
             self.assertNotIn(player, client)
+
+    def test_the_client_lets_the_module_play_before_it_makes_the_dialog(self):
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        client = next(n for n in ast.parse(source).body if getattr(n, "name", None) == "sound_client")
+        calls = [n for n in ast.walk(client) if isinstance(n, ast.Call)]
+        dialog = next(n.lineno for n in calls if ast.unparse(n.func) == "Gtk.MessageDialog")
+        enabled = {n.args[0].value: n.lineno for n in calls if ast.unparse(n.func) == "settings.set_property"
+                   and ast.unparse(n.args[1]) == "True"}
+        for name in ("gtk-enable-event-sounds", "gtk-enable-input-feedback-sounds"):
+            with self.subTest(name):
+                self.assertIn(name, enabled)
+                self.assertLess(enabled[name], dialog)
 
 
 def panel_frame(world):

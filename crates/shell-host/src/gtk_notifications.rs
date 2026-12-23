@@ -156,7 +156,7 @@ pub fn sound(dict: &HashMap<String, OwnedVariant>) -> Sound {
 }
 
 /// Where `bytes` icons are written: `$XDG_RUNTIME_DIR/tuna-shell/notification-icons`.
-fn icon_dir() -> Option<PathBuf> {
+pub(crate) fn icon_dir() -> Option<PathBuf> {
     Some(
         crate::xdg::runtime_dir()?
             .join("tuna-shell")
@@ -188,11 +188,8 @@ fn bytes_icon_in(dir: Option<PathBuf>, bytes: &[u8]) -> Option<String> {
 }
 
 /// A serialized `GIcon` (`g_icon_serialize`) as the icon string the
-/// shell draws: a name, path or URI; empty for none.
-pub fn icon(serialized: &Variant<'_>) -> String {
-    icon_in(serialized, icon_dir())
-}
-
+/// shell draws: a name, path or URI; empty for none. `bytes` are written
+/// under `dir`.
 fn icon_in(serialized: &Variant<'_>, dir: Option<PathBuf>) -> String {
     match unwrap(serialized) {
         // `g_icon_new_for_string`: a path, a URI or an icon name.
@@ -209,6 +206,9 @@ fn icon_in(serialized: &Variant<'_>, dir: Option<PathBuf>) -> String {
                 ("themed", Variant::Str(name)) => name.as_str().to_owned(),
                 ("file", Variant::Str(uri)) => uri.as_str().to_owned(),
                 ("bytes", Variant::Array(bytes)) => {
+                    if bytes.len() > MAX_ICON_BYTES {
+                        return String::new();
+                    }
                     let bytes: Option<Vec<u8>> = bytes
                         .iter()
                         .map(|b| match b {
@@ -229,12 +229,14 @@ fn icon_in(serialized: &Variant<'_>, dir: Option<PathBuf>) -> String {
 }
 
 /// An action target, D-Bus encoded as a variant for the queue file.
+/// Targets larger than [`crate::notifications::MAX_NAME_BYTES`] are dropped.
 pub fn encode_target(target: &Variant<'_>) -> Option<Vec<u8>> {
     let ctxt = zbus::wire::serialized::Context::new(zbus::wire::LE, 0);
     let wrapped = Variant::Variant(Box::new(unwrap(target)));
-    zbus::wire::to_bytes(ctxt, &wrapped)
+    let bytes = zbus::wire::to_bytes(ctxt, &wrapped)
         .ok()
-        .map(|data| data.bytes().to_vec())
+        .map(|data| data.bytes().to_vec())?;
+    (bytes.len() <= crate::notifications::MAX_NAME_BYTES).then_some(bytes)
 }
 
 /// [`encode_target`] undone.
@@ -245,16 +247,19 @@ pub fn decode_target(bytes: &[u8]) -> Option<OwnedVariant> {
     unwrap(&target).try_to_owned().ok()
 }
 
-/// One `AddNotification` as the center files it.
-pub fn incoming(
+/// One `AddNotification` as the center files it, a `bytes` icon written
+/// under `icons`.
+fn incoming(
     app_id: &str,
     id: &str,
     app: &SourceApp,
     notification: &HashMap<String, OwnedVariant>,
+    icons: Option<PathBuf>,
 ) -> Incoming {
     let target = |dict: &HashMap<String, OwnedVariant>, key: &str| {
         value(dict, key).and_then(|v| encode_target(&v))
     };
+    let max_buttons = crate::notifications::MAX_ACTIONS.saturating_sub(1);
     // GNOME adds one action per button, labelled, in order.
     let mut actions = vec![NotificationAction {
         id: "default".to_owned(),
@@ -263,6 +268,9 @@ pub fn incoming(
     let mut buttons = Vec::new();
     if let Some(Variant::Array(list)) = value(notification, "buttons") {
         for button in list.iter() {
+            if buttons.len() >= max_buttons {
+                break;
+            }
             let Ok(button) = HashMap::<String, OwnedVariant>::try_from(unwrap(button)) else {
                 continue;
             };
@@ -270,6 +278,9 @@ pub fn incoming(
             else {
                 continue;
             };
+            if action.len() > crate::notifications::MAX_NAME_BYTES {
+                continue;
+            }
             actions.push(NotificationAction {
                 id: gtk_button_key(buttons.len()),
                 label,
@@ -280,11 +291,17 @@ pub fn incoming(
             });
         }
     }
+    let default_action = string(notification, "default-action")
+        .filter(|action| action.len() <= crate::notifications::MAX_NAME_BYTES);
+    let default_target = default_action
+        .as_ref()
+        .and_then(|_| target(notification, "default-action-target"));
     Incoming {
         app: app.name.clone(),
         icon: app.icon.clone().unwrap_or_default(),
         title: string(notification, "title").unwrap_or_default(),
         body: string(notification, "body").unwrap_or_default(),
+        markup: false,
         actions,
         urgency: urgency(notification),
         replaces_id: None,
@@ -292,13 +309,13 @@ pub fn incoming(
         sound: sound(notification),
         system_scope: false,
         image: value(notification, "icon")
-            .map(|v| icon(&v))
+            .map(|v| icon_in(&v, icons))
             .unwrap_or_default(),
         gtk: Some(GtkOrigin {
             app_id: app_id.to_owned(),
             id: id.to_owned(),
-            default_action: string(notification, "default-action"),
-            default_target: target(notification, "default-action-target"),
+            default_action,
+            default_target,
             buttons,
         }),
     }
@@ -502,12 +519,12 @@ impl GtkNotifications {
             let Some(app) = lookup(&app_id) else {
                 return false;
             };
-            let incoming = incoming(&app_id, &id, &app, &notification);
             if let Ok(mut center) = center.lock() {
-                if let Some(old) = center.gtk_notification(&app_id, &id) {
-                    center.remove(old);
-                }
-                center.deliver(incoming);
+                // Writes a `bytes` icon: under the lock, so no other notice
+                // that leaves meanwhile takes the file away.
+                let incoming = incoming(&app_id, &id, &app, &notification, center.icon_dir());
+                let old = center.gtk_notification(&app_id, &id);
+                center.supersede(old, incoming);
             }
             true
         };
@@ -607,14 +624,14 @@ mod tests {
             Variant::from("themed".to_owned()),
             Variant::Variant(Box::new(names)),
         ]);
-        assert_eq!(icon(&themed), "mail-unread-symbolic");
+        assert_eq!(icon_in(&themed, None), "mail-unread-symbolic");
         let file = st(vec![
             Variant::from("file".to_owned()),
             Variant::Variant(Box::new(Variant::from("file:///tmp/a.png".to_owned()))),
         ]);
-        assert_eq!(icon(&file), "file:///tmp/a.png");
+        assert_eq!(icon_in(&file, None), "file:///tmp/a.png");
         assert_eq!(
-            icon(&Variant::from("dialog-information".to_owned())),
+            icon_in(&Variant::from("dialog-information".to_owned()), None),
             "dialog-information"
         );
         let dir = std::env::temp_dir().join(format!("tuna-gtk-icons-{}", std::process::id()));
@@ -636,7 +653,7 @@ mod tests {
             Variant::from("file-descriptor".to_owned()),
             Variant::Variant(Box::new(Variant::U32(0))),
         ]);
-        assert_eq!(icon(&fd), "");
+        assert_eq!(icon_in(&fd, None), "");
     }
 
     #[test]
@@ -689,7 +706,7 @@ mod tests {
             name: "Notes".into(),
             icon: Some("org.example.Notes".into()),
         };
-        let incoming = incoming("org.example.Notes", "n1", &app, &n);
+        let incoming = incoming("org.example.Notes", "n1", &app, &n, None);
         assert_eq!(
             (incoming.title.as_str(), incoming.body.as_str()),
             ("New message", "Hi")
@@ -736,6 +753,103 @@ mod tests {
             ..GtkOrigin::default()
         };
         assert_eq!(activation(&bare, "default"), Some(GtkActivation::OpenApp));
+    }
+
+    #[test]
+    fn incoming_bounds_buttons_actions_and_targets() {
+        let button = |label: &str, action: &str, target: Option<Variant<'static>>| {
+            let mut b: HashMap<String, OwnedVariant> = HashMap::new();
+            b.insert("label".into(), owned_str(label));
+            b.insert("action".into(), owned_str(action));
+            if let Some(t) = target {
+                b.insert(
+                    "target".into(),
+                    Variant::Variant(Box::new(t)).try_to_owned().unwrap(),
+                );
+            }
+            Variant::from(b)
+        };
+        let huge = "t".repeat(crate::notifications::MAX_NAME_BYTES + 1);
+        let mut rows = vec![button("Drop", &huge, Some(Variant::U32(1)))];
+        for i in 0..crate::notifications::MAX_ACTIONS + 3 {
+            rows.push(button(
+                &format!("B{i}"),
+                &format!("app.b{i}"),
+                Some(Variant::from(huge.clone())),
+            ));
+        }
+        let n = dict(vec![
+            ("title", Variant::from("T".to_owned())),
+            ("buttons", Variant::Array(zbus::wire::Array::from(rows))),
+            ("default-action", Variant::from(huge.clone())),
+            ("default-action-target", Variant::from(huge)),
+        ]);
+        let app = SourceApp {
+            name: "Notes".into(),
+            icon: None,
+        };
+        let inc = incoming("org.example.Notes", "n1", &app, &n, None);
+        let origin = inc.gtk.expect("gtk origin");
+        assert_eq!(origin.default_action, None);
+        assert_eq!(origin.default_target, None);
+        assert_eq!(origin.buttons.len(), crate::notifications::MAX_ACTIONS - 1);
+        assert_eq!(origin.buttons[0].action, "app.b0");
+        assert_eq!(origin.buttons[0].target, None);
+    }
+
+    /// An app updates its notification by sending the same id again, most
+    /// often with the same picture: the file the update shows must stay.
+    #[test]
+    fn an_update_with_the_same_bytes_icon_keeps_its_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut center = NotificationCenter::new();
+        center.icon_dir_override = Some(dir.path().to_owned());
+        let daemon = GtkNotifications {
+            center: Arc::new(Mutex::new(center)),
+            on_change: None,
+            deliver_in: None,
+            lookup: Arc::new(|_: &str| {
+                Some(SourceApp {
+                    name: "Notes".into(),
+                    icon: None,
+                })
+            }),
+        };
+        let add = |id: &str, picture: &[u8]| {
+            let icon = st(vec![
+                Variant::from("bytes".to_owned()),
+                Variant::Variant(Box::new(Variant::from(picture.to_vec()))),
+            ]);
+            let n = dict(vec![
+                ("title", Variant::from("T".to_owned())),
+                ("icon", icon),
+            ]);
+            zbus::block_on(daemon.add_notification("org.example.Notes".into(), id.into(), n))
+                .expect("filed");
+            let center = daemon.center.lock().unwrap();
+            let newest = center.history().back().unwrap();
+            PathBuf::from(newest.image())
+        };
+        let files = || std::fs::read_dir(dir.path()).unwrap().count();
+
+        let first = add("n1", b"one");
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        for round in 0..3 {
+            assert_eq!(add("n1", b"one"), first);
+            assert!(first.exists(), "update {round} lost the icon file");
+        }
+        assert_eq!(daemon.center.lock().unwrap().history().len(), 1);
+
+        // An update with another picture drops the old file, unless another
+        // notification still shows it.
+        let second = add("n1", b"two");
+        assert!(second.exists() && !first.exists());
+        assert_eq!(add("n2", b"two"), second);
+        let third = add("n1", b"three");
+        assert!(second.exists() && third.exists());
+        daemon.remove_notification("org.example.Notes".into(), "n2".into());
+        daemon.remove_notification("org.example.Notes".into(), "n1".into());
+        assert_eq!(files(), 0, "no notification, no icon file");
     }
 
     #[test]

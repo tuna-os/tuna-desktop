@@ -606,6 +606,16 @@ impl ModalFade {
         );
     }
 
+    /// Hide at once. While the session is locked the compositor draws no
+    /// other window, so a fade would get no frames and never end.
+    pub fn hide_now(&self) {
+        self.player.stop();
+        self.hiding.set(false);
+        self.window.set_visible(false);
+        self.window.set_opacity(1.0);
+        self.window.set_can_target(true);
+    }
+
     /// Fade out, then hide. The dialog takes no more clicks meanwhile.
     pub fn hide(&self) {
         if !self.window.is_visible() || self.hiding.get() {

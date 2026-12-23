@@ -3,6 +3,7 @@
 
 Usage:
   scripts/ci-select-lanes [--event NAME] [--run-number N] [--size K] [--changed FILE|-] [--draft]
+                          [--core-apps-only]
 
 Prints `lanes=<JSON array>`, the marlin-vm legs as `vm_matrix=<JSON>`
 (VM_PRIMARY etc. below) and `core_apps=true|false` for $GITHUB_OUTPUT; the
@@ -24,7 +25,11 @@ its full gtk-shell job proves -- batched (#2062): ci.yml passes
 --push-battery light when a full push battery already ran in the last
 3 hours, and a light push runs the merge queue's fast battery (check
 plus gtk-shell-smoke) instead. schedule and workflow_dispatch always
-run every lane but the smoke. A merge group
+run every lane but the smoke, except a dispatch with ci.yml's core_apps_only
+input (--core-apps-only): it measures the native Core consumer alone. It
+selects arch-package and marlin-vm, the lane the consumer's jobs key on;
+ci.yml skips the VM lifecycle matrix and names the gate core-apps-gate, so
+the run never passes for a full one. A merge group
 (merge_group) runs MERGE_QUEUE only: check plus one GTK session, the fast
 battery the queue waits for; every other lane runs on the push to main the
 group becomes. A pull_request runs
@@ -75,7 +80,8 @@ LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
     "portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk",
-    "arch-package", "nix-package", "fedora-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
+    "arch-package", "nix-package", "fedora-package", "aur-package", "marlin-image", "marlin-vm", "parity-ledger",
+    "docs-shots",
 ]
 
 # The merge queue's whole battery beside check: one nested GTK session
@@ -94,7 +100,7 @@ MERGE_QUEUE = ["gtk-shell-smoke"]
 CORE = ["desktop-proofs", "gtk-shell"]
 
 # Interchangeable end-to-end coverage of the same build, rotated per run.
-# nix-package and fedora-package are not here: each is a release build from scratch,
+# nix-package, fedora-package and aur-package are not here: each is a release build from scratch,
 # run where its recipe or a shared input changes and on main.
 # marlin-image is not here: ci.yml runs it on push, schedule and dispatch
 # only (it rebuilds what marlin-vm builds), so a pull request rotating it
@@ -118,6 +124,10 @@ NEEDS = {
                       "remote-security", "portal-security", "blur-parity", "session-restore-gtk"],
     "docs-shots": ["journey", "desktop-proofs"],
 }
+
+# A core_apps_only dispatch (tuna-desktop#2140): the Core consumer's lane and
+# the package its image installs.
+CORE_APPS_ONLY = ["arch-package", "marlin-vm"]
 
 # marlin-vm matrix legs; ci.yml names each leg's job and artifact after
 # `artifact`. A marlin-vm run always has the primary lifecycle leg, the
@@ -155,6 +165,10 @@ CODE_OWNED = [
     # ledger assertions in the desktop-proofs lane.
     ("crates/compositor/src/windows.rs", ["desktop-proofs"]),
     ("crates/compositor/src/wm_preferences.rs", ["desktop-proofs"]),
+    # G-SCROLL-ANIMATIONS (#2025): scroll mode's animation settings.
+    ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/runtime.rs", ["desktop-proofs", "drm-smoke"]),
@@ -175,6 +189,8 @@ CODE_OWNED = [
     # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
     # back from a kernel.
     ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
+    # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
+    ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
     ("crates/compositor/src/windows.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
@@ -185,6 +201,10 @@ CODE_OWNED = [
     ("crates/compositor/src/mutter.rs", ["hotplug", "portal-security"]),
     ("scripts/lib/tuna-portal-capture-client.py", ["portal-security"]),
     ("scripts/lib/tuna-pipewire-dump.py", ["portal-security"]),
+    # V-STOCK-SOUND-MIXER (#1733): the shell slider following stock Settings.
+    ("crates/shell-gtk/src/audio_state.rs", ["portal-security"]),
+    ("scripts/lib/tuna-stock-sound-proof.py", ["portal-security"]),
+    ("scripts/lib/tuna_stock_sound.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
@@ -194,7 +214,8 @@ CODE_OWNED = [
     # The strip a swipe drags: its right-to-left layout and the
     # secondary monitor's rule are proven only by the two-output leg
     # (D-SWIPE-MULTI, D-SWIPE-RTL).
-    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke"]),
+    # Its scroll-mode timing is G-SCROLL-ANIMATIONS.
+    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke", "desktop-proofs"]),
     # Keyboard lock LEDs on libinput keyboards (#1619): only
     # D-KEYBOARD-LEDS's uinput keyboards on vkms read them back.
     ("crates/compositor/src/keyboard_leds.rs", ["drm-smoke"]),
@@ -236,6 +257,9 @@ CODE_OWNED = [
     # Explicit sync on a timeline-capable virgl render node (V-SYNCOBJ):
     # proven only by marlin-vm's explicit-sync leg.
     ("crates/compositor/src/explicit_sync.rs", ["marlin-vm"]),
+    # Night Light's GeoClue client (#1204): only marlin-vm's autotz leg
+    # (V-NIGHT-LIGHT-GEOCLUE) runs it against a real GeoClue daemon.
+    ("crates/compositor/src/night_light_geoclue.rs", ["marlin-vm"]),
 ]
 
 # fnmatch patterns: `*` also matches `/`. First matching rule wins.
@@ -295,15 +319,24 @@ OWNED = [
     ("crates/extension/src/bin/broker.rs", ["gtk-shell"]),
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     ("crates/extension/src/link.rs", ["gtk-shell"]),
+    ("crates/extension/src/scope.rs", ["gtk-shell"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
-    # GNOME 51 reference capture diagnostics, its workspace-motion and
-    # close-dialog scripts and the workspace-motion distiller are tested
+    # GNOME 51 reference capture diagnostics, its workspace-motion,
+    # workspace-swipe, swipe-motion, pointer-a11y and close-dialog scripts and
+    # the workspace-motion, swipe-motion and pointer-a11y distillers are tested
     # without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-workspace-motion-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/tuna-swipe-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-swipe-motion-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/workspace-swipe.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/swipe-motion.js", ["desktop-proofs"]),
+    ("scripts/tuna-pointer-a11y-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-pointer-a11y-reference-tests.py", ["desktop-proofs"]),
+    ("tests/gnome-reference/pointer-a11y.js", ["desktop-proofs"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
     ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
@@ -512,9 +545,11 @@ OWNED = [
     # in both packages and the images; journey checks the installed layout.
     ("share/systemd/user/tuna-greeter.service", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
-    # The Accounts portal (#1548): only arch-package runs it, started from its
-    # packaged activation file.
-    ("crates/portal-accounts/*", ["arch-package"]),
+    # The Accounts portal (#1548): arch-package starts it from its packaged
+    # activation file, and desktop-proofs calls it as a sandboxed app
+    # (G-ACCOUNTS-*).
+    ("crates/portal-accounts/*", ["arch-package", "desktop-proofs"]),
+    ("scripts/tuna-accounts-portal-proof", ["desktop-proofs"]),
     ("share/dbus-1/services/org.tunaos.portal.Accounts.service", ["arch-package"]),
     ("share/systemd/user/tuna-portal-accounts.service", ["arch-package"]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),
@@ -619,7 +654,9 @@ OWNED = [
     # its harness and the pinned GTK 4.23.2 build.
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
     ("tests/session-restore-gtk/*", ["session-restore-gtk"]),
-    ("packaging/arch/*", PACKAGE_CONSUMERS),
+    # aur-package builds the AUR recipe scripts/tuna-aur-recipe derives from it (#1365).
+    ("packaging/arch/*", [*PACKAGE_CONSUMERS, "aur-package"]),
+    ("scripts/tuna-aur-recipe", ["aur-package"]),
     # The Nix flake (#1365): only its own lane evaluates and builds it.
     ("flake.*", ["nix-package"]),
     # The Fedora COPR spec (#1365): only its own lane builds the RPM.
@@ -717,6 +754,8 @@ NO_LANE = [
     "tests/gnome-reference/run.sh",
     "tests/gnome-reference/overview-motion.js",
     "tests/gnome-reference/workspace-motion.js",
+    "tests/gnome-reference/workspace-swipe.js",
+    "tests/gnome-reference/swipe-motion.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]
 
@@ -978,8 +1017,15 @@ def main():
                         help="push only: light runs the fast battery (batched, #2062)")
     parser.add_argument("--draft", action="store_true",
                         help="a draft pull request: no proof lane until it is ready for review")
+    parser.add_argument("--core-apps-only", action="store_true",
+                        help="workflow_dispatch only: the native Core consumer and what it needs")
     args = parser.parse_args()
-    if args.draft:
+    if args.core_apps_only and args.event != "workflow_dispatch":
+        parser.error(f"--core-apps-only needs the event workflow_dispatch, not {args.event}")
+    if args.core_apps_only:
+        changed, lanes = [], list(CORE_APPS_ONLY)
+        reason = "workflow_dispatch: core_apps_only, the native Core image, legs and join; not a full run"
+    elif args.draft:
         changed, lanes, reason = [], [], "draft pull request (check job only) or skipped nightly (no check or proof lane)"
     else:
         changed = changed_files(args.changed) if args.event == "pull_request" else []

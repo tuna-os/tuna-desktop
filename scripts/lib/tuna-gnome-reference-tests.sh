@@ -30,6 +30,34 @@ case "$1" in
                     printf 'script %s\nGREF close dialog done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = workspace-swipe ]; then
+                    printf 'script %s\nGREF workspace swipe done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = pointer-a11y ]; then
+                    printf 'script %s\nGREF pointer a11y done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = swipe-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"drag-next","error":"fake swipe boom"}\n' >"${arg%:/out:Z}/workspace-swipe.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = swipe-motion ]; then
+                    printf 'script %s\nGREF swipe motion done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = swipe-motion-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"overview-flick","error":"fake tracker boom"}\n' >"${arg%:/out:Z}/swipe-motion.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = close-dialog-missing ]; then
                     printf 'GREF close dialog error: fake no dialog\n'
                     exit 0
@@ -132,6 +160,47 @@ if grep -q '^::error ' "$TMP/success.stderr"; then
     echo 'a successful capture must not be annotated as an error' >&2
     exit 1
 fi
+
+# --workspace-swipe runs its own script, needs its own marker and reports the
+# stage and error of its own record.
+mkdir -p "$TMP/workspace-swipe"
+TUNA_GREF_TEST_MODE=workspace-swipe TUNA_GREF_TEST_DIR="$TMP/workspace-swipe" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --workspace-swipe --out "$TMP/out-workspace-swipe" >"$TMP/workspace-swipe.stdout" 2>"$TMP/workspace-swipe.stderr"
+grep -Fxq 'script GREF_SCRIPT=workspace-swipe.js' "$TMP/out-workspace-swipe/gnome-shell.log"
+check_failure_log success 'GREF workspace motion done' --workspace-swipe
+grep -Fq "capture incomplete (no 'GREF workspace swipe done')" "$TMP/success.stderr"
+check_failure_log swipe-error 'workspace-swipe.json: stage=drag-next error=fake swipe boom' --workspace-swipe
+check_annotation swipe-error 'workspace-swipe.js stage=drag-next: fake swipe boom'
+# The container plays motion only for scripts run.sh lists.
+[ "$(grep -c 'workspace-swipe\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+
+# --swipe-motion likewise.
+mkdir -p "$TMP/swipe-motion"
+TUNA_GREF_TEST_MODE=swipe-motion TUNA_GREF_TEST_DIR="$TMP/swipe-motion" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --swipe-motion --out "$TMP/out-swipe-motion" >"$TMP/swipe-motion.stdout" 2>"$TMP/swipe-motion.stderr"
+grep -Fxq 'script GREF_SCRIPT=swipe-motion.js' "$TMP/out-swipe-motion/gnome-shell.log"
+check_failure_log workspace-swipe 'GREF workspace swipe done' --swipe-motion
+grep -Fq "capture incomplete (no 'GREF swipe motion done')" "$TMP/workspace-swipe.stderr"
+check_failure_log swipe-motion-error 'swipe-motion.json: stage=overview-flick error=fake tracker boom' --swipe-motion
+check_annotation swipe-motion-error 'swipe-motion.js stage=overview-flick: fake tracker boom'
+[ "$(grep -c 'swipe-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+# --help prints the whole header and none of the code below it.
+"$ROOT/scripts/tuna-gnome-reference" --help >"$TMP/help"
+grep -Fq -- '# --swipe-motion runs swipe-motion.js' "$TMP/help"
+[ "$(tail -n 1 "$TMP/help")" = '# PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").' ]
+
+# --pointer-a11y runs its own script, with motion, and needs its own marker.
+mkdir -p "$TMP/pointer-a11y"
+TUNA_GREF_TEST_MODE=pointer-a11y TUNA_GREF_TEST_DIR="$TMP/pointer-a11y" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --pointer-a11y --out "$TMP/out-pointer-a11y" >"$TMP/pointer-a11y.stdout" 2>"$TMP/pointer-a11y.stderr"
+grep -Fxq 'script GREF_SCRIPT=pointer-a11y.js' "$TMP/out-pointer-a11y/gnome-shell.log"
+rm -f "$TMP/success/attempts"
+check_failure_log success 'GREF workspace motion done' --pointer-a11y
+grep -Fq "capture incomplete (no 'GREF pointer a11y done')" "$TMP/success.stderr"
+[ "$(grep -c 'pointer-a11y\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
 
 # --close-dialog runs its own script and needs its own marker.
 mkdir -p "$TMP/close-dialog"
@@ -249,5 +318,7 @@ grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.stdout"
 grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.summary"
 
 python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
 
 echo 'tuna-gnome-reference tests: passed'

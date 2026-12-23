@@ -13,12 +13,14 @@
 #include <wayland-client.h>
 #include "fuzz-interfaces.h"
 #include "xdg-shell-client-protocol.h"
+#include "color-management-v1-client-protocol.h"
 
 struct client {
     struct wl_display *display;
     struct wl_compositor *compositor;
     struct wl_shm *shm;
     struct xdg_wm_base *wm;
+    struct wp_color_manager_v1 *color_manager;
     unsigned configured;
     uint32_t serial;
     unsigned released;
@@ -38,6 +40,9 @@ static void global(void *data, struct wl_registry *registry, uint32_t id,
     else if (!strcmp(name, "xdg_wm_base")) {
         c->wm = wl_registry_bind(registry, id, &xdg_wm_base_interface, 1);
         xdg_wm_base_add_listener(c->wm, &wm_listener, c);
+    } else if (!strcmp(name, "wp_color_manager_v1")) {
+        c->color_manager = wl_registry_bind(registry, id, &wp_color_manager_v1_interface,
+                                            version < 2 ? version : 2);
     }
 }
 static void removed(void *data, struct wl_registry *registry, uint32_t id) {
@@ -248,6 +253,209 @@ static int buffer_churn(struct client *c, const char *mode, struct wl_surface *s
     if (bounded_roundtrip(c->display, 5000) < 0) { fprintf(stderr, "%s: lost after churn\n", mode); return 1; }
     printf("{\"mode\":\"%s\",\"result\":\"churn-served\",\"buffers\":%u,\"bytes\":%llu}\n",
            mode, (unsigned)BUFFERS, (unsigned long long)BUFFERS * WIDTH * HEIGHT * 4);
+    return 0;
+}
+struct desc_state {
+    int done;
+    int ready;
+    int failed;
+};
+static void desc_failed(void *data, struct wp_image_description_v1 *desc,
+                        uint32_t cause, const char *msg) {
+    (void)desc; (void)cause; (void)msg;
+    struct desc_state *st = data;
+    st->done = 1;
+    st->failed = 1;
+}
+static void desc_ready(void *data, struct wp_image_description_v1 *desc, uint32_t identity) {
+    (void)desc; (void)identity;
+    struct desc_state *st = data;
+    st->done = 1;
+    st->ready = 1;
+}
+static void desc_ready2(void *data, struct wp_image_description_v1 *desc,
+                        uint32_t identity_hi, uint32_t identity_lo) {
+    (void)desc; (void)identity_hi; (void)identity_lo;
+    struct desc_state *st = data;
+    st->done = 1;
+    st->ready = 1;
+}
+static const struct wp_image_description_v1_listener desc_listener = {
+    .failed = desc_failed,
+    .ready = desc_ready,
+    .ready2 = desc_ready2,
+};
+static void put_be32(unsigned char *p, uint32_t v) {
+    p[0] = (unsigned char)(v >> 24);
+    p[1] = (unsigned char)(v >> 16);
+    p[2] = (unsigned char)(v >> 8);
+    p[3] = (unsigned char)v;
+}
+static void put_tag(unsigned char *entry, const char *sig, uint32_t offset, uint32_t len) {
+    memcpy(entry, sig, 4);
+    put_be32(entry + 4, offset);
+    put_be32(entry + 8, len);
+}
+static void put_xyz(unsigned char *p, uint32_t x, uint32_t y, uint32_t z) {
+    memcpy(p, "XYZ ", 4);
+    put_be32(p + 8, x);
+    put_be32(p + 12, y);
+    put_be32(p + 16, z);
+}
+/* One valid 32 MiB RGB/XYZ matrix-shaper ICC v4 profile in a sparse memfd. */
+static int valid_max_icc_memfd(uint32_t size) {
+    unsigned char buf[300];
+    memset(buf, 0, sizeof buf);
+    put_be32(buf, size);
+    buf[8] = 4;
+    memcpy(buf + 12, "mntr", 4);
+    memcpy(buf + 16, "RGB ", 4);
+    memcpy(buf + 20, "XYZ ", 4);
+    memcpy(buf + 36, "acsp", 4);
+    buf[84] = 1;
+    put_be32(buf + 128, 6);
+    put_tag(buf + 132, "rXYZ", 204, 20);
+    put_tag(buf + 144, "gXYZ", 224, 20);
+    put_tag(buf + 156, "bXYZ", 244, 20);
+    put_tag(buf + 168, "rTRC", 264, 12);
+    put_tag(buf + 180, "gTRC", 276, 12);
+    put_tag(buf + 192, "bTRC", 288, 12);
+    put_xyz(buf + 204, 0x00006fb9u, 0x000038f5u, 0x00000391u);
+    put_xyz(buf + 224, 0x00006299u, 0x0000b785u, 0x000018dau);
+    put_xyz(buf + 244, 0x000024a0u, 0x00000f84u, 0x0000b6cfu);
+    memcpy(buf + 264, "curv", 4);
+    memcpy(buf + 276, "curv", 4);
+    memcpy(buf + 288, "curv", 4);
+    int fd = memfd_create("tuna-icc-adversary", MFD_CLOEXEC);
+    if (fd < 0) return -1;
+    if (write(fd, buf, sizeof buf) != (ssize_t)sizeof buf
+        || ftruncate(fd, (off_t)size) < 0
+        || lseek(fd, 0, SEEK_SET) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+/* One description of the profile in fd, answered; NULL when the connection
+ * was lost or left it unanswered. */
+static struct wp_image_description_v1 *describe(struct client *c, const char *mode, int fd,
+                                                uint32_t size, int *ready) {
+    struct desc_state st = { 0 };
+    struct wp_image_description_creator_icc_v1 *creator =
+        wp_color_manager_v1_create_icc_creator(c->color_manager);
+    wp_image_description_creator_icc_v1_set_icc_file(creator, fd, 0, size);
+    struct wp_image_description_v1 *desc = wp_image_description_creator_icc_v1_create(creator);
+    wp_image_description_v1_add_listener(desc, &desc_listener, &st);
+    if (bounded_roundtrip(c->display, 5000) < 0 || !st.done) {
+        fprintf(stderr, "%s: description neither ready nor failed (%s)\n", mode, strerror(errno));
+        return NULL;
+    }
+    *ready = st.ready;
+    return desc;
+}
+/* Keep many ICC image descriptions from one valid 32 MiB profile. The
+ * compositor's budget is 64 MiB per client: some are ready, the rest fail,
+ * the connection is served throughout, and the budget comes back once
+ * neither a description nor a surface holds the colour state. */
+static int icc_flood(struct client *c, const char *mode) {
+    enum { ATTEMPTS = 64 };
+    const uint32_t size = 32u * 1024u * 1024u;
+    const uint64_t budget = 64ull * 1024u * 1024u;
+    if (!c->color_manager) {
+        fprintf(stderr, "%s: wp_color_manager_v1 unavailable\n", mode);
+        return 1;
+    }
+    int fd = valid_max_icc_memfd(size);
+    if (fd < 0) { perror("valid_max_icc_memfd"); return 1; }
+    struct wp_image_description_v1 *descs[ATTEMPTS], *last;
+    unsigned ready = 0;
+    int ok, result = 1;
+    for (unsigned i = 0; i < ATTEMPTS; i++) {
+        if (!(descs[i] = describe(c, mode, fd, size, &ok))) goto out;
+        ready += ok ? 1 : 0;
+    }
+    if (!ready || (uint64_t)ready * size > budget) {
+        fprintf(stderr, "%s: %u of %u ready, budget %llu bytes\n", mode, ready,
+                (unsigned)ATTEMPTS, (unsigned long long)budget);
+        goto out;
+    }
+    for (unsigned i = 0; i < ATTEMPTS; i++) wp_image_description_v1_destroy(descs[i]);
+
+    /* A surface keeps the state after its description is destroyed: the
+     * same number fits as before, and none once surfaces hold them all. */
+    struct wl_surface *surfaces[ATTEMPTS];
+    struct wp_color_management_surface_v1 *managed[ATTEMPTS];
+    unsigned held = 0;
+    for (unsigned i = 0; i < ATTEMPTS; i++) {
+        if (!(last = describe(c, mode, fd, size, &ok))) goto out;
+        if (ok) {
+            surfaces[held] = wl_compositor_create_surface(c->compositor);
+            managed[held] = wp_color_manager_v1_get_surface(c->color_manager, surfaces[held]);
+            wp_color_management_surface_v1_set_image_description(
+                managed[held], last, WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL);
+            wl_surface_commit(surfaces[held++]);
+        }
+        wp_image_description_v1_destroy(last);
+    }
+    if (held != ready) {
+        fprintf(stderr, "%s: surfaces hold %u profiles, descriptions %u\n", mode, held, ready);
+        goto out;
+    }
+    for (unsigned i = 0; i < held; i++) {
+        wp_color_management_surface_v1_destroy(managed[i]);
+        wl_surface_destroy(surfaces[i]);
+    }
+    if (!(last = describe(c, mode, fd, size, &ok))) goto out;
+    if (!ok) {
+        fprintf(stderr, "%s: budget not given back\n", mode);
+        goto out;
+    }
+    wp_image_description_v1_destroy(last);
+    printf("{\"mode\":\"%s\",\"result\":\"icc-bounded\",\"ready\":%u,\"failed\":%u,"
+           "\"surface_held\":%u}\n", mode, ready, (unsigned)ATTEMPTS - ready, held);
+    result = 0;
+out:
+    close(fd);
+    return result;
+}
+/* Bulk surface creation and destruction with a response deadline for ColorManagement::track(). */
+static int surface_churn(struct client *c, const char *mode) {
+    enum { WAVES = 4, BATCH = 2000 };
+    unsigned total = 0;
+    for (unsigned wave = 0; wave < WAVES; wave++) {
+        struct wl_surface *surfaces[BATCH];
+        for (unsigned i = 0; i < BATCH; i++) {
+            surfaces[i] = wl_compositor_create_surface(c->compositor);
+            if (!surfaces[i]) {
+                fprintf(stderr, "%s: create surface %u failed\n", mode, i);
+                return 1;
+            }
+            if ((i & 63) == 63 && drain(c->display) < 0) {
+                fprintf(stderr, "%s: lost creating wave %u (%s)\n", mode, wave, strerror(errno));
+                return 1;
+            }
+        }
+        if (bounded_roundtrip(c->display, 5000) < 0) {
+            fprintf(stderr, "%s: create roundtrip failed on wave %u (%s)\n",
+                    mode, wave, strerror(errno));
+            return 1;
+        }
+        for (unsigned i = 0; i < BATCH; i++) {
+            wl_surface_destroy(surfaces[i]);
+            if ((i & 63) == 63 && drain(c->display) < 0) {
+                fprintf(stderr, "%s: lost destroying wave %u (%s)\n", mode, wave, strerror(errno));
+                return 1;
+            }
+        }
+        if (bounded_roundtrip(c->display, 5000) < 0) {
+            fprintf(stderr, "%s: destroy roundtrip failed on wave %u (%s)\n",
+                    mode, wave, strerror(errno));
+            return 1;
+        }
+        total += BATCH;
+    }
+    printf("{\"mode\":\"%s\",\"result\":\"surfaces-served\",\"surfaces\":%u,\"batch\":%u}\n",
+           mode, total, (unsigned)BATCH);
     return 0;
 }
 /* Fuzz: seeded random requests on every bound global and the objects
@@ -565,6 +773,10 @@ int main(int argc, char **argv) {
         if (!result && bounded_roundtrip(c.display, 5000) < 0) {
             fprintf(stderr, "%s: existing connection lost during the storm\n", mode); result = 1;
         }
+    } else if (!strcmp(mode, "icc-flood")) {
+        result = icc_flood(&c, mode);
+    } else if (!strcmp(mode, "surface-churn")) {
+        result = surface_churn(&c, mode);
     } else if (!strcmp(mode, "zero-buffer") || !strcmp(mode, "huge-buffer")) {
         char path[] = "/tmp/tuna-adversary-shm-XXXXXX";
         int fd = mkstemp(path);

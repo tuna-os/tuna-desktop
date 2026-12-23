@@ -31,6 +31,9 @@ LOCATION_SECONDS = 30
 PANEL_SECONDS = 10
 CLOCK_TOLERANCE_SECONDS = 120
 MONITOR_SECONDS = 45
+# The schema default of night-light-last-coordinates: no location known.
+NIGHT_LIGHT_SENTINEL = (91.0, 181.0)
+NIGHT_LIGHT_RADIUS_METRES = 50000
 
 
 def require(condition, message):
@@ -315,8 +318,94 @@ def hold_manual(desktop, label, baseline, original, master, automatic):
     return {"duration_seconds": samples[-1]["elapsed_seconds"], "samples": samples}
 
 
-def run(desktop, *, manage_fixture=True):
-    """Use the original boot; the Core profile may own the shared fixture."""
+def night_light_fix(observed):
+    """A valid fix near the fixture; the client asks for city accuracy, so not the exact point."""
+    values = (observed.get("latitude"), observed.get("longitude"))
+    return (all(type(value) in (int, float) and math.isfinite(value) for value in values)
+            and -90 <= values[0] <= 90 and -180 <= values[1] <= 180
+            and location_distance(*values) <= NIGHT_LIGHT_RADIUS_METRES)
+
+
+def night_light_read(desktop, result):
+    observed = desktop.guest("autotz", "night-light-read")
+    result["last_read"] = observed
+    return observed
+
+
+def night_light_seed(desktop, result):
+    result["seed_attempted"] = True
+    result["seed"] = desktop.guest("autotz", "night-light-seed")
+    require((result["seed"].get("latitude"), result["seed"].get("longitude")) == NIGHT_LIGHT_SENTINEL,
+            "night-light-last-coordinates did not take the sentinel")
+
+
+def night_light_master_off(desktop, result):
+    """Negative control: nothing may write the key while Location Services is off."""
+    result["master_off"] = observed = night_light_read(desktop, result)
+    require((observed.get("latitude"), observed.get("longitude")) == NIGHT_LIGHT_SENTINEL,
+            "night-light-last-coordinates changed while Location Services was off")
+
+
+def night_light_follow(desktop, result):
+    observed = desktop.await_state(
+        "night-light-geoclue-coordinates", lambda: night_light_read(desktop, result),
+        night_light_fix, timeout=LOCATION_SECONDS)
+    pid = (observed.get("color_service") or {}).get("pid")
+    require(type(pid) is int and pid == observed.get("compositor_pid"),
+            "org.gnome.SettingsDaemon.Color is not owned by the Tuna compositor")
+    result["followed"] = observed
+
+
+def night_light_restore(desktop, result):
+    result["restored"] = desktop.guest("autotz", "night-light-restore")
+    require(result["restored"].get("restored") is True,
+            "original night-light-last-coordinates restoration was not verified")
+
+
+def night_light_step(desktop, result, step):
+    """Run one V-NIGHT-LIGHT-GEOCLUE step. Its failure never reaches V-AUTOTZ.
+
+    A failed step skips the later ones, except the restore.
+    """
+    if result is None or (result.get("failures") and step is not night_light_restore):
+        return
+    try:
+        step(desktop, result)
+    except Exception as error:
+        result.setdefault("failures", []).append(
+            {"step": step.__name__, "type": type(error).__name__, "detail": str(error)})
+
+
+def night_light_verdict(desktop, result):
+    """Settle `qualified` and a one-line `detail`, then retain the result."""
+    if result is None:
+        return
+    if result.get("seed_attempted"):
+        night_light_step(desktop, result, night_light_restore)
+    result["qualified"] = "followed" in result and not result.get("failures")
+    night_light_step(desktop, result, night_light_retain)
+    if result.get("failures"):
+        result["qualified"] = False
+        detail = "; ".join(f"{row['step']}: {row['type']}: {row['detail']}" for row in result["failures"])
+        detail += f"; last read {result.get('last_read')}"
+    elif result["qualified"]:
+        detail = ("live GeoClue fix {latitude}, {longitude} reached night-light-last-coordinates through "
+                  "the compositor; unchanged while Location Services was off").format(**result["followed"])
+    else:
+        detail = "the automatic-timezone stage stopped before the coordinates were awaited"
+    result["detail"] = " ".join(detail.split())[:2000]
+
+
+def night_light_retain(desktop, result):
+    desktop.retain("night-light-geoclue-stage", result)
+
+
+def run(desktop, *, manage_fixture=True, night_light=None):
+    """Use the original boot; the Core profile may own the shared fixture.
+
+    `night_light`, when given, is a dict that receives the separate
+    V-NIGHT-LIGHT-GEOCLUE result, also when this stage raises.
+    """
     result = {"scope": "actual-gsd-datetime-geoclue-static-source",
               "static_emulation_not_gps": True, "source_timezone": AUTOMATIC_ZONE,
               "manual_timezone": MANUAL_ZONE, "qualified": False,
@@ -358,13 +447,17 @@ def run(desktop, *, manage_fixture=True):
                 "autotz-manual-panel-clock", read_manual_clock, clock_matches, timeout=PANEL_SECONDS)
         result["manual_clock"] = baseline_clock
         desktop.observe("autotz-manual-baseline", shell)
+        night_light_step(desktop, night_light, night_light_seed)
 
         desktop.guest("autotz", "configure", master=False, automatic=True)
         result["master_off"] = hold_manual(
             desktop, "autotz-master-off", baseline, gsd, False, True)
+        night_light_step(desktop, night_light, night_light_master_off)
         desktop.guest("autotz", "configure", master=True, automatic=False)
         result["automatic_off"] = hold_manual(
             desktop, "autotz-automatic-off", baseline, gsd, True, False)
+        # Before the monitor starts: its fixed lifetime must not pay for this wait.
+        night_light_step(desktop, night_light, night_light_follow)
 
         # The daemon's reverse lookup is answered for the fixture's point
         # alone, never from the runner's egress geolocation.
@@ -405,6 +498,8 @@ def run(desktop, *, manage_fixture=True):
                 desktop.guest("autotz", "configure", master=False, automatic=False)
             except Exception as error:
                 cleanup_errors.append({"operation": "disable-before-restore", "detail": str(error)})
+        # Location Services is off again, so the feed cannot overwrite the restored key.
+        night_light_verdict(desktop, night_light)
         if stub_attempted:
             try:
                 stopped = desktop.guest("autotz", "geocode-stub-stop")
@@ -442,7 +537,7 @@ def run(desktop, *, manage_fixture=True):
     return result
 
 
-def run_native(qmp, agent_factory, out, metadata, *, nonce=None):
+def run_native(qmp, agent_factory, out, metadata, *, nonce=None, night_light=None):
     """Independent native clock consumer; no Core application inventory/gate."""
     from vm_native_desktop import NativeDesktop
     root = Path(__file__).resolve().parents[2]
@@ -473,7 +568,7 @@ def run_native(qmp, agent_factory, out, metadata, *, nonce=None):
                 raise RuntimeError("original native clock process differs from admitted package/image")
         desktop.retain("standalone-autotz-immutable-subject",
                        {"source": metadata, "inventory": desktop.inventory})
-        result = run(desktop)
+        result = run(desktop, night_light=night_light)
     except Exception as error:
         failure = error
     finally:

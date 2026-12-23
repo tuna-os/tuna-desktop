@@ -1,7 +1,7 @@
 //! GeoClue-fed `night-light-last-coordinates`.
 //!
 //! gsd 51's colour plugin (`gsd-night-light.c`) asks GeoClue2 for the
-//! user's position as the `gsd-color` client and stores it in
+//! user's position as the `gnome-color-panel` client and stores it in
 //! `org.gnome.settings-daemon.plugins.color night-light-last-coordinates`,
 //! which automatic Night Light then reads. Nothing did that here, so
 //! automatic mode ran on stale coordinates. This module is that feed:
@@ -26,8 +26,10 @@ use zbus::proxy::MethodFlags;
 
 const GEOCLUE: &str = "org.freedesktop.GeoClue2";
 const MANAGER_PATH: &str = "/org/freedesktop/GeoClue2/Manager";
-/// GeoClue's whitelisted id for gsd's colour plugin.
-const DESKTOP_ID: &str = "gsd-color";
+/// gsd 51's `DESKTOP_ID` (`gsd-night-light.c`). GeoClue's shipped
+/// `geoclue.conf` allows it as a system component, so the feed needs no
+/// agent grant and does not light the location indicator.
+const DESKTOP_ID: &str = "gnome-color-panel";
 /// `GCLUE_ACCURACY_LEVEL_CITY`: sunrise/sunset needs no more.
 const ACCURACY_CITY: u32 = 4;
 /// Only report moves of at least this many metres.
@@ -885,7 +887,7 @@ mod tests {
             );
         };
 
-        assert_eq!(feed.started(), ("gsd-color".to_owned(), 4, 50_000));
+        assert_eq!(feed.started(), ("gnome-color-panel".to_owned(), 4, 50_000));
         // Held in the Location property when Start returns; no signal.
         expect_stored(AMSTERDAM);
         feed.update(0, 1);

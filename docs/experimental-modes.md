@@ -288,6 +288,19 @@ Turned off, Mosaic gives the windows it shrank their own sizes back and
 leaves them where they are, moved only as far as needed to lie inside
 their output's work area (one larger than it goes to its top left corner).
 
+From the keyboard (#2034), Super+Ctrl+arrows focus the neighbouring
+window: the next one on the same shelf, or the nearest one of the next
+shelf. With Shift the focused window swaps places with that neighbour in
+the layout order, and the mosaic is laid out again. Nothing happens at the
+edge, while a maximized or fullscreen window covers the mosaic, or when
+the sizes do not let the window move that way with every tiled window
+still tiled. From an overflowing window the arrows focus the nearest tiled
+window that way; Alt+Tab goes back to it. Where focus follows the pointer,
+the window keeps the focus after either chord until the pointer moves. With
+Mosaic off, in scroll mode and in the overview the keys are not taken, and a
+binding the user gives the same keys in the shell wins. The nested proof
+checks the chords as `G-MOSAIC-KEYS`.
+
 While the user moves or resizes a window with the pointer, Mosaic waits.
 When the grab ends it arranges again, and a resized window is laid out at
 its new size.
@@ -300,6 +313,11 @@ the gap (#2033). Dropped anywhere else, it goes back into its place. So it
 does when the new order would make a tiled window overflow. A drop on a
 screen edge still tiles or maximizes the window.
 
+While the window is held over such a slot, the tile preview, the one screen
+edges use, shows the rectangle it will land at in the new layout. That can
+differ from the slot, as sizes differ and the layout is centred again. A
+drop that would leave the order alone shows no preview.
+
 Only letting go of a pointer or touch move over a slot in sight counts as a
 drop. These leave the order alone:
 
@@ -311,7 +329,7 @@ drop. These leave the order alone:
 - a launcher (`org.tuna.shell.launcher app-ids`), which is never tiled.
 
 `org.gnome.mutter edge-tiling` is about screen edges: with it off, drops on a
-slot still reorder.
+slot still reorder and show their preview.
 
 The order is kept by app id, one entry per window, in
 `$XDG_STATE_HOME/tuna/mosaic-order.json` (at most 64 entries). When a
@@ -348,7 +366,8 @@ output's; `outputs` has the same ones for every output, by name.
     overflow policies are covered, with the 200 ms debounce, the way back
     and renumbered workspaces. Stashed windows keep their normal geometry
     and take input only in their slot. A tiled window dropped on another's
-    slot takes it, and the order survives a relaunch. The overview glides
+    slot takes it, lands where the preview showed, and the order survives a
+    relaunch. The overview glides
     miniatures between their slot and preview.
   - `cargo test -p tuna-compositor --lib mosaic_`: drawn frames, where
     surfaceless EGL is available: a miniature minimizes, restores, opens,
@@ -364,7 +383,8 @@ output's; `outputs` has the same ones for every output, by name.
   fixed-size one that is too large. It drags a tiled window and the
   overflowing one, floats a window with the key, clicks a tiled window under
   it and tiles it again from the window menu, and closes two on the way. It
-  drops a tiled window on another's slot and relaunches it. Then it opens the evaluation's eight
+  drops a tiled window on another's slot, where the preview showed it would
+  land, and relaunches it. Then it opens the evaluation's eight
   windows (one fixed-size), which all tile shrunk, and closes five so the
   rest grow back, then opens the four windows of #1721 forward and in
   reverse, and turns Mosaic off with a shrunk window open. Last, it
@@ -373,7 +393,7 @@ output's; `outputs` has the same ones for every output, by name.
   workspace and come back. It starts from a profile with both old
   `enabled` keys on. It records `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
   `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-FLOAT`, `G-MOSAIC-RELAYOUT`,
-  `G-MOSAIC-REORDER`,
+  `G-MOSAIC-REORDER`, `G-MOSAIC-DROP-PREVIEW`,
   `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
   `G-MOSAIC-NEW-WORKSPACE`, `G-MOSAIC-OFF` and `G-MOSAIC-COVER-WORKSPACE` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
@@ -384,11 +404,13 @@ output's; `outputs` has the same ones for every output, by name.
 ### Limits of the first slice
 
 - Dropping a tiled window on a transient window, or into free space, does
-  not rearrange anything, and nothing shows where a drop will land.
+  not rearrange anything.
 - When the windows tile only in an order other than theirs (step 7 above),
   the slots do not follow the order, so a drop may not land where it was
   aimed.
-- The keyboard cannot move windows within the mosaic.
+- A keyboard swap (Super+Ctrl+Shift+arrows, #2034) is not saved by app id
+  as a drop is, so a relaunched window does not come back to its swapped
+  place.
 - Windows snap to their new positions with no animation.
 - Dropping a tiled window on a slot of another output does not take that
   slot: the window joins that output's layout as the newest.
@@ -403,8 +425,7 @@ output's; `outputs` has the same ones for every output, by name.
 ### Next slices
 
 1. **More drops.** Dropping a window on a transient window swaps them, as
-   in the 2026-12 mockup. Dropping it into free space tiles it there. Show
-   where the drop will land.
+   in the 2026-12 mockup. Dropping it into free space tiles it there.
 2. **Spring animations.** Reuse scroll mode's springs (`crate::animation`)
    for the moves.
 3. **Lone oversized windows.** Maximize a window that is too large for a

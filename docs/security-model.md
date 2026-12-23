@@ -424,8 +424,8 @@ UI classification remain required for both legs.
 - **Most Tuna extensions are not OS-sandboxed.** v1 bounds what an extension
   can do to the shell (capabilities, sizes, rates, heartbeat, restart
   budget) and strips display and control variables from its environment.
-  Only a manifest with a `[sandbox]` table (in-tree: Power Status and
-  Syncthing) also restricts the extension's own filesystem and TCP access;
+  Only a manifest with a `[sandbox]` table (in-tree: Power Status,
+  Syncthing, Valent and BudsLink) also restricts the extension's own filesystem and TCP access;
   otherwise that is the user's ([extensions](extensions.md#sandbox)).
   Anyone who can write `~/.local/share/tuna/extensions` can already run
   code as the user; `disable-user-extensions` turns those manifests off.

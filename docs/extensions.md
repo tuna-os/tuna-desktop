@@ -13,6 +13,10 @@ The planning record that v1 implements part of is under
 [Architecture and constraints](#architecture-and-constraints). The legacy
 in-process Rhai script host (`tuna-shell-host`) was retired in #1261.
 
+Extensions are installed by the image or by hand today. A marketplace with
+signed packages and per-extension permission prompts is a design proposal,
+not implemented: [extensions marketplace](design/extensions-marketplace.md).
+
 ## Tuna extensions (API v1)
 
 Status: experimental. The wire protocol, manifest keys and capability
@@ -326,8 +330,8 @@ not only by the broker (`crates/extension/src/sandbox.rs`), with
 exec. An empty `[sandbox]` table means the default deny below;
 extensions without the table run unconfined
 (`supervisor::Launched::sandbox` reports `"not sandboxed"`). Of the
-in-tree extensions, Power Status and Syncthing are confined
-([below](#in-tree-extensions)):
+in-tree extensions, Power Status, Syncthing, Valent and BudsLink are
+confined ([below](#in-tree-extensions)):
 
 - Filesystem: read-only `/usr`, `/etc`, `/lib*`, `/bin`, `/sbin`, `/opt`,
   `/proc`, `/sys` and `/dev`, the extension's own binary, and a read-write
@@ -347,9 +351,21 @@ in-tree extensions, Power Status and Syncthing are confined
 - On an older kernel the extension still runs with whatever the ABI
   offers, and `supervisor::Launched::sandbox` reports "not sandboxed" or
   the missing part.
-- **Not filtered:** Unix-socket connects, including the session bus and a
-  daemon's local socket. An extension can still reach any service whose
-  socket it can open.
+- **Not filtered:**
+  - Unix-socket connects, including the session bus and a daemon's local
+    socket. An extension can still reach any service whose socket it can
+    open.
+  - UDP and every other non-TCP socket, so a confined extension can still
+    send data out.
+  - Signals to the user's other processes, and changes to their priority
+    and resource limits.
+  - `chmod`, timestamps and extended attributes, even on files the
+    extension cannot open.
+  - Reads under `/dev` and `/proc`, which include the user's terminals,
+    `/dev/shm` and other processes' command lines.
+
+  These gaps must close before extensions are offered to everyone
+  ([marketplace design](design/extensions-marketplace.md#containment-gaps-to-close-first)).
 
 - **cgroup scope:** after spawning, the shell moves the extension into a
   transient user scope `app-tuna-ext-<escaped id>-<pid>.scope` in
@@ -379,10 +395,11 @@ net-connect = ["127.0.0.1:8384"]    # host:port; Landlock filters the port
 |---|---|---|
 | Power Status | confined, nothing declared | It checks restart markers for existence, reads `/proc/uptime` and calls the session manager over D-Bus |
 | Syncthing | confined: dconf and `127.0.0.1:8384` | It reads its settings and the health endpoint; `systemctl --user` uses Unix sockets. A `port` setting other than 8384 also needs that port in the manifest's `net-connect`, or the tile shows Error |
+| Valent | confined: dconf | It reads its settings and drives Valent over D-Bus; icons and desktop files are only checked for existence |
+| BudsLink | confined: dconf | It reads its settings and reaches BlueZ and the BudsLink app over D-Bus; icons are looked up under `/usr/share/icons` |
 | Tailscale | unconfined | It writes received files to Downloads and the file manager's bookmarks |
 | Command Menu | unconfined | It runs the user's own commands, which may need anything |
 | Agent Quota | unconfined | Its endpoint is configured by the user, so no fixed port covers it |
-| Valent, BudsLink | unconfined | Not ported yet ([#1903](https://github.com/tuna-os/tuna-desktop/issues/1903)) |
 
 Same-user processes are out of scope
 ([ADR 0010](adr/0010-same-uid-trusted-identity.md)).

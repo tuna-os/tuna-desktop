@@ -79,6 +79,13 @@ window.tuna-panel {
   padding: 0 12px;
 }
 
+/* Scroll mode's workspace name, after Activities (workspace_names.rs). */
+.tuna-panel label.workspace-name {
+  color: #ffffff;
+  font-weight: bold;
+  margin: 0 6px;
+}
+
 /* Status icons (.system-status-icon): 16px, 4px margins, 4px apart. */
 .tuna-panel .system-status-icon {
   margin: 0 4px;
@@ -1469,6 +1476,33 @@ window.tuna-lock .unlock-screen-panel .system-status-icon {
   -gtk-icon-size: 16px;
   color: #ffffff;
   margin: 0 16px 0 0;
+}
+
+/* Restart…/Power Off… rows and the end-session card, drawn inside the
+   lock surface (it cannot show popups or the overlay dialog). */
+window.tuna-lock .unlock-power-rows {
+  background-color: rgba(0, 0, 0, 0.75);
+  border-radius: 12px;
+  padding: 6px;
+  margin-right: 16px;
+}
+window.tuna-lock .unlock-power-rows button {
+  color: #fafafb;
+  min-height: 32px;
+}
+window.tuna-lock .unlock-power-shade {
+  background-color: rgba(0, 0, 0, 0.5);
+}
+window.tuna-lock .unlock-power-card {
+  background-color: rgba(30, 30, 30, 0.95);
+  color: #fafafb;
+  border-radius: 18px;
+  padding: 24px;
+  min-width: 24em;
+}
+window.tuna-lock .unlock-power-card .message-dialog-title {
+  font-size: 1.36em;
+  font-weight: 800;
 }
 
 /* .unlock-dialog-clock: spacing 2em between time and date. */

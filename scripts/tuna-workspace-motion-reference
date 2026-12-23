@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Distil a GNOME 51 workspace-switch capture into tests/gnome-reference/workspace-motion-reference.json.
 
-Usage: tuna-workspace-motion-reference [--capture DIR] [--out FILE] [--publish]
+Usage: tuna-workspace-motion-reference [--swipe] [--capture DIR] [--out FILE] [--publish]
 
 DIR is the output of `scripts/tuna-gnome-reference --workspace-motion`
 (workspace-motion.json, its frames and image.txt; default
@@ -12,10 +12,17 @@ switcher popup's opacity. Input with a missing sample, frame or field, or
 whose slide never moves, is rejected, so a partial or unanimated capture
 cannot become the measured reference.
 
+--swipe distils `scripts/tuna-gnome-reference --workspace-swipe` instead
+(workspace-swipe.json) into workspace-swipe-reference.json: each finger
+movement with its time, the strip's position after it, and the release's
+target, duration, easing mode and sampled positions. A swipe that did not
+follow the fingers or did not settle where its release ended is rejected.
+
 --publish also prints the reference as one compact JSON line, the last line of
 stdout, prefixed WORKSPACE-MOTION-REFERENCE; in GitHub Actions it adds a notice
 and the step summary. A rejected capture still fails, after its raw
-measurements are printed on a line prefixed WORKSPACE-MOTION-RAW.
+measurements are printed on a line prefixed WORKSPACE-MOTION-RAW. With --swipe
+the prefixes are WORKSPACE-SWIPE-REFERENCE and WORKSPACE-SWIPE-RAW.
 """
 import argparse
 import hashlib
@@ -27,6 +34,8 @@ from pathlib import Path
 root = Path(__file__).resolve().parent.parent
 DELAYS = [0, 31, 62, 125, 188, 250]
 TRANSITION_FIELDS = ("property", "duration_ms", "mode")
+SWIPES = ["drag-next", "drag-back", "flick-next"]
+RELEASE_FRACTIONS = [0, 0.25, 0.5, 0.75, 1]
 NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
 
 
@@ -106,6 +115,56 @@ def distil(capture, directory):
     }
 
 
+def swipe_position(where, sample, base_distance, directory):
+    if not (directory / sample["png"]).is_file():
+        fail(f"{where}: frame {sample['png']} is missing")
+    drawn = -sample["progress"] * base_distance
+    if abs(sample["container_x"] - drawn) > 1:
+        fail(f"{where}: container_x {sample['container_x']} does not match progress {sample['progress']}")
+    return {"progress": sample["progress"], "container_x": sample["container_x"]}
+
+
+def distil_swipes(capture, directory):
+    if capture.get("error"):
+        fail(f"capture failed: {capture['error']}")
+    width = monitor_width(capture)
+    names = [s["name"] for s in capture["swipes"]]
+    if names != SWIPES:
+        fail(f"swipes are {names}, expected {SWIPES}")
+    swipes = []
+    for s in capture["swipes"]:
+        name, distance, release = s["name"], s["base_distance"], s["release"]
+        updates = [{"time_ms": u["time_ms"] - s["begin_ms"], "delta": u["delta"]}
+                   | swipe_position(name, u, distance, directory) for u in s["updates"]]
+        travel = [s["initial_progress"]] + [u["progress"] for u in updates]
+        if len(travel) < 2 or any(b <= a for a, b in zip(travel, travel[1:])):
+            fail(f"{name}: the held swipe did not follow the fingers: {travel}")
+        fractions = [r["fraction"] for r in release["samples"]]
+        if fractions != RELEASE_FRACTIONS:
+            fail(f"{name}: release sampled at {fractions}, expected {RELEASE_FRACTIONS}")
+        if not release["duration_ms"] > 0:
+            fail(f"{name}: the release has no duration")
+        samples = [{"t_ms": r["t_ms"]} | swipe_position(name, r, distance, directory)
+                   for r in release["samples"]]
+        end = release["end_progress"]
+        if abs(samples[-1]["progress"] - end) * distance > 1:
+            fail(f"{name}: the release ended at {samples[-1]['progress']}, not {end}")
+        # Both workspaces are in the strip, so a slot is a workspace index.
+        if s["settled"]["active"] != end:
+            fail(f"{name}: settled on workspace {s['settled']['active']}, not {end}")
+        if not (directory / s["settled"]["png"]).is_file():
+            fail(f"{name}: frame {s['settled']['png']} is missing")
+        swipes.append({
+            "name": name, "spacing": distance - width, "snap_points": s["snap_points"],
+            "initial_progress": s["initial_progress"], "updates": updates,
+            "end_ms": s["end_ms"] - s["begin_ms"],
+            "release": {"end_progress": end, "duration_ms": release["duration_ms"],
+                        "mode": release["mode"], "samples": samples},
+            "settled_workspace": s["settled"]["active"],
+        })
+    return swipes
+
+
 def rounded(value):
     if isinstance(value, float):
         return round(value, 5)
@@ -141,21 +200,22 @@ def raw_evidence(capture):
     return raw
 
 
-def publish(reference):
+def publish(reference, title, prefix):
     line = compact(reference)
     if os.environ.get("GITHUB_ACTIONS") == "true":
         text = line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
         if len(text) > NOTICE_LIMIT:
-            text = "The reference is too long for a notice; see WORKSPACE-MOTION-REFERENCE in the job log."
-        print(f"::notice title=GNOME 51 workspace switch::{text}")
+            text = f"The reference is too long for a notice; see {prefix}-REFERENCE in the job log."
+        print(f"::notice title={title}::{text}")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as f:
-            f.write(f"### GNOME 51 workspace switch\n\n```json\n{json.dumps(reference, indent=1)}\n```\n")
-    print(f"WORKSPACE-MOTION-REFERENCE {line}")
+            f.write(f"### {title}\n\n```json\n{json.dumps(reference, indent=1)}\n```\n")
+    print(f"{prefix}-REFERENCE {line}")
 
 
-def build_reference(capture, image, directory):
+def build_reference(capture, image, directory, swipe):
+    script = "workspace-swipe.js" if swipe else "workspace-motion.js"
     return rounded({
         "gnome": {
             "gnome_shell": capture.get("gnome_shell"),
@@ -163,40 +223,45 @@ def build_reference(capture, image, directory):
             "dynamic_workspaces": capture.get("dynamic_workspaces"),
             "workspaces_only_on_primary": capture.get("workspaces_only_on_primary"),
             "image": image,
-            "workspace_motion_js_sha256": hashlib.sha256(
-                (root / "tests/gnome-reference/workspace-motion.js").read_bytes()).hexdigest(),
+            script.replace("-", "_").replace(".", "_") + "_sha256": hashlib.sha256(
+                (root / "tests/gnome-reference" / script).read_bytes()).hexdigest(),
             "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/workspaceAnimation.js",
         },
-        "switch": distil(capture, directory),
+        **({"swipes": distil_swipes(capture, directory)} if swipe else {"switch": distil(capture, directory)}),
     })
 
 
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-workspace-motion")
-    p.add_argument("--out", type=Path, default=root / "tests/gnome-reference/workspace-motion-reference.json")
+    p.add_argument("--swipe", action="store_true", help="distil a workspace-swipe capture")
+    p.add_argument("--capture", type=Path)
+    p.add_argument("--out", type=Path)
     p.add_argument("--publish", action="store_true",
                    help="print the reference, or a rejected capture's raw measurements, for the job log")
     a = p.parse_args(argv)
+    kind = "workspace-swipe" if a.swipe else "workspace-motion"
+    prefix, noun = kind.upper(), "workspace swipes" if a.swipe else "workspace switch"
+    a.capture = a.capture or root / f"target/gnome-reference-{kind}"
+    a.out = a.out or root / f"tests/gnome-reference/{kind}-reference.json"
     try:
-        capture = json.loads((a.capture / "workspace-motion.json").read_text())
+        capture = json.loads((a.capture / f"{kind}.json").read_text())
         image = (a.capture / "image.txt").read_text().split()
     except (OSError, ValueError) as e:
         fail(f"cannot read the capture in {a.capture}: {e}")
     try:
-        reference = build_reference(capture, image, a.capture)
+        reference = build_reference(capture, image, a.capture, a.swipe)
     except (SystemExit, AttributeError, KeyError, TypeError) as e:
         if not a.publish:
             raise
-        print(f"WORKSPACE-MOTION-RAW {compact(raw_evidence(capture))}", flush=True)
+        print(f"{prefix}-RAW {compact(capture if a.swipe else raw_evidence(capture))}", flush=True)
         if isinstance(e, SystemExit):
             raise
         fail(f"capture is malformed: {e!r}")
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(reference, indent=1) + "\n")
-    print(f"tuna-workspace-motion-reference: GNOME {capture['gnome_shell']} workspace switch -> {a.out}")
+    print(f"tuna-workspace-motion-reference: GNOME {capture['gnome_shell']} {noun} -> {a.out}")
     if a.publish:
-        publish(reference)
+        publish(reference, f"GNOME 51 {noun}", prefix)
 
 
 main(sys.argv[1:])

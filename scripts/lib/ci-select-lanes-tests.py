@@ -28,15 +28,15 @@ _loader.exec_module(pac)
 COLOUR_SOURCES = ("crates/compositor/src/color_manager", "crates/compositor/src/screencast.rs")
 COLOUR_LANES = ["drm-smoke", "gtk-shell", "arch-package", "marlin-vm"]
 
-def evaluate(expression, event, check_on_github=""):
+def evaluate(expression, event, check_on_github="", core_apps_only=False):
     """A job's `if:` or `name:` for an event: the subset of GitHub's
     expression syntax ci.yml's gates use (event name, CI_CHECK_ON_GITHUB,
-    !cancelled(), ==, !=, &&, ||, which return an operand)."""
+    the core_apps_only dispatch input, !cancelled(), ==, !=, &&, ||, which return an operand)."""
     body = str(expression).strip()
     if body.startswith("${{"):
         body = body[3:-2]
     names = {"github.event_name": repr(event), "vars.CI_CHECK_ON_GITHUB": repr(check_on_github),
-             "!cancelled()": "True", "&&": " and ", "||": " or ", "!": " not "}
+             "inputs.core_apps_only": repr(core_apps_only), "!cancelled()": "True", "&&": " and ", "||": " or ", "!": " not "}
     tokens = re.findall(r"'[^']*'|!cancelled\(\)|[\w.-]+|&&|\|\||==|!=|!|[()]|\S", body)
     python = []
     for token in tokens:
@@ -98,7 +98,14 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-gnome-reference-tests.sh",
                      "scripts/tuna-workspace-motion-reference",
                      "scripts/lib/tuna-workspace-motion-reference-tests.py",
+                     "scripts/tuna-swipe-motion-reference",
+                     "scripts/lib/tuna-swipe-motion-reference-tests.py",
                      "tests/gnome-reference/workspace-motion.js",
+                     "tests/gnome-reference/swipe-motion.js",
+                     "tests/gnome-reference/workspace-swipe.js",
+                     "scripts/tuna-pointer-a11y-reference",
+                     "scripts/lib/tuna-pointer-a11y-reference-tests.py",
+                     "tests/gnome-reference/pointer-a11y.js",
                      "tests/gnome-reference/close-dialog.js",
                      "scripts/lib/tuna-close-dialog-compare"):
             for run in (0, 4):
@@ -153,6 +160,31 @@ class Selection(unittest.TestCase):
         self.assertIn("dnf5-plugins", job)
         self.assertNotIn("--skip-unavailable", job)
         self.assertIn("fedora-package", ci.split("\n  ci-gate:", 1)[1].split("\n    steps:", 1)[0])
+
+    def test_the_aur_recipe_generator_runs_only_the_aur_package_lane(self):
+        # #1365: only aur-package builds the tuna-desktop-git recipe.
+        for run in range(len(m.ROTATION)):
+            self.assertEqual(pr("scripts/tuna-aur-recipe", run=run), ["aur-package"])
+            # The generator derives it from the Arch recipe.
+            self.assertEqual(pr("packaging/arch/PKGBUILD", run=run), [
+                "portal-security", "remote-security", "niri-parity", "arch-package", "aur-package",
+                "marlin-image", "marlin-vm"])
+        self.assertNotIn("aur-package", m.ROTATION)
+
+    def test_the_aur_package_job_proves_the_installed_package(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("\n  aur-package:\n", 1)[1].split("\n  marlin-image:\n", 1)[0]
+        self.assertIn("scripts/tuna-aur-recipe --source-url", job)
+        self.assertIn("fetch-depth: 0", job)
+        self.assertIn("su - builder", job)
+        self.assertIn("makepkg --printsrcinfo", job)
+        self.assertIn("pacman -U", job)
+        self.assertIn('TUNA_REQUIRE_PAM_WRAPPER: "1"', job)
+        self.assertIn("TUNA_PROOF_BIN_DIR: /usr/bin", job)
+        self.assertIn("scripts/tuna-gtk-shell-proof --smoke-only --artifacts aur-package-artifacts", job)
+        for skip in ("--nodeps", "--nocheck", "--skippgpcheck", "secrets.", "permissions:"):
+            self.assertNotIn(skip, job)
+        self.assertIn("aur-package", ci.split("\n  ci-gate:", 1)[1].split("\n    steps:", 1)[0])
 
     def test_docs_only_runs_no_lane(self):
         self.assertEqual(pr("README.md", "docs/perf/x.md", ".github/workflows/fuzz.yml",
@@ -210,6 +242,10 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/tuna-scroll-proof"), ["desktop-proofs"])
         for path in ("crates/compositor/src/windows.rs",
                      "crates/compositor/src/wm_preferences.rs",
+                     "crates/compositor/src/animation.rs",
+                     "crates/compositor/src/animation_settings.rs",
+                     "crates/compositor/src/spring.rs",
+                     "crates/compositor/src/workspace_slide.rs",
                      "crates/compositor/tests/windows.rs",
                      "crates/compositor/src/dnd_overview.rs",
                      "crates/compositor/src/runtime.rs",
@@ -237,7 +273,8 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("docs/walkthrough.tsv"), ["gtk-shell"])
         # The extension broker's gate (G-EXTENSION-BROKER) needs no other lane.
         for path in ("crates/extension/src/bin/broker.rs", "crates/extension/src/bin/hello.rs",
-                     "crates/extension/src/link.rs", "crates/extension/tests/broker.rs"):
+                     "crates/extension/src/link.rs", "crates/extension/src/scope.rs",
+                     "crates/extension/tests/broker.rs"):
             with self.subTest(path=path):
                 self.assertEqual(pr(path), ["gtk-shell"])
         # The shard manifest also lists the gates journey checks.
@@ -376,6 +413,17 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
                     self.assertTrue({"portal-security", "gtk-shell", "arch-package"} <= set(lanes))
+        # V-STOCK-SOUND-MIXER (#1733): only portal-security drives stock
+        # Settings' Sound panel; the sources keep the lanes they had.
+        for path in ("crates/shell-gtk/src/audio_state.rs", "scripts/lib/tuna-stock-sound-proof.py",
+                     "scripts/lib/tuna_stock_sound.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertTrue({"portal-security", "arch-package", *m.CORE, *m.rotation(run, 2)}
+                                    <= set(pr(path, run=run)))
+        self.assertIn("portal-security", pr("tests/portal-reference/sound-run.sh"))
+        # Control: other shell code reaches it only by rotation.
+        self.assertNotIn("portal-security", pr("crates/shell-gtk/src/audio_devices.rs", run=0))
         # Control: other compositor code reaches hotplug only by rotation.
         self.assertNotIn("hotplug", pr("crates/compositor/src/lib.rs", run=0))
         self.assertIn("hotplug", m.ROTATION)
@@ -459,6 +507,31 @@ class Selection(unittest.TestCase):
         self.assertEqual((lanes, core), (["gtk-shell-smoke"], False))
         lanes, _, core = run("--event", "merge_group")
         self.assertEqual((lanes, core), (["gtk-shell-smoke"], False))
+
+    def test_a_core_apps_only_dispatch_selects_the_core_consumer_alone(self):
+        def run(*argv):
+            return subprocess.run([str(ROOT / "scripts/ci-select-lanes"), *argv], capture_output=True,
+                                  text=True, cwd=ROOT, env={"PATH": os.environ["PATH"]})
+
+        def outputs(result):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return {key: json.loads(value) for key, value in
+                    (line.split("=", 1) for line in result.stdout.splitlines())}
+        narrow = run("--event", "workflow_dispatch", "--core-apps-only")
+        # An empty matrix is a workflow error even for a skipped job's need.
+        self.assertEqual(outputs(narrow), {"lanes": ["arch-package", "marlin-vm"], "core_apps": True,
+                                           "vm_matrix": m.vm_matrix("workflow_dispatch")})
+        self.assertTrue(m.vm_matrix("workflow_dispatch")["include"])
+        self.assertIn("reason: workflow_dispatch: core_apps_only", narrow.stderr)
+        # Without the flag a dispatch is still the full measurement.
+        self.assertEqual(outputs(run("--event", "workflow_dispatch")),
+                         {"lanes": [lane for lane in m.LANES if lane not in m.MERGE_QUEUE], "core_apps": True,
+                          "vm_matrix": m.vm_matrix("workflow_dispatch")})
+        for event in ("push", "schedule", "pull_request", "merge_group"):
+            with self.subTest(event=event):
+                refused = run("--event", event, "--core-apps-only")
+                self.assertEqual((refused.returncode, refused.stdout), (2, ""))
+                self.assertIn("--core-apps-only needs the event workflow_dispatch", refused.stderr)
 
     def test_greeter_code_and_fixtures_always_run_its_orca_gate(self):
         # G-GREETER-ORCA runs only in orca-speech (--orca-only), a rotated
@@ -590,13 +663,23 @@ class Selection(unittest.TestCase):
 
     def test_accounts_portal_runs_the_lane_that_activates_it(self):
         # #1548: arch-package installs the package and starts the portal
-        # from its activation file; no other lane runs it.
+        # from its activation file.
         for path in ("crates/portal-accounts/src/service.rs",
                      "share/dbus-1/services/org.tunaos.portal.Accounts.service",
                      "share/systemd/user/tuna-portal-accounts.service"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn('arch-package', pr(path, run=run))
+
+    def test_accounts_portal_runs_its_sandboxed_app_proof(self):
+        # #1548: G-ACCOUNTS-* run the built portal in desktop-proofs.
+        for path in ("crates/portal-accounts/src/service.rs", "crates/portal-accounts/Cargo.toml"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    lanes = pr(path, run=run)
+                    self.assertIn('arch-package', lanes)
+                    self.assertIn('desktop-proofs', lanes)
+        self.assertEqual(pr("scripts/tuna-accounts-portal-proof"), ["desktop-proofs"])
 
     def test_package_suites_the_journey_job_runs_select_journey(self):
         for path in ("scripts/lib/installed-deb-proof-tests.py",
@@ -678,6 +761,13 @@ class Selection(unittest.TestCase):
             self.assertIn("hotplug", lanes, run)
             self.assertEqual(pr("scripts/lib/drm_cursor_plane.py", run=run),
                              ["drm-smoke", "arch-package", "marlin-vm"], run)
+
+    def test_the_main_loop_stall_always_runs_drm_smoke(self):
+        # #1931: only D-CURSOR-STALL-CONTROL stalls the main loop.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/main_loop_stall.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
 
     def test_touchpad_gestures_always_run_drm_smoke(self):
         # P-IN-02: D-TOUCHPAD-SWIPE is the only real-libinput proof of the
@@ -1324,6 +1414,13 @@ class WorkflowSync(unittest.TestCase):
                     self.assertIn("marlin-vm", selected)
                     self.assertIn("arch-package", selected)
 
+    def test_night_light_geoclue_feed_selects_its_live_daemon_lane(self):
+        # V-NIGHT-LIGHT-GEOCLUE (marlin-vm-autotz) alone runs a real GeoClue (#1204).
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertIn("marlin-vm", pr("crates/compositor/src/night_light_geoclue.rs",
+                                              run=run, size=0))
+
     def test_only_full_runs_get_their_own_concurrency_group(self):
         # GitHub keeps one pending run per group and replaces the older one,
         # so a push to main cancelled a waiting nightly or dispatched run
@@ -1477,6 +1574,16 @@ class WorkflowSync(unittest.TestCase):
                 self.assertEqual(step["env"]["CARGO_TARGET_DIR"], steps[build]["env"]["CARGO_TARGET_DIR"])
         self.assertLessEqual({"app-content-shots", "scroll-proof-shots"}, set(m._upload_names(job)))
 
+    def test_the_accounts_portal_proof_reaches_the_ledger(self):
+        job = self.jobs["desktop-proofs"]
+        step = next(s for s in job["steps"] if "tuna-accounts-portal-proof" in str(s.get("run", "")))
+        self.assertIn("cargo build --locked -p tuna-portal-accounts", step["run"])
+        self.assertIn("accounts-portal", m._upload_names(job))
+        ledger = self.jobs["parity-ledger"]["steps"]
+        self.assertIn("accounts-portal", [s.get("with", {}).get("name") for s in ledger])
+        self.assertTrue(any("--assertions ledger-in/accounts-portal/assertions.txt" in str(s.get("run", ""))
+                            for s in ledger))
+
     def test_the_grid_cancel_comparison_starts_after_check(self):
         # Its admission requires this run attempt's check to have succeeded
         # (#2102): `needs: check`, in the job the contract admits.
@@ -1583,6 +1690,18 @@ class FastRequiredGate(unittest.TestCase):
         for event in ("push", "schedule", "workflow_dispatch"):
             self.assertEqual(evaluate(self.jobs["pr-gate"]["name"], event), "pr-gate")
 
+    def test_a_core_apps_only_run_reports_no_ci_gate(self):
+        # tuna-beta-plan accepts a commit on a green "ci-gate"; a run of the
+        # Core legs alone must not supply one.
+        gate, required = self.jobs["ci-gate"], self.jobs["pr-gate"]
+        self.assertEqual(evaluate(gate["name"], "workflow_dispatch", core_apps_only=True), "core-apps-gate")
+        self.assertEqual(evaluate(gate["name"], "workflow_dispatch"), "ci-gate")
+        self.assertFalse(evaluate(required["if"], "workflow_dispatch", core_apps_only=True))
+        # The input is empty on every other event.
+        for event, name in (("push", "ci-gate"), ("schedule", "ci-gate"),
+                            ("pull_request", "proof-lanes"), ("merge_group", "proof-lanes")):
+            self.assertEqual(evaluate(gate["name"], event, core_apps_only=""), name, event)
+
     def test_the_required_gate_waits_only_for_selection_and_check(self):
         gate = self.jobs["pr-gate"]
         self.assertEqual(set(gate["needs"]), {"select-lanes", "check", "check-scripts", "check-lint"})
@@ -1669,7 +1788,7 @@ class ScheduleGate(unittest.TestCase):
             self.assertEqual(self.jobs[name]["if"],
                              "${{ !cancelled() && needs.select-lanes.outputs.skip != 'true' }}", name)
 
-    def started(self, event, **forced):
+    def started(self, event, core_apps_only="", lanes=m.LANES, **forced):
         """The jobs GitHub starts when every lane and reusable workflow is
         selected and each started job succeeds, but for the results FORCED.
 
@@ -1678,7 +1797,7 @@ class ScheduleGate(unittest.TestCase):
         """
         forced = {name.replace("_", "-"): result for name, result in forced.items()}
         outputs = {"select-lanes": {"skip": "false", "core_apps": "true",
-                                    "lanes": json.dumps(m.LANES),
+                                    "lanes": json.dumps(lanes),
                                     "workflows": json.dumps([n for n, j in self.jobs.items() if "uses" in j])},
                    "package-proofs": dict.fromkeys(PACKAGE_LANES, "success")}
         results, ancestors, started = {}, {}, set()
@@ -1693,7 +1812,7 @@ class ScheduleGate(unittest.TestCase):
                 settle(need)
             ancestors[name] = set(needs).union(*(ancestors[need] for need in needs))
             good = all(results[need] == "success" for need in ancestors[name])
-            contexts = {"github": {"event_name": event},
+            contexts = {"github": {"event_name": event}, "inputs": {"core_apps_only": core_apps_only},
                         "needs": {need: {"result": results[need], "outputs": outputs.get(need, {})}
                                   for need in needs}}
             runs = pac.condition(job.get("if"), pac.Evaluator(contexts, lambda: "success" if good else "failure"))
@@ -1715,6 +1834,43 @@ class ScheduleGate(unittest.TestCase):
             for result in ("failure", "cancelled", "skipped"):
                 with self.subTest(event=event, gate=result):
                     self.assertEqual(expected - self.started(event, gate=result), set())
+
+    def test_a_core_apps_only_dispatch_starts_only_the_core_consumer(self):
+        # marlin-vm stays a selected lane, because the Core jobs key on it,
+        # but its VM matrix and the reference context that reads the matrix's
+        # artifacts must not run.
+        lanes = ["arch-package", "marlin-vm"]
+        core = {"gate", "select-lanes", "check", "check-scripts", "check-lint", "arch-package",
+                "gdm51-native-package", "core-apps-image", "core-apps-leg", "native-core-apps", "ci-gate"}
+        self.assertEqual(self.started("workflow_dispatch", core_apps_only=True, lanes=lanes), core)
+        # Only the input removes them: the same lanes without it, and a full
+        # dispatch, still run both.
+        matrix = {"marlin-vm", "native-reference-context"}
+        self.assertEqual(self.started("workflow_dispatch", core_apps_only=False, lanes=lanes),
+                         core | matrix | {"sound-feedback-report"})
+        for event in ("push", "schedule", "workflow_dispatch"):
+            self.assertLessEqual(matrix, self.started(event, core_apps_only=False if event == "workflow_dispatch" else ""))
+
+    def test_the_core_apps_only_input_reaches_the_selector_through_env(self):
+        # PyYAML reads the key `on` as the boolean True.
+        inputs = self.workflow[True]["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(inputs), {"core_apps_only"})
+        self.assertEqual((inputs["core_apps_only"]["type"], inputs["core_apps_only"]["default"]), ("boolean", False))
+        step = next(s for s in self.jobs["select-lanes"]["steps"] if s.get("id") == "lanes")
+        self.assertEqual(step["env"]["CORE_APPS_ONLY"], "${{ inputs.core_apps_only }}")
+        self.assertNotIn("${{", step["run"])
+        for event, value, narrow in (("workflow_dispatch", "true", True), ("workflow_dispatch", "false", False),
+                                     ("workflow_dispatch", "", False), ("schedule", "true", False),
+                                     ("schedule", "", False)):
+            with self.subTest(event=event, value=value), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "output")
+                env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), "GITHUB_EVENT_NAME": event,
+                       "GITHUB_STEP_SUMMARY": str(Path(tmp, "summary")), "CORE_APPS_ONLY": value}
+                subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, check=True, cwd=ROOT,
+                               capture_output=True, text=True)
+                lanes = json.loads(output.read_text().splitlines()[0].removeprefix("lanes="))
+                self.assertEqual(lanes, ["arch-package", "marlin-vm"] if narrow else
+                                 [lane for lane in m.LANES if lane not in m.MERGE_QUEUE])
 
     def test_a_failed_need_still_skips_its_consumers(self):
         # The explicit conditions replace success(): they must keep it for

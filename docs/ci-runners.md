@@ -88,13 +88,15 @@ run by itself, so labelling never cancels a run in progress.
 | `tuna-ci-24.04` | check, desktop-proofs, grid-cancel-comparison, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
 | `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
-| GitHub-hosted, always | arch-package, nix-package, fedora-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, the integration leg with the fresh-account and app-integration boots, and the automatic-timezone, native colour and explicit-sync legs; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
+| GitHub-hosted, always | arch-package, nix-package, fedora-package, aur-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, the integration leg with the fresh-account and app-integration boots, and the automatic-timezone, native colour and explicit-sync legs; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
 Why the always-hosted lanes stay hosted:
 
 - **arch-package** is a `container:` job; the runner needs a Docker daemon
   to start the job container, and a daemon needs a privileged pod.
 - **fedora-package** is a `container:` job (`quay.io/fedora/fedora:45`), so it needs a Docker daemon
+  like arch-package.
+- **aur-package** is a `container:` job (`archlinux:latest`), so it needs a Docker daemon
   like arch-package.
 - **nix-package** installs Nix, which creates `/nix` and its build users as
   root.
@@ -365,9 +367,15 @@ check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes` and
 The job `ci-gate`, which aggregates every lane, reports as `proof-lanes` on
 those events. On push, schedule and dispatch it reports as `ci-gate`,
 where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
-`pr-gate` is skipped. Each job's `name:` expression picks its name for the
-event. `FastRequiredGate` in `scripts/lib/ci-select-lanes-tests.py` checks
-that each event reports exactly one `ci-gate`.
+`pr-gate` is skipped. The exception is a dispatch with `core_apps_only`, a
+measurement of the native Core consumer alone: it reports as
+`core-apps-gate` and has no `ci-gate`, so it never passes for a full run
+([testing.md](testing.md#which-lanes-a-pull-request-runs)). Each job's
+`name:` expression picks its name for the event. `FastRequiredGate` in
+`scripts/lib/ci-select-lanes-tests.py` checks that every other run reports
+exactly one `ci-gate`, and that a `core_apps_only` run reports none. A new
+name also goes in `GATES` in `scripts/tuna-ci-rerun`
+(`scripts/tests/test_ci_rerun.py` checks it).
 
 The proof lanes (gtk-shell, journey, the package lanes, marlin-vm and the
 other KVM/DRM lanes) still run on GitHub for every selected pull request
@@ -491,7 +499,7 @@ It reruns a run's failed jobs only when **every** failed job is one of:
 
 Gates, the joins of sharded lanes (`gtk-shell`, `journey`) and matrix legs
 stopped by fail-fast are consequences: the job that caused them is judged
-instead. A quarantined `ci-gate` therefore never excuses a red `check`. Any
+instead. A gate is therefore never quarantined for another job's failure. Any
 other failure is treated as deterministic and needs a new commit; that
 includes a job that ran out of time in its own steps and a failed package
 download, which the job metadata cannot tell from a real one.
@@ -530,7 +538,10 @@ To see what past reruns recovered, run the workflow with its `report` input
 before and after a change: job-minutes per day and per run, jobs per run, peak
 concurrent job slots, job queue wait (p50 and p90, from a job's creation to its
 start), wall critical path, failure rate and upload wall time, overall and by
-event, plus the slowest upload steps. It only reads the API. By default it
+event, plus the slowest upload steps. A per-job table, "Job durations", compares
+each job of the push and pull-request runs by name: median and p90 of its
+successful runs, and how often it failed. `report.json` has it for every event.
+The script only reads the API. By default it
 compares the 7 days on each side of 2026-12-22T05:22:51Z, when uploads of
 already-compressed files stopped being compressed again
 ([#2103](https://github.com/tuna-os/tuna-desktop/issues/2103)). Until the
@@ -539,14 +550,17 @@ second window ends (2026-12-29T05:22:51Z) the report is labelled `PARTIAL`.
 [`ci-evidence-measure.yml`](../.github/workflows/ci-evidence-measure.yml) runs
 it on demand, from the default branch only. The report goes to the run summary
 and the `ci-evidence-measure` artifact; `post=true` also comments it on #2103,
-or on [#2144](https://github.com/tuna-os/tuna-desktop/issues/2144) with
-`issue=2144`.
+on [#2144](https://github.com/tuna-os/tuna-desktop/issues/2144) with
+`issue=2144`, or on
+[#2057](https://github.com/tuna-os/tuna-desktop/issues/2057) with `issue=2057`.
 
 ```sh
 gh workflow run ci-evidence-measure.yml --ref main
 gh workflow run ci-evidence-measure.yml --ref main -f post=true
 # The job folding of #2144:
 gh workflow run ci-evidence-measure.yml --ref main -f split=2026-12-22T06:22:24Z -f issue=2144 -f post=true
+# The marlin-vm integration leg of #2057:
+gh workflow run ci-evidence-measure.yml --ref main -f split=2026-12-22T21:27:58Z -f days=2 -f issue=2057 -f post=true
 # Or locally:
 GH_TOKEN=$(gh auth token) python3 scripts/ci-evidence-measure \
   --repo tuna-os/tuna-desktop --out /tmp/ci-evidence
@@ -555,6 +569,13 @@ GH_TOKEN=$(gh auth token) python3 scripts/ci-evidence-measure \
 The #2144 split is the merge of PR
 [#2236](https://github.com/tuna-os/tuna-desktop/pull/2236). Its 7-day window
 ends 2026-12-29T06:22:24Z; a report from before then is `PARTIAL`.
+
+The #2057 split is the merge of PR
+[#2311](https://github.com/tuna-os/tuna-desktop/pull/2311), so the report
+measures the `marlin-vm` slice. Its before window already contains the split of
+`check`, which merged at 2026-12-22T01:53:22Z, so it mixes `check` runs from both
+sides of that change; measuring the `check` split needs a run with that time as
+`split`. The after window ends 2026-12-24T21:27:58Z.
 
 `GITHUB_TOKEN` has a limited hourly request budget, shared by every workflow
 here, so the jobs of at most 200 runs per window are read (`--max-job-runs`).

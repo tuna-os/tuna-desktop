@@ -3,7 +3,7 @@
 //! setup carries over to Tuna's built-in blur (blur.rs):
 //!
 //! - Each part's `blur` switch (panel, dash-to-dock, popup and its
-//!   `blur-*` switches, appfolder, overview). A part is blurred when
+//!   `blur-*` switches, appfolder, overview, lockscreen). A part is blurred when
 //!   `org.tuna.shell.blur` and Blur my Shell both say so; both default
 //!   to on, so either can turn a part off.
 //! - Its effect pipelines (settings 2 and later): each part names one,
@@ -412,6 +412,7 @@ mod tests {
             ("org.tuna.shell.blur-my-shell.popup", "popup"),
             ("org.tuna.shell.blur-my-shell.appfolder", "appfolder"),
             ("org.tuna.shell.blur-my-shell.overview", "overview"),
+            ("org.tuna.shell.blur-my-shell.lockscreen", "lockscreen"),
         ];
         for (id, part) in paths {
             let settings = fixture.settings(id);
