@@ -41,10 +41,9 @@ arrangement needs.
 ## Options
 
 **A. Keep GNOME's horizontal slide in scroll mode.** There is one
-arrangement to draw and test, and it matches the overview, whose workspaces
-stay in a row. But the strip itself scrolls sideways, so a sideways slide
-looks like a jump along the strip, and a vertical swipe never moves the
-screen with the fingers.
+arrangement to draw and test. But the strip itself scrolls sideways, so a
+sideways slide looks like a jump along the strip, and a vertical swipe never
+moves the screen with the fingers.
 
 **B. Use niri's layout in scroll mode.** Workspaces are stacked vertically,
 with a vertical slide, a 300-unit vertical swipe and niri's two pairs of
@@ -110,10 +109,11 @@ renumbers the rest:
 
 ### What this affects
 
-- **Overview.** It stays GNOME's: workspace cards and thumbnails in a row,
-  and sideways touchpad swipes at 400 units. Opening it already
-  settles a running slide, so the two arrangements are never drawn
-  together.
+- **Overview.** Its workspace cards and thumbnails stand in a column in
+  scroll mode (#2004); this ADR first proposed keeping GNOME's row. The app
+  grid's cards stay in a row, and touchpad swipes stay sideways at 400
+  units until #2004's follow-ups. Opening it already settles a running
+  slide, so the two are never drawn together.
 - **Workspace popup.** Super+Page_Down/Up keeps GNOME's popup, still a row
   of dots: it shows an index and a count, not a direction. The new binds
   show it too, since both change the active workspace's position. As with
