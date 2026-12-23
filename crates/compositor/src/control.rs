@@ -999,10 +999,10 @@ impl<'a> Session<'a> {
             .write_frame(&Message::InputSourceChanged { index })
     }
 
-    /// Send what the resize popup shows (#1946). Peers older than 0.101
+    /// Send what the resize popup shows (#1946). Peers older than 0.102
     /// cannot decode it and receive nothing.
     pub fn send_resize_popup(&mut self, popup: &Option<ResizePopup>) -> Result<(), ControlError> {
-        if self.peer_minor < 101 {
+        if self.peer_minor < 102 {
             return Ok(());
         }
         self.conn.write_frame(&Message::ResizePopup {

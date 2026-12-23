@@ -45,6 +45,28 @@
 //!   the attached window's place; on release (no drop target) the source
 //!   must hear `dnd_drop_performed` and then `cancelled`, as Mutter 51
 //!   sends them. Prints `dropped` and keeps the window 5 s for the proof.
+//! - `viewporter --state FILE`: wp_viewporter shows the green right half of
+//!   a red and green buffer at another size; the window takes that size.
+//!   Mutter's viewport_exists, bad_value and out_of_buffer errors are
+//!   raised. Prints `ready` and keeps the window until killed; the proof
+//!   samples pixels.
+//! - `fractional-scale --expect N --state FILE`: a window is told the
+//!   preferred scale N (120ths) and draws one-pixel stripes at that scale
+//!   under a viewport of its logical size. Prints `ready` and keeps the
+//!   window until killed; the proof checks that no stripe was resampled.
+//! - `frame-pacing`: five updates committed at once behind wp_fifo_v1
+//!   barriers are each presented, in order, on CLOCK_MONOTONIC; without
+//!   barriers the last supersedes the others, whose feedback is discarded.
+//! - `idle-inhibit --state FILE`: an inhibitor on a shown window keeps the
+//!   session from going idle (ext-idle-notify, a one second timeout) while
+//!   input-only idleness still passes; it lapses while its window is
+//!   minimized and ends when destroyed.
+//! - `xdg-dialog --state FILE`: a modal dialog keeps the focus its parent
+//!   asks for and dims it, until it is no longer modal; a second
+//!   xdg_dialog for a toplevel raises already_used.
+//! - `activation --state FILE`: a token from the focused client with an
+//!   input serial focuses another client's window, once; one without a
+//!   serial, or from a client without focus, makes it demand attention.
 //!
 //! `--state` names the compositor state file (`TUNA_COMPOSITOR_STATE`),
 //! read for window parents and mapping and the keyboard layer.
@@ -82,9 +104,40 @@ use wayland_protocols::ext::background_effect::v1::client::{
     ext_background_effect_manager_v1::{self, ExtBackgroundEffectManagerV1},
     ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
 };
+use wayland_protocols::ext::idle_notify::v1::client::{
+    ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+    ext_idle_notifier_v1::ExtIdleNotifierV1,
+};
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     zwp_text_input_v3::{self, ZwpTextInputV3},
+};
+use wayland_protocols::wp::{
+    fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1},
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+    },
+    idle_inhibit::zv1::client::{
+        zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+        zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+    },
+    presentation_time::client::{
+        wp_presentation::{self, WpPresentation},
+        wp_presentation_feedback::{self, WpPresentationFeedback},
+    },
+    viewporter::client::{
+        wp_viewport::{self, WpViewport},
+        wp_viewporter::{self, WpViewporter},
+    },
+};
+use wayland_protocols::xdg::activation::v1::client::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::XdgActivationV1,
+};
+use wayland_protocols::xdg::dialog::v1::client::{
+    xdg_dialog_v1::XdgDialogV1,
+    xdg_wm_dialog_v1::{self, XdgWmDialogV1},
 };
 use wayland_protocols::xdg::foreign::{
     zv1::client::{
@@ -123,6 +176,8 @@ enum Fill {
     Solid(u32),
     /// One-pixel black and white vertical stripes.
     Stripes,
+    /// Left half red, right half green.
+    Halves,
     /// Fully transparent.
     Clear,
 }
@@ -132,6 +187,8 @@ struct Window {
     top: XdgToplevel,
     fill: Fill,
     default_size: (i32, i32),
+    /// The buffer's own size where a viewport sets the window's.
+    buffer_size: Option<(i32, i32)>,
     pending_size: (i32, i32),
     pending_states: Vec<u32>,
     /// Every configure as (states, size), in arrival order.
@@ -161,6 +218,19 @@ struct Probe {
     press_serial: Option<u32>,
     /// The drag source's events, by name, in arrival order.
     source_events: Vec<&'static str>,
+    /// The serial of the last keyboard enter.
+    enter_serial: Option<u32>,
+    /// The last activation token issued.
+    token: Option<String>,
+    /// wp_fractional_scale_v1's preferred scale, in 120ths.
+    preferred_scale: Option<u32>,
+    /// wp_presentation's clock id.
+    clock_id: Option<u32>,
+    /// Presentation feedback by tag, in arrival order: the presentation
+    /// time, or `None` when discarded.
+    feedback: Vec<(u32, Option<Duration>)>,
+    /// Whether each idle notification, by tag, is idle now.
+    idle: HashMap<u32, bool>,
 }
 
 impl Probe {
@@ -265,6 +335,7 @@ impl Client {
             top,
             fill,
             default_size: size,
+            buffer_size: None,
             pending_size: (0, 0),
             pending_states: Vec::new(),
             configures: Vec::new(),
@@ -291,6 +362,8 @@ fn buffer(probe: &Probe, qh: &QueueHandle<Probe>, fill: Fill, (w, h): (i32, i32)
             Fill::Solid(color) => color,
             Fill::Stripes if x % 2 == 0 => 0xff00_0000,
             Fill::Stripes => 0xffff_ffff,
+            Fill::Halves if x < w / 2 => 0xffe0_1b24,
+            Fill::Halves => 0xff33_d17a,
             Fill::Clear => 0,
         };
         row.extend_from_slice(&pixel.to_ne_bytes());
@@ -306,6 +379,16 @@ fn buffer(probe: &Probe, qh: &QueueHandle<Probe>, fill: Fill, (w, h): (i32, i32)
     let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
     pool.destroy();
     buffer
+}
+
+/// Draw and commit window `index` at `size`, or at its own buffer size.
+fn draw(probe: &Probe, qh: &QueueHandle<Probe>, index: usize, size: (i32, i32)) {
+    let window = &probe.windows[index];
+    let size = window.buffer_size.unwrap_or(size);
+    let buffer = buffer(probe, qh, window.fill, size);
+    window.surface.attach(Some(&buffer), 0, 0);
+    window.surface.damage_buffer(0, 0, size.0, size.1);
+    window.surface.commit();
 }
 
 /// The compositor's state, once the file is readable.
@@ -704,6 +787,7 @@ fn background_blur(state: &Path) {
         top,
         fill: Fill::Clear,
         default_size: (240, 160),
+        buffer_size: None,
         pending_size: (0, 0),
         pending_states: Vec::new(),
         configures: Vec::new(),
@@ -1071,6 +1155,7 @@ fn toplevel_drag(state: &Path) {
         top: top.clone(),
         fill: Fill::Solid(0xffe0_1b24),
         default_size: (240, 160),
+        buffer_size: None,
         pending_size: (0, 0),
         pending_states: Vec::new(),
         configures: Vec::new(),
@@ -1134,6 +1219,536 @@ fn toplevel_drag(state: &Path) {
     client.roundtrip();
 }
 
+/// `client` must have been disconnected with `interface`'s error `code`.
+fn expect_error(mut client: Client, interface: &str, code: u32, what: &str) {
+    let _ = client.queue.roundtrip(&mut client.probe);
+    match client.conn.protocol_error() {
+        Some(error) if error.object_interface == interface && error.code == code => {
+            println!("ok {what} raised {interface} error {code}");
+        }
+        raised => fail(format!(
+            "{what} raised {raised:?}, not {interface} error {code}"
+        )),
+    }
+}
+
+/// Print `ready` and keep the windows open until killed.
+fn hold(client: &mut Client) -> ! {
+    println!("ready");
+    let _ = std::io::stdout().flush();
+    loop {
+        client.until("nothing (held until killed)", |_| false);
+    }
+}
+
+/// Wait until `app_id`'s window is `size` in the session.
+fn await_size(client: &mut Client, state: &Path, app_id: &str, (w, h): (i32, i32)) {
+    await_state(
+        &mut [client],
+        state,
+        app_id,
+        &format!("the window to be its viewport's {w}x{h}"),
+        |window| window["rect"][2] == w && window["rect"][3] == h,
+    );
+}
+
+fn viewporter(state: &Path) {
+    // Mutter 51 (meta-wayland-viewporter.c).
+    let bare = || {
+        let client = Client::connect();
+        let viewporter: WpViewporter = client.bind("wp_viewporter", 1);
+        let surface = client
+            .probe
+            .compositor
+            .as_ref()
+            .unwrap()
+            .create_surface(&client.qh(), ());
+        let viewport = viewporter.get_viewport(&surface, &client.qh(), ());
+        (client, viewporter, surface, viewport)
+    };
+    let (client, viewporter, surface, _viewport) = bare();
+    viewporter.get_viewport(&surface, &client.qh(), ());
+    expect_error(
+        client,
+        "wp_viewporter",
+        wp_viewporter::Error::ViewportExists.into(),
+        "a second viewport",
+    );
+    let (client, _viewporter, _surface, viewport) = bare();
+    viewport.set_destination(0, 100);
+    expect_error(
+        client,
+        "wp_viewport",
+        wp_viewport::Error::BadValue.into(),
+        "a zero destination",
+    );
+
+    let app_id = "tuna-probe-viewport";
+    let map = || {
+        let mut client = Client::connect();
+        let viewporter: WpViewporter = client.bind("wp_viewporter", 1);
+        let wm: XdgWmBase = client.bind("xdg_wm_base", 1);
+        let index = client.window(&wm, app_id, Fill::Halves, (320, 200));
+        let surface = client.probe.windows[index].surface.clone();
+        let viewport = viewporter.get_viewport(&surface, &client.qh(), ());
+        client.probe.windows[index].buffer_size = Some((320, 200));
+        (client, index, viewport)
+    };
+    let (client, index, viewport) = map();
+    viewport.set_source(200.0, 0.0, 200.0, 200.0);
+    viewport.set_destination(480, 300);
+    draw(&client.probe, &client.qh(), index, (0, 0));
+    expect_error(
+        client,
+        "wp_viewport",
+        wp_viewport::Error::OutOfBuffer.into(),
+        "a source past the buffer's edge",
+    );
+
+    let (mut client, index, viewport) = map();
+    viewport.set_source(160.0, 0.0, 160.0, 200.0);
+    viewport.set_destination(480, 300);
+    draw(&client.probe, &client.qh(), index, (0, 0));
+    await_size(&mut client, state, app_id, (480, 300));
+    println!("ok a 160x200 source of a 320x200 buffer makes a 480x300 window");
+    hold(&mut client);
+}
+
+fn fractional_scale(state: &Path, expect: u32) {
+    let mut client = Client::connect();
+    let viewporter: WpViewporter = client.bind("wp_viewporter", 1);
+    let scales: WpFractionalScaleManagerV1 = client.bind("wp_fractional_scale_manager_v1", 1);
+    let wm: XdgWmBase = client.bind("xdg_wm_base", 1);
+    let app_id = "tuna-probe-fractional";
+    // A multiple of 8 each way is a whole number of pixels at every
+    // scale GNOME offers in quarters.
+    let size = (400, 240);
+    let index = client.window(&wm, app_id, Fill::Stripes, size);
+    let surface = client.probe.windows[index].surface.clone();
+    let _scale = scales.get_fractional_scale(&surface, &client.qh(), ());
+    client.until("the preferred scale", |p| p.preferred_scale == Some(expect));
+    println!("ok wp_fractional_scale_v1 prefers {expect}/120");
+    let scaled = |v: i32| v * expect as i32 / 120;
+    let viewport = viewporter.get_viewport(&surface, &client.qh(), ());
+    viewport.set_destination(size.0, size.1);
+    client.probe.windows[index].buffer_size = Some((scaled(size.0), scaled(size.1)));
+    draw(&client.probe, &client.qh(), index, size);
+    await_state(
+        &mut [&mut client],
+        state,
+        app_id,
+        "the scaled buffer",
+        |window| window["rect"][2] == size.0 && window["rect"][3] == size.1,
+    );
+    hold(&mut client);
+}
+
+/// The compositor's presentation clock now.
+fn monotonic() -> Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid timespec to write to.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
+fn frame_pacing() {
+    const UPDATES: u32 = 5;
+    let mut client = Client::connect();
+    let presentation: WpPresentation = client.bind("wp_presentation", 2);
+    let fifos: WpFifoManagerV1 = client.bind("wp_fifo_manager_v1", 1);
+    let wm: XdgWmBase = client.bind("xdg_wm_base", 1);
+    let size = (320, 200);
+    let index = client.window(&wm, "tuna-probe-pacing", Fill::Solid(0xff35_84e4), size);
+    client.until("the presentation clock", |p| p.clock_id.is_some());
+    if client.probe.clock_id != Some(libc::CLOCK_MONOTONIC as u32) {
+        fail(format!(
+            "the presentation clock is {:?}, not CLOCK_MONOTONIC",
+            client.probe.clock_id
+        ));
+    }
+    let surface = client.probe.windows[index].surface.clone();
+    // Focus and the map animation settle before frames are counted.
+    pause(&mut client, Duration::from_secs(1));
+
+    // Several updates in one flush: `barrier` paces them.
+    let burst = |client: &mut Client, barrier: Option<&WpFifoV1>| {
+        client.probe.feedback.clear();
+        let start = monotonic();
+        for tag in 0..UPDATES {
+            presentation.feedback(&surface, &client.qh(), tag);
+            if let Some(fifo) = barrier {
+                fifo.wait_barrier();
+                fifo.set_barrier();
+            }
+            draw(&client.probe, &client.qh(), index, size);
+        }
+        client.until("feedback for every update", |p| {
+            p.feedback.len() == UPDATES as usize
+        });
+        (start, std::mem::take(&mut client.probe.feedback))
+    };
+
+    let (_, free) = burst(&mut client, None);
+    let shown: Vec<u32> = free
+        .iter()
+        .filter(|(_, at)| at.is_some())
+        .map(|(tag, _)| *tag)
+        .collect();
+    if shown != [UPDATES - 1] {
+        fail(format!(
+            "without fifo, updates {shown:?} of {UPDATES} committed at once were presented, want the last alone"
+        ));
+    }
+    println!("ok without fifo the last update supersedes the others, whose feedback is discarded");
+
+    let fifo = fifos.get_fifo(&surface, &client.qh(), ());
+    let (start, paced) = burst(&mut client, Some(&fifo));
+    let end = monotonic();
+    let mut last = start;
+    for (want, (tag, at)) in paced.iter().enumerate() {
+        match at {
+            Some(at) if *tag == want as u32 && *at > last && *at <= end => last = *at,
+            _ => fail(format!(
+                "behind fifo barriers the feedback was {paced:?} between {start:?} and {end:?}, want every update presented in order, each later than the one before"
+            )),
+        }
+    }
+    println!(
+        "ok behind fifo barriers each of {UPDATES} updates is presented in turn on CLOCK_MONOTONIC"
+    );
+}
+
+fn idle_inhibit(state: &Path) {
+    const ORDINARY: u32 = 0;
+    const INPUT_ONLY: u32 = 1;
+    let is_idle = |p: &Probe, tag| p.idle.get(&tag) == Some(&true);
+    let mut client = Client::connect();
+    let seat: WlSeat = client.bind("wl_seat", 1);
+    let notifier: ExtIdleNotifierV1 = client.bind("ext_idle_notifier_v1", 2);
+    let inhibitors: ZwpIdleInhibitManagerV1 = client.bind("zwp_idle_inhibit_manager_v1", 1);
+    let wm: XdgWmBase = client.bind("xdg_wm_base", 1);
+    let app_id = "tuna-probe-idle";
+    let index = client.window(&wm, app_id, Fill::Solid(0xff25_3040), (320, 200));
+    await_state(
+        &mut [&mut client],
+        state,
+        app_id,
+        "the window to map",
+        |_| true,
+    );
+    let _ordinary = notifier.get_idle_notification(1000, &seat, &client.qh(), ORDINARY);
+    client.until("the untouched session to go idle", |p| is_idle(p, ORDINARY));
+
+    let surface = client.probe.windows[index].surface.clone();
+    let inhibitor = inhibitors.create_inhibitor(&surface, &client.qh(), ());
+    client.until("the inhibitor to end idleness", |p| !is_idle(p, ORDINARY));
+    let _input = notifier.get_input_idle_notification(1000, &seat, &client.qh(), INPUT_ONLY);
+    client.until("input-only idleness", |p| is_idle(p, INPUT_ONLY));
+    pause(&mut client, Duration::from_secs(2));
+    if is_idle(&client.probe, ORDINARY) {
+        fail("the session went idle under a shown window's inhibitor");
+    }
+    println!("ok a shown window's inhibitor keeps the session from going idle");
+
+    // The inhibitor lapses while its surface is not shown.
+    client.probe.windows[index].top.set_minimized();
+    client.until("a minimized window's inhibitor to lapse", |p| {
+        is_idle(p, ORDINARY)
+    });
+    println!("ok a minimized window's inhibitor lapses");
+
+    // Another window's inhibitor holds, and its destruction ends it.
+    inhibitor.destroy();
+    let other = client.window(
+        &wm,
+        "tuna-probe-idle-other",
+        Fill::Solid(0xff25_3040),
+        (320, 200),
+    );
+    let surface = client.probe.windows[other].surface.clone();
+    let inhibitor = inhibitors.create_inhibitor(&surface, &client.qh(), ());
+    client.until("the second inhibitor to end idleness", |p| {
+        !is_idle(p, ORDINARY)
+    });
+    inhibitor.destroy();
+    client.until("the session to go idle without inhibitors", |p| {
+        is_idle(p, ORDINARY)
+    });
+    println!("ok destroying the inhibitor lets the session go idle");
+}
+
+/// An activation token from `client`, with its keyboard-enter serial when
+/// `serial`.
+fn mint(client: &mut Client, seat: &WlSeat, activation: &XdgActivationV1, serial: bool) -> String {
+    client.probe.token = None;
+    let token = activation.get_activation_token(&client.qh(), ());
+    if serial {
+        let serial = client
+            .probe
+            .enter_serial
+            .unwrap_or_else(|| fail("the client never got keyboard focus"));
+        token.set_serial(serial, seat);
+    }
+    token.commit();
+    client.until("an activation token", |p| p.token.is_some());
+    token.destroy();
+    client.probe.token.take().unwrap()
+}
+
+/// Wait until the window `id` has focus.
+fn await_focus(clients: &mut [&mut Client], state: &Path, id: &serde_json::Value, what: &str) {
+    await_session(clients, state, what, |session| {
+        if session["focused"] == *id {
+            Ok(())
+        } else {
+            Err(format!("focus is {}, not {id}", session["focused"]))
+        }
+    });
+}
+
+/// `id` must keep focus for a second.
+fn focus_stays(clients: &mut [&mut Client], state: &Path, id: &serde_json::Value, what: &str) {
+    for _ in 0..10 {
+        for client in clients.iter_mut() {
+            pause(client, Duration::from_millis(100));
+        }
+        let focused = session_state(state).map(|s| s["focused"].clone());
+        if focused.as_ref().is_some_and(|f| f != id) {
+            fail(format!("{what}: focus went to {focused:?} from {id}"));
+        }
+    }
+}
+
+fn xdg_dialog(state: &Path) {
+    let mut twice = Client::connect();
+    let wm: XdgWmBase = twice.bind("xdg_wm_base", 1);
+    let dialogs: XdgWmDialogV1 = twice.bind("xdg_wm_dialog_v1", 1);
+    let index = twice.window(&wm, "tuna-probe-dialog-twice", Fill::Clear, (240, 160));
+    let top = twice.probe.windows[index].top.clone();
+    dialogs.get_xdg_dialog(&top, &twice.qh(), ());
+    dialogs.get_xdg_dialog(&top, &twice.qh(), ());
+    expect_error(
+        twice,
+        "xdg_wm_dialog_v1",
+        xdg_wm_dialog_v1::Error::AlreadyUsed.into(),
+        "a second xdg_dialog",
+    );
+
+    let mut client = Client::connect();
+    let seat: WlSeat = client.bind("wl_seat", 1);
+    let _keyboard = seat.get_keyboard(&client.qh(), ());
+    let activation: XdgActivationV1 = client.bind("xdg_activation_v1", 1);
+    let dialogs: XdgWmDialogV1 = client.bind("xdg_wm_dialog_v1", 1);
+    let wm: XdgWmBase = client.bind("xdg_wm_base", 1);
+    let parent_id = "tuna-probe-dialog-parent";
+    let child_id = "tuna-probe-dialog-child";
+    let parent = client.window(&wm, parent_id, Fill::Solid(0xff35_84e4), (480, 320));
+    let parent_record = await_state(&mut [&mut client], state, parent_id, "the parent", |_| true);
+    let child = client.window(&wm, child_id, Fill::Solid(0xffe0_1b24), (240, 160));
+    let child_top = client.probe.windows[child].top.clone();
+    child_top.set_parent(Some(&client.probe.windows[parent].top));
+    let dialog = dialogs.get_xdg_dialog(&child_top, &client.qh(), ());
+    dialog.set_modal();
+    client.probe.windows[child].surface.commit();
+    let child_record = await_state(&mut [&mut client], state, child_id, "the dialog", |w| {
+        parent_is(w, Some(&parent_record))
+    });
+    let dimmed = |session: &serde_json::Value| {
+        session["modal_dim"]["parents"]
+            .as_array()
+            .is_some_and(|parents| {
+                parents
+                    .iter()
+                    .any(|p| p["parent"] == parent_record["id"] && p["dimmed"] == true)
+            })
+    };
+    await_session(&mut [&mut client], state, "the parent to dim", |session| {
+        if dimmed(session) {
+            Ok(())
+        } else {
+            Err(format!("modal_dim is {}", session["modal_dim"]))
+        }
+    });
+    await_focus(
+        &mut [&mut client],
+        state,
+        &child_record["id"],
+        "the dialog's focus",
+    );
+    client.until("the dialog's keyboard enter", |p| p.enter_serial.is_some());
+
+    let parent_surface = client.probe.windows[parent].surface.clone();
+    let token = mint(&mut client, &seat, &activation, true);
+    activation.activate(token, &parent_surface);
+    focus_stays(
+        &mut [&mut client],
+        state,
+        &child_record["id"],
+        "activating a modal dialog's parent",
+    );
+    println!("ok a modal dialog dims its parent and keeps the focus the parent asks for");
+
+    dialog.unset_modal();
+    client.probe.windows[child].surface.commit();
+    await_session(
+        &mut [&mut client],
+        state,
+        "the parent to undim",
+        |session| {
+            if dimmed(session) {
+                Err(format!("modal_dim is {}", session["modal_dim"]))
+            } else {
+                Ok(())
+            }
+        },
+    );
+    let token = mint(&mut client, &seat, &activation, true);
+    activation.activate(token, &parent_surface);
+    await_focus(
+        &mut [&mut client],
+        state,
+        &parent_record["id"],
+        "the parent of a dialog no longer modal to take focus",
+    );
+    println!("ok once the dialog is not modal its parent undims and takes focus");
+}
+
+fn activation(state: &Path) {
+    // Mutter 51 (meta-wayland-activation.c): token_can_activate.
+    let app_id = "tuna-probe-activation-app";
+    let launcher_id = "tuna-probe-activation-launcher";
+    let mut app = Client::connect();
+    let mut launcher = Client::connect();
+    let bind = |client: &Client| {
+        let seat: WlSeat = client.bind("wl_seat", 1);
+        let keyboard = seat.get_keyboard(&client.qh(), ());
+        let activation: XdgActivationV1 = client.bind("xdg_activation_v1", 1);
+        let wm: XdgWmBase = client.bind("xdg_wm_base", 1);
+        (seat, keyboard, activation, wm)
+    };
+    let (app_seat, _app_keyboard, app_activation, app_wm) = bind(&app);
+    let (seat, _keyboard, activation, wm) = bind(&launcher);
+    let window = app.window(&app_wm, app_id, Fill::Solid(0xff35_84e4), (480, 320));
+    let app_surface = app.probe.windows[window].surface.clone();
+    let app_window = await_state(
+        &mut [&mut app, &mut launcher],
+        state,
+        app_id,
+        "the app to map",
+        |_| true,
+    )["id"]
+        .clone();
+    await_focus(
+        &mut [&mut app, &mut launcher],
+        state,
+        &app_window,
+        "the app's focus",
+    );
+    app.until("the app's keyboard enter", |p| p.enter_serial.is_some());
+    launcher.window(&wm, launcher_id, Fill::Solid(0xffe0_1b24), (480, 320));
+    let launcher_window = await_state(
+        &mut [&mut app, &mut launcher],
+        state,
+        launcher_id,
+        "the launcher to map",
+        |_| true,
+    )["id"]
+        .clone();
+    await_focus(
+        &mut [&mut app, &mut launcher],
+        state,
+        &launcher_window,
+        "the launcher's focus",
+    );
+    launcher.until("the launcher's keyboard enter", |p| {
+        p.enter_serial.is_some()
+    });
+
+    let demands = |app: &mut Client, launcher: &mut Client, wanted: bool, what: &str| {
+        await_state(&mut [app, launcher], state, app_id, what, |w| {
+            w["demands_attention"] == wanted
+        });
+    };
+    let take_focus = |app: &mut Client, launcher: &mut Client| {
+        let token = mint(launcher, &seat, &activation, true);
+        app_activation.activate(token.clone(), &app_surface);
+        await_focus(
+            &mut [app, launcher],
+            state,
+            &app_window,
+            "the focused client's token to focus the app",
+        );
+        token
+    };
+
+    // A focused client without an input serial: attention, not focus.
+    let token = mint(&mut launcher, &seat, &activation, false);
+    app_activation.activate(token, &app_surface);
+    demands(
+        &mut app,
+        &mut launcher,
+        true,
+        "a token without a serial to demand attention",
+    );
+    focus_stays(
+        &mut [&mut app, &mut launcher],
+        state,
+        &launcher_window,
+        "a token without a serial",
+    );
+    println!("ok a token without an input serial demands attention and takes no focus");
+
+    app.probe.enter_serial = None;
+    let used = take_focus(&mut app, &mut launcher);
+    demands(
+        &mut app,
+        &mut launcher,
+        false,
+        "focus to end the demand for attention",
+    );
+    println!("ok the focused client's token focuses another client's window");
+
+    // Back to the launcher, then the spent token again.
+    let launcher_surface = launcher.probe.windows[0].surface.clone();
+    app.until("the app's new keyboard enter", |p| p.enter_serial.is_some());
+    let token = mint(&mut app, &app_seat, &app_activation, true);
+    activation.activate(token, &launcher_surface);
+    await_focus(
+        &mut [&mut app, &mut launcher],
+        state,
+        &launcher_window,
+        "the app to hand focus back",
+    );
+    app_activation.activate(used, &app_surface);
+    focus_stays(
+        &mut [&mut app, &mut launcher],
+        state,
+        &launcher_window,
+        "a spent token",
+    );
+    println!("ok a token works once");
+
+    // The app still has a serial, but no focus.
+    let token = mint(&mut app, &app_seat, &app_activation, true);
+    app_activation.activate(token, &app_surface);
+    demands(
+        &mut app,
+        &mut launcher,
+        true,
+        "an unfocused client's token to demand attention",
+    );
+    focus_stays(
+        &mut [&mut app, &mut launcher],
+        state,
+        &launcher_window,
+        "an unfocused client's token",
+    );
+    println!("ok an unfocused client's token demands attention and takes no focus");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let state = args
@@ -1160,8 +1775,21 @@ fn main() {
         },
         Some("text-input-v2") => text_input_v2(&need_state()),
         Some("toplevel-drag") => toplevel_drag(&need_state()),
+        Some("viewporter") => viewporter(&need_state()),
+        Some("fractional-scale") => {
+            let expect = args
+                .iter()
+                .position(|a| a == "--expect")
+                .and_then(|i| args.get(i + 1)?.parse().ok())
+                .unwrap_or_else(|| fail("fractional-scale needs --expect 120THS"));
+            fractional_scale(&need_state(), expect);
+        }
+        Some("frame-pacing") => frame_pacing(),
+        Some("idle-inhibit") => idle_inhibit(&need_state()),
+        Some("xdg-dialog") => xdg_dialog(&need_state()),
+        Some("activation") => activation(&need_state()),
         other => fail(format!(
-            "unknown check {other:?}: xdg-wm-base-7, xdg-foreign-v1, wl-fixes, wl-seat-10, background-blur, syncobj-unoffered, xwayland-grab, text-input-v2, toplevel-drag"
+            "unknown check {other:?}: xdg-wm-base-7, xdg-foreign-v1, wl-fixes, wl-seat-10, background-blur, syncobj-unoffered, xwayland-grab, text-input-v2, toplevel-drag, viewporter, fractional-scale, frame-pacing, idle-inhibit, xdg-dialog, activation"
         )),
     }
 }
@@ -1236,11 +1864,7 @@ impl Dispatch<XdgSurface, usize> for Probe {
             };
             let states = std::mem::take(&mut window.pending_states);
             window.configures.push((states, size));
-            let (surface, fill) = (window.surface.clone(), window.fill);
-            let buffer = buffer(probe, qh, fill, size);
-            surface.attach(Some(&buffer), 0, 0);
-            surface.damage_buffer(0, 0, size.0, size.1);
-            surface.commit();
+            draw(probe, qh, index, size);
         }
     }
 }
@@ -1393,6 +2017,7 @@ impl Dispatch<WlKeyboard, ()> for Probe {
         _: &QueueHandle<Self>,
     ) {
         match event {
+            wl_keyboard::Event::Enter { serial, .. } => probe.enter_serial = Some(serial),
             wl_keyboard::Event::RepeatInfo { rate, delay } => {
                 probe.repeat_info.push((keyboard.version(), rate, delay));
             }
@@ -1457,5 +2082,105 @@ impl Dispatch<WlDataSource, ()> for Probe {
             wl_data_source::Event::DndFinished => "dnd_finished",
             _ => return,
         });
+    }
+}
+
+wayland_client::delegate_noop!(Probe: WpViewporter);
+wayland_client::delegate_noop!(Probe: WpViewport);
+wayland_client::delegate_noop!(Probe: WpFractionalScaleManagerV1);
+wayland_client::delegate_noop!(Probe: WpFifoManagerV1);
+wayland_client::delegate_noop!(Probe: WpFifoV1);
+wayland_client::delegate_noop!(Probe: ZwpIdleInhibitManagerV1);
+wayland_client::delegate_noop!(Probe: ZwpIdleInhibitorV1);
+wayland_client::delegate_noop!(Probe: ExtIdleNotifierV1);
+wayland_client::delegate_noop!(Probe: XdgWmDialogV1);
+wayland_client::delegate_noop!(Probe: XdgDialogV1);
+wayland_client::delegate_noop!(Probe: XdgActivationV1);
+
+impl Dispatch<XdgActivationTokenV1, ()> for Probe {
+    fn event(
+        probe: &mut Self,
+        _: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            probe.token = Some(token);
+        }
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, ()> for Probe {
+    fn event(
+        probe: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            probe.preferred_scale = Some(scale);
+        }
+    }
+}
+
+impl Dispatch<WpPresentation, ()> for Probe {
+    fn event(
+        probe: &mut Self,
+        _: &WpPresentation,
+        event: wp_presentation::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_presentation::Event::ClockId { clk_id } = event {
+            probe.clock_id = Some(clk_id);
+        }
+    }
+}
+
+impl Dispatch<WpPresentationFeedback, u32> for Probe {
+    fn event(
+        probe: &mut Self,
+        _: &WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        &tag: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let at = match event {
+            wp_presentation_feedback::Event::Presented {
+                tv_sec_hi,
+                tv_sec_lo,
+                tv_nsec,
+                ..
+            } => Some(Duration::new(
+                (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo),
+                tv_nsec,
+            )),
+            wp_presentation_feedback::Event::Discarded => None,
+            _ => return,
+        };
+        probe.feedback.push((tag, at));
+    }
+}
+
+impl Dispatch<ExtIdleNotificationV1, u32> for Probe {
+    fn event(
+        probe: &mut Self,
+        _: &ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        &tag: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_idle_notification_v1::Event::Idled => probe.idle.insert(tag, true),
+            ext_idle_notification_v1::Event::Resumed => probe.idle.insert(tag, false),
+            _ => None,
+        };
     }
 }

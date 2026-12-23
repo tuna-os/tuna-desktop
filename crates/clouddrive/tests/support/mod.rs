@@ -23,6 +23,10 @@ struct Remote {
     /// Listed at the top level exactly as given, whatever they contain.
     raw_names: Vec<String>,
     clock: u64,
+    /// Listings of the top folder that were asked for.
+    listings: usize,
+    /// Fetches that returned content.
+    fetches: usize,
     offline: bool,
     failure: Option<String>,
     during_fetch: Option<Hook>,
@@ -82,6 +86,16 @@ impl MockRemote {
     /// Every file on the remote, sorted.
     pub fn paths(&self) -> Vec<String> {
         self.lock().files.keys().cloned().collect()
+    }
+
+    /// How often a sync or refresh began so far, also one that then failed.
+    pub fn listings(&self) -> usize {
+        self.lock().listings
+    }
+
+    /// How many files were downloaded so far.
+    pub fn fetches(&self) -> usize {
+        self.lock().fetches
     }
 
     /// The address the remote gives for a file's page, whatever it contains.
@@ -149,6 +163,7 @@ fn revision(number: u64) -> Revision {
 
 impl Engine for MockRemote {
     fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError> {
+        self.lock().listings += usize::from(folder.is_empty());
         let remote = self.up()?;
         let prefix = match folder {
             "" => String::new(),
@@ -194,7 +209,7 @@ impl Engine for MockRemote {
         if let Some(hook) = hook {
             hook();
         }
-        drop(self.up_with_bytes(path)?);
+        self.up_with_bytes(path)?.fetches += 1;
         into.write_all(&content).map_err(EngineError::Local)?;
         Ok(revision(number))
     }

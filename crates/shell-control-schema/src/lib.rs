@@ -430,13 +430,16 @@ impl ProtocolVersion {
     /// `ToggleCaptureExclusion` to `WindowAction` and `capture_excluded` to
     /// `WindowMenu`: Hide from Screen Sharing (#1725). Positional postcard
     /// peers must ship together.
-    /// `0.101` appends the compositor-to-shell `ResizePopup` message: the
+    /// `0.101` appends `ToggleStripFloat` to `WindowAction` and
+    /// `strip_floated` to `WindowMenu` (scroll mode's floating layer,
+    /// #1668). Positional postcard peers must ship together.
+    /// `0.102` appends the compositor-to-shell `ResizePopup` message: the
     /// size gnome-shell's resize popup shows while an X11 window with
     /// resize increments is resized (#1946). Positional postcard peers
     /// must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 101,
+        minor: 102,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1911,6 +1914,10 @@ pub enum WindowAction {
     /// or put them back; on a dialog, the window it belongs to. Does nothing while
     /// `org.tuna.shell.privacy capture-exclusion` is off. Since 0.100.
     ToggleCaptureExclusion,
+    /// Move the window from scroll mode's strip to the floating layer above
+    /// it, or back. Does nothing outside scroll mode and for a dialog.
+    /// Since 0.101.
+    ToggleStripFloat,
 }
 
 /// A direction on screen.
@@ -2173,6 +2180,9 @@ pub enum Message {
         /// while `org.tuna.shell.privacy capture-exclusion` is off.
         /// Since 0.100.
         capture_excluded: Option<bool>,
+        /// Whether the user floated it above scroll mode's strip; `None`
+        /// when it has no choice (another mode, a dialog). Since 0.101.
+        strip_floated: Option<bool>,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
     /// the overview; the shell shows GNOME's switcher popup. Sits last.
@@ -2453,11 +2463,11 @@ pub enum Message {
     /// scroll mode, while locked, and past [`MAX_STRIP_WINDOWS`]. Sent only
     /// to peers advertising minor >= 99.
     StripLayout { layout: Option<StripLayout> },
-    /// Since 0.101: what gnome-shell's resize popup (`resizePopup.js`) shows
+    /// Since 0.102: what gnome-shell's resize popup (`resizePopup.js`) shows
     /// while an interactive resize runs on an X11 window with resize
     /// increments, `None` once none does (mutter's `show-resize-popup`
     /// signal). Sent whenever it changes and to a newcomer while it shows,
-    /// only to peers advertising minor >= 101.
+    /// only to peers advertising minor >= 102.
     ResizePopup { popup: Option<ResizePopup> },
 }
 
@@ -4415,11 +4425,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_101() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 101));
-        // A 0.100 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 100).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 102).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_102() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 102));
+        // A 0.101 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 101).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 103).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -6941,7 +6951,7 @@ mod resize_popup_wire_tests {
             let mut buffer = [0_u8; 64];
             postcard::to_slice(message, &mut buffer).unwrap()[0]
         };
-        // 0.101 appends after 0.99's StripLayout; 0.100 added no message.
+        // 0.102 appends after 0.99's StripLayout; 0.100 and 0.101 added no message.
         let strip_layout = tag(&Message::StripLayout { layout: None });
         for popup in [Some(popup()), None] {
             let message = Message::ResizePopup { popup };
@@ -7421,11 +7431,13 @@ mod mosaic_float_wire_tests {
     use super::*;
 
     #[test]
-    fn window_menu_ends_with_the_0_89_mosaic_fields_and_round_trips() {
-        for (mosaic_floated, mosaic_can_toggle, capture_excluded, tail) in [
-            (None, false, None, &[0, 0, 0][..]),
-            (Some(false), true, Some(false), &[1, 0, 1, 1, 0]),
-            (Some(true), false, Some(true), &[1, 1, 0, 1, 1]),
+    fn window_menu_ends_with_the_mosaic_capture_and_strip_fields_and_round_trips() {
+        for (mosaic_floated, mosaic_can_toggle, capture_excluded, strip_floated, tail) in [
+            (None, false, None, None, &[0, 0, 0, 0][..]),
+            (Some(false), true, Some(false), None, &[1, 0, 1, 1, 0, 0]),
+            (Some(true), false, Some(true), None, &[1, 1, 0, 1, 1, 0]),
+            (None, false, None, Some(false), &[0, 0, 0, 1, 0]),
+            (None, false, Some(false), Some(true), &[0, 0, 1, 0, 1, 1]),
         ] {
             let message = Message::WindowMenu {
                 window: 300,
@@ -7439,10 +7451,11 @@ mod mosaic_float_wire_tests {
                 mosaic_floated,
                 mosaic_can_toggle,
                 capture_excluded,
+                strip_floated,
             };
             let frame = encode_frame(&message);
             // After the variant tag: the varint window id, the zigzag
-            // position and the older flags, then what 0.89 and 0.100 appended.
+            // position and the older flags, then what 0.89, 0.100 and 0.101 appended.
             assert_eq!(&frame[5..15], &[0xac, 0x02, 2, 1, 1, 0, 1, 0, 1, tail[0]]);
             assert_eq!(&frame[14..], tail);
             assert_eq!(decode_frame(&frame).unwrap(), message);
@@ -7459,6 +7472,8 @@ mod mosaic_float_wire_tests {
         assert_eq!(tag(WindowAction::ToggleMosaicFloat), [quarter + 1]);
         // 0.100 follows it (#1725).
         assert_eq!(tag(WindowAction::ToggleCaptureExclusion), [quarter + 2]);
+        // 0.101 follows that (#1668).
+        assert_eq!(tag(WindowAction::ToggleStripFloat), [quarter + 3]);
         let command = Message::Command {
             id: 1,
             kind: CommandKind::WindowAction {

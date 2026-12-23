@@ -174,7 +174,7 @@ pub enum Handled {
         has_builtin: bool,
         current: Option<tuna_shell_control::MonitorSwitchConfig>,
     },
-    /// What the resize popup shows (0.101): the size of the X11 window being
+    /// What the resize popup shows (0.102): the size of the X11 window being
     /// resized, `None` once the resize ends.
     ResizePopup(Option<tuna_shell_control::ResizePopup>),
     /// The keyboard switched Sticky or Slow Keys: save and confirm.
@@ -1694,6 +1694,7 @@ impl ControlClient {
                 mosaic_floated,
                 mosaic_can_toggle,
                 capture_excluded,
+                strip_floated,
             } => Ok(Handled::WindowMenu(WindowMenuRequest {
                 window,
                 x,
@@ -1706,6 +1707,7 @@ impl ControlClient {
                 mosaic_floated,
                 mosaic_can_toggle,
                 capture_excluded,
+                strip_floated,
             })),
             Message::PointerOutput { name } => {
                 self.pointer_output = name;
@@ -2106,6 +2108,8 @@ pub struct WindowMenuRequest {
     /// Whether it is left out of screen casts and screenshots; `None`
     /// while the setting is off (#1725).
     pub capture_excluded: Option<bool>,
+    /// Floated above scroll mode's strip; `None` when it has no choice.
+    pub strip_floated: Option<bool>,
 }
 
 /// Where to show gnome-shell's close dialog: over the frame of a window
