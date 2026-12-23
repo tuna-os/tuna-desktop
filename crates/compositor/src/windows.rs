@@ -6187,8 +6187,8 @@ impl WindowManager {
 
     /// End the grab on button release. A move dropped at the top edge
     /// maximizes; at a side edge it tiles that half (GNOME snapping); on a
-    /// Mosaic slot it takes that slot or swaps with its window, unless the grab was `cancelled`
-    /// rather than let go.
+    /// Mosaic slot or miniature it takes that slot or swaps with that window,
+    /// unless the grab was `cancelled` rather than let go.
     fn end_grab(&mut self, state: &mut State, cancelled: bool) {
         let point = self.grab_point();
         let Some(grab) = self.grab.take() else {
@@ -6269,8 +6269,8 @@ impl WindowManager {
 
     /// GNOME's tile preview while a moved window is over a snap edge:
     /// the dragged window and the area it would fill on release (the
-    /// work area, or one half of it). Over a Mosaic slot, it is where the
-    /// window lands in the new order. A strip move shows niri's insert
+    /// work area, or one half of it). Over a Mosaic slot or miniature, it is
+    /// where the window lands in the new order. A strip move shows niri's insert
     /// hint instead ([`strip_insert_hint`](Self::strip_insert_hint)),
     /// unless `org.tuna.shell.strip insert-hint` is off.
     pub fn tile_preview(&self, state: &State) -> Option<(u64, Rectangle<i32, Logical>)> {

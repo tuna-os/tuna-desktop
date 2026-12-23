@@ -339,8 +339,8 @@ preview, the one screen edges use, shows the rectangle it will land at in the
 new layout. That can differ from the slot, as sizes differ and the layout is
 centred again. A drop that would leave the order alone shows no preview.
 
-Only letting go of a pointer or touch move over a slot in sight counts as a
-drop. These leave the order alone:
+Only letting go of a pointer or touch move over a slot or miniature in sight
+counts as a drop. These leave the order alone:
 
 - a snapping (Shift) move, whose release is ignored as it is at a screen
   edge;
@@ -349,8 +349,8 @@ drop. These leave the order alone:
   maximized or fullscreen window covers;
 - a launcher (`org.tuna.shell.launcher app-ids`), which is never tiled.
 
-`org.gnome.mutter edge-tiling` is about screen edges: with it off, drops on a
-slot still reorder and show their preview.
+`org.gnome.mutter edge-tiling` is about screen edges: with it off, drops
+still reorder and swap, and show their preview.
 
 The order is kept by app id, one entry per window, in
 `$XDG_STATE_HOME/tuna/mosaic-order.json` (at most 64 entries). When a
@@ -388,9 +388,10 @@ output's; `outputs` has the same ones for every output, by name.
     and renumbered workspaces. Stashed windows keep their normal geometry
     and take input only in their slot. A tiled window dropped on another's
     slot takes it, lands where the preview showed, and the order survives a
-    relaunch. So do swaps with the transient in front and with a miniature;
-    refused ones change nothing. The overview glides
-    miniatures between their slot and preview.
+    relaunch. Swaps with the transient in front and with a miniature land at
+    their preview too, a swapped order survives a relaunch, and refused
+    swaps change nothing. The overview glides miniatures between their slot
+    and preview.
   - `cargo test -p tuna-compositor --lib mosaic_`: drawn frames, where
     surfaceless EGL is available: a miniature minimizes, restores, opens,
     closes and maximizes from its slot.
