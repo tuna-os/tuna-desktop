@@ -210,6 +210,7 @@ pub mod startup;
 pub mod state;
 mod state_snapshot;
 pub mod strip_swipe;
+pub mod strip_view;
 pub mod supervise;
 mod suspend;
 pub mod tablet;

@@ -237,11 +237,11 @@ fn set_idle_timeout_is_applied_and_handed_over_once() {
 }
 
 /// The parental limit arrives as `SetParentalLock` (#1637): applied at once,
-/// handed to the runtime once, and never touching the lock flag. A 0.93
+/// handed to the runtime once, and never touching the lock flag. A 0.94
 /// shell does not know it.
 #[test]
 fn set_parental_lock_is_applied_and_handed_over_once() {
-    for minor in [93, 94] {
+    for minor in [94, 95] {
         let mut model = two_window_model();
         let (server, mut client) = UnixStream::pair().unwrap();
         client
@@ -278,7 +278,7 @@ fn set_parental_lock_is_applied_and_handed_over_once() {
             );
             let handled = session.handle_next(&mut model).unwrap();
             let reply = client_read(&mut client);
-            if minor < 94 {
+            if minor < 95 {
                 assert!(matches!(handled, Handled::ErrorSent { .. }));
                 assert!(matches!(reply, Message::Error { .. }));
                 assert_eq!(session.take_parental_lock(), None);

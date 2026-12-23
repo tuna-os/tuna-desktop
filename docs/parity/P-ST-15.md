@@ -79,7 +79,7 @@
 the GTK wellbeing runtime consumes its events, posting a 60 s warning and a reached notice separate from the wellbeing ones (P-ST-02).
 Reaching the limit also locks the screen once, through the compositor's `Lock` command, which `disable-lock-screen` still denies.
 While the limit is reached the compositor refuses to unlock, both after a successful authentication and on logind's `Unlock` (`unlock_decision` in `crates/compositor/src/lock.rs`):
-the shell sends its verdict as `SetParentalLock` (control protocol 0.94) before the `Lock`, and only an explicit release clears it, so a shell that crashes or restarts does not.
+the shell sends its verdict as `SetParentalLock` (control protocol 0.95) before the `Lock`, and only an explicit release clears it, so a shell that crashes or restarts does not.
 A restarted shell sends nothing until AccountsService or timerd has answered.
 A right password is answered with "Screen time limit reached. Ask a parent for more time.", not as a wrong one;
 the single-password fallback has no message of its own to say so.

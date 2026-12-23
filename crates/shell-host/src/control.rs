@@ -194,6 +194,9 @@ pub enum Handled {
     /// Whether a window reaches the GTK top bar (0.63): the opt-in shell
     /// blur turns the bar opaque while it holds.
     WindowNearPanel(bool),
+    /// Where scroll mode's view is in the strip (0.93), for the top bar's
+    /// position bar; `None` while there is no strip to show.
+    StripView(Option<tuna_shell_control::StripView>),
     /// An overview window drag started or ended (0.67): the dash fades.
     OverviewWindowDrag(bool),
     /// A window's attention flags changed (0.64): mutter's
@@ -981,10 +984,10 @@ impl ControlClient {
     /// [`reconcile_wellbeing_effects`](Self::reconcile_wellbeing_effects)
     /// does the effects: `true` once this connection's compositor applied
     /// `locked`. `WouldBlock` until its `Hello`: send again after it. One
-    /// older than 0.94 cannot decode the command and is sent nothing; there
+    /// older than 0.95 cannot decode the command and is sent nothing; there
     /// is nothing left to do for it, so that is `true` too.
     pub fn reconcile_parental_lock(&mut self, locked: bool) -> Result<bool, ControlError> {
-        if self.peer_minor.ok_or(ControlError::WouldBlock)? < 94 {
+        if self.peer_minor.ok_or(ControlError::WouldBlock)? < 95 {
             return Ok(true);
         }
         if let Some((_, pending, deadline)) = self.parental_pending {
@@ -1750,6 +1753,7 @@ impl ControlClient {
             Message::HideInputPanel => Ok(Handled::HideInputPanel),
             Message::OskAutoShift { shift } => Ok(Handled::OskAutoShift(shift)),
             Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
+            Message::StripView { view } => Ok(Handled::StripView(view)),
             Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
             Message::DockPressure { output } => Ok(Handled::DockPressure { output }),
             Message::ClipboardHistory { current, items } => {
@@ -2107,6 +2111,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
+        Message::StripView { .. } => "StripView",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",
@@ -2745,6 +2750,24 @@ mod tests {
             client.poll().expect("clear"),
             Handled::WindowNearPanel(false)
         );
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
+    fn strip_view_reaches_the_shell_without_moving_the_revision() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        let shown = tuna_shell_control::StripView {
+            columns: 3,
+            focused: Some(1),
+            start: 165,
+            end: 835,
+        };
+        for view in [Some(shown), None] {
+            server_write(&mut peer, &Message::StripView { view });
+            assert_eq!(client.poll().expect("view"), Handled::StripView(view));
+        }
         assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
     }
 
@@ -3853,7 +3876,7 @@ mod tests {
     #[test]
     fn parental_lock_is_not_sent_to_a_compositor_without_it() {
         let (mut client, mut peer) = handshook();
-        hello_from(&mut peer, &mut client, 93);
+        hello_from(&mut peer, &mut client, 94);
         let next = client.next_request_id;
         assert!(client.reconcile_parental_lock(true).unwrap());
         assert_eq!(client.next_request_id, next, "nothing was sent");
