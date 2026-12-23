@@ -41,7 +41,8 @@ thread can issue them without sharing Smithay's atomic surface state.
 **Input.** The input thread will own the libinput context. It moves the plane
 and forwards every event to the main loop. A main loop that only fed deltas
 to a cursor thread would still have to read them, and so could not survive its
-own stall.
+own stall. The [amendment](#amendment-2026-12-23-the-thread-boundary) says where
+the thread's boundary runs.
 
 **Rules.**
 
@@ -66,12 +67,46 @@ own stall.
   (`crates/compositor/src/drm/cursor_plane.rs`). This is step 1 of #1045: a
   pointer move is a plane update, not a repaint and page flip. It does **not**
   yet survive a main-loop stall.
-- (b) The input and cursor thread, behind the same flag.
-- (c) A test hook that stalls the main loop for 500 ms, and a vkms proof that
-  the plane follows injected motion during the stall.
+- (b) The input and cursor thread, behind the same flag, in two steps:
+  - (b1) Convert libinput events and device handling to owned data at the DRM
+    backend's boundary, still on the main loop, with no behaviour change.
+  - (b2) Move the libinput context to the thread behind `TUNA_HW_CURSOR=1`.
+    The thread moves the plane through `SharedPointer` and leaves motion to
+    the main loop while that is constrained. `D-CURSOR-STALL` replaces the
+    control gate of (c).
+- (c) A test hook that stalls the main loop, and a vkms proof that the plane
+  follows injected motion during the stall. Done: the hook
+  (`TUNA_PROOF_STALL_FILE`) and `D-CURSOR-STALL-CONTROL`, which shows that the
+  plane freezes today. The proof itself, `D-CURSOR-STALL`, comes with (b2).
 - (d) On by default, once the performance, pointer and lock lanes show no
   regression and the cursor stays responsive on a physical device under
   memory pressure.
+
+## Amendment (2026-12-23): the thread boundary
+
+The code sets two constraints on slice (b):
+
+- The vendored `LibSeatSession` holds a `Weak` to an `Rc` with `RefCell`s
+  (`third-party/smithay/src/backend/session/libseat.rs`), so the input thread
+  must not use it. libinput opens and closes devices through it, at startup
+  and on every hotplug.
+- libinput contexts, and the devices, tools and events that belong to them,
+  are not thread-safe and must not cross threads. The main loop holds devices
+  and reads events today. A mutex around the context would not fix the
+  libseat side.
+
+Decision, revisable as evidence arrives:
+
+- The input thread creates and owns the libinput context. Nothing of
+  libinput's leaves it.
+- Its open and close interface asks the main loop by message, and the main
+  loop calls libseat. The thread waits for the answer to an open; the main
+  loop never blocks waiting on the thread, so the two cannot deadlock. A
+  device plugged in during a stall therefore holds the cursor until the main
+  loop answers.
+- The thread sends the main loop owned, `Send` event data.
+- Device settings, keyboard LEDs, suspend and resume go to the thread as
+  commands.
 
 ## Alternatives
 
@@ -104,5 +139,8 @@ own stall.
   hide) and VT loss.
 - `D-CURSOR-PLANE` in `scripts/tuna-drm-smoke`: the kernel's debugfs state on
   vkms shows the cursor plane with a framebuffer, following injected motion.
-- Open: slices (b) to (d), including the stall proof and the physical-device
-  check.
+- `D-CURSOR-STALL-CONTROL` in the same session: with the main loop held for
+  3 s the kernel's plane does not follow injected motion, and it reaches the
+  exact position afterwards. It is the control, not the stall proof.
+- Open: slices (b1), (b2) with `D-CURSOR-STALL`, and (d), including the
+  physical-device check.

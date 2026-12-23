@@ -1447,6 +1447,19 @@ frames, where the composited cursor repaints for each. A card without a
 cursor plane fails the gate. The plane is still moved from the main loop, so
 this does not prove that the cursor survives a stall.
 
+`D-CURSOR-STALL-CONTROL` measures that in the same session. It is a control:
+it passes because the cursor still freezes. The script writes `3000` to the
+session's `TUNA_PROOF_STALL_FILE`, and the compositor's main thread sleeps
+that long, between a `main loop stall begin` and a `main loop stall end` log
+line. The gate injects 40,30 px of motion during the sleep and requires the
+kernel's plane not to move. It fails if the stall ended before the plane was
+read. After the stall the pointer and the plane must reach the exact final
+position, so no motion was lost. The kernel's state during and after the
+stall is kept as `cursor-stall-kernel-during.txt` and
+`cursor-stall-kernel-after.txt`. Once the input thread moves the plane
+(ADR 0015 slice (b2)), `D-CURSOR-STALL` replaces this gate and requires the
+plane to follow during the stall.
+
 `D-OVERVIEW-EXIT` starts a session in the overview, as a GDM login does,
 and presses Escape once on an emulated USB keyboard
 (`scripts/lib/tuna-uinput-keyboard.py`, `tap KEY...` on stdin). After
