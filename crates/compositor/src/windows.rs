@@ -674,6 +674,24 @@ pub enum CenterFocusedColumn {
 }
 
 impl CenterFocusedColumn {
+    /// The `org.tuna.shell.strip center-focused-column` nick.
+    pub fn nick(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Always => "always",
+            Self::OnOverflow => "on-overflow",
+        }
+    }
+
+    /// The next value in the Super+Shift+C cycle.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Never => Self::Always,
+            Self::Always => Self::OnOverflow,
+            Self::OnOverflow => Self::Never,
+        }
+    }
+
     /// The key's enum nick; unknown values retain niri's default.
     pub fn from_nick(nick: &str) -> Self {
         match nick {
@@ -1244,6 +1262,8 @@ pub struct WindowManager {
     mode_writes: Vec<LayoutMode>,
     /// Super+Shift+W cycles not yet written to `open-window-position`.
     position_writes: Vec<OpenWindowPosition>,
+    /// Super+Shift+C cycles not yet written to `center-focused-column`.
+    centering_writes: Vec<CenterFocusedColumn>,
     /// Super+Ctrl+B's choice, kept for the session; it applies in scroll
     /// mode only ([`Self::top_bar_hidden`]).
     top_bar_off: bool,
@@ -1656,6 +1676,7 @@ impl WindowManager {
             selection: None,
             mode_writes: Vec::new(),
             position_writes: Vec::new(),
+            centering_writes: Vec::new(),
             top_bar_off: false,
             next_strip_column: 0,
             strip_resize_heights: Vec::new(),
@@ -9908,6 +9929,11 @@ impl WindowManager {
         self.open_position = position;
     }
 
+    /// How scroll mode positions the focused column.
+    pub fn centering_mode(&self) -> CenterFocusedColumn {
+        self.center_focused_column
+    }
+
     /// Windows currently picked up in take mode, in the order taken.
     pub fn taken_windows(&self) -> &[u64] {
         &self.taken
@@ -10081,6 +10107,12 @@ impl WindowManager {
     /// call.
     pub fn take_position_writes(&mut self) -> Vec<OpenWindowPosition> {
         std::mem::take(&mut self.position_writes)
+    }
+
+    /// Center-focused-column cycles made from the keyboard since the last
+    /// call.
+    pub fn take_centering_writes(&mut self) -> Vec<CenterFocusedColumn> {
+        std::mem::take(&mut self.centering_writes)
     }
 
     /// The focused strip window and its column's motion; `None` when
@@ -14139,6 +14171,17 @@ impl WindowManager {
                 } else {
                     self.center_focused_column(state);
                 }
+            }
+            // PaperWM's `switch-focus-mode`, over niri's centering modes.
+            C_KEYCODE if shift && !ctrl && !alt => {
+                self.center_focused_column = self.center_focused_column.next();
+                self.centering_writes.push(self.center_focused_column);
+                self.apply_strip_setting(state);
+                // Greppable end-to-end signal for the CI proof.
+                eprintln!(
+                    "tuna-compositor: center-focused-column now {:?}",
+                    self.center_focused_column
+                );
             }
             BACKSPACE_KEYCODE if !shift && !ctrl && !alt => {
                 self.close_focused();

@@ -59,6 +59,7 @@ bridge yet.
 | Super+[ / Super+] | Strip mode: a lone window joins the bottom of the column on that side; a window sharing a column leaves it for a new column on that side (niri `consume-or-expel-window-left/right`) |
 | Super+, / Super+. | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`) |
 | Super+F / Super+C | Strip mode: give the focused column the full work-area width and back / center it (niri `maximize-column` / `center-column`) |
+| Super+Shift+C | Strip mode: switch how the focused column is positioned: scroll only as needed, centered, centered when too wide (PaperWM's focus-mode switch). Saved in `org.tuna.shell.strip center-focused-column`; a top-panel icon shows the mode |
 | Super+Ctrl+B | Strip mode: hide the top bar on every monitor, or show it again (PaperWM). Its strip of the work area stays, so no window moves; the bar still shows in the overview, while one of its menus is open and while it has the keyboard. The choice lasts for the session |
 | Super+Ctrl+F / Super+Ctrl+C | Strip mode: widen the focused column by what the other whole columns in view leave free / center those columns as a group (niri `expand-column-to-available-width` / `center-visible-columns`) |
 | Super+Ctrl+Shift+R / Super+Ctrl+R | Strip mode: step the window through the height presets / give it its automatic height back (full height when alone in its column) (niri `switch-preset-window-height` / `reset-window-height`) |
