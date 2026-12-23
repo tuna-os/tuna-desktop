@@ -25,11 +25,13 @@
 - cargo:unlock_returns_the_gvfs_detail_keys
 - cargo:cancel_aborts_and_a_choice_returns_its_index
 - proof:V-INTROSPECT-SANDBOX
+- proof:V-GLOBAL-SHORTCUTS
 
 **Evidence:**
 
 Shortcut-inhibit requests need consent and the decision persists per app in PermissionStore (G-SHORTCUT-CONSENT).
 The Background portal reads a sandboxed Flatpak app's state through Introspect on a Marlin VM (V-INTROSPECT-SANDBOX).
+On the source-built Marlin image, a native and a Flatpak app each bind, rebind and get back a global shortcut under their own app ID through the real portal, across app and portal service restarts, and a host process without an app ID is refused (V-GLOBAL-SHORTCUTS, #776).
 The GTK shell now carries GNOME Shell 51's automount/autorun components (`media-handling` consumer, passphrase prompt, in-process hotplug sniffer; unit-tested with fake volumes).
 Corral VM on the published Marlin image (2026-10-30): shipped build leaves a hotplugged volume unmounted (no consumer, no org.gnome.SessionManager in that build);
 the Background portal honours PermissionStore yes/no;

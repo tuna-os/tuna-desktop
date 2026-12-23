@@ -203,6 +203,14 @@ The existing `orca-speech` artifact retains `native-orca-factory.log` and
 version and application-script package ownership). This is nested speech-proof
 evidence, not package or image qualification.
 
+The proof's last two gates kill Orca (`G-ORCA-SPEECH-CRASH`) and restart the
+session (`G-ORCA-SPEECH-RESTART`). Each needs a new Orca without a key press
+that reads learn mode and the top bar. It may be asked up to eight times, because Orca
+reports active before it listens and can interrupt its own window title. The
+proof starts speech-dispatcher itself: one autospawned by Orca dies with it.
+Orca refuses to start beside another Orca of the same user, so do not run two
+speech proofs at once.
+
 The same job runs `scripts/tuna-greeter-proof --orca-only` (G-GREETER-ORCA,
 [greeter.md](greeter.md)) on that Orca with the same speech-dispatcher capture,
 into `orca-speech-artifacts/greeter`; the gtk-shell job's Orca 46 cannot run it.
@@ -1180,6 +1188,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `nix-package` | `TUNA_PROOF_BIN_DIR="$PWD/nix-proof-bin" TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts nix-package-artifacts`, after `nix build .#nested` (see the job for `nix-proof-bin`) | as for `gtk-shell`, plus Nix with flakes | The `gtk-shell-smoke` gates on the session `nix run .#nested` starts; writes `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-drm-smoke --artifacts drm-smoke-artifacts` | `seatd jq ffmpeg kmod python3-evdev python3-gi gir1.2-gtk-4.0 gsettings-desktop-schemas acl`; run `scripts/ci-install-vkms` after `apt-get update` to ensure vkms for the running kernel | Hardware backend on the vkms virtual KMS device; needs `sudo` for `modprobe`, seatd, uinput and the card's seat ACL (`setfacl`, which a logind seat session would grant; the DRM lease device opens its own non-master fd) |
 | `drm-smoke` | `scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt` | as above, after `scripts/tuna-drm-smoke` (its vkms card and debug build) | Idle wakeup budget (#1542): a DRM session with `tuna-shell-gtk` left alone for 90 s, then every thread's voluntary context switches over 60 s; `tuna-compositor` and `tuna-shell-gtk` must each stay under 1 wakeup/s. `threads.txt` names the thread that broke it; appends D-IDLE-WAKEUPS to drm-smoke's `assertions.txt` |
+| `drm-smoke` | `scripts/tuna-extension-memory-proof --artifacts drm-smoke-artifacts/extension-memory --assertions drm-smoke-artifacts/assertions.txt` | `jq dbus-user-session` and a running systemd user manager (any desktop login; CI uses `loginctl enable-linger`); needs neither vkms nor `sudo` | An extension's memory limit, enforced by the kernel (#1903): `crates/extension/tests/memory_limit.rs` runs in the user manager's `session.slice`, where the real broker launches an extension that takes 1 GiB; its scope's 512 MiB limit must kill it and the broker must count one failure. Appends D-EXTENSION-MEMORY to drm-smoke's `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt` | as above; Linux 6.19 or newer for vkms configfs (the job pins `ubuntu-26.04`) | Two connectors of a vkms configfs device: mirroring, disabling and kept layouts, workspaces on the primary only, the workspace slide and touchpad swipes per monitor, right-to-left swipes, mixed fractional/integer scale, the screenshot UI's per-monitor screen selectors; appends to drm-smoke's `assertions.txt` |
 | `hotplug` | `scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts` | as for `drm-smoke`, plus `libpam-wrapper colord pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools xdg-desktop-portal-gnome`; Linux 6.19+ for vkms configfs (the job pins `ubuntu-26.04`) | Connector hotplug on vkms: outputs, window re-homing, a full unplug, lock, colord and screencast gates (see [Output hotplug storm](#output-hotplug-storm)); writes `assertions.txt` |
 
@@ -2058,8 +2067,9 @@ display (`-display dbus`) on a private bus, so the lane can plug, resize and
 unplug the second head with `org.qemu.Display1.Console.SetUIInfo`, which is
 real DRM connector hotplug in the guest. Guest fixtures
 (`packaging/marlin/vm-lane/tuna-vm-picker`, `tuna-vm-introspect-watch`,
-`tuna-vm-sandbox-client` packaged as the Flatpak `org.tuna.VmSandbox` in a
-local repository, and the root probe `tuna-vm-app-integration`, reached
+`tuna-vm-sandbox-client` and `tuna-vm-shortcuts-client` packaged as the
+Flatpaks `org.tuna.VmSandbox` and `org.tuna.VmShortcuts` in a local
+repository, and the root probe `tuna-vm-app-integration`, reached
 through `tuna-vm-lifecycle app-*`) only launch clients and read state; every
 click and key is QEMU input.
 
@@ -2075,7 +2085,8 @@ click and key is QEMU input.
 | `V-INTROSPECT-SCREEN` | A session-bus client subscribed to Introspect `PropertiesChanged` sees `ScreenSize` equal the union of Mutter `GetCurrentState` logical monitors initially (1280x800), after hotplugging a 1024x768 second head, after rotating it 90° through `ApplyMonitorsConfig`, and after unplugging it, with no notification that repeats an unchanged size |
 | `V-MULTI-OUTPUT` | During V-INTROSPECT-SCREEN's hotplug: with two outputs the compositor's snapshot shows GNOME 51's one top bar across the primary output and none on the new one (GNOME's `layout.js` keeps `panelBox` on the primary monitor); a GTK window fullscreened on the new output's connector (`tuna-vm-desktop-gates --window placed`) fills it; after the unplug it survives on the remaining output, still fullscreen as in Mutter, so the top bar is hidden while it covers that output (`layout.js` hides `panelBox` while its monitor is in fullscreen) (`app-integration/multi-output.json`) |
 | `V-INTROSPECT-SANDBOX` | After installing the local Flatpak, xdg-desktop-portal-gnome's `Background.GetAppState` omits an unsandboxed client claiming the app ID `org.tuna.VmSandbox`, reports the Flatpak-sandboxed one as running or active, and drops it after it exits |
-| `V-SERVICE-BOUNDARY` | On the installed Marlin image, the session user's ordinary app (`tuna-vm-service-boundary`, never the compositor or a portal) is denied `ServiceChannel.OpenWaylandServiceConnection` roles 1-3 and Introspect `GetWindows`, ScreenCast `CreateSession`, Screenshot and Screencast, while two ordinary tagged `OpenWaylandConnection` displays complete a real `wl_display.sync`. It then requests the forged names `org.freedesktop.impl.portal.desktop.gnome`, `org.gnome.Settings.GlobalShortcutsProvider` and `org.gnome.Nautilus`, records each as acquired/queued/already-owned/refused, and re-runs all seven denial controls while holding any name it did get. Refused or already-owned names ran no controls and are reported as such, not as passes. Source-built image only: it does not qualify the published image, wrong-type or bounds cases, disconnect/restart, locked capture or remote-input denial, GlobalShortcuts frontend identity, or document grants (#776 stays open for those); no result generalises to other variants (ADR 0008) |
+| `V-SERVICE-BOUNDARY` | On the installed Marlin image, the session user's ordinary app (`tuna-vm-service-boundary`, never the compositor or a portal) is denied `ServiceChannel.OpenWaylandServiceConnection` roles 1-3 and Introspect `GetWindows`, ScreenCast `CreateSession`, Screenshot and Screencast, while two ordinary tagged `OpenWaylandConnection` displays complete a real `wl_display.sync`. It then requests the forged names `org.freedesktop.impl.portal.desktop.gnome`, `org.gnome.Settings.GlobalShortcutsProvider` and `org.gnome.Nautilus`, records each as acquired/queued/already-owned/refused, and re-runs all seven denial controls while holding any name it did get. Refused or already-owned names ran no controls and are reported as such, not as passes. Source-built image only: it does not qualify the published image, wrong-type or bounds cases, disconnect/restart, locked capture or remote-input denial, or document grants (#776 stays open for those); no result generalises to other variants (ADR 0008) |
+| `V-GLOBAL-SHORTCUTS` | One binary (`tuna-vm-shortcuts-client`, which states no app ID) calls the installed `org.freedesktop.portal.GlobalShortcuts` as a host process outside any app unit, as a native app (desktop entry and `app-` systemd user unit) and as a Flatpak. The first is refused with `NotAllowed`. Each app gets GNOME Settings' own dialog: a real Escape binds and saves nothing and the chord stays dead; Add, reached by real Tab and Enter, saves the chord under that app's ID in `org.gnome.settings-daemon.global-shortcuts`, and the held and released chord delivers Activated then one Deactivated to that session. `ConfigureShortcuts` opens the dialog again, a second chord typed in GNOME's shortcut editor (after the shell's shortcut-inhibit question) arrives as ShortcutsChanged and is saved, and the first chord goes dead. The rebound chord comes back with no dialog, although the app still prefers the first, after the app restarts and after the portal, its GNOME backend and the provider all restart under a live session. The portal, backend and provider are recorded by PID, start time, root-owned executable, SHA-256 and pacman package. `app-integration/global-shortcuts.json` lists every case as passed, failed or unmeasured (never reached). Source-built image only; the Settings app page is not used, and the rest of #776 stays open |
 | `V-SWITCH-MONITOR` | With the 1024x768 second head hotplugged, a real Super+P (QEMU key events, Super held) maps the shell's switch-monitor popup (layer namespace `tuna-monitor-switch` in the compositor's state); P pressed until Mirror is selected (switchMonitor.js `_initialSelection`: the hotplug layout is no switch choice, so it opens on Join Displays) and Super released leaves Mutter `GetCurrentState` with one primary logical monitor at 0,0 showing both heads at the largest mode both offer; Super+P again opens on Join Displays and its release leaves one logical monitor per head at its preferred mode, the primary first at 0,0 and the other beside it; neither choice awaits a Keep Changes confirmation. Evidence: `switch-monitor.json` and `switch-monitor-*.png` |
 | `V-SCALE-MIXED` | On the installed Marlin image with QEMU virtio-gpu hotplug (`scripts/lib/vm_app_integration.py`), exercises denied/unsupported `ApplyMonitorsConfig` scales (1.3, 2.0 on 1280x800, stale serial) and Revert Settings without writing `tuna/monitors.xml`; saves persistent 125% (single head) and mixed-DPI 150%+200% (two heads) to `tuna/monitors.xml` via `Keep Changes`; verifies `1280x720`+`960x540` logical geometry, `tuna-panel` at 150% (48 physical px tall in head-0 `screendump`), a GTK 4 Wayland client switching `wp_fractional_scale_v1` (1.5 -> 2.0 -> 1.5) when `Super+drag`ged across the 150%/200% boundary with matching logical pointer events and physical scanout pixels on both heads, a genuine X11 GTK 4 client painting and receiving clicks at 150%, and per-topology scale restoration across unplug/replug (`app-integration/scale-mixed.json`) |
 
@@ -2615,8 +2626,15 @@ per settled state. `scripts/tuna-swipe-motion-reference` distils it to
 that never moved and a swipe that ended in the wrong place. The manual
 `gnome-motion-reference` workflow runs both, prints the distilled JSON in its
 log and also publishes it as a job notice (one per swipe if it is too long for a
-single notice) and in the step summary. No reference has been recorded yet and
-no gate compares Tuna Desktop with one.
+single notice) and in the step summary.
+
+The recorded reference is `tests/gnome-reference/swipe-motion-reference.json`.
+`G-SWIPE-GNOME51` replays its events, with their times, through
+`TUNA_PROOF_SWIPE_INPUT` and requires the held progress within 0.001, the same
+release target and settled state, and the release duration within 1 ms.
+`cargo:a_swipe_matches_the_gnome_51_capture` replays them through the trackers
+and also compares the workspace strip's offset, within 1 px. Both compare
+positions and timing from synthetic events, not pixels or a physical touchpad.
 
 ## Rounded background blur parity
 

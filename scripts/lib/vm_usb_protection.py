@@ -35,6 +35,8 @@ DEVICE_TIMEOUT = 20
 # How long the refused device must stay refused.
 HOLD = 3
 RECOVER_TIMEOUT = 20
+# Between wake keys: a late blank can land after the first one.
+WAKE_INTERVAL = 1
 POLL = 0.3
 # generate-policy, two services, polkitd's reload and a plugin restart.
 START_TIMEOUT = 90
@@ -142,8 +144,12 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
 
     `usb_bus` names the guest's USB bus from `info qtree` text.
     """
-    report = {"start": None, "samples": [], "stop": None, "error": None}
+    report = {"start": None, "samples": [], "stop": None, "error": None, "recovery": []}
     begun, plugged, nodes = time.monotonic(), [], []
+
+    def save():
+        with open(os.path.join(evidence, "usb-protection.json"), "w") as stream:
+            json.dump(report, stream, indent=2)
 
     def guest(action, *arguments, timeout=30):
         result = agent.run(action, *arguments, timeout=timeout)
@@ -243,8 +249,7 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
             report["stop"] = guest("usbguard-stop", timeout=START_TIMEOUT)
         except (OSError, RuntimeError, ValueError) as caught:
             report["stop"] = {"restored": False, "errors": [f"{type(caught).__name__}: {caught}"]}
-        with open(os.path.join(evidence, "usb-protection.json"), "w") as stream:
-            json.dump(report, stream, indent=2)
+        save()
     found = ([report["error"]] if report["error"] else []) + problems(report)
     if found:
         record(GATE, False, "; ".join(found)[:900])
@@ -257,22 +262,33 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
                "(lifecycle/usb-protection.json)")
 
     # Whatever the verdict, the tour goes on from an unlocked, lit session.
-    def state():
-        return agent.run("inventory")["state"]
-    current = state()
-    if current["locked"] is True:
-        password_unlock()
-    elif current["power_save_mode"] != 0:
-        # gsd-power may have blanked the output; only input lights it again.
-        qmp.keys("ctrl")
-    deadline = time.monotonic() + RECOVER_TIMEOUT
-    while True:
-        current = state()
-        if current["locked"] is False and current["power_save_mode"] == 0:
-            break
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"the session did not come back unlocked and lit after {GATE}: "
-                               f"locked={current['locked']} at PowerSaveMode {current['power_save_mode']}")
-        time.sleep(POLL)
+    def recover():
+        def look():
+            state = agent.run("inventory")["state"]
+            report["recovery"].append({"elapsed": round(time.monotonic() - begun, 2), "locked": state["locked"],
+                                       "power_save_mode": state["power_save_mode"], "sent": None})
+            return report["recovery"][-1]
+        current = look()
+        if current["locked"] is True:
+            password_unlock()
+            current["sent"] = "password"
+            current = look()
+        deadline, woken = time.monotonic() + RECOVER_TIMEOUT, None
+        while current["locked"] is not False or current["power_save_mode"] != 0:
+            now = time.monotonic()
+            if now >= deadline:
+                raise RuntimeError(f"the session did not come back unlocked and lit after {GATE}: "
+                                   f"locked={current['locked']} at PowerSaveMode {current['power_save_mode']}; "
+                                   f"last sample {current}")
+            if current["locked"] is False and (woken is None or now - woken >= WAKE_INTERVAL):
+                # gsd-power may have blanked the output; only input lights it again.
+                qmp.keys("ctrl")
+                current["sent"], woken = "ctrl", now
+            time.sleep(POLL)
+            current = look()
+    try:
+        recover()
+    finally:
+        save()
     if not report["stop"]["restored"]:
         raise RuntimeError(f"USBGuard's changes to the guest were not undone: {report['stop']['errors']}")

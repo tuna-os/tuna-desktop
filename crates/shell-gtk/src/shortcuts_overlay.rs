@@ -35,6 +35,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use tuna_shell_control::scroll_chords::{WheelAxis, SCROLL_CHORDS, SCROLL_WHEEL_BINDS};
 use tuna_shell_control::{
     SwitcherKeyKind, MODE_NORMAL, MODE_OVERVIEW, MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT,
 };
@@ -145,8 +146,8 @@ impl Entry {
             && self
                 .accels
                 .iter()
-                .filter_map(|a| crate::shell_dbus::parse_accelerator(a))
-                .any(|(_, mods)| mods & held == held)
+                .filter_map(|a| accel_mods(a))
+                .any(|mods| mods & held == held)
     }
 
     /// Whether the search `query` finds it: its description, its keys
@@ -202,7 +203,7 @@ impl Entry {
 /// The key caps of a Mutter accelerator, modifiers first in GNOME's
 /// order: `<Shift><Super>Page_Up` is Super, Shift, Page Up.
 pub fn key_caps(accelerator: &str) -> Option<Vec<String>> {
-    let (_, mods) = crate::shell_dbus::parse_accelerator(accelerator)?;
+    let mods = accel_mods(accelerator)?;
     let key = accelerator.rsplit('>').next()?.trim();
     let mut caps: Vec<String> = [
         (MOD_LOGO, "Super"),
@@ -235,6 +236,8 @@ pub fn key_label(name: &str) -> String {
         "Home" => "Home",
         "End" => "End",
         "Print" => "Print",
+        WHEEL_VERTICAL => "Wheel ↑↓",
+        WHEEL_HORIZONTAL => "Wheel ←→",
         "Up" => "↑",
         "Down" => "↓",
         "Left" => "←",
@@ -349,6 +352,7 @@ fn describe(action: Action) -> (Category, String, bool) {
         Action::OpenAgent => s(C::Overview, "Open the default coding agent"),
         Action::SwitchMonitor => s(C::System, "Switch monitor"),
         Action::RotateMonitor => s(C::System, "Rotate monitor"),
+        Action::PowerOffMonitors => s(C::System, "Turn off the displays"),
         Action::LockScreen => p(C::System, "Lock screen"),
         Action::ShowScreenshotUi => p(C::System, "Take a screenshot interactively"),
         Action::ShowScreenRecordingUi => s(C::System, "Record a screencast interactively"),
@@ -459,64 +463,66 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
     }
 }
 
-/// The compositor's own scroll-mode chords
-/// (`crates/compositor/src/windows.rs` `strip_chord`): fixed keys,
-/// active only once Super+Shift+T switched the session to scroll mode,
-/// except that toggle itself. Super+Return is the shell's own grab
-/// ([`keybindings::scroll_bindings`]).
-const SCROLL_CHORDS: [(&str, &str, bool); 23] = [
+/// Scroll mode's rows that are not in the compositor's own tables
+/// ([`SCROLL_CHORDS`], [`SCROLL_WHEEL_BINDS`]), as `(title, accelerator,
+/// scroll mode only)`: the toggle into and out of it, and the shell's own
+/// grab ([`keybindings::scroll_bindings`]).
+const OTHER_SCROLL_CHORDS: [(&str, &str, bool); 2] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
         false,
     ),
-    ("Focus the column on the left", "<Super>Left", true),
-    ("Focus the column on the right", "<Super>Right", true),
-    ("Move the column left", "<Super><Shift>Left", true),
-    ("Move the column right", "<Super><Shift>Right", true),
-    (
-        "Move the column to the next workspace",
-        "<Super><Control>Page_Down",
-        true,
-    ),
-    (
-        "Move the column to the previous workspace",
-        "<Super><Control>Page_Up",
-        true,
-    ),
-    ("Focus the window above in the column", "<Super>Up", true),
-    ("Focus the window below in the column", "<Super>Down", true),
-    ("Move the window up in the column", "<Super><Shift>Up", true),
-    (
-        "Move the window down in the column",
-        "<Super><Shift>Down",
-        true,
-    ),
-    ("Cycle the column width", "<Super>r", true),
-    ("Cycle the column width backward", "<Super><Alt>r", true),
-    ("Widen the column", "<Super>equal", true),
-    ("Narrow the column", "<Super>minus", true),
-    ("Slide the view left", "<Super>bracketleft", true),
-    ("Slide the view right", "<Super>bracketright", true),
-    (
-        "Move the window into or out of the column on the left",
-        "<Super><Shift>bracketleft",
-        true,
-    ),
-    (
-        "Move the window into or out of the column on the right",
-        "<Super><Shift>bracketright",
-        true,
-    ),
-    (
-        "Take the next column's top window into this column",
-        "<Super>i",
-        true,
-    ),
-    ("Move the column's bottom window out", "<Super>o", true),
-    ("Hide or show the top bar", "<Super><Control>b", true),
     ("Open a new window of the app", "<Super>Return", true),
 ];
+
+/// The wheel's names in an [`Entry`]'s accelerators, where GDK has none.
+const WHEEL_VERTICAL: &str = "Wheel_Vertical";
+const WHEEL_HORIZONTAL: &str = "Wheel_Horizontal";
+
+/// Every scroll-mode row's `(title, accelerator, scroll mode only)`, one
+/// per chord.
+fn scroll_chords() -> Vec<(&'static str, String, bool)> {
+    let accel = |mods: u32, key: &str| {
+        let held: String = [
+            (MOD_CTRL, "<Control>"),
+            (MOD_ALT, "<Alt>"),
+            (MOD_SHIFT, "<Shift>"),
+        ]
+        .iter()
+        .filter(|(bit, _)| mods & bit != 0)
+        .map(|(_, name)| *name)
+        .collect();
+        format!("<Super>{held}{key}")
+    };
+    let mut out: Vec<_> = OTHER_SCROLL_CHORDS
+        .iter()
+        .map(|(title, accel, only)| (*title, (*accel).to_owned(), *only))
+        .collect();
+    for chord in SCROLL_CHORDS {
+        for (mods, key) in chord.keys {
+            out.push((chord.title, accel(*mods, key.name()), true));
+        }
+    }
+    for bind in SCROLL_WHEEL_BINDS {
+        for (mods, axis) in bind.wheels {
+            let key = match axis {
+                WheelAxis::Vertical => WHEEL_VERTICAL,
+                WheelAxis::Horizontal => WHEEL_HORIZONTAL,
+            };
+            out.push((bind.title, accel(*mods, key), true));
+        }
+    }
+    out
+}
+
+/// The modifiers of an [`Entry`]'s accelerator, a wheel's too.
+fn accel_mods(accelerator: &str) -> Option<u32> {
+    let key = accelerator
+        .replace(WHEEL_VERTICAL, "Up")
+        .replace(WHEEL_HORIZONTAL, "Left");
+    crate::shell_dbus::parse_accelerator(&key).map(|(_, mods)| mods)
+}
 
 /// The touch gestures GNOME 51 has (swipeTracker.js, keyboard.js), as
 /// `(category, title, gesture)`: the title merges with a keyboard row of
@@ -718,9 +724,9 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         entry.popular = popular;
         add(entry);
     }
-    for (title, accel, scroll) in SCROLL_CHORDS {
+    for (title, accel, scroll) in scroll_chords() {
         let mut entry = Entry::new(Category::Tiling, title);
-        entry.accels.push(accel.to_owned());
+        entry.accels.push(accel);
         entry.scroll_mode = scroll;
         add(entry);
     }
@@ -776,6 +782,10 @@ pub fn visible<'a>(all: &'a [Entry], category: Category, query: &str) -> Vec<&'a
 /// by default.
 pub const OPEN_AGENT_KEY: &str = "open-agent";
 
+/// [`SCHEMA`]'s key that turns the displays off until the next input
+/// (#2031); unbound by default.
+pub const POWER_OFF_MONITORS_KEY: &str = "power-off-monitors";
+
 /// [`SCHEMA`]'s toggles on the focused window, unbound by default: tile it
 /// to a quarter, or untile it (#1644; `org.tuna.shell.wm corner-tiling`
 /// governs dragging only, so these work without it), and float it above
@@ -792,8 +802,9 @@ const WINDOW_TOGGLE_KEYS: [(&str, tuna_shell_control::WindowAction); 5] = {
 };
 
 /// Tuna's own bindings from [`SCHEMA`]: the overlay's [`KEY`] (else
-/// [`DEFAULT_ACCELERATOR`]), [`OPEN_AGENT_KEY`] and
-/// [`WINDOW_TOGGLE_KEYS`] (else none) when installed.
+/// [`DEFAULT_ACCELERATOR`]), [`OPEN_AGENT_KEY`],
+/// [`POWER_OFF_MONITORS_KEY`] and [`WINDOW_TOGGLE_KEYS`] (else none) when
+/// installed.
 pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
     let read = |key: &str, default: &[&str]| -> Vec<String> {
         match settings.filter(|s| {
@@ -810,6 +821,7 @@ pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
             read(KEY, &[DEFAULT_ACCELERATOR]),
         ),
         (Action::OpenAgent, read(OPEN_AGENT_KEY, &[])),
+        (Action::PowerOffMonitors, read(POWER_OFF_MONITORS_KEY, &[])),
     ]
     .into_iter()
     .chain(WINDOW_TOGGLE_KEYS.map(|(key, action)| (Action::Window(action), read(key, &[]))))
@@ -1804,6 +1816,27 @@ mod tests {
         }
     }
 
+    /// The shipped schema's settings, in memory.
+    fn shipped_settings() -> gio::Settings {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("org.tuna.shell.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        assert!(std::process::Command::new("glib-compile-schemas")
+            .arg(dir.path())
+            .status()
+            .expect("glib-compile-schemas")
+            .success());
+        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        gio::Settings::new_full(
+            &source.lookup(SCHEMA, false).unwrap(),
+            Some(&gio::memory_settings_backend_new()),
+            None,
+        )
+    }
+
     #[test]
     fn a_rows_keys_wrap_only_when_they_do_not_fit() {
         let widths = [100, 50, 80];
@@ -1888,6 +1921,30 @@ mod tests {
     }
 
     #[test]
+    fn the_power_off_monitors_key_is_unbound_by_default_and_follows_a_rebinding() {
+        let off = |b: &Binding| b.action == Action::PowerOffMonitors;
+        // GNOME parity: no new default chord (#2031).
+        assert!(!own_bindings(None).iter().any(off));
+        let own = shipped_settings();
+        assert!(own.strv(POWER_OFF_MONITORS_KEY).is_empty());
+        assert!(!own_bindings(Some(&own)).iter().any(off));
+        own.set_strv(POWER_OFF_MONITORS_KEY, ["<Shift><Super>p"])
+            .unwrap();
+        let bound: Vec<Binding> = own_bindings(Some(&own)).into_iter().filter(off).collect();
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].accelerator, "<Shift><Super>p");
+        // Holding the chord blanks once.
+        assert_eq!(bound[0].flags, tuna_shell_control::GRAB_IGNORE_AUTOREPEAT);
+        // Listed for rebinding in Settings > Keyboard.
+        let keys =
+            include_str!("../../../share/gnome-control-center/keybindings/50-tuna-shell.xml");
+        assert!(keys.contains(r#"<KeyListEntry name="power-off-monitors""#));
+        let (category, title, _) = describe(Action::PowerOffMonitors);
+        assert_eq!(category, Category::System);
+        assert_eq!(title, "Turn off the displays");
+    }
+
+    #[test]
     fn quarter_tiling_keys_are_unbound_by_default() {
         use tuna_shell_control::WindowAction as W;
         // GNOME parity: no new default chord (#1644).
@@ -1942,23 +1999,7 @@ mod tests {
     #[test]
     fn bound_quarter_tiling_keys_tile_that_quarter() {
         use tuna_shell_control::WindowAction as W;
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("org.tuna.shell.gschema.xml"),
-            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
-        )
-        .unwrap();
-        assert!(std::process::Command::new("glib-compile-schemas")
-            .arg(dir.path())
-            .status()
-            .expect("glib-compile-schemas")
-            .success());
-        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
-        let own = gio::Settings::new_full(
-            &source.lookup(SCHEMA, false).unwrap(),
-            Some(&gio::memory_settings_backend_new()),
-            None,
-        );
+        let own = shipped_settings();
         for (key, action) in [
             ("toggle-tiled-top-left", W::ToggleTiledTopLeft),
             ("toggle-tiled-top-right", W::ToggleTiledTopRight),
@@ -1989,7 +2030,12 @@ mod tests {
             .map(|b| b.accelerator)
             .collect();
         all.extend(keybindings::switcher_keys(None).into_iter().map(|(a, _)| a));
-        all.extend(SCROLL_CHORDS.iter().map(|(_, a, _)| (*a).to_owned()));
+        all.extend(
+            scroll_chords()
+                .into_iter()
+                .map(|(_, a, _)| a)
+                .filter(|a| !a.contains("Wheel_")),
+        );
         // Bluefin's and Dakota's custom shortcuts and wm overrides
         // (projectbluefin/common 02-bluefin-keybindings,
         // zz0-bluefin-modifications, ohio 06-dakota-keybindings).
@@ -2146,6 +2192,50 @@ mod tests {
             assert_eq!(entry.accels, [accel], "{title}");
             assert!(entry.scroll_mode, "{title}");
         }
+    }
+
+    #[test]
+    fn scroll_mode_rows_say_what_the_compositor_does() {
+        let all = entries(&Sources::default());
+        let titles = |accel: &str| -> Vec<&str> {
+            all.iter()
+                .filter(|e| e.scroll_mode && e.accels.iter().any(|a| a == accel))
+                .map(|e| e.title.as_str())
+                .collect()
+        };
+        for (accel, title) in [
+            ("<Super><Shift>r", "Cycle the window height"),
+            ("<Super><Alt>r", "Cycle the column width backward"),
+            ("<Super>comma", "Focus the column on the left"),
+            ("<Super>period", "Focus the column on the right"),
+            ("<Super>bracketleft", "Slide the view left"),
+            ("<Super>equal", "Widen the column"),
+            ("<Super>Home", "Focus the first column"),
+            ("<Super>BackSpace", "Close the window"),
+        ] {
+            assert_eq!(titles(accel), [title], "{accel}");
+        }
+        // Every chord and wheel bind the compositor dispatches has a row,
+        // which draws and speaks it.
+        let keys = SCROLL_CHORDS.iter().map(|c| (c.title, c.keys.len()));
+        let wheels = SCROLL_WHEEL_BINDS.iter().map(|b| (b.title, b.wheels.len()));
+        for (title, _) in keys.clone().chain(wheels.clone()) {
+            assert!(all.iter().any(|e| e.scroll_mode && e.title == title));
+        }
+        let listed: usize = all
+            .iter()
+            .filter(|e| e.scroll_mode)
+            .map(|e| e.accels.iter().filter(|a| key_caps(a).is_some()).count())
+            .sum();
+        // Super+Return is the shell's.
+        let bound: usize = keys.chain(wheels).map(|(_, n)| n).sum();
+        assert_eq!(listed, bound + 1);
+        let wheel = all
+            .iter()
+            .find(|e| e.title == "Move the column to the workspace above or below")
+            .unwrap();
+        assert_eq!(wheel.spoken(), "Super+Ctrl+Wheel ↑↓ (scroll mode)");
+        assert!(wheel.uses(MOD_LOGO | MOD_CTRL));
     }
 
     #[test]

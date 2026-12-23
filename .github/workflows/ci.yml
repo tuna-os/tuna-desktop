@@ -481,6 +481,9 @@ jobs:
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
       - run: python3 scripts/tests/test_sh_syntax.py
       - run: python3 scripts/tests/test_proof_shard_helpers.py
+      # The screensaver fixture adds only GNOME 51's `restart-enabled`
+      # (G-LOCK-POWER-MENU, #365).
+      - run: python3 scripts/tests/test_screensaver_schema.py
       # gtk-shell lints each of these just before its proof, which merges do not wait for.
       - run: shellcheck -x scripts/tuna-lock-auth-proof scripts/tuna-magnifier-proof scripts/tuna-osk-proof scripts/tuna-greeter-proof
       # The locked wayland-protocols XML stager's integrity checks (#1744).
@@ -569,6 +572,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_shell_gates.py
       - run: python3 scripts/tests/test_vm_search_gates.py
       - run: python3 scripts/tests/test_vm_lockdown_gates.py
+      - run: python3 scripts/tests/test_vm_input_aids.py
       # The service-identity probe must compile under the strict -std=c11
       # -Werror flags the image build uses (#1793 merge groups).
       - run: python3 scripts/tests/test_vm_identity_probe_build.py
@@ -1123,7 +1127,7 @@ jobs:
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
       - name: Install real colour capture consumers
         run: sudo apt-get install -y libegl-dev libgles-dev gdb xvfb xdotool scrot pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good python3-pil gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
-      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build
+      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/tuna-extension-memory-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build
       - run: bash -n scripts/tuna-drm-smoke scripts/lib/colord-startup.sh
       - run: python3 scripts/tests/test_colord_startup.py
       - run: python3 -m py_compile scripts/tuna-drm-dual scripts/lib/drm_dual.py scripts/lib/drm_kms_readback.py scripts/tuna-scroll-parity-proof scripts/lib/tuna-uinput-scroll.py tests/gnome-reference/scroll-logind.py
@@ -1175,6 +1179,23 @@ jobs:
           target="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug"
           dbus-run-session -- /usr/bin/python3 scripts/tuna-overview-swipe-stack-proof --bin-dir "$target" --yuv-client "$target/examples/tuna-color-yuv-client" --artifacts drm-smoke-artifacts/overview-swipe-stack
           cat drm-smoke-artifacts/overview-swipe-stack/assertions.txt >> drm-smoke-artifacts/assertions.txt
+      # D-EXTENSION-MEMORY (#1903): a memory hog is killed by its extension
+      # scope's cgroup limit and counted as one failure. Here because this
+      # job always runs on a hosted machine with systemd: the self-hosted
+      # gtk-shell containers have no user manager and a read-only cgroupfs.
+      # Lingering starts the runner's user manager without a login; a manager
+      # already running before the bus was installed needs the socket started.
+      # Last of the proofs, so the manager's services run beside none of them.
+      - name: Prove an extension's memory limit is enforced
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 install -y dbus-user-session
+          sudo loginctl enable-linger "$(id -un)"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+          timeout 30 sh -c 'until systemctl --user daemon-reload; do sleep 1; done'
+          systemctl --user start dbus.socket
+          scripts/tuna-extension-memory-proof --artifacts drm-smoke-artifacts/extension-memory --assertions drm-smoke-artifacts/assertions.txt
       - name: Classify independent native R8 DMA-BUF sampling
         if: ${{ !cancelled() }}
         run: |
@@ -1585,6 +1606,7 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows strip_hover_on_a_modal_parent_is_limited_like_its_dialog -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_navigation_commits_on_super_release_and_escape_cancels -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_animation_settings >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --lib strip_window_animation_ >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows super_shift_c_centers_the_focused_column_at_once -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1; then
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
@@ -1596,6 +1618,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-ANIMATIONS pass Scroll-mode animation settings time workspace switches, view and window motion under Reduced Motion' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-WINDOW-ANIMATIONS pass Scroll-mode settings time window open and close, with GNOME effects as the default and Reduced Motion fades only' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
@@ -1664,13 +1687,15 @@ jobs:
             pin_keeps_content_offline_and_free_up_space_drops_it_over_the_bus \
             a_two_sided_change_keeps_both_files_and_signals_over_the_bus \
             a_pin_survives_a_service_restart_over_the_bus \
+            a_web_address_is_returned_without_a_download_over_the_bus \
             an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-CONFLICT pass A two-sided change keeps both files and signals the conflict' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-RESTART pass A pin survives a service restart and follows a remote update without a conflict copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
             exit 1
@@ -2160,6 +2185,8 @@ jobs:
       - run: python3 scripts/lib/cursor-pixels-tests.py
         if: matrix.shard == 5
       - run: /usr/bin/python3 scripts/lib/icon-block-tests.py
+        if: matrix.shard == 5
+      - run: /usr/bin/python3 scripts/lib/tuna-accent-schema-tests.py
         if: matrix.shard == 5
       - run: /usr/bin/python3 scripts/lib/cursor-gnome51-tests.py
         if: matrix.shard == 5
@@ -3702,7 +3729,7 @@ jobs:
           for directory in ('bin', 'home/.cache/tideforge/sources', 'home/.config', 'tmp', 'cell'):
               (work / directory).mkdir(parents=True, exist_ok=True)
           sha = '7b52bdf34be22bc60fef62b157be64b589b13f6a'
-          image = 'docker.io/library/archlinux@sha256:2fd1ae548076c67bcd41098ddd44e799058010e8d55f085d453dbb890e706860'
+          image = 'docker.io/library/archlinux@sha256:4d20337386fe97f8da4f9815250ea19adbb813db31a8e2cf47d9c8dceefd6c7b'
           docker = shutil.which('docker')
           if docker is None or os.uname().machine != 'x86_64':
               raise RuntimeError('native x86_64 Docker runner required')
@@ -4654,6 +4681,18 @@ jobs:
           python3 scripts/lib/vm_gnome_reference.py compare
           --gnome native-reference-in/gnome/wm-reference/member.json
           --tuna native-reference-in/tuna/wm-reference/member.json
+          --out native-reference-context
+      # P-A11Y-04: the same QMP keys gave a GTK client the same input on both.
+      # Report-only: the pair has not yet matched in a CI run, and a red report
+      # would block releases, which need the whole ci run to succeed. The verdict
+      # is the annotation and input-aids-pair.json. Remove --report-only once a
+      # run records a match.
+      - name: Compare the keyboard input aids with stock GNOME 51 (report-only)
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 scripts/lib/vm_input_aids.py compare --report-only
+          --gnome native-reference-in/gnome/input-aids/member.json
+          --tuna native-reference-in/tuna/input-aids/member.json
           --out native-reference-context
       - uses: actions/upload-artifact@v7.0.2
         if: always()

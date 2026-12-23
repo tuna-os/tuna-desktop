@@ -102,7 +102,10 @@ their contributions, rather than waiting forever
 
 **Broker crash.** A broker crash does restart the extensions (their
 sockets die with it). It is supervised with the budget above; during the
-restart the shell is in grace, then shows a fresh snapshot.
+restart the shell is in grace, then shows a fresh snapshot. Broker and
+shell each count the crash once, so their budgets run out together,
+provided the shell waits for a restarting broker's socket for a moment
+before it counts a failed connection as another loss.
 
 ## Alternatives
 
@@ -151,9 +154,17 @@ private directory (`the_reconnect_socket_needs_a_private_directory`).
 After each launch the binary also asks the systemd user manager, through
 `busctl`, to put the extension in the same resource-limited scope the
 in-shell broker gives it (`crates/extension/src/scope.rs`). This is best
-effort and happens only when the broker runs in `session.slice`. CI has no
-systemd user manager, so the tests prove the request, not the enforced
-limit.
+effort and happens only when the broker runs in `session.slice`. The
+broker's tests prove the request; `scripts/tuna-extension-memory-proof`
+proves the enforced memory limit under a real user manager.
+
+`tuna_extension::broker_process::BrokerProcess` supervises the binary for
+whichever process outlives the shell. It starts the broker with an initial
+link that is already closed, so every shell connects through the socket.
+`a_crashing_broker_is_restarted_a_finite_number_of_times` kills the real
+broker until the budget is spent: contributions come back after each of the
+three restarts, and after the fourth crash the shell's view (`ShellView`)
+is unavailable and draws nothing. No session uses it yet.
 
 The reconnect socket sits on a filesystem path because a new shell process
 needs a way to reach a broker that outlived the old one. The broker
@@ -163,7 +174,7 @@ is the job of whoever starts it.
 What remains, each as follow-up work:
 
 - wiring `tuna-shell-gtk` to the broker behind an opt-in switch
-- session supervision of the broker
+- starting `BrokerProcess` from the session or the compositor
 - manual restart of an extension
 - development extensions
 - broker-reported fault reasons for the Extensions window
