@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** niri's negative struts are not accepted; PaperWM's `drift-speed` and niri's `cubic-bezier` curves remain in #2025. niri's border (with its own gradients) and separate top and bottom selection radii are tracked in #2027. PaperWM's edge-snap focus mode is missing (#2009).
+**Owner:** niri's negative struts are not accepted; PaperWM's `drift-speed` and niri's `cubic-bezier` curves remain in #2025. niri's border (with its own gradients) and separate top and bottom selection radii are tracked in #2027.
 
 **Tests:**
 
@@ -37,6 +37,9 @@
 - cargo:super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved
 - cargo:super_shift_c_centers_the_focused_column_at_once
 - cargo:centering_nicks_round_trip
+- proof:G-SCROLL-FOCUS-EDGE
+- cargo:edge_focus_mode_aligns_the_focused_column_to_the_nearer_edge
+- cargo:edge_snap_focuses_the_column_it_aligned
 - cargo:a_stale_read_does_not_undo_a_focus_mode_cycle
 - cargo:focus_mode_writes_are_read_back_live
 - cargo:strip_focus_mode::tests::every_focus_mode_has_its_own_icon_and_tooltip
@@ -83,6 +86,7 @@ The `org.tuna.shell.strip` centering mode, gap, struts, preset widths and defaul
 the struts (0 by default) inset the area the strip is laid out and scrolled in;
 layout and gesture snap points follow centering mode, and the default width (or, at 0, the window's own) applies to columns opened afterwards.
 With sloppy or mouse focus, hovering focuses a window only if showing its column scrolls the view by at most the live `focus-follows-mouse-max-scroll` (0 by default).
+`edge` (PaperWM's edge focus mode) keeps the focused column at the nearer edge of the work area, also after a swipe.
 Super+Shift+C cycles the centering mode, applies it at once and writes it back, and a top-panel icon shows it in scroll mode (also asserted by scripts/tuna-scroll-proof).
 The nested proof verifies a live layout change;
 the struts and the scroll limit are proven by compositor tests.

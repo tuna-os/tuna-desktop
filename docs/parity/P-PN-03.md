@@ -64,6 +64,7 @@
 - cargo:the_title_is_the_percentage_as_intl_formats_it
 - cargo:times_are_counted_in_words_like_gnome_settings
 - cargo:details_follow_each_upower_state
+- cargo:without_a_system_bus_the_brightness_row_shows_only_with_a_backlight
 
 **Evidence:**
 
