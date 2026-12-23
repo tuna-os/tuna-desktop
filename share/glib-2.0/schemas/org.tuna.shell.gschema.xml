@@ -485,6 +485,24 @@
         view-movement-animation.
       </description>
     </key>
+    <key name="window-open-animation" type="s">
+      <default>'default'</default>
+      <summary>Animation of windows opening in the scrolling layout</summary>
+      <description>
+        "default" is GNOME's effect: 150 ms for a window and 100 ms for a
+        dialog. Any other value, written as in view-movement-animation,
+        replaces its timing and keeps its look; "off" shows the window at
+        once. An invalid value acts as the default.
+      </description>
+    </key>
+    <key name="window-close-animation" type="s">
+      <default>'default'</default>
+      <summary>Animation of windows closing in the scrolling layout</summary>
+      <description>
+        Written as in window-open-animation; "off" removes the window at
+        once.
+      </description>
+    </key>
   </schema>
   <!-- The keys org.tuna.shell.wm layout-mode replaced, at their old
        paths. The compositor migrates a value set here when it starts, then

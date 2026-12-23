@@ -76,6 +76,16 @@ class StampedSpec(unittest.TestCase):
                 m.check_version(bad)
 
 
+class Requirements(unittest.TestCase):
+    def test_event_sounds_reach_the_sound_server(self):
+        # Fedora 45 split libcanberra's PulseAudio backend into a weak
+        # dependency. Only that backend's streams follow the System Sounds
+        # level of GNOME Settings (#2441).
+        required = [line.split()[1] for line in SPEC.read_text().splitlines() if line.startswith("Requires:")]
+        self.assertIn("libcanberra-gtk3", required)
+        self.assertIn("libcanberra-backend-pulse", required)
+
+
 class SourceRpm(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

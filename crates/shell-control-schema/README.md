@@ -232,8 +232,14 @@ before decoding.
 - Power off monitors (0.93): `CommandKind::PowerOffMonitors` (peers >=93)
   turns the displays off until the next input
   (`org.tuna.shell.keybindings power-off-monitors`, #2031).
-- Resize popup (0.94): `Message::ResizePopup { popup: Option<ResizePopup> }`
-  (appended, peers >=94) carries the client area of an X11 window with resize
+- Strip position (0.94): `Message::StripView { view: Option<StripView> }`
+  (compositor to shell, peers >=94) tells the top bar's position bar how many
+  columns the active workspace's scroll-mode strip has, which one is focused
+  and which part of the strip is in view, in thousandths
+  (`STRIP_VIEW_SCALE`). `None` outside scroll mode, on an empty strip and
+  while locked (#2010).
+- Resize popup (0.95): `Message::ResizePopup { popup: Option<ResizePopup> }`
+  (appended, peers >=95) carries the client area of an X11 window with resize
   increments while it is resized, and its size in them (a terminal's columns
   and rows); `None` once the resize ends. Decoding bounds the rectangle as
   `ShowCloseDialog`'s and refuses a negative count (#1946).

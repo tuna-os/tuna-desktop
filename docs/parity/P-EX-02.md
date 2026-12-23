@@ -60,7 +60,7 @@
 - cargo:a_terminals_size_counts_in_its_increments_over_its_base
 - cargo:only_a_window_with_an_increment_over_a_pixel_has_a_count
 - cargo:a_window_without_a_base_size_counts_from_its_minimum
-- cargo:resize_popup_follows_clipboard_consent_and_bounds_the_window
+- cargo:resize_popup_follows_strip_view_and_bounds_the_window
 - cargo:hub_carries_the_resize_popup_and_replays_it
 - cargo:turning_blur_off_live_replaces_the_popups_rules
 - cargo:the_style_is_dark_unless_the_user_prefers_light
@@ -103,7 +103,7 @@ The compositor's blur composite supports colour blend modes (`cargo:blend_modes_
 Panel, dash-to-dock, popup, appfolder and application windows each draw with their own configured pipeline (`SetBlurPartStyle`, control 0.86; `cargo:set_blur_part_style_appends_roundtrips_and_is_bounded`, `cargo:layer_namespaces_fall_into_the_blur_parts`, `cargo:a_part_draws_with_its_own_style_and_the_rest_keep_the_global_one`, `cargo:set_blur_part_style_reaches_the_outcome_and_out_of_range_is_denied`);
 the blur-parity lane's `G-SHELL-BLUR-PART-STYLES` gate configures distinct red panel and green popup pipelines and checks their rendered pixels, and `G-BLUR-APPS-PIPELINE` does so for a red applications pipeline behind the Blueshell probe window.
 A pipeline's refraction is drawn as Tuna's own simplified lens along the blurred shape's edge, with its tint and blur (`BlurRefraction`, control 0.91), and `G-BLUR-APPS-REFRACTION` checks its pixels behind that window.
-The resize popup is gnome-shell's (`crates/shell-gtk/src/resize_popup.rs`): the size of an X11 window with resize increments, in them, while it is resized (`ResizePopup`, control 0.94; G-SHELL-BLUR-RESIZE).
+The resize popup is gnome-shell's (`crates/shell-gtk/src/resize_popup.rs`): the size of an X11 window with resize increments, in them, while it is resized (`ResizePopup`, control 0.95; G-SHELL-BLUR-RESIZE).
 Wave is not drawn, by decision: its default animation repaints continuously (`docs/dock-and-blur.md`, Effects), and the rest of its pipeline is drawn without it.
 Not yet: refraction's other glass parameters (falloff, style, rim, fringing, gloss, fresnel, specular, shadows, glow and zoom), static blur caching and power-saver, overview style-components and the lock pipeline's effects other than blur (colour, noise);
 the Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its parts, sigma, brightness and app lists under Built-in Features, writing the same keys
