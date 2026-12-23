@@ -313,6 +313,11 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
   moves: sideways first, the view follows the finger 1:1 and settles on a
   column at the lift as a touchpad swipe does; otherwise the finger moves the
   window, with the insert hint, edge scroll and drop of a pointer move.
+- On a touchscreen, one finger dragged sideways from the top bar scrolls the
+  view 1:1 and settles on a column in the same way, as in PaperWM (niri has no
+  bar; [#2013](https://github.com/tuna-os/tuna-desktop/issues/2013)). It starts
+  after 16px; a tap or a vertical drag stays with the bar. The touchpad's
+  `strip-swipe-*` settings do not apply.
 - A client's drag-and-drop scrolls the view at the output's side edges as
   niri's `dnd-edge-view-scroll` does: within 30px of the edge, after a 100ms
   delay, at up to 1500px/s, faster nearer the edge (`DND_EDGE_TRIGGER`,

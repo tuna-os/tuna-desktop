@@ -46,6 +46,12 @@
 - cargo:touch_while_locked_reaches_only_the_lock_surface
 - cargo:any_fingers_serial_starts_a_drag_like_mutter
 - cargo:a_stale_touch_serial_starts_no_drag
+- proof:D-TOUCH-STRIP
+- cargo:a_sideways_touch_drag_from_the_top_bar_claims_the_strip
+- cargo:taps_and_vertical_touch_drags_on_the_top_bar_stay_the_shells
+- cargo:top_bar_touch_drags_need_the_bar_and_the_scroll_mode_desktop
+- cargo:the_strip_stays_under_a_touch_from_the_top_bar
+- cargo:a_top_bar_touch_drag_cancels_the_bar_and_scrolls_the_strip
 
 **Evidence:**
 
@@ -64,5 +70,6 @@ Unproven: real touchscreens and accelerometers, multi-monitor touch mapping (vkm
 Touch reaches clients as `wl_touch` like `meta-wayland-touch.c`: the seat advertises touch only while a touchscreen is present;
 each seat slot is its own sequence focused on the popup, layer surface or window under its begin (an implicit grab per sequence, `touch_grab.rs`), with frames per libinput frame, the lock surface taking touch while locked, no pointer emulation for Wayland clients, touch begin focusing and raising as a primary press, header-bar drags begun by touch moving windows;
 GNOME Shell 51's three-finger pans (overview, workspaces; driving the same swipe trackers as the touchpad, with `TouchSwipeGesture`'s sign and screen-sized distance) and the keyboard's bottom-edge drag (`ShellEdgeDragGesture`, shell-control `OskGesture`, provisionally protocol 0.61) are recognized in the compositor (`touch_gesture.rs`) and send `wl_touch.cancel` when they claim the fingers.
+In scroll mode the same recognizer takes PaperWM's one-finger sideways drag from the top bar and scrolls the strip (#2013, D-TOUCH-STRIP; P-WM-07).
 Any live finger's down serial starts a drag-and-drop, as `meta_wayland_seat_get_grab_info` looks through every sequence, and the drag target follows that finger (vendored Smithay `TOUCH-SEQUENCE-API-PATCH.diff`, which also stops Smithay dropping a `wl_touch.cancel` that follows a frame);
 `crates/compositor/tests/touch_events.rs` proves delivery, framing, cancel, lock routing and the later-finger drag with a real `wl_touch` client.
