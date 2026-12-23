@@ -7,8 +7,9 @@
 //! SDR BGRx/BT.709/gamma22 or HDR xBGR_210LE/BT.2020/SMPTE ST 2084.
 //! No GStreamer conversion or synthesized caps establish colour metadata:
 //! older PipeWire GStreamer plugins omit SPA colourimetry on RGB streams.
-//! The supervised Python fixture also uses --shell-hello,
-//! --keep-display-change ID, --declare-bus-name ID NAME and
+//! The supervised Python fixtures also use --shell-hello,
+//! --keep-display-change ID, --declare-bus-name ID NAME,
+//! --set-motion ID full|fade-only|off FACTOR and
 //! --inspect-shell-frame as canonical wire codecs. These modes never
 //! connect a socket or acquire shell authority.
 
@@ -324,6 +325,30 @@ fn main() {
                     kind: tuna_shell_control::CommandKind::DeclareBusName { unique_name },
                 },
             ))
+            .unwrap();
+        return;
+    }
+    if first == "--set-motion" {
+        use tuna_shell_control::{CommandKind, InputSettings, Message, MotionLevel, MotionPolicy};
+        let mut text = |what: &str| args.next().expect(what).into_string().expect(what);
+        let id = text("command ID").parse().expect("numeric ID");
+        let level = match text("motion level").as_str() {
+            "full" => MotionLevel::Full,
+            "fade-only" => MotionLevel::FadeOnly,
+            "off" => MotionLevel::Off,
+            other => panic!("unknown motion level {other}"),
+        };
+        let slowdown = text("slow-down factor").parse().expect("numeric factor");
+        assert!(args.next().is_none());
+        let settings = InputSettings {
+            motion: MotionPolicy::new(level, slowdown),
+            ..Default::default()
+        };
+        std::io::stdout()
+            .write_all(&tuna_shell_control::encode_frame(&Message::Command {
+                id,
+                kind: CommandKind::SetInputSettings(Box::new(settings)),
+            }))
             .unwrap();
         return;
     }
