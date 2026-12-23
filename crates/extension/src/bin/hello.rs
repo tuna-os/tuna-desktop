@@ -15,7 +15,7 @@ use std::io;
 use std::time::Duration;
 
 use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS};
-use tuna_extension::protocol::{Event, IconTone, MenuItem, NotifyAction, Request};
+use tuna_extension::protocol::{Event, IconTone, MenuItem, NotifyAction, Request, SearchResult};
 use tuna_extension::sdk::Extension;
 use tuna_extension::system_status::{RestartPending, Topic};
 
@@ -155,6 +155,38 @@ fn main() -> io::Result<()> {
                 }
             }
             Ok(())
+        }
+        "Search" => {
+            // Answers searches (G-EXTENSION-SEARCH). Its cell says how
+            // many it was sent, the last one's terms and the row chosen,
+            // so a proof sees exactly what reached it.
+            let mut ext = Extension::connect(&id)?;
+            let (mut searches, mut last, mut chosen) = (0, String::new(), String::new());
+            loop {
+                ext.send(&labelled_cell(format!(
+                    "searches={searches} last={last} chosen={chosen}"
+                )))?;
+                match ext.next_event()? {
+                    None => return Ok(()),
+                    Some(Event::Search { serial, terms }) => {
+                        searches += 1;
+                        last = terms.join("+");
+                        ext.send(&Request::SearchResults {
+                            serial,
+                            results: vec![SearchResult {
+                                id: format!("greet:{searches}"),
+                                label: format!("Greet {last}"),
+                                subtitle: "Say hello".into(),
+                                icon: "face-smile-symbolic".into(),
+                            }],
+                        })?;
+                    }
+                    Some(Event::ActivateResult { id }) => {
+                        chosen = id.split(':').next().unwrap_or_default().to_owned();
+                    }
+                    Some(_) => {}
+                }
+            }
         }
         "Undeclared" => {
             let ext = Extension::connect(&id)?;

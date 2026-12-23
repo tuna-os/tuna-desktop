@@ -129,6 +129,12 @@
 - cargo:super_ctrl_home_and_end_move_the_column_to_the_ends
 - cargo:super_ctrl_wheel_moves_the_column_like_niri
 - cargo:super_ctrl_page_keys_move_the_whole_column_between_workspaces
+- cargo:super_shift_page_keys_reorder_workspaces_in_scroll_mode
+- cargo:reordering_stops_at_the_ends_of_dynamic_workspaces
+- cargo:a_workspace_swaps_with_an_empty_kept_one
+- cargo:reordering_swaps_empty_workspaces_of_a_fixed_count
+- cargo:super_shift_page_down_moves_one_window_outside_scroll_mode
+- cargo:scroll_mode_leaves_alt_arrows_to_the_shell_and_keeps_shift_page_keys
 - cargo:super_ctrl_wheel_moves_the_column_between_workspaces
 - cargo:super_ctrl_wheel_moves_a_column_to_its_dialogs_workspace
 - cargo:super_ctrl_wheel_moves_a_dialogs_column_to_its_parents_workspace
@@ -209,6 +215,7 @@ a double click on a resize edge (two presses within 400 ms) toggles the column's
 Super+R then steps to the next larger preset;
 Super+F gives the focused column the full work-area width and back (niri `maximize-column`) and Super+C centers it within the strip's ends (niri `center-column`);
 these chords are the defaults of `org.tuna.shell.strip.keybindings`, one live accelerator list per action matched by keysym, so a letter follows the active layout (#2002, G-SCROLL-KEYBINDINGS);
+Super+Shift+Page_Down/Up swaps the active workspace with its neighbour (niri `move-workspace-down/up`, #2003), workspace names staying with their position, while Super+Shift+Alt+Left/Right still moves one window as in GNOME;
 niri's `focus-window-or-workspace-*`, `swap-window-*` and looping focus actions and PaperWM's `switch-second` to `switch-eleventh` are keys there too, unbound by default (#2002);
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
 Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);

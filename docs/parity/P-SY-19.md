@@ -1,0 +1,43 @@
+# P-SY-19
+
+**Behavior:** The keyring's system prompter: gnome-keyring and other gcr clients ask for a password, a new password with confirmation or a yes/no, and the shell asks the user in a system-modal dialog over the dimmed screen (`components/keyring.js`, `shell-keyring-prompt.c`, gcr's `gcr-system-prompter.c` and `gcr-secret-exchange.c`)
+
+**Status:** partial
+
+**Owner:** —
+
+**Tests:**
+
+- proof:G-KEYRING-PROMPTER
+- proof:G-KEYRING-ISOLATION
+- cargo:a_password_prompt_over_the_bus
+- cargo:a_confirm_prompt_over_the_bus
+- cargo:one_client_cannot_touch_another_clients_prompt
+- cargo:a_client_that_leaves_the_bus_ends_its_prompt
+- cargo:a_locked_session_cancels_at_once
+- cargo:a_name_that_is_taken_is_left_alone
+- cargo:a_replacing_prompter_ends_the_clients_prompts
+- cargo:an_answer_goes_only_to_the_callback_that_asked
+- cargo:cancel_after_the_answer_closes_a_silent_clients_dialog
+- cargo:the_derived_key_matches_the_reference
+- cargo:sent_exchanges_match_the_reference_byte_for_byte
+- cargo:a_string_libgcr_wrote_decrypts
+- cargo:aes_128_cbc_matches_nist_sp_800_38a_f_2_1
+- cargo:hkdf_sha256_matches_rfc_5869_case_3
+- cargo:peers_that_cannot_be_trusted_are_refused
+- cargo:damaged_secrets_are_refused
+
+**Evidence:**
+
+`crates/shell-gtk/src/keyring_prompter.rs` owns `org.gnome.keyring.SystemPrompter`, serves `org.gnome.keyring.internal.Prompter` and calls each client's `.Callback`.
+`keyring_dialog.rs` is the polkit dialog's modal: message, description, password and confirmation entries, warning, choice and the client's button labels.
+`keyring_exchange.rs` is gcr's `sx-aes-1` secret exchange (RFC 3526 group 5, HKDF-SHA256, AES-128-CBC), with known answers from an independent Python implementation (`scripts/lib/keyring_sx_aes.py`) that its tests also run against libgcr where it is installed.
+The trust model is in [security-model.md](../security-model.md#keyring-system-prompter-orggnomekeyringsystemprompter).
+The nested proof drives a fixture that speaks the protocol (`scripts/lib/tuna-keyring-prompter-probe.py`) through the real dialog, then has a second client try to perform, stop and take over the first's prompt while `dbus-monitor` watches.
+Differences from GNOME: the request for the bus name never queues, so an owned name is left alone;
+there is no Caps Lock warning under the entries;
+GNOME's `GNOME_KEYRING_PARANOID` test refuses every new password, here only a blank one;
+the next waiting client goes ahead when the active one leaves the bus (gcr waits for the next call);
+peers' public keys of 1 or p − 1 are refused.
+Not done: gnome-keyring, gcr-ssh-agent and pinentry-gnome3 are not run against the dialog, and there is no paired capture against GNOME 51.
+([#1188](https://github.com/tuna-os/tuna-desktop/issues/1188))

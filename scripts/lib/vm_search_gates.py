@@ -29,8 +29,9 @@ them as an app's package would: a desktop entry, a gnome-shell/search-providers
   J-SEARCH-COMPOSE-CANCEL    a newer query replaces the results, and the
                              older query's late answer never shows
 
-Every key and click is a QMP input event. The gates do not cover the FlatPark
-builds of the suite apps, a Flatpak sandbox's own activation, or Compass.
+Every key and click is a QMP input event. The FlatPark builds of the suite apps
+and a Flatpak sandbox's own activation are vm_suite_search.py's, on a report-only
+leg; Compass is not covered.
 Observations are pure functions, tested in scripts/tests/test_vm_search_gates.py.
 """
 import re

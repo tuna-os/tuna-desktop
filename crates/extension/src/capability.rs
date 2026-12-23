@@ -7,9 +7,11 @@
 //! violation; one for a declared but revoked capability is refused
 //! with [`crate::protocol::Event::Denied`].
 //!
-//! No capability reaches input, reads the clipboard, or reaches pixels,
-//! window contents, the compositor, the shell control socket or capture.
-//! Those are not in this list, so no manifest can name them.
+//! No capability reaches raw input, reads the clipboard, or reaches
+//! pixels, window contents, the compositor, the shell control socket or
+//! capture. Those are not in this list, so no manifest can name them.
+//! [`Capability::AddSearchProvider`] receives search terms, only after the
+//! prefix its manifest declares, and is [sensitive](Capability::sensitive).
 
 use std::fmt;
 use std::str::FromStr;
@@ -41,10 +43,13 @@ pub enum Capability {
     DecorateShell,
     /// Subscribe to the read-only topics of [`crate::system_status`].
     ReadSystemStatus,
+    /// Answer overview searches that start with the manifest's
+    /// `search-prefix`. Without a prefix no manifest may declare it.
+    AddSearchProvider,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 8] = [
+    pub const ALL: [Capability; 9] = [
         Capability::AddIndicator,
         Capability::AddPanelMenu,
         Capability::AddQuickSettingsToggle,
@@ -53,6 +58,7 @@ impl Capability {
         Capability::SetClipboard,
         Capability::DecorateShell,
         Capability::ReadSystemStatus,
+        Capability::AddSearchProvider,
     ];
 
     /// The manifest and settings spelling.
@@ -66,6 +72,7 @@ impl Capability {
             Capability::SetClipboard => "set-clipboard",
             Capability::DecorateShell => "decorate-shell",
             Capability::ReadSystemStatus => "read-system-status",
+            Capability::AddSearchProvider => "add-search-provider",
         }
     }
 
@@ -85,7 +92,15 @@ impl Capability {
             Capability::ReadSystemStatus => {
                 "See how long the system has been on and whether an update is waiting for a restart"
             }
+            Capability::AddSearchProvider => "See what you type in search after its prefix",
         }
+    }
+
+    /// Whether it hands the extension something the user types. The
+    /// Extensions window marks it and asks before turning the extension
+    /// on.
+    pub fn sensitive(self) -> bool {
+        self == Capability::AddSearchProvider
     }
 }
 

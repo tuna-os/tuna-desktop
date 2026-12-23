@@ -2525,7 +2525,32 @@ cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "retu
     fail G-SCROLL-WORKSPACES "the returned column did not move to the first place"
 restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before (now $(column_order))"
-pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces"
+# niri's move-workspace-up and -down (#2003), with the shell's keys grabbed.
+# GNOME's Super+Shift+Alt+Right still moves one window, which puts windows on
+# two workspaces; the swap then trades every window's workspace.
+WINDOW_WORKSPACES='([.windows[] | {key: (.id | tostring), value: .workspace}] | from_entries)'
+next_workspace=$((scroll_workspace + 1))
+workspaces_before="$(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+xdotool key super+shift+alt+Right
+workspaces_split="$(jq -cn --argjson w "$workspaces_before" --arg id "$moved_column" --argjson to "$next_workspace" '$w | .[$id] = $to')"
+cstate ".focused == $moved_column and .active_workspace == $next_workspace and $WINDOW_WORKSPACES == $workspaces_split" "one window on the next workspace" ||
+    fail G-SCROLL-WORKSPACES "Super+Shift+Alt+Right did not move the focused window alone: $workspaces_before then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+workspaces_swapped="$(jq -cn --argjson w "$workspaces_split" --argjson a "$scroll_workspace" --argjson b "$next_workspace" '$w | map_values(if . == $a then $b elif . == $b then $a else . end)')"
+xdotool key super+shift+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and $WINDOW_WORKSPACES == $workspaces_swapped" "workspaces swapped" ||
+    fail G-SCROLL-WORKSPACES "Super+Shift+Page_Up did not swap the workspaces: $workspaces_split then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+xdotool key super+shift+Page_Down
+cstate ".focused == $moved_column and .active_workspace == $next_workspace and $WINDOW_WORKSPACES == $workspaces_split" "workspaces swapped back" ||
+    fail G-SCROLL-WORKSPACES "Super+Shift+Page_Down did not swap the workspaces back: $workspaces_swapped then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+xdotool key super+ctrl+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and $WINDOW_WORKSPACES == $workspaces_before" "window back on its workspace" ||
+    fail G-SCROLL-WORKSPACES "the moved window did not return to its workspace"
+xdotool key super+ctrl+Home
+cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "returned window first" ||
+    fail G-SCROLL-WORKSPACES "the returned window's column did not move to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the swaps (now $(column_order))"
+pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, and Super+Shift+Alt+Right moves one window"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"

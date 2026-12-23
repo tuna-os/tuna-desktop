@@ -572,6 +572,43 @@ impl StateModel {
         true
     }
 
+    /// Swap the active workspace with `other`: their windows trade indices
+    /// and the workspace that was active stays active, as `other`. Focus is
+    /// left alone. False when `other` is the active one or past a fixed
+    /// count.
+    pub fn swap_active_workspace(&mut self, other: u32) -> bool {
+        let active = self.active;
+        if other == active || !self.workspace_allowed(other) {
+            return false;
+        }
+        let moves: Vec<_> = self
+            .windows
+            .values()
+            .filter_map(|window| match window.workspace {
+                w if w == active => Some((window.id, other)),
+                w if w == other => Some((window.id, active)),
+                _ => None,
+            })
+            .collect();
+        for (id, workspace) in moves {
+            self.update(
+                id,
+                WindowUpdate {
+                    workspace: Some(workspace),
+                    ..Default::default()
+                },
+            );
+        }
+        self.register_workspace(other);
+        self.active = other;
+        self.commit(StateChange::ActiveWorkspaceChanged {
+            previous: active,
+            active: other,
+        });
+        self.commit(StateChange::WorkspacesChanged);
+        true
+    }
+
     /// Move keyboard focus. `None` unfocuses. Returns false (no bump, no
     /// change) when targeting an unknown window. Updates the windows'
     /// `focused` flags, bumps the revision, appends `FocusChanged`.
@@ -1317,6 +1354,24 @@ mod tests {
 #[cfg(test)]
 mod fixed_workspace_tests {
     use super::*;
+
+    #[test]
+    fn swapping_the_active_workspace_trades_windows_and_keeps_focus() {
+        let mut model = StateModel::new();
+        model.set_fixed_workspace_count(Some(3));
+        let ids = [0, 1, 2, 0].map(|workspace| model.insert("w", None, workspace));
+        model.set_focused(Some(ids[0]));
+        assert!(model.swap_active_workspace(1));
+        let on = |model: &StateModel| ids.map(|id| model.window(id).unwrap().workspace);
+        assert_eq!(on(&model), [1, 0, 2, 1]);
+        assert_eq!(model.active_workspace(), 1);
+        assert_eq!(model.focused(), Some(ids[0]));
+        assert_eq!(model.workspaces(), &[0, 1, 2]);
+        let revision = model.revision();
+        assert!(!model.swap_active_workspace(1));
+        assert!(!model.swap_active_workspace(3));
+        assert_eq!(model.revision(), revision);
+    }
 
     #[test]
     fn fixed_workspaces_keep_empty_slots_and_reject_out_of_range_commands() {

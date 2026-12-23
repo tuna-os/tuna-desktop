@@ -18,7 +18,7 @@ action=${1:?usage: ci-apt-get update|install [argument...]}
 shift
 case "$action" in
   update) limits=(40 90) ;;
-  install) limits=(75 150 300) ;;
+  install) limits=(40 150 300) ;;
   *) echo "ci-apt-get: unknown action: $action" >&2; exit 2 ;;
 esac
 

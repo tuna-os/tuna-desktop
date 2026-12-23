@@ -6,10 +6,11 @@ tests/portal-reference/sound-run.sh; see stock-sound.md beside it).
 
 Every change under test is a real key event to a Settings widget found by
 its accessible name, or to the shell's own volume slider. PipeWire's own
-tools only read the result back, and remove the selected output for the
-unavailable-device case. The alert chooser's sound theme and `theme-name` are
-only ever read here: Settings writes them. Alert sounds are asked for as
-applications do: a GTK client's bell and a notification with a sound name.
+tools only read the result back, remove the selected output for the
+unavailable-device case, and add the six-channel one of the surround case. The
+alert chooser's sound theme and `theme-name` are only ever read here: Settings
+writes them. Alert sounds are asked for as applications do: a GTK client's bell
+and a notification with a sound name.
 """
 import functools
 import hashlib
@@ -43,6 +44,13 @@ LABELS = {FIRST_SINK: 'Tuna First Speakers', SECOND_SINK: 'Tuna Second Speakers'
 FIRST_APP, SECOND_APP = 'tuna-sound-first-app', 'tuna-sound-second-app'
 APPS = {FIRST_APP: 'Tuna First Player', SECOND_APP: 'Tuna Second Player'}
 EVERY = (*NODES, *APPS)
+# The six-channel output, which only the last case of the second session adds.
+SURROUND_SINK, SURROUND_LABEL = 'tuna-sound-surround-sink', 'Tuna Surround Speakers'
+FRONT, REAR, LFE = ('FL', 'FR', 'FC'), ('RL', 'RR'), 'LFE'
+SURROUND_LEVEL = 60
+# Off centre towards the rear, which lowers the front channels only.
+FADE = -.3
+SUBWOOFER_LEVEL = 40
 # PulseAudio's 16-bit cubic volumes round what Settings writes.
 ROUNDING = 1e-3
 # PA_VOLUME_NORM: what Settings' volume sliders call 100%.
@@ -150,8 +158,8 @@ def graph():
     return json.loads(subprocess.check_output(['pw-dump'], timeout=10))
 
 
-def reading():
-    return sound.summary(graph(), EVERY)
+def reading(names=EVERY):
+    return sound.summary(graph(), names)
 
 
 def tree(pid, label):
@@ -398,22 +406,23 @@ class Settings:
         key('Return')
         wait_for(lambda: self.selected(row) == label, f'{self.case}: {row} does not show {label}')
 
-    def balance(self):
+    def slider(self, name, find=only, unit=1):
+        """The value of the slider `find` picks, in `unit`s, or None."""
         _, records = self.tree()
-        index = only(records, 'slider', 'Balance')
-        return None if index is None else records[index]['value']
+        index = find(records, 'slider', name)
+        return None if index is None else records[index]['value'] / unit
 
-    def move_balance(self, target):
-        """Arrow keys on the focused Balance slider, one step at a time."""
-        self.focus('slider', 'Balance')
+    def move_slider(self, name, target, within=.011, find=only, unit=1):
+        """Arrow keys on one focused slider, one step at a time."""
+        self.focus('slider', name, find)
         for _ in range(60):
-            value = self.balance()
+            value = self.slider(name, find, unit)
             if value is None:
-                raise RuntimeError(f'{self.case}: the Balance slider is missing')
-            if abs(value - target) < .011:
+                raise RuntimeError(f'{self.case}: the {name} slider is missing')
+            if abs(value - target) < within:
                 return
             key('Right' if value < target else 'Left')
-        raise RuntimeError(f'{self.case}: arrow keys never moved Balance to {target}')
+        raise RuntimeError(f'{self.case}: arrow keys never moved {name} to {target}: it was last at {value}')
 
     def open_levels(self, rows=(SYSTEM_SOUNDS, *APPS.values())):
         """Open the Volume Levels page: System Sounds and every playing application."""
@@ -425,21 +434,11 @@ class Settings:
 
     def level(self, row):
         """One row's slider, in percent of its full level."""
-        _, records = self.tree()
-        index = row_slider(records, 'slider', row)
-        return None if index is None else records[index]['value'] / PULSE_NORM * 100
+        return self.slider(row, row_slider, PULSE_NORM / 100)
 
     def move_level(self, row, target):
         """Arrow keys on one row's focused slider, 1% at a time."""
-        self.focus('slider', row, row_slider)
-        for _ in range(60):
-            level = self.level(row)
-            if level is None:
-                raise RuntimeError(f'{self.case}: the slider of {row} is missing')
-            if abs(level - target) < .6:
-                return
-            key('Right' if level < target else 'Left')
-        raise RuntimeError(f'{self.case}: arrow keys never moved {row} to {target}%')
+        self.move_slider(row, target, .6, row_slider, PULSE_NORM / 100)
 
     def open_alerts(self):
         """Open the Alert Sound page, which lists every alert."""
@@ -489,12 +488,12 @@ def playing(case):
         raise RuntimeError(f'{case}: the applications are not playing: {states}')
 
 
-def reaches(case, expected, label):
+def reaches(case, expected, label, read=reading):
     """Wait for a PipeWire reading that `expected` accepts, and keep it."""
     seen = {}
 
     def accepted():
-        seen.update(reading())
+        seen.update(read())
         return expected(seen)
     try:
         wait_for(accepted, f'{case}: {label}')
@@ -505,12 +504,12 @@ def reaches(case, expected, label):
     return seen
 
 
-def unchanged(case, before, after, names=EVERY, keys=('sink', 'source'), tolerance=ROUNDING):
-    """`names` keep their volumes and `keys` their defaults."""
+def unchanged(case, before, after, names=None, keys=('sink', 'source'), tolerance=ROUNDING):
+    """`names`, or every node read before, keep their volumes and `keys` their defaults."""
     for entry in keys:
         if before[entry] != after[entry]:
             raise RuntimeError(f'{case}: the default {entry} changed: {before[entry]} -> {after[entry]}')
-    for name in names:
+    for name in before['volumes'] if names is None else names:
         if not sound.same_volumes(before['volumes'][name], after['volumes'][name], tolerance):
             raise RuntimeError(f'{case}: {name} changed: {before["volumes"][name]} -> {after["volumes"][name]}')
 
@@ -523,10 +522,10 @@ def untouched(case, before, show=None):
         time.sleep(2)
         settings.guard()
         screenshot(case)
-        save(f'{case}-open-pipewire', reading())
-        unchanged(case, before, reading())
+        save(f'{case}-open-pipewire', reading(before['volumes']))
+        unchanged(case, before, reading(before['volumes']))
     time.sleep(1)
-    after = reading()
+    after = reading(before['volumes'])
     save(f'{case}-pipewire', after)
     unchanged(case, before, after)
 
@@ -793,12 +792,12 @@ def initial():
                 and abs(loud - chosen['volumes'][SECOND_SINK][1]) <= ROUNDING)
 
     with Settings('balance') as settings:
-        settings.move_balance(BALANCE)
+        settings.move_slider('Balance', BALANCE)
         after = reaches('balance-right', right, 'the left channel did not drop below the right one')
         unchanged('balance-right', chosen, after, names=others)
         screenshot('balance-right')
         shell_follows('balance-right', SECOND_SINK)
-        settings.move_balance(0)
+        settings.move_slider('Balance', 0)
         after = reaches('balance-centre', lambda now: sound.same_volumes(
             now['volumes'][SECOND_SINK], chosen['volumes'][SECOND_SINK], ROUNDING),
             'the channels are not equal again at the centre')
@@ -807,7 +806,7 @@ def initial():
             raise RuntimeError(f'balance-centre: channels differ: {left} and {loud}')
         unchanged('balance-centre', chosen, after)
         screenshot('balance-centre')
-        settings.move_balance(BALANCE)
+        settings.move_slider('Balance', BALANCE)
         after = reaches('balance-kept', right, 'the balance did not move off centre again')
         unchanged('balance-kept', chosen, after, names=others)
         settings.guard()
@@ -867,7 +866,7 @@ def restarted():
         for row, name in (('Output Device', SECOND_SINK), ('Input Device', SECOND_SOURCE)):
             wait_for(lambda row=row, name=name: settings.selected(row) == LABELS[name],
                      f'persistence-panel: {row} does not show {LABELS[name]}')
-        wait_for(lambda: abs((settings.balance() or 0) - BALANCE) < .02,
+        wait_for(lambda: abs((settings.slider('Balance') or 0) - BALANCE) < .02,
                  'persistence-panel: the Balance slider is not where it was left')
     untouched('persistence-panel', restored, shows)
     alert_volume_restored(restored)
@@ -884,6 +883,115 @@ def restarted():
                  'vanished: Settings does not show the remaining output')
         screenshot('vanished')
         shell_follows('vanished', FIRST_SINK)
+        settings.guard()
+    surround()
+
+
+def surround_reading():
+    now = graph()
+    return {**sound.summary(now, (*NODES, SURROUND_SINK)), 'channels': sound.channels(now, SURROUND_SINK)}
+
+
+def add_surround_sink():
+    """Add the six-channel output beside the default stereo one, every
+    channel at the same level, and return the reading once that holds."""
+    # An explicit default, so that the new device cannot take over by itself.
+    first = sound.named_node(graph(), FIRST_SINK)['id']
+    subprocess.run(['wpctl', 'set-default', str(first)], check=True, timeout=10)
+    wait_for(lambda: sound.default_node(graph(), sound.CONFIGURED_SINK) == FIRST_SINK,
+             'surround-baseline: the stereo sink is not the configured default')
+    # The arguments of create_node in sound-run.sh, with six channels.
+    subprocess.run(['pw-cli', 'create-node', 'adapter',
+                    f'{{ factory.name=support.null-audio-sink node.name={SURROUND_SINK}'
+                    f' node.description="{SURROUND_LABEL}" media.class=Audio/Sink object.linger=true'
+                    ' audio.position=[FL FR FC LFE RL RR] }'], check=True, timeout=10)
+    node = wait_for(lambda: sound.named_node(graph(), SURROUND_SINK), 'surround-baseline: the sink never appeared')
+    LABELS[SURROUND_SINK] = SURROUND_LABEL
+
+    def held():
+        # As baseline_level in sound-run.sh: WirePlumber may undo an early write.
+        subprocess.run(['wpctl', 'set-volume', str(node['id']), str(SURROUND_LEVEL / 100)], timeout=10)
+        time.sleep(.5)
+        try:
+            now = surround_reading()
+        except ValueError as error:  # the node has no volumes yet
+            print(f'surround-baseline: {error}', flush=True)
+            return None
+        return now if all(abs(volume - (SURROUND_LEVEL / 100) ** 3) <= ROUNDING
+                          for volume in now['volumes'][SURROUND_SINK]) else None
+    baseline = wait_for(held, 'surround-baseline: the sink kept no baseline')
+    save('surround-baseline-pipewire', baseline)
+    if baseline['channels'].keys() != {*FRONT, *REAR, LFE}:
+        raise RuntimeError(f'surround-baseline: the sink has other channels: {baseline}')
+    if (baseline['sink'], baseline['source']) != (FIRST_SINK, SECOND_SOURCE):
+        raise RuntimeError(f'surround-baseline: the new sink changed a default: {baseline}')
+    return baseline
+
+
+def surround():
+    """Fade and Subwoofer show for a six-channel output only, and each moves
+    only its own channels."""
+    baseline = add_surround_sink()
+    others = tuple(name for name in baseline['volumes'] if name != SURROUND_SINK)
+
+    def both(settings):
+        return settings.slider('Fade') is not None and settings.slider('Subwoofer') is not None
+
+    with Settings('surround-choice') as settings:
+        # The control: a stereo output has a balance and nothing else.
+        wait_for(lambda: settings.selected('Output Device') == LABELS[FIRST_SINK]
+                 and settings.slider('Balance') is not None,
+                 'surround-choice: Settings does not show the stereo output and its Balance')
+        time.sleep(1)
+        shown = [name for name in ('Fade', 'Subwoofer') if settings.slider(name) is not None]
+        if shown:
+            raise RuntimeError(f'surround-choice: a stereo output shows {shown}')
+        screenshot('surround-stereo')
+        settings.choose('Output Device', SURROUND_SINK)
+        chosen = reaches('surround-choice', lambda now: now['sink'] == SURROUND_SINK,
+                         'the default sink did not follow Settings', surround_reading)
+        unchanged('surround-choice', baseline, chosen, keys=('source',))
+        wait_for(lambda: both(settings), 'surround-choice: the surround output shows no Fade and Subwoofer')
+        screenshot('surround-choice')
+        settings.guard()
+
+    def shows(settings):
+        wait_for(lambda: settings.selected('Output Device') == SURROUND_LABEL and both(settings),
+                 'surround-control: Settings does not show the surround output with Fade and Subwoofer')
+    untouched('surround-control', chosen, shows)
+
+    def moved(now):
+        return sound.changed_channels(chosen['channels'], now['channels'], ROUNDING)
+
+    def settles(case, expected, label):
+        """`expected` comes true and stays so, and no other device changes."""
+        reaches(case, expected, label, surround_reading)
+        # Give a write to a wrong target time to arrive.
+        time.sleep(1)
+        after = surround_reading()
+        save(f'{case}-pipewire', after)
+        if not expected(after):
+            raise RuntimeError(f'{case}: the channels did not keep their levels: {after}')
+        unchanged(case, chosen, after, names=others)
+        screenshot(case)
+
+    def faded(now):
+        levels = now['channels']
+        return moved(now) == set(FRONT) and all(
+            abs((levels[front] / levels[rear]) ** (1 / 3) - (1 + FADE)) < .02 for front in FRONT for rear in REAR)
+
+    def lowered(now):
+        return moved(now) == {LFE} and abs(now['channels'][LFE] ** (1 / 3) * 100 - SUBWOOFER_LEVEL) < 1
+
+    with Settings('surround') as settings:
+        settings.move_slider('Fade', FADE)
+        settles('surround-fade', faded, f'Fade did not lower {FRONT} alone')
+        # FL, the first channel, is now below the loudest one.
+        shell_follows('surround-fade', SURROUND_SINK)
+        settings.move_slider('Fade', 0)
+        settles('surround-centre', lambda now: not moved(now), 'the channels did not return at the centre')
+        settings.move_slider('Subwoofer', SUBWOOFER_LEVEL, .6, unit=PULSE_NORM / 100)
+        settles('surround-subwoofer', lowered, f'Subwoofer did not lower {LFE} alone')
         settings.guard()
 
 

@@ -83,7 +83,7 @@ pub struct FuzzSettings {
     pub enabled: [bool; IDS.len()],
     pub disable_user_extensions: bool,
     /// Bit `n` revokes `Capability::ALL[n]` for each extension.
-    pub revoked: [u8; IDS.len()],
+    pub revoked: [u16; IDS.len()],
 }
 
 #[derive(Debug, Clone, Arbitrary)]
@@ -586,6 +586,7 @@ impl Model {
             Ok(
                 Outcome::Nothing
                 | Outcome::Subscribed
+                | Outcome::SearchResults(_)
                 | Outcome::Reply(_)
                 | Outcome::Welcome(_),
             ) => {}

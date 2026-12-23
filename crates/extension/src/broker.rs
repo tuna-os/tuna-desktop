@@ -18,7 +18,7 @@ use crate::limits::{self, *};
 use crate::manifest::Manifest;
 use crate::protocol::{
     decode_request, DecodeError, Event, IconTone, IndicatorArea, MenuItem, MenuItemKind,
-    NotifyAction, PanelPlacement, Request, FEATURES,
+    NotifyAction, PanelPlacement, Request, SearchResult, FEATURES,
 };
 use crate::system_status::{Readings, Subscriptions, Topic};
 use crate::API_VERSION;
@@ -128,6 +128,8 @@ pub enum Outcome {
     },
     /// A topic was subscribed: send what [`Session::status_due`] owes.
     Subscribed,
+    /// The rows for the search in progress: show them.
+    SearchResults(Vec<SearchResult>),
     /// Send this event back (a refusal).
     Reply(Event),
 }
@@ -204,6 +206,29 @@ impl Bucket {
     }
 }
 
+/// The search the extension was last sent.
+#[derive(Debug)]
+struct Search {
+    serial: u64,
+    /// The ids of the rows it answered with; `None` until it answers.
+    rows: Option<BTreeSet<String>>,
+}
+
+/// The words of `query` after `prefix`, when it starts with it and says
+/// anything more. A query past [`MAX_TEXT`] is not a search for a name
+/// and yields nothing.
+fn search_terms(prefix: &str, query: &str) -> Option<Vec<String>> {
+    let head = query.get(..prefix.len())?;
+    if !head.eq_ignore_ascii_case(prefix) || query.len() > MAX_TEXT {
+        return None;
+    }
+    let terms: Vec<String> = query[prefix.len()..]
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect();
+    (!terms.is_empty()).then_some(terms)
+}
+
 /// One extension's connection, from hello to close.
 #[derive(Debug)]
 pub struct Session {
@@ -219,6 +244,9 @@ pub struct Session {
     ping_serial: u64,
     awaiting_pong: Option<u64>,
     subscriptions: Subscriptions,
+    search_prefix: Option<String>,
+    search_serial: u64,
+    search: Option<Search>,
 }
 
 impl Session {
@@ -239,6 +267,9 @@ impl Session {
             ping_serial: 0,
             awaiting_pong: None,
             subscriptions: Subscriptions::default(),
+            search_prefix: manifest.search_prefix.clone(),
+            search_serial: 0,
+            search: None,
         }
     }
 
@@ -338,6 +369,20 @@ impl Session {
                 }
                 None => deny(kind, "unknown topic"),
             }),
+            Request::SearchResults { serial, results } => {
+                if let Err(why) = check_search_results(&results) {
+                    return Ok(deny(kind, &why));
+                }
+                // An answer to an older search, or a second one, is an
+                // honest race: dropped, not refused.
+                Ok(match self.search.as_mut() {
+                    Some(search) if search.serial == serial && search.rows.is_none() => {
+                        search.rows = Some(results.iter().map(|r| r.id.clone()).collect());
+                        Outcome::SearchResults(results)
+                    }
+                    _ => Outcome::Nothing,
+                })
+            }
             Request::Remove { key } => Ok(if self.contributions.remove(&key).is_some() {
                 Outcome::Removed(key)
             } else {
@@ -503,6 +548,9 @@ impl Session {
         if cap == Capability::ReadSystemStatus {
             self.subscriptions.clear();
         }
+        if cap == Capability::AddSearchProvider {
+            self.search = None;
+        }
         let gone: Vec<String> = self
             .contributions
             .iter()
@@ -524,6 +572,36 @@ impl Session {
     /// changed value.
     pub fn status_due(&mut self, readings: &Readings, now: Instant) -> Vec<Event> {
         self.subscriptions.due(readings, now)
+    }
+
+    /// The user's overview search is now `query`. The event to send, only
+    /// when the query starts with the prefix the manifest declares and the
+    /// capability is granted: it holds the words after the prefix, so
+    /// nothing else that is typed leaves the shell. Either way the
+    /// previous search is over; `""` ends it.
+    pub fn search(&mut self, query: &str) -> Option<Event> {
+        self.search = None;
+        if !self.welcomed || !self.granted.contains(&Capability::AddSearchProvider) {
+            return None;
+        }
+        let terms = search_terms(self.search_prefix.as_deref()?, query)?;
+        self.search_serial += 1;
+        self.search = Some(Search {
+            serial: self.search_serial,
+            rows: None,
+        });
+        Some(Event::Search {
+            serial: self.search_serial,
+            terms,
+        })
+    }
+
+    /// The event for a chosen search result, only for rows of the search
+    /// in progress.
+    pub fn activate_result(&self, id: &str) -> Option<Event> {
+        let rows = self.search.as_ref()?.rows.as_ref()?;
+        rows.contains(id)
+            .then(|| Event::ActivateResult { id: id.to_owned() })
     }
 
     /// The next heartbeat. `Err` when the previous ping went
@@ -721,6 +799,28 @@ fn check_contribution(c: &Contribution) -> Result<(), String> {
         // Anchor, tone and badge are typed and checked on the way in.
         Contribution::Decoration { .. } => Ok(()),
     }
+}
+
+fn check_search_results(results: &[SearchResult]) -> Result<(), String> {
+    if results.len() > MAX_SEARCH_RESULTS {
+        return Err(format!("more than {MAX_SEARCH_RESULTS} search results"));
+    }
+    let mut ids = BTreeSet::new();
+    for result in results {
+        if !limits::valid_key(&result.id) {
+            return Err("search result ids must be valid keys".into());
+        }
+        if !ids.insert(result.id.as_str()) {
+            return Err(format!("duplicate search result `{}`", result.id));
+        }
+        if result.label.trim().is_empty() {
+            return Err("a search result needs a label".into());
+        }
+        check_text(&result.label)?;
+        check_text(&result.subtitle)?;
+        check_icon(&result.icon, false)?;
+    }
+    Ok(())
 }
 
 fn check_notification(
