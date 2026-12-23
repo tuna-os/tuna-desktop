@@ -64,6 +64,7 @@ rebound in `org.tuna.shell.strip.keybindings`, see
 | Super+Home / Super+End | Focus the first or last column |
 | Super+Ctrl+Home / Super+Ctrl+End | Move the focused column to the first or last place (niri `move-column-to-first` / `move-column-to-last`) |
 | Super+Ctrl+Page_Down / Super+Ctrl+Page_Up | Move the focused column, all its windows with it, to the next or previous workspace and follow it (niri `move-column-to-workspace-down` / `-up`) |
+| Super+Shift+Page_Down / Super+Shift+Page_Up | Swap the active workspace, all its windows with it, with the next or previous one and stay on it (niri `move-workspace-down` / `-up`). A [workspace name](#workspace-names) stays with its position. Super+Shift+Alt+Right / Left moves only the focused window to the next or previous workspace, as in GNOME |
 | Ctrl+Alt+Down / Ctrl+Alt+Up | Focus the workspace below or above, as Super+Page_Down / Page_Up do (GNOME's `switch-to-workspace-down` / `-up`, which do nothing in the other layouts; `G-SCROLL-WS-VERTICAL`) |
 | Ctrl+Alt+Shift+Down / Ctrl+Alt+Shift+Up | Move the focused window to the workspace below or above and follow it (GNOME's `move-to-workspace-down` / `-up`, likewise) |
 | Super+I / Super+O | Take the next column's top window into this column / send this column's bottom window out to the right (Super+Shift+O: the focused window) |

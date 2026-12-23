@@ -4962,6 +4962,246 @@ fn super_ctrl_page_keys_move_the_whole_column_between_workspaces() {
     }
 }
 
+const WORKSPACE_DOWN_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, PAGE_DOWN_KEYCODE];
+const WORKSPACE_UP_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, PAGE_UP_KEYCODE];
+
+/// The workspaces of A, B and C, and the active one.
+fn workspaces3(f: &ThreeFixture) -> ([u32; 3], u32) {
+    let model = f.manager.model();
+    let on = [f.id_a, f.id_b, f.id_c].map(|id| model.window(id).unwrap().workspace);
+    (on, model.active_workspace())
+}
+
+/// Scroll mode with A and B on workspace 0, A focused, and C on
+/// workspace 1.
+fn two_strips() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let c = f.id_c;
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, c, 1));
+    let a = f.id_a;
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    tick_compaction(&mut f.manager);
+    assert_eq!(workspaces3(&f), ([0, 0, 1], 0));
+    f
+}
+
+/// niri's Mod+Shift+Page_Down/Up (#2003): the active workspace trades
+/// places with its neighbour. Each keeps its windows, columns and view, the
+/// moved one stays active, focus stays, and nothing slides.
+#[test]
+fn super_shift_page_keys_reorder_workspaces_in_scroll_mode() {
+    let mut f = two_strips();
+    let a = f.id_a;
+    f.manager
+        .set_strip_preferences(&mut f.comp.state, 24, vec![1.0], CenterFocusedColumn::Never);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 128.0));
+    assert_eq!(f.manager.strip_offset(), 128.0);
+    let slide = |f: &mut ThreeFixture, at: u64| {
+        f.manager.observe_workspace_slide(
+            1280,
+            tuna_shell_control::motion::MotionPolicy::default(),
+            false,
+            std::time::Duration::from_millis(at),
+        );
+        f.manager.workspace_slide().running()
+    };
+    assert!(!slide(&mut f, 0));
+    f.manager.take_workspace_popups();
+    let before = rects3(&f);
+    clear_three(&mut f);
+
+    for (at, chord, on, active) in [
+        (16, WORKSPACE_DOWN_CHORD, [1, 1, 0], 1),
+        (32, WORKSPACE_UP_CHORD, [0, 0, 1], 0),
+        (48, WORKSPACE_DOWN_CHORD, [1, 1, 0], 1),
+    ] {
+        chord3(&mut f, &chord);
+        for _ in 0..2 {
+            assert_eq!(workspaces3(&f), (on, active));
+            assert_eq!(f.manager.model().focused(), Some(a));
+            assert_eq!(f.manager.strip_offset(), 128.0);
+            assert_eq!(rects3(&f), before);
+            assert!(!slide(&mut f, at), "nothing slides");
+            // Nor does the next tick undo it.
+            tick_compaction(&mut f.manager);
+            f.manager.reconcile(&mut f.comp.state);
+        }
+        assert_eq!(f.manager.take_workspace_popups(), [(active, 3)]);
+    }
+    // C's view went with it.
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert_eq!(f.manager.strip_offset(), 128.0);
+
+    sync_three(&mut f);
+    for key in [PAGE_UP_KEYCODE, PAGE_DOWN_KEYCODE] {
+        assert!(!f.client_a.keys.contains(&(key, true)));
+    }
+}
+
+/// With dynamic workspaces the first workspace does not move up, the last
+/// occupied one not down, and the empty one after it not at all. The chord
+/// is still consumed and shows the popup.
+#[test]
+fn reordering_stops_at_the_ends_of_dynamic_workspaces() {
+    let mut f = two_strips();
+    let (a, c) = (f.id_a, f.id_c);
+    let stays = |f: &mut ThreeFixture, chord: &[u32], why: &str| {
+        let before = workspaces3(f);
+        let listed = f.manager.model().workspaces().to_vec();
+        let revision = f.manager.model().revision();
+        f.manager.take_workspace_popups();
+        chord3(f, chord);
+        assert_eq!(f.manager.model().revision(), revision, "{why}");
+        assert_eq!(f.manager.take_workspace_popups().len(), 1, "{why}");
+        tick_compaction(&mut f.manager);
+        assert_eq!(workspaces3(f), before, "{why}");
+        assert_eq!(f.manager.model().workspaces(), listed, "{why}");
+    };
+    clear_three(&mut f);
+    stays(&mut f, &WORKSPACE_UP_CHORD, "the first");
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    tick_compaction(&mut f.manager);
+    stays(&mut f, &WORKSPACE_DOWN_CHORD, "the last occupied");
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 2));
+    tick_compaction(&mut f.manager);
+    stays(&mut f, &WORKSPACE_UP_CHORD, "the empty tail");
+    stays(&mut f, &WORKSPACE_DOWN_CHORD, "the empty tail");
+
+    // A window on all workspaces occupies none.
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.model_mut().update(
+        c,
+        tuna_compositor::state::WindowUpdate {
+            on_all_workspaces: Some(true),
+            ..Default::default()
+        },
+    );
+    tick_compaction(&mut f.manager);
+    stays(&mut f, &WORKSPACE_DOWN_CHORD, "beside a sticky window");
+    sync_three(&mut f);
+    for key in [PAGE_UP_KEYCODE, PAGE_DOWN_KEYCODE] {
+        assert!(!f.client_a.keys.contains(&(key, true)));
+    }
+}
+
+/// A kept named workspace counts as occupied, so another one swaps with it
+/// while it is empty.
+#[test]
+fn a_workspace_swaps_with_an_empty_kept_one() {
+    let mut f = two_strips();
+    assert!(f.manager.set_kept_workspaces(3));
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    tick_compaction(&mut f.manager);
+    for (on, active) in [([0, 0, 2], 2), ([0, 0, 2], 2)] {
+        chord3(&mut f, &WORKSPACE_DOWN_CHORD);
+        tick_compaction(&mut f.manager);
+        assert_eq!(workspaces3(&f), (on, active));
+        assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3]);
+    }
+}
+
+/// With a fixed count every workspace is a place, empty or not: any two
+/// neighbours swap, and only the ends stop a move.
+#[test]
+fn reordering_swaps_empty_workspaces_of_a_fixed_count() {
+    let mut f = two_strips();
+    f.manager.model_mut().set_fixed_workspace_count(Some(3));
+    let c = f.id_c;
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    for (chord, on, active) in [
+        (WORKSPACE_DOWN_CHORD, [0, 0, 2], 2),
+        (WORKSPACE_DOWN_CHORD, [0, 0, 2], 2),
+        (WORKSPACE_UP_CHORD, [0, 0, 1], 1),
+        (WORKSPACE_UP_CHORD, [1, 1, 0], 0),
+        (WORKSPACE_UP_CHORD, [1, 1, 0], 0),
+    ] {
+        chord3(&mut f, &chord);
+        tick_compaction(&mut f.manager);
+        assert_eq!(workspaces3(&f), (on, active));
+        assert_eq!(f.manager.model().focused(), Some(c));
+        assert_eq!(f.manager.model().workspaces(), &[0, 1, 2]);
+    }
+}
+
+/// Outside scroll mode the chord is GNOME's: the focused window alone.
+#[test]
+fn super_shift_page_down_moves_one_window_outside_scroll_mode() {
+    let mut f = two_strips();
+    let a = f.id_a;
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    chord3(&mut f, &WORKSPACE_DOWN_CHORD);
+    assert_eq!(workspaces3(&f), ([1, 0, 1], 1));
+    assert_eq!(f.manager.model().focused(), Some(a));
+}
+
+/// With the shell's keys grabbed, GNOME's Alt chords for switching
+/// workspace and moving one window reach the shell in scroll mode, and
+/// Super+Shift+Page_Down/Up stays the strip's.
+#[test]
+fn scroll_mode_leaves_alt_arrows_to_the_shell_and_keeps_shift_page_keys() {
+    use tuna_shell_control::{Accelerator, MODE_NORMAL, MOD_ALT, MOD_LOGO, MOD_SHIFT};
+    const LEFT: u32 = 0xff51;
+    const RIGHT: u32 = 0xff53;
+    const PAGE_UP: u32 = 0xff55;
+    const PAGE_DOWN: u32 = 0xff56;
+    let mut f = two_strips();
+    let grabs = [
+        (1, LEFT, MOD_LOGO | MOD_ALT),
+        (2, RIGHT, MOD_LOGO | MOD_ALT),
+        (3, LEFT, MOD_LOGO | MOD_SHIFT | MOD_ALT),
+        (4, RIGHT, MOD_LOGO | MOD_SHIFT | MOD_ALT),
+        (5, PAGE_UP, MOD_LOGO | MOD_SHIFT),
+        (6, PAGE_DOWN, MOD_LOGO | MOD_SHIFT),
+    ];
+    f.manager.set_accelerators(
+        grabs
+            .map(|(action, keysym, mods)| Accelerator {
+                action,
+                keysym,
+                mods,
+                modes: MODE_NORMAL,
+            })
+            .to_vec(),
+    );
+    let order = |f: &ThreeFixture| {
+        let [a, b, _] = rects3(f);
+        (a, b, f.manager.model().focused())
+    };
+    let before = order(&f);
+    for (action, shift, key) in [
+        (1, false, ARROW_LEFT_KEYCODE),
+        (2, false, ARROW_RIGHT_KEYCODE),
+        (3, true, ARROW_LEFT_KEYCODE),
+        (4, true, ARROW_RIGHT_KEYCODE),
+    ] {
+        let mut chord = vec![SUPER_LEFT_KEYCODE, ALT_LEFT_KEYCODE];
+        if shift {
+            chord.push(SHIFT_LEFT_KEYCODE);
+        }
+        chord.push(key);
+        chord3(&mut f, &chord);
+        let fired = f.manager.take_accelerators_fired();
+        assert_eq!(fired.iter().map(|f| f.0).collect::<Vec<_>>(), [action]);
+        assert_eq!(order(&f), before, "the strip did not act too");
+    }
+    chord3(&mut f, &WORKSPACE_DOWN_CHORD);
+    assert_eq!(workspaces3(&f), ([1, 1, 0], 1));
+    // At the end too, where nothing moves.
+    chord3(&mut f, &WORKSPACE_DOWN_CHORD);
+    assert_eq!(workspaces3(&f), ([1, 1, 0], 1));
+    chord3(&mut f, &WORKSPACE_UP_CHORD);
+    assert_eq!(workspaces3(&f), ([0, 0, 1], 0));
+    assert!(f.manager.take_accelerators_fired().is_empty());
+}
+
 /// Moves windows to workspace 1 one by one, the last ending up focused
 /// there, and goes back to workspace 0.
 fn send_to_second_workspace(f: &mut ThreeFixture, ids: &[u64]) {
