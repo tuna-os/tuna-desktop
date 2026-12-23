@@ -409,12 +409,17 @@ impl ProtocolVersion {
     /// `0.95` appends `CommandKind::SetParentalLock`: the parental session
     /// limit is reached, so the compositor refuses to unlock (#1637).
     /// Positional postcard peers must ship together.
-    /// `0.96` appends `CommandKind::FocusStripColumn`: a wheel step over the
+    /// `0.96` appends `CommandKind::SetInputSource` and
+    /// `Message::InputSourceChanged`: the keyboard layout by index, both
+    /// ways, so the shell and the compositor cannot drift apart (#346).
+    /// `SwitchInputSource` keeps its bytes, for the greeter.
+    /// Positional postcard peers must ship together.
+    /// `0.97` appends `CommandKind::FocusStripColumn`: a wheel step over the
     /// top bar moves between scroll mode's columns (#2010). Positional
     /// postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 96,
+        minor: 97,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -869,7 +874,12 @@ pub enum CommandKind {
     /// neither locks nor unlocks by itself, and outlives the shell that
     /// sent it: only an explicit `locked: false` clears it.
     SetParentalLock { locked: bool },
-    /// Since 0.96: a wheel step over the top bar (#2010). In scroll mode,
+    /// Since 0.96: make the keyboard layout at `index` of the keymap (the
+    /// XKB `sources` in settings order) the locked one, whichever is active
+    /// now (#346). An index outside the keymap changes nothing. Tokenless,
+    /// like `SwitchInputSource`.
+    SetInputSource { index: u32 },
+    /// Since 0.97: a wheel step over the top bar (#2010). In scroll mode,
     /// with the overview closed, focus the column to the right (positive
     /// `step`) or left (negative) of the focused one; only the sign is
     /// read. Applied without effect elsewhere and past the strip's ends.
@@ -2300,6 +2310,13 @@ pub enum Message {
     /// view is one message, not one per frame. Sent on change and in each
     /// handshake while set, only to peers advertising minor >= 94.
     StripView { view: Option<StripView> },
+    /// Since 0.96: the seat keymap's locked layout became `index` without
+    /// the shell asking: an XKB group toggle such as `grp:caps_toggle`
+    /// (#346). Never sent for the shell's own commands, a keymap reload or
+    /// a momentary group switch; only to peers advertising minor >= 96.
+    /// One read before the result of a later `SetInputSource` is overtaken
+    /// by that command.
+    InputSourceChanged { index: u32 },
 }
 
 /// [`StripView`] positions are fractions of the strip times this.
@@ -3881,6 +3898,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 ));
             }
         }
+        Message::InputSourceChanged { .. } => {}
     }
     Ok(())
 }
@@ -4183,11 +4201,31 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_96() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 96));
-        // A 0.95 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 95).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_97() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 97));
+        // A 0.96 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 96).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+    }
+
+    #[test]
+    fn input_source_by_index_is_appended_and_round_trips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 512];
+        // 0.96 sits after 0.95's command and 0.94's message.
+        let parental = CommandKind::SetParentalLock { locked: true };
+        let last = tag(postcard::to_slice(&parental, &mut buffer).unwrap());
+        let set = CommandKind::SetInputSource { index: 2 };
+        let bytes = postcard::to_slice(&set, &mut buffer).unwrap();
+        assert_eq!(bytes, [last + 1, 2]);
+        let strip = Message::StripView { view: None };
+        let last = tag(postcard::to_slice(&strip, &mut buffer).unwrap());
+        let changed = Message::InputSourceChanged { index: 1 };
+        let bytes = postcard::to_slice(&changed, &mut buffer).unwrap();
+        assert_eq!(bytes, [last + 1, 1]);
+        for message in [changed, Message::Command { id: 7, kind: set }] {
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
     }
 
     #[test]
@@ -7041,15 +7079,15 @@ mod focus_strip_column_wire_tests {
     use super::*;
 
     #[test]
-    fn focus_strip_column_follows_set_parental_lock_and_round_trips() {
+    fn focus_strip_column_follows_set_input_source_and_round_trips() {
         let mut buffer = [0_u8; 64];
-        let parental = CommandKind::SetParentalLock { locked: true };
-        let parental = postcard::to_slice(&parental, &mut buffer).unwrap()[0];
+        let source = CommandKind::SetInputSource { index: 0 };
+        let source = postcard::to_slice(&source, &mut buffer).unwrap()[0];
         for step in [-1, 1] {
             let kind = CommandKind::FocusStripColumn { step };
             assert_eq!(
                 postcard::to_slice(&kind, &mut buffer).unwrap()[0],
-                parental + 1
+                source + 1
             );
             let message = Message::Command { id: 10, kind };
             assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);

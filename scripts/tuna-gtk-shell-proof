@@ -104,6 +104,10 @@
 #   --extensions-only runs desktop readiness, G-EXTENSIONS and the
 #   extension ports' gates (G-VALENT-QS, G-TAILSCALE-INDICATOR,
 #   G-TAILSCALE-FILES) alone.
+#   --extension-broker-only runs desktop readiness, G-EXTENSION-BROKER-SHELL
+#   (TUNA_EXTENSION_BROKER=1: extensions survive the shell being killed,
+#   #1902; scripts/lib/tuna-extension-broker-proof.sh) and G-SHELL-STABLE
+#   only.
 #   --panel-dash-only runs panel readiness, G-PANEL-LAYOUT and
 #   G-DASH-FAVORITES-RUNNING (#1198, #1199) and G-SHELL-STABLE only, at
 #   TUNA_SCALE in the proof's locale; a scale other than 1 adds
@@ -409,6 +413,9 @@
 #                  list, and mru-sources keeps the order (#346)
 #   G-INPUT-PER-WINDOW per-window: each window restores its own source on
 #                  focus, new windows start on the first (#346)
+#   G-INPUT-SOURCE-SYNC a grp:caps_toggle layout switch becomes the shell's
+#                  current source, saves mru-sources, and the next
+#                  Super+Space starts from it (#346)
 #   G-NUMLOCK      Num Lock changes save numlock-state only while
 #                  remember-numlock-state is set; a keymap reload keeps
 #                  the lock and the active source (#346)
@@ -947,7 +954,9 @@
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-SCROLL-KEYBINDINGS org.tuna.shell.strip.keybindings rebinds and
-#                    clears scroll mode's shortcuts live (#2002)
+#                    clears scroll mode's shortcuts live, and binds
+#                    focus-column-second, which has none by default
+#                    (#2002)
 #   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
 #                    column's client it is fullscreen, in place (#2029)
 #   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
@@ -1049,6 +1058,7 @@ BLUR_APPS_ONLY=0
 COLOR_FILTER_ONLY=0
 AIRPLANE_KBD_ONLY=0
 EXTENSIONS_ONLY=0
+EXTENSION_BROKER_ONLY=0
 SOUND_ALERTS_ONLY=0
 REMOTE_ACCESS_ONLY=0
 WELCOME_ONLY=0
@@ -1117,6 +1127,7 @@ while [ $# -gt 0 ]; do
         --airplane-kbd-only) AIRPLANE_KBD_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --dock-only) DOCK_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extensions-only) EXTENSIONS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
+        --extension-broker-only) EXTENSION_BROKER_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --panel-dash-only) PANEL_DASH_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --dnd-overview-only) DND_OVERVIEW_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --inhibit-portal-only) INHIBIT_PORTAL_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1781,6 +1792,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-blur-apps-proof.sh"
 . "$ROOT/scripts/lib/tuna-color-filter-proof.sh"
 . "$ROOT/scripts/lib/tuna-shake-proof.sh"
+. "$ROOT/scripts/lib/tuna-extension-broker-proof.sh"
 . "$ROOT/scripts/lib/tuna-airplane-kbd-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
@@ -2553,6 +2565,9 @@ if [ "$COLOR_FILTER_ONLY" = 1 ]; then
 fi
 if [ "$SHAKE_ONLY" = 1 ]; then
     shake_setup
+fi
+if [ "$EXTENSION_BROKER_ONLY" = 1 ]; then
+    extension_broker_shell_setup
 fi
 # Persist the disabled policy before the GTK publisher starts. The portal
 # probe must observe it on first acquisition, before testing live toggles.
@@ -4341,6 +4356,11 @@ EXT
             ext_fail "dev did not stream the first executable's raw stderr"
         ext_retry ext_field "$EXT_DEV_ID" state running &&
             ext_retry ext_shows showing "Developer v1" || ext_fail "dev did not run the manifest's contribution"
+        # What the shell answered hello with, in the same stream (#1968).
+        grep -Fxq "tuna-shell-gtk: $EXT_DEV_ID started with extension API 1" "$EXT_DEV_STDERR" &&
+            grep -Fxq "tuna-shell-gtk: capabilities: add-indicator" "$EXT_DEV_STDERR" &&
+            grep -Eq '^tuna-shell-gtk: features: (.*, )?notification-actions(, .*)?$' "$EXT_DEV_STDERR" ||
+            ext_fail "dev did not print the API version, capabilities and features"
         ext_build_dev v2
         ext_retry grep -Fxq "$EXT_DEV_LINE v2" "$EXT_DEV_STDERR" &&
             ext_retry ext_shows showing "Developer v2" &&
@@ -4352,7 +4372,7 @@ EXT
         EXT_DEV_PID=
         [ "$(gsettings list-recursively org.tuna.shell.extensions)" = "$EXT_SETTINGS_BEFORE" ] ||
             ext_fail "dev changed extension settings"
-        EXT_DEV_EVIDENCE="; dev streamed raw stderr across a rebuild and removed its extension on exit"
+        EXT_DEV_EVIDENCE="; dev printed the API version, capabilities and features, streamed raw stderr across a rebuild and removed its extension on exit"
     fi
     pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
 }
@@ -5124,6 +5144,15 @@ if [ "$EXTENSIONS_ONLY" = 1 ]; then
     power_status_gate
     decoration_gate
     system_status_gate
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$EXTENSION_BROKER_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "extension broker desktop ready" ||
+        fail G-EXTENSION-BROKER-SHELL "desktop never became ready"
+    sleep 3
+    extension_broker_shell_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

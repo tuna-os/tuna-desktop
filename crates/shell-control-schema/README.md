@@ -242,8 +242,13 @@ before decoding.
   says whether the parental session limit is reached. While it is, the
   compositor refuses to unlock, after a successful authentication and on
   logind's `Unlock`; only an explicit `locked: false` clears it (#1637).
-- Focus strip column (0.96): `CommandKind::FocusStripColumn { step }` (peers
-  >=96) focuses the column to the right (positive `step`) or left (negative) of
+- Input source by index (0.96): `CommandKind::SetInputSource { index }` locks
+  the keymap's layout `index` (one outside the keymap changes nothing), and
+  `Message::InputSourceChanged { index }` (both appended, peers >=96) reports
+  a layout an XKB group toggle locked, never the shell's own commands or a
+  keymap reload. `SwitchInputSource` keeps its bytes for the greeter (#346).
+- Focus strip column (0.97): `CommandKind::FocusStripColumn { step }` (peers
+  >=97) focuses the column to the right (positive `step`) or left (negative) of
   the focused one in scroll mode, for a wheel over the top bar. Only the sign
   is read; 0 is denied, and so is any step while locked (#2010).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,

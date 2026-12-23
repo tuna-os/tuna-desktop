@@ -1304,7 +1304,7 @@ fn hub_carries_power_off_monitors_and_gates_lock_and_minor() {
     ));
 }
 
-/// `FocusStripColumn` (#2010) requires negotiated minor 96, is denied for 0
+/// `FocusStripColumn` (#2010) requires negotiated minor 97, is denied for 0
 /// and while locked, and otherwise adds its sign to the poll outcome.
 #[test]
 fn hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor() {
@@ -1371,7 +1371,7 @@ fn hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor() {
     client_write(
         &mut old,
         &Message::Hello {
-            version: ProtocolVersion::new(CURRENT_VERSION.major, 95),
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 96),
         },
     );
     let mut session = Session::handshake(conn, &StateModel::new()).unwrap();

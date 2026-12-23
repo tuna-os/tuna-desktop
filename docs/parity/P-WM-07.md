@@ -32,7 +32,7 @@
 - cargo:panel_wheel_steps_focus_the_neighbouring_column
 - cargo:panel_wheel_steps_along_a_strip_of_several_columns
 - cargo:hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor
-- cargo:focus_strip_column_follows_set_parental_lock_and_round_trips
+- cargo:focus_strip_column_follows_set_input_source_and_round_trips
 - cargo:strip_column_steps_are_not_sent_to_a_compositor_without_them
 - cargo:strip_column_step_is_dropped_when_it_finds_the_compositor_gone
 - proof:G-SCROLL-WS-NAME
@@ -64,6 +64,13 @@
 - cargo:a_strip_chord_without_super_focuses_at_once
 - cargo:strip_chords_follow_a_keymap_that_swaps_alt_and_super
 - cargo:strip_keybindings_ship_the_built_in_defaults_and_are_read_live
+- cargo:further_strip_actions_have_no_chord_by_default
+- cargo:strip_column_loops_wrap_at_both_ends
+- cargo:strip_window_loops_wrap_inside_the_column
+- cargo:strip_nth_column_focuses_that_column_and_ignores_a_missing_one
+- cargo:strip_focus_window_or_workspace_leaves_the_column_at_its_end
+- cargo:strip_swap_window_trades_places_with_the_neighbouring_column
+- cargo:strip_swap_window_trades_slots_with_a_shared_column
 - proof:G-SCROLL-SIZES
 - proof:G-SCROLL-INSERT-HINT
 - proof:G-SCROLL-NAVIGATE
@@ -209,6 +216,7 @@ a double click on a resize edge (two presses within 400 ms) toggles the column's
 Super+R then steps to the next larger preset;
 Super+F gives the focused column the full work-area width and back (niri `maximize-column`) and Super+C centers it within the strip's ends (niri `center-column`);
 these chords are the defaults of `org.tuna.shell.strip.keybindings`, one live accelerator list per action matched by keysym, so a letter follows the active layout (#2002, G-SCROLL-KEYBINDINGS);
+niri's `focus-window-or-workspace-*`, `swap-window-*` and looping focus actions and PaperWM's `switch-second` to `switch-eleventh` are keys there too, unbound by default (#2002);
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
 Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
 Super+Ctrl+F expands it to the width the other whole columns leave, keeping them whole (`expand-column-to-available-width`), Super+Ctrl+C centers the whole columns in view as a group (`center-visible-columns`), Super+Ctrl+Shift+R steps the focused window, alone in its column or not, through the height presets and Super+Ctrl+R gives it its automatic height back, all consumed only in scroll mode;

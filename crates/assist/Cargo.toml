@@ -1,0 +1,12 @@
+[package]
+name = "tuna-assist"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "One-time invitations for attended remote help: a library with no transport, media or consent (ADR 0022, #1825)"
+
+[dependencies]
+# Only for VerifyingKey, the key tuna-identityd names a person by.
+p2panda-core = { version = "0.8.3", default-features = false }
+rand.workspace = true
+subtle = "2.6"
