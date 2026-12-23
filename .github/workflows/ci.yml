@@ -3659,7 +3659,7 @@ jobs:
           for directory in ('bin', 'home/.cache/tideforge/sources', 'home/.config', 'tmp', 'cell'):
               (work / directory).mkdir(parents=True, exist_ok=True)
           sha = '7b52bdf34be22bc60fef62b157be64b589b13f6a'
-          image = 'docker.io/library/archlinux@sha256:2fd1ae548076c67bcd41098ddd44e799058010e8d55f085d453dbb890e706860'
+          image = 'docker.io/library/archlinux@sha256:4d20337386fe97f8da4f9815250ea19adbb813db31a8e2cf47d9c8dceefd6c7b'
           docker = shutil.which('docker')
           if docker is None or os.uname().machine != 'x86_64':
               raise RuntimeError('native x86_64 Docker runner required')
