@@ -16,6 +16,7 @@
 - cargo:the_overlay_key_defaults_to_super_question_and_follows_the_schema
 - cargo:super_question_is_free_in_gnome_51_and_dakota
 - cargo:rows_merge_per_action_and_follow_rebinding
+- cargo:scroll_mode_rows_follow_the_strip_keybindings
 - cargo:search_matches_descriptions_keys_and_gestures_across_categories
 - cargo:a_held_modifier_lights_the_shortcuts_that_use_it
 - cargo:gsd_keys_fold_their_static_twin_and_skip_what_tuna_lists
@@ -27,7 +28,7 @@
 
 `crates/shell-gtk/src/shortcuts_overlay.rs`: a libadwaita card modelled on ChromeOS's shortcut viewer (category sidebar: Popular, Windows, Workspaces, Overview & Apps, Tiling & Scroll Mode, System, Media & Hardware Keys, Custom Shortcuts; search over descriptions, keys and gestures; chords as key caps; holding or selecting Super/Ctrl/Alt/Shift lights the shortcuts using it).
 Rows come from the bindings the shell grabs, read live from `org.gnome.shell.keybindings`, `org.gnome.desktop.wm.keybindings`, `org.gnome.mutter.keybindings`, gsd's media keys and custom shortcuts, so Dakota's/Bluefin's dconf defaults and user rebinds show as set, and an open overlay follows a rebind;
-the compositor's scroll-mode chords are marked and the three-finger and edge gestures listed.
+scroll mode's shortcuts, read live from `org.tuna.shell.strip.keybindings`, are marked, two chords a row at most, and the three-finger and edge gestures listed.
 Each row is a labelled accessible row whose description speaks its chords.
 Escape or its own key closes it;
 the compositor opens the `tuna-shortcuts` layer on the pointer's (else focused window's) monitor.

@@ -1,0 +1,584 @@
+//! Scroll mode's key bindings (`org.tuna.shell.strip.keybindings`,
+//! #2002): which strip action a key press makes.
+//!
+//! The bindings live here, owned by [`super::WindowManager`], which reads
+//! the press's keysyms off the live keymap and carries the action out.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use smithay::input::keyboard::xkb;
+use tuna_shell_control::{MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
+
+use super::accelerators::accelerator_matches;
+use crate::tablet_actions::{
+    parse_accelerator, CONTROL_MASK, KEY_ABOVE_TAB, MOD1_MASK, MOD4_MASK, SHIFT_MASK, SUPER_MASK,
+};
+
+/// What a strip binding does. `i32` steps are -1 (left, up, smaller,
+/// backward) or 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StripAction {
+    FocusColumn(i32),
+    FocusColumnEnd(i32),
+    FocusWindow(i32),
+    MoveColumn(i32),
+    MoveColumnEnd(i32),
+    MoveColumnToWorkspace(i32),
+    MoveWindow(i32),
+    Drift(i32),
+    ConsumeOrExpel(i32),
+    ConsumeIntoColumn,
+    ExpelFromColumn,
+    ExpelFocused,
+    ResizeColumn(i32),
+    ResizeWindow(i32),
+    CycleColumnWidth(i32),
+    CycleWindowHeight(i32),
+    ResetWindowHeight,
+    ToggleFullWidth,
+    ExpandColumn,
+    ToggleFullscreen,
+    ToggleWindowedFullscreen,
+    CenterColumn,
+    CenterVisibleColumns,
+    SwitchFocusMode,
+    SwitchOpenPosition,
+    ToggleTabbed,
+    ToggleTopBar,
+    TakeWindow,
+    TakeAnotherWindow,
+    CloseWindow,
+}
+
+impl StripAction {
+    /// Whether the action, on a chord of Super alone, only moves the
+    /// selection until Super's release.
+    pub(super) fn navigates(self) -> bool {
+        matches!(
+            self,
+            Self::FocusColumn(_) | Self::FocusColumnEnd(_) | Self::FocusWindow(_)
+        )
+    }
+}
+
+/// Every key of `org.tuna.shell.strip.keybindings`, with the schema's
+/// default for a session without it.
+const KEYS: [(&str, StripAction, &[&str]); 43] = {
+    use StripAction as A;
+    [
+        (
+            "focus-column-left",
+            A::FocusColumn(-1),
+            &[
+                "<Super>Left",
+                "<Super>comma",
+                "<Super><Alt>Left",
+                "<Super><Control><Alt>Left",
+            ],
+        ),
+        (
+            "focus-column-right",
+            A::FocusColumn(1),
+            &[
+                "<Super>Right",
+                "<Super>period",
+                "<Super><Alt>Right",
+                "<Super><Control><Alt>Right",
+            ],
+        ),
+        (
+            "focus-column-first",
+            A::FocusColumnEnd(-1),
+            &["<Super>Home"],
+        ),
+        ("focus-column-last", A::FocusColumnEnd(1), &["<Super>End"]),
+        (
+            "focus-window-up",
+            A::FocusWindow(-1),
+            &["<Super>Up", "<Super><Alt>Up", "<Super><Control><Alt>Up"],
+        ),
+        (
+            "focus-window-down",
+            A::FocusWindow(1),
+            &[
+                "<Super>Down",
+                "<Super><Alt>Down",
+                "<Super><Control><Alt>Down",
+            ],
+        ),
+        (
+            "move-column-left",
+            A::MoveColumn(-1),
+            &[
+                "<Super><Shift>Left",
+                "<Super><Control>Left",
+                "<Super><Control><Shift>Left",
+                "<Super><Shift>comma",
+                "<Super><Control>comma",
+                "<Super><Control><Shift>comma",
+                "<Super><Shift><Alt>Left",
+                "<Super><Control><Shift><Alt>Left",
+            ],
+        ),
+        (
+            "move-column-right",
+            A::MoveColumn(1),
+            &[
+                "<Super><Shift>Right",
+                "<Super><Control>Right",
+                "<Super><Control><Shift>Right",
+                "<Super><Shift>period",
+                "<Super><Control>period",
+                "<Super><Control><Shift>period",
+                "<Super><Shift><Alt>Right",
+                "<Super><Control><Shift><Alt>Right",
+            ],
+        ),
+        (
+            "move-column-to-first",
+            A::MoveColumnEnd(-1),
+            &["<Super><Control>Home"],
+        ),
+        (
+            "move-column-to-last",
+            A::MoveColumnEnd(1),
+            &["<Super><Control>End"],
+        ),
+        (
+            "move-column-to-workspace-up",
+            A::MoveColumnToWorkspace(-1),
+            &["<Super><Control>Page_Up"],
+        ),
+        (
+            "move-column-to-workspace-down",
+            A::MoveColumnToWorkspace(1),
+            &["<Super><Control>Page_Down"],
+        ),
+        (
+            "move-window-up",
+            A::MoveWindow(-1),
+            &[
+                "<Super><Shift>Up",
+                "<Super><Control>Up",
+                "<Super><Control><Shift>Up",
+                "<Super><Shift><Alt>Up",
+                "<Super><Control><Shift><Alt>Up",
+            ],
+        ),
+        (
+            "move-window-down",
+            A::MoveWindow(1),
+            &[
+                "<Super><Shift>Down",
+                "<Super><Control>Down",
+                "<Super><Control><Shift>Down",
+                "<Super><Shift><Alt>Down",
+                "<Super><Control><Shift><Alt>Down",
+            ],
+        ),
+        ("drift-left", A::Drift(-1), &["<Super>bracketleft"]),
+        ("drift-right", A::Drift(1), &["<Super>bracketright"]),
+        (
+            "consume-or-expel-window-left",
+            A::ConsumeOrExpel(-1),
+            &["<Super><Shift>bracketleft"],
+        ),
+        (
+            "consume-or-expel-window-right",
+            A::ConsumeOrExpel(1),
+            &["<Super><Shift>bracketright"],
+        ),
+        (
+            "consume-window-into-column",
+            A::ConsumeIntoColumn,
+            &["<Super>i"],
+        ),
+        (
+            "expel-window-from-column",
+            A::ExpelFromColumn,
+            &["<Super>o"],
+        ),
+        (
+            "expel-focused-window",
+            A::ExpelFocused,
+            &["<Super><Shift>o"],
+        ),
+        (
+            "decrease-column-width",
+            A::ResizeColumn(-1),
+            &["<Super>minus"],
+        ),
+        (
+            "increase-column-width",
+            A::ResizeColumn(1),
+            &["<Super>equal"],
+        ),
+        (
+            "decrease-window-height",
+            A::ResizeWindow(-1),
+            &["<Super><Shift>minus"],
+        ),
+        (
+            "increase-window-height",
+            A::ResizeWindow(1),
+            &["<Super><Shift>equal"],
+        ),
+        ("cycle-column-width", A::CycleColumnWidth(1), &["<Super>r"]),
+        (
+            "cycle-column-width-backward",
+            A::CycleColumnWidth(-1),
+            &["<Super><Alt>r"],
+        ),
+        (
+            "cycle-window-height",
+            A::CycleWindowHeight(1),
+            &["<Super><Shift>r", "<Super><Control><Shift>r"],
+        ),
+        (
+            "cycle-window-height-backward",
+            A::CycleWindowHeight(-1),
+            &["<Super><Shift><Alt>r", "<Super><Control><Shift><Alt>r"],
+        ),
+        (
+            "reset-window-height",
+            A::ResetWindowHeight,
+            &["<Super><Control>r"],
+        ),
+        ("toggle-full-width", A::ToggleFullWidth, &["<Super>f"]),
+        (
+            "expand-column-to-available-width",
+            A::ExpandColumn,
+            &["<Super><Control>f"],
+        ),
+        (
+            "toggle-fullscreen",
+            A::ToggleFullscreen,
+            &["<Super><Shift>f"],
+        ),
+        (
+            "toggle-windowed-fullscreen",
+            A::ToggleWindowedFullscreen,
+            &["<Super><Control><Shift>f"],
+        ),
+        ("center-column", A::CenterColumn, &["<Super>c"]),
+        (
+            "center-visible-columns",
+            A::CenterVisibleColumns,
+            &["<Super><Control>c"],
+        ),
+        (
+            "switch-focus-mode",
+            A::SwitchFocusMode,
+            &["<Super><Shift>c"],
+        ),
+        (
+            "switch-open-window-position",
+            A::SwitchOpenPosition,
+            &["<Super><Shift>w"],
+        ),
+        ("toggle-column-tabbed", A::ToggleTabbed, &["<Super>w"]),
+        ("toggle-top-bar", A::ToggleTopBar, &["<Super><Control>b"]),
+        ("take-window", A::TakeWindow, &["<Super>t"]),
+        (
+            "take-another-window",
+            A::TakeAnotherWindow,
+            &["<Super><Control>t"],
+        ),
+        ("close-window", A::CloseWindow, &["<Super>BackSpace"]),
+    ]
+};
+
+/// The keys of `org.tuna.shell.strip.keybindings` and their defaults.
+pub(crate) fn strip_keybinding_defaults(
+) -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
+    KEYS.into_iter().map(|(name, _, defaults)| (name, defaults))
+}
+
+/// The keysyms one key press gives.
+pub(super) struct PressedKey {
+    /// The unmodified ones.
+    pub(super) raw: Vec<u32>,
+    /// The one under the held modifiers.
+    pub(super) modified: u32,
+    /// The Latin one the same key gives, when the active layout has no
+    /// Latin letters (Cyrillic, Greek): Mutter resolves accelerators
+    /// through such a second layout too.
+    pub(super) latin: Option<u32>,
+}
+
+/// One accelerator, resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Bound {
+    keysym: u32,
+    mods: u32,
+    action: StripAction,
+}
+
+/// The bindings in force.
+#[derive(Debug)]
+pub(super) struct StripKeys {
+    bound: Vec<Bound>,
+    /// The keys read from settings, as last applied.
+    read: Vec<(String, Vec<String>)>,
+}
+
+impl Default for StripKeys {
+    fn default() -> Self {
+        Self {
+            bound: resolve(&[]).0,
+            read: Vec::new(),
+        }
+    }
+}
+
+impl StripKeys {
+    /// Apply the accelerators read for each key; a key not among them
+    /// keeps its default. An accelerator that does not parse binds
+    /// nothing. Returns whether anything changed.
+    pub(super) fn set(&mut self, read: &[(String, Vec<String>)]) -> bool {
+        if self.read == read {
+            return false;
+        }
+        let (bound, invalid) = resolve(read);
+        for (key, accelerator) in invalid {
+            eprintln!(
+                "tuna-compositor: org.tuna.shell.strip.keybindings {key}: \
+                 {accelerator:?} is not a valid accelerator"
+            );
+        }
+        self.bound = bound;
+        self.read = read.to_vec();
+        true
+    }
+
+    /// The keys whose accelerators are not the defaults, for the state file.
+    pub(super) fn changed(&self) -> Vec<&'static str> {
+        KEYS.iter()
+            .filter(|(name, _, defaults)| {
+                self.read
+                    .iter()
+                    .any(|(key, accels)| key == name && accels != defaults)
+            })
+            .map(|(name, ..)| *name)
+            .collect()
+    }
+
+    /// The action a press of `key` with `mods` (`MOD_*` bits) held makes.
+    pub(super) fn action(&self, key: &PressedKey, mods: u32) -> Option<StripAction> {
+        // A chord naming exactly these modifiers goes before one that
+        // reaches its keysym through Shift.
+        self.bound
+            .iter()
+            .find(|b| b.mods == mods && key.raw.contains(&b.keysym))
+            .or_else(|| {
+                self.bound
+                    .iter()
+                    .find(|b| accelerator_matches(b.keysym, b.mods, &key.raw, key.modified, mods))
+            })
+            .or_else(|| {
+                let latin = key.latin?;
+                self.bound
+                    .iter()
+                    .find(|b| b.mods == mods && b.keysym == latin)
+            })
+            .map(|b| b.action)
+    }
+}
+
+/// The bindings `read` makes, over the defaults, and the `(key,
+/// accelerator)` pairs that are not valid. A chord the user gave one
+/// action goes before another action's default for it.
+fn resolve(read: &[(String, Vec<String>)]) -> (Vec<Bound>, Vec<(&'static str, String)>) {
+    let (mut chosen, mut kept, mut invalid) = (Vec::new(), Vec::new(), Vec::new());
+    for (name, action, defaults) in KEYS {
+        let accels: Vec<&str> = match read.iter().find(|(key, _)| key == name) {
+            Some((_, accels)) => accels.iter().map(String::as_str).collect(),
+            None => defaults.to_vec(),
+        };
+        let bound = if accels == defaults {
+            &mut kept
+        } else {
+            &mut chosen
+        };
+        for accel in accels {
+            if accel.is_empty() || accel == "disabled" {
+                continue;
+            }
+            match chord(accel) {
+                Some((keysym, mods)) => bound.push(Bound {
+                    keysym,
+                    mods,
+                    action,
+                }),
+                None => invalid.push((name, accel.to_owned())),
+            }
+        }
+    }
+    chosen.append(&mut kept);
+    (chosen, invalid)
+}
+
+/// An accelerator as a keysym and `MOD_*` bits. `None` when it does not
+/// parse, names no keysym, or uses a modifier the compositor does not
+/// track (Hyper, Meta).
+fn chord(accel: &str) -> Option<(u32, u32)> {
+    let combo = parse_accelerator(accel)?;
+    if combo.keysym == 0 || combo.keysym == KEY_ABOVE_TAB {
+        return None;
+    }
+    let mut rest = combo.modifiers;
+    let mut mods = 0;
+    for (mask, bit) in [
+        (SHIFT_MASK, MOD_SHIFT),
+        (CONTROL_MASK, MOD_CTRL),
+        (MOD1_MASK, MOD_ALT),
+        (SUPER_MASK | MOD4_MASK, MOD_LOGO),
+    ] {
+        if rest & mask != 0 {
+            mods |= bit;
+            rest &= !mask;
+        }
+    }
+    (rest == 0).then_some((combo.keysym, mods))
+}
+
+/// The keysym an evdev key gives on the US layout: Mutter's fallback when
+/// no configured layout has Latin letters.
+pub(super) fn us_keysym(keycode: u32) -> Option<u32> {
+    static US: OnceLock<HashMap<u32, u32>> = OnceLock::new();
+    US.get_or_init(|| {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let Some(keymap) = xkb::Keymap::new_from_names(
+            &context,
+            "",
+            "",
+            "us",
+            "",
+            None,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        ) else {
+            return HashMap::new();
+        };
+        let (min, max) = (keymap.min_keycode().raw(), keymap.max_keycode().raw());
+        (min.max(super::XKB_X11_OFFSET)..=max)
+            .filter_map(|code| {
+                let sym = keymap.key_get_syms_by_level(code.into(), 0, 0).first()?;
+                Some((code - super::XKB_X11_OFFSET, sym.raw()))
+            })
+            .collect()
+    })
+    .get(&keycode)
+    .copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(key: &str, accels: &[&str]) -> Vec<(String, Vec<String>)> {
+        vec![(
+            key.to_owned(),
+            accels.iter().map(|a| (*a).to_owned()).collect(),
+        )]
+    }
+
+    fn typed(raw: char, modified: char) -> PressedKey {
+        PressedKey {
+            raw: vec![raw as u32],
+            modified: modified as u32,
+            latin: None,
+        }
+    }
+
+    #[test]
+    fn every_default_chord_is_valid_and_bound_once() {
+        let (bound, invalid) = resolve(&[]);
+        assert!(invalid.is_empty(), "{invalid:?}");
+        for (i, b) in bound.iter().enumerate() {
+            assert_ne!(b.mods & MOD_LOGO, 0, "{b:?} has no Super");
+            assert!(
+                !bound[..i]
+                    .iter()
+                    .any(|o| (o.keysym, o.mods) == (b.keysym, b.mods)),
+                "{b:?} is bound twice"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_key_replaces_its_default_and_an_invalid_one_binds_nothing() {
+        let mut keys = StripKeys::default();
+        let r = typed('r', 'r');
+        assert_eq!(
+            keys.action(&r, MOD_LOGO),
+            Some(StripAction::CycleColumnWidth(1))
+        );
+        assert!(keys.set(&read(
+            "cycle-column-width",
+            &["<Alt>y", "<Hyper>r", "", "<Super"]
+        )));
+        assert!(!keys.set(&read(
+            "cycle-column-width",
+            &["<Alt>y", "<Hyper>r", "", "<Super"]
+        )));
+        assert_eq!(keys.action(&r, MOD_LOGO), None);
+        assert_eq!(
+            keys.action(&typed('y', 'y'), MOD_ALT),
+            Some(StripAction::CycleColumnWidth(1))
+        );
+        assert_eq!(keys.changed(), ["cycle-column-width"]);
+        assert!(keys.set(&[]));
+        assert_eq!(
+            keys.action(&r, MOD_LOGO),
+            Some(StripAction::CycleColumnWidth(1))
+        );
+        assert!(keys.changed().is_empty());
+    }
+
+    #[test]
+    fn a_chosen_chord_wins_over_another_actions_default() {
+        let mut keys = StripKeys::default();
+        keys.set(&read("toggle-top-bar", &["<Super>r"]));
+        assert_eq!(
+            keys.action(&typed('r', 'r'), MOD_LOGO),
+            Some(StripAction::ToggleTopBar)
+        );
+    }
+
+    #[test]
+    fn a_keysym_on_another_level_matches_after_an_exact_chord() {
+        let mut keys = StripKeys::default();
+        // AltGr+8 on a German layout types `[`.
+        assert_eq!(
+            keys.action(&typed('8', '['), MOD_LOGO),
+            Some(StripAction::Drift(-1))
+        );
+        // Shift+/ types `?`, but a chord on `/` itself comes first.
+        let mut wanted = read("drift-left", &["<Super>question"]);
+        assert!(keys.set(&wanted));
+        let question = typed('/', '?');
+        assert_eq!(
+            keys.action(&question, MOD_LOGO | MOD_SHIFT),
+            Some(StripAction::Drift(-1))
+        );
+        wanted.extend(read("drift-right", &["<Super><Shift>slash"]));
+        assert!(keys.set(&wanted));
+        assert_eq!(
+            keys.action(&question, MOD_LOGO | MOD_SHIFT),
+            Some(StripAction::Drift(1))
+        );
+    }
+
+    #[test]
+    fn a_layout_without_latin_letters_falls_back_to_us() {
+        assert_eq!(us_keysym(super::super::R_KEYCODE), Some('r' as u32));
+        let mut key = typed('к', 'к');
+        assert_eq!(StripKeys::default().action(&key, MOD_LOGO), None);
+        key.latin = us_keysym(super::super::R_KEYCODE);
+        assert_eq!(
+            StripKeys::default().action(&key, MOD_LOGO),
+            Some(StripAction::CycleColumnWidth(1))
+        );
+    }
+}

@@ -35,6 +35,13 @@
 - proof:G-SCROLL-SWIPE-FINGERS
 - proof:G-SCROLL-SWIPE-TUNING
 - proof:G-SCROLL-FULL-CENTER
+- proof:G-SCROLL-KEYBINDINGS
+- cargo:strip_chords_rebind_and_clear
+- cargo:strip_chords_follow_the_letter_shown_on_dvorak
+- cargo:strip_chords_work_on_a_layout_without_latin_letters
+- cargo:a_strip_chord_without_super_focuses_at_once
+- cargo:strip_chords_follow_a_keymap_that_swaps_alt_and_super
+- cargo:strip_keybindings_ship_the_built_in_defaults_and_are_read_live
 - proof:G-SCROLL-SIZES
 - proof:G-SCROLL-INSERT-HINT
 - proof:G-SCROLL-NAVIGATE
@@ -178,6 +185,7 @@ a window alone in its column shortens the same way from its bottom edge, up to t
 a double click on a resize edge (two presses within 400 ms) toggles the column's full width from a side and resets the window's height from its top or bottom, as in niri (G-SCROLL-SIZES, which waits for `strip_animating` to be false before it clicks, passed in CI run 51277291603, gtk-shell-shard (3) and journey-shard (3), at `797d671d0`; #2307);
 Super+R then steps to the next larger preset;
 Super+F gives the focused column the full work-area width and back (niri `maximize-column`) and Super+C centers it within the strip's ends (niri `center-column`);
+these chords are the defaults of `org.tuna.shell.strip.keybindings`, one live accelerator list per action matched by keysym, so a letter follows the active layout (#2002, G-SCROLL-KEYBINDINGS);
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
 Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
 Super+Ctrl+F expands it to the width the other whole columns leave, keeping them whole (`expand-column-to-available-width`), Super+Ctrl+C centers the whole columns in view as a group (`center-visible-columns`), Super+Ctrl+Shift+R steps the focused window, alone in its column or not, through the height presets and Super+Ctrl+R gives it its automatic height back, all consumed only in scroll mode;

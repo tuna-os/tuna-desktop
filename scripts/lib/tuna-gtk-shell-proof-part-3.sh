@@ -2141,6 +2141,50 @@ strip_whole "Super+C column whole" || fail G-SCROLL-FULL-CENTER "Super+C left th
 cstate "((.focused_rect[0] + .focused_rect[2] / 2 - $((WIDTH / 2))) | fabs) <= 1 or .strip_offset == 0 or .focused_rect[0] + .focused_rect[2] == $((WIDTH - 16))" "Super+C centered" ||
     fail G-SCROLL-FULL-CENTER "Super+C did not center the column within the strip's ends"
 pass G-SCROLL-FULL-CENTER "Super+F toggles the focused column's full width and Super+C centers it, as niri's Mod+F and Mod+C"
+# Scroll mode's shortcuts are settings (#2002): the full width moves to
+# Super+Y and off Super+F, a cleared key leaves it no chord, and a reset
+# brings Super+F back.
+tuna_gsettings_set org.tuna.shell.strip.keybindings toggle-full-width "['<Super>y']"
+cstate '.strip_keybindings_changed == ["toggle-full-width"]' "rebound strip key" 10 ||
+    fail G-SCROLL-KEYBINDINGS "the compositor did not follow toggle-full-width"
+xdotool key super+f
+sleep 1
+cstate ".focused_rect[2] == $full_before" "Super+F unbound" ||
+    fail G-SCROLL-KEYBINDINGS "Super+F still changed the width after its action moved to Super+Y"
+xdotool key super+y
+cstate ".focused_rect[2] == $((WIDTH - 32))" "Super+Y full width" ||
+    fail G-SCROLL-KEYBINDINGS "the rebound Super+Y did not give the column the full width"
+xdotool key super+y
+cstate ".focused_rect[2] == $full_before" "Super+Y width back" ||
+    fail G-SCROLL-KEYBINDINGS "a second Super+Y did not give the column its width back"
+tuna_gsettings_set org.tuna.shell.strip.keybindings toggle-full-width "[]"
+# The changed list reads the same for both values, so a proof that the
+# cleared one arrived is that Super+Y stops working.
+strip_key_cleared=
+for _ in 1 2 3 4 5; do
+    sleep 1
+    xdotool key super+y
+    sleep 1
+    if cstate ".focused_rect[2] == $full_before" "Super+Y unbound" 1; then
+        strip_key_cleared=1
+        break
+    fi
+    xdotool key super+y
+done
+[ -n "$strip_key_cleared" ] ||
+    fail G-SCROLL-KEYBINDINGS "Super+Y still changed the width after toggle-full-width was cleared"
+tuna_gsettings_reset org.tuna.shell.strip.keybindings toggle-full-width
+cstate '.strip_keybindings_changed == []' "strip keys reset" 10 ||
+    fail G-SCROLL-KEYBINDINGS "the compositor did not follow the reset of toggle-full-width"
+xdotool key super+f
+cstate ".focused_rect[2] == $((WIDTH - 32))" "Super+F full width again" ||
+    fail G-SCROLL-KEYBINDINGS "Super+F did not work again after the reset"
+xdotool key super+f
+cstate ".focused_rect[2] == $full_before" "Super+F width back again" ||
+    fail G-SCROLL-KEYBINDINGS "Super+F did not give the column its width back after the reset"
+strip_whole "column whole after the shortcuts gate" ||
+    fail G-SCROLL-KEYBINDINGS "the column is not whole after the gate"
+pass G-SCROLL-KEYBINDINGS "org.tuna.shell.strip.keybindings toggle-full-width moves from Super+F to Super+Y live, does nothing cleared, and a reset brings Super+F back"
 # niri's remaining width and height binds (#1666), on three columns of the
 # gate's own right of the focused one: P1 and P2 at the 1/3 preset, P3 at
 # the default half, too wide to be whole beside them. The height preset

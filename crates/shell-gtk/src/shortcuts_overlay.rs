@@ -10,9 +10,10 @@
 //! [`keybindings::bindings`] and [`keybindings::switcher_keys`], so a
 //! rebound key shows its new chord, and an open overlay rebuilds when
 //! any of them changes. Dakota's and Bluefin's overrides are dconf and
-//! schema-override defaults of those same keys, so they show as set. The
-//! compositor's own chords (scroll mode, Super+Shift+T, Mosaic) and the
-//! touch gestures are listed beside them.
+//! schema-override defaults of those same keys, so they show as set.
+//! Scroll mode's shortcuts (`org.tuna.shell.strip.keybindings`) are read
+//! the same way. The compositor's fixed chords (Super+Shift+T, Mosaic)
+//! and the touch gestures are listed beside them.
 //!
 //! The layout follows ChromeOS's shortcut viewer, drawn natively with
 //! libadwaita: categories in a sidebar on the left, a search over the
@@ -459,60 +460,25 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
     }
 }
 
-/// The compositor's own scroll-mode chords
-/// (`crates/compositor/src/windows.rs` `on_workspace_key`): fixed keys,
-/// active only once Super+Shift+T switched the session to scroll mode,
-/// except that toggle itself. Super+Return is the shell's own grab
-/// ([`keybindings::scroll_bindings`]).
-const SCROLL_CHORDS: [(&str, &str, bool); 19] = [
+/// Scroll mode's fixed chords: the toggle itself, which the compositor
+/// takes in every mode, and Super+Return, the shell's own grab
+/// ([`keybindings::scroll_bindings`]). The strip's other chords are the
+/// keys of [`STRIP_SCHEMA`].
+const SCROLL_CHORDS: [(&str, &str, bool); 2] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
         false,
     ),
-    ("Focus the column on the left", "<Super>Left", true),
-    ("Focus the column on the right", "<Super>Right", true),
-    ("Move the column left", "<Super><Shift>Left", true),
-    ("Move the column right", "<Super><Shift>Right", true),
-    (
-        "Move the column to the next workspace",
-        "<Super><Control>Page_Down",
-        true,
-    ),
-    (
-        "Move the column to the previous workspace",
-        "<Super><Control>Page_Up",
-        true,
-    ),
-    ("Focus the window above in the column", "<Super>Up", true),
-    ("Focus the window below in the column", "<Super>Down", true),
-    ("Move the window up in the column", "<Super><Shift>Up", true),
-    (
-        "Move the window down in the column",
-        "<Super><Shift>Down",
-        true,
-    ),
-    ("Cycle the column width", "<Super>r", true),
-    ("Cycle the column width backward", "<Super><Shift>r", true),
-    (
-        "Move the window into or out of the column on the left",
-        "<Super>bracketleft",
-        true,
-    ),
-    (
-        "Move the window into or out of the column on the right",
-        "<Super>bracketright",
-        true,
-    ),
-    (
-        "Take the next column's top window into this column",
-        "<Super>comma",
-        true,
-    ),
-    ("Move the column's bottom window out", "<Super>period", true),
-    ("Hide or show the top bar", "<Super><Control>b", true),
     ("Open a new window of the app", "<Super>Return", true),
 ];
+
+/// The compositor's scroll-mode shortcuts, one key per action (#2002). A
+/// row's title is its key's summary.
+const STRIP_SCHEMA: &str = "org.tuna.shell.strip.keybindings";
+/// The most chords a scroll-mode row shows: some actions have eight, the
+/// first ones being those to learn.
+const STRIP_CHORDS_SHOWN: usize = 2;
 
 /// The touch gestures GNOME 51 has (swipeTracker.js, keyboard.js), as
 /// `(category, title, gesture)`: the title merges with a keyboard row of
@@ -586,7 +552,8 @@ const LISTED_MEDIA_KEYS: [&str; 14] = [
     "magnifier-zoom-out",
 ];
 
-/// One more gnome-settings-daemon media key: `(key, summary, accels)`.
+/// One key of a shortcuts schema (gnome-settings-daemon's media keys, or
+/// [`STRIP_SCHEMA`]): `(key, summary, accels)`.
 pub type MediaKey = (String, String, Vec<String>);
 
 /// gnome-settings-daemon's other bound keys (launchers, playback, power),
@@ -666,6 +633,8 @@ pub struct Sources {
     /// `org.gnome.mutter overlay-key`, alone it shows the overview.
     pub overlay_key: Option<String>,
     pub media: Vec<MediaKey>,
+    /// [`STRIP_SCHEMA`]'s keys.
+    pub strip: Vec<MediaKey>,
     pub custom: Vec<Custom>,
 }
 
@@ -719,6 +688,17 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         entry.accels.push(accel.to_owned());
         entry.scroll_mode = scroll;
         add(entry);
+    }
+    for (_, summary, accels) in &sources.strip {
+        let accels = accels.iter().filter(|a| !a.is_empty());
+        let mut entry = Entry::new(Category::Tiling, summary);
+        entry
+            .accels
+            .extend(accels.take(STRIP_CHORDS_SHOWN).cloned());
+        entry.scroll_mode = true;
+        if !entry.accels.is_empty() {
+            add(entry);
+        }
     }
     for (title, accel) in MOSAIC_CHORDS {
         let mut entry = Entry::new(Category::Tiling, title);
@@ -844,6 +824,7 @@ struct Watched {
     own: Option<gio::Settings>,
     mutter: Option<gio::Settings>,
     clipboard: Option<gio::Settings>,
+    strip: Option<gio::Settings>,
 }
 
 impl Watched {
@@ -856,6 +837,7 @@ impl Watched {
             own: settings(),
             mutter: schema(MUTTER_SCHEMA),
             clipboard: clipboard::settings(),
+            strip: schema(STRIP_SCHEMA),
         }
     }
 
@@ -868,6 +850,7 @@ impl Watched {
             &self.own,
             &self.mutter,
             &self.clipboard,
+            &self.strip,
         ]
         .into_iter()
         .flatten()
@@ -898,31 +881,46 @@ impl Watched {
         let mut custom = Vec::new();
         if let Some(settings) = self.media.as_ref() {
             if let Some(schema) = settings.settings_schema() {
-                for key in schema.list_keys() {
-                    let schema_key = schema.key(&key);
-                    if schema_key.value_type().as_str() != "as" {
-                        continue;
-                    }
-                    let summary = schema_key
-                        .summary()
-                        .map(|s| s.to_string())
-                        .unwrap_or_default();
-                    let accels = settings.strv(&key).iter().map(|a| a.to_string()).collect();
-                    media.push((key.to_string(), summary, accels));
-                }
+                media = accelerator_keys(settings, &schema);
                 if schema.has_key("custom-keybindings") {
                     custom = custom_shortcuts(settings);
                 }
             }
         }
+        let mut strip = self
+            .strip
+            .as_ref()
+            .and_then(|s| Some(accelerator_keys(s, &s.settings_schema()?)))
+            .unwrap_or_default();
+        // The schema lists its keys in no order.
+        strip.sort();
         Sources {
             bindings,
             switcher: keybindings::switcher_keys(self.wm.as_ref()),
             overlay_key,
             media,
+            strip,
             custom,
         }
     }
+}
+
+/// A schema's accelerator lists: every key holding an array of strings.
+fn accelerator_keys(settings: &gio::Settings, schema: &gio::SettingsSchema) -> Vec<MediaKey> {
+    schema
+        .list_keys()
+        .iter()
+        .filter(|key| schema.key(key).value_type().as_str() == "as")
+        .map(|key| {
+            let summary = schema.key(key).summary();
+            let accels = settings.strv(key).iter().map(|a| a.to_string()).collect();
+            (
+                key.to_string(),
+                summary.map(|s| s.to_string()).unwrap_or_default(),
+                accels,
+            )
+        })
+        .collect()
 }
 
 /// The custom shortcuts' relocatable settings, in the list's order.
@@ -1986,6 +1984,7 @@ mod tests {
             .collect();
         all.extend(keybindings::switcher_keys(None).into_iter().map(|(a, _)| a));
         all.extend(SCROLL_CHORDS.iter().map(|(_, a, _)| (*a).to_owned()));
+        all.extend(shipped_strip_keys().into_iter().flat_map(|(_, _, a)| a));
         // Bluefin's and Dakota's custom shortcuts and wm overrides
         // (projectbluefin/common 02-bluefin-keybindings,
         // zz0-bluefin-modifications, ohio 06-dakota-keybindings).
@@ -2039,6 +2038,56 @@ mod tests {
         }
     }
 
+    /// [`STRIP_SCHEMA`]'s keys as shipped, for `change` to alter.
+    fn strip_keys(change: impl FnOnce(&gio::Settings)) -> Vec<MediaKey> {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("org.tuna.shell.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        assert!(std::process::Command::new("glib-compile-schemas")
+            .arg(dir.path())
+            .status()
+            .unwrap()
+            .success());
+        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = source.lookup(STRIP_SCHEMA, false).unwrap();
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        change(&settings);
+        accelerator_keys(&settings, &schema)
+    }
+
+    fn shipped_strip_keys() -> Vec<MediaKey> {
+        strip_keys(|_| ())
+    }
+
+    #[test]
+    fn scroll_mode_rows_follow_the_strip_keybindings() {
+        let strip = strip_keys(|settings| {
+            settings
+                .set_strv("cycle-column-width", ["<Super>y"])
+                .unwrap();
+            settings.set_strv("center-column", [""; 0]).unwrap();
+        });
+        assert!(strip.iter().all(|(_, summary, _)| !summary.is_empty()));
+        let all = entries(&Sources {
+            strip,
+            ..Default::default()
+        });
+        let find = |title: &str| all.iter().find(|e| e.title == title);
+        let width = find("Cycle the column width").unwrap();
+        assert_eq!(width.accels, ["<Super>y"]);
+        assert!(width.scroll_mode);
+        assert_eq!(find("Center the column"), None, "no chord, no row");
+        // Only the first chords of an action with many.
+        assert_eq!(
+            find("Move the column left").unwrap().accels,
+            ["<Super><Shift>Left", "<Super><Control>Left"]
+        );
+    }
+
     #[test]
     fn rows_merge_per_action_and_follow_rebinding() {
         let sources = Sources {
@@ -2051,6 +2100,7 @@ mod tests {
             switcher: vec![("<Alt>Tab".into(), SwitcherKeyKind::Applications)],
             overlay_key: Some("Super_L".into()),
             media: vec![],
+            strip: shipped_strip_keys(),
             custom: vec![
                 (
                     "Terminal".into(),

@@ -53,11 +53,12 @@ bridge yet.
 | Super+Left / Super+Right | Tile the focused window left / right half |
 | Alt+F4 | Ask the focused window to close |
 | Super+Shift+T | Switch the session to scroll mode, or from it back to the previous layout (saved in `org.tuna.shell.wm layout-mode`, like Quick Settings › Window Layout) |
-| Super+R / Super+Shift+R | Step the focused column through width presets (strip mode) |
+| Super+R / Super+Alt+R | Strip mode: step the focused column forward / backward through the width presets (plus Shift: the window through the heights) |
 | Super+Left / Super+Right | Strip mode: select the column left / right (plus Shift: move the column). Releasing Super focuses the selected window, Escape goes back to the one you started on (PaperWM) |
 | Super+Up / Super+Down | Strip mode, in a shared column: focus the window above / below (plus Shift: move it); a lone window keeps the gnome meaning above |
-| Super+[ / Super+] | Strip mode: a lone window joins the bottom of the column on that side; a window sharing a column leaves it for a new column on that side (niri `consume-or-expel-window-left/right`) |
-| Super+, / Super+. | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`) |
+| Super+[ / Super+] | Strip mode: slide the view without moving focus (PaperWM drift). Plus Shift: a lone window joins the bottom of the column on that side; a window sharing a column leaves it for a new column on that side (niri `consume-or-expel-window-left/right`) |
+| Super+, / Super+. | Strip mode: select the column left / right (plus Shift or Ctrl: move the column) |
+| Super+I / Super+O | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`) |
 | Super+F / Super+C | Strip mode: give the focused column the full work-area width and back / center it (niri `maximize-column` / `center-column`) |
 | Super+Shift+C | Strip mode: switch how the focused column is positioned: scroll only as needed, centered, centered when too wide (PaperWM's focus-mode switch). Saved in `org.tuna.shell.strip center-focused-column`; a top-panel icon shows the mode |
 | Super+Ctrl+B | Strip mode: hide the top bar on every monitor, or show it again (PaperWM). Its strip of the work area stays, so no window moves; the bar still shows in the overview, while one of its menus is open and while it has the keyboard. The choice lasts for the session |
@@ -74,6 +75,23 @@ bridge yet.
 | Super+left-drag | Move a window; in strip mode drop it at the nearest column gap, or into a column at the nearest window edge. The modifier follows `mouse-button-modifier` |
 | Super+middle-drag | Resize from the edges of the window third under the pointer; its middle third is a plain click. Strip mode: the column width, or the window's height (from the bottom only for the topmost or only window of a column); a double click toggles the column's full width (side) or resets the height (top or bottom). Right instead of middle with `resize-with-right-button` |
 | Super+right-click | GNOME's window menu, in both modes. Middle instead of right with `resize-with-right-button` |
+
+Every strip-mode chord above except Super+Shift+T, Super+Return and the
+wheel, drag and swipe rows is a key of
+`org.tuna.shell.strip.keybindings`, which lists accelerators as GNOME's
+keybinding keys do and is read live. An empty list unbinds the action. For
+example, to add niri's H and L (GNOME's minimize and lock, which the strip
+then takes in strip mode only):
+
+```sh
+gsettings set org.tuna.shell.strip.keybindings focus-column-left "['<Super>Left', '<Super>h']"
+gsettings set org.tuna.shell.strip.keybindings focus-column-right "['<Super>Right', '<Super>l']"
+```
+
+A letter means the key that types it on the active layout, so Super+R is
+the key labelled R on Dvorak too. On a layout without Latin letters, such
+as Russian, it is the key that types it on another configured layout, or
+else on the US one.
 
 ## GTK shell: top bar, menus, overview
 
