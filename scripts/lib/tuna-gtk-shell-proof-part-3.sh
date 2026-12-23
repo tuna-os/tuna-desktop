@@ -319,9 +319,14 @@ gsd_settings_remove() {
 # The row's Reset button: N. Only the binding returns to its default, none.
 gsd_settings_reset() { tuna_gsettings_reset "$(gsd_custom_schema "$1")" binding; }
 
+# Wait until gsd holds chord $2 ($1 gate). Any live grab passes, so where
+# another shortcut held the chord, wait for gsd_custom_gone first. gsd rereads
+# a changed command without a new grab, and the compositor gets a grab after
+# the shell answers it: neither shows on the bus, so leave them a moment.
 gsd_custom_holds() {
     gsd_bus grabs "$GSD_DIR/bus.jsonl" "$GSD_OWNER" "$2" --timeout 10 >/dev/null ||
         fail "$1" "gsd-media-keys never held $2"
+    sleep 1
 }
 gsd_custom_gone() {
     gsd_bus released "$GSD_DIR/bus.jsonl" "$GSD_OWNER" "$2" --timeout 10 ||
@@ -390,6 +395,7 @@ CUSTOM_PROBE
         fail "$gsd_gate" "org.gnome.Shell did not refuse a second grab of a held chord"
     gsd_custom_press "$gsd_gate" ctrl+alt+y one "two shortcuts on one chord"
     tuna_gsettings_set "$(gsd_custom_schema 0)" binding ""
+    gsd_custom_gone "$gsd_gate" '<Control><Alt>y'
     gsd_settings_edit 1 "Proof Two" "$gsd_probe two" '<Control><Alt>y'
     gsd_custom_holds "$gsd_gate" '<Control><Alt>y'
     gsd_custom_press "$gsd_gate" ctrl+alt+y two "after Replace"

@@ -2497,7 +2497,10 @@ covers the merge and the check.
 ## Parity ledger check
 
 The `parity-ledger` job runs `scripts/tuna-ledger` against the test list
-from `check` and the `assertions.txt` files from the proofs, including all
+from `check` and the `assertions.txt` files from the proofs. Those include
+the installed-package journey's (`tuna-deb-installed-proof`,
+`controls/assertions.txt`), the only run of `G-LOCK-POWER-MENU`: the
+`gtk-shell` host's GNOME schema has no `restart-enabled`. They also include all
 five marlin-vm legs it cites: `marlin-vm` (its lifecycle carries the
 V-ORCA-* gates on the image's own Arch Orca 51), `marlin-vm-integration`
 (`app-integration/assertions.txt`, the app-integration gates),
@@ -2513,6 +2516,7 @@ input. Reproduce it after running the proofs above:
 cargo test --workspace -q -- --list --format terse > test-list.txt
 scripts/tuna-ledger check --tests test-list.txt \
   --assertions journey-artifacts/assertions.txt \
+  --assertions package-artifacts/installed/controls/assertions.txt \
   --assertions gtk-shell-artifacts/assertions.txt \
   --assertions gtk-shell-artifacts/scale/assertions.txt \
   --assertions drm-smoke-artifacts/assertions.txt \
