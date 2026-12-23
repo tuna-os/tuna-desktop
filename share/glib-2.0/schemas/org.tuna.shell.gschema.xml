@@ -123,18 +123,27 @@
         overflow says what happens to a window that does not fit.
         "scrolling" arranges every window as a column of one horizontally
         scrolling strip, as niri and PaperWM do; org.tuna.shell.strip has
-        its options. Super+Shift+T and the Quick Settings "Scrolling"
-        toggle switch between "scrolling" and the layout before it, and
-        change this key, so the choice is kept across logins.
+        its options. Super+Shift+T switches between "scrolling" and the
+        layout before it, and the Quick Settings "Window Layout" tile
+        picks any of the three. Both change this key, so the choice is
+        kept across logins.
       </description>
     </key>
     <key name="previous-layout-mode" enum="org.tuna.shell.LayoutMode">
       <default>'windowed'</default>
       <summary>Layout to return to from scrolling</summary>
       <description>
-        The layout in use before "scrolling", which Super+Shift+T and the
-        Quick Settings "Scrolling" toggle go back to. The compositor
-        writes it; set layout-mode instead.
+        The layout in use before "scrolling", which Super+Shift+T goes
+        back to. The compositor writes it; set layout-mode instead.
+      </description>
+    </key>
+    <key name="last-selected-layout-mode" enum="org.tuna.shell.LayoutMode">
+      <default>'scrolling'</default>
+      <summary>Last layout other than windowed</summary>
+      <description>
+        The layout pressing the Quick Settings "Window Layout" tile
+        switches to from "windowed". The shell writes it; set layout-mode
+        instead.
       </description>
     </key>
     <key name="corner-tiling" type="b">
