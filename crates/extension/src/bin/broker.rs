@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use tuna_extension::broker::{Fault, Outcome, Session};
+use tuna_extension::bus_proxy::BusProxy;
 use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
 use tuna_extension::link::{write_link_frame, FromShell, Hub, ToShell};
 use tuna_extension::manifest::{Manifest, MAX_MANIFEST_BYTES};
@@ -151,6 +152,8 @@ struct RunningExtension {
     next_ping: Instant,
     hello_deadline: Instant,
     welcomed: bool,
+    /// Its D-Bus filter, ended with it.
+    _proxy: Option<BusProxy>,
 }
 
 #[derive(Default)]
@@ -1000,6 +1003,7 @@ fn running(mut launched: Launched) -> io::Result<RunningExtension> {
         next_ping: Instant::now() + HEARTBEAT,
         hello_deadline: Instant::now() + HELLO_TIMEOUT,
         welcomed: false,
+        _proxy: launched.proxy,
     })
 }
 

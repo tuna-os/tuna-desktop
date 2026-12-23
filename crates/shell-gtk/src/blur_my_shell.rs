@@ -279,6 +279,17 @@ pub fn dash_transparent(dash: Option<&gio::Settings>) -> bool {
     dash.is_some_and(|d| has_key(d, "style-dash-to-dock") && d.int("style-dash-to-dock") == 0)
 }
 
+/// Blur my Shell's `screenshot-corner-radius`, the screenshot UI panel's,
+/// or its default without the key.
+pub fn screenshot_radius(popup: Option<&gio::Settings>) -> i32 {
+    match popup {
+        Some(popup) if has_key(popup, "screenshot-corner-radius") => {
+            popup.int("screenshot-corner-radius")
+        }
+        _ => 32,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,6 +644,25 @@ mod tests {
         assert!(switch(Some(&popup), "blur-behind-dialogs"));
         popup.set_boolean("blur-behind-dialogs", false).unwrap();
         assert!(!switch(Some(&popup), "blur-behind-dialogs"));
+    }
+
+    #[test]
+    fn the_screenshot_keys_match_the_extension() {
+        let fixture = fixture();
+        let popup = fixture.settings("org.tuna.shell.blur-my-shell.popup");
+        let schema = popup.settings_schema().unwrap();
+        assert!(schema.has_key("blur-screenshot"));
+        let key = schema.key("blur-screenshot");
+        assert_eq!(key.value_type().as_str(), "b");
+        assert_eq!(key.default_value().get::<bool>(), Some(true));
+        assert!(schema.has_key("screenshot-corner-radius"));
+        let key = schema.key("screenshot-corner-radius");
+        assert_eq!(key.value_type().as_str(), "i");
+        assert_eq!(key.default_value().get::<i32>(), Some(32));
+        assert_eq!(screenshot_radius(Some(&popup)), 32);
+        assert_eq!(screenshot_radius(None), 32);
+        popup.set_int("screenshot-corner-radius", 12).unwrap();
+        assert_eq!(screenshot_radius(Some(&popup)), 12);
     }
 
     #[test]
