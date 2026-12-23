@@ -170,6 +170,7 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_sandbox', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_transient', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_service_boundary', lambda lane: (['unmeasured'], {})), \
+                mock.patch.object(app.Lane, 'run_picker_flatpak', lambda lane: ['OpenFile accept: no grant']), \
                 mock.patch.object(app.Lane, 'run_shortcuts', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
                 mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []), \
@@ -177,6 +178,7 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_ime', lambda lane: ['compose: no preedit']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
+        self.assertEqual(recorded[-6], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
         self.assertEqual(recorded[-4], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
         self.assertEqual(recorded[-3][0:2], ('V-SCALE-MIXED', True))
         self.assertEqual(recorded[-2], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
@@ -1266,6 +1268,185 @@ class ShortcutGuest:
 
     def close(self):
         pass
+
+
+MOUNT = '/run/user/1000/doc'
+
+
+class DocumentVerdicts(unittest.TestCase):
+    """V-PICKER-FLATPAK's pure checks, each with inputs that must fail."""
+    def test_a_grant_is_one_file_in_its_own_document_directory(self):
+        self.assertEqual(app.document_id(f'file://{MOUNT}/3fa9/a%2Db.txt', MOUNT, 'a-b.txt'), '3fa9')
+        for uri in ('file:///home/tuna-test/a-b.txt', f'file://{MOUNT}/a-b.txt', f'file://{MOUNT}/3fa9/other.txt',
+                    f'file://{MOUNT}/3fa9/x/a-b.txt', f'file://{MOUNT}/../a-b.txt', f'file://{MOUNT}2/3fa9/a-b.txt',
+                    f'https://{MOUNT}/3fa9/a-b.txt', f'file://host{MOUNT}/3fa9/a-b.txt', ''):
+            self.assertIsNone(app.document_id(uri, MOUNT, 'a-b.txt'), uri)
+
+    def test_a_response_matches_the_users_decision(self):
+        good = f'file://{MOUNT}/3fa9/a.txt'
+
+        def problem(outcome, code, *uris):
+            return app.response_problem(outcome, {'response': code, 'uris': list(uris)}, MOUNT, 'a.txt')
+        self.assertIsNone(problem('cancel', 1))
+        self.assertIsNone(problem('accept', 0, good))
+        for bad in (('cancel', 0), ('cancel', 2), ('cancel', 1, good), ('accept', 1), ('accept', 0),
+                    ('accept', 0, good, good), ('accept', 2, good), ('accept', 0, 'file:///home/tuna-test/a.txt')):
+            self.assertIsNotNone(problem(*bad), bad)
+
+    def test_only_the_app_is_granted_the_chosen_file(self):
+        def problems(method='OpenFile', path='/home/t/a.txt', apps=None, listed=('3fa9',)):
+            apps = {app.DOCUMENTS_APP: ['read', 'write']} if apps is None else apps
+            return app.grant_problems(method, '3fa9', '/home/t/a.txt',
+                                      {doc: {'path': path, 'apps': apps} for doc in listed}, {})
+        self.assertEqual(problems(), [])
+        self.assertEqual(problems(apps={app.DOCUMENTS_APP: ['read']}), [])
+        for bad in ({'listed': ()}, {'listed': ('3fa9', '4')}, {'path': '/home/t/b.txt'}, {'apps': {}},
+                    {'apps': {app.DOCUMENTS_APP: ['write']}},
+                    {'method': 'SaveFile', 'apps': {app.DOCUMENTS_APP: ['read']}},
+                    {'apps': {app.DOCUMENTS_APP: ['read'], 'org.tuna.VmShortcuts': ['read']}}):
+            self.assertTrue(problems(**bad), bad)
+
+    def test_a_denied_read_ran_and_returned_nothing(self):
+        denied = {'event': 'probe', 'what': 'sibling', 'stage': 'after', 'error': 'No such file or directory',
+                  'content': ''}
+        self.assertIsNone(app.unread_problem([denied], 'after', 'sibling'))
+        for events in ([], [dict(denied, stage='before')], [dict(denied, error='')], [dict(denied, content='x')]):
+            self.assertIsNotNone(app.unread_problem(events, 'after', 'sibling'), events)
+
+
+class DocumentsGuest:
+    """The Flatpak caller, the portal and Nautilus as V-PICKER-FLATPAK meets
+    them. Each fault breaks one contract."""
+    TARGET, SIBLING = '/home/tuna-test/tuna-vm-documents-{}.txt', '/home/tuna-test/tuna-vm-ungranted-{}.txt'
+
+    def __init__(self, *faults):
+        self.faults, self.client, self.dialog, self.typed = faults, None, False, ''
+        self.documents, self.files, self.stops, self.count = {}, {}, 0, 0
+
+    def frame(self, path):
+        pass
+
+    def close(self):
+        pass
+
+    def emit(self, event, **fields):
+        self.client['events'].append(dict(fields, event=event))
+
+    def probe(self, stage, what, content=None):
+        self.emit('probe', stage=stage, what=what, error='' if content else 'No such file or directory',
+                  content=content or '')
+
+    def keys(self, *codes):
+        if codes not in (('esc',), ('ret',)):
+            self.typed += {'minus': '-', 'dot': '.'}.get(codes[0], codes[0])
+        elif self.dialog:
+            self.dialog = 'stuck' in self.faults
+            self.answer(codes == ('ret',))
+
+    def answer(self, accepted):
+        method, target, content = (self.client[k] for k in ('method', 'target', 'content'))
+        name = target.rsplit('/', 1)[1]
+        if accepted and method == 'OpenFile' and self.typed != name:
+            raise AssertionError(f'typed {self.typed}')
+        if not accepted:
+            if 'cancel grants' in self.faults:
+                self.grant(target)
+            if 'cancel writes' in self.faults:
+                self.files[target] = ''
+            self.emit('response', response=1, uris=[])
+        else:
+            doc = self.grant(target)
+            uri = f'file://{MOUNT}/{doc}/{name}' if 'host uri' not in self.faults else f'file://{target}'
+            self.emit('response', response=0, uris=[uri])
+            if method == 'OpenFile':
+                self.probe('after', 'granted', content if 'wrong bytes' not in self.faults else 'other')
+                self.probe('after', 'sibling', 'secret' if 'sibling readable' in self.faults else None)
+                self.probe('after', 'sibling-mount', 'secret' if 'folder granted' in self.faults else None)
+            else:
+                self.emit('written', error='')
+                self.files[target] = content if 'write lost' not in self.faults else ''
+        self.emit('done')
+
+    def grant(self, path):
+        self.count += 1
+        apps = {app.DOCUMENTS_APP: ['read', 'write']}
+        if 'shared grant' in self.faults:
+            apps['org.tuna.VmShortcuts'] = ['read']
+        self.documents[f'{self.count:x}'] = {'path': path, 'apps': apps}
+        return f'{self.count:x}'
+
+    def run(self, action, *args, timeout=60):
+        action = action.removeprefix('app-documents-')
+        if action == 'install':
+            return {'installed': app.DOCUMENTS_APP}
+        key = args[0]
+        if action == 'start':
+            method = args[1]
+            self.typed = ''
+            self.client = {'method': method, 'target': self.TARGET.format(key), 'content': 'c' + key, 'events': []}
+            if method == 'OpenFile':
+                self.files[self.client['target']] = self.client['content']
+            self.probe('before', 'target', 'c' if 'host readable' in self.faults else None)
+            self.probe('before', 'sibling')
+            self.emit('ready', handle='wayland:abc')
+            return {'target': self.client['target'], 'sibling': self.SIBLING.format(key),
+                    'content': self.client['content']}
+        if action == 'request':
+            if 'refused' in self.faults:
+                self.emit('refused', error='NotAllowed')
+            else:
+                self.dialog = True
+            return {}
+        if action == 'state':
+            caller = {'id': 5, 'app_id': app.DOCUMENTS_APP, 'rect': [90, 66, 1100, 700]}
+            windows = [caller]
+            if self.dialog:
+                windows.append({'id': 6, 'rect': [240 + 30 * ('off centre' in self.faults), 116, 800, 600],
+                                'parent_window_id': None if 'no parent' in self.faults else 5})
+            focused = 6 if self.dialog else None if 'focus lost' in self.faults and self.client['events'][-1][
+                'event'] == 'done' else 5
+            return {'events': copy.deepcopy(self.client['events']), 'alive': True, 'window': caller,
+                    'sandboxed': 'unsandboxed' not in self.faults, 'scene': {'windows': windows, 'focused': focused}}
+        if action == 'result':
+            target = self.client['target']
+            return {'mount': MOUNT, 'documents': copy.deepcopy(self.documents),
+                    'file': {'path': target, 'exists': target in self.files, 'content': self.files.get(target)}}
+        assert action == 'stop', action
+        self.stops += 1
+        self.client, self.dialog = None, False
+        self.documents, self.files = {}, {}
+        if 'stop fails' in self.faults:
+            return {'app_error': 'RuntimeError: the caller did not exit'}
+        return {}
+
+
+class PickerFlatpak(unittest.TestCase):
+    def play(self, *faults):
+        guest = DocumentsGuest(*faults)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_picker_flatpak()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/picker-flatpak.json').read_text())
+        # Every started caller is stopped, whatever failed.
+        self.assertEqual(guest.stops, len(app.PICKER_CASES))
+        return failures, evidence
+
+    def test_only_the_chosen_document_is_granted(self):
+        failures, evidence = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual([(c['method'], c['outcome']) for c in evidence['cases']], list(app.PICKER_CASES))
+
+    def test_each_broken_contract_fails(self):
+        for fault, message in (('unsandboxed', 'sandbox'), ('host readable', 'before'), ('refused', 'NotAllowed'),
+                               ('no parent', 'focused child'), ('off centre', 'centred'), ('stuck', 'focus'),
+                               ('cancel grants', 'granted'), ('cancel writes', 'created'),
+                               ('host uri', 'accept answered'), ('wrong bytes', 'exact content'),
+                               ('sibling readable', 'sibling'), ('folder granted', 'sibling-mount'),
+                               ('write lost', 'chosen host path'), ('shared grant', 'VmShortcuts'),
+                               ('focus lost', 'focus'), ('stop fails', 'did not exit')):
+            with self.subTest(fault=fault):
+                self.assertIn(message, '; '.join(self.play(fault)[0]))
 
 
 class GlobalShortcuts(unittest.TestCase):

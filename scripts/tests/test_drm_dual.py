@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests of scripts/tuna-drm-dual's checks (scripts/lib/drm_dual.py)
 and of the KMS readbacks (scripts/lib/drm_kms_readback.py's kernel ABI,
-scripts/lib/drm_cursor_plane.py for tuna-drm-smoke's D-CURSOR-PLANE).
+scripts/lib/drm_cursor_plane.py for tuna-drm-smoke's D-CURSOR-PLANE,
+scripts/lib/drm_primary_plane.py for its D-DIRECT-SCANOUT).
 
 Each gate check runs on the passing shape and on what the old behaviour
 (or a regression of it) produces, which must fail. They do not
@@ -16,6 +17,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 import drm_cursor_plane as cursor  # noqa: E402
+import drm_primary_plane as primary  # noqa: E402
 import drm_dual as dual  # noqa: E402
 import drm_kms_readback as kms  # noqa: E402
 
@@ -41,6 +43,8 @@ plane[33]: plane-0
 \t\tsize=1024x768
 \t\tlayers:
 \t\t\tsize[0]=1024x768
+\t\t\tpitch[0]=4352
+\t\t\toffset[0]=0
 \tcrtc-pos=1024x768+0+0
 \tsrc-pos=1024.000000x768.000000+0.000000+0.000000
 \trotation=1
@@ -69,6 +73,13 @@ class CursorPlane(unittest.TestCase):
         hidden = DEBUGFS_STATE.replace("\tcrtc=crtc-0\n\tfb=46", "\tcrtc=(null)\n\tfb=0")
         self.assertEqual(cursor.cursor_planes([35], hidden)[0]["fb"], 0)
         self.assertIsNone(cursor.cursor_planes([35], hidden)[0]["crtc"])
+
+    def test_reads_the_primary_planes_framebuffer_not_the_cursors(self):
+        self.assertEqual(primary.primary_planes([33], DEBUGFS_STATE),
+                         [{"plane": 33, "crtc": "crtc-0", "fb": 44, "size": [1024, 768], "pitch": 4352}])
+        for ids in ([], [99]):
+            with self.assertRaises(ValueError):
+                primary.primary_planes(ids, DEBUGFS_STATE)
 
     def test_a_missing_cursor_plane_is_an_error(self):
         for ids in ([], [99]):

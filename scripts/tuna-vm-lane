@@ -5996,10 +5996,13 @@ def main():
             time.sleep(30)
             # tuna-session opens on the overview, where the panel is
             # transparent as in GNOME; keep that frame, then Escape to the
-            # desktop, where the panel is the solid black strip.
+            # desktop, where the panel is the solid black strip. On a fresh
+            # profile the first Escape closes only the welcome dialog over
+            # the overview (#2595), so a second one closes the overview.
             qmp.frame(os.path.join(out, "V-OVERVIEW.png"))
-            qmp.keys("esc")
-            time.sleep(3)
+            for _ in range(2):
+                qmp.keys("esc")
+                time.sleep(2)
             for attempt in range(8):
                 ppm = os.path.join(scratch, f"session-{attempt}.ppm")
                 qmp.cmd("screendump", filename=ppm, format="ppm")

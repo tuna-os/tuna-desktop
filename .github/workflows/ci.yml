@@ -4599,11 +4599,13 @@ jobs:
       # capture, Nautilus file chooser parenting from real X11 and Wayland GTK
       # callers, Introspect ScreenSize and the top bar across virtio-gpu
       # hotplug/rotation/unplug with a window on the unplugged output, Flatpak
-      # sandbox identity through xdg-desktop-portal-gnome, and
+      # sandbox identity through xdg-desktop-portal-gnome, a Flatpak caller's
+      # file chooser and its document grants (V-PICKER-FLATPAK), and
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: ${{ !cancelled() && matrix.profile == 'integration' }}
-        # Picker (2 roles x 4 cases), Flatpak install (400 s cap) and the
+        # Pickers (4 cases for each GTK and Flatpak caller), the small local
+        # Flatpak installs (400 s cap each) and the
         # hotplug/rotate/unplug waits fit well inside this bound.
         timeout-minutes: 30
         env:
@@ -5040,10 +5042,12 @@ jobs:
           --tuna native-reference-in/tuna/wm-reference/member.json
           --out native-reference-context
       # P-A11Y-04: the same QMP keys gave a GTK client the same input on both.
+      # One deviation is accepted, as "PASS (explained: ...)": Mutter 51 resets
+      # Mouse Keys acceleration on key autorepeat, Tuna Desktop does not.
       # Report-only: the pair has not yet matched in a CI run, and a red report
       # would block releases, which need the whole ci run to succeed. The verdict
       # is the annotation and input-aids-pair.json. Remove --report-only once a
-      # run records a match.
+      # run records a match, explained or not.
       - name: Compare the keyboard input aids with stock GNOME 51 (report-only)
         if: ${{ !cancelled() }}
         run: >-

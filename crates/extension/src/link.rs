@@ -53,7 +53,7 @@ pub fn link_reader() -> FrameReader {
 /// extension may draw and no extension takes room from another:
 /// [`ToShell::SnapshotBegin`], then for every extension an
 /// [`ToShell::Available`] followed by its [`ToShell::Upsert`]s or an
-/// [`ToShell::Unavailable`], then [`ToShell::SnapshotEnd`].
+/// [`ToShell::Unavailable`] or [`ToShell::Failed`], then [`ToShell::SnapshotEnd`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToShell {
@@ -83,10 +83,17 @@ pub enum ToShell {
         id: String,
         actions: Vec<NotifyAction>,
     },
-    /// The extension is not running (starting, restarting or off for the
-    /// session). Its contributions are gone.
+    /// The extension is not running (starting or restarting). Its
+    /// contributions are gone.
     Unavailable {
         extension: String,
+    },
+    /// The extension's restart budget is spent: it is off for the session
+    /// or until [`FromShell::Restart`]. `reason` is the last fault as the
+    /// user reads it ([`crate::broker::Fault`]'s display).
+    Failed {
+        extension: String,
+        reason: String,
     },
     /// The extension is no longer enabled: the shell drops all it knows
     /// of it, as if a snapshot had left it out.
@@ -118,6 +125,9 @@ pub enum FromShell {
     /// every connection and again whenever the set or a manifest changes.
     /// Unchanged extensions keep running.
     SetExtensions { manifests: Vec<PathBuf> },
+    /// The user asked to restart this one extension: end its process, if
+    /// any, and launch it at once with a fresh restart budget.
+    Restart { extension: String },
     Press {
         extension: String,
         key: String,
@@ -140,8 +150,9 @@ pub enum FromShell {
 #[derive(Debug, Default)]
 pub struct Hub {
     sessions: BTreeMap<String, Session>,
-    /// Extensions whose process is gone. They have no session.
-    down: BTreeSet<String>,
+    /// Extensions whose process is gone, with the reason once the restart
+    /// budget is spent. They have no session.
+    down: BTreeMap<String, Option<String>>,
 }
 
 impl Hub {
@@ -164,9 +175,19 @@ impl Hub {
     /// contributions; the shell is told.
     pub fn mark_down(&mut self, id: &str) -> ToShell {
         self.sessions.remove(id);
-        self.down.insert(id.to_owned());
+        self.down.insert(id.to_owned(), None);
         ToShell::Unavailable {
             extension: id.to_owned(),
+        }
+    }
+
+    /// The extension is gone and stays off: its restart budget is spent.
+    pub fn mark_failed(&mut self, id: &str, reason: String) -> ToShell {
+        self.sessions.remove(id);
+        self.down.insert(id.to_owned(), Some(reason.clone()));
+        ToShell::Failed {
+            extension: id.to_owned(),
+            reason,
         }
     }
 
@@ -198,8 +219,14 @@ impl Hub {
                 }
             }));
         }
-        frames.extend(self.down.iter().map(|id| ToShell::Unavailable {
-            extension: id.clone(),
+        frames.extend(self.down.iter().map(|(id, failed)| match failed {
+            Some(reason) => ToShell::Failed {
+                extension: id.clone(),
+                reason: reason.clone(),
+            },
+            None => ToShell::Unavailable {
+                extension: id.clone(),
+            },
         }));
         frames.push(ToShell::SnapshotEnd);
         frames
@@ -223,7 +250,8 @@ impl Hub {
         let (id, event) = match request {
             FromShell::Reconnect
             | FromShell::SetRevoked { .. }
-            | FromShell::SetExtensions { .. } => return None,
+            | FromShell::SetExtensions { .. }
+            | FromShell::Restart { .. } => return None,
             FromShell::Press {
                 extension,
                 key,
@@ -279,6 +307,8 @@ pub struct Shown<'a> {
 #[derive(Debug, Default)]
 struct ExtensionState {
     available: bool,
+    /// Why it is off for the session, if it is.
+    failed: Option<String>,
     contributions: BTreeMap<String, Contribution>,
 }
 
@@ -322,7 +352,11 @@ impl ShellView {
                     self.state = LinkState::Connected;
                 }
             }
-            ToShell::Available { extension } => self.entry(extension).available = true,
+            ToShell::Available { extension } => {
+                let e = self.entry(extension);
+                e.available = true;
+                e.failed = None;
+            }
             ToShell::Upsert {
                 extension,
                 key,
@@ -339,6 +373,12 @@ impl ShellView {
             ToShell::Notification { .. } => {}
             ToShell::Unavailable { extension } => {
                 *self.entry(extension) = ExtensionState::default();
+            }
+            ToShell::Failed { extension, reason } => {
+                *self.entry(extension) = ExtensionState {
+                    failed: Some(reason),
+                    ..ExtensionState::default()
+                };
             }
             ToShell::Forgotten { extension } => {
                 self.incoming
@@ -360,6 +400,12 @@ impl ShellView {
     /// Whether the extension is running, as far as the shell knows.
     pub fn available(&self, id: &str) -> bool {
         self.state == LinkState::Connected && self.extensions.get(id).is_some_and(|e| e.available)
+    }
+
+    /// Why the extension is off for the session, if its restart budget is
+    /// spent as far as the shell knows.
+    pub fn failed(&self, id: &str) -> Option<&str> {
+        self.extensions.get(id)?.failed.as_deref()
     }
 
     /// Whether the extension is enabled, running or not, as far as the
@@ -642,6 +688,32 @@ mod tests {
                 ToShell::SnapshotEnd,
             ]
         );
+    }
+
+    #[test]
+    fn a_failed_extension_keeps_its_reason_until_it_starts_again() {
+        let id = "org.example.Test";
+        let mut hub = Hub::new();
+        welcome(&mut hub, id, Instant::now());
+        let mut live = ShellView::new();
+        hub.snapshot().into_iter().for_each(|f| live.apply(f));
+        assert_eq!(live.failed(id), None);
+
+        // The delta and a later snapshot agree.
+        live.apply(hub.mark_failed(id, "stopped responding".into()));
+        let mut later = ShellView::new();
+        hub.snapshot().into_iter().for_each(|f| later.apply(f));
+        for view in [&live, &later] {
+            assert_eq!(view.failed(id), Some("stopped responding"));
+            assert!(view.knows(id) && !view.available(id));
+        }
+
+        live.apply(hub.mark_down(id));
+        assert_eq!(live.failed(id), None);
+        assert!(!hub
+            .snapshot()
+            .iter()
+            .any(|f| matches!(f, ToShell::Failed { .. })));
     }
 
     #[test]

@@ -288,6 +288,22 @@ impl FrameCost {
         }
     }
 
+    /// A frame the display reads straight from the buffer of scene element
+    /// `index`: nothing drawn, every other element hidden.
+    #[cfg(feature = "drm")]
+    pub(crate) fn scanned_out(
+        index: usize,
+        owners: &[Option<u64>],
+        output: smithay::utils::Size<i32, Physical>,
+    ) -> Self {
+        let drawn = Drawn {
+            rendered: 0,
+            culled: owners.len().saturating_sub(1),
+            scene_visible: (0..owners.len()).map(|at| at == index).collect(),
+        };
+        Self::new(&drawn, owners, &[], output)
+    }
+
     /// What the frame drew besides its scene elements' owners: whether
     /// the session was locked, whether the output's lock surface was
     /// among the drawn roots and how many other roots there were.

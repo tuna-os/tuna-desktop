@@ -439,7 +439,7 @@ impl SwitcherUi {
                         (
                             w.id,
                             w.title.clone(),
-                            w.app_id.clone(),
+                            model.window_app(w.id),
                             model.app_window_count(w.id),
                             w.icon.clone(),
                         )
@@ -930,10 +930,9 @@ impl SwitcherUi {
         let icon_size = crate::logic::switcher_icon_size(now.items.len(), width);
         let mut selected_title = String::new();
         for (id, title, app_id, windows, window_icon) in &now.items {
-            let entry = app_id.as_deref().and_then(|a| {
-                apps.entry(a.trim_end_matches(".desktop"))
-                    .or_else(|| apps.entry(a))
-            });
+            let entry = app_id
+                .as_deref()
+                .and_then(|a| crate::providers::window_entry(&apps, a));
             let icon = match entry.and_then(|e| e.icon.clone()).or_else(|| {
                 entry
                     .is_none()
