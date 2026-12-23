@@ -587,4 +587,6 @@ pointer motion.
 
 niri's screencast target switching (`set-dynamic-cast-window`,
 `set-dynamic-cast-monitor` and `clear-dynamic-cast-target`) is not
-implemented.
+implemented. It is declined for now on consent grounds: the share dialog
+cannot clearly tell the user that windows chosen later will be shown. See
+[ADR 0021](adr/0021-dynamic-screencast-target.md).
