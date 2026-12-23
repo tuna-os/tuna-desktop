@@ -478,6 +478,7 @@ jobs:
       - run: python3 scripts/tests/test_tuna_agent.py
       # `sh` scripts that only bash can parse stop a lane midway (dash is /bin/sh here).
       - run: python3 scripts/tests/test_sh_syntax.py
+      - run: python3 scripts/tests/test_proof_shard_helpers.py
       # gtk-shell lints each of these just before its proof, which merges do not wait for.
       - run: shellcheck -x scripts/tuna-lock-auth-proof scripts/tuna-magnifier-proof scripts/tuna-osk-proof scripts/tuna-greeter-proof
       # The locked wayland-protocols XML stager's integrity checks (#1744).
