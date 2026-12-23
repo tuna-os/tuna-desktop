@@ -2805,6 +2805,16 @@ impl WindowManager {
         &self.workspace_slide
     }
 
+    /// The strip's animation settings in Scroll mode; every other mode
+    /// keeps the defaults.
+    pub fn mode_animation_settings(&self) -> crate::animation_settings::AnimationSettings {
+        if self.mode == SessionMode::Scroll {
+            self.animation_settings
+        } else {
+            Default::default()
+        }
+    }
+
     /// Follow the active workspace once a frame
     /// ([`WorkspaceSlide::observe`](crate::workspace_slide::WorkspaceSlide::observe)).
     pub fn observe_workspace_slide(
@@ -2814,11 +2824,7 @@ impl WindowManager {
         suspended: bool,
         now: std::time::Duration,
     ) {
-        let settings = if self.mode == SessionMode::Scroll {
-            self.animation_settings
-        } else {
-            Default::default()
-        };
+        let settings = self.mode_animation_settings();
         self.workspace_slide
             .set_switch_animation(settings.workspace_switch, settings.time);
         self.workspace_slide.observe(
@@ -10010,6 +10016,28 @@ impl WindowManager {
     /// [`strip_offset`](Self::strip_offset) once its animation settles.
     pub fn strip_view(&self) -> f64 {
         self.strip_shown
+    }
+
+    /// Where the view is going in the active workspace's strip, for the top
+    /// bar's position bar (#2010); `None` outside scroll mode and on an
+    /// empty strip.
+    pub fn strip_view_position(&self, state: &State) -> Option<tuna_shell_control::StripView> {
+        if self.mode != SessionMode::Scroll {
+            return None;
+        }
+        let columns = self.strip_active_columns();
+        let focused = self
+            .strip_selected()
+            .and_then(|id| Self::strip_locate(&columns, self.strip_anchor(id)))
+            .map(|(column, _)| column);
+        let view_w = self.strip_work_area(state).size.w;
+        crate::strip_view::strip_view(
+            columns.len(),
+            focused,
+            f64::from(self.strip_total(&columns, view_w) + 2 * self.strip_gap),
+            f64::from(view_w),
+            self.strip_offset(),
+        )
     }
 
     /// Where each visible strip window's column animation heads, in strip

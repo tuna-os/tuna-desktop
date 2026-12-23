@@ -5752,6 +5752,36 @@ fn scroll_view_offset_is_restored_per_workspace() {
     assert_eq!(f.manager.strip_offset(), 200.0);
 }
 
+/// The top bar's position bar (#2010): the view's range and the focused
+/// column follow a multi-column strip, per workspace, in scroll mode only.
+#[test]
+fn strip_view_position_follows_the_focused_column_and_the_view() {
+    let mut f = three_windows();
+    assert_eq!(f.manager.strip_view_position(&f.comp.state), None);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let seen = |f: &ThreeFixture| {
+        let view = f.manager.strip_view_position(&f.comp.state).unwrap();
+        assert!(view.is_valid(), "{view:?}");
+        (view.columns, view.focused, view.start, view.end)
+    };
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert_eq!(seen(&f), (3, Some(0), 0, 669));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    assert_eq!(seen(&f), (3, Some(2), 331, 1000));
+    // Scrolling moves the view and leaves the focus.
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, -316.0));
+    assert_eq!(seen(&f), (3, Some(2), 165, 835));
+    // Two half-width columns fit; the other workspace has its own strip.
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_c, 1));
+    let (columns, _, start, end) = seen(&f);
+    assert_eq!((columns, start, end), (2, 0, 1000));
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    let (columns, _, start, end) = seen(&f);
+    assert_eq!((columns, start, end), (1, 0, 1000));
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(f.manager.strip_view_position(&f.comp.state), None);
+}
+
 #[test]
 fn leaving_scroll_raises_focus_and_reentering_keeps_columns() {
     let mut f = three_windows();
