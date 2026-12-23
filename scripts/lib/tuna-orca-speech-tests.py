@@ -85,64 +85,76 @@ class ProofCommands(unittest.TestCase):
 
 
 class WeekLater(unittest.TestCase):
-    """`week-later` reads the calendar's full-date labels a step apart."""
+    """`week-later` reads the calendar's two-digit day numbers a step apart."""
 
-    def week_later(self, first, second):
-        log = "\n".join(["=== day", *first, "=== week", *second]) + "\n"
+    TODAY = "2026-12-23"
+
+    def run_log(self, log, today):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "spoken.log"
             path.write_text(log, encoding="utf-8")
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
-                status = m.main(["tuna-orca-speech.py", "week-later", str(path), "day", "week"])
+                status = m.main(["tuna-orca-speech.py", "week-later", str(path), "day", "week", today])
         return status, out.getvalue(), err.getvalue()
 
-    def test_seven_days_later_passes_and_prints_both_dates(self):
-        self.assertEqual(
-            self.week_later(["tab", "Sunday, December 6 2026", "button."],
-                            ["down", "Sunday, December 13 2026", "button."]),
-            (0, "Sunday, December 6 2026\nSunday, December 13 2026\n", ""))
+    def week_later(self, first, second, today=TODAY):
+        return self.run_log("\n".join(["=== day", *first, "=== week", *second]) + "\n", today)
 
-    def test_a_month_or_year_boundary_passes(self):
-        for first, second in (("Sunday, November 29 2026", "Sunday, December 6 2026"),
-                              ("Sunday, December 27 2026", "Sunday, January 3 2027"),
-                              ("Tuesday, February 22 2028", "Tuesday, February 29 2028")):
-            self.assertEqual(self.week_later([first], [second])[0], 0, f"{first} to {second}")
+    def test_the_first_day_and_the_day_a_week_later_pass_and_are_printed(self):
+        self.assertEqual(
+            self.week_later(["tab", "29", "button."], ["down", "06", "button."]),
+            (0, "29\n06\n", ""))
+
+    def test_the_length_of_the_month_before_counts(self):
+        for today, first, second in (
+                ("2027-01-15", "27", "03"),  # December of the year before
+                ("2028-03-10", "27", "05"),  # leap February
+                ("2027-03-10", "28", "07"),
+                # March 1 2027 is a Monday: a Monday week start shows a full
+                # week of February first.
+                ("2027-03-31", "22", "01"),
+                ("2026-12-01", "30", "07")):
+            with self.subTest(today):
+                self.assertEqual(self.week_later([first], [second], today),
+                                 (0, f"{first}\n{second}\n", ""))
+
+    def test_the_same_numbers_fail_after_a_month_of_another_length(self):
+        self.assertEqual(self.week_later(["27"], ["05"], "2027-03-10")[0], 1)
+        self.assertEqual(self.week_later(["29"], ["06"], "2027-01-15")[0], 1)
 
     def test_any_other_interval_fails(self):
-        for second in ("Sunday, December 6 2026", "Monday, December 7 2026",
-                       "Sunday, November 29 2026", "Sunday, December 20 2026"):
-            status, out, err = self.week_later(["Sunday, December 6 2026"], [second])
+        for second in ("05", "07", "13", "29", "30"):
+            status, out, err = self.week_later(["29"], [second])
             self.assertEqual((status, out), (1, ""), second)
             self.assertIn(second, err)
 
-    def test_a_step_without_a_date_fails_and_reports_what_was_said(self):
-        day = "Sunday, December 6 2026"
-        # GNOME's own "06 button", a wrong weekday and an impossible date are
-        # not the label calendar.rs sets.
-        for other in ([], ["06", "button."], ["Monday, December 6 2026"],
-                      ["Sunday, December 06 2026"], ["Sunday, December 32 2026"]):
-            for steps, name in (((other, [day]), "day"), (([day], other), "week")):
+    def test_a_first_day_outside_the_last_week_of_the_month_before_fails(self):
+        # Each pair is seven days apart; the grid never starts there.
+        for first, second in (("23", "30"), ("01", "08"), ("31", "08"), ("00", "07")):
+            status, out, err = self.week_later([first], [second])
+            self.assertEqual((status, out), (1, ""), first)
+            self.assertIn(f"'{first}'", err)
+
+    def test_a_step_without_a_day_number_fails_and_reports_what_was_said(self):
+        for other in ([], ["tab", "button."], ["6"], ["006"], ["06 button"],
+                      ["Sunday, December 6 2026"]):
+            for steps, name in (((other, ["06"]), "day"), ((["29"], other), "week")):
                 status, out, err = self.week_later(*steps)
                 self.assertEqual((status, out), (1, ""), other)
                 self.assertIn(f"'{name}'", err)
                 for line in other:
                     self.assertIn(line, err)
 
-    def test_two_distinct_dates_in_a_step_fail_but_a_repeat_does_not(self):
-        first, second = "Sunday, December 6 2026", "Sunday, December 13 2026"
-        self.assertEqual(self.week_later([first, first], [second])[0], 0)
-        self.assertEqual(self.week_later([first, second], [second])[0], 1)
-        self.assertEqual(self.week_later([first], [first, second])[0], 1)
+    def test_two_distinct_numbers_in_a_step_fail_but_a_repeat_does_not(self):
+        self.assertEqual(self.week_later(["29", "29"], ["06"])[0], 0)
+        self.assertEqual(self.week_later(["29", "06"], ["06"])[0], 1)
+        self.assertEqual(self.week_later(["29"], ["29", "06"])[0], 1)
 
     def test_a_missing_marker_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "spoken.log"
-            path.write_text("=== day\nSunday, December 6 2026\n", encoding="utf-8")
-            err = io.StringIO()
-            with redirect_stderr(err):
-                self.assertEqual(m.week_later(str(path), "day", "week"), 1)
-        self.assertIn("'week'", err.getvalue())
+        status, out, err = self.run_log("=== day\n29\n", self.TODAY)
+        self.assertEqual((status, out), (1, ""))
+        self.assertIn("'week'", err)
 
 
 class Report(unittest.TestCase):
@@ -194,7 +206,7 @@ class Failures(unittest.TestCase):
     """The proof's own fail() and calendar gate, run on a scripted Orca."""
 
     PROOF = (ROOT / "scripts/tuna-orca-speech-proof").read_text(encoding="utf-8")
-    DAY, WEEK = "Sunday, December 6 2026", "Sunday, December 13 2026"
+    TODAY, DAY, WEEK = "2026-12-23", "29", "06"
     HEARD = {
         "calendar": ["Previous month", "button."],
         "calendar-next": ["Next month", "button."],
@@ -236,7 +248,9 @@ class Failures(unittest.TestCase):
         block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
         said = self.PROOF[self.PROOF.index("\nsaid() {"):self.PROOF.index("\n}\n", self.PROOF.index("\nsaid() {")) + 3]
         step = f'step() {{ {{ echo "=== $1"; case "$1" in {cases}esac; }} >>"$SPOKEN"; }}\n'
-        return self.shell(f"FOCUS={focus}\n{said}{step}{block}")
+        # The walk is judged against the scripted day, whatever day it is now.
+        date = f'date() {{ [ "$*" = +%Y-%m-%d ] && echo {self.TODAY}; }}\n'
+        return self.shell(f"FOCUS={focus}\n{said}{step}{date}{block}")
 
     def annotations(self, stderr):
         return [line for line in stderr.splitlines() if line.startswith("::")]
@@ -261,17 +275,18 @@ class Failures(unittest.TestCase):
         status, err, assertions = self.calendar()
         self.assertEqual((status, self.annotations(err)), (0, []), err)
         self.assertTrue(assertions.startswith("G-ORCA-SPEECH-CALENDAR pass "))
-        self.assertIn(self.DAY, assertions)
-        self.assertIn(self.WEEK, assertions)
+        self.assertIn(f"Tab: '{self.DAY}', 'button.'", assertions)
+        self.assertIn(f"a week later: '{self.WEEK}', 'button.'", assertions)
 
     def test_every_calendar_failure_names_itself_and_lists_all_five_steps(self):
         for heard, reason in (
                 ({"calendar": ["Clear", "button."]}, "'Previous month'"),
                 ({"calendar_next": ["button.", "Next month"]}, "'Next month'"),
                 ({"calendar_next": []}, "'Next month'"),
-                ({"calendar_day": ["06", "button."]}, "'calendar-day' Orca spoke 0 full dates"),
+                ({"calendar_day": ["tab", "button."]}, "'calendar-day' Orca spoke 0 day numbers"),
+                ({"calendar_day": ["22", "button."]}, "'calendar-day' spoke '22'"),
                 ({"calendar_day": ["button.", self.DAY]}, f"'{self.DAY}', 'button.'"),
-                ({"calendar_week": [self.DAY, "button."]}, "not the day a week after"),
+                ({"calendar_week": [self.DAY, "button."]}, f"'calendar-week' spoke '{self.DAY}', not '{self.WEEK}'"),
                 ({"calendar_week": ["button.", self.WEEK]}, f"'{self.WEEK}', 'button.'"),
                 ({"calendar_close": ["Alpha button"]}, "'Date and Time'"),
                 ({"focus": 1}, "did not return the keyboard to Alpha")):
