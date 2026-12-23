@@ -812,6 +812,8 @@ class Selection(unittest.TestCase):
                      "scripts/lib/bench_workload.py", "scripts/lib/bench_report.py",
                      "scripts/lib/bench_parity.py"):
             self.assertEqual(pr(path, "docs/x.md", run=3), [], path)
+        # The nested session-restore proof and the installed journey share it (#1632).
+        self.assertEqual(pr("scripts/lib/session_restore_evidence.py"), ["gtk-shell"])
         # Control: a script that is not listed still rotates lanes.
         self.assertIn("gtk-shell", pr("scripts/tuna-journey-helper", run=3))
 

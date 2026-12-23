@@ -450,6 +450,9 @@ OWNED = [
     ("share/ibus/*", ["gtk-shell", *PACKAGE_CONSUMERS]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
+    # The installed journey's store and log checks, which that proof holds to
+    # the real compositor's output (G-SESSION-RESTORE-ORDER, #1632).
+    ("scripts/lib/session_restore_evidence.py", ["gtk-shell"]),
     # G-OSK-* (the IBus source path included, #981; surrounding-text
     # auto-capitalisation and word-wise delete, #1201) and their helpers.
     ("scripts/tuna-osk-proof", ["gtk-shell"]),
