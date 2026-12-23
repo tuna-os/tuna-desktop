@@ -1152,10 +1152,12 @@ impl Tablets {
     /// What the compositor state file reports: each tablet's mapping and
     /// tool, each pad, and the pad OSD. `calibration` reads a tablet's
     /// matrix live from libinput, so the file shows what really arrived and
-    /// not what was asked for.
+    /// not what was asked for. Where the tool is stays out while `locked`,
+    /// as the pointer's position does.
     pub fn introspect(
         &self,
         calibration: impl Fn(DeviceId) -> Option<[f32; 6]>,
+        locked: bool,
     ) -> serde_json::Value {
         serde_json::json!({
             "tablets": self.tablets.iter().map(|t| serde_json::json!({
@@ -1174,6 +1176,7 @@ impl Tablets {
                     "type": format!("{:?}", tool.desc.tool_type).to_lowercase(),
                     "serial": format!("{:x}", tool.desc.hardware_serial),
                     "settings_path": tool.path,
+                    "position": (!locked).then_some([t.pos.x, t.pos.y]),
                     "pressure_curve": tool.applied.as_ref().map(|s| if tool.eraser {
                         s.eraser_pressure_curve.clone()
                     } else {
@@ -1485,13 +1488,117 @@ mod tests {
         let mut tablets = tablets();
         tablets.device_added(id, &info("pen"), pen(1));
         // Not the identity just asked for.
-        let state = tablets.introspect(|asked| (asked == id).then_some([0.5; 6]));
+        let state = tablets.introspect(|asked| (asked == id).then_some([0.5; 6]), false);
         assert_eq!(
             state["tablets"][0]["calibration"],
             serde_json::json!([0.5, 0.5, 0.5, 0.5, 0.5, 0.5])
         );
-        let state = tablets.introspect(|_| None);
+        let state = tablets.introspect(|_| None, false);
         assert!(state["tablets"][0]["calibration"].is_null());
+    }
+
+    fn vkms_monitor(connector: &str, x: i32) -> Monitor {
+        Monitor {
+            connector: connector.into(),
+            vendor: "Tuna Desktop".into(),
+            product: connector.into(),
+            serial: connector.into(),
+            width_mm: 0,
+            height_mm: 0,
+            rect: Rectangle::new((x, 0).into(), (1000, 800).into()),
+            transform: 0,
+            mode: (1000, 800),
+            builtin: false,
+        }
+    }
+
+    /// H-TABLET-CYCLE's sequence (`scripts/tuna-hotplug-stress`), without a
+    /// kernel: the setting each press stores comes back as a settings read.
+    #[test]
+    fn switch_monitor_cycles_the_pen_over_the_connected_monitors_across_hotplug() {
+        let id = test_ids().next().unwrap();
+        let [a, b, c] = [("A", 0), ("B", 1000), ("C", 2000)].map(|(n, x)| vkms_monitor(n, x));
+        let mut settings = Snapshot::default();
+        settings.styluses.insert(
+            stylus_settings_path(0, 0x056a, 0x0357),
+            StylusSettings {
+                secondary_button_action: ButtonAction::SwitchMonitor,
+                ..StylusSettings::default()
+            },
+        );
+        let mut tablets = tablets();
+        tablets.set_settings(settings.clone());
+        tablets.device_added(id, &info("pen"), pen(1));
+        let config = ToolConfig {
+            id: ToolId(0),
+            eraser_button: Some(false),
+            pressure_range: true,
+        };
+        let device = RecordDevice { id, touch: false };
+        let record = |event| ToolRecord {
+            device,
+            time: 1,
+            event,
+        };
+        // Where the state file says a pen a quarter in lands, and the output.
+        let landed = |tablets: &mut Tablets| {
+            tablets.tool_event(record(ToolRecordEvent::Axis(ToolSample {
+                norm: (0.25, 0.5),
+                delta: (0.0, 0.0),
+                axes: RawToolAxes::default(),
+            })));
+            let state = tablets.introspect(|_| None, false);
+            let tablet = &state["tablets"][0];
+            (
+                tablet["output"].as_str().map(str::to_owned),
+                tablet["tool"]["position"][0].as_f64().unwrap(),
+            )
+        };
+        let mut press = |tablets: &mut Tablets| {
+            let _ = tablets.take_events();
+            tablets.tool_event(record(ToolRecordEvent::Button {
+                button: crate::tablet::BTN_STYLUS2,
+                pressed: true,
+            }));
+            for event in tablets.take_events() {
+                if let TabletEvent::SetOutput { path, output } = event {
+                    settings.tablets.entry(path).or_default().output = Some(output.to_vec());
+                }
+            }
+            tablets.set_settings(settings.clone());
+            landed(tablets)
+        };
+        let on = |name: &str, x: f64| (Some(name.to_owned()), x);
+
+        tablets.set_monitors(vec![a.clone(), b.clone(), c.clone()]);
+        tablets.tool_event(proximity_in(id, TabletToolType::Pen, config));
+        assert_eq!(landed(&mut tablets), (None, 750.0));
+        for _ in 0..2 {
+            assert_eq!(press(&mut tablets), on("A", 250.0));
+            assert_eq!(press(&mut tablets), on("B", 1250.0));
+            assert_eq!(press(&mut tablets), on("C", 2250.0));
+            assert_eq!(press(&mut tablets), (None, 750.0));
+        }
+
+        // Its monitor unplugged, the tablet spans what is left and cycles it.
+        for _ in 0..3 {
+            press(&mut tablets);
+        }
+        tablets.set_monitors(vec![a.clone(), b.clone()]);
+        assert_eq!(landed(&mut tablets), (None, 500.0));
+        assert_eq!(press(&mut tablets), on("A", 250.0));
+        assert_eq!(press(&mut tablets), on("B", 1250.0));
+        assert_eq!(press(&mut tablets), (None, 500.0));
+
+        // Plugged back, it joins the cycle again.
+        tablets.set_monitors(vec![a, b, c]);
+        let lap: Vec<_> = (0..4).map(|_| press(&mut tablets).0).collect();
+        let lap: Vec<_> = lap.iter().map(Option::as_deref).collect();
+        assert_eq!(lap, [Some("A"), Some("B"), Some("C"), None]);
+
+        // Locked, the state file says nothing of where the pen is.
+        let locked = tablets.introspect(|_| None, true);
+        assert!(locked["tablets"][0]["tool"]["position"].is_null());
     }
 
     #[test]

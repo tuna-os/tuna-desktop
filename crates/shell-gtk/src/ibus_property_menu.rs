@@ -1,4 +1,6 @@
-//! IBus panel properties. Composition/candidate code remains in ibus_panel.
+//! IBus panel properties, and the engines of the IBus input sources
+//! (`input_sources`), over the panel's connection. Composition/candidate code
+//! remains in ibus_panel.
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use gtk4 as gtk;
@@ -7,14 +9,19 @@ use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use tuna_ibus::engines::{parse_engine, parse_engines, EngineDesc};
 use tuna_ibus::ibus_properties::{self as wire, Kind, Properties, Property, Token};
 use unicode_segmentation::UnicodeSegmentation;
+
+use crate::input_sources::Engines;
 
 const PANEL: &str = "org.freedesktop.IBus.Panel";
 const PANEL_PATH: &str = "/org/freedesktop/IBus/Panel";
 const IBUS: &str = "org.freedesktop.IBus";
 const IBUS_PATH: &str = "/org/freedesktop/IBus";
 const DIRECT_SENDER: &str = "org.freedesktop.DBus";
+/// ibusManager.js `_MAX_INPUT_SOURCE_ACTIVATION_TIME`, ms.
+const ACTIVATION_TIMEOUT: i32 = 4000;
 
 /// Held expected executable, matched to SO_PEERCRED on the actual bus socket.
 /// PATH is user environment: this is provenance, not a same-user sandbox.
@@ -103,6 +110,51 @@ fn admit_refresh_reply(current: bool, refresh: &Refresh, fail: impl FnOnce()) ->
     true
 }
 
+/// The latest `SetGlobalEngine`: a newer one supersedes it.
+#[derive(Default)]
+struct Activations {
+    wanted: Option<String>,
+    sent: u64,
+    settled: bool,
+}
+/// What to do about the reply to one `SetGlobalEngine`.
+#[derive(Debug, PartialEq, Eq)]
+enum Settled {
+    Done,
+    /// The engine did not start: use the pass-through one (`_setEngine`).
+    FallBack,
+    /// An older engine took effect after the wanted one: ask again.
+    Again(String),
+}
+impl Activations {
+    fn begin(&mut self, engine: &str) -> u64 {
+        self.wanted = Some(engine.to_owned());
+        self.sent += 1;
+        self.settled = false;
+        self.sent
+    }
+    fn reply(&mut self, id: u64, ok: bool) -> Settled {
+        if id != self.sent {
+            // IBus cancels the older call when both are for one input
+            // context; the focus can move between them.
+            return match &self.wanted {
+                Some(wanted) if ok && self.settled => Settled::Again(wanted.clone()),
+                _ => Settled::Done,
+            };
+        }
+        self.settled = true;
+        if ok || self.wanted.as_deref() == Some(crate::input_sources::XKB_ENGINE) {
+            Settled::Done
+        } else {
+            Settled::FallBack
+        }
+    }
+}
+
+/// Told IBus's answer about every engine asked for ([`Engines`]), or `None`
+/// once IBus went away.
+type EnginesChanged = Rc<dyn Fn(Option<Engines>)>;
+
 pub struct PropertyMenu {
     pub button: gtk::MenuButton,
     popover: gtk::Popover,
@@ -125,6 +177,12 @@ pub struct PropertyMenu {
     locked: Rc<dyn Fn() -> bool>,
     was_locked: Cell<bool>,
     unavailable: RefCell<Option<Rc<dyn Fn()>>>,
+    engines_changed: RefCell<Option<EnginesChanged>>,
+    /// The engines the input sources name.
+    engine_ids: RefCell<Vec<String>>,
+    engines_query: Cell<u64>,
+    engines_known: Cell<bool>,
+    activations: RefCell<Activations>,
 }
 impl PropertyMenu {
     pub fn new(locked: Rc<dyn Fn() -> bool>) -> Rc<Self> {
@@ -160,10 +218,177 @@ impl PropertyMenu {
             locked,
             was_locked: Cell::new(false),
             unavailable: RefCell::default(),
+            engines_changed: RefCell::default(),
+            engine_ids: RefCell::default(),
+            engines_query: Cell::new(0),
+            engines_known: Cell::new(false),
+            activations: RefCell::default(),
         })
     }
     pub fn set_unavailable(&self, callback: Rc<dyn Fn()>) {
         self.unavailable.replace(Some(callback));
+    }
+    pub fn set_engines_changed(&self, callback: EnginesChanged) {
+        self.engines_changed.replace(Some(callback));
+    }
+    fn tell_engines(&self, engines: Option<Engines>) {
+        let known = engines.is_some();
+        // Gone is news only after an answer.
+        if !self.engines_known.replace(known) && !known {
+            return;
+        }
+        let callback = self.engines_changed.borrow().clone();
+        if let Some(callback) = callback {
+            callback(engines);
+        }
+    }
+    /// Ask IBus about the engines `ids`, now and whenever its owner changes.
+    pub fn find_engines(self: &Rc<Self>, ids: Vec<String>) {
+        self.engine_ids.replace(ids);
+        self.query_engines();
+    }
+    fn query_engines(self: &Rc<Self>) {
+        // Also retires the reply to an older question.
+        let query = self.engines_query.get().wrapping_add(1);
+        self.engines_query.set(query);
+        let ids = self.engine_ids.borrow().clone();
+        if ids.is_empty() {
+            return;
+        }
+        let parameters = (ids.clone(),).to_variant();
+        let weak = Rc::downgrade(self);
+        self.call_ibus(
+            IBUS,
+            "GetEnginesByNames",
+            &parameters,
+            "(av)",
+            -1,
+            move |reply| {
+                let Some(menu) = weak.upgrade() else { return };
+                if menu.engines_query.get() != query {
+                    return;
+                }
+                let Some(found) = reply
+                    .map_err(|error| eprintln!("tuna-shell-gtk: IBus engines: {error}"))
+                    .ok()
+                    .and_then(|v| parse_engines(&v.child_value(0)))
+                else {
+                    return;
+                };
+                let answer = answers(&ids, found);
+                if answer.values().all(Option::is_some) {
+                    menu.tell_engines(Some(answer));
+                } else {
+                    menu.query_registered_engines(query, answer);
+                }
+            },
+        );
+    }
+    /// `GetEnginesByNames` reads the installed components only (ibusimpl.c
+    /// `engine_table`). An engine a running program registered
+    /// (`RegisterComponent`) is in `ActiveEngines`, and `SetGlobalEngine`
+    /// takes it too.
+    fn query_registered_engines(self: &Rc<Self>, query: u64, mut answer: Engines) {
+        let weak = Rc::downgrade(self);
+        self.call_ibus(
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            &(IBUS, "ActiveEngines").to_variant(),
+            "(v)",
+            -1,
+            move |reply| {
+                let Some(menu) = weak.upgrade() else { return };
+                if menu.engines_query.get() != query {
+                    return;
+                }
+                let found = reply
+                    .ok()
+                    .and_then(|v| v.child_value(0).as_variant())
+                    .and_then(|v| parse_engines(&v));
+                match found {
+                    Some(found) => {
+                        for engine in found {
+                            if let Some(missing @ None) = answer.get_mut(&engine.name) {
+                                *missing = Some(engine);
+                            }
+                        }
+                    }
+                    // Not told is not unknown.
+                    None => answer.retain(|_, engine| engine.is_some()),
+                }
+                menu.tell_engines(Some(answer));
+            },
+        );
+    }
+    /// Make `engine` IBus's global engine. Nothing while IBus is away: the
+    /// input sources ask again once it answers about their engines.
+    pub fn set_engine(self: &Rc<Self>, engine: &str) {
+        let id = self.activations.borrow_mut().begin(engine);
+        let name = engine.to_owned();
+        let weak = Rc::downgrade(self);
+        self.call_ibus(
+            IBUS,
+            "SetGlobalEngine",
+            &(engine,).to_variant(),
+            "()",
+            ACTIVATION_TIMEOUT,
+            move |reply| {
+                let Some(menu) = weak.upgrade() else { return };
+                let latest = menu.activations.borrow().sent == id;
+                if let Some(error) = reply.as_ref().err().filter(|_| latest) {
+                    eprintln!("tuna-shell-gtk: IBus engine {name}: {error}");
+                }
+                let settled = menu.activations.borrow_mut().reply(id, reply.is_ok());
+                match settled {
+                    Settled::Done => {}
+                    Settled::FallBack => menu.set_engine(crate::input_sources::XKB_ENGINE),
+                    Settled::Again(wanted) => menu.set_engine(&wanted),
+                }
+            },
+        );
+    }
+    /// Call IBus's resolved owner, never the well-known name, and hand on
+    /// the reply only while that owner and this connection are current.
+    fn call_ibus(
+        self: &Rc<Self>,
+        interface: &str,
+        method: &str,
+        parameters: &glib::Variant,
+        reply_type: &str,
+        timeout: i32,
+        done: impl FnOnce(Result<glib::Variant, glib::Error>) + 'static,
+    ) {
+        let conn = self.conn.borrow().clone();
+        let owner = self.owner.borrow().clone();
+        let (Some(conn), Some(owner)) = (conn, owner) else {
+            return;
+        };
+        let generation = self.generation.get();
+        let epoch = self.owner_epoch.get();
+        if !self.current(&conn, generation) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let (c, destination) = (conn.clone(), owner.clone());
+        conn.call(
+            Some(&destination),
+            IBUS_PATH,
+            interface,
+            method,
+            Some(parameters),
+            glib::VariantTy::new(reply_type).ok(),
+            gio::DBusCallFlags::NONE,
+            timeout,
+            gio::Cancellable::NONE,
+            move |reply| {
+                let current = weak
+                    .upgrade()
+                    .is_some_and(|menu| menu.owner_current(&c, generation, epoch, &owner));
+                if current {
+                    done(reply);
+                }
+            },
+        );
     }
     fn hide_candidates(&self) {
         if let Some(callback) = self.unavailable.borrow().as_ref() {
@@ -190,6 +415,7 @@ impl PropertyMenu {
         self.conn.replace(None);
         self.popover.popdown();
         self.render();
+        self.tell_engines(None);
     }
     pub fn connect(self: &Rc<Self>, conn: &gio::DBusConnection) {
         self.reset();
@@ -281,6 +507,7 @@ impl PropertyMenu {
         self.owner_epoch.set(next);
         self.retire_query();
         self.render();
+        self.tell_engines(None);
         true
     }
     fn resolve_owner(
@@ -346,6 +573,7 @@ impl PropertyMenu {
                     },
                 );
                 menu.engine_watch.replace(Some(sub));
+                menu.query_engines();
                 if expected.is_some() && !(menu.locked)() {
                     menu.refresh(&c);
                 } else {
@@ -926,29 +1154,17 @@ fn panel_owner_changed(model: &mut Properties, ours: bool) {
     }
 }
 fn engine_name(value: &glib::Variant) -> Option<String> {
-    if value.size() > wire::MAX_BYTES {
-        return None;
+    parse_engine(value).map(|engine| engine.name)
+}
+/// The description of each of `ids` among the engines `found`.
+fn answers(ids: &[String], found: Vec<EngineDesc>) -> Engines {
+    let mut answers: Engines = ids.iter().map(|id| (id.clone(), None)).collect();
+    for engine in found {
+        if let Some(answer) = answers.get_mut(&engine.name) {
+            *answer = Some(engine);
+        }
     }
-    if !value.is_type(glib::VariantTy::VARIANT) {
-        return None;
-    }
-    let value = value.as_variant()?;
-    // ibusenginedesc.c: base fields through setup, then explicit versioned
-    // additions (layout variant/options together, version, domain, icon key).
-    let count = value.n_children();
-    if !matches!(count, 14 | 16..=19)
-        || !value.type_().as_str().starts_with("(sa{sv}")
-        || value.child_value(0).str() != Some("IBusEngineDesc")
-        || value.child_value(1).type_().as_str() != "a{sv}"
-        || value.child_value(10).get::<u32>().is_none()
-        || (2..count)
-            .filter(|i| *i != 10)
-            .any(|i| value.child_value(i).str().is_none())
-    {
-        return None;
-    }
-    let name = value.child_value(2).str()?.to_owned();
-    (!name.is_empty() && name.len() <= wire::MAX_TEXT).then_some(name)
+    answers
 }
 
 fn same_owner(
@@ -1103,6 +1319,186 @@ mod tests {
         assert!(!peer.live());
         assert!(!trusted_sender(Some(&peer), Some(DIRECT_SENDER)));
     }
+    #[test]
+    fn a_newer_engine_supersedes_an_older_reply_and_failure_falls_back() {
+        let xkb = crate::input_sources::XKB_ENGINE;
+        let mut a = Activations::default();
+        let (first, second) = (a.begin("x"), a.begin("y"));
+        // The older call was cancelled, or finished before the newer one.
+        assert_eq!(a.reply(first, false), Settled::Done);
+        assert_eq!(a.reply(second, true), Settled::Done);
+        // The older one took effect last.
+        assert_eq!(a.reply(first, true), Settled::Again("y".into()));
+        let third = a.begin("x");
+        assert_eq!(a.reply(third, false), Settled::FallBack);
+        // Nothing to fall back to: no endless retry.
+        let fallback = a.begin(xkb);
+        assert_eq!(a.reply(fallback, false), Settled::Done);
+    }
+
+    fn engine_desc(name: &str) -> glib::Variant {
+        glib::Variant::from_variant(&glib::Variant::tuple_from_iter([
+            "IBusEngineDesc".to_variant(),
+            glib::VariantDict::new(None).end(),
+            name.to_variant(),
+            format!("Engine {name}").to_variant(),
+            "desc".to_variant(),
+            "zh".to_variant(),
+            "MIT".to_variant(),
+            "author".to_variant(),
+            "".to_variant(),
+            "us".to_variant(),
+            0u32.to_variant(),
+            "".to_variant(),
+            "".to_variant(),
+            "".to_variant(),
+        ]))
+    }
+
+    /// Run the main loop until `done`, five seconds at most.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < end, "timed out: {what}");
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Discovery and activation over a real D-Bus connection: this process
+    /// also plays the IBus bus. Needs a display, and a PATH whose
+    /// `ibus-daemon` is this test executable (the peer check).
+    #[test]
+    fn engines_are_found_and_set_over_the_panels_connection() {
+        if std::env::var_os("TUNA_IBUS_ENGINES_TEST_DISPLAY").is_none() {
+            return;
+        }
+        gtk::init().expect("GTK display");
+        let dir = tempfile::tempdir().unwrap();
+        let server = gio::DBusServer::new_sync(
+            &format!("unix:dir={}", dir.path().display()),
+            gio::DBusServerFlags::NONE,
+            &gio::dbus_generate_guid(),
+            None,
+            gio::Cancellable::NONE,
+        )
+        .unwrap();
+        // The engines SetGlobalEngine was asked for; "broken" fails.
+        let set = Rc::new(RefCell::new(Vec::<String>::new()));
+        let bus = Rc::new(RefCell::new(None::<gio::DBusConnection>));
+        let (calls, kept) = (set.clone(), bus.clone());
+        server.connect_new_connection(move |_, conn| {
+            let xml = r#"<node>
+              <interface name="org.freedesktop.DBus">
+                <method name="Hello"><arg type="s" direction="out"/></method>
+                <method name="AddMatch"><arg type="s" direction="in"/></method>
+                <method name="RemoveMatch"><arg type="s" direction="in"/></method>
+                <method name="GetNameOwner"><arg type="s" direction="in"/>
+                  <arg type="s" direction="out"/></method>
+              </interface>
+              <interface name="org.freedesktop.IBus">
+                <method name="GetEnginesByNames"><arg type="as" direction="in"/>
+                  <arg type="av" direction="out"/></method>
+                <method name="SetGlobalEngine"><arg type="s" direction="in"/></method>
+                <property name="ActiveEngines" type="av" access="read"/>
+              </interface></node>"#;
+            let node = gio::DBusNodeInfo::for_xml(xml).unwrap();
+            let list = |names: &[&str]| {
+                glib::Variant::array_from_iter_with_type(
+                    glib::VariantTy::VARIANT,
+                    names.iter().map(|name| engine_desc(name)),
+                )
+            };
+            for (path, name) in [("/org/freedesktop/DBus", DIRECT_SENDER), (IBUS_PATH, IBUS)] {
+                let calls = calls.clone();
+                conn.register_object(path, &node.lookup_interface(name).unwrap())
+                    .method_call(move |_, _, _, _, method, params, invocation| match method {
+                        "Hello" => invocation.return_value(Some(&(":1.2",).to_variant())),
+                        "GetNameOwner" => invocation.return_value(Some(&(":1.1",).to_variant())),
+                        "GetEnginesByNames" => invocation.return_value(Some(
+                            &glib::Variant::tuple_from_iter([list(&["installed"])]),
+                        )),
+                        "SetGlobalEngine" => {
+                            let (engine,) = params.get::<(String,)>().unwrap();
+                            let broken = engine == "broken";
+                            calls.borrow_mut().push(engine);
+                            if broken {
+                                invocation.return_dbus_error("org.tuna.Broken", "no engine");
+                            } else {
+                                invocation.return_value(None);
+                            }
+                        }
+                        _ => invocation.return_value(None),
+                    })
+                    .property(move |_, _, _, _, _| list(&["registered", "unasked"]))
+                    .build()
+                    .unwrap();
+            }
+            kept.replace(Some(conn.clone()));
+            true
+        });
+        server.start();
+        let conn = Rc::new(RefCell::new(None));
+        let slot = conn.clone();
+        gio::DBusConnection::for_address(
+            &server.client_address(),
+            gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+            None,
+            gio::Cancellable::NONE,
+            move |result| {
+                slot.replace(Some(result.unwrap()));
+            },
+        );
+        until("connection", || conn.borrow().is_some());
+        let conn = conn.take().unwrap();
+        let menu = PropertyMenu::new(Rc::new(|| false));
+        let news = Rc::new(RefCell::new(Vec::new()));
+        let heard = news.clone();
+        menu.set_engines_changed(Rc::new(move |engines| heard.borrow_mut().push(engines)));
+        // Asked before IBus is there: answered once its owner is known.
+        menu.find_engines(vec!["installed".into(), "registered".into(), "gone".into()]);
+        menu.set_engine("early");
+        menu.connect(&conn);
+        assert!(
+            menu.conn.borrow().is_some(),
+            "PATH's ibus-daemon is not this test"
+        );
+        until("engines", || !news.borrow().is_empty());
+        let engines = news.borrow_mut().remove(0).unwrap();
+        assert_eq!(engines.len(), 3);
+        assert!(engines["gone"].is_none());
+        for name in ["installed", "registered"] {
+            let engine = engines[name].as_ref().unwrap();
+            assert_eq!(engine.display_name(), format!("Engine {name}"));
+        }
+        menu.set_engine("installed");
+        menu.set_engine("broken");
+        until("fallback", || set.borrow().len() == 3);
+        assert_eq!(
+            *set.borrow(),
+            ["installed", "broken", crate::input_sources::XKB_ENGINE]
+        );
+        // A new owner: gone, then asked again without being told to.
+        let signal = gio::DBusMessage::new_signal(
+            "/org/freedesktop/DBus",
+            DIRECT_SENDER,
+            "NameOwnerChanged",
+        );
+        signal.set_sender(Some(DIRECT_SENDER));
+        signal.set_body(&(IBUS, ":1.1", ":1.1").to_variant());
+        let server_side = bus.borrow().clone().unwrap();
+        server_side
+            .send_message(&signal, gio::DBusSendMessageFlags::NONE)
+            .unwrap();
+        until("news of the new owner", || news.borrow().len() == 2);
+        assert!(news.borrow()[0].is_none() && news.borrow()[1].is_some());
+        menu.reset();
+        assert!(news.borrow()[2].is_none());
+        menu.set_engine("late");
+        assert_eq!(set.borrow().len(), 3);
+    }
+
     #[test]
     fn engine_description_requires_tagged_typed_base_and_bound_name() {
         let value = |name: &str| {

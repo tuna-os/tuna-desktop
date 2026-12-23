@@ -28,6 +28,11 @@ SANDBOX_CLIENT = "/usr/libexec/tuna-vm-sandbox-client"
 BOUNDARY = "/usr/libexec/tuna-vm-service-boundary"
 DESKTOP_GATES = "/usr/libexec/tuna-vm-desktop-gates"
 SANDBOX_APP = "org.tuna.VmSandbox"
+# V-INTROSPECT-TRANSIENT: the app whose exported window parents SANDBOX_APP's
+# dialog, and the root-owned file its xdg-foreign handle is printed to.
+SANDBOX_HOST = "org.tuna.VmSandboxHost"
+SANDBOX_HANDLE = pathlib.Path("/run/tuna-vm-sandbox-handle")
+FOREIGN_HANDLE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 FLATPAK_REPO = "/usr/share/tuna-vm/flatpak-repo"
 SHORTCUTS_CLIENT = "/usr/libexec/tuna-vm-shortcuts-client"
 # The app IDs the portal must derive: from the native caller's systemd unit
@@ -669,9 +674,54 @@ def flatpak_install(app):
     return {"installed": app, "metadata": info.splitlines()[:12]}
 
 
-def flatpak(action):
+def sandbox_clients():
+    """The session user's running sandbox clients, by the window each maps."""
+    rows = []
+    for proc in pathlib.Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            if proc.stat().st_uid != OWNER.pw_uid:
+                continue
+            if pathlib.Path(os.readlink(proc / "exe")).name != "tuna-vm-sandbox-client":
+                continue
+            mode = (proc / "cmdline").read_bytes().split(b"\0")[2:3]
+            rows.append({"pid": int(proc.name), "flatpak_info": (proc / "root/.flatpak-info").exists(),
+                         "role": {b"export": "host", b"dialog": "dialog"}.get(mode[0] if mode else b"",
+                                                                              "standalone")})
+        except (FileNotFoundError, PermissionError, ProcessLookupError, OSError):
+            continue
+    return rows
+
+
+def flatpak(action, *args):
     if action == "install":
         return flatpak_install(SANDBOX_APP)
+    if action == "host-install":
+        return flatpak_install(SANDBOX_HOST)
+    if action == "host":
+        SANDBOX_HANDLE.unlink(missing_ok=True)
+        with SANDBOX_HANDLE.open("w") as stream:
+            return {"launcher": spawn_user("flatpak", "run", SANDBOX_HOST, SANDBOX_HOST, "export", stdout=stream)}
+    if action == "host-handle":
+        text = SANDBOX_HANDLE.read_text()
+        handle = text.strip()
+        if text.endswith("\n") and not FOREIGN_HANDLE.fullmatch(handle):
+            raise RuntimeError(f"unexpected xdg-foreign handle {handle[:80]!r}")
+        return {"handle": handle if text.endswith("\n") else None}
+    if action == "dialog":
+        (handle,) = args
+        if not FOREIGN_HANDLE.fullmatch(handle):
+            raise ValueError("invalid xdg-foreign handle")
+        return {"launcher": spawn_user("flatpak", "run", SANDBOX_APP, SANDBOX_APP, "dialog", handle)}
+    if action in ("stop-host", "stop-dialog", "stop-standalone"):
+        role = action.removeprefix("stop-")
+        stopped = [row["pid"] for row in sandbox_clients() if row["role"] == role]
+        for pid in stopped:
+            os.kill(pid, signal.SIGTERM)
+        if not stopped:
+            raise RuntimeError(f"no {role} sandbox client is running")
+        return {"stopped": stopped}
     if action in ("sandboxed", "forged"):
         command = (["flatpak", "run", SANDBOX_APP, SANDBOX_APP] if action == "sandboxed"
                    else [SANDBOX_CLIENT, SANDBOX_APP])
@@ -682,20 +732,7 @@ def flatpak(action):
                                  capture_output=True, timeout=10).returncode
         return {"pkill": stopped}
     if action == "processes":
-        rows = []
-        for proc in pathlib.Path("/proc").iterdir():
-            if not proc.name.isdigit():
-                continue
-            try:
-                if proc.stat().st_uid != OWNER.pw_uid:
-                    continue
-                if pathlib.Path(os.readlink(proc / "exe")).name != "tuna-vm-sandbox-client":
-                    continue
-                info = (proc / "root/.flatpak-info")
-                rows.append({"pid": int(proc.name), "flatpak_info": info.exists()})
-            except (FileNotFoundError, PermissionError, ProcessLookupError, OSError):
-                continue
-        return {"clients": rows}
+        return {"clients": sandbox_clients()}
     raise ValueError("unknown flatpak action")
 
 
@@ -746,10 +783,32 @@ def background_state():
     return {"raw": text[:2000], "apps": {k: int(v) for k, v in apps.items()}}
 
 
-def service_boundary():
+def bus_error(dest, path, method):
+    """The D-Bus error name the session user's gdbus gets, None when answered."""
+    done = as_user("gdbus", "call", "--session", "--dest", dest, "--object-path", path, "--method", method,
+                   check=False, timeout=30)
+    if done.returncode == 0:
+        return None
+    name = re.search(r"GDBus\.Error:([\w.]+):", done.stderr)
+    return name.group(1) if name else f"no D-Bus error: {done.stderr.strip()[:200]}"
+
+
+def introspect_refusals():
+    """V-INTROSPECT-TRANSIENT: what the portal backend answers, and what the
+    same user's ordinary gdbus gets from Introspect under both its names."""
+    return {"portal": bus_error("org.freedesktop.impl.portal.desktop.gnome", "/org/freedesktop/portal/desktop",
+                                "org.freedesktop.impl.portal.Background.GetAppState"),
+            "direct": {f"{dest} {method}": bus_error(dest, "/org/gnome/Shell/Introspect",
+                                                     f"org.gnome.Shell.Introspect.{method}")
+                       for dest in ("org.gnome.Shell", "org.gnome.Shell.Introspect")
+                       for method in ("GetRunningApplications", "GetWindows")}}
+
+
+def service_boundary(*mode):
     """V-SERVICE-BOUNDARY: the session user's ordinary app (not the compositor,
-    not a portal) tries typed bootstrap, capture and forged provider names."""
-    done = as_user(BOUNDARY, timeout=90)
+    not a portal) tries typed bootstrap, capture, remote input, the connection
+    bounds and forged provider names; in `locked` mode only the denied calls."""
+    done = as_user(BOUNDARY, *mode, timeout=90)
     return json.loads(done.stdout)
 
 
@@ -926,6 +985,8 @@ def main():
         result = x11_state()
     elif action.startswith("app-picker-"):
         result = picker(action.removeprefix("app-picker-"), sys.argv[2], sys.argv[3])
+    elif action == "app-introspect-refusals":
+        result = introspect_refusals()
     elif action.startswith("app-introspect-"):
         result = introspect(action.removeprefix("app-introspect-"), sys.argv[2])
     elif action.startswith("app-scale-"):
@@ -945,13 +1006,15 @@ def main():
     elif action == "app-monitors-xml":
         result = monitors_xml(sys.argv[2])
     elif action.startswith("app-flatpak-"):
-        result = flatpak(action.removeprefix("app-flatpak-"))
+        result = flatpak(action.removeprefix("app-flatpak-"), *sys.argv[2:])
     elif action.startswith("app-drm-"):
         result = drm(action.removeprefix("app-drm-"))
     elif action.startswith("app-shortcuts-"):
         result = shortcuts(action.removeprefix("app-shortcuts-"), *sys.argv[2:])
     elif action == "app-service-boundary":
         result = service_boundary()
+    elif action == "app-service-boundary-locked":
+        result = service_boundary("locked")
     elif action == "app-background":
         result = background_state()
     elif action == "app-display":

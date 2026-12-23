@@ -14,6 +14,7 @@
 - proof:G-INPUT-SOURCE-MRU
 - proof:G-INPUT-PER-WINDOW
 - proof:G-INPUT-SOURCE-SYNC
+- proof:G-INPUT-SOURCE-IBUS
 - proof:G-INPUT-PANEL
 - proof:G-NUMLOCK
 - cargo:mru_seeds_from_settings_then_follows_activations_like_gnome
@@ -29,6 +30,18 @@
 - cargo:input_source_changes_reach_only_minor96_ahead_of_later_results
 - cargo:an_input_source_change_counts_only_with_no_command_outstanding
 - cargo:usable_sources_are_the_keymaps_xkb_layouts
+- cargo:engine_descriptions_decode_in_libibus_field_order
+- cargo:malformed_engine_descriptions_are_left_out
+- cargo:engine_names_and_layouts_follow_keyboard_js
+- cargo:source_positions_map_to_xkb_layouts_and_back
+- cargo:an_ibus_source_joins_switching_and_sets_the_engine
+- cargo:an_engine_without_a_layout_shows_the_layout_it_types_with
+- cargo:a_saved_ibus_entry_survives_until_ibus_answers
+- cargo:an_engine_ibus_does_not_know_is_left_out
+- cargo:xkb_only_sources_leave_the_ibus_engine_alone
+- cargo:per_window_restores_an_ibus_source
+- cargo:an_ibus_source_shows_its_engines_names
+- cargo:a_newer_engine_supersedes_an_older_reply_and_failure_falls_back
 - cargo:names_come_from_xkeyboard_config_rules
 - cargo:keymap_reload_keeps_num_lock_and_the_active_layout
 - cargo:restore_and_save_follow_mutter
@@ -57,5 +70,7 @@ With real keys against the real gsd-media-keys, the GTK proof also makes GNOME S
 `xkb-model` reaches the compositor's keymap through `InputSettings.xkb_model` (wire 0.65; a refused model falls back to the default).
 The panel's keyboard indicator follows GNOME's `InputSourceIndicator` (`crates/shell-gtk/src/input_sources.rs`): the current source's short name in a panel button between accessibility and the system menu, hidden with fewer than two sources;
 its menu lists the sources by xkeyboard-config name (GNOME's subscripted short names when two share one), with Show Keyboard Layout and Keyboard Settings (G-INPUT-PANEL).
-Open: IBus sources take no part in switching (the keymap holds XKB sources and the shell drives no IBus engine).
+IBus sources take part in all of this once IBus describes their engines (`GetEnginesByNames`, then `ActiveEngines` for engines a running program registered); unknown engines, and all of them while IBus is away, are left out, and `mru-sources` is not saved until IBus has answered.
+Choosing one makes it IBus's global engine and uses the XKB source with the engine's layout, else the first; choosing an XKB source sets `xkb:us::eng`; the lock screen's position switch skips IBus sources, and an XKB-only session leaves IBus's engine alone (G-INPUT-SOURCE-IBUS).
+Open: GNOME drops the IBus sources while a password field has the focus (keyboard.js `_ibusSetContentType`); here the engine itself must pass a password's keys through.
 The custom-shortcut gates make GNOME Settings' writes, not clicks in its window, and run nested with the host distribution's gsd-media-keys: the journey through the Settings window on the shipped session, across a login, is not yet exercised ([#346](https://github.com/tuna-os/tuna-desktop/issues/346))

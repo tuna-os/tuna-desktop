@@ -75,6 +75,81 @@ this runbook is posted on #1049 and a dated table is added under
 6. **Post** the row and the `DIR` contents (record.json, step logs) as a
    comment on #1049. Do not edit the artifacts.
 
+## GPU reset recovery (amdgpu)
+
+An optional, attended run for
+[#2295](https://github.com/tuna-os/tuna-desktop/issues/2295): does the session
+survive a real GPU reset? It is the evidence that ledger row
+[P-SY-18](parity/P-SY-18.md) lacks. A virtual GPU does not count, and neither
+does the proof that injects a reset status (`D-GPU-RESET`): no GL call fails
+in either.
+
+1. Save all work. Use a machine whose session, and at worst whose uptime, may
+   be lost.
+2. Have ssh access to it, with root, from a second machine. The recorder runs
+   there, so it outlives the session.
+3. Log into the installed Tuna Desktop session on the physical seat.
+4. From that session, record the machine:
+
+   ```sh
+   scripts/tuna-hw-qualify init DIR
+   ```
+
+   `record.json` lists each card and its driver; note the `amdgpu` card that
+   drives the display (`cardN`), and the session user's `id -u`.
+5. Open at least two native Wayland windows and one X11 window, with content
+   you will recognise.
+6. **Unlocked reset**, as root over ssh:
+
+   ```sh
+   scripts/tuna-hw-qualify gpu-reset DIR --state unlocked --card cardN --uid UID --yes
+   ```
+
+   It triggers one reset, waits up to 30 s for the recovery line and a few
+   seconds more for a second one, and saves the compositor and kernel logs.
+7. Look at the screen before you touch anything: are all the windows there?
+   Then use each one: does it draw again? Record it, naming every surface that
+   stayed blank until its next change:
+
+   ```sh
+   scripts/tuna-hw-qualify gpu-reset DIR --state unlocked --observed pass --note "..."
+   ```
+
+   X11 windows, cursors, drag icons and non-reactive popups are the surfaces
+   P-SY-18 already expects to stay blank until they change. List them too.
+8. Lock the session with Super+L and wait for the lock screen.
+9. **Locked reset**, as root over ssh, while you watch the screen:
+
+   ```sh
+   scripts/tuna-hw-qualify gpu-reset DIR --state locked --card cardN --uid UID --yes
+   ```
+10. Check that the lock screen stays up and that no window content is seen at
+    any moment. Unlock, check the windows as in step 7, and record it with
+    `--state locked --observed pass|fail --note "..."`.
+11. Check that `kernel` and `mesa` are filled in for both steps in
+    `record.json`; the recorder says so when it could not read the Mesa
+    version. Fill in only that by hand.
+12. Attach `DIR` to #2295, failures included. `report` needs the other steps
+    of the runbook above, so it is not required here.
+
+It is a **fail** when any of these happens:
+
+- there is no recovery line, or more than one, for one reset;
+- the compositor panics, exits or is restarted (its PID changes);
+- a window is gone, or stays blank after it has drawn new content;
+- the session unlocks, the lock screen does not come back, or any window
+  content shows while it is locked.
+
+The recorder decides the first two. The others are yours: until you record an
+observation, `report` shows the step as `unobserved`, not as a pass. A step is
+recorded once; for another attempt, `init` a new directory and keep the old
+one. If the machine hangs, the step stays recorded as a fail.
+
+The recorder refuses, and resets nothing, without `--yes`, without root, on a
+card whose driver is not `amdgpu`, when
+`/sys/kernel/debug/dri/N/amdgpu_gpu_recover` does not exist, or when the user
+does not have exactly one running compositor. No other subcommand resets a GPU.
+
 ## Record format
 
 `record.json` has `schema: "tuna-hw-qualification/1"`, `environment` (above)
@@ -87,6 +162,12 @@ every metric both perf steps reported (below 1 means Tuna used less). This is
 the row format the adoption tracker's
 [#652](https://github.com/tuna-os/tuna-desktop/issues/652) support matrix
 should adopt; it is defined here until that matrix has a schema.
+
+The optional steps `gpu-reset-unlocked` and `gpu-reset-locked` hold the
+recorder's `result` and `reason`, `recovery_count`, `recoveries` (each line's
+`status` and `robust`), `pid_before`, `pids_after`, `kernel`, `mesa`, `notes`
+and the operator's `observation` (`result` and `note`, or null). A record
+without them is complete.
 
 A ratio from one machine is one data point: state the run count and do not
 generalise to other GPUs.

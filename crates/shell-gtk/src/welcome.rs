@@ -26,8 +26,6 @@ pub const KEY: &str = "welcome-dialog-last-shown-version";
 pub const LAST_TOUR_CHANGE: &str = "40.beta";
 /// gnome-tour's desktop entry, as `WelcomeDialog._init` looks it up.
 pub const TOUR_DESKTOP_ID: &str = "org.gnome.Tour.desktop";
-/// Layer-shell namespace of the dialog's surface.
-pub const NAMESPACE: &str = "tuna-welcome";
 /// Dialog description (`_buildLayout`).
 pub const DESCRIPTION: &str = "If you want to learn your way around, check out the tour";
 /// The dialog's image is 300 px square (`.welcome-dialog-image`).
@@ -187,7 +185,7 @@ impl WelcomeDialog {
         window.add_css_class("tuna-end-session");
         window.init_layer_shell();
         window.set_layer(Layer::Overlay);
-        window.set_namespace(Some(NAMESPACE));
+        window.set_namespace(Some(tuna_shell_control::WELCOME_NAMESPACE));
         for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
             window.set_anchor(edge, true);
         }

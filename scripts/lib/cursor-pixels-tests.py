@@ -97,5 +97,15 @@ class FractionalScaleStateTests(unittest.TestCase):
                     self.assertFalse(self.accepted(label, **changes))
 
 
+class CoveredCloseDialogTests(unittest.TestCase):
+    def test_the_covering_window_is_plain(self):
+        # The proof samples the cover's own colour, which the test window's
+        # list would paint over (#2600).
+        proof_text = (Path(__file__).resolve().parents[1] / "tuna-gtk-shell-proof").read_text()
+        body = proof_text.split("\nclose_dialog_covered() {\n", 1)[1].split("\n}\n", 1)[0]
+        start = next(line for line in body.splitlines() if "tuna-test-window.py" in line)
+        self.assertIn("TUNA_TEST_SOLID_BACKGROUND=1 ", start)
+
+
 if __name__ == "__main__":
     unittest.main()

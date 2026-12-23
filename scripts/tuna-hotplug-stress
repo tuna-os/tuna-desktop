@@ -45,6 +45,12 @@ back. After every step it gates on the compositor state
              Session.Closed and the portal session's Closed arrive, the
              PipeWire node goes, nothing renders B again, and a new cast
              of A streams (meta-stream-monitor.c on_monitors_changed)
+  H-TABLET-CYCLE  the stylus switch-monitor action of an emulated external
+             tablet (uinput, ADR 0008) maps it to A, B, C, then the span of
+             them all, and round again, the pen landing where each mapping
+             puts it; with its output C unplugged it spans and cycles A and
+             B, and C replugged is in the cycle again (Mutter's
+             meta-tablet-action-mapper.c cycle_logical_monitors)
 --heaptrack records the allocation backtraces of the compositor and the
 shell (heaptrack-<name>-<pid>.zst, for heaptrack_print); the profiler's own
 memory then counts in H-GROWTH, so it is a diagnostic run.
@@ -67,6 +73,7 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 from tuna_process_metrics import largest_rises, metrics, save_smaps, tree_rollup  # noqa: E402
+from tuna_tablet_cycle import check_cycle, landing  # noqa: E402
 
 CONFIGFS = Path("/sys/kernel/config/vkms")
 INSTANCE = "tuna-hotplug"
@@ -77,6 +84,11 @@ PAM_WRAPPER = Path("/usr/lib/x86_64-linux-gnu/libpam_wrapper.so")
 PAM_MATRIX = Path("/usr/lib/x86_64-linux-gnu/pam_wrapper/pam_matrix.so")
 # Lowercase letters: typed on the uinput keyboard one key each.
 UNLOCK_PASSWORD = "tunahotplug"
+# H-TABLET-CYCLE's tablet and pen (scripts/lib/tuna-uinput-tablet.py) where
+# GNOME keeps their settings.
+TABLET_NAME = "Wacom Intuos Pro M"
+TABLET_PATH = "/org/gnome/desktop/peripherals/tablets/056a:0357/"
+STYLUS_PATH = "/org/gnome/desktop/peripherals/stylus/2f4a1c3/"
 SYSTEM_BUS_CONF = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
@@ -272,6 +284,15 @@ def run(args):
     os.chmod(private, 0o700)
     config = out / "config"
     config.mkdir()
+    # GNOME 51's tablet schemas, and the pen's upper button set to
+    # switch-monitor as GNOME Settings stores it.
+    schemas = out / "schemas"
+    schemas.mkdir()
+    shutil.copy(ROOT / "tests/settings/gnome51-peripherals-tablet.gschema.xml", schemas)
+    subprocess.run(["glib-compile-schemas", "--strict", str(schemas)], check=True)
+    keyfile = config / "glib-2.0/settings/keyfile"
+    keyfile.parent.mkdir(parents=True)
+    keyfile.write_text(f"[{STYLUS_PATH.strip('/')}]\nsecondary-button-action='switch-monitor'\n")
     state_path = out / "state.json"
     shell_bin = ROOT / "target/debug/tuna-shell-gtk"
     heaptrack, heaptrack_env, names = None, {}, {}
@@ -291,7 +312,8 @@ def run(args):
         wrapper.chmod(0o755)
         shell_bin = wrapper
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
-    env.update(XDG_RUNTIME_DIR=str(private), GSK_RENDERER="cairo", GSETTINGS_BACKEND="memory",
+    env.update(XDG_RUNTIME_DIR=str(private), GSK_RENDERER="cairo", GSETTINGS_BACKEND="keyfile",
+               GSETTINGS_SCHEMA_DIR=":".join(filter(None, [str(schemas), env.get("GSETTINGS_SCHEMA_DIR")])),
                ADW_DISABLE_PORTAL="1", LIBSEAT_BACKEND="seatd",
                TUNA_COMPOSITOR_STATE=str(state_path), XDG_CONFIG_HOME=str(config),
                XDG_STATE_HOME=str(private / "state"), XDG_DATA_HOME=str(private / "data"))
@@ -301,7 +323,7 @@ def run(args):
               "overview_toggles": 0, "all_unplugs": 0, "lock_hotplugs": 0}
     vkms = Vkms()
     system_seatd = subprocess.run(["systemctl", "is-active", "--quiet", "seatd"]).returncode == 0
-    seatd = dbus_pid = system_bus_pid = seat = compositor = None
+    seatd = dbus_pid = system_bus_pid = seat = tablet = compositor = None
     start = time.monotonic()
 
     def launch(command, name, child_env=None, **kwargs):
@@ -430,11 +452,12 @@ def run(args):
         if seat.stdout.readline().strip() != "ready":
             raise RuntimeError("the uinput seat did not start; see seat.log")
 
-        def send(command):
-            seat.stdin.write(command + "\n")
-            answer = seat.stdout.readline().strip()
+        def send(command, device=None):
+            device = device or seat
+            device.stdin.write(command + "\n")
+            answer = device.stdout.readline().strip()
             if answer != "ok":
-                raise RuntimeError(f"uinput seat answered {answer!r} to {command!r}")
+                raise RuntimeError(f"uinput device answered {answer!r} to {command!r}")
 
         wait_for("libinput to add the uinput mouse",
                  lambda: any("Tuna hotplug mouse" in json.dumps(d) for d in state().get("input_devices", [])), 15)
@@ -830,6 +853,72 @@ def run(args):
                     f"Session.Closed, portal Closed at {portal_at - unplugged:.2f}s, node gone, 0 phantom renders; "
                     f"new cast of {A} (node {node_a}) streamed 3 buffers")
 
+        def start_tablet():
+            """The emulated tablet, its pen resting on it with its settings read."""
+            nonlocal tablet
+            tablet = subprocess.Popen(["sudo", sys.executable, str(ROOT / "scripts/lib/tuna-uinput-tablet.py"),
+                                       "intuos-pro-m"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=(out / "tablet.log").open("w"), text=True, bufsize=1)
+            if tablet.stdout.readline().strip() != "ready":
+                raise RuntimeError("the uinput tablet did not start; see tablet.log")
+            wait_for(f"libwacom to know the emulated {TABLET_NAME}",
+                     lambda: [t["libwacom"] for t in state().get("tablets", {}).get("tablets", [])] == [TABLET_NAME])
+            mark = len(log_path.read_text())
+            send("pen 0.25 0.5 0", tablet)
+            wait_for("the pen's switch-monitor button read from its settings",
+                     lambda: any(f"stylus settings {STYLUS_PATH} " in line and "/SwitchMonitor/" in line
+                                 for line in log_path.read_text()[mark:].splitlines()))
+
+        def tablet_output():
+            return state()["tablets"]["tablets"][0]["output"]
+
+        def pen_lands(output):
+            """The tablet is on `output` (None: the span), and its pen a
+            quarter in and half down lands there."""
+            def there():
+                send("pen 0.25 0.5 0", tablet)
+                found = state()["tablets"]["tablets"][0]
+                want = landing({n: o["rect"] for n, o in outputs().items()}, output, 0.25, 0.5)
+                at = (found["tool"] or {}).get("position")
+                return (found["output"] == output and at
+                        and all(abs(a - b) <= 4 for a, b in zip(at, want)))
+            wait_for(f"the pen on {output or 'the span of every output'}", there)
+
+        def press_switch_monitor():
+            """Where one press of the pen's button takes the tablet."""
+            before = tablet_output()
+            send("stylus BTN_STYLUS2 1", tablet)
+            send("stylus BTN_STYLUS2 0", tablet)
+            wait_for(f"switch-monitor to move the tablet from {before or 'the span'}",
+                     lambda: tablet_output() != before)
+            output = tablet_output()
+            pen_lands(output)
+            stored = subprocess.check_output(
+                ["gsettings", "get", f"org.gnome.desktop.peripherals.tablet:{TABLET_PATH}", "output"],
+                env=env, text=True).strip()
+            if stored != "['', '', '']" if output is None else f"'{output}'" not in stored:
+                raise RuntimeError(f"switch-monitor to {output or 'the span'} stored {stored}")
+            return output
+
+        def tablet_cycle():
+            """H-TABLET-CYCLE, with A, B and C connected before and after."""
+            def names(order):
+                return " -> ".join(o or "all monitors" for o in order)
+            start_tablet()
+            pen_lands(None)
+            first = check_cycle(press_switch_monitor, [A, B, C])
+            for _ in first:
+                if press_switch_monitor() == C:
+                    break
+            plug(2, {0, 1}, f"tablet: unplug its output {C}")
+            pen_lands(None)
+            two = check_cycle(press_switch_monitor, [A, B])
+            plug(2, {0, 1, 2}, f"tablet: replug {C}")
+            again = check_cycle(press_switch_monitor, [A, B, C])
+            send("tool out", tablet)
+            return (f"{TABLET_NAME} pen button cycled {names(first)} twice, the pen landing on each; "
+                    f"{C} unplugged under it: all monitors, then {names(two)}; replugged: {names(again)}")
+
         check("start", [A])
         open_client("A", A)
         baseline = None
@@ -960,6 +1049,11 @@ def run(args):
         point_into(B)
         counts["all_unplugs"] += 1
 
+        try:
+            assertions["H-TABLET-CYCLE"] = [True, tablet_cycle()]
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            assertions["H-TABLET-CYCLE"] = [False, f"{type(error).__name__}: {error}"]
+
         assertions["H-OUTPUTS"] = [True, f"{counts['hotplugs']} hotplugs; wl_outputs and DisplayConfig matched the connected set after each"]
         assertions["H-REHOME"] = [True, f"{len(clients)} windows on their own output when connected, else the primary, after every step"]
         assertions["H-CLIENTS"] = [True, f"{len(clients)} GTK 4 clients alive and drawing after every step"]
@@ -992,12 +1086,14 @@ def run(args):
     except Exception as error:
         assertions["H-HARNESS"] = [False, f"{type(error).__name__}: {error}"]
     finally:
-        if seat is not None:
-            seat.stdin.close()
+        for device in filter(None, (seat, tablet)):
             try:
-                seat.wait(timeout=5)
+                device.stdin.close()
+                device.wait(timeout=5)
+            except BrokenPipeError:
+                pass
             except subprocess.TimeoutExpired:
-                subprocess.run(["sudo", "kill", str(seat.pid)])
+                subprocess.run(["sudo", "kill", str(device.pid)])
         for process in reversed(processes):
             if process is seatd:
                 continue
@@ -1055,7 +1151,7 @@ def run(args):
         detail = "; ".join(failures) if failures else "no assertions were recorded"
         raise SystemExit(f"tuna-hotplug-stress: hotplug gate failed: {detail}; evidence: "
                          f"{out / 'assertions.txt'}, {out / 'report.json'}, {out / 'compositor.log'}")
-    print("tuna-hotplug-stress: hotplug, rehoming, scale, stored-configuration, input and growth gates passed")
+    print("tuna-hotplug-stress: hotplug, rehoming, scale, stored-configuration, input, tablet and growth gates passed")
 
 
 def main():

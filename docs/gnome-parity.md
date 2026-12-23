@@ -95,8 +95,9 @@ suspected cause was the first-login welcome dialog: its layer covers the output
 and would take the pointer motion that pings the window. The capture now marks
 it as already shown, as GNOME's reference does, and fails if the dialog is
 still open just before it opens the test window. With that change, run
-51293513225 (main 1dd8d5630) captured and compared both sides; run 51348356945
-is the one reviewed below.
+51293513225 (main 1dd8d5630) captured and compared both sides. The runs reviewed
+below are 51348356945, which gave the committed reference, and the repeat runs
+after the layout fix, 51396863703 and 51411158346.
 
 In GitHub Actions the comparison also prints three job notices, so a run can be
 read without its artifact: the comparison table with the window rectangles,
@@ -107,9 +108,24 @@ its buttons), and Tuna Desktop's dialog layer with the hung window's rectangle.
 
 The committed reference, `tests/gnome-reference/close-dialog-reference.json`, is
 GNOME 51 at 1280x800 (run 51348356945, main 8569804ee). Both sides had the hung
-window at 320,206,640,420. Before the layout fix the whole frames differed by a
-mean of 4.80 (3.0% of pixels off by more than 24 levels) and the window crops by
-a mean of 11.23 (11.6% off). A repeat capture after the fix is still to be taken:
+window at 320,206,640,420. Two runs repeated the capture at 1280x800 after the
+layout fix: 51396863703 (main 0d3caac39, 2026-12-23), before the stacking,
+keyboard focus and scale-in of [#2498](https://github.com/tuna-os/tuna-desktop/issues/2498)
+landed, and 51411158346 (main 7fb83a807), with them. Both had the same window
+rectangle on both sides, measured the same GNOME dialog and gave the same
+differences:
+
+| Difference between the two sides | Before the fix (51348356945) | After (51396863703 and 51411158346) |
+| --- | --- | --- |
+| Whole frame, mean | 4.80 | 2.79 |
+| Whole frame, pixels off by more than 24 levels | 3.0% | 0.7% |
+| Window crop, mean | 11.23 | 3.55 |
+| Window crop, pixels off by more than 24 levels | 11.6% | 2.8% |
+
+This is still not a pixel match. The fix changed the card's layout and the
+default button's background together, and other changes also landed between the
+runs, so the figures do not measure the layout alone. What was measured and
+changed:
 
 | Measured on GNOME 51 | Tuna Desktop before | Now |
 | --- | --- | --- |
@@ -119,10 +135,13 @@ a mean of 11.23 (11.6% off). A repeat capture after the fix is still to be taken
 | 24 px above the buttons, 12 px between them | same | same |
 | Two equal buttons, 200x43 and 199x43 | 43 px high, as wide as the font made the card | same as GNOME |
 | The default button's background `#d7e8fc24` | a blue tint, `rgba(121, 160, 208, 0.12)` | same as GNOME while it has focus |
-| Stacks and takes the keyboard with its window, 150 ms scale-in | above other windows, keyboard when clicked, no scale-in | unchanged |
+| Stacks and takes the keyboard with its window, 150 ms scale-in | above other windows, keyboard when clicked, no scale-in | same as GNOME since [#2498](https://github.com/tuna-os/tuna-desktop/issues/2498) |
 
 Unit tests in `crates/shell-gtk/src/close_dialog.rs` hold the layout to the
 reference, and `G-CLOSE-DIALOG` compares the running dialog's sizes with it.
+What still differs, the hide without GNOME's 150 ms fade and scale-out and the
+way the dialog follows a moving window, is followed up in
+[#2498](https://github.com/tuna-os/tuna-desktop/issues/2498).
 
 ### Hover-click pie timer and click-type chooser (P-A11Y-07)
 

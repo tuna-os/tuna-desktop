@@ -152,6 +152,7 @@ gtk-shell	assertions.txt	G-IME-VARIANT-TYPES
 gtk-shell	assertions.txt	G-IME-XIM
 gtk-shell	assertions.txt	G-INPUT-PANEL
 gtk-shell	assertions.txt	G-INPUT-PER-WINDOW
+gtk-shell	assertions.txt	G-INPUT-SOURCE-IBUS
 gtk-shell	assertions.txt	G-INPUT-SOURCE-MRU
 gtk-shell	assertions.txt	G-INPUT-SOURCE-SYNC
 gtk-shell	assertions.txt	G-INTROSPECT-MOTION
@@ -163,6 +164,8 @@ gtk-shell	assertions.txt	G-LAUNCH-ZOOM
 gtk-shell	assertions.txt	G-LOCATE-POINTER
 gtk-shell	assertions.txt	G-LOCATE-RIPPLE-PIXELS
 gtk-shell	assertions.txt	G-LOCK-BACKGROUND
+gtk-shell	assertions.txt	G-LOCK-BACKGROUND-COLORS
+gtk-shell	assertions.txt	G-LOCK-BACKGROUND-COLORS-RESTART
 gtk-shell	assertions.txt	G-LOCK-CURTAIN-CLOCK
 gtk-shell	assertions.txt	G-LOCK-CURTAIN-DRAG
 gtk-shell	assertions.txt	G-LOCK-CURTAIN-HINT
@@ -330,6 +333,7 @@ gtk-shell	assertions.txt	G-SCROLL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACES
+gtk-shell	assertions.txt	G-SCROLL-WS-COLOR
 gtk-shell	assertions.txt	G-SCROLL-WS-KEEP
 gtk-shell	assertions.txt	G-SCROLL-WS-NAME
 gtk-shell	assertions.txt	G-SCROLL-WS-OPEN
@@ -537,6 +541,7 @@ gtk-shell	greeter/assertions.txt	G-GREETER-INPUT-SOURCE
 gtk-shell	greeter/assertions.txt	G-GREETER-LARGE-TEXT
 gtk-shell	greeter/assertions.txt	G-GREETER-LIVE-USERS
 gtk-shell	greeter/assertions.txt	G-GREETER-LOGO
+gtk-shell	greeter/assertions.txt	G-GREETER-MENU-MOTION
 gtk-shell	greeter/assertions.txt	G-GREETER-MULTISTEP
 gtk-shell	greeter/assertions.txt	G-GREETER-NO-SHELL
 gtk-shell	greeter/assertions.txt	G-GREETER-NOT-LISTED
@@ -735,6 +740,7 @@ gtk-shell	protocols/assertions.txt	G-SYNCOBJ
 gtk-shell	protocols/assertions.txt	G-TOPLEVEL-DRAG
 gtk-shell	protocols/assertions.txt	G-WAYLAND-INFO
 gtk-shell	protocols/assertions.txt	G-WL-FIXES
+gtk-shell	protocols/assertions.txt	G-WL-SEAT-10
 gtk-shell	protocols/assertions.txt	G-XDG-FOREIGN-V1
 gtk-shell	protocols/assertions.txt	G-XDG-WM-BASE-7
 gtk-shell	protocols/assertions.txt	G-XWAYLAND-GRAB
@@ -812,6 +818,9 @@ gtk-shell	startup-animation/assertions.txt	G-STARTUP-ANIM-ONESHOT
 gtk-shell	startup-animation/assertions.txt	G-STARTUP-ANIM-POLICY
 gtk-shell	subsurface/assertions.txt	G-SHELL-CAIRO
 gtk-shell	subsurface/assertions.txt	G-SUBSURFACE-STACKING
+gtk-shell	thunderbolt/assertions.txt	G-THUNDERBOLT-ENROLL
+gtk-shell	thunderbolt/assertions.txt	G-THUNDERBOLT-LOCKED
+gtk-shell	thunderbolt/assertions.txt	G-THUNDERBOLT-UNAUTHORIZED
 gtk-shell	welcome/assertions.txt	G-SHELL-CAIRO
 gtk-shell	welcome/assertions.txt	G-SHELL-RESTART-IN-PLACE
 gtk-shell	welcome/assertions.txt	G-SHELL-STABLE
@@ -879,6 +888,7 @@ journey-shots	greeter/assertions.txt	G-GREETER-INPUT-SOURCE
 journey-shots	greeter/assertions.txt	G-GREETER-LARGE-TEXT
 journey-shots	greeter/assertions.txt	G-GREETER-LIVE-USERS
 journey-shots	greeter/assertions.txt	G-GREETER-LOGO
+journey-shots	greeter/assertions.txt	G-GREETER-MENU-MOTION
 journey-shots	greeter/assertions.txt	G-GREETER-MULTISTEP
 journey-shots	greeter/assertions.txt	G-GREETER-NO-SHELL
 journey-shots	greeter/assertions.txt	G-GREETER-NOT-LISTED
@@ -1030,6 +1040,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-IME-VARIANT-TYPES
 tuna-deb-installed-proof	controls/assertions.txt	G-IME-XIM
 tuna-deb-installed-proof	controls/assertions.txt	G-INPUT-PANEL
 tuna-deb-installed-proof	controls/assertions.txt	G-INPUT-PER-WINDOW
+tuna-deb-installed-proof	controls/assertions.txt	G-INPUT-SOURCE-IBUS
 tuna-deb-installed-proof	controls/assertions.txt	G-INPUT-SOURCE-MRU
 tuna-deb-installed-proof	controls/assertions.txt	G-INPUT-SOURCE-SYNC
 tuna-deb-installed-proof	controls/assertions.txt	G-INSTALLED-RECOVERY
@@ -1044,6 +1055,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-LAUNCH-ZOOM
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCATE-POINTER
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCATE-RIPPLE-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-BACKGROUND
+tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-BACKGROUND-COLORS
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-CURTAIN-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-CURTAIN-DRAG
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-CURTAIN-HINT
@@ -1210,6 +1222,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACES
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-COLOR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-KEEP
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-NAME
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-OPEN
