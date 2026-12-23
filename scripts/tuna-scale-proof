@@ -278,13 +278,14 @@ cstate '.focused == ([.windows[] | select(.app_id == "tuna-probe-fractional") | 
 xdotool mousemove --window "$WID" $((WIDTH - 2)) $((HEIGHT - 2))
 sleep 2
 scrot "$ARTIFACTS/06-fractional.png" >/dev/null
-rect="$(jq -r '.windows[] | select(.app_id == "tuna-probe-fractional") | .rect | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$CSTATE")"
-# shellcheck disable=SC2086
-set -- $rect
+read -r stripes_x stripes_y stripes_w stripes_h <<EOF
+$(jq -r '.windows[] | select(.app_id == "tuna-probe-fractional") | .rect | map(tostring) | join(" ")' "$CSTATE")
+EOF
 # The middle of the window, clear of its edges.
-crop_w="$(phys $(($3 / 2)))" crop_h="$(phys $(($4 / 2)))"
+crop_w="$(phys $((stripes_w / 2)))" crop_h="$(phys $((stripes_h / 2)))"
+crop_x="$(phys $((stripes_x + stripes_w / 4)))" crop_y="$(phys $((stripes_y + stripes_h / 4)))"
 stripes="$(ffmpeg -loglevel error -i "$ARTIFACTS/06-fractional.png" \
-    -vf "crop=$crop_w:$crop_h:$(phys $(($1 + $3 / 4))):$(phys $(($2 + $4 / 4)))" -f rawvideo -pix_fmt gray - |
+    -vf "crop=$crop_w:$crop_h:$crop_x:$crop_y" -f rawvideo -pix_fmt gray - |
     "$PY" -c '
 import sys
 width, raw = int(sys.argv[1]), sys.stdin.buffer.read()
