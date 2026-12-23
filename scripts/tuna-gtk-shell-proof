@@ -142,6 +142,10 @@
 #   Mode and keyboard backlight tiles, clicked with real input against an
 #   emulated gsd-rfkill and gsd-power over UPower's KbdBacklight, P-PN-05,
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
+#   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES and
+#   G-QS-CLOUD-DRIVES-ABSENT (Tuna's Cloud Drives tile, clicked with real
+#   input against an emulated cloud drive service, P-EX-CLOUDDRIVE, #1978;
+#   scripts/lib/tuna-cloud-drives-proof.sh) and G-SHELL-STABLE only.
 #   Run at most one --*-only slice at a time.
 #   --shard N runs the full proof's gates in part N of 4 alone (CI runs the
 #   four parts as parallel jobs; scripts/lib/tuna-proof-shards.py checks
@@ -345,6 +349,11 @@
 #               the saved brightness (emulated gsd-power and UPower)
 #   G-QS-AIRPLANE-KBD-ABSENT (--airplane-kbd-only) both tiles hide when
 #               their daemons leave the bus
+#   G-QS-CLOUD-DRIVES (--cloud-drives-only) the Cloud Drives tile tells the
+#               service's state, real clicks pause and resume syncing, and
+#               its menu opens a drive's folder (emulated service)
+#   G-QS-CLOUD-DRIVES-ABSENT (--cloud-drives-only) no tile without the
+#               service, without a folder, or after the service leaves
 #   G-GL-WINDOW      a GTK window on the GL renderer maps and paints
 #                    (linux-dmabuf, #89)
 #   G-WAYLAND-INFO   wayland-info lists every global GNOME 51's Mutter
@@ -1099,6 +1108,7 @@ DOCK_ONLY=0
 BLUR_APPS_ONLY=0
 COLOR_FILTER_ONLY=0
 AIRPLANE_KBD_ONLY=0
+CLOUD_DRIVES_ONLY=0
 EXTENSIONS_ONLY=0
 EXTENSION_BROKER_ONLY=0
 SOUND_ALERTS_ONLY=0
@@ -1168,6 +1178,7 @@ while [ $# -gt 0 ]; do
         --shake-only) SHAKE_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --color-filter-only) COLOR_FILTER_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --airplane-kbd-only) AIRPLANE_KBD_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
+        --cloud-drives-only) CLOUD_DRIVES_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --dock-only) DOCK_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extensions-only) EXTENSIONS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extension-broker-only) EXTENSION_BROKER_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
@@ -1855,11 +1866,14 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-shake-proof.sh"
 . "$ROOT/scripts/lib/tuna-extension-broker-proof.sh"
 . "$ROOT/scripts/lib/tuna-airplane-kbd-proof.sh"
+. "$ROOT/scripts/lib/tuna-cloud-drives-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
 . "$ROOT/scripts/lib/tuna-inhibit-portal-proof.sh"
 . "$ROOT/scripts/lib/tuna-preview-close-proof.sh"
 . "$ROOT/scripts/lib/tuna-night-light-proof.sh"
+# Set up before the shell starts, which reads the default handlers.
+if [ "$CLOUD_DRIVES_ONLY" = 1 ]; then cloud_drives_handler; fi
 
 # A pointer drag from ($1, $2) to ($3, $4) in 20 steps: G-FOLDER-DND's
 # grid drags and part 3's G-SCROLL-LAYOUTS edge snap.
@@ -4179,6 +4193,15 @@ if [ "$AIRPLANE_KBD_ONLY" = 1 ]; then
         fail G-QS-AIRPLANE "desktop never became ready"
     sleep 3
     airplane_kbd_gates
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$CLOUD_DRIVES_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "cloud drives desktop ready" ||
+        fail G-QS-CLOUD-DRIVES "desktop never became ready"
+    sleep 3
+    cloud_drives_gates
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

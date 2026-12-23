@@ -673,6 +673,13 @@ buttons draw the checked level in the accent colour and Low writes 50;
 off and on again restores 50, GNOME's saved brightness) and
 G-QS-AIRPLANE-KBD-ABSENT (both tiles hide when the daemons leave). No
 radio or keyboard backlight is touched; hardware qualification is #1049.
+`scripts/tuna-gtk-shell-proof --cloud-drives-only --artifacts DIR` proves
+Tuna's Cloud Drives tile (P-EX-CLOUDDRIVE) with the same real clicks
+(`scripts/lib/tuna-cloud-drives-proof.sh`) against an emulated service,
+`scripts/lib/tuna-clouddrive-stub.py`: G-QS-CLOUD-DRIVES (the tile tells the
+service's state, two clicks send SetPaused true and false, and the menu
+opens the folder in a recording handler) and G-QS-CLOUD-DRIVES-ABSENT (no
+tile without the service, without a folder, or after the service leaves).
 
 `scripts/tuna-dock-monitors-proof --out DIR` (hotplug lane; Linux 6.19+
 vkms configfs, sudo) runs the dock on real DRM outputs with the hotplug
