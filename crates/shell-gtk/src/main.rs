@@ -159,6 +159,7 @@ mod lockdown;
 mod logic;
 mod magnifier_sync;
 mod malcontent;
+mod malcontent_usage;
 mod media_keys;
 mod monitor_labels;
 mod monitor_switch;
