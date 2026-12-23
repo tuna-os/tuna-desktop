@@ -1647,6 +1647,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-ANIMATIONS pass Scroll-mode animation settings time workspace switches, view and window motion under Reduced Motion' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-DRIFT pass A held Super+[ or Super+] keeps sliding the strip view at drift-speed until released, and Reduced Motion gives one step' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-ANIMATIONS pass Scroll-mode settings time window open and close, with GNOME effects as the default and Reduced Motion fades only' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"

@@ -500,7 +500,9 @@
       <description>
         "off", "easing" or "spring", optionally followed by niri's
         parameters: "easing duration-ms=250 curve=ease-out-cubic" (or
-        linear, ease-out-quad, ease-out-expo), or "spring
+        linear, ease-out-quad, ease-out-expo, or a CSS curve such as
+        cubic-bezier(0.25,0.1,0.25,1), without spaces: x1,y1,x2,y2 with
+        x from 0 to 1 and y from -10 to 10), or "spring
         damping-ratio=1.0 stiffness=1000 epsilon=0.0001". The default is
         GNOME's slide; "spring" is niri's. A swipe follows the fingers
         and settles as in GNOME whatever this says. An invalid value
@@ -548,6 +550,18 @@
       <description>
         Written as in window-open-animation; "off" removes the window at
         once.
+      </description>
+    </key>
+    <key name="drift-speed" type="i">
+      <range min="0" max="20"/>
+      <default>2</default>
+      <summary>Speed of a held drift key, in pixels per millisecond</summary>
+      <description>
+        PaperWM's drift-speed. The drift-left and drift-right shortcuts
+        slide the scrolling layout's view by an eighth of the work area.
+        Held for longer than that step takes at this speed, they go on
+        sliding it until they are released or the strip ends. 0 leaves the
+        step alone, as do Reduced Motion and disabled animations.
       </description>
     </key>
   </schema>
