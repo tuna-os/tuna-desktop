@@ -141,7 +141,9 @@
 #              and no swipe reach a GTK 4 client, natural-scroll off
 #              reverses the gestures, and under reduced motion the held
 #              swipe follows and eases while with animations off it lands
-#              at once
+#              at once; unplugged under a held swipe the clickpad leaves
+#              the shell at rest and works again once replugged, and
+#              locking interrupts a held swipe
 #   D-TOUCHPAD-PINCH-HOLD the same clickpad's resting fingers (a hold)
 #              and two- and three-finger pinches reach the GTK 4 client
 #              with their finger count and scale, and the shell takes
@@ -3298,6 +3300,87 @@ zoomed_in="$zoom_scale"
 zoomed -10 '< 0.8'
 at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-PINCH-HOLD "a zooming pinch moved the shell"
 pass D-TOUCHPAD-PINCH-HOLD "in a GTK 4 scrolled window a hold stopped the kinetic scroll ($fling_result); GtkGestureZoom followed a spreading pinch to $zoomed_in and a closing one to $zoom_scale; the shell stayed at rest"
+
+# The touchpad goes away under a held swipe. libinput ends the gesture
+# itself before it reports the removal, so the compositor needs no
+# handling of its own: evdev_device_remove suspends the device, whose
+# tp_clear_state ends every touch, and with no finger left
+# tp_process_state posts GESTURE_SWIPE_END; notify_removed_device follows
+# (evdev.c, evdev-mt-touchpad.c and evdev-mt-touchpad-gestures.c at 1.25.0
+# and 1.31.3). The swipe lands as a release does: short of half way with
+# resting fingers, back where it began. Unplugging clears the emulator's
+# fingers, so no `up` follows.
+swipe_state() { jq -c '{locked, touchpad_swipe, overview_open, overview_progress, active_workspace, slide: .workspace_slide.in_flight}' "$CSTATE"; }
+# lose_touchpad AXIS: unplug under the held swipe.
+lose_touchpad() {
+    tp unplug
+    state ".input_devices | all(.name != \"$TP_NAME\")" 15 ||
+        fail D-TOUCHPAD-SWIPE "the clickpad unplugged under a $1 swipe is still an input device: $(jq -c .input_devices "$CSTATE")"
+}
+# replug_touchpad AXIS: the clickpad is back, with its settings.
+replug_touchpad() {
+    tp plug
+    state ".input_devices | any(.name == \"$TP_NAME\" and .kind == \"touchpad\" and .natural_scroll == true)" 15 ||
+        fail D-TOUCHPAD-SWIPE "the clickpad lost under a $1 swipe did not come back as a touchpad: $(jq -c .input_devices "$CSTATE")"
+}
+at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-SWIPE "the desktop was not at rest before the touchpad was lost: $(swipe_state)"
+prev_release="$(last_release)"
+tp down 3
+tp move 0 -10 500
+tp hold 400
+state '.touchpad_swipe.active and .touchpad_swipe.orientation == "vertical"
+       and .overview_progress > 0.05 and .overview_progress < 0.5' 5 ||
+    fail D-TOUCHPAD-SWIPE "no vertical swipe was held part way before the touchpad was lost: $(swipe_state)"
+lost_vertical="$(jq '.overview_progress' "$CSTATE")"
+lose_touchpad vertical
+released '.target == 0 and .from > 0.05 and .from < 0.5 and .velocity == 0' ||
+    fail D-TOUCHPAD-SWIPE "losing the touchpad did not release the vertical swipe: $(last_release)"
+at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-SWIPE "losing the touchpad left a vertical swipe or the overview part way: $(swipe_state)"
+replug_touchpad vertical
+
+prev_switch="$(last_switch)"
+tp down 3
+tp move -15 0 500
+tp hold 400
+state '.touchpad_swipe.active and .touchpad_swipe.orientation == "horizontal"
+       and (.workspace_slide.in_flight | .following and (.position - .from_slot) > 0.05 and (.position - .from_slot) < 0.5)' 5 ||
+    fail D-TOUCHPAD-SWIPE "no sideways swipe was held part way before the touchpad was lost: $(swipe_state)"
+lost_sideways="$(jq '.workspace_slide.in_flight | .position - .from_slot' "$CSTATE")"
+lose_touchpad sideways
+switched ".gesture and .to == $HOME_WS and .velocity == 0" ||
+    fail D-TOUCHPAD-SWIPE "losing the touchpad did not release the sideways swipe: $(last_switch)"
+at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-SWIPE "losing the touchpad left a sideways swipe or the workspaces part way: $(swipe_state)"
+replug_touchpad sideways
+
+prev_release="$(last_release)"
+tp swipe 3 0 -25 300
+released '.target == 1' || fail D-TOUCHPAD-SWIPE "three fingers up on the replugged touchpad did not open the overview: $(last_release)"
+at_rest 1 "$HOME_WS" || fail D-TOUCHPAD-SWIPE "the overview did not settle open after the replug: $(swipe_state)"
+tp swipe 3 0 25 250
+at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-SWIPE "three fingers down on the replugged touchpad did not close the overview: $(swipe_state)"
+pass D-TOUCHPAD-SWIPE "unplugged under a held swipe, the clickpad left the overview (at $lost_vertical) and the workspaces (at $lost_sideways) back at rest; replugged, it opened and closed the overview"
+
+# Locking interrupts a held swipe (swipeTracker.js:487-491), and the same
+# fingers moving on under the lock start nothing. Last: the session stays
+# locked.
+tp down 3
+tp move 0 -10 500
+tp hold 400
+state '(.locked | not) and .touchpad_swipe.active and .overview_progress > 0.05 and .overview_progress < 0.5' 5 ||
+    fail D-TOUCHPAD-SWIPE "no swipe was held part way before the lock: $(swipe_state)"
+lock_held="$(jq '.overview_progress' "$CSTATE")"
+gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.Lock >/dev/null 2>&1 || fail D-TOUCHPAD-SWIPE "could not lock under a held swipe"
+LOCKED_REST='.locked and (.touchpad_swipe.active | not) and (.overview_open | not) and .overview_progress == 0'
+state "$LOCKED_REST" || fail D-TOUCHPAD-SWIPE "locking did not interrupt the held swipe: $(swipe_state)"
+tp move 0 -12 300
+# Long enough for a swipe or an overview these fingers moved to show.
+sleep 0.5
+state "$LOCKED_REST" 0 || fail D-TOUCHPAD-SWIPE "the held fingers moved the shell under the lock: $(swipe_state)"
+tp up
+sleep 1
+state "$LOCKED_REST" 0 || fail D-TOUCHPAD-SWIPE "lifting the fingers under the lock moved the shell: $(swipe_state)"
+pass D-TOUCHPAD-SWIPE "locking interrupted a swipe held at $lock_held; the same fingers moving on and lifting left the overview closed"
 
 kill "$TOUCHPAD_CLIENT_PID" 2>/dev/null || true
 TOUCHPAD_CLIENT_PID=""
