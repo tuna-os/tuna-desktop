@@ -307,9 +307,11 @@ pub struct State {
     /// What the client under the pointer asked the cursor to be: a
     /// `wp_cursor_shape_v1` shape, its own surface, or hidden (#342).
     pub(crate) cursor_image: smithay::input::pointer::CursorImageStatus,
-    /// The client that last set `cursor_image`. A cursor request belongs to
-    /// the pointer-enter it answers, so it stops applying once another
-    /// client has the pointer (#1895).
+    /// The client that last set a non-default `cursor_image`. A cursor
+    /// request belongs to the pointer-enter it answers, so it stops
+    /// applying once another client has the pointer (#1895). Only
+    /// non-default images are recorded: smithay reports focus changes
+    /// with the default image while holding the pointer lock.
     cursor_image_client: Option<ClientId>,
     /// The tablet tool in proximity and where it is: its cursor replaces
     /// the pointer's while it hovers, as Mutter draws the tool's sprite.
@@ -1274,12 +1276,20 @@ impl SeatHandler for State {
         _seat: &Seat<Self>,
         image: smithay::input::pointer::CursorImageStatus,
     ) {
-        self.cursor_image_client = self
-            .seat
-            .get_pointer()
-            .and_then(|pointer| pointer.current_focus())
-            .and_then(|surface| surface.client())
-            .map(|client| client.id());
+        // Only a non-default image needs its client recorded: the
+        // client matters only while its image applies, and a default
+        // image draws the default either way. Smithay also calls this
+        // with the default image on every pointer focus change, while
+        // holding the pointer lock, so asking for the focus there
+        // deadlocks the thread that moved the pointer (#1895).
+        if image != smithay::input::pointer::CursorImageStatus::default_named() {
+            self.cursor_image_client = self
+                .seat
+                .get_pointer()
+                .and_then(|pointer| pointer.current_focus())
+                .and_then(|surface| surface.client())
+                .map(|client| client.id());
+        }
         self.cursor_image = image;
     }
 }
