@@ -276,6 +276,7 @@ class Selection(unittest.TestCase):
                      "crates/compositor/src/animation_settings.rs",
                      "crates/compositor/src/spring.rs",
                      "crates/compositor/src/workspace_slide.rs",
+                     "crates/compositor/src/window_lifecycle.rs",
                      "crates/compositor/tests/windows.rs",
                      "crates/compositor/src/dnd_overview.rs",
                      "crates/compositor/src/runtime.rs",
@@ -304,6 +305,7 @@ class Selection(unittest.TestCase):
         # The extension broker's gate (G-EXTENSION-BROKER) needs no other lane.
         for path in ("crates/extension/src/bin/broker.rs", "crates/extension/src/bin/hello.rs",
                      "crates/extension/src/broker_process.rs",
+                     "crates/extension/src/system_status.rs",
                      "crates/extension/src/link.rs",
                      "crates/extension/tests/broker.rs",
                      # The dbus-talk filter's process tests run there too.

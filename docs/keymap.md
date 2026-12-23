@@ -59,7 +59,7 @@ bridge yet.
 | Super+Up / Super+Down | Strip mode, in a shared column: focus the window above / below (plus Shift: move it); a lone window keeps the gnome meaning above |
 | Super+[ / Super+] | Strip mode: slide the view without moving focus (PaperWM drift) |
 | Super+Shift+[ / Super+Shift+] | Strip mode: a lone window joins the bottom of the column on that side; a window sharing a column leaves it for a new column on that side (niri `consume-or-expel-window-left/right`) |
-| Super+, / Super+. | Strip mode: focus the column on the left / right (plus Shift or Ctrl: move the column) |
+| Super+, / Super+. | Strip mode: select the column left / right (plus Shift or Ctrl: move the column) |
 | Super+I / Super+O | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`); Super+Shift+O sends the focused window out |
 | Super+F / Super+C | Strip mode: give the focused column the full work-area width and back / center it (niri `maximize-column` / `center-column`) |
 | Super+Shift+C | Strip mode: switch how the focused column is positioned: scroll only as needed, centered, centered when too wide (PaperWM's focus-mode switch). Saved in `org.tuna.shell.strip center-focused-column`; a top-panel icon shows the mode |
@@ -77,6 +77,23 @@ bridge yet.
 | Super+left-drag | Move a window; in strip mode drop it at the nearest column gap, or into a column at the nearest window edge. The modifier follows `mouse-button-modifier` |
 | Super+middle-drag | Resize from the edges of the window third under the pointer; its middle third is a plain click. Strip mode: the column width, or the window's height (from the bottom only for the topmost or only window of a column); a double click toggles the column's full width (side) or resets the height (top or bottom). Right instead of middle with `resize-with-right-button` |
 | Super+right-click | GNOME's window menu, in both modes. Middle instead of right with `resize-with-right-button` |
+
+Every strip-mode chord above except Super+Shift+T, Super+Return and the
+wheel, drag and swipe rows is a key of
+`org.tuna.shell.strip.keybindings`, which lists accelerators as GNOME's
+keybinding keys do and is read live. An empty list unbinds the action. For
+example, to add niri's H and L (GNOME's minimize and lock, which the strip
+then takes in strip mode only):
+
+```sh
+gsettings set org.tuna.shell.strip.keybindings focus-column-left "['<Super>Left', '<Super>h']"
+gsettings set org.tuna.shell.strip.keybindings focus-column-right "['<Super>Right', '<Super>l']"
+```
+
+A letter means the key that types it on the active layout, so Super+R is
+the key labelled R on Dvorak too. On a layout without Latin letters, such
+as Russian, it is the key that types it on another configured layout, or
+else on the US one.
 
 ## GTK shell: top bar, menus, overview
 
@@ -102,7 +119,7 @@ through its settings key (`org.gnome.shell.keybindings`,
 | Super+A | App grid: Tab or Down from the search entry focuses the first tile, arrows and Tab walk the tiles across pages, PgUp/PgDn turn pages, Home/End go to the first/last page with the focus kept on the icon (appDisplay.js), Enter launches, Escape leaves |
 | Tab / Down, overview entry, no search | Into the window previews (the app grid on Super+A), named by window title; arrows and Tab move between them, Enter activates the window, Up from the top row or Shift+Tab from the first returns to the entry, typing returns to it with the text (overviewControls.js focus chain) |
 | Super+1..9 / Super+Ctrl+1..9 | Dash app: switch-or-launch / open a new window |
-| Super+? (Super+Shift+/) | Tuna's keyboard shortcuts overlay (`org.tuna.shell.keybindings show-keyboard-shortcuts`): every live binding by category (scroll mode's chords come from the table the compositor dispatches from, `crates/shell-control-schema/src/scroll_chords.rs`), typing searches, holding Super/Ctrl/Alt/Shift lights the shortcuts using it; Escape or Super+? closes |
+| Super+? (Super+Shift+/) | Tuna's keyboard shortcuts overlay (`org.tuna.shell.keybindings show-keyboard-shortcuts`): every live binding by category (scroll mode's chords are read from `org.tuna.shell.strip.keybindings`, its wheel binds from the table the compositor dispatches from, `crates/shell-control-schema/src/scroll_chords.rs`), typing searches, holding Super/Ctrl/Alt/Shift lights the shortcuts using it; Escape or Super+? closes |
 | (unbound) | Open the default coding agent in a terminal (`org.tuna.shell.keybindings open-agent`, empty by default as GNOME 51 has no such key; an image may bind it, for example `['<Shift><Control><Super>a']`). Does nothing while `org.tuna.shell default-agent` is empty ([default-agent.md](default-agent.md)) |
 | (unbound) | Turn off the displays until the next key press, click, scroll, touch or pointer motion (`org.tuna.shell.keybindings power-off-monitors`, empty by default as GNOME 51 has no such key; niri uses `['<Shift><Super>p']`). Letting go of the shortcut does not wake them. Does not lock the session, and does nothing while it is locked |
 | (unbound) | Tile the focused window to a quarter of the work area, or restore it (`org.tuna.shell.keybindings toggle-tiled-top-left`, `toggle-tiled-top-right`, `toggle-tiled-bottom-left`, `toggle-tiled-bottom-right`, empty by default as GNOME 51 has no such keys). They work whether or not `org.tuna.shell.wm corner-tiling`, which governs dragging, is on |

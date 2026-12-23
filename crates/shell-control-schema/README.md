@@ -232,11 +232,17 @@ before decoding.
 - Power off monitors (0.93): `CommandKind::PowerOffMonitors` (peers >=93)
   turns the displays off until the next input
   (`org.tuna.shell.keybindings power-off-monitors`, #2031).
-- Scroll-mode strip (0.94): `CommandKind::StripAction { action: StripAction }`
+- Strip position (0.94): `Message::StripView { view: Option<StripView> }`
+  (compositor to shell, peers >=94) tells the top bar's position bar how many
+  columns the active workspace's scroll-mode strip has, which one is focused
+  and which part of the strip is in view, in thousandths
+  (`STRIP_VIEW_SCALE`). `None` outside scroll mode, on an empty strip and
+  while locked (#2010).
+- Scroll-mode strip (0.95): `CommandKind::StripAction { action: StripAction }`
   focuses or moves the focused column left or right, or sets its width in
   logical pixels (`FocusColumnLeft`, `FocusColumnRight`, `MoveColumnLeft`,
   `MoveColumnRight`, `SetColumnWidth { width }`); it is denied while locked and
-  with no focused column. `Message::StripLayout { layout }` (peers >=94) sends
+  with no focused column. `Message::StripLayout { layout }` (peers >=95) sends
   the active workspace's columns, left to right, with their windows, width and
   which one is focused, on every change; `None` outside scroll mode and while
   locked. `StripLayout::is_valid` bounds it (`MAX_STRIP_WINDOWS`) (#2014).
