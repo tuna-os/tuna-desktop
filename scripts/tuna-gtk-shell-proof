@@ -46,8 +46,9 @@
 #   --qs-dim-only runs panel readiness, G-QS-DIM-ALL (an open toggle menu
 #   dims every quick-settings toggle) and G-SHELL-STABLE only.
 #   --wallpaper-only runs panel readiness, G-WALLPAPER-GNOME-XML (Bluefin's
-#   GNOME XML slideshows and large JPEG XL/SVG/PNG/JPEG/WebP wallpapers paint)
-#   and G-SHELL-STABLE only.
+#   GNOME XML slideshows and large JPEG XL/SVG/PNG/JPEG/WebP wallpapers paint),
+#   G-WALLPAPER-COLORS (the background colours and shading paint) and
+#   G-SHELL-STABLE only.
 #   --search-leak-only runs panel readiness, G-SEARCH-LEAK (50 searches with
 #   results leave shm mappings and descriptors where they were, #1084) and
 #   G-SHELL-STABLE only.
@@ -498,6 +499,12 @@
 #   G-WALLPAPER-GNOME-XML Bluefin-shaped picture-uri/-uri-dark XML slideshows
 #                  over 6300x2700 ICC JPEG XL (static phases and the overlay
 #                  transition), 5652x3000 SVG and large PNG/JPEG/WebP paint
+#   G-WALLPAPER-COLORS primary-color, secondary-color and color-shading-type
+#                  paint solid, horizontal and vertical backgrounds live,
+#                  and stay hidden under an opaque picture
+#   G-WALLPAPER-COLORS-RESTART the restarted shell publishes the same
+#                  background again and the gradient stays (source builds
+#                  only, in G-QS-EDIT-RESTART's shell restart)
 #   G-HOT-CORNER-RIPPLES the hot corner plays GNOME's ripples, none under
 #                  Reduced Motion or with animations off
 #   G-MONITOR-TRANSITION a monitor change fades the old screen out, none
@@ -4904,6 +4911,7 @@ if [ "$PANEL_DASH_ONLY" = 1 ]; then
     shell_stable_gate
     exit 0
 fi
+file_uri() { "$PY" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$1"; }
 # G-WALLPAPER-GNOME-XML: GNOME-standard wallpaper settings as users carry
 # them over from Bluefin/Utah, with production-sized pictures. Bluefin sets
 # picture-uri AND picture-uri-dark to a month's timed XML slideshow
@@ -4926,7 +4934,6 @@ gnome_xml_wallpaper_gate() {
     # Bluefin's month files in structure; the start time places "now" in
     # a chosen phase (offset seconds into the 24 h cycle).
     write_bluefin_xml() { "$PY" "$ROOT/scripts/lib/tuna-bluefin-xml.py" "$@"; }
-    file_uri() { "$PY" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$1"; }
     # Wait until bottom-left desktop pixels are within $5 of r g b.
     wallpaper_near() { # label r g b tolerance
         end=$(($(date +%s) + 45))
@@ -5000,12 +5007,126 @@ RGB
     sleep 1
     pass G-WALLPAPER-GNOME-XML "Bluefin-shaped light/dark XML slideshows over 6300x2700 ICC JPEG XL (static and overlay transition), 5652x3000 SVG and large PNG/JPEG/WebP pictures paint, never the colour fallback"
 }
+# G-WALLPAPER-COLORS and G-WALLPAPER-COLORS-RESTART: the background colour
+# keys on real desktop pixels.
+wallpaper_colors_save() {
+    colors_before_uri=$(gsettings get org.gnome.desktop.background picture-uri)
+    colors_before_dark=$(gsettings get org.gnome.desktop.background picture-uri-dark)
+    colors_before_options=$(gsettings get org.gnome.desktop.background picture-options)
+    colors_before_primary=$(gsettings get org.gnome.desktop.background primary-color)
+    colors_before_secondary=$(gsettings get org.gnome.desktop.background secondary-color)
+    colors_before_shading=$(gsettings get org.gnome.desktop.background color-shading-type)
+}
+wallpaper_colors_restore() {
+    tuna_gsettings_set org.gnome.desktop.background primary-color "$colors_before_primary"
+    tuna_gsettings_set org.gnome.desktop.background secondary-color "$colors_before_secondary"
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type "$colors_before_shading"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri "$colors_before_uri"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri-dark "$colors_before_dark"
+    tuna_gsettings_set org.gnome.desktop.background picture-options "$colors_before_options"
+    sleep 1
+}
+# Wait until the upper-left, bottom-left and bottom-right desktop pixels,
+# clear of the panel and the centred dash, are each within 40 of the given
+# "r g b". The tolerance covers a sample's distance from its gradient stop
+# (upper-left is a tenth of the way down). colors_seen keeps the last read.
+wallpaper_colors_near() { # label upper-left bottom-left bottom-right
+    colors_shot="$ARTIFACTS/01f-wallpaper-colors-$1.png"
+    colors_end=$(($(date +%s) + 20))
+    while :; do
+        scrot -o "$colors_shot" >/dev/null
+        colors_ul=$(px "$colors_shot" 10 80)
+        colors_bl=$(px "$colors_shot" 10 $((HEIGHT - 10)))
+        colors_br=$(px "$colors_shot" $((WIDTH - 10)) $((HEIGHT - 10)))
+        colors_seen="upper-left $colors_ul, bottom-left $colors_bl, bottom-right $colors_br"
+        if echo "$colors_ul $colors_bl $colors_br $2 $3 $4" | awk '
+            NF != 18 { exit 1 }
+            { for (i = 1; i <= 9; i++) { d = $i - $(i + 9); if (d > 40 || d < -40) exit 1 } }'; then
+            return 0
+        fi
+        [ "$(date +%s)" -ge "$colors_end" ] && return 1
+        sleep 0.5
+    done
+}
+wallpaper_colors_gate() {
+    wallpaper_colors_save
+    colors_picture="$ARTIFACTS/wallpaper-colors-green.png"
+    ffmpeg -loglevel error -y -f lavfi -i color=c=0x00ff00:s=64x64 -frames:v 1 -threads 1 "$colors_picture"
+    # Negative control: an opaque picture hides every colour.
+    tuna_gsettings_set org.gnome.desktop.background picture-options zoom
+    tuna_gsettings_set org.gnome.desktop.background picture-uri "$(file_uri "$colors_picture")"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri-dark "$(file_uri "$colors_picture")"
+    wallpaper_colors_near picture "0 255 0" "0 255 0" "0 255 0" ||
+        fail G-WALLPAPER-COLORS "the opaque green picture did not paint: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type horizontal
+    tuna_gsettings_set org.gnome.desktop.background primary-color '#ff0000'
+    tuna_gsettings_set org.gnome.desktop.background secondary-color '#0000ff'
+    # Nothing should change here or below for secondary-color under solid:
+    # leave a wrong repaint and its 1 s crossfade time to show.
+    sleep 2
+    wallpaper_colors_near picture-over-colors "0 255 0" "0 255 0" "0 255 0" ||
+        fail G-WALLPAPER-COLORS "the background colours showed over an opaque picture: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type solid
+    tuna_gsettings_set org.gnome.desktop.background picture-options none
+    wallpaper_colors_near solid "255 0 0" "255 0 0" "255 0 0" ||
+        fail G-WALLPAPER-COLORS "solid shading did not paint primary-color red: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background secondary-color '#00ff00'
+    sleep 2
+    wallpaper_colors_near solid-secondary "255 0 0" "255 0 0" "255 0 0" ||
+        fail G-WALLPAPER-COLORS "secondary-color changed a solid background: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background primary-color '#ffff00'
+    wallpaper_colors_near solid-primary "255 255 0" "255 255 0" "255 255 0" ||
+        fail G-WALLPAPER-COLORS "a live primary-color change did not repaint yellow: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background primary-color '#ff0000'
+    tuna_gsettings_set org.gnome.desktop.background secondary-color '#0000ff'
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type horizontal
+    wallpaper_colors_near horizontal "255 0 0" "255 0 0" "0 0 255" ||
+        fail G-WALLPAPER-COLORS "horizontal shading did not run from red on the left to blue on the right: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type vertical
+    wallpaper_colors_near vertical "255 0 0" "0 0 255" "0 0 255" ||
+        fail G-WALLPAPER-COLORS "vertical shading did not run from red at the top to blue at the bottom: $colors_seen"
+    tuna_gsettings_set org.gnome.desktop.background secondary-color '#00ff00'
+    wallpaper_colors_near vertical-secondary "255 0 0" "0 255 0" "0 255 0" ||
+        fail G-WALLPAPER-COLORS "a live secondary-color change did not repaint the gradient's end green: $colors_seen"
+    wallpaper_colors_restore
+    pass G-WALLPAPER-COLORS "primary-color, secondary-color and color-shading-type paint solid, horizontal and vertical desktop backgrounds and repaint live; an opaque picture hides them"
+}
+# Around qs_editor_restart_proof's deliberate shell restart. The compositor
+# outlives the shell and would keep the old pixels, so the published file is
+# removed just before the kill: only the new shell can write it again.
+wallpaper_colors_restart_prepare() {
+    wallpaper_colors_save
+    tuna_gsettings_set org.gnome.desktop.background primary-color '#ff0000'
+    tuna_gsettings_set org.gnome.desktop.background secondary-color '#0000ff'
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type horizontal
+    tuna_gsettings_set org.gnome.desktop.background picture-options none
+    wallpaper_colors_near before-restart "255 0 0" "255 0 0" "0 0 255" ||
+        fail G-WALLPAPER-COLORS-RESTART "the gradient did not paint before the restart: $colors_seen"
+    cp "$XDG_RUNTIME_DIR/tuna-wallpaper" "$ARTIFACTS/wallpaper-drop-before-restart.txt" ||
+        fail G-WALLPAPER-COLORS-RESTART "the shell published no background before the restart"
+    rm "$XDG_RUNTIME_DIR/tuna-wallpaper"
+}
+wallpaper_colors_restart_check() {
+    colors_end=$(($(date +%s) + 20))
+    until cmp -s "$XDG_RUNTIME_DIR/tuna-wallpaper" "$ARTIFACTS/wallpaper-drop-before-restart.txt"; do
+        [ "$(date +%s)" -lt "$colors_end" ] ||
+            fail G-WALLPAPER-COLORS-RESTART "the restarted shell did not publish the same background: $(cat "$XDG_RUNTIME_DIR/tuna-wallpaper" 2>&1)"
+        sleep 0.2
+    done
+    # Let the republished background and any crossfade reach the screen.
+    sleep 2
+    wallpaper_colors_near after-restart "255 0 0" "255 0 0" "0 0 255" ||
+        fail G-WALLPAPER-COLORS-RESTART "the gradient did not survive the shell restart: $colors_seen"
+    wallpaper_colors_restore
+    pass G-WALLPAPER-COLORS-RESTART "the restarted shell publishes the same colours and shading again, and the desktop still shows the gradient"
+}
 if [ "$WALLPAPER_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "wallpaper desktop ready" ||
         fail G-WALLPAPER-GNOME-XML "desktop never became ready"
     # The startup cover must be gone before frames are read.
     sleep 3
     gnome_xml_wallpaper_gate
+    wallpaper_colors_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
