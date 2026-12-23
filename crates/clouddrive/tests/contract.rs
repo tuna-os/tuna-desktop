@@ -1,6 +1,6 @@
 //! `org.tuna.CloudDrive1` on a private bus, over the mock remote
 //! (G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
-//! G-CLOUDDRIVE-RESTART).
+//! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-WEB-URL).
 
 mod support;
 
@@ -275,6 +275,28 @@ fn a_pin_survives_a_service_restart_over_the_bus() {
     session.serve(drive);
     assert_eq!(session.state("docs/a.txt"), "synced");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+}
+
+#[test]
+fn a_web_address_is_returned_without_a_download_over_the_bus() {
+    let session = Session::start(&[("docs/a.txt", "one"), ("b.txt", "two")]);
+    let url = "https://drive.example/file/d/1/view";
+    session.remote.set_web_url("docs/a.txt", url);
+    let web_url = |path: String| session.call::<_, String>("GetWebUrl", &(path,));
+    assert_eq!(web_url(session.path("docs/a.txt")).unwrap(), url);
+    assert_eq!(session.state("docs/a.txt"), "online-only");
+    assert!(!std::path::Path::new(&session.path("docs/a.txt")).exists());
+
+    let refused = |path: String, name: &str| {
+        let error = web_url(path).unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
+        assert!(error.starts_with(&expected), "{error}");
+    };
+    refused(session.path("b.txt"), "NoWebUrl");
+    refused(session.path("missing"), "NotFound");
+    refused("/etc/passwd".to_owned(), "InvalidPath");
+    session.remote.set_offline(true);
+    refused(session.path("docs/a.txt"), "Offline");
 }
 
 #[test]

@@ -1109,6 +1109,17 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Tuna's `power-off-monitors` key (#2031): turn the displays off
+    /// until the next input.
+    pub fn power_off_monitors(&mut self) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::PowerOffMonitors,
+        })?;
+        Ok(id)
+    }
+
     /// Ask the compositor to show the pad OSD for `target`
     /// (`org.gnome.Shell.Wacom.PadOsd.Show` or the pad chooser). The
     /// result is `Denied` when the pad is unknown or has no layout.

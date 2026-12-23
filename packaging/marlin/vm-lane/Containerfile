@@ -62,9 +62,10 @@ FROM ${BASE_IMAGE} AS constraint-builder
 COPY packaging/marlin/vm-lane/tuna-vm-constraints.c /build/tuna-vm-constraints.c
 COPY packaging/marlin/vm-lane/tuna-vm-constraints-build /build/tuna-vm-constraints-build
 COPY packaging/marlin/vm-lane/tuna-vm-sandbox-client.c /build/tuna-vm-sandbox-client.c
+COPY packaging/marlin/vm-lane/tuna-vm-shortcuts-client.c /build/tuna-vm-shortcuts-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-flatpak-build /build/tuna-vm-flatpak-build
 COPY scripts/lib/tuna-service-identity-probe.c /build/tuna-service-identity-probe.c
-RUN pacman -S --needed --noconfirm gcc pkgconf wayland wayland-protocols flatpak ostree \
+RUN pacman -S --needed --noconfirm gcc pkgconf wayland wayland-protocols glib2 flatpak ostree \
     && TUNA_CI_ONLY=1 /build/tuna-vm-constraints-build \
     && TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build
 
@@ -73,9 +74,11 @@ COPY --from=constraint-builder /usr/libexec/tuna-vm-constraints /usr/libexec/tun
 COPY --from=constraint-builder /usr/libexec/tuna-vm-identity-probe.so /usr/libexec/tuna-vm-identity-probe.so
 COPY --from=constraint-builder /usr/share/tuna-vm-constraints /usr/share/tuna-vm-constraints
 # V-PICKER / V-INTROSPECT fixtures: GTK file-chooser callers, the Introspect
-# ScreenSize subscriber, the root probe, and the sandbox client with its
-# local Flatpak repository (installed in the booted guest, not here).
+# ScreenSize subscriber, the root probe, and the sandbox client and the
+# V-GLOBAL-SHORTCUTS portal caller with their local Flatpak repository
+# (installed in the booted guest, not here).
 COPY --from=constraint-builder /usr/libexec/tuna-vm-sandbox-client /usr/libexec/tuna-vm-sandbox-client
+COPY --from=constraint-builder /usr/libexec/tuna-vm-shortcuts-client /usr/libexec/tuna-vm-shortcuts-client
 COPY --from=constraint-builder /usr/share/tuna-vm-sandbox /usr/share/tuna-vm-sandbox
 COPY --from=constraint-builder /usr/share/tuna-vm/flatpak-repo /usr/share/tuna-vm/flatpak-repo
 COPY packaging/marlin/vm-lane/tuna-vm-picker /usr/libexec/tuna-vm-picker
@@ -96,6 +99,7 @@ COPY packaging/marlin/vm-lane/tuna-vm-shell-focus /usr/libexec/tuna-vm-shell-foc
 # nested proof's tray stub.
 COPY packaging/marlin/vm-lane/tuna-vm-desktop-gates /usr/libexec/tuna-vm-desktop-gates
 COPY packaging/marlin/vm-lane/tuna-vm-wm-gates /usr/libexec/tuna-vm-wm-gates
+COPY packaging/marlin/vm-lane/tuna-vm-input-aids /usr/libexec/tuna-vm-input-aids
 COPY scripts/lib/tuna-tray-item-stub.py /usr/libexec/tuna-tray-item-stub
 COPY packaging/marlin/vm-lane/tuna-vm-orca-token /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token
 COPY packaging/marlin/vm-lane/tuna-vm-gdm.tmpfiles /usr/lib/tmpfiles.d/tuna-vm-lane.conf
@@ -165,6 +169,7 @@ RUN mkdir -p /usr/share/tuna-vm \
     && chmod 0755 /usr/libexec/tuna-vm-lifecycle /usr/libexec/tuna-vm-fresh-accounts /usr/libexec/tuna-vm-input /usr/libexec/tuna-vm-shell-focus \
          /usr/libexec/tuna-vm-picker /usr/libexec/tuna-vm-introspect-watch /usr/libexec/tuna-vm-app-integration /usr/libexec/tuna-vm-service-boundary \
          /usr/libexec/tuna-vm-desktop-gates /usr/libexec/tuna-vm-wm-gates \
+         /usr/libexec/tuna-vm-input-aids \
          /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token \
     && /usr/libexec/tuna-vm-lifecycle gdm-policy \
     && printf 'TUNA_COMPOSITOR_STATE=/run/user/%s/tuna-vm-state.json\nTUNA_LOCK_TRACE=1\nTUNA_POINTER_TRACE=1\n' \
