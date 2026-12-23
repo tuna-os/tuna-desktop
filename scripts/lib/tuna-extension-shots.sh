@@ -76,6 +76,16 @@ port_wait() {
     return 1
 }
 
+# port_gone NAME: until nothing called NAME shows.
+port_gone() {
+    for _ in $(seq 1 40); do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$port_dir/a11y.json" 20 >/dev/null 2>&1 &&
+            hidden "$port_dir/a11y.json" "$1" && return 0
+        sleep 0.5
+    done
+    return 1
+}
+
 port_press() {
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$port_dir/a11y.json" 20 --press "$1" >/dev/null 2>&1
 }
@@ -152,18 +162,55 @@ budslink_gate() {
     pass G-EXT-BUDSLINK "connected supported earbuds put BudsLink's menu in the top bar with their controls"
 }
 
+# power_status_start DAYS: the port on a machine up for an hour whose
+# update was staged DAYS days ago.
+power_status_start() {
+    mkdir -p "$ps_dir/root/proc" "$ps_dir/root/run/ostree"
+    echo "3600.00 3600.00" >"$ps_dir/root/proc/uptime"
+    touch -d "$1 days ago" "$ps_dir/root/run/ostree/staged-deployment"
+    port_start org.tuna.extensions.PowerStatus tuna-ext-power-status "" "TUNA_POWER_STATUS_ROOT=$ps_dir/root"
+}
+
+# power_status_toned warning|error: open Quick Settings and check that the
+# power button is marked, and that its corner of the menu has that colour.
+power_status_toned() {
+    xdotool key Escape
+    sleep 0.5
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    port_wait "Power Off Menu"
+    jq -e 'any(.[]; .showing and .description == "marked by Power Status")' \
+        "$port_dir/a11y.json" >/dev/null || {
+        port_stop
+        fail G-EXT-POWER-STATUS "the power button is not marked for the restart"
+    }
+    sleep 1
+    scrot -o "$ps_dir/$1.png" >/dev/null
+    "$PY" -c 'import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+corner = image.crop((image.width - 400, 40, image.width, 110))
+data = corner.tobytes()
+found = {"warning": 0, "error": 0}
+for r, g, b in zip(data[::3], data[1::3], data[2::3]):
+    if r > 150 and b < 90:
+        if g < 90:
+            found["error"] += 1
+        elif g > 110:
+            found["warning"] += 1
+print(sys.argv[2], found)
+want = found.pop(sys.argv[2])
+sys.exit(want < 400 or max(found.values()) > want // 10)' "$ps_dir/$1.png" "$1" || {
+        port_stop
+        fail G-EXT-POWER-STATUS "the power button is not drawn in the $1 tone"
+    }
+}
+
 power_status_gate() {
     port_skip G-EXT-POWER-STATUS && return 0
     ps_dir="$ARTIFACTS/power-status-standin"
-    mkdir -p "$ps_dir/bin"
-    # An image staged and waiting for a restart.
-    printf '#!/bin/sh\necho %s\n' "'{\"status\": {\"staged\": {}}}'" >"$ps_dir/bin/bootc"
-    chmod +x "$ps_dir/bin/bootc"
-    port_start org.tuna.extensions.PowerStatus tuna-ext-power-status "" "PATH=$ps_dir/bin:$PATH"
-    # A long-running machine says so instead: either is the menu.
+    # Staged just now.
+    power_status_start 0
     ps_name="Restart to finish updating"
-    ps_days=$(awk '{ print int($1 / 86400) }' /proc/uptime)
-    [ "$ps_days" -lt 30 ] || ps_name="Restart recommended: up $ps_days days"
     port_wait "$ps_name" || {
         port_stop
         fail G-EXT-POWER-STATUS "no restart-due menu button"
@@ -175,16 +222,18 @@ power_status_gate() {
     }
     extension_shot org.tuna.extensions.PowerStatus menu right
     # Quick Settings' power button is coloured too.
-    xdotool key Escape
-    sleep 0.5
-    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
-    port_wait "Power Off Menu"
-    jq -e 'any(.[]; .showing and .description == "marked by Power Status")' \
-        "$port_dir/a11y.json" >/dev/null || {
-        port_stop
-        fail G-EXT-POWER-STATUS "the power button is not marked for the restart"
-    }
+    power_status_toned warning
     extension_shot org.tuna.extensions.PowerStatus power-button right
     port_stop
-    pass G-EXT-POWER-STATUS "a staged update colours the power button and puts the restart menu in the top bar"
+    port_gone "$ps_name" ||
+        fail G-EXT-POWER-STATUS "the restart menu stayed after the port was disabled"
+    # Staged 8 days ago: red.
+    power_status_start 8
+    port_wait "Restart recommended: update waiting 8 days" || {
+        port_stop
+        fail G-EXT-POWER-STATUS "an update staged 8 days ago is not overdue"
+    }
+    power_status_toned error
+    port_stop
+    pass G-EXT-POWER-STATUS "a staged update turns the power button yellow, or red once it has waited a week, and puts the restart menu in the top bar"
 }

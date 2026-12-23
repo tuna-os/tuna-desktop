@@ -2470,8 +2470,11 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     # Do not assume which public item GTK initially focused.
                     # Discover the exact public target by physical Tab,
                     # then record only the final single-Tab speech trigger.
+                    # The menu can open with the target focused, so the bound
+                    # is a whole trip round it: every tile and tile menu is a
+                    # stop, more than 16 on the shipped image.
                     def prepare_public_tab_capture(label, role):
-                        for _ in range(16):
+                        for _ in range(48):
                             qmp.keys("tab")
                             actual = public_focus()
                             if any(node["label"] == label and node["role"] == role and node["focused"]
@@ -2492,7 +2495,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     # Discover the actual tab route before starting the fixed
                     # bounded public capture; the final single Tab is the recorded
                     # trigger. No guessed service-dependent button ordering.
-                    for _ in range(16):
+                    for _ in range(48):
                         qmp.keys("tab")
                         actual = public_focus()
                         if any(node["label"] == "Volume" and node["role"] == "slider" and node["focused"]

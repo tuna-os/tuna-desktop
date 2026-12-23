@@ -154,9 +154,9 @@ private directory (`the_reconnect_socket_needs_a_private_directory`).
 After each launch the binary also asks the systemd user manager, through
 `busctl`, to put the extension in the same resource-limited scope the
 in-shell broker gives it (`crates/extension/src/scope.rs`). This is best
-effort and happens only when the broker runs in `session.slice`. CI has no
-systemd user manager, so the tests prove the request, not the enforced
-limit.
+effort and happens only when the broker runs in `session.slice`. The
+broker's tests prove the request; `scripts/tuna-extension-memory-proof`
+proves the enforced memory limit under a real user manager.
 
 `tuna_extension::broker_process::BrokerProcess` supervises the binary for
 whichever process outlives the shell. It starts the broker with an initial
