@@ -1,7 +1,7 @@
 """Harness logic of the installed shell gates (scripts/lib/vm_shell_gates.py):
 V-OVERVIEW-PICKER, V-APP-GRID, V-OVERVIEW-FOCUS, V-NOTIFY, V-NOTIFY-DND,
 V-CAPTIVE-PORTAL, V-SOUND-FEEDBACK, V-SOUND-PROFILE, V-TILING-KEYS, V-WORKSPACE-KEYS,
-V-WINDOW-MOVE-RESIZE and V-A11Y-TREE.
+V-WINDOW-MOVE-RESIZE, V-ACCENT-COLOR and V-A11Y-TREE.
 
 The observations are checked on data shaped like the first real marlin-vm
 run's (run 43788586136: GNOME_SHELL_SLOWDOWN_FACTOR 0.8, GTK's nested double
@@ -250,6 +250,38 @@ class Windows(unittest.TestCase):
         self.assertTrue(shell.shadow_problems([560, 360], [360, 150, 560, 360]))
 
 
+class AccentColor(unittest.TestCase):
+    BLUE = {"preview": (46, 91, 142), "desktop": (40, 50, 60)}
+
+    def test_red_moves_both_channels_and_blue_comes_back(self):
+        red = {**self.BLUE, "preview": (134, 47, 62)}
+        self.assertEqual(shell.accent_preview_problems("red", self.BLUE["preview"], red["preview"]), [])
+        self.assertEqual(shell.accent_preview_problems("blue", self.BLUE["preview"], (48, 90, 141)), [])
+        for name, pixel in (("red", self.BLUE["preview"]),   # an accent that never changes
+                            ("red", (134, 47, 100)), ("red", (90, 47, 62)),
+                            ("blue", red["preview"]), ("blue", (46, 91, 149))):
+            with self.subTest(name=name, pixel=pixel):
+                self.assertTrue(shell.accent_preview_problems(name, self.BLUE["preview"], pixel))
+
+    def test_the_desktop_beside_the_preview_must_not_change(self):
+        self.assertEqual(shell.accent_desktop_problems((40, 50, 60), (46, 44, 60)), [])
+        self.assertTrue(shell.accent_desktop_problems((40, 50, 60), (47, 50, 60)))
+
+    def test_points_are_inside_and_outside_the_preview_and_clear_of_the_window(self):
+        window = {"id": 1, "workspace": 1, "rect": [-29, 160, 650, 400]}
+        scene = {"outputs": [PRIMARY], "layers": [BAR], "active_workspace": 1, "pointer_position": [1, 222],
+                 "windows": [window]}
+        preview = [0, 32, 640, 768]
+        points = shell.accent_points(scene, preview)
+        self.assertTrue(inside(points["preview"], preview))
+        self.assertFalse(inside(points["desktop"], preview))
+        for point in points.values():
+            self.assertFalse(inside(point, [-69, 120, 730, 480]))
+        for rect in ([-29, 32, 650, 768], [600, 32, 680, 768]):
+            with self.subTest(rect=rect), self.assertRaisesRegex(shell.GateError, "clear"):
+                shell.accent_points({**scene, "windows": [{**window, "rect": rect}]}, preview)
+
+
 class Notifications(unittest.TestCase):
     def test_banner_is_top_centre(self):
         self.assertEqual(shell.banner_problems([400, 32, 480, 100], PRIMARY), [])
@@ -461,6 +493,16 @@ class World:
         self.portal_conn, self.portal_stopped = "Wired connection 1", False
         self.scale = 1.0
         self.sound_plays, self.sound_stopped = [], False
+        self.accent, self.accents = "purple", []
+
+    def appearance(self, sub, key=None, value=None):
+        if sub == "set":
+            assert key == "accent-color", key
+            self.accents.append(value)
+            if value == "red" and "accent-set-fails" in self.quirks:
+                return {"gates_error": "RuntimeError: no gsettings"}
+            self.accent = value
+        return {"accent-color": self.accent}
 
     def sound(self, sub, *args):
         if sub == "identity":
@@ -1140,6 +1182,8 @@ class FakeAgent:
             if args[0] == "set":
                 w.dnd = args[1] == "false"
             return {"show-banners": "false" if w.dnd else "true"}
+        if action == "gates-appearance":
+            return w.appearance(*args)
         if action == "gates-scale":
             if args[0] == "get":
                 return {"scale": w.scale}
@@ -1188,9 +1232,17 @@ class FakeAgent:
 
 
 def accent(image_world):
-    """A screendump: black, with the overview's accent ring left of the active thumbnail."""
+    """A screendump: black, with the overview's accent ring left of the active thumbnail
+    and the held tile preview filled with the accent at half opacity."""
     width, height = 1280, 800
-    pixels = bytearray(width * height * 3)
+    fills = {"blue": (53, 132, 228), "red": (230, 45, 66), "purple": (145, 65, 172)}
+    tint = 60 if image_world.accent == "red" and "accent-tints-desktop" in image_world.quirks else 0
+    pixels = bytearray(bytes((tint,)) * (width * height * 3))
+    if image_world.preview:
+        fill = fills["blue" if "accent-ignored" in image_world.quirks else image_world.accent]
+        x, y, w, h = image_world.preview
+        for row in range(y, y + h):
+            pixels[(row * width + x) * 3:(row * width + x + w) * 3] = bytes(c // 2 for c in fill) * w
     for t in image_world.thumbnails():
         if t["active"] and "no-ring" not in image_world.quirks:
             x, y = t["rect"][0] - 2, t["rect"][1] + t["rect"][3] // 2
@@ -1220,6 +1272,39 @@ class EndToEnd(unittest.TestCase):
         self.assertFalse(world.dnd, "banners are back on at the end")
         self.assertTrue(world.portal_stopped, "captive portal fixture was restored")
         self.assertEqual(steps[-1]["action"], "gates-stop")
+        self.assertEqual(world.accents, ["blue", "red", "blue", "purple"], "the accent is back at the end")
+
+    def test_a_failed_accent_gate_puts_the_accent_the_window_and_the_button_back(self):
+        for quirk in ("accent-ignored", "accent-tints-desktop", "accent-set-fails", "no-edge-preview"):
+            with self.subTest(quirk):
+                world, clock = World({quirk}), Clock()
+                with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                        mock.patch("time.monotonic", clock.monotonic):
+                    gates = shell.ShellGates(FakeQmp(world), FakeAgent(world), out, lambda *_: None,
+                                             lambda _path: accent(world))
+                    world.start("bystander")
+                    ident = world.start("main")["window"]["id"]
+                    before = list(world.windows[ident]["rect"])
+                    with self.assertRaises(shell.GateError):
+                        gates.accent_color()
+                self.assertEqual(world.accent, "purple")
+                self.assertFalse(world.down)
+                self.assertEqual((world.windows[ident]["rect"], world.windows[ident]["layout"]), (before, "floating"))
+                self.assertEqual((world.active, world.windows[ident]["workspace"]), (0, 0))
+
+    def test_a_window_dropped_on_the_edge_is_untiled_and_carried_back(self):
+        world, clock = World(), Clock()
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                mock.patch("time.monotonic", clock.monotonic):
+            gates = shell.ShellGates(FakeQmp(world), FakeAgent(world), out, lambda *_: None, None)
+            ident = world.start("main")["window"]["id"]
+            before = list(world.windows[ident]["rect"])
+            world.layout(ident, "left")
+            world.windows[ident]["stash"] = [before[0] + 50, before[1] - 20, *before[2:]]
+            gates.return_window(ident, before)
+        rect = world.windows[ident]["rect"]
+        self.assertEqual(rect[2:], before[2:])
+        self.assertTrue(shell.near(rect, before))
 
     def test_each_gate_catches_its_own_breakage(self):
         cases = {
@@ -1235,6 +1320,9 @@ class EndToEnd(unittest.TestCase):
             "qs-drops-night-light": ("V-A11Y-TREE", "Night Light"),
             "grid-no-launch": ("V-APP-GRID", "did not launch"),
             "no-edge-preview": ("V-WINDOW-MOVE-RESIZE", "no tile preview"),
+            "accent-ignored": ("V-ACCENT-COLOR", "accent-color red"),
+            "accent-tints-desktop": ("V-ACCENT-COLOR", "desktop beside the preview"),
+            "accent-set-fails": ("V-ACCENT-COLOR", "no gsettings"),
             "low-banners": ("V-NOTIFY", "low-urgency"),
             "no-hover-expand": ("V-NOTIFY", "never showed its action"),
             "focus-stays-on-empty": ("V-WORKSPACE-KEYS", "focus on None"),
@@ -1250,7 +1338,9 @@ class EndToEnd(unittest.TestCase):
                 self.assertFalse(ok, detail)
                 self.assertIn(message, detail)
                 # A failed gate puts the desktop back: the others still pass.
-                self.assertEqual([name for name, (ok, _) in records.items() if not ok], [gate])
+                # V-ACCENT-COLOR samples the same edge preview, so it goes with it.
+                also = ["V-ACCENT-COLOR"] if quirk == "no-edge-preview" else []
+                self.assertEqual([name for name, (ok, _) in records.items() if not ok], [gate, *also])
                 self.assertTrue(world.portal_stopped, "captive portal fixture was restored")
 
     def test_report_only_gate_survives_unexpected_exceptions(self):

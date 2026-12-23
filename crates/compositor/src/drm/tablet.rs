@@ -27,17 +27,11 @@
 
 use std::collections::BTreeSet;
 
-use smithay::backend::input::TabletToolDescriptor;
+use smithay::backend::input::{TabletToolDescriptor, TabletToolType};
 use smithay::reexports::input as li;
-use smithay::reexports::input::event::tablet_pad::{
-    RingAxisSource, StripAxisSource, TabletPadEvent, TabletPadEventTrait,
-};
-use smithay::reexports::input::event::tablet_tool::{
-    ProximityState, TabletTool, TabletToolEvent, TabletToolEventTrait, TipState,
-};
-use smithay::reexports::input::event::{pointer::ButtonState, EventTrait};
+use smithay::reexports::input::event::tablet_tool::TabletTool;
 use smithay::reexports::input::AsRaw;
-use smithay::utils::{Logical, Point};
+use smithay::utils::{Logical, Point, Rectangle};
 use smithay::wayland::tablet_manager::{
     TabletDescriptor, TabletPadDescriptor, TabletPadGroupDescriptor,
 };
@@ -45,6 +39,9 @@ use tuna_shell_control::{
     PadOsd, PadOsdButton, PadOsdEvent, PadOsdLabels, PadOsdPad, PadOsdTarget,
 };
 
+use super::input_event::{
+    DeviceId, PadRecord, PadRecordEvent, RawToolAxes, ToolRecord, ToolRecordEvent, ToolSample,
+};
 use super::libinput::libinput_symbol;
 use super::libwacom::{Libwacom, WacomInfo};
 use crate::input_mapper::{stage_size, InputIdentity, Monitor};
@@ -65,7 +62,10 @@ const TABLET_OSD_ICON: &str = "input-tablet-symbolic";
 
 /// The tool in proximity of one tablet.
 struct CurrentTool {
+    /// Only to apply settings to.
     tool: TabletTool,
+    /// [`has_eraser_button`] as the tool came into proximity.
+    eraser_button: Option<bool>,
     desc: TabletToolDescriptor,
     path: String,
     eraser: bool,
@@ -77,6 +77,7 @@ struct CurrentTool {
 }
 
 struct TabletDevice {
+    id: DeviceId,
     device: li::Device,
     desc: TabletDescriptor,
     identity: InputIdentity,
@@ -93,6 +94,8 @@ struct TabletDevice {
 }
 
 struct PadDevice {
+    /// The id its events name it by.
+    source: DeviceId,
     device: li::Device,
     desc: TabletPadDescriptor,
     /// Stable id the shell's pad OSD names it by.
@@ -281,7 +284,7 @@ impl CurrentTool {
         if let Some((curve, range)) = stylus_pressure(settings, self.eraser) {
             self.curve = PressureCurve::new(curve);
             let ranged = set_pressure_range(&self.tool, range);
-            let eraser = match has_eraser_button(&self.tool) {
+            let eraser = match self.eraser_button {
                 Some(true) => set_eraser_button(&self.tool, settings.eraser_button_mode),
                 Some(false) => Some(()),
                 None => None,
@@ -310,22 +313,37 @@ impl CurrentTool {
         );
         self.applied = Some(settings.clone());
     }
+}
 
-    /// `translate_tablet_axes`: what the tool has, pressure through its curve.
-    fn axes<E: TabletToolEventTrait>(&self, event: &E) -> ToolAxes {
-        let tool = &self.tool;
-        ToolAxes {
-            pressure: tool
-                .has_pressure()
-                .then(|| self.curve.translate(event.pressure())),
-            distance: tool.has_distance().then(|| event.distance()),
-            tilt: tool.has_tilt().then(|| (event.tilt_x(), event.tilt_y())),
-            rotation: tool.has_rotation().then(|| event.rotation()),
-            slider: tool.has_slider().then(|| event.slider_position()),
-            wheel: (tool.has_wheel() && event.wheel_has_changed())
-                .then(|| (event.wheel_delta(), event.wheel_delta_discrete() as i32)),
-        }
+/// `translate_tablet_axes`: what the tool has, pressure through its curve.
+fn tool_axes(raw: &RawToolAxes, curve: &PressureCurve) -> ToolAxes {
+    ToolAxes {
+        pressure: raw.pressure.map(|pressure| curve.translate(pressure)),
+        distance: raw.distance,
+        tilt: raw.tilt,
+        rotation: raw.rotation,
+        slider: raw.slider,
+        wheel: raw.wheel,
     }
+}
+
+/// A position normalized over the tablet, normalized over the desktop
+/// extents: scaled to them in whole pixels, as `get_x_transformed` takes
+/// them (truncated, unlike `over_stage`), and back.
+fn absolute_norm(norm: (f64, f64), stage: (f64, f64)) -> (f64, f64) {
+    (
+        norm.0 * stage.0.trunc() / stage.0,
+        norm.1 * stage.1.trunc() / stage.1,
+    )
+}
+
+/// `pos` moved by a tool's motion, kept on the monitors.
+fn relative_position(
+    pos: Point<f64, Logical>,
+    delta: (f64, f64),
+    monitors: &[Rectangle<i32, Logical>],
+) -> Point<f64, Logical> {
+    super::clamp_to_outputs((pos.x + delta.0, pos.y + delta.1).into(), monitors)
 }
 
 impl Tablets {
@@ -339,11 +357,12 @@ impl Tablets {
 
     /// A libinput device arrived: tablets and pads join, and their
     /// settings apply.
-    pub fn device_added(&mut self, device: &li::Device) {
+    pub fn device_added(&mut self, id: DeviceId, device: &li::Device) {
         if device.has_capability(li::DeviceCapability::TabletTool) {
             let (vendor, product) = vendor_product(device);
             let desc = TabletDescriptor::from(device);
             let mut tablet = TabletDevice {
+                id,
                 device: device.clone(),
                 identity: InputIdentity {
                     name: device.name().to_owned(),
@@ -416,6 +435,7 @@ impl Tablets {
             let wacom = self.wacom(device);
             self.next_pad += 1;
             self.pads.push(PadDevice {
+                source: id,
                 device: device.clone(),
                 desc: desc.clone(),
                 id: self.next_pad,
@@ -430,8 +450,8 @@ impl Tablets {
         }
     }
 
-    pub fn device_removed(&mut self, device: &li::Device) {
-        if let Some(index) = self.tablets.iter().position(|t| t.device == *device) {
+    pub fn device_removed(&mut self, id: DeviceId) {
+        if let Some(index) = self.tablets.iter().position(|t| t.id == id) {
             let tablet = self.tablets.remove(index);
             if let Some(tool) = tablet.tool {
                 self.events.push(TabletEvent::ProximityOut {
@@ -443,7 +463,7 @@ impl Tablets {
             eprintln!("tuna-compositor: tablet: removed {}", tablet.identity.name);
             self.events.push(TabletEvent::TabletRemoved(tablet.desc));
         }
-        if let Some(index) = self.pads.iter().position(|p| p.device == *device) {
+        if let Some(index) = self.pads.iter().position(|p| p.source == id) {
             let pad = self.pads.remove(index);
             // gnome-shell's PadOsd closes when its pad is removed.
             if self.osd == Some(pad.id) {
@@ -569,9 +589,9 @@ impl Tablets {
 
     /// Where a tool event puts the tool: mapped onto the desktop, or moved
     /// by its motion (relative mapping and mouse or lens tools).
-    fn position<E: TabletToolEventTrait>(
+    fn position(
         tablet: &mut TabletDevice,
-        event: &E,
+        sample: &ToolSample,
         relative: bool,
         monitors: &[Monitor],
     ) -> Point<f64, Logical> {
@@ -581,53 +601,47 @@ impl Tablets {
         }
         let pos = if relative {
             let rects: Vec<_> = monitors.iter().map(|m| m.rect).collect();
-            super::clamp_to_outputs(
-                (tablet.pos.x + event.dx(), tablet.pos.y + event.dy()).into(),
-                &rects,
-            )
+            relative_position(tablet.pos, sample.delta, &rects)
         } else {
-            let norm = (
-                event.x_transformed(stage.0 as u32) / stage.0,
-                event.y_transformed(stage.1 as u32) / stage.1,
-            );
-            tablet.mapping.translate(norm, stage)
+            tablet
+                .mapping
+                .translate(absolute_norm(sample.norm, stage), stage)
         };
         tablet.pos = pos;
         pos
     }
 
-    /// One libinput tablet tool event.
-    pub fn tool_event(&mut self, event: TabletToolEvent) {
-        let device = EventTrait::device(&event);
-        let Some(tablet) = self.tablets.iter_mut().find(|t| t.device == device) else {
+    /// One tablet tool event. `handle` is the tool of a proximity in, to
+    /// apply its settings to.
+    pub fn tool_event(&mut self, record: ToolRecord, handle: Option<TabletTool>) {
+        let Some(tablet) = self.tablets.iter_mut().find(|t| t.id == record.device.id) else {
             return;
         };
         let monitors = &self.monitors;
-        let time = TabletToolEventTrait::time(&event);
+        let time = record.time;
         let mut cycle = None;
-        match event {
-            TabletToolEvent::Proximity(event) => {
-                let tool = TabletToolEventTrait::tool(&event);
-                let desc = smithay::backend::input::TabletToolEvent::tool(&event);
-                if event.proximity_state() == ProximityState::Out {
-                    if let Some(current) = tablet.tool.take() {
-                        self.events.push(TabletEvent::ProximityOut {
-                            tablet: tablet.desc.clone(),
-                            tool: current.desc,
-                            time,
-                        });
-                    }
-                    return;
+        match record.event {
+            ToolRecordEvent::ProximityOut => {
+                if let Some(current) = tablet.tool.take() {
+                    self.events.push(TabletEvent::ProximityOut {
+                        tablet: tablet.desc.clone(),
+                        tool: current.desc,
+                        time,
+                    });
                 }
-                let kind = tool.tool_type();
-                let eraser = kind == Some(li::event::tablet_tool::TabletToolType::Eraser);
-                let mouse_or_lens = matches!(
-                    kind,
-                    Some(li::event::tablet_tool::TabletToolType::Mouse)
-                        | Some(li::event::tablet_tool::TabletToolType::Lens)
-                );
-                let path = stylus_settings_path(tool.serial(), tablet.vendor, tablet.product);
+            }
+            ToolRecordEvent::ProximityIn { tool: desc, sample } => {
+                // The input source sends every proximity in with its tool.
+                let Some(tool) = handle else {
+                    return;
+                };
+                let eraser = desc.tool_type == TabletToolType::Eraser;
+                let mouse_or_lens =
+                    matches!(desc.tool_type, TabletToolType::Mouse | TabletToolType::Lens);
+                let path =
+                    stylus_settings_path(desc.hardware_serial, tablet.vendor, tablet.product);
                 let mut current = CurrentTool {
+                    eraser_button: has_eraser_button(&tool),
                     tool,
                     desc: desc.clone(),
                     path,
@@ -660,9 +674,9 @@ impl Tablets {
                 let pos = if relative {
                     tablet.pos
                 } else {
-                    Self::position(tablet, &event, relative, monitors)
+                    Self::position(tablet, &sample, relative, monitors)
                 };
-                let axes = current.axes(&event);
+                let axes = tool_axes(&sample.axes, &current.curve);
                 tablet.tool = Some(current);
                 self.events.push(TabletEvent::ProximityIn {
                     tablet: tablet.desc.clone(),
@@ -672,13 +686,16 @@ impl Tablets {
                     time,
                 });
             }
-            TabletToolEvent::Axis(event) => {
+            ToolRecordEvent::Axis(sample) => {
                 let Some(current) = &tablet.tool else {
                     return;
                 };
                 let relative = current.mouse_or_lens || tablet.mapping.mode == Mapping::Relative;
-                let (desc, axes) = (current.desc.clone(), current.axes(&event));
-                let pos = Self::position(tablet, &event, relative, monitors);
+                let (desc, axes) = (
+                    current.desc.clone(),
+                    tool_axes(&sample.axes, &current.curve),
+                );
+                let pos = Self::position(tablet, &sample, relative, monitors);
                 self.events.push(TabletEvent::Motion {
                     tablet: tablet.desc.clone(),
                     tool: desc,
@@ -687,15 +704,17 @@ impl Tablets {
                     time,
                 });
             }
-            TabletToolEvent::Tip(event) => {
+            ToolRecordEvent::Tip { down, sample } => {
                 let Some(current) = &tablet.tool else {
                     return;
                 };
                 let relative = current.mouse_or_lens || tablet.mapping.mode == Mapping::Relative;
-                let (desc, axes) = (current.desc.clone(), current.axes(&event));
-                let down = event.tip_state() == TipState::Down;
+                let (desc, axes) = (
+                    current.desc.clone(),
+                    tool_axes(&sample.axes, &current.curve),
+                );
                 // Axes before the tip goes down, after it comes up.
-                let pos = Self::position(tablet, &event, relative, monitors);
+                let pos = Self::position(tablet, &sample, relative, monitors);
                 let motion = TabletEvent::Motion {
                     tablet: tablet.desc.clone(),
                     tool: desc.clone(),
@@ -716,22 +735,17 @@ impl Tablets {
                     self.events.extend([tip, motion]);
                 }
             }
-            TabletToolEvent::Button(event) => {
+            ToolRecordEvent::Button { button, pressed } => {
                 let Some(current) = &tablet.tool else {
                     return;
                 };
                 let settings = current.applied.clone().unwrap_or_default();
-                let eraser_button = has_eraser_button(&current.tool)
+                let eraser_button = current
+                    .eraser_button
                     .unwrap_or(false)
                     .then_some(BTN_STYLUS3);
-                let pressed = event.button_state() == ButtonState::Pressed;
                 let desc = current.desc.clone();
-                match map_tool_button(
-                    event.button(),
-                    &settings,
-                    eraser_button,
-                    current.mouse_or_lens,
-                ) {
+                match map_tool_button(button, &settings, eraser_button, current.mouse_or_lens) {
                     ToolButton::Tip => self.events.push(TabletEvent::Tip {
                         tablet: tablet.desc.clone(),
                         tool: desc,
@@ -777,7 +791,6 @@ impl Tablets {
                     }
                 }
             }
-            _ => {}
         }
         if let Some((vendor, product, name, integrated)) = cycle {
             self.cycle_output(vendor, product, &name, integrated);
@@ -948,22 +961,22 @@ impl Tablets {
         handled
     }
 
-    /// One libinput pad event (events.c's pad branch): the action mapper
+    /// One pad event (events.c's pad branch): the action mapper
     /// first (only mode switches while the pad OSD is shown), then the
     /// OSD or the focused client.
-    pub fn pad_event(&mut self, event: TabletPadEvent) {
-        let device = EventTrait::device(&event);
-        let Some(index) = self.pads.iter().position(|p| p.device == device) else {
+    pub fn pad_event(&mut self, record: PadRecord) {
+        let Some(index) = self.pads.iter().position(|p| p.source == record.device.id) else {
             return;
         };
-        let time = event.time();
+        let time = record.time;
         let osd_open = self.osd.is_some();
         let id = self.pads[index].id;
-        match event {
-            TabletPadEvent::Button(event) => {
-                let button = event.button_number();
-                let pressed = event.button_state() == ButtonState::Pressed;
-                let mode = event.mode();
+        match record.event {
+            PadRecordEvent::Button {
+                button,
+                pressed,
+                mode,
+            } => {
                 let switch_group = self.pads[index].mode_switch_group(button);
                 // Clients learn a mode switch whatever happens to the
                 // button next (meta_wayland_compositor_update runs first).
@@ -997,8 +1010,12 @@ impl Tablets {
                     });
                 }
             }
-            TabletPadEvent::Ring(event) => {
-                let (ring, mode, angle) = (event.number(), event.mode(), event.position());
+            PadRecordEvent::Ring {
+                number: ring,
+                mode,
+                position: angle,
+                finger,
+            } => {
                 if osd_open {
                     self.events.push(TabletEvent::PadOsdInput {
                         pad: id,
@@ -1011,13 +1028,17 @@ impl Tablets {
                         pad: self.pads[index].desc.clone(),
                         ring,
                         angle: (angle >= 0.0).then_some(angle),
-                        finger: event.source() == RingAxisSource::Finger,
+                        finger,
                         time,
                     });
                 }
             }
-            TabletPadEvent::Strip(event) => {
-                let (strip, mode, position) = (event.number(), event.mode(), event.position());
+            PadRecordEvent::Strip {
+                number: strip,
+                mode,
+                position,
+                finger,
+            } => {
                 if osd_open {
                     self.events.push(TabletEvent::PadOsdInput {
                         pad: id,
@@ -1036,12 +1057,11 @@ impl Tablets {
                         pad: self.pads[index].desc.clone(),
                         strip,
                         position: (position >= 0.0).then_some(position),
-                        finger: event.source() == StripAxisSource::Finger,
+                        finger,
                         time,
                     });
                 }
             }
-            _ => {}
         }
     }
 
@@ -1230,5 +1250,61 @@ impl Tablets {
             })).collect::<Vec<_>>(),
             "pad_osd": self.osd,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_tool_axes_take_the_pressure_curve_and_absent_axes_stay_absent() {
+        // A curve that bends pressure, so a skipped one would show.
+        let curve = PressureCurve::new([0.75, 0.0, 1.0, 0.25]);
+        let bent = curve.translate(0.25);
+        assert!((bent - 0.25).abs() > 0.05, "{bent}");
+        let raw = RawToolAxes {
+            pressure: Some(0.25),
+            distance: Some(0.5),
+            tilt: Some((-12.0, 30.0)),
+            rotation: Some(90.0),
+            slider: Some(-0.5),
+            wheel: Some((15.0, 1)),
+        };
+        assert_eq!(
+            tool_axes(&raw, &curve),
+            ToolAxes {
+                pressure: Some(bent),
+                distance: Some(0.5),
+                tilt: Some((-12.0, 30.0)),
+                rotation: Some(90.0),
+                slider: Some(-0.5),
+                wheel: Some((15.0, 1)),
+            }
+        );
+        assert_eq!(
+            tool_axes(&RawToolAxes::default(), &curve),
+            ToolAxes::default()
+        );
+    }
+
+    #[test]
+    fn absolute_tablet_positions_scale_to_the_truncated_stage() {
+        // `x_transformed(stage as u32) / stage`: 1000 of 1000.75 pixels,
+        // where rounding would give 1001.
+        let (x, y) = absolute_norm((0.5, 1.0), (1000.75, 800.0));
+        assert!((x - 500.0 / 1000.75).abs() < 1e-12, "{x}");
+        assert_eq!(y, 1.0);
+    }
+
+    #[test]
+    fn relative_tablet_motion_accumulates_and_stays_on_the_monitors() {
+        let monitors = [Rectangle::new((0, 0).into(), (100, 80).into())];
+        let first = relative_position((10.0, 10.0).into(), (5.5, -2.0), &monitors);
+        assert_eq!(first, (15.5, 8.0).into());
+        let second = relative_position(first, (4.5, 2.0), &monitors);
+        assert_eq!(second, (20.0, 10.0).into());
+        let edge = relative_position(second, (500.0, -500.0), &monitors);
+        assert_eq!(edge, (99.0, 0.0).into());
     }
 }

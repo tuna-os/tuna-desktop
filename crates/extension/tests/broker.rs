@@ -13,10 +13,11 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tempfile::TempDir;
 use tuna_extension::broker::Contribution;
+use tuna_extension::broker_process::{BrokerProcess, BrokerStatus};
 use tuna_extension::limits::{HELLO_TIMEOUT_SECONDS, MAX_CONTRIBUTIONS};
 use tuna_extension::link::{link_reader, FromShell, LinkState, ShellView, ToShell};
 use tuna_extension::protocol::{write_frame, FrameReader};
-use tuna_extension::supervisor::MAX_RESTARTS;
+use tuna_extension::supervisor::{Decision, MAX_RESTARTS};
 use tuna_extension::Capability;
 
 const BROKER: &str = env!("CARGO_BIN_EXE_tuna-extension-broker");
@@ -1021,4 +1022,83 @@ fn the_reconnect_socket_needs_a_private_directory() {
         );
         assert!(!socket_path.exists(), "{}", parent.display());
     }
+}
+
+/// Connect to a broker that may still be starting, polling its
+/// supervisor as the session would.
+fn connect_when_up(broker: &mut BrokerProcess, socket_path: &std::path::Path) -> UnixStream {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert_ne!(broker.poll(Instant::now()), BrokerStatus::Unavailable);
+        if let Ok(stream) = UnixStream::connect(socket_path) {
+            return stream;
+        }
+        assert!(Instant::now() < deadline, "no broker came up");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_crashing_broker_is_restarted_a_finite_number_of_times() {
+    let dir = tempdir().unwrap();
+    let manifest = manifest(dir.path());
+    let pid_file = dir.path().join("extension.pid");
+    let socket_path = dir.path().join("broker.sock");
+    let mut broker = BrokerProcess::start(BROKER, &socket_path, Instant::now());
+    let mut view = ShellView::new();
+
+    for crash in 0..=MAX_RESTARTS {
+        // The shell sees the contributions, from the first broker and
+        // from each one that replaces it.
+        let mut shell = connect_when_up(&mut broker, &socket_path);
+        let mut reader = link_reader();
+        revoke_nothing(&mut shell);
+        set_extensions(&mut shell, &[&manifest]);
+        read_until(&mut shell, &mut reader, &mut view, |_, view| {
+            view.state() == LinkState::Connected && keys(view, ID) == ["cell", "toggle"]
+        });
+        assert!(view.shown().iter().all(|(_, _, shown)| shown.sensitive));
+        let extension_pid = wait_for_pid(&pid_file);
+        std::fs::remove_file(&pid_file).unwrap();
+
+        let pid = broker.pid().expect("a running broker").to_string();
+        let killed = Command::new("kill").args(["-KILL", &pid]).status().unwrap();
+        assert!(killed.success());
+
+        // The link closes, so the shell is not left waiting on it.
+        shell
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        while reader.read_frame(&mut shell).is_ok_and(|f| f.is_some()) {}
+        let decision = view.lost(Instant::now());
+        wait_for_end(extension_pid);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            match broker.poll(Instant::now()) {
+                BrokerStatus::Running => assert!(Instant::now() < deadline, "crash not noticed"),
+                status => break status,
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        if crash < MAX_RESTARTS {
+            assert!(matches!(status, BrokerStatus::Restarting { .. }));
+            assert!(matches!(decision, Decision::RestartAfter(_)));
+            assert_eq!(view.state(), LinkState::Grace);
+            assert_eq!(keys(&view, ID), ["cell", "toggle"]);
+            assert!(view.shown().iter().all(|(_, _, shown)| !shown.sensitive));
+        } else {
+            assert_eq!(status, BrokerStatus::Unavailable);
+            assert_eq!(decision, Decision::Disable);
+        }
+    }
+
+    // Both budgets are spent: nothing is drawn, no broker comes back, and
+    // connecting fails at once.
+    assert_eq!(view.state(), LinkState::Unavailable);
+    assert!(!view.available(ID));
+    assert!(view.shown().is_empty());
+    let later = Instant::now() + Duration::from_secs(3600);
+    assert_eq!(broker.poll(later), BrokerStatus::Unavailable);
+    assert_eq!(broker.pid(), None);
+    assert!(UnixStream::connect(&socket_path).is_err());
 }

@@ -393,7 +393,8 @@
         momentum, settling on a column edge and focusing the furthest
         column in view; up and down it switches workspaces. Four-finger
         swipes keep GNOME's gestures, so up opens the Activities overview.
-        "gnome" keeps GNOME's three-finger gestures in the scrolling
+        strip-swipe-fingers and workspace-swipe-fingers change the number
+        of fingers for each direction. "gnome" keeps GNOME's three-finger gestures in the scrolling
         layout too. The floating layout always uses GNOME's gestures.
       </description>
     </key>
@@ -407,6 +408,18 @@
         fingers keeps GNOME's gesture and switches workspaces. Up and
         down swipes do not change. Used only while touchpad-swipe is
         "niri".
+      </description>
+    </key>
+    <key name="workspace-swipe-fingers" enum="org.tuna.shell.StripSwipeFingers">
+      <default>'three'</default>
+      <summary>Fingers that switch workspaces up and down</summary>
+      <description>
+        How many fingers an up or down touchpad swipe needs to switch
+        workspaces in the scrolling layout: "three" or "four". "disabled"
+        never switches them that way. An up or down swipe with any other
+        number of fingers, three or more, keeps GNOME's gesture and moves
+        the Activities overview. Sideways swipes do not change. Used only
+        while touchpad-swipe is "niri".
       </description>
     </key>
     <key name="strip-swipe-sensitivity" type="d">
@@ -608,6 +621,16 @@
         a terminal. Unbound by default,
         as GNOME 51 has no such shortcut; does nothing while default-agent
         is empty.
+      </description>
+    </key>
+    <key name="power-off-monitors" type="as">
+      <default>[]</default>
+      <summary>Turn off the displays</summary>
+      <description>
+        Turn every display off until the next key press, click, scroll,
+        touch or pointer motion. The session is not locked. Unbound by
+        default, as GNOME 51 has no such shortcut; niri uses
+        ['&lt;Shift&gt;&lt;Super&gt;p'].
       </description>
     </key>
     <key name="toggle-tiled-top-left" type="as">
