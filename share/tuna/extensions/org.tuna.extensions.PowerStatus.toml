@@ -9,12 +9,13 @@ capabilities = ["add-panel-menu", "decorate-shell"]
 license = "GPL-3.0-or-later"
 gnome-uuid = ["power-status-color@projectbluefin.io"]
 
-# Nothing beyond the default (docs/extensions.md, "Sandbox"): the
+# No files or ports beyond the default (docs/extensions.md, "Sandbox"): the
 # restart markers under /run are only checked for existence and
 # age, which Landlock does not filter; `bootc status` needs root to read a
-# deployment, so no grant would help it; the reboot goes over D-Bus.
+# deployment, so no grant would help it. The reboot asks the session manager.
 [sandbox]
 fs-read = []
+dbus-talk = ["org.gnome.SessionManager"]
 
 # Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
 [[screenshot]]

@@ -863,6 +863,9 @@
 #   G-SYSTEM-STATUS a fixture restart marker appears and the SystemStatus
 #               sample, subscribed to `restart-pending`, receives it with
 #               `since`; a revoked grant ends it (docs/extensions.md)
+#   G-EXT-BUDSLINK the BudsLink port against a stand-in BlueZ and BudsLink
+#               app: its menu shows the connected earbuds, through the
+#               port's D-Bus filter
 #   G-EXT-POWER-STATUS an update staged just now turns the power button
 #                   yellow, one staged 8 days ago red (checked in pixels),
 #                   and a top-bar menu says why
@@ -4499,6 +4502,8 @@ valent_gate() {
     jq -e 'any(.[]; .showing and (.name == "Pixel 8"))' "$VALENT_DUMP" >/dev/null ||
         valent_fail "the tile's subtitle does not name the connected device"
     manifest_sandboxed "$VALENT_MANIFEST" || valent_fail "the Valent manifest does not declare its sandbox needs"
+    manifest_talks_to "$VALENT_MANIFEST" org.tunaos.valent ||
+        valent_fail "the Valent manifest does not declare Valent's bus name"
     scrot "$ARTIFACTS/03d-valent-tile.png" >/dev/null
     extension_shot org.tuna.extensions.Valent tile right
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 --press "Valent Menu" >/dev/null 2>&1 ||

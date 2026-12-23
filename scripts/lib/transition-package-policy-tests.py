@@ -524,6 +524,9 @@ printf 'optdepends %s\n' "${optdepends[@]%%:*}"
         self.assertIn('depends python', lines)
         self.assertIn('optdepends geoclue', lines)
         self.assertNotIn('depends geoclue', lines)
+        # In-tree extensions that declare dbus-talk do not start without it.
+        self.assertIn('depends xdg-dbus-proxy', lines)
+        self.assertNotIn('optdepends xdg-dbus-proxy', lines)
 
 
 if __name__ == '__main__':

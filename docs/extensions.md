@@ -395,7 +395,9 @@ confined ([below](#in-tree-extensions)):
     unfiltered, as before.
   - The extension does not start when `/usr/bin/xdg-dbus-proxy` is missing
     or does not get ready within 2 s; that counts as a failed start.
-  - An extension that writes its settings must list `ca.desrt.dconf`.
+  - An extension that writes its settings must list `ca.desrt.dconf`, which
+    lets it write every other setting too; one that only reads them need
+    not.
   - Landlock also closes every other Unix socket, so the real bus sockets
     cannot be opened around the proxy: abstract ones from ABI 6, those with
     a path from ABI 9. Below ABI 9 the proxy still runs, but the extension
@@ -450,13 +452,17 @@ programs outside the sandbox.
 
 | Extension | Sandbox | Why |
 |---|---|---|
-| Power Status | confined, nothing declared | It checks restart markers for existence and age, reads `/proc/uptime` and calls the session manager over D-Bus |
-| Syncthing | confined: dconf and `127.0.0.1:8384` | It reads its settings and the health endpoint; `systemctl --user` uses Unix sockets. A `port` setting other than 8384 also needs that port in the manifest's `net-connect`, or the tile shows Error |
-| Valent | confined: dconf | It reads its settings and drives Valent over D-Bus; icons and desktop files are only checked for existence |
-| BudsLink | confined: dconf | It reads its settings and reaches BlueZ and the BudsLink app over D-Bus; icons are looked up under `/usr/share/icons` |
+| Power Status | confined: D-Bus `org.gnome.SessionManager` | It checks restart markers for existence and age, reads `/proc/uptime` and asks the session manager to restart |
+| Syncthing | confined: dconf and `127.0.0.1:8384` | It reads its settings and the health endpoint. Its buses stay unfiltered: `systemctl --user` needs the user manager's socket, which `dbus-talk` closes, and `dbus-talk` refuses `org.freedesktop.systemd1`. A `port` setting other than 8384 also needs that port in the manifest's `net-connect`, or the tile shows Error |
+| Valent | confined: dconf and D-Bus `org.tunaos.valent`, `ca.andyholmes.Valent` | It reads its settings and drives Valent, Tuna's build or upstream's; icons and desktop files are only checked for existence |
+| BudsLink | confined: dconf and D-Bus `org.bluez`, `io.github.maniacx.BudsLink` | It reads its settings and reaches BlueZ and the BudsLink app; icons are looked up under `/usr/share/icons` |
 | Tailscale | unconfined | It writes received files to Downloads and the file manager's bookmarks |
 | Command Menu | unconfined | It runs the user's own commands, which may need anything |
 | Agent Quota | unconfined | Its endpoint is configured by the user, so no fixed port covers it |
+
+Valent and BudsLink only read their settings, so neither lists
+`ca.desrt.dconf`. The packages require `xdg-dbus-proxy`, without which the
+three extensions that declare `dbus-talk` do not start.
 
 Same-user processes are out of scope
 ([ADR 0010](adr/0010-same-uid-trusted-identity.md)).
