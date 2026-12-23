@@ -1787,6 +1787,9 @@ impl WindowManager {
             strip_struts: StripStruts::default(),
             strip_presets: Self::STRIP_PRESETS.to_vec(),
             insert_hint: true,
+            // The setting's default is on, and the runtime applies it. A bare
+            // manager keeps the slot, so the tests built on one cover the
+            // opt-out.
             move_leaves_layout: false,
             strip_keys: StripKeys::default(),
             kept_workspaces: 0,

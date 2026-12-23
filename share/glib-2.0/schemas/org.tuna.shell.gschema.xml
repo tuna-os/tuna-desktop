@@ -418,13 +418,13 @@
       </description>
     </key>
     <key name="move-leaves-layout" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Take a moved window out of the scrolling layout</summary>
       <description>
         During a scroll-mode window move the window leaves the strip and
-        the other columns close up, as in niri. When off, the window keeps
-        its place in the strip until it is dropped. A change applies from
-        the next move.
+        the other columns close up, as in niri. Turn this off to keep the
+        window's place in the strip until it is dropped. A change applies
+        from the next move.
       </description>
     </key>
     <key name="edge-preview-enable" type="b">
