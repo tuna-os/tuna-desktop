@@ -85,7 +85,11 @@ scripts/lib/tuna-close-dialog-compare target/gnome-reference target/tuna-parity 
 The last command compares the whole frame and the window's rectangle, and says
 so when the two sides placed the window differently. The
 `gnome-reference-capture` workflow runs all three with mode `close-dialog` and
-uploads the pair as `gnome51-close-dialog`. The pair has not been measured yet.
+uploads the pair as `gnome51-close-dialog`. When the Tuna Desktop
+side fails, its job annotation names the cause and the artifact holds
+`close-dialog-failure.png`. The pair has not been measured yet: in the first
+dispatched run (51186239284) the GNOME side was captured and the Tuna Desktop
+side failed.
 
 ### Hover-click pie timer and click-type chooser (P-A11Y-07)
 

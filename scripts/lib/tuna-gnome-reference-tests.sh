@@ -317,6 +317,161 @@ grep -Fq 'recording is incomplete' "$TMP/orca-missing.stderr"
 grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.stdout"
 grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.summary"
 
+# Tuna Desktop's side of the close-dialog pair (P-WM-11, #1035): the script's
+# own helpers against a stubbed xdotool and a compositor state file.
+cd_bin="$TMP/close-dialog-bin"
+mkdir -p "$cd_bin"
+cat >"$cd_bin/xdotool" <<'STUB'
+#!/usr/bin/env bash
+# Logs each call. Escape closes the overview on its CD_ESCAPE_WORKS-th press,
+# Super_L toggles it if CD_SUPER_WORKS=1, and the dialog's layer appears after
+# CD_DIALOG_MOVES pointer moves (0: never).
+set -eu
+printf '%s\n' "$*" >>"$CD_DIR/xdotool.log"
+edit() { jq "$1" "$TUNA_COMPOSITOR_STATE" >"$CD_DIR/state.tmp" && mv "$CD_DIR/state.tmp" "$TUNA_COMPOSITOR_STATE"; }
+count() { grep -c "^$1" "$CD_DIR/xdotool.log" || true; }
+case "$*" in
+    'key Escape') [ "$(count 'key Escape')" != "$CD_ESCAPE_WORKS" ] || edit '.overview_open = false' ;;
+    'key Super_L') [ "$CD_SUPER_WORKS" != 1 ] || edit '.overview_open |= not' ;;
+    mousemove*) [ "$(count mousemove)" != "$CD_DIALOG_MOVES" ] || edit '.layers += [{"namespace":"tuna-close-dialog"}]' ;;
+esac
+STUB
+printf '#!/bin/sh\nfor out; do :; done\necho frame >"$out"\n' >"$cd_bin/scrot"
+chmod +x "$cd_bin/xdotool" "$cd_bin/scrot"
+cat >"$cd_bin/run" <<'RUN'
+# Usage: run STATEMENTS, as scripts/tuna-parity-capture would after its setup.
+set -eu
+OUT="$CD_DIR/out" WID=7 HUNG_PID=""
+cleanup() {
+    if [ -n "$HUNG_PID" ]; then
+        kill -CONT "$HUNG_PID" 2>/dev/null || true
+        kill -KILL "$HUNG_PID" 2>/dev/null || true
+    fi
+    echo cleaned >"$CD_DIR/cleaned"
+}
+. "$CD_LIB"
+CLOSE_DIALOG_WAIT=${CD_WAIT:-20} CLOSE_DIALOG_KEY_WAIT=1 CLOSE_DIALOG_STARTUP_WAIT=1
+trap 'close_dialog_exit $?' EXIT
+eval "$1"
+RUN
+
+# Usage: close_dialog_case NAME EXPECTED_STATUS OVERVIEW_OPEN STATEMENTS
+# (CD_* from the environment).
+close_dialog_case() {
+    export CD_DIR="$TMP/cd-$1"
+    mkdir -p "$CD_DIR/out"
+    : >"$CD_DIR/xdotool.log"
+    if [ "$3" != none ]; then
+        printf '{"overview_open":%s,"focused_app_id":null,"focused_rect":null,"windows":%s,"layers":[]}\n' \
+            "$3" "${CD_WINDOWS:-[]}" >"$CD_DIR/out/compositor-state.json"
+    fi
+    for n in $(seq 70); do echo "nested line $n"; done >"$CD_DIR/out/nested.log"
+    got=0
+    CD_LIB="$ROOT/scripts/lib/tuna-parity-close-dialog.sh" \
+        CD_ESCAPE_WORKS="${CD_ESCAPE_WORKS:-1}" CD_SUPER_WORKS="${CD_SUPER_WORKS:-0}" \
+        CD_DIALOG_MOVES="${CD_DIALOG_MOVES:-0}" CD_WAIT="${CD_WAIT:-20}" \
+        TUNA_COMPOSITOR_STATE="$CD_DIR/out/compositor-state.json" \
+        GITHUB_ACTIONS="${CD_ACTIONS-true}" PATH="$cd_bin:$PATH" \
+        sh "$cd_bin/run" "$4" >"$CD_DIR/log" 2>&1 || got=$?
+    if [ "$got" != "$2" ]; then
+        echo "close-dialog $1: exit $got, expected $2" >&2
+        cat "$CD_DIR/log" >&2
+        exit 1
+    fi
+    [ -f "$CD_DIR/cleaned" ] || { echo "close-dialog $1: cleanup did not run" >&2; exit 1; }
+}
+keys() { grep '^key ' "$CD_DIR/xdotool.log" | sort | uniq -c | awk '{print $3 "=" $1}' | paste -sd' '; }
+expect() { [ "$1" = "$2" ] || { printf 'close-dialog: expected %s, got %s\n' "$2" "$1" >&2; exit 1; }; }
+
+# An Escape the overview misses is sent again, to the refocused window.
+CD_ESCAPE_WORKS=3 close_dialog_case retry 0 true close_dialog_close_overview
+expect "$(keys)" 'Escape=3'
+expect "$(grep -c '^windowfocus --sync 7' "$CD_DIR/xdotool.log")" 2
+# An overview that is already closed gets no key: Super would open it.
+close_dialog_case closed 0 false close_dialog_close_overview
+expect "$(keys)" ''
+# Super_L is the fallback, once.
+CD_ESCAPE_WORKS=0 CD_SUPER_WORKS=1 close_dialog_case super 0 true close_dialog_close_overview
+expect "$(keys)" 'Escape=4 Super_L=1'
+expect "$(jq .overview_open "$CD_DIR/out/compositor-state.json")" false
+
+# A failure prints the logs, the state and one annotation naming the cause,
+# last, and keeps its exit status.
+CD_ESCAPE_WORKS=0 close_dialog_case stuck 1 true \
+    'close_dialog_close_overview; echo "::error::from the app" >"$OUT/window-Hung.log"; close_dialog_fail "100% stuck"'
+cause='100% stuck (overview_open=true focused_app_id=null windows=0)'
+expect "$(tail -n 2 "$CD_DIR/log" | head -n 1)" "tuna-parity-capture: $cause"
+expect "$(grep '^::' "$CD_DIR/log")" "::error title=tuna-parity-capture::${cause/\%/%25}"
+grep -Fxq '  | nested line 11' "$CD_DIR/log"
+! grep -Fxq '  | nested line 10' "$CD_DIR/log" || exit 1
+grep -Fxq '  | ::error::from the app' "$CD_DIR/log"
+grep -Fq '"overview_open":true' "$CD_DIR/log"
+[ -s "$CD_DIR/out/close-dialog-failure.png" ]
+
+# Outside GitHub Actions the cause is the last line; no state is no obstacle.
+CD_ACTIONS='' close_dialog_case no-state 1 none close_dialog_close_overview
+expect "$(tail -n 1 "$CD_DIR/log")" 'tuna-parity-capture: the compositor never wrote its state (overview_open=unknown focused_app_id=unknown windows=unknown)'
+if grep -q '^::' "$CD_DIR/log"; then echo 'annotation outside GitHub Actions' >&2; exit 1; fi
+
+# A command that fails on its own is named by its step, with its status.
+close_dialog_case unexpected 3 false 'CLOSE_DIALOG_STEP="taking the frame"; (exit 3)'
+grep -Fq '::taking the frame failed with exit status 3 (' "$CD_DIR/log"
+
+# A Hung window whose process is gone fails at once, not after the bound.
+SECONDS=0
+close_dialog_case exited 1 false '(exit 9) & HUNG_PID=$!; close_dialog_wait_focus'
+[ "$SECONDS" -lt 10 ]
+grep -Fq "::the Hung window's process exited with status 9 before the window took focus (" "$CD_DIR/log"
+CD_WAIT=1 CD_WINDOWS='[{"app_id":"tuna-test-hung","rect":[1,2,3,4]}]' close_dialog_case unfocused 1 false \
+    'sleep 60 & HUNG_PID=$!; echo $! >"$CD_DIR/pid"; kill -STOP $!; close_dialog_wait_focus'
+grep -Fq '::the Hung window is mapped but never took focus (overview_open=false focused_app_id=null windows=1)' "$CD_DIR/log"
+# The stopped client is gone (or a zombie its new parent has yet to reap).
+state="$(sed 's/.*) //; s/ .*//' "/proc/$(cat "$CD_DIR/pid")/stat" 2>/dev/null || true)"
+case "$state" in ''|Z|X) ;; *) echo "the stopped client survived: $state" >&2; exit 1 ;; esac
+
+# The pointer keeps moving until the dialog appears, or the bound expires.
+CD_DIALOG_MOVES=5 close_dialog_case dialog 0 false 'close_dialog_provoke 100 200'
+expect "$(grep -c '^mousemove --window 7 1[0-9]* 200$' "$CD_DIR/xdotool.log")" 5
+CD_WAIT=2 close_dialog_case no-dialog 1 false 'close_dialog_provoke 100 200'
+grep -Fq '::no close dialog for the stopped window (' "$CD_DIR/log"
+
+# The script itself, failing before it has a session: nothing an earlier run
+# left passes for this one's, and the other modes leave the directory alone.
+stale_bin="$TMP/stale-bin"
+mkdir -p "$stale_bin"
+cat >"$stale_bin/mkdir" <<'STUB'
+#!/bin/sh
+# Fails for the private runtime directory, the script's first setup step.
+[ "$1" != -m ] || exit 4
+PATH="${PATH#*:}"
+exec mkdir "$@"
+STUB
+chmod +x "$stale_bin/mkdir"
+stale_files="24-close-dialog.json 24-close-dialog.png close-dialog-failure.png compositor-state.json nested.log window-Hung.log"
+# Usage: stale_run MODE: which stale files a failed run in MODE keeps.
+stale_run() {
+    stale_out="$TMP/stale$1"
+    mkdir -p "$stale_out"
+    for file in $stale_files; do echo stale >"$stale_out/$file"; done
+    got=0
+    TUNA_PARITY_PRIVATE_BUS=1 GITHUB_ACTIONS=true PATH="$stale_bin:$cd_bin:$PATH" \
+        "$ROOT/scripts/tuna-parity-capture" "$1" --out "$stale_out" >"$stale_out.stdout" 2>"$stale_out.stderr" || got=$?
+    expect "$got" 4
+    (cd "$stale_out" && grep -lx stale -- * || true) | paste -sd' '
+}
+expect "$(stale_run --close-dialog-only)" ''
+expect "$(grep '^::' "$TMP/stale--close-dialog-only.stderr")" \
+    '::error title=tuna-parity-capture::setting up the session failed with exit status 4 (overview_open=unknown focused_app_id=unknown windows=unknown)'
+# The failed run's own screenshot is the only frame left.
+expect "$(cd "$TMP/stale--close-dialog-only" && echo *)" close-dialog-failure.png
+expect "$(stale_run --workspace-insertion-only)" "$stale_files"
+
+# The script runs these, and only in its --close-dialog-only path.
+for call in close_dialog_close_overview close_dialog_wait_focus 'close_dialog_provoke '; do
+    [ "$(sed -n '/^if \[ "\$CLOSE_DIALOG_ONLY" = 1 \]; then$/,/^fi$/p' "$ROOT/scripts/tuna-parity-capture" | grep -c "^    $call")" = 1 ]
+    [ "$(grep -c "$call" "$ROOT/scripts/tuna-parity-capture")" = 1 ]
+done
+
 python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
