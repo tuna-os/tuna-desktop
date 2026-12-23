@@ -44,7 +44,8 @@
 //!   grab ends it arranges again. A tiled window dropped with the pointer
 //!   over another's slot takes that slot in the order (#2033), which is
 //!   kept across relaunches ([`super::mosaic_order`]); dropped anywhere
-//!   else it goes back into its place.
+//!   else it goes back into its place. Held over such a slot, the tile
+//!   preview shows where it will land.
 //! - The user can float a window above the mosaic and tile it again
 //!   (#2038, `toggle-mosaic-float` and the window menu). It keeps its own
 //!   size and the place it is given, above the tiled windows even when one
@@ -630,57 +631,91 @@ impl WindowManager {
             .unwrap_or(order.len())
     }
 
-    /// The user dropped window `id` with the pointer at `point`: over
+    /// What dropping window `id` with the pointer at `point` does: over
     /// another tiled window's slot, it takes that slot in the order. The
-    /// next refresh applies it. The layout was held during the drag, so
-    /// both must still take part in it, and be in sight.
-    pub(super) fn mosaic_drop(&mut self, state: &State, id: u64, point: Point<f64, Logical>) {
+    /// output, that other window and the new order of the arranged
+    /// windows, or `None` when the drop leaves the order alone. The layout
+    /// is held during the drag, so both must still take part in it, and be
+    /// in sight.
+    fn mosaic_drop_target(
+        &self,
+        id: u64,
+        point: Point<f64, Logical>,
+        outputs: &Outputs,
+    ) -> Option<(String, u64, Vec<u64>)> {
         if !self.mosaic_active() || self.overview_open {
-            return;
+            return None;
         }
         let workspace = self.model.active_workspace();
-        let outputs = state.output_slices();
         // The output it now lies on: dropped on another one, it is not
         // part of the arrangement there yet, and joins it as the newest.
-        let Some((output, _)) = self
-            .windows
-            .get(&id)
-            .and_then(|window| Self::output_of(window.geometry, &outputs))
-        else {
-            return;
-        };
-        let Some(layout) = self.mosaic.outputs.get(output) else {
-            return;
-        };
-        let (Some(last), Some(applied)) = (layout.last.get(&workspace), &layout.applied) else {
-            return;
-        };
-        if applied.workspace != workspace || self.mosaic_covered(workspace, output, &outputs) {
-            return;
+        let window = self.windows.get(&id)?;
+        let (output, _) = Self::output_of(window.geometry, outputs)?;
+        let layout = self.mosaic.outputs.get(output)?;
+        let last = layout.last.get(&workspace)?;
+        let applied = layout.applied.as_ref()?;
+        if applied.workspace != workspace || self.mosaic_covered(workspace, output, outputs) {
+            return None;
         }
         let over = |slot: &Rect| {
             let slot =
                 Rectangle::<i32, Logical>::new((slot.x, slot.y).into(), (slot.w, slot.h).into());
             slot.to_f64().contains(point)
         };
-        let Some((target, _)) = last.tiled.iter().find(|(_, slot)| over(slot)) else {
-            return;
-        };
-        if ![id, *target]
+        let (target, _) = *last.tiled.iter().find(|(_, slot)| over(slot))?;
+        if ![id, target]
             .iter()
-            .all(|id| self.mosaic_member(*id, workspace, output, &outputs))
+            .all(|id| self.mosaic_member(*id, workspace, output, outputs))
         {
-            return;
+            return None;
         }
-        let Some(arranged) = mosaic_layout::drop_order(applied.work, &applied.tiles, id, *target)
-        else {
+        let order = mosaic_layout::drop_order(applied.work, &applied.tiles, id, target)?;
+        Some((output.to_owned(), target, order))
+    }
+
+    /// Where window `id` lands if dropped with the pointer at `point`
+    /// ([`mosaic_drop`](Self::mosaic_drop)): its rectangle in the layout
+    /// the next refresh makes of the new order. `None` when the drop
+    /// leaves the order alone.
+    pub(super) fn mosaic_drop_preview(
+        &self,
+        state: &State,
+        id: u64,
+        point: Point<f64, Logical>,
+    ) -> Option<Rectangle<i32, Logical>> {
+        let outputs = state.output_slices();
+        let (output, _, order) = self.mosaic_drop_target(id, point, &outputs)?;
+        let (_, area) = outputs.iter().find(|(name, _)| *name == output)?;
+        let workspace = self.model.active_workspace();
+        // As `arrange_mosaic_output` will: without the windows that left
+        // during the drag, and ranked anew, as the order changed.
+        let tiles = order
+            .into_iter()
+            .filter(|id| self.mosaic_member(*id, workspace, &output, &outputs))
+            .filter_map(|id| self.mosaic_tile(id))
+            .collect();
+        let tiles = self.mosaic_ranked(&output, tiles);
+        let arranged = mosaic_layout::layout(Self::mosaic_work_area(state, *area), &tiles);
+        let (_, rect) = arranged.placed.into_iter().find(|(tile, _)| *tile == id)?;
+        Some(Rectangle::new(
+            (rect.x, rect.y).into(),
+            (rect.w, rect.h).into(),
+        ))
+    }
+
+    /// The user dropped window `id` with the pointer at `point`: make the
+    /// change [`mosaic_drop_target`](Self::mosaic_drop_target) finds, if
+    /// any. The next refresh applies it.
+    pub(super) fn mosaic_drop(&mut self, state: &State, id: u64, point: Point<f64, Logical>) {
+        let outputs = state.output_slices();
+        let Some((output, target, arranged)) = self.mosaic_drop_target(id, point, &outputs) else {
             return;
         };
+        let workspace = self.model.active_workspace();
         // They share out the places they had; other workspaces' windows
         // keep theirs.
-        let target = *target;
         let mut next = arranged.iter().copied();
-        let Some(layout) = self.mosaic.outputs.get_mut(output) else {
+        let Some(layout) = self.mosaic.outputs.get_mut(&output) else {
             return;
         };
         for place in &mut layout.order {
@@ -692,10 +727,10 @@ impl WindowManager {
         }
         // The workspace's minimized and maximized windows as well: they
         // come back to their places.
-        let windows = self.mosaic.outputs[output]
+        let windows = self.mosaic.outputs[&output]
             .order
             .iter()
-            .filter(|id| self.mosaic_beside(**id, workspace, output, &outputs))
+            .filter(|id| self.mosaic_beside(**id, workspace, &output, &outputs))
             .filter_map(|id| Some((*id, self.model.window(*id)?.app_id.clone()?)))
             .collect();
         self.mosaic.saved.remember(windows);

@@ -707,8 +707,10 @@ fn verified_launcher_dropped_on_a_mosaic_slot_keeps_the_order() {
     manager.pointer_button(&mut comp.state, BTN_LEFT, true, 1);
     assert!(manager.grab_active());
     manager.pointer_motion(&mut comp.state, to, 2);
+    assert!(manager.tile_preview(&comp.state).is_some());
     manager.set_launcher_app_ids(&mut comp.state, ["org.tunaos.compass"]);
     assert!(manager.is_launcher(launcher));
+    assert_eq!(manager.tile_preview(&comp.state), None);
     manager.pointer_button(&mut comp.state, BTN_LEFT, false, 3);
     manager.on_input(&mut comp.state, super_key(false));
     assert!(!manager.grab_active());
