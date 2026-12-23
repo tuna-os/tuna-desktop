@@ -951,7 +951,9 @@
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-SCROLL-KEYBINDINGS org.tuna.shell.strip.keybindings rebinds and
-#                    clears scroll mode's shortcuts live (#2002)
+#                    clears scroll mode's shortcuts live, and binds
+#                    focus-column-second, which has none by default
+#                    (#2002)
 #   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
 #                    column's client it is fullscreen, in place (#2029)
 #   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=

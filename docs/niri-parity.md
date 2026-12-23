@@ -49,9 +49,7 @@ bottom selection radii have no setting yet
 
 In the strip, by default (each key but Super+Return and the wheel is
 rebound in `org.tuna.shell.strip.keybindings`, see
-[keymap.md](keymap.md#compositor-windows-and-session); actions niri and
-PaperWM have beyond these are not bindable yet,
-[#2002](https://github.com/tuna-os/tuna-desktop/issues/2002)):
+[keymap.md](keymap.md#compositor-windows-and-session)):
 
 | Keys | Action |
 | --- | --- |
@@ -87,6 +85,20 @@ PaperWM have beyond these are not bindable yet,
 | Super+Shift+C | Switch `center-focused-column` and save it: `never`, `always`, `edge`, `on-overflow` (PaperWM's focus-mode switch; `edge` keeps the focused column at the nearer edge of the work area); a top-panel icon shows the mode |
 | Super+Ctrl+F | Widen the focused column by what the other columns whole in view leave free, keeping them whole; alone in view, full width (niri `expand-column-to-available-width`) |
 | Super+Ctrl+C | Center the columns whole in view as one group, as far as the strip's ends allow (niri `center-visible-columns`) |
+
+These keys of `org.tuna.shell.strip.keybindings` have no chord until you
+give them one ([#2002](https://github.com/tuna-os/tuna-desktop/issues/2002)):
+
+| Key | Action | Equivalent |
+| --- | --- | --- |
+| `focus-window-or-workspace-up`, `focus-window-or-workspace-down` | Focus the window above or below in the column; at its end, the previous or next workspace | niri, same names |
+| `swap-window-left`, `swap-window-right` | Swap the focused window with the active one of the column on that side; the columns keep their widths, and two windows alone in theirs trade places with them | niri, same names |
+| `focus-column-left-or-last`, `focus-column-right-or-first` | Focus the column to the left or right, going round at the strip's ends | niri, same names; PaperWM `switch-left-loop`, `switch-right-loop` |
+| `focus-window-up-or-bottom`, `focus-window-down-or-top` | Focus the window above or below, going round inside the column | niri, same names; PaperWM `switch-up-loop`, `switch-down-loop` |
+| `focus-column-second` to `focus-column-eleventh` | Focus that column of the workspace, if there is one | PaperWM `switch-second` to `switch-eleventh`; niri `focus-column 2` to `11` |
+
+niri's H/J/K/L keys are opt-in too:
+[keymap.md](keymap.md#compositor-windows-and-session) has the commands.
 
 When the next or previous column is fully off screen, moving the pointer to
 that edge of the screen shows a small preview of its window there, as
