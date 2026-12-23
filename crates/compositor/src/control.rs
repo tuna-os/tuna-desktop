@@ -331,6 +331,11 @@ pub struct Session<'a> {
     accelerators: Option<Vec<tuna_shell_control::AcceleratorGrab>>,
     /// Window-menu actions the shell asked for, until drained.
     window_actions: Vec<(u64, tuna_shell_control::WindowAction)>,
+    /// Strip actions the shell asked for, until drained.
+    strip_actions: Vec<tuna_shell_control::StripAction>,
+    /// The hub's strip, which decides whether an action has a column to act
+    /// on.
+    strip: std::rc::Rc<Option<tuna_shell_control::StripLayout>>,
     shortcut_consent: Vec<(u64, bool)>,
     /// Display-change dialog answers (`true` keeps), drained by the hub.
     display_change: Vec<bool>,
@@ -498,6 +503,8 @@ impl<'a> Session<'a> {
             idle_timeout: None,
             accelerators: None,
             window_actions: Vec::new(),
+            strip_actions: Vec::new(),
+            strip: std::rc::Rc::default(),
             shortcut_consent: Vec::new(),
             display_change: Vec::new(),
             switch_monitor: Vec::new(),
@@ -896,6 +903,20 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// Send the scroll-mode strip's columns. Peers older than 0.93 cannot
+    /// decode it and receive nothing.
+    pub fn send_strip_layout(
+        &mut self,
+        layout: &Option<tuna_shell_control::StripLayout>,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 93 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::StripLayout {
+            layout: layout.clone(),
+        })
+    }
+
     /// Send whether the lock screen is shown (the curtain has landed on
     /// a locked session). Peers older than 0.51 cannot decode it and
     /// receive nothing.
@@ -1222,6 +1243,41 @@ impl<'a> Session<'a> {
                     CommandStatus::Applied
                 };
                 let applied = matches!(status, CommandStatus::Applied);
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::StripAction { action },
+            } => {
+                // Appended in 0.93: an older peer cannot have sent it.
+                if self.peer_minor < 93 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "strip actions require negotiated minor 93".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                // The window manager carries it out (drained by the hub).
+                let focused = (*self.strip)
+                    .as_ref()
+                    .and_then(|strip| strip.focused_column);
+                let status = if self.locked.get() {
+                    CommandStatus::Denied {
+                        reason: "locked".into(),
+                    }
+                } else if focused.is_none() {
+                    CommandStatus::Denied {
+                        reason: "no focused strip column".into(),
+                    }
+                } else {
+                    self.strip_actions.push(action);
+                    CommandStatus::Applied
+                };
+                let applied = status == CommandStatus::Applied;
                 self.conn
                     .write_frame(&Message::CommandResult { id, status })?;
                 Ok(Handled::CommandResult { id, applied })
@@ -1985,6 +2041,7 @@ impl<'a> Session<'a> {
             | Message::ClipboardHistory { .. }
             | Message::ClipboardRevealed { .. }
             | Message::ClipboardConsent { .. }
+            | Message::StripLayout { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -2066,6 +2123,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
+        Message::StripLayout { .. } => "StripLayout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -2267,6 +2325,7 @@ fn apply_command(
         | CommandKind::SetAccelerators { .. }
         | CommandKind::SetAcceleratorGrabs { .. }
         | CommandKind::WindowAction { .. }
+        | CommandKind::StripAction { .. }
         | CommandKind::ShortcutConsent { .. }
         | CommandKind::CompleteDisplayChange { .. }
         | CommandKind::SwitchMonitor { .. }
@@ -2397,6 +2456,8 @@ pub struct PollOutcome {
     pub accelerators: Option<Vec<tuna_shell_control::AcceleratorGrab>>,
     /// Window-menu actions to carry out.
     pub window_actions: Vec<(u64, tuna_shell_control::WindowAction)>,
+    /// Scroll-mode strip actions to carry out, in order.
+    pub strip_actions: Vec<tuna_shell_control::StripAction>,
     /// Trusted shell decisions for pending inhibitors.
     pub shortcut_consent: Vec<(u64, bool)>,
     /// Display-change dialog answers (`true` = Keep Changes), in order.
@@ -2643,6 +2704,10 @@ pub struct ControlHub {
     /// the runtime, and what every live session holds.
     docks: std::collections::BTreeMap<String, DockOverlap>,
     docks_sent: std::collections::BTreeMap<String, DockOverlap>,
+    /// The scroll-mode strip as last set by the runtime, and what every
+    /// live session holds.
+    strip: std::rc::Rc<Option<tuna_shell_control::StripLayout>>,
+    strip_sent: std::rc::Rc<Option<tuna_shell_control::StripLayout>>,
     /// Whether the lock screen is shown, as last set by the runtime, and
     /// the value every live session holds.
     lock_shown: bool,
@@ -2778,6 +2843,9 @@ impl ControlHub {
             // No window over a dock is what a shell assumes.
             docks: Default::default(),
             docks_sent: Default::default(),
+            // No strip is what a shell assumes.
+            strip: Default::default(),
+            strip_sent: Default::default(),
             lock_shown: false,
             lock_shown_sent: Some(false),
             clipboard: (None, Vec::new()),
@@ -3084,6 +3152,24 @@ impl ControlHub {
     /// from an output as nothing over it.
     pub fn set_dock_overlap(&mut self, docks: std::collections::BTreeMap<String, DockOverlap>) {
         self.docks = docks;
+    }
+
+    /// Refresh the scroll-mode strip (`None`: there is none); the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_strip_layout(&mut self, layout: Option<tuna_shell_control::StripLayout>) {
+        if *self.strip != layout {
+            self.strip = std::rc::Rc::new(layout);
+        }
+    }
+
+    /// The strip a shell may see: like the snapshot's windows, none while
+    /// locked.
+    fn visible_strip(&self) -> std::rc::Rc<Option<tuna_shell_control::StripLayout>> {
+        if self.locked.get() {
+            std::rc::Rc::default()
+        } else {
+            self.strip.clone()
+        }
     }
 
     /// Refresh the flagged windows' attention flags; the next
@@ -3425,6 +3511,7 @@ impl ControlHub {
                 let deltas_ok = session.emit_deltas(model).is_ok();
                 session.pad_targets = self.pad_targets.clone();
                 session.remote_access = self.remote_access.clone();
+                session.strip = self.strip.clone();
                 let cmd_ok = match session.handle_next(model) {
                     Ok(_) => {
                         received = true;
@@ -3452,6 +3539,7 @@ impl ControlHub {
                         outcome.accelerators = Some(list);
                     }
                     outcome.window_actions.extend(session.take_window_actions());
+                    outcome.strip_actions.append(&mut session.strip_actions);
                     outcome
                         .shortcut_consent
                         .extend(std::mem::take(&mut session.shortcut_consent));
@@ -3788,6 +3876,18 @@ impl ControlHub {
                 self.docks_sent = self.docks.clone();
             }
         }
+        let strip = self.visible_strip();
+        if strip != self.strip_sent {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_strip_layout(&strip).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.strip_sent = strip;
+            }
+        }
         if self.attention != self.attention_sent {
             let changed: Vec<(u64, (bool, bool))> = self
                 .attention
@@ -4000,6 +4100,10 @@ impl ControlHub {
                     if *overlap != DockOverlap::default() {
                         let _ = session.send_dock_overlap(output, *overlap);
                     }
+                }
+                let strip = self.visible_strip();
+                if strip.is_some() {
+                    let _ = session.send_strip_layout(&strip);
                 }
                 if self.lock_shown {
                     let _ = session.send_lock_screen_shown(true);

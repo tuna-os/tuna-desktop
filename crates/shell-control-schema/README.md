@@ -229,6 +229,14 @@ before decoding.
   (`MAX_WEB_LOGIN_LABEL_LEN`, `MAX_WEB_LOGIN_URL_LEN`, `MAX_AUTH_TEXT_LEN`,
   an http or https URL); decoding refuses anything else, and `Debug` never
   shows its texts (#366).
+- Scroll-mode strip (0.93): `CommandKind::StripAction { action: StripAction }`
+  focuses or moves the focused column left or right, or sets its width in
+  logical pixels (`FocusColumnLeft`, `FocusColumnRight`, `MoveColumnLeft`,
+  `MoveColumnRight`, `SetColumnWidth { width }`); it is denied while locked and
+  with no focused column. `Message::StripLayout { layout }` (peers >=93) sends
+  the active workspace's columns, left to right, with their windows, width and
+  which one is focused, on every change; `None` outside scroll mode and while
+  locked. `StripLayout::is_valid` bounds it (`MAX_STRIP_WINDOWS`) (#2014).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

@@ -98,6 +98,8 @@ pub enum Handled {
     WindowMenu(WindowMenuRequest),
     /// Connector under the compositor pointer changed.
     PointerOutput,
+    /// The scroll-mode strip's columns changed (`None`: no strip).
+    StripLayout(Option<tuna_shell_control::StripLayout>),
     /// Show or dismiss the shortcut consent dialog.
     ShortcutConsent(Option<(u64, String)>),
     /// Show or dismiss the clipboard-history access consent dialog (#1651).
@@ -1608,6 +1610,7 @@ impl ControlClient {
                 self.pointer_output = name;
                 Ok(Handled::PointerOutput)
             }
+            Message::StripLayout { layout } => Ok(Handled::StripLayout(layout)),
             Message::ShortcutConsent { request } => Ok(Handled::ShortcutConsent(request)),
             Message::ClipboardConsent { request } => Ok(Handled::ClipboardConsent(request)),
             Message::ConfirmDisplayChange { timeout_secs } => {
@@ -2027,6 +2030,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::WorkspaceProgress { .. } => "WorkspaceProgress",
         Message::ScreenReader { .. } => "ScreenReader",
         Message::PointerOutput { .. } => "PointerOutput",
+        Message::StripLayout { .. } => "StripLayout",
         Message::ShortcutConsent { .. } => "ShortcutConsent",
         Message::ConfirmDisplayChange { .. } => "ConfirmDisplayChange",
         Message::AuthEvent { .. } => "AuthEvent",

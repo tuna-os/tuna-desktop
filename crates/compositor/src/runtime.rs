@@ -7969,6 +7969,10 @@ impl Runtime {
         for (window, action) in outcome.window_actions {
             self.manager.window_action(&mut self.state, window, action);
         }
+        for action in outcome.strip_actions {
+            let done = self.manager.strip_action(&mut self.state, action);
+            eprintln!("tuna-compositor: strip action {action:?}: {done}");
+        }
         if let Some(thumbnails) = outcome.switcher_thumbnails {
             // A fade frame landing after the lock engaged draws nothing.
             self.switcher_thumbnails = if self.is_locked() {
@@ -8368,6 +8372,8 @@ impl Runtime {
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_dock_overlap();
+        self.control
+            .set_strip_layout(self.manager.strip_layout_info(&self.state));
         let blurred = self.manager.blurred_windows(&self.blur_policy);
         self.state
             .protocols

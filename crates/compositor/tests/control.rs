@@ -1654,3 +1654,116 @@ fn startup_sequences_require_minor53() {
         }
     }
 }
+
+/// Strip actions reach the window manager only from an unlocked 0.93 peer
+/// and with a focused column; the strip's columns are broadcast on change,
+/// handed to newcomers and withheld while locked (#2014).
+#[test]
+fn hub_carries_strip_actions_and_layout_and_gates_lock_and_minor() {
+    use tuna_shell_control::{StripAction, StripColumn, StripLayout};
+
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    let action = StripAction::SetColumnWidth { width: 700 };
+    let ask = |hub: &mut ControlHub, model: &mut StateModel, client: &mut UnixStream| {
+        client_write(
+            client,
+            &Message::Command {
+                id: 1,
+                kind: CommandKind::StripAction { action },
+            },
+        );
+        let actions = hub.poll(model).strip_actions;
+        let Message::CommandResult { id: 1, status } = client_read(client) else {
+            panic!("no result");
+        };
+        (actions, status)
+    };
+    let denied = |reason: &str| CommandStatus::Denied {
+        reason: reason.into(),
+    };
+
+    // No strip: nothing was sent, and there is no column to act on.
+    assert_eq!(
+        ask(&mut hub, &mut model, &mut client),
+        (vec![], denied("no focused strip column"))
+    );
+
+    let strip = StripLayout {
+        workspace: 1,
+        columns: vec![StripColumn {
+            windows: vec![7, 8],
+            width: 616,
+        }],
+        focused_column: Some(0),
+    };
+    let shown = Message::StripLayout {
+        layout: Some(strip.clone()),
+    };
+    let none = Message::StripLayout { layout: None };
+    hub.set_strip_layout(Some(strip));
+    hub.flush(&model);
+    assert_eq!(client_read(&mut client), shown);
+    // Unchanged: the result is the next message.
+    assert_eq!(
+        ask(&mut hub, &mut model, &mut client),
+        (vec![action], CommandStatus::Applied)
+    );
+
+    let mut newcomer = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut newcomer);
+    assert_eq!(client_read(&mut newcomer), shown);
+
+    // An older peer is sent no layout and cannot send actions.
+    let mut old = hub_client(&path);
+    hub.poll(&mut model);
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 92),
+        },
+    );
+    hub.poll(&mut model);
+    client_write(
+        &mut old,
+        &Message::Command {
+            id: 1,
+            kind: CommandKind::StripAction { action },
+        },
+    );
+    assert_eq!(hub.poll(&mut model).strip_actions, vec![]);
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    assert!(matches!(client_read(&mut old), Message::Overview { .. }));
+    assert!(matches!(
+        client_read(&mut old),
+        Message::Error {
+            kind: ErrorKind::UnknownCommand,
+            ..
+        }
+    ));
+
+    hub.set_locked(true);
+    hub.flush(&model);
+    assert!(matches!(
+        client_read(&mut client),
+        Message::Snapshot { locked: true, .. }
+    ));
+    assert_eq!(client_read(&mut client), none);
+    assert_eq!(
+        ask(&mut hub, &mut model, &mut client),
+        (vec![], denied("locked"))
+    );
+    hub.set_locked(false);
+    hub.flush(&model);
+    assert!(matches!(
+        client_read(&mut client),
+        Message::Snapshot { locked: false, .. }
+    ));
+    assert_eq!(client_read(&mut client), shown);
+}

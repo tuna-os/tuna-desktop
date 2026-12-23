@@ -38,6 +38,11 @@
 - proof:G-SCROLL-SIZES
 - proof:G-SCROLL-INSERT-HINT
 - proof:G-SCROLL-NAVIGATE
+- proof:G-SCROLL-STRIP-PROTOCOL
+- cargo:strip_protocol_actions_focus_move_and_resize_columns
+- cargo:strip_protocol_actions_commit_a_navigation_and_carry_shared_columns
+- cargo:hub_carries_strip_actions_and_layout_and_gates_lock_and_minor
+- cargo:strip_actions_and_layout_are_appended_and_round_trip
 - cargo:strip_navigation_commits_on_super_release_and_escape_cancels
 - cargo:strip_navigation_previews_tabs_and_columns_remember_the_selection
 - cargo:strip_navigation_commits_before_other_chords_and_survives_a_close
@@ -162,6 +167,7 @@
 a Tuna Desktop extra with niri 26.04 as its reference (`docs/niri-parity.md`): 16px gaps on every side, columns tiled on every edge (no CSD shadow; X11 columns through `_GTK_EDGE_CONSTRAINTS`, so a frames-client frame drops its shadow too), new columns right of the focused one by default (Super+Shift+W cycles PaperWM's open-window-position right, left, start, end, below, above, the last two joining the focused column; asserted by scripts/tuna-scroll-proof; Super+T takes the focused window, Super+Ctrl+T adds another and Super+T drops them as columns right of the focused one, asserted by scripts/tuna-scroll-proof; the cycle is written to `org.tuna.shell.strip open-window-position`, which the compositor follows live and the top panel's indicator in `crates/shell-gtk/src/strip_position.rs` shows, with a per-position icon and tooltip, only in scroll mode; asserted by scripts/tuna-scroll-proof's `open-window-position written left`), the view scrolling the least that shows the focused column whole (niri's default), niri's 4px #7fc8ff focus ring;
 the view glides to its target on niri's default view-movement spring (critically damped, stiffness 800, epsilon 0.0001; `crates/compositor/src/spring.rs`), settling in about 0.4 s, while clients are configured once at the target and only drawn positions animate, windows moving and changing height inside a column on the same spring;
 columns hold several windows: Super+Shift+[ / Super+Shift+] consume a lone window into the bottom of the neighboring column or expel a shared one into a new column on that side keeping the column's width, Super+I / Super+O take the next column's top window and send the bottom one out (niri's actions; niri binds them to Mod+[ / Mod+] / Mod+, / Mod+., which PaperWM's keys took in #1989; GNOME 51 binds none of these chords), Super+Up/Down move focus inside a shared column and Shift moves the window;
+the shell control protocol focuses, moves and resizes the focused column and reports the columns (`StripAction`, `StripLayout`; #2014);
 while Super is held these focus keys only select (PaperWM's navigation): Super's release focuses the selected window and Escape goes back to the first;
 windows share the column height by weight, minimums are met and one resized window keeps a fixed height (niri `update_tile_sizes`), and column widths clamp to the clients' min/max sizes, re-sizing when a client changes them;
 pointer move (Super+drag, or a client title drag through xdg move) carries the window as a drawn actor and drops it at the boundary nearest the pointer (niri `insert_position`): a column edge makes a new column, a window's top or bottom edge inside the column under the pointer joins that column, shown by niri's 300px insert hint (`insert_hint_area`; P-WM-22);

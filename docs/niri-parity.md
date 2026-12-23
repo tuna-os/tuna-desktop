@@ -354,6 +354,16 @@ the newcomer what is left, which can be a sliver); tabbed columns have no
 `default-column-display` or `tab-indicator` options, and a strip without gaps
 draws no tab indicator.
 
+## Control protocol
+
+The [shell control protocol](../crates/shell-control-schema/README.md) (0.93)
+has niri's `focus-column-left`, `focus-column-right`, `move-column-left`,
+`move-column-right` and `set-column-width` (logical pixels only) as
+`CommandKind::StripAction`, and reports the active workspace's columns in
+`Message::StripLayout` ([#2014](https://github.com/tuna-os/tuna-desktop/issues/2014)).
+There is no `niri msg` equivalent yet: in a session the compositor accepts
+only its own shell on the control socket, so scripts cannot connect to it.
+
 ## Multiple monitors
 
 **Planned, not working today.** The strip is on the primary output only, and

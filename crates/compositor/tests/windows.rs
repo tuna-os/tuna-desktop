@@ -3942,6 +3942,114 @@ fn tap3(f: &mut ThreeFixture, keycode: u32) {
     release(&mut f.manager, &mut f.comp, keycode);
 }
 
+/// The strip as the control protocol reports it: each column's windows and
+/// width, and the focused column.
+fn reported_strip(f: &ThreeFixture) -> (Vec<(Vec<u64>, u32)>, Option<u32>) {
+    let strip = f.manager.strip_layout_info(&f.comp.state).unwrap();
+    assert!(strip.is_valid());
+    assert_eq!(
+        strip.workspace,
+        u64::from(f.manager.model().active_workspace())
+    );
+    let columns = strip.columns.into_iter().map(|c| (c.windows, c.width));
+    (columns.collect(), strip.focused_column)
+}
+
+/// The control protocol's strip actions (#2014), read back through its
+/// strip layout.
+#[test]
+fn strip_protocol_actions_focus_move_and_resize_columns() {
+    use tuna_shell_control::StripAction::{
+        FocusColumnLeft, FocusColumnRight, MoveColumnLeft, MoveColumnRight, SetColumnWidth,
+    };
+    let mut f = three_windows();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+
+    // Outside scroll mode there is no strip, and nothing acts on one.
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    assert_eq!(f.manager.strip_layout_info(&f.comp.state), None);
+    for action in [
+        FocusColumnLeft,
+        MoveColumnLeft,
+        SetColumnWidth { width: 700 },
+    ] {
+        assert!(!f.manager.strip_action(&mut f.comp.state, action));
+    }
+    assert_eq!(f.manager.model().focused(), Some(c));
+
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    let lone = |ids: [u64; 3]| ids.map(|id| (vec![id], 616)).to_vec();
+    assert_eq!(reported_strip(&f), (lone([a, b, c]), Some(0)));
+
+    // Focus moves at once, without Super's release, and stops at the ends.
+    for (action, column, focused) in [
+        (FocusColumnRight, 1, b),
+        (FocusColumnRight, 2, c),
+        (FocusColumnRight, 2, c),
+        (FocusColumnLeft, 1, b),
+        (FocusColumnLeft, 0, a),
+        (FocusColumnLeft, 0, a),
+    ] {
+        assert!(f.manager.strip_action(&mut f.comp.state, action));
+        assert_eq!(reported_strip(&f), (lone([a, b, c]), Some(column)));
+        assert_eq!(f.manager.model().focused(), Some(focused));
+    }
+
+    // The focused column moves and keeps the focus.
+    for (action, order, column) in [
+        (MoveColumnRight, [b, a, c], 1),
+        (MoveColumnRight, [b, c, a], 2),
+        (MoveColumnRight, [b, c, a], 2),
+        (MoveColumnLeft, [b, a, c], 1),
+    ] {
+        assert!(f.manager.strip_action(&mut f.comp.state, action));
+        assert_eq!(reported_strip(&f), (lone(order), Some(column)));
+        assert_eq!(f.manager.model().focused(), Some(a));
+    }
+
+    // Widths clamp to 120px and to the work area less a gap on each side.
+    for (asked, width) in [(700, 700), (1, 120), (u32::MAX, 1248), (640, 640)] {
+        let action = SetColumnWidth { width: asked };
+        assert!(f.manager.strip_action(&mut f.comp.state, action));
+        let columns = vec![(vec![b], 616), (vec![a], width), (vec![c], 616)];
+        assert_eq!(reported_strip(&f), (columns, Some(1)));
+        assert_eq!(f.manager.geometry(a).unwrap().size.w, width as i32);
+    }
+}
+
+/// A strip action while Super is held ends the navigation first, as other
+/// chords do, and a shared column is reported and moved whole.
+#[test]
+fn strip_protocol_actions_commit_a_navigation_and_carry_shared_columns() {
+    use tuna_shell_control::StripAction::{FocusColumnLeft, MoveColumnRight};
+    let mut f = three_windows();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    // Super+I takes beta into alpha's column.
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, I_KEYCODE);
+    release(&mut f.manager, &mut f.comp, I_KEYCODE);
+    let columns = vec![(vec![a, b], 616), (vec![c], 616)];
+    assert_eq!(reported_strip(&f), (columns, Some(0)));
+
+    // Selected with Super held, gamma is not focused yet.
+    press(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(c));
+    assert_eq!(reported_strip(&f).1, Some(0));
+    assert!(f.manager.strip_action(&mut f.comp.state, FocusColumnLeft));
+    assert_eq!(f.manager.model().focused(), Some(a));
+
+    assert!(f.manager.strip_action(&mut f.comp.state, MoveColumnRight));
+    let columns = vec![(vec![c], 616), (vec![a, b], 616)];
+    assert_eq!(reported_strip(&f), (columns, Some(1)));
+    // Super's release leaves the focus where the action put it.
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(a));
+}
+
 /// PaperWM's navigation: while Super is held the arrows only move the
 /// selection, and the keyboard stays with the window it started on.
 /// Releasing Super focuses the selected window; Escape goes back.

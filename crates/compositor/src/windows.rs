@@ -14084,9 +14084,80 @@ impl WindowManager {
         true
     }
 
+    /// Carry out a control-protocol strip action (#2014). A navigation
+    /// under way ends first, as with any other chord. False when no strip
+    /// column has the focus.
+    pub fn strip_action(
+        &mut self,
+        state: &mut State,
+        action: tuna_shell_control::StripAction,
+    ) -> bool {
+        use tuna_shell_control::StripAction;
+        self.commit_strip_preview(state);
+        if self
+            .strip_layout_info(state)
+            .is_none_or(|strip| strip.focused_column.is_none())
+        {
+            return false;
+        }
+        match action {
+            StripAction::FocusColumnLeft | StripAction::FocusColumnRight => {
+                let step = if action == StripAction::FocusColumnLeft {
+                    -1
+                } else {
+                    1
+                };
+                self.cancel_strip_pointer(state);
+                let moved = self.focus_neighbor_in_strip(state, step);
+                // No Super release follows to focus the selection.
+                self.commit_strip_preview(state);
+                moved
+            }
+            StripAction::MoveColumnLeft => self.move_focused_in_strip(state, -1),
+            StripAction::MoveColumnRight => self.move_focused_in_strip(state, 1),
+            StripAction::SetColumnWidth { width } => {
+                let width = i32::try_from(width).unwrap_or(i32::MAX);
+                self.set_column_width(state, |_, _| width)
+            }
+        }
+    }
+
+    /// The active workspace's strip for the control protocol: `None`
+    /// outside scroll mode, and past the protocol's window limit.
+    pub fn strip_layout_info(&self, state: &State) -> Option<tuna_shell_control::StripLayout> {
+        if self.mode != SessionMode::Scroll {
+            return None;
+        }
+        let workspace = self.model.active_workspace();
+        let focused = self.model.focused().map(|id| self.strip_anchor(id));
+        let columns: Vec<_> = self
+            .strip_layout(state, workspace)
+            .into_iter()
+            .map(|column| tuna_shell_control::StripColumn {
+                windows: column.tiles.into_iter().map(|(id, ..)| id).collect(),
+                width: u32::try_from(column.width).unwrap_or(0),
+            })
+            .collect();
+        let focused_column = focused
+            .and_then(|id| columns.iter().position(|c| c.windows.contains(&id)))
+            .and_then(|index| u32::try_from(index).ok());
+        let strip = tuna_shell_control::StripLayout {
+            workspace: u64::from(workspace),
+            columns,
+            focused_column,
+        };
+        strip.is_valid().then_some(strip)
+    }
+
     /// PaperWM's `resize-w-inc` / `resize-w-dec`: a tenth of the work
     /// area at a time, up to the full width.
     fn resize_column_width(&mut self, state: &mut State, step: i32) -> bool {
+        self.set_column_width(state, |width, work_w| width + step * work_w / 10)
+    }
+
+    /// Give the focused column the width `pick` returns from its current
+    /// one and the work area's, up to the full width.
+    fn set_column_width(&mut self, state: &mut State, pick: impl Fn(i32, i32) -> i32) -> bool {
         self.cancel_strip_pointer(state);
         let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
             return false;
@@ -14097,7 +14168,7 @@ impl WindowManager {
         let work_w = self.strip_work_area(state).size.w;
         let width = self.strip_column_pixels(&columns[index].1, work_w);
         let max = Self::strip_width(work_w, self.strip_gap, 1.0).max(MIN_WINDOW_SIZE.0);
-        let next = (width + step * work_w / 10).clamp(MIN_WINDOW_SIZE.0, max);
+        let next = pick(width, work_w).clamp(MIN_WINDOW_SIZE.0, max);
         let current = self.strip_column_width(focused);
         self.strip_widths.insert(
             column,
