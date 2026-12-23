@@ -163,6 +163,8 @@ gtk-shell	assertions.txt	G-LAUNCH-ZOOM
 gtk-shell	assertions.txt	G-LOCATE-POINTER
 gtk-shell	assertions.txt	G-LOCATE-RIPPLE-PIXELS
 gtk-shell	assertions.txt	G-LOCK-BACKGROUND
+gtk-shell	assertions.txt	G-LOCK-BACKGROUND-COLORS
+gtk-shell	assertions.txt	G-LOCK-BACKGROUND-COLORS-RESTART
 gtk-shell	assertions.txt	G-LOCK-CURTAIN-CLOCK
 gtk-shell	assertions.txt	G-LOCK-CURTAIN-DRAG
 gtk-shell	assertions.txt	G-LOCK-CURTAIN-HINT
@@ -1043,6 +1045,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-LAUNCH-ZOOM
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCATE-POINTER
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCATE-RIPPLE-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-BACKGROUND
+tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-BACKGROUND-COLORS
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-CURTAIN-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-CURTAIN-DRAG
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-CURTAIN-HINT
