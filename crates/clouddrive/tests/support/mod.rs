@@ -4,7 +4,7 @@
 // Each test binary uses its own part of this module.
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::sync::{Mutex, MutexGuard};
 
@@ -16,6 +16,8 @@ type Hook = Box<dyn FnOnce() + Send>;
 struct Remote {
     files: BTreeMap<String, (Vec<u8>, u64)>,
     web_urls: BTreeMap<String, String>,
+    /// Those of `files` that have no bytes to transfer.
+    web_only: BTreeSet<String>,
     /// Listed at the top level exactly as given, whatever they contain.
     raw_names: Vec<String>,
     clock: u64,
@@ -42,18 +44,30 @@ impl MockRemote {
         self.0.lock().unwrap()
     }
 
-    /// Changes (or creates) a file remotely, as another device would.
+    /// Changes (or creates) a file remotely, as another device would. It is an
+    /// ordinary file afterwards.
     pub fn write(&self, path: &str, content: &str) {
         let mut remote = self.lock();
         remote.clock += 1;
         let revision = remote.clock;
+        remote.web_only.remove(path);
         remote
             .files
             .insert(path.to_owned(), (content.as_bytes().to_vec(), revision));
     }
 
+    /// Turns a file into a web-only item. `read` still returns what it held, to
+    /// show that nothing was uploaded.
+    pub fn set_web_only(&self, path: &str) {
+        let mut remote = self.lock();
+        assert!(remote.files.contains_key(path), "{path}");
+        remote.web_only.insert(path.to_owned());
+    }
+
     pub fn remove(&self, path: &str) {
-        self.lock().files.remove(path);
+        let mut remote = self.lock();
+        remote.files.remove(path);
+        remote.web_only.remove(path);
     }
 
     pub fn read(&self, path: &str) -> Option<String> {
@@ -110,6 +124,15 @@ impl MockRemote {
             None => Ok(remote),
         }
     }
+
+    /// As `up`, for the calls that need the bytes of `path`.
+    fn up_with_bytes(&self, path: &str) -> Result<MutexGuard<'_, Remote>, EngineError> {
+        let remote = self.up()?;
+        if remote.web_only.contains(path) {
+            return Err(EngineError::WebOnly);
+        }
+        Ok(remote)
+    }
 }
 
 fn revision(number: u64) -> Revision {
@@ -130,6 +153,7 @@ impl Engine for MockRemote {
             };
             let (name, kind) = match rest.split_once('/') {
                 Some((name, _)) => (name, ItemKind::Folder),
+                None if remote.web_only.contains(path) => (rest, ItemKind::WebOnly),
                 None => (rest, ItemKind::File(revision(*number))),
             };
             items.insert(name.to_owned(), kind);
@@ -147,7 +171,7 @@ impl Engine for MockRemote {
         if let Some(hook) = hook {
             hook();
         }
-        let remote = self.up()?;
+        let remote = self.up_with_bytes(path)?;
         let (_, number) = remote.files.get(path).ok_or(EngineError::NotFound)?;
         Ok(revision(*number))
     }
@@ -162,6 +186,7 @@ impl Engine for MockRemote {
         if let Some(hook) = hook {
             hook();
         }
+        drop(self.up_with_bytes(path)?);
         into.write_all(&content).map_err(EngineError::Local)?;
         Ok(revision(number))
     }
@@ -180,7 +205,7 @@ impl Engine for MockRemote {
         if let Some(hook) = hook {
             hook();
         }
-        let mut remote = self.up()?;
+        let mut remote = self.up_with_bytes(path)?;
         let current = remote.files.get(path).map(|(_, number)| revision(*number));
         if current.as_ref() != replaces {
             return Err(EngineError::RevisionMismatch);
