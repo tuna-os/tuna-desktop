@@ -570,7 +570,9 @@ def sound_feedback_problems(identity, positive, control):
         problems.append(f"control: the client still mapped {control['module_maps']}")
     if not sound_audible(positive):
         problems.append(f"with the module, the sink's monitor peaked at {positive['pcm']['peak']} "
-                        f"(RMS {positive['pcm']['rms']}), not a sound")
+                        f"(RMS {positive['pcm']['rms']}), not a sound "
+                        f"(client settings {positive.get('settings')}, "
+                        f"{len(positive.get('streams') or [])} output streams seen)")
     if control["pcm"]["peak"] > SILENT_PEAK:
         problems.append(f"without the module, the sink's monitor peaked at {control['pcm']['peak']}, not silence")
     return problems
