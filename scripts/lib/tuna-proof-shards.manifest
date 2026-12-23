@@ -300,6 +300,7 @@ gtk-shell	assertions.txt	G-SCROLL-TOP-BAR
 gtk-shell	assertions.txt	G-SCROLL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACES
+gtk-shell	assertions.txt	G-SCROLL-WS-NAME
 gtk-shell	assertions.txt	G-SCROLL-X11
 gtk-shell	assertions.txt	G-SEARCH-ACTIVATE
 gtk-shell	assertions.txt	G-SEARCH-PROVIDER
@@ -609,6 +610,7 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DROP-PREVIEW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-FREEZE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-KEYS
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-MIGRATE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-NEW-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-FLOAT
@@ -1125,6 +1127,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TOP-BAR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACES
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-NAME
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-X11
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-ACTIVATE
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-PROVIDER

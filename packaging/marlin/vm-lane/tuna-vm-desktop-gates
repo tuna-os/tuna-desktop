@@ -620,8 +620,13 @@ def sound_client(key):
         raise RuntimeError("GTK3 has no display")
     settings = Gtk.Settings.get_default()
     settings.set_property("gtk-enable-event-sounds", True)
+    # From libcanberra's source, not yet measured in the VM: its module ignores
+    # every event, dialogs included, while this is false, GNOME's default.
+    settings.set_property("gtk-enable-input-feedback-sounds", True)
     settings.set_property("gtk-sound-theme-name", "freedesktop")
-    state = {"pid": os.getpid(), "display": type(display).__name__, "mapped": False}
+    state = {"pid": os.getpid(), "display": type(display).__name__, "mapped": False,
+             "settings": {name: settings.get_property(name) for name in (
+                 "gtk-enable-event-sounds", "gtk-enable-input-feedback-sounds", "gtk-sound-theme-name")}}
     publish = publisher(state_path("sound", key), state)
     asked, dialogs = [], []
     signal.signal(signal.SIGUSR1, lambda *_: asked.append(True))
@@ -2213,7 +2218,8 @@ def sound_capture(key, module_case, backend, processes):
     with os.fdopen(os.open(pcm, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
         data = stream.read(samples * 4)
     return {"module": module_case, "backend": backend, "display": client["display"], "client_pid": client["pid"],
-            "module_maps": maps, "shown": shown, "windows": windows, "sink": sink["info"]["props"]["node.name"],
+            "settings": client["settings"], "module_maps": maps, "shown": shown, "windows": windows,
+            "sink": sink["info"]["props"]["node.name"],
             "streams": list(streams.values()), "pcm": {**pcm_levels(data), "expected_bytes": samples * 2}}
 
 

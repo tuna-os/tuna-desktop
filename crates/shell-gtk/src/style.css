@@ -79,6 +79,13 @@ window.tuna-panel {
   padding: 0 12px;
 }
 
+/* Scroll mode's workspace name, after Activities (workspace_names.rs). */
+.tuna-panel label.workspace-name {
+  color: #ffffff;
+  font-weight: bold;
+  margin: 0 6px;
+}
+
 /* Status icons (.system-status-icon): 16px, 4px margins, 4px apart. */
 .tuna-panel .system-status-icon {
   margin: 0 4px;

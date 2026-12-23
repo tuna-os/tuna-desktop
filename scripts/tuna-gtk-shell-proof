@@ -855,6 +855,9 @@
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
 #                    Super+Shift+T and the Scrolling toggle write it
+#   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
+#                    workspace-names entry after Activities, in scroll
+#                    mode only, and follows a workspace switch (#2006)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still
@@ -1743,9 +1746,11 @@ export TUNA_WINDOW_TRACE
 TUNA_MEDIA_DIAGNOSTICS="$ARTIFACTS/media-diagnostics-enabled"
 export TUNA_MEDIA_DIAGNOSTICS
 
-# Accessibility bus for GTK's AT-SPI backend.
-if [ -x /usr/libexec/at-spi-bus-launcher ]; then
-    /usr/libexec/at-spi-bus-launcher --launch-immediately >"$ARTIFACTS/atspi.log" 2>&1 &
+# Accessibility bus for GTK's AT-SPI backend; Arch keeps it in /usr/lib.
+AT_SPI_LAUNCHER=/usr/libexec/at-spi-bus-launcher
+[ -x "$AT_SPI_LAUNCHER" ] || AT_SPI_LAUNCHER=/usr/lib/at-spi-bus-launcher
+if [ -x "$AT_SPI_LAUNCHER" ]; then
+    "$AT_SPI_LAUNCHER" --launch-immediately >"$ARTIFACTS/atspi.log" 2>&1 &
     AT_SPI_PID=$!
     # Bind all GTK/pyatspi processes to this proof's private accessibility
     # bus, rather than rediscovering a shared runtime bus for each dump.
@@ -4303,7 +4308,11 @@ valent_gate() {
     printf '#!/bin/sh\nexport TUNA_EXTENSION_SCHEMA_DIR="%s" GSETTINGS_BACKEND="%s"\nexec "%s"\n' \
         "$valent_schemas" "$GSETTINGS_BACKEND" "$VALENT_BIN" >"$valent_schemas/wrapper"
     chmod +x "$valent_schemas/wrapper"
-    sed "s|^exec = .*|exec = \"$valent_schemas/wrapper\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Valent.toml" >"$VALENT_MANIFEST"
+    # Sandboxed, as in port_start: add the wrapper, schemas and keyfile
+    # settings (all under $ARTIFACTS), and the built binary.
+    sed -e "s|^exec = .*|exec = \"$valent_schemas/wrapper\"|" \
+        -e "s|^fs-read = \[|&\"$ARTIFACTS\", \"$(dirname "$VALENT_BIN")\", |" \
+        "$ROOT/share/tuna/extensions/org.tuna.extensions.Valent.toml" >"$VALENT_MANIFEST"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Valent']"
     # Open Quick Settings, then the tile's menu.
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
@@ -4317,6 +4326,7 @@ valent_gate() {
     showing "$VALENT_DUMP" "Valent" || valent_fail "the Valent tile never showed in Quick Settings"
     jq -e 'any(.[]; .showing and (.name == "Pixel 8"))' "$VALENT_DUMP" >/dev/null ||
         valent_fail "the tile's subtitle does not name the connected device"
+    manifest_sandboxed "$VALENT_MANIFEST" || valent_fail "the Valent manifest does not declare its sandbox needs"
     scrot "$ARTIFACTS/03d-valent-tile.png" >/dev/null
     extension_shot org.tuna.extensions.Valent tile right
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 --press "Valent Menu" >/dev/null 2>&1 ||
@@ -4351,22 +4361,26 @@ valent_gate() {
     valent_press "Galaxy Tab, Disconnected" "app window tablet"
     valent_press "Pair New Device…" "app window main"
     valent_press "Valent Settings" "app preferences"
-    # The tile itself stops the service, and the tile says so.
     # Device indicators, off until asked for, as GSConnect's are.
-    valent_indicator() {
-        jq -e 'any(.[]; .name == "Pixel 8" and .showing and (.role == "push button" or .role == "button" or .role == "toggle button"))' \
-            "$VALENT_DUMP" >/dev/null
-    }
-    GSETTINGS_SCHEMA_DIR="$valent_schemas" gsettings set org.tuna.extensions.valent show-indicators true
-    valent_seen=0
-    for _ in $(seq 1 30); do
-        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1
-        valent_indicator && { valent_seen=1; break; }
-        sleep 0.5
-    done
-    [ "$valent_seen" = 1 ] || valent_fail "no top bar indicator for the connected device once switched on"
-    GSETTINGS_SCHEMA_DIR="$valent_schemas" gsettings set org.tuna.extensions.valent show-indicators false
-    sleep 1
+    # Source builds only: installed, the package's manifest shadows the copy
+    # above, and its sandbox grants dconf, not this proof's keyfile settings.
+    if [ "$INSTALLED_PACKAGE" != 1 ]; then
+        valent_indicator() {
+            jq -e 'any(.[]; .name == "Pixel 8" and .showing and (.role == "push button" or .role == "button" or .role == "toggle button"))' \
+                "$VALENT_DUMP" >/dev/null
+        }
+        GSETTINGS_SCHEMA_DIR="$valent_schemas" gsettings set org.tuna.extensions.valent show-indicators true
+        valent_seen=0
+        for _ in $(seq 1 30); do
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1
+            valent_indicator && { valent_seen=1; break; }
+            sleep 0.5
+        done
+        [ "$valent_seen" = 1 ] || valent_fail "no top bar indicator for the connected device once switched on"
+        GSETTINGS_SCHEMA_DIR="$valent_schemas" gsettings set org.tuna.extensions.valent show-indicators false
+        sleep 1
+    fi
+    # The tile itself stops the service, and the tile says so.
     valent_press "Valent" "app quit"
     for _ in $(seq 1 20); do
         "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1

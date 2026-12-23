@@ -590,6 +590,7 @@ jobs:
       - run: python3 scripts/lib/tuna-beta-plan-tests.py
       - run: python3 scripts/lib/ci-select-lanes-tests.py
       - run: python3 scripts/lib/ci-select-workflows-tests.py
+      - run: python3 scripts/lib/tuna-aur-recipe-tests.py
       - run: python3 scripts/lib/tuna-orca-speech-tests.py
       - run: python3 scripts/lib/marlin-kernel-tests.py
       - run: python3 scripts/lib/gnome-drained-tests.py
@@ -1435,6 +1436,7 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/workspace-motion.js
           node --input-type=module --check < tests/gnome-reference/workspace-swipe.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
+          node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
@@ -3011,11 +3013,12 @@ jobs:
         timeout-minutes: 25
         run: |
           trap 'podman rmi --force localhost/tuna-portal52-reference localhost/tuna-portal-reference || true' EXIT
-          shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/gnome52-screencast-run.sh
+          shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/sound-run.sh tests/portal-reference/gnome52-screencast-run.sh
           python3 scripts/lib/tuna-portal-artifact-tests.py
           python3 scripts/lib/tuna-gtk3-portal-evidence-tests.py
           python3 scripts/lib/tuna-svg-resource-tests.py
           python3 scripts/lib/tuna-nautilus-readiness-tests.py
+          python3 scripts/lib/tuna-stock-sound-tests.py
           mkdir -p "$RUNNER_TEMP/portal-security"
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/portal-security/candidate-commit.txt"
           scripts/tuna-portal-security --candidate "$RUNNER_TEMP/candidate" --out "$RUNNER_TEMP/portal-security"
@@ -3365,6 +3368,104 @@ jobs:
         with:
           name: fedora-package
           path: fedora-package-artifacts/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+
+  aur-package:
+    # The AUR's tuna-desktop-git recipe (#1365): generate it from the Arch
+    # PKGBUILD, build the commit under test with makepkg as the AUR's users
+    # do, install the package with pacman and drive it with the nested smoke
+    # proof. `makepkg --syncdeps` surfaces missing dependencies; nothing is
+    # skipped or forced. It publishes nothing.
+    runs-on: ubuntu-latest
+    needs: [select-lanes]
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'aur-package') }}
+    timeout-minutes: 90
+    container:
+      image: archlinux:latest # zizmor: ignore[unpinned-images] lane tests the current rolling Arch release on purpose
+      options: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+    steps:
+      # rust: the recipe's `cargo` has two providers; take Arch's own.
+      - run: pacman -Syu --noconfirm --needed base-devel git python rust
+      # Full history and tags: pkgver() and the version stamp are `git describe`.
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Generate the recipe for the commit under test
+        shell: bash
+        run: |
+          # The build user clones a checkout another user owns; git checks
+          # the work tree and, for the clone's upload-pack, its .git.
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          git config --system --add safe.directory "$GITHUB_WORKSPACE/.git"
+          # A pull request's checkout is a detached HEAD: give the commit a
+          # branch for makepkg to clone.
+          git branch --force aur-package-source HEAD
+          commit=$(git rev-parse HEAD)
+          semver=$(git describe --long --tags --match 'v[0-9]*' | sed 's/^v//')
+          test -n "$semver"
+          echo "SEMVER=$semver" >> "$GITHUB_ENV"
+          useradd -m builder
+          echo 'builder ALL=(root) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
+          scripts/tuna-aur-recipe --source-url "file://$GITHUB_WORKSPACE#commit=$commit" /home/builder/aur
+          chown -R builder: /home/builder/aur
+      - name: Build the package as an unprivileged user
+        run: |
+          su - builder -c 'cd aur && makepkg --syncdeps --noconfirm && makepkg --printsrcinfo > .SRCINFO'
+          mkdir -p aur-recipe
+          cp /home/builder/aur/PKGBUILD /home/builder/aur/.SRCINFO aur-recipe/
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: tuna-aur-recipe
+          path: aur-recipe/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      - name: Install the package and check its version
+        shell: bash
+        run: |
+          pkg=$(ls /home/builder/aur/tuna-desktop-git-[0-9]*.pkg.tar.zst)
+          pacman -U --noconfirm "$pkg"
+          pacman -Q tuna-desktop-git
+          for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+            test "$("/usr/bin/$bin" --version | awk '{print $NF}')" = "$SEMVER"
+          done
+          test -f /usr/share/wayland-sessions/tuna.desktop
+          test -f /etc/pam.d/tuna-lock-smartcard
+          test -f /usr/share/licenses/tuna-desktop-git/LICENSE
+          # The container image's pacman.conf leaves /usr/share/doc out, so
+          # look in the package itself.
+          bsdtar -tf "$pkg" usr/share/doc/tuna-desktop-git/nested-session.md
+      # The proof's tools, after the build: fedora-package's list under
+      # Arch's names, every one in the core and extra repositories.
+      - name: Install the proof's tools
+        run: |
+          pacman -S --noconfirm --needed \
+            sudo procps-ng which jq gettext shellcheck rsync xorg-server-xvfb xorg-xwayland xorg-xauth xdotool scrot \
+            xorg-xwininfo xorg-xprop xorg-xeyes xorg-xev wayland-utils ffmpeg pam_wrapper dbus at-spi2-core python-gobject python-atspi \
+            python-pillow python-yaml pipewire pipewire-audio wireplumber pipewire-pulse gst-plugins-good gst-plugin-pipewire \
+            gsettings-desktop-schemas gnome-settings-daemon gnome-keyring libsecret libnotify ibus \
+            xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak mesa \
+            cantarell-fonts noto-fonts-cjk glibc-locales
+          # The proofs load pam_wrapper from Debian's multiarch path.
+          mkdir -p /usr/lib/x86_64-linux-gnu
+          ln -sf /usr/lib/libpam_wrapper.so /usr/lib/x86_64-linux-gnu/libpam_wrapper.so
+          ln -sfn /usr/lib/pam_wrapper /usr/lib/x86_64-linux-gnu/pam_wrapper
+          test -e /usr/lib/x86_64-linux-gnu/libpam_wrapper.so
+          test -e /usr/lib/x86_64-linux-gnu/pam_wrapper/pam_matrix.so
+      - name: Session, bar, app windows, overview, lock and unlock on the installed package
+        timeout-minutes: 20
+        env:
+          TUNA_REQUIRE_PAM_WRAPPER: "1"
+          TUNA_PROOF_BIN_DIR: /usr/bin
+        run: scripts/tuna-gtk-shell-proof --smoke-only --artifacts aur-package-artifacts
+      - if: always()
+        run: scripts/ci-prepare-artifacts aur-package-artifacts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: aur-package
+          path: aur-package-artifacts/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   marlin-image:
@@ -4664,6 +4765,7 @@ jobs:
             --assertions ledger-in/remote-security/assertions.txt \
             --assertions ledger-in/portal-security/assertions.txt \
             --assertions ledger-in/portal-security/gnome52-screencast/assertions.txt \
+            --assertions ledger-in/portal-security/stock-sound/assertions.txt \
             --assertions ledger-in/blur-parity/assertions.txt \
             --assertions ledger-in/session-restore-gtk/assertions.txt \
             "${core[@]}"
@@ -4814,7 +4916,7 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:

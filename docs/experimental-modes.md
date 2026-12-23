@@ -288,6 +288,19 @@ Turned off, Mosaic gives the windows it shrank their own sizes back and
 leaves them where they are, moved only as far as needed to lie inside
 their output's work area (one larger than it goes to its top left corner).
 
+From the keyboard (#2034), Super+Ctrl+arrows focus the neighbouring
+window: the next one on the same shelf, or the nearest one of the next
+shelf. With Shift the focused window swaps places with that neighbour in
+the layout order, and the mosaic is laid out again. Nothing happens at the
+edge, while a maximized or fullscreen window covers the mosaic, or when
+the sizes do not let the window move that way with every tiled window
+still tiled. From an overflowing window the arrows focus the nearest tiled
+window that way; Alt+Tab goes back to it. Where focus follows the pointer,
+the window keeps the focus after either chord until the pointer moves. With
+Mosaic off, in scroll mode and in the overview the keys are not taken, and a
+binding the user gives the same keys in the shell wins. The nested proof
+checks the chords as `G-MOSAIC-KEYS`.
+
 While the user moves or resizes a window with the pointer, Mosaic waits.
 When the grab ends it arranges again, and a resized window is laid out at
 its new size.
@@ -395,7 +408,9 @@ output's; `outputs` has the same ones for every output, by name.
 - When the windows tile only in an order other than theirs (step 7 above),
   the slots do not follow the order, so a drop may not land where it was
   aimed.
-- The keyboard cannot move windows within the mosaic.
+- A keyboard swap (Super+Ctrl+Shift+arrows, #2034) is not saved by app id
+  as a drop is, so a relaunched window does not come back to its swapped
+  place.
 - Windows snap to their new positions with no animation.
 - Dropping a tiled window on a slot of another output does not take that
   slot: the window joins that output's layout as the newest.
