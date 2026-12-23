@@ -1198,6 +1198,9 @@ pub struct WindowManager {
     keymap_generation: u64,
     /// Built-in source changes are deferred until runtime releases old-map aids.
     input_source_switches: Vec<bool>,
+    /// The locked layout the shell knows of: the one it last set, a keymap
+    /// reload kept, or [`Self::take_input_source_change`] reported.
+    shell_layout: u32,
     /// Session window-management mode (scrollable-tiling spec).
     /// Gnome by default; Super+Shift+T switches the whole session.
     mode: SessionMode,
@@ -1715,6 +1718,7 @@ impl WindowManager {
             a11y_shadow: Default::default(),
             keymap_generation: 1,
             input_source_switches: Vec::new(),
+            shell_layout: 0,
             overview_open: false,
             pre_overview_focus: None,
             overview_activated: None,
@@ -13471,6 +13475,10 @@ impl WindowManager {
             options: (!settings.xkb_options.is_empty()).then(|| settings.xkb_options.clone()),
             ..XkbConfig::default()
         };
+        // A toggle the shell has not heard of stays to be reported.
+        let toggled = self
+            .locked_layout(state)
+            .is_some_and(|(locked, _)| locked != self.shell_layout);
         // Num Lock, Caps Lock and the active input source survive the new
         // keymap, as mutter keeps them; the shell's input-source manager
         // relies on the layout staying put (#346).
@@ -13497,6 +13505,11 @@ impl WindowManager {
             );
         } else {
             self.keymap_generation = self.keymap_generation.wrapping_add(1);
+            if !toggled {
+                if let Some((locked, _)) = self.locked_layout(state) {
+                    self.shell_layout = locked;
+                }
+            }
         }
         self.apply_keyboard_repeat(settings);
     }
@@ -13541,6 +13554,47 @@ impl WindowManager {
                 }
             });
         }
+    }
+
+    /// The seat keymap's locked layout and how many layouts it has. Locked,
+    /// not effective: a group held or latched for a moment does not count.
+    fn locked_layout(&self, state: &mut State) -> Option<(u32, u32)> {
+        let keyboard = self.keyboard.clone()?;
+        keyboard.with_xkb_state(state, |context| {
+            let xkb = context.xkb().lock().ok()?;
+            Some((xkb.locked_layout().0, xkb.layouts().count() as u32))
+        })
+    }
+
+    /// Whether [`Self::set_input_source`] would lock another layout.
+    pub fn input_source_differs(&self, state: &mut State, index: u32) -> bool {
+        self.locked_layout(state)
+            .is_some_and(|(locked, layouts)| index < layouts && index != locked)
+    }
+
+    /// Lock layout `index`, as the shell's `SetInputSource` asks. One the
+    /// keymap does not have changes nothing.
+    pub fn set_input_source(&mut self, state: &mut State, index: u32) {
+        let Some((_, layouts)) = self.locked_layout(state) else {
+            return;
+        };
+        if index >= layouts {
+            return;
+        }
+        if let Some(keyboard) = self.keyboard.clone() {
+            keyboard.with_xkb_state(state, |mut context| {
+                context.set_layout(smithay::input::keyboard::Layout(index));
+            });
+        }
+        self.shell_layout = index;
+    }
+
+    /// The locked layout, once, when something other than a shell command
+    /// or a keymap reload changed it: an XKB group toggle such as
+    /// `grp:caps_toggle`, or the built-in Super+Space.
+    pub fn take_input_source_change(&mut self, state: &mut State) -> Option<u32> {
+        let (locked, _) = self.locked_layout(state)?;
+        (std::mem::replace(&mut self.shell_layout, locked) != locked).then_some(locked)
     }
 
     /// Whether a shell has taken GNOME's window-manager keys

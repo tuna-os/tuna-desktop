@@ -409,13 +409,18 @@ impl ProtocolVersion {
     /// `0.95` appends `CommandKind::SetParentalLock`: the parental session
     /// limit is reached, so the compositor refuses to unlock (#1637).
     /// Positional postcard peers must ship together.
-    /// `0.96` appends the compositor-to-shell `ResizePopup` message: the
+    /// `0.96` appends `CommandKind::SetInputSource` and
+    /// `Message::InputSourceChanged`: the keyboard layout by index, both
+    /// ways, so the shell and the compositor cannot drift apart (#346).
+    /// `SwitchInputSource` keeps its bytes, for the greeter.
+    /// Positional postcard peers must ship together.
+    /// `0.97` appends the compositor-to-shell `ResizePopup` message: the
     /// size gnome-shell's resize popup shows while an X11 window with
     /// resize increments is resized (#1946). Positional postcard peers
     /// must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 96,
+        minor: 97,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -870,6 +875,11 @@ pub enum CommandKind {
     /// neither locks nor unlocks by itself, and outlives the shell that
     /// sent it: only an explicit `locked: false` clears it.
     SetParentalLock { locked: bool },
+    /// Since 0.96: make the keyboard layout at `index` of the keymap (the
+    /// XKB `sources` in settings order) the locked one, whichever is active
+    /// now (#346). An index outside the keymap changes nothing. Tokenless,
+    /// like `SwitchInputSource`.
+    SetInputSource { index: u32 },
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -2295,11 +2305,18 @@ pub enum Message {
     /// view is one message, not one per frame. Sent on change and in each
     /// handshake while set, only to peers advertising minor >= 94.
     StripView { view: Option<StripView> },
-    /// Since 0.96: what gnome-shell's resize popup (`resizePopup.js`) shows
+    /// Since 0.96: the seat keymap's locked layout became `index` without
+    /// the shell asking: an XKB group toggle such as `grp:caps_toggle`
+    /// (#346). Never sent for the shell's own commands, a keymap reload or
+    /// a momentary group switch; only to peers advertising minor >= 96.
+    /// One read before the result of a later `SetInputSource` is overtaken
+    /// by that command.
+    InputSourceChanged { index: u32 },
+    /// Since 0.97: what gnome-shell's resize popup (`resizePopup.js`) shows
     /// while an interactive resize runs on an X11 window with resize
     /// increments, `None` once none does (mutter's `show-resize-popup`
     /// signal). Sent whenever it changes and to a newcomer while it shows,
-    /// only to peers advertising minor >= 96.
+    /// only to peers advertising minor >= 97.
     ResizePopup { popup: Option<ResizePopup> },
 }
 
@@ -3907,6 +3924,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 ));
             }
         }
+        Message::InputSourceChanged { .. } => {}
         Message::ResizePopup { popup: Some(popup) } => {
             if let Some(connector) = &popup.connector {
                 check_title(connector)?;
@@ -4221,11 +4239,31 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_96() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 96));
-        // A 0.95 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 95).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_97() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 97));
+        // A 0.96 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 96).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+    }
+
+    #[test]
+    fn input_source_by_index_is_appended_and_round_trips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 512];
+        // 0.96 sits after 0.95's command and 0.94's message.
+        let parental = CommandKind::SetParentalLock { locked: true };
+        let last = tag(postcard::to_slice(&parental, &mut buffer).unwrap());
+        let set = CommandKind::SetInputSource { index: 2 };
+        let bytes = postcard::to_slice(&set, &mut buffer).unwrap();
+        assert_eq!(bytes, [last + 1, 2]);
+        let strip = Message::StripView { view: None };
+        let last = tag(postcard::to_slice(&strip, &mut buffer).unwrap());
+        let changed = Message::InputSourceChanged { index: 1 };
+        let bytes = postcard::to_slice(&changed, &mut buffer).unwrap();
+        assert_eq!(bytes, [last + 1, 1]);
+        for message in [changed, Message::Command { id: 7, kind: set }] {
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
     }
 
     #[test]
@@ -6664,16 +6702,16 @@ mod resize_popup_wire_tests {
     }
 
     #[test]
-    fn resize_popup_follows_strip_view_and_bounds_the_window() {
+    fn resize_popup_follows_input_source_changed_and_bounds_the_window() {
         let tag = |message: &Message| {
             let mut buffer = [0_u8; 64];
             postcard::to_slice(message, &mut buffer).unwrap()[0]
         };
-        // 0.96 appends after 0.94's StripView.
-        let strip_view = tag(&Message::StripView { view: None });
+        // 0.97 appends after 0.96's InputSourceChanged.
+        let input_source = tag(&Message::InputSourceChanged { index: 0 });
         for popup in [Some(popup()), None] {
             let message = Message::ResizePopup { popup };
-            assert_eq!(tag(&message), strip_view + 1);
+            assert_eq!(tag(&message), input_source + 1);
             assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
         }
         let mut bad = vec![popup(); 5];

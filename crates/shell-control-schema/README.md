@@ -242,8 +242,13 @@ before decoding.
   says whether the parental session limit is reached. While it is, the
   compositor refuses to unlock, after a successful authentication and on
   logind's `Unlock`; only an explicit `locked: false` clears it (#1637).
-- Resize popup (0.96): `Message::ResizePopup { popup: Option<ResizePopup> }`
-  (appended, peers >=96) carries the client area of an X11 window with resize
+- Input source by index (0.96): `CommandKind::SetInputSource { index }` locks
+  the keymap's layout `index` (one outside the keymap changes nothing), and
+  `Message::InputSourceChanged { index }` (both appended, peers >=96) reports
+  a layout an XKB group toggle locked, never the shell's own commands or a
+  keymap reload. `SwitchInputSource` keeps its bytes for the greeter (#346).
+- Resize popup (0.97): `Message::ResizePopup { popup: Option<ResizePopup> }`
+  (appended, peers >=97) carries the client area of an X11 window with resize
   increments while it is resized, and its size in them (a terminal's columns
   and rows); `None` once the resize ends. Decoding bounds the rectangle as
   `ShowCloseDialog`'s and refuses a negative count (#1946).
