@@ -302,8 +302,6 @@ struct Entry {
     exchange: Option<Exchange>,
     /// It is this prompt's turn (gcr's `ActivePrompt`).
     active: bool,
-    /// The client has sent its half of the exchange.
-    received: bool,
     /// A prompt is showing or being cancelled, and no `PromptReady` has
     /// answered it yet.
     prompting: Option<Kind>,
@@ -352,7 +350,6 @@ impl Core {
             Entry {
                 exchange: None,
                 active: false,
-                received: false,
                 prompting: None,
                 shown: false,
                 props: Props::default(),
@@ -427,7 +424,6 @@ impl Core {
         if secrets.receive(exchange).is_err() {
             return Err(Refusal::InvalidArgs("Invalid secret exchange received"));
         }
-        entry.received = true;
         let kind = match kind {
             "confirm" => Kind::Confirm,
             "password" => Kind::Password,

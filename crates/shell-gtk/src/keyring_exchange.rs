@@ -40,6 +40,8 @@ use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use glib::base64_encode;
 use hkdf::Hkdf;
 use num_bigint::BigUint;
+use rustix::io::Errno;
+use rustix::rand::{getrandom, GetRandomFlags};
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -95,18 +97,16 @@ fn prime() -> BigUint {
     BigUint::parse_bytes(PRIME_HEX.as_bytes(), 16).expect("RFC 3526 prime")
 }
 
+/// Fills `buf` from the kernel's random source, which may return fewer
+/// bytes than asked for or be interrupted.
 fn random(buf: &mut [u8]) -> Result<(), ExchangeError> {
     let mut at = 0;
     while at < buf.len() {
-        // SAFETY: the pointer and length describe the unfilled tail of buf.
-        let n = unsafe { libc::getrandom(buf[at..].as_mut_ptr().cast(), buf.len() - at, 0) };
-        if n < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(ExchangeError::NoRandom);
+        match getrandom(&mut buf[at..], GetRandomFlags::empty()) {
+            Ok(n) => at += n,
+            Err(Errno::INTR) => {}
+            Err(_) => return Err(ExchangeError::NoRandom),
         }
-        at += n as usize;
     }
     Ok(())
 }
@@ -339,6 +339,17 @@ mod tests {
             Exchange::from_private(&hex(text(&v, "private_a"))),
             Exchange::from_private(&hex(text(&v, "private_b"))),
         )
+    }
+
+    #[test]
+    fn random_fills_the_whole_buffer() {
+        // Longer than the 256 bytes one getrandom call is sure to give.
+        let mut buf = [0u8; 4096];
+        random(&mut buf).unwrap();
+        for chunk in buf.chunks(16) {
+            assert!(chunk.iter().any(|&b| b != 0), "unfilled bytes");
+        }
+        assert_eq!(random(&mut []), Ok(()));
     }
 
     #[test]
