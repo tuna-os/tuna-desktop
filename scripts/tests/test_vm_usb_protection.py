@@ -5,9 +5,11 @@ import copy
 import json
 import re
 import sys
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from unittest.mock import patch
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -229,6 +231,19 @@ def guest(*names, **scope):
 
 
 class Guest(unittest.TestCase):
+    def test_the_bridge_is_ready_only_once_the_daemon_answers_through_it(self):
+        # usbguard-dbus owns its name before it reaches the daemon.
+        refused = subprocess.CalledProcessError(1, "busctl", stderr="NoServer: not connected to the daemon")
+        for answer, ready in ((refused, False), ("", False), ('s "apply-policy"', True)):
+            call = mock.Mock(side_effect=[answer])
+            scope = guest("usbguard_bridge_ready", call=call, subprocess=subprocess)
+            self.assertIs(scope["usbguard_bridge_ready"](), ready)
+
+    def test_gsd_restarts_after_the_bridge_is_ready(self):
+        source = (ROOT / "packaging/marlin/vm-lane/tuna-vm-lifecycle").read_text()
+        start = source[source.index("def usbguard_start("):source.index("def usbguard_protection(")]
+        self.assertLess(start.index("usbguard_bridge_ready"), start.index("restart_usb_protection()"))
+
     def test_sysfs_devices_are_read_and_their_authorization_restored(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
