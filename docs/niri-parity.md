@@ -337,7 +337,7 @@ monitor chords below need a strip on each output
 ([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669)) and are tracked
 in [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005). Until then
 the "In the strip" table [above](#turning-it-on) is what the keys do.
-[ADR 0018](adr/0018-scroll-mode-output-model.md) proposes the output model:
+[ADR 0019](adr/0019-scroll-mode-output-model.md) proposes the output model:
 the outputs keep sharing one workspace list, and each gets its own strip and
 view offset. The owner decision is pending.
 
@@ -404,7 +404,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
 | Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
-| Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for per-output strips (#1669), whose output model [ADR 0018](adr/0018-scroll-mode-output-model.md) proposes | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
+| Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for per-output strips (#1669), whose output model [ADR 0019](adr/0019-scroll-mode-output-model.md) proposes | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
 | Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot, 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag scrolls sideways or moves; floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
 | Overview | zoomed-out workspaces | GNOME's overview | by design |
 

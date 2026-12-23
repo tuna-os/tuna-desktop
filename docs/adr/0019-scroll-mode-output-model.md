@@ -1,4 +1,4 @@
-# ADR 0018: Scroll mode keeps a strip per output on one shared workspace list
+# ADR 0019: Scroll mode keeps a strip per output on one shared workspace list
 
 - Status: Proposed (#2327); owner decision pending
 - Date: 2026-12-23
