@@ -99,6 +99,7 @@ class Selection(unittest.TestCase):
                      "scripts/tuna-workspace-motion-reference",
                      "scripts/lib/tuna-workspace-motion-reference-tests.py",
                      "tests/gnome-reference/workspace-motion.js",
+                     "tests/gnome-reference/workspace-swipe.js",
                      "tests/gnome-reference/close-dialog.js",
                      "scripts/lib/tuna-close-dialog-compare"):
             for run in (0, 4):
