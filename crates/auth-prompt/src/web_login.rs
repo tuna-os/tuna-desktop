@@ -4,7 +4,7 @@
 //! dialog (`webLogin.js`: message, QR code of the URL, the URL without its
 //! scheme, "Login code: ", Cancel and Done). Nothing here opens the URL.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4 as gtk;
@@ -81,6 +81,8 @@ pub struct WebLogin {
     done: gtk::Button,
     spinner: gtk::Spinner,
     shown: RefCell<Option<Ask>>,
+    /// Something modal over the prompt has the focus.
+    focus_held: Rc<Cell<bool>>,
 }
 
 impl WebLogin {
@@ -155,6 +157,7 @@ impl WebLogin {
             done,
             spinner,
             shown: RefCell::default(),
+            focus_held: Rc::default(),
         })
     }
 
@@ -187,16 +190,26 @@ impl WebLogin {
         self.spinner.set_spinning(view.loading);
         if changed && view.sensitive {
             // `updateSensitivity` gives the shown widget the focus (once it
-            // is mapped); the dialog's default button is Done.
+            // is mapped), unless [`Self::hold_focus`] is on by then; the
+            // dialog's default button is Done.
             if let Some(target) = self.target() {
+                let held = self.focus_held.clone();
                 glib::idle_add_local_once(move || {
-                    target.grab_focus();
+                    if !held.get() {
+                        target.grab_focus();
+                    }
                 });
             }
         }
         if view.loading && self.done.has_focus() {
             self.cancel.grab_focus();
         }
+    }
+
+    /// While held, a new step does not take the focus by itself: a modal
+    /// dialog over the prompt has it.
+    pub fn hold_focus(&self, held: bool) {
+        self.focus_held.set(held);
     }
 
     /// The button that answers the step on screen, if any.

@@ -3535,6 +3535,7 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    lock_ui.set_power_ui(power_ui.clone());
     // gsd-smartcard's tokens: a card that comes or goes restarts a
     // smart-card prompt (authServicesLegacy.js `_onSmartcardChanged`).
     {
