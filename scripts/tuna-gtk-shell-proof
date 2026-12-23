@@ -863,6 +863,9 @@
 #   G-SYSTEM-STATUS a fixture restart marker appears and the SystemStatus
 #               sample, subscribed to `restart-pending`, receives it with
 #               `since`; a revoked grant ends it (docs/extensions.md)
+#   G-EXTENSION-SEARCH the Search sample is sent only what is typed after
+#               its manifest's prefix, its row reports back when chosen,
+#               and goes when the extension is disabled
 #   G-EXT-POWER-STATUS an update staged just now turns the power button
 #                   yellow, one staged 8 days ago red (checked in pixels),
 #                   and a top-bar menu says why
@@ -5107,6 +5110,98 @@ EXT
     pass G-SYSTEM-STATUS "an extension subscribed to restart-pending is sent it at once, again with since when a restart marker appears and when it goes, and nothing once read-system-status is revoked; an unknown topic is refused"
 }
 
+# Extensions in overview search (docs/extensions.md, "Answering searches"):
+# the Search sample (tuna-extension-hello under that id) declares the
+# prefix "hi " and says in its top-bar cell how many searches it was sent,
+# the last one's terms and the row chosen.
+extension_search_gate() {
+    XS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
+    if [ "$GRID_CANCEL_ONLY" = 1 ] || { [ ! -x "$XS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; }; then
+        echo "tuna-gtk-shell-proof: G-EXTENSION-SEARCH skipped: no sample extension in this slice"
+        return 0
+    fi
+    [ -x "$XS_BIN" ] || fail G-EXTENSION-SEARCH "no sample extension at $XS_BIN"
+    XS_ID=org.tuna.extensions.Search
+    XS_DUMP="$ARTIFACTS/a11y-extension-search.json"
+    XS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/$XS_ID.toml"
+    mkdir -p "$XDG_DATA_HOME/tuna/extensions"
+    cat >"$XS_MANIFEST" <<EXT
+id = "$XS_ID"
+name = "Search sample"
+description = "Proof sample"
+exec = "$XS_BIN"
+api = 1
+capabilities = ["add-indicator", "add-search-provider"]
+search-prefix = "hi "
+EXT
+    xs_fail() {
+        scrot "$ARTIFACTS/03k-extension-search-fail.png" >/dev/null 2>&1 || true
+        xdotool key Escape key Escape
+        tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
+        rm -f "$XS_MANIFEST"
+        fail G-EXTENSION-SEARCH "$1"
+    }
+    xs_dump() { "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$XS_DUMP" 20 "$@" >/dev/null 2>&1; }
+    # xs_wait FILTER: a showing node's name matches the jq regex.
+    xs_wait() {
+        for _ in $(seq 1 40); do
+            xs_dump && jq -e --arg re "$1" 'any(.[]; .showing and (.name | test($re)))' "$XS_DUMP" >/dev/null && return 0
+            sleep 0.5
+        done
+        return 1
+    }
+    xs_open() {
+        xdotool key Super_L
+        cstate '.overview_open' "extension search overview" || xs_fail "the overview did not open"
+        sleep 1
+    }
+    # The first Escape clears the search, the next closes the overview.
+    xs_close() {
+        xdotool key Escape
+        cstate '.overview_open | not' "extension search closed" 3 && return 0
+        xdotool key Escape
+        cstate '.overview_open | not' "extension search closed" || xs_fail "the overview did not close"
+    }
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$XS_ID']"
+    xs_wait '^searches=0 last= chosen=$' || xs_fail "the sample never showed its cell"
+    # Text without the prefix reaches nothing: not the words, not a count.
+    xs_open
+    xdotool type --delay 40 "wor hi wor"
+    sleep 2
+    xs_dump || xs_fail "accessibility dump failed"
+    hidden "$XS_DUMP" "Greet wor" || xs_fail "a search without the prefix was answered"
+    xs_close
+    xs_wait '^searches=0 last= chosen=$' || xs_fail "a search without the prefix reached the extension"
+    # With it, only the words after it.
+    xs_open
+    xdotool type --delay 40 "hi wor"
+    xs_wait '^Greet wor$' || xs_fail "the extension's result is not listed"
+    xs_wait '^Search sample$' || xs_fail "the result does not name its extension"
+    scrot "$ARTIFACTS/03k-extension-search.png" >/dev/null
+    xs_dump --press "Greet wor" || xs_fail "could not press the result"
+    cstate '.overview_open | not' "extension search activated" || xs_fail "the overview stayed open after the result was chosen"
+    xs_wait '^searches=[1-9][0-9]* last=wor chosen=greet$' ||
+        xs_fail "the chosen result, or only the words after the prefix, did not reach the extension"
+    # Disabled while its row shows: the row goes, and does not come back.
+    xs_open
+    xdotool type --delay 40 "hi bye"
+    xs_wait '^Greet bye$' || xs_fail "the extension did not answer a second search"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
+    xs_gone=0
+    for _ in $(seq 1 20); do
+        xs_dump && hidden "$XS_DUMP" "Greet bye" && xs_gone=1 && break
+        sleep 0.5
+    done
+    [ "$xs_gone" = 1 ] || xs_fail "the result stayed after the extension was disabled"
+    xdotool type --delay 40 "s"
+    sleep 2
+    xs_dump || xs_fail "accessibility dump failed"
+    hidden "$XS_DUMP" "Greet byes" || xs_fail "a disabled extension still answered"
+    xs_close
+    rm -f "$XS_MANIFEST"
+    pass G-EXTENSION-SEARCH "an extension with add-search-provider is sent only the words typed after its manifest's prefix and nothing of any other search; its row is listed under its name, reports back when chosen and goes at once when the extension is disabled"
+}
+
 if [ "$EXTENSIONS_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "extensions desktop ready" ||
         fail G-EXTENSIONS "desktop never became ready"
@@ -5121,6 +5216,7 @@ if [ "$EXTENSIONS_ONLY" = 1 ]; then
     power_status_gate
     decoration_gate
     system_status_gate
+    extension_search_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

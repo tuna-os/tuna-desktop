@@ -230,6 +230,7 @@ state records its state observation next to its stills and clips.
 | P-EX-16 | Key to turn off the displays (opt-in) | `nonvisual` | No adequate capture | a blank display has nothing to capture; the key, the release and the wake are proof-gated in the nested session (G-POWER-OFF-KEY) |
 | P-EX-17 | Extension API `read-system-status`: restart pending and uptime | `nonvisual` | No adequate capture | the topics are protocol events with no pixels of their own; G-SYSTEM-STATUS shows them through a sample extension in the nested GTK proof |
 | P-EX-18 | Inline reply in notification banners | `unproven` | No adequate capture | the typed reply is proof-gated in the nested session (G-NOTIFY-REPLY); no visual-capture stage collects the open field yet |
+| P-EX-19 | Extension API `add-search-provider`: results behind a declared prefix | `unproven` | No adequate capture | what is sent, the listed row and its removal are proof-gated in the nested session (G-EXTENSION-SEARCH); no visual-capture stage collects them yet |
 
 ## Walkthrough states
 

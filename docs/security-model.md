@@ -377,6 +377,44 @@ topic reveals:
 Evidence: unit tests in `crates/extension/src/system_status.rs` and
 `crates/extension/src/broker/tests.rs`, and proof `G-SYSTEM-STATUS`.
 
+### Extension search
+
+Extension API v1 `add-search-provider` lets an extension answer overview
+searches. It is the only capability that hands an extension something the
+user types. The maintainers accepted it with a prefix gate (#1911), and
+there is no general search access for extensions:
+
+- **Only behind a declared prefix.** The manifest names one fixed
+  `search-prefix`, a word of at least two characters and the space that
+  ends it (`ts `). A manifest that asks for the capability without one is
+  invalid, so it is never granted.
+- **Never the keystroke stream.** The shell matches the prefix itself. The
+  extension is sent the words after it, and only when the text starts with
+  the prefix and has a word after it. It is told nothing of any other
+  search, not even that there was one. From then on it sees the words as
+  they are edited, until the text stops matching or the overview closes.
+- **Sensitive.** The Extensions window names the prefix, marks the
+  capability "Sensitive permission" and asks before turning the extension
+  on, with Cancel as the default. An image that enables an extension by
+  default, or a change to `enabled-extensions` outside that window, does
+  not ask. Nor does an update that adds the capability to an extension
+  that is already on.
+- **Unregistered with the extension.** Disabling, a crash, quarantine, safe
+  mode and revoking the capability remove its rows at once and end
+  delivery.
+- **Bounded, attributed rows.** At most 5 per answer, of plain bounded text
+  and themed icon names, under the extension's name. Only a row it sent for
+  the current search is reported when chosen, and a drawn row is never
+  replaced.
+- **What the prefix does not hide.** Apps' own search providers
+  (`org.gnome.Shell.SearchProvider2`) still receive every search, prefix
+  included, as in GNOME. Two extensions may declare the same prefix, and
+  both are then sent the words.
+
+Evidence: unit tests in `crates/extension/src/manifest.rs`,
+`crates/extension/src/broker/tests.rs` and
+`crates/shell-gtk/src/extensions_app.rs`, and proof `G-EXTENSION-SEARCH`.
+
 ### Native CI reference observer (not product authority)
 
 `packaging/marlin/vm-lane/tuna-vm-gnome-reference` is a fixed, finite CI

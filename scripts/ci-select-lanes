@@ -345,6 +345,10 @@ OWNED = [
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     # What read-system-status tells extensions: G-SYSTEM-STATUS.
     ("crates/extension/src/system_status.rs", ["gtk-shell"]),
+    # Which searches an extension is sent, and their results in the
+    # overview: G-EXTENSION-SEARCH.
+    ("crates/extension/src/broker.rs", ["gtk-shell"]),
+    ("crates/shell-gtk/src/extension_search.rs", ["gtk-shell"]),
     # The dbus-talk filter and the sandbox it is part of: gtk-shell runs
     # their process tests (#1903).
     ("crates/extension/src/bus_proxy.rs", ["gtk-shell"]),

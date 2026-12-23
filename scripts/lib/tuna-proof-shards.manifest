@@ -95,6 +95,7 @@ gtk-shell	assertions.txt	G-END-SESSION-USERS
 gtk-shell	assertions.txt	G-EXT-POWER-STATUS
 gtk-shell	assertions.txt	G-EXT-RESTORE
 gtk-shell	assertions.txt	G-EXTENSION-BROKER
+gtk-shell	assertions.txt	G-EXTENSION-SEARCH
 gtk-shell	assertions.txt	G-EXTENSIONS
 gtk-shell	assertions.txt	G-EXTENSIONS-CRASH-GUARD
 gtk-shell	assertions.txt	G-FOCUS-AUTORAISE

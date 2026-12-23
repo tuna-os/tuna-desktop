@@ -62,7 +62,7 @@ fn manifest_with_exec(dir: &std::path::Path, id: &str, executable: &str) -> Path
     std::fs::write(
         &path,
         format!(
-            "id = \"{id}\"\nname = \"Hello\"\nexec = \"{executable}\"\napi = 1\ncapabilities = [{capabilities}]\n"
+            "id = \"{id}\"\nname = \"Hello\"\nexec = \"{executable}\"\napi = 1\ncapabilities = [{capabilities}]\nsearch-prefix = \"hi \"\n"
         ),
     )
     .unwrap();

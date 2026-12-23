@@ -881,7 +881,9 @@ impl Broker {
                                     Ok(Outcome::Subscribed) => {
                                         self.next_status = Some(Instant::now())
                                     }
-                                    Ok(Outcome::Nothing) => {}
+                                    // The link carries no searches yet, so
+                                    // no answer is ever due (ADR 0014).
+                                    Ok(Outcome::Nothing | Outcome::SearchResults(_)) => {}
                                     Err(error) => {
                                         failure = Some(error.to_string());
                                         break;

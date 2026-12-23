@@ -29,8 +29,30 @@ pub const FEATURE_MENU_ITEM_KINDS: &str = "menu-item-kinds";
 /// [`Request::Unsubscribe`] and [`Event::Status`].
 pub const FEATURE_SYSTEM_STATUS: &str = "system-status";
 
+/// [`Event::Welcome`]'s name for [`Event::Search`],
+/// [`Request::SearchResults`] and [`Event::ActivateResult`].
+pub const FEATURE_SEARCH_PROVIDER: &str = "search-provider";
+
 /// Every API 1 addition this shell names in [`Event::Welcome`].
-pub const FEATURES: [&str; 2] = [FEATURE_MENU_ITEM_KINDS, FEATURE_SYSTEM_STATUS];
+pub const FEATURES: [&str; 3] = [
+    FEATURE_MENU_ITEM_KINDS,
+    FEATURE_SYSTEM_STATUS,
+    FEATURE_SEARCH_PROVIDER,
+];
+
+/// One row of the answer to a search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchResult {
+    /// Reported back in [`Event::ActivateResult`]; a valid key.
+    pub id: String,
+    pub label: String,
+    /// A second, smaller line under the label.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subtitle: String,
+    /// A themed icon name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+}
 
 /// One row of a declarative menu.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -358,6 +380,16 @@ pub enum Request {
     Subscribe { topic: String },
     /// Needs [`Capability::ReadSystemStatus`]. Ends a subscription.
     Unsubscribe { topic: String },
+    /// Needs [`Capability::AddSearchProvider`]. The answer to
+    /// [`Event::Search`] `serial`: at most
+    /// [`crate::limits::MAX_SEARCH_RESULTS`] rows. Only the first answer
+    /// to the newest search is shown; any other is dropped. Added within
+    /// v1 ([`FEATURE_SEARCH_PROVIDER`]).
+    SearchResults {
+        serial: u64,
+        #[serde(default)]
+        results: Vec<SearchResult>,
+    },
     /// The answer to [`Event::Ping`].
     Pong { serial: u64 },
 }
@@ -374,6 +406,7 @@ impl Request {
             Request::Subscribe { .. } | Request::Unsubscribe { .. } => {
                 Some(Capability::ReadSystemStatus)
             }
+            Request::SearchResults { .. } => Some(Capability::AddSearchProvider),
             Request::Hello { .. } | Request::Remove { .. } | Request::Pong { .. } => None,
         }
     }
@@ -390,6 +423,7 @@ impl Request {
             Request::SetDecoration { .. } => "set-decoration",
             Request::Subscribe { .. } => "subscribe",
             Request::Unsubscribe { .. } => "unsubscribe",
+            Request::SearchResults { .. } => "search-results",
             Request::Pong { .. } => "pong",
         }
     }
@@ -433,6 +467,12 @@ pub enum Event {
         topic: String,
         value: serde_json::Value,
     },
+    /// The user typed the manifest's `search-prefix` in the overview and
+    /// then `terms` (lowercase words, never empty and without the prefix).
+    /// Answer with [`Request::SearchResults`] and the same `serial`.
+    Search { serial: u64, terms: Vec<String> },
+    /// A row of the extension's answer was chosen.
+    ActivateResult { id: String },
     /// Heartbeat; answer with [`Request::Pong`] (the SDK does).
     Ping { serial: u64 },
     /// A request was refused; the extension keeps running.
@@ -573,7 +613,7 @@ pub fn decode_request(frame: &[u8]) -> Result<Request, DecodeError> {
     serde_json::from_value(value).map_err(|e| DecodeError::Malformed(e.to_string()))
 }
 
-const KNOWN_REQUESTS: [&str; 10] = [
+const KNOWN_REQUESTS: [&str; 11] = [
     "hello",
     "set-indicator",
     "set-panel-menu",
@@ -583,6 +623,7 @@ const KNOWN_REQUESTS: [&str; 10] = [
     "notify",
     "subscribe",
     "unsubscribe",
+    "search-results",
     "pong",
 ];
 

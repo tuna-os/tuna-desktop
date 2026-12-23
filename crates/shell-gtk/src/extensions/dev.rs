@@ -144,6 +144,7 @@ fn installed(path: PathBuf) -> io::Result<Installed> {
             url: String::new(),
             gnome_uuids: Vec::new(),
             supersedes_tray_items: Vec::new(),
+            search_prefix: None,
             settings: None,
             sandbox: None,
             screenshots: Vec::new(),
