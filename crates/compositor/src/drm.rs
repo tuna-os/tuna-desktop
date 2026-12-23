@@ -24,6 +24,10 @@
 //! KMS cursor plane shows it instead where it can ([`cursor_plane`]), still
 //! moved from the main loop; [`cursor_thread::SharedPointer`] mirrors the
 //! position for the cursor thread (#1931, ADR 0015) that will move it.
+//!
+//! With `TUNA_DIRECT_SCANOUT=1` an output that shows nothing but one opaque
+//! fullscreen client buffer scans that buffer out instead of compositing it
+//! ([`direct_scanout`], #1045).
 
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::Fourcc;
@@ -52,6 +56,7 @@ pub mod color;
 pub mod cursor_plane;
 pub mod cursor_thread;
 pub mod devices;
+pub mod direct_scanout;
 pub mod input_drain;
 pub mod input_event;
 pub mod lease;
@@ -163,6 +168,9 @@ pub struct DrmOutput {
     pub tint_fallback: bool,
     /// The CRTC's cursor plane, with `TUNA_HW_CURSOR=1` (#1931).
     pub(crate) cursor_plane: Option<cursor_plane::CursorPlane>,
+    /// Scans out fullscreen client buffers, with `TUNA_DIRECT_SCANOUT=1`
+    /// (#1045).
+    pub(crate) direct_scanout: Option<direct_scanout::DirectScanout>,
 }
 
 /// Mutter's mode spec of a kernel mode: resolution, refresh rate as
@@ -287,6 +295,28 @@ impl DrmOutput {
         self.flipped_at = None;
         self.kernel_flipped_at = None;
         self.paced_until = None;
+    }
+
+    /// The client buffer that can stand in for this frame of `scene`
+    /// ([`direct_scanout`]), tested on the plane.
+    pub(crate) fn client_frame(
+        &mut self,
+        gbm: &GbmDevice<DrmDeviceFd>,
+        renderer: &mut GlesRenderer,
+        magnifier: bool,
+        tinted: bool,
+        scene: direct_scanout::SceneView<'_>,
+    ) -> Option<direct_scanout::ClientFrame> {
+        let surface = self.surface.as_ref()?;
+        let conditions = direct_scanout::Conditions {
+            crtc_lit: self.last_frame.is_some() && !surface.surface().commit_pending(),
+            magnifier,
+            hdr: self.color_mode == crate::display_config::ColorMode::Bt2100,
+            tinted,
+        };
+        self.direct_scanout
+            .as_mut()?
+            .frame(surface, gbm, renderer, conditions, scene)
     }
 
     /// Take the pointer off the cursor plane: the CRTC goes off, changes
@@ -604,6 +634,7 @@ fn discover_output(
         white_point.invalidate();
     }
     let cursor_plane = cursor_plane::CursorPlane::from_env(&name, drm, gbm, crtc);
+    let direct_scanout = direct_scanout::DirectScanout::from_env(&name);
     let privacy = privacy::discover(drm, handle);
     let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
     let output = Output::new(
@@ -673,6 +704,7 @@ fn discover_output(
         privacy,
         tint_fallback: false,
         cursor_plane,
+        direct_scanout,
     }))
 }
 
@@ -685,7 +717,7 @@ pub struct DrmBackend {
     /// GLES renderer on the device's EGL display.
     pub(crate) renderer: Option<GlesRenderer>,
     egl_display: EGLDisplay,
-    gbm: GbmDevice<DrmDeviceFd>,
+    pub(crate) gbm: GbmDevice<DrmDeviceFd>,
     pub(crate) reset_monitor: crate::gpu_reset::ResetMonitor,
     pub(crate) reset_injection: crate::gpu_reset::ProofResetInjection,
     pub(crate) pending_gpu_reset: Option<crate::gpu_reset::ResetStatus>,
@@ -2753,6 +2785,18 @@ impl DrmBackend {
             .map(|plane| plane.snapshot(locked))
             .collect();
         (!planes.is_empty()).then_some(planes)
+    }
+
+    /// Each output's direct scanout for the state file, `None` without
+    /// `TUNA_DIRECT_SCANOUT=1`.
+    pub fn direct_scanout(&self) -> Option<Vec<serde_json::Value>> {
+        let outputs: Vec<_> = self
+            .outputs
+            .iter()
+            .filter_map(|out| out.direct_scanout.as_ref())
+            .map(|direct| direct.snapshot())
+            .collect();
+        (!outputs.is_empty()).then_some(outputs)
     }
 
     /// Handle the cursor thread reads the pointer position through (#1931).

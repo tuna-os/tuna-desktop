@@ -133,7 +133,9 @@ Decision, revisable as evidence arrives:
 - **Smithay's `DrmCompositor`.** It manages cursor and overlay planes itself,
   but adopting it rewrites the render path (damage, frame signatures, HDR,
   captures), and it would still commit from the main loop. Rejected for now;
-  #1045's later steps may reopen it.
+  #1045's later steps may reopen it. Its step 2 did not: direct scanout
+  queues a client's framebuffer on the same `GbmBufferedSurface`
+  (`crates/compositor/src/drm/direct_scanout.rs`). Overlay planes still might.
 - **Keep compositing and make stalls rarer.** Resource protection helps, but
   any blocking wait on the main loop still freezes the pointer.
 

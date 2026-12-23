@@ -1519,6 +1519,17 @@ stall is kept as `cursor-stall-kernel-during.txt` and
 (ADR 0015 slice (b2)), `D-CURSOR-STALL` replaces this gate and requires the
 plane to follow during the stall.
 
+`D-DIRECT-SCANOUT` (P-SY-09, #1045) runs in the same session, which also sets
+`TUNA_DIRECT_SCANOUT=1`. A fullscreen client
+(`crates/compositor/examples/tuna-scanout-client.rs`) hides the pointer and
+draws into dumb buffers of the card, passed through linux-dmabuf, whose rows
+are longer than they show. `scripts/lib/drm_primary_plane.py` reads the pitch
+of the framebuffer on the card's primary plane from debugfs, so the kernel
+says whose buffer is on screen: the client's while it is fullscreen, for at
+least 60 frames, and the compositor's before and after. The client draws only
+into released buffers, so it also proves that it gets them back. vkms shows
+no GPU saving; that needs a measurement on hardware.
+
 `D-OVERVIEW-EXIT` starts a session in the overview, as a GDM login does,
 and presses Escape once on an emulated USB keyboard
 (`scripts/lib/tuna-uinput-keyboard.py`, `tap KEY...` on stdin). After

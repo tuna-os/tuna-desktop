@@ -1027,19 +1027,27 @@ messages add, remove or toggle it as Mutter 51's window-x11.c does, announced
 as a `WindowType` property change (Mutter recalculates the window type). The
 isolated diff is retained in X11-MODAL-STATE-PATCH.diff.
 
+Issue #1045 additionally changes src/backend/drm/surface/gbm.rs. The additive
+GbmBufferedSurface::test_framebuffer and queue_framebuffer scan out a
+framebuffer that is not of the swapchain, such as a client's fullscreen
+buffer, and drop it and its keep-alive value once another buffer replaced it
+on the plane. queue_buffer and frame_submitted are unchanged. The isolated
+diff applies on top of SLEEP-RESET-API-PATCH.diff and NATIVE-HDR-API-PATCH.diff
+and is retained in DIRECT-SCANOUT-API-PATCH.diff.
+
 ## Patch count
 
-There are 50 `*-PATCH.diff` files in this directory: the 47 re-applied at the
+There are 51 `*-PATCH.diff` files in this directory: the 47 re-applied at the
 0.7.1 re-vendor (none was merged into another or dropped; the "48" in notes
-from before it does not match the files then on disk), plus three made
+from before it does not match the files then on disk), plus four made
 against 0.7.1: X11-SELECTION-API-PATCH.diff (#587),
-X11-MODAL-STATE-PATCH.diff (#498) and EGL-ROBUSTNESS-API-PATCH.diff, for GPU
-reset recovery (#1639).
+X11-MODAL-STATE-PATCH.diff (#498), EGL-ROBUSTNESS-API-PATCH.diff, for GPU
+reset recovery (#1639), and DIRECT-SCANOUT-API-PATCH.diff (#1045).
 
-In addition to those 50 diffs, several in-tree changes in
+In addition to those 51 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
-re-vendor must re-apply the 50 diffs **and** preserve or re-apply every
+re-vendor must re-apply the 51 diffs **and** preserve or re-apply every
 un-diffed change below (or extract isolated diffs against upstream first):
 
 - `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):
@@ -1103,6 +1111,7 @@ Roost's shell; "tuna-specific" means keep it local.
 | COLOR-DAMAGE-API-PATCH | upstream candidate | Generic renderer damage API for color-managed surfaces. |
 | DENIED-SELECTION-CANCEL-PATCH | upstream candidate | Cancels denied selections for clients; protocol-correct behaviour. |
 | DND-CANCEL-API-PATCH | upstream candidate | Smithay has no way to cancel a client drag; general API. |
+| DIRECT-SCANOUT-API-PATCH | upstream candidate | Scanout of foreign framebuffers on `GbmBufferedSurface`; additive. |
 | DRM-LEASE-PATCH | upstream candidate | Fixes and API for DRM lease; usable by any compositor. |
 | DRM-SYNCOBJ-PATCH | upstream candidate | Commit-blocking fix in the syncobj protocol handling. |
 | FP16-SAMPLER-PRECISION-PATCH | upstream candidate | Shader precision fix for fp16 textures. |
