@@ -1,8 +1,8 @@
 //! Settings pages of the Extensions window (`tuna-extensions`,
 //! docs/extensions.md): each extension's GSettings keys, and Tuna's
 //! built-in features that replace GNOME Shell extensions (Dock, Blur,
-//! Caffeine, the AppIndicator tray, fuzzy search, Gradia and the sound
-//! output hider and renamer).
+//! Window Layout, Caffeine, the AppIndicator tray, fuzzy search, Gradia
+//! and the sound output hider and renamer).
 //!
 //! Every row is bound to the key the shell or the extension already
 //! watches, so a change applies at once. Nothing here has a default of
@@ -117,6 +117,8 @@ pub enum Control {
     },
     Entry,
     StringList,
+    /// Fractions above 0 and up to 1, edited as text.
+    FractionList,
     /// Custom Command Menu's command slots.
     CommandList,
 }
@@ -186,6 +188,7 @@ pub fn control_for(vtype: &str, range: &KeyRange, row: Option<&SettingsRow>) -> 
     match (widget, vtype) {
         (None | Some("switch"), "b") => Some(Control::Switch),
         (None | Some("string-list"), "as") => Some(Control::StringList),
+        (Some("fraction-list"), "ad") => Some(Control::FractionList),
         (None | Some("combo"), "s") if enumerated || !choices.is_empty() => choice("s"),
         (None | Some("entry"), "s") => Some(Control::Entry),
         (None | Some("combo"), _) if numeric.is_some() && vtype != "d" && !choices.is_empty() => {
@@ -450,6 +453,9 @@ const DOCK: &str = "org.tuna.shell.dock";
 const BLUR: &str = "org.tuna.shell.blur";
 const BLUR_LOOK: &str = "org.tuna.shell.blur-my-shell";
 const BLUR_APPS: &str = "org.tuna.shell.blur-my-shell.applications";
+/// The window layout (#2039), and the scrolling layout's options.
+const WM: &str = "org.tuna.shell.wm";
+const STRIP: &str = "org.tuna.shell.strip";
 const CAFFEINE: &str = "org.tuna.shell.caffeine";
 /// Tuna's own brightness schema (`floor`, #1650).
 const BRIGHTNESS: &str = "org.tuna.shell.brightness";
@@ -710,6 +716,130 @@ pub fn builtins() -> Vec<Builtin> {
                 (
                     BLUR_APPS,
                     with_widget(row("blacklist", "Never Blurred", "", "Apps"), "string-list"),
+                ),
+            ],
+            audio_devices: false,
+        },
+        Builtin {
+            id: "window-layout",
+            title: "Window Layout",
+            description: "Windowed, Mosaic, or Scrolling columns like PaperWM and niri",
+            schema: WM,
+            toggle: None,
+            rows: vec![
+                (
+                    WM,
+                    with_choices(
+                        row(
+                            "layout-mode",
+                            "Layout",
+                            "Super+Shift+T switches between Scrolling and the layout before it",
+                            "",
+                        ),
+                        &[
+                            ("windowed", "Windowed"),
+                            ("mosaic", "Mosaic"),
+                            ("scrolling", "Scrolling"),
+                        ],
+                    ),
+                ),
+                (
+                    STRIP,
+                    with_choices(
+                        row(
+                            "focus-indicator",
+                            "Focus Indicator",
+                            "How the focused column is marked",
+                            "Scrolling Layout",
+                        ),
+                        &[("paperwm", "Selection"), ("ring", "Ring"), ("none", "None")],
+                    ),
+                ),
+                (
+                    STRIP,
+                    with_choices(
+                        row(
+                            "center-focused-column",
+                            "Center Focused Column",
+                            "",
+                            "Scrolling Layout",
+                        ),
+                        &[
+                            ("never", "Never"),
+                            ("on-overflow", "When Too Wide"),
+                            ("always", "Always"),
+                        ],
+                    ),
+                ),
+                (
+                    STRIP,
+                    row(
+                        "default-column-width",
+                        "New Column Width",
+                        "As a fraction of the work area; 0 lets the window choose",
+                        "Scrolling Layout",
+                    ),
+                ),
+                (
+                    STRIP,
+                    with_widget(
+                        row(
+                            "preset-column-widths",
+                            "Preset Column Widths",
+                            "Fractions of the work area for Super+R, such as 0.5, 0.75",
+                            "Scrolling Layout",
+                        ),
+                        "fraction-list",
+                    ),
+                ),
+                (
+                    STRIP,
+                    row(
+                        "gaps",
+                        "Gaps",
+                        "Space around columns, in pixels",
+                        "Scrolling Layout",
+                    ),
+                ),
+                (
+                    STRIP,
+                    row(
+                        "focus-follows-mouse-max-scroll",
+                        "Hover Focus Scroll Limit",
+                        "For focus on hover, as a fraction of the work area",
+                        "Scrolling Layout",
+                    ),
+                ),
+                (
+                    STRIP,
+                    row(
+                        "strut-left",
+                        "Left",
+                        "In pixels",
+                        "Scrolling Layout Margins",
+                    ),
+                ),
+                (
+                    STRIP,
+                    row("strut-right", "Right", "", "Scrolling Layout Margins"),
+                ),
+                (
+                    STRIP,
+                    row("strut-top", "Top", "", "Scrolling Layout Margins"),
+                ),
+                (
+                    STRIP,
+                    row("strut-bottom", "Bottom", "", "Scrolling Layout Margins"),
+                ),
+                (
+                    STRIP,
+                    with_choices(
+                        row("touchpad-swipe", "Three-Finger Swipe", "", "Touchpad"),
+                        &[
+                            ("niri", "Scroll Columns and Switch Workspaces"),
+                            ("gnome", "GNOME Gestures"),
+                        ],
+                    ),
                 ),
             ],
             audio_devices: false,
@@ -1076,6 +1206,7 @@ pub fn key_row(
         }
         Control::Choice(choices) => combo_row(settings, key, spec, vtype, choices)?.upcast(),
         Control::Entry => entry_row(settings, key, &spec.title).upcast(),
+        Control::FractionList => fraction_list_row(settings, key, spec).upcast(),
         Control::StringList | Control::CommandList => return None,
     })
 }
@@ -1149,6 +1280,57 @@ fn entry_row(settings: &gio::Settings, key: &str, title: &str) -> adw::EntryRow 
         let value = settings.string(key);
         if row.text() != value && !row.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) {
             row.set_text(&value);
+        }
+    });
+    row
+}
+
+/// `0.25, 0.5` (or with spaces alone) as fractions above 0 and up to 1;
+/// `None` when it names none or anything else.
+pub fn parse_fractions(text: &str) -> Option<Vec<f64>> {
+    let list = text
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .map(|word| word.parse::<f64>().ok().filter(|n| *n > 0.0 && *n <= 1.0))
+        .collect::<Option<Vec<f64>>>()?;
+    (!list.is_empty()).then_some(list)
+}
+
+fn fractions_text(settings: &gio::Settings, key: &str) -> String {
+    settings
+        .value(key)
+        .get::<Vec<f64>>()
+        .unwrap_or_default()
+        .iter()
+        .map(f64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// An `ad` key of fractions, written like [`entry_row`]. Text that is
+/// not a list of them is marked and not written.
+fn fraction_list_row(settings: &gio::Settings, key: &str, spec: &SettingsRow) -> adw::EntryRow {
+    let row = adw::EntryRow::builder()
+        .title(&spec.title)
+        .tooltip_text(&spec.subtitle)
+        .show_apply_button(true)
+        .text(fractions_text(settings, key))
+        .build();
+    row.connect_changed(|row| row.remove_css_class("error"));
+    {
+        let (settings, key) = (settings.clone(), key.to_owned());
+        row.connect_apply(move |row| match parse_fractions(&row.text()) {
+            Some(list) => {
+                let _ = settings.set_value(&key, &list.to_variant());
+            }
+            None => row.add_css_class("error"),
+        });
+    }
+    let weak = row.downgrade();
+    settings.connect_changed(Some(key), move |settings, key| {
+        let Some(row) = weak.upgrade() else { return };
+        if !row.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) {
+            row.set_text(&fractions_text(settings, key));
         }
     });
     row
@@ -1932,6 +2114,22 @@ mod tests {
             control_for("(sssb)", &KeyRange::Any, Some(&r)),
             Some(Control::CommandList)
         );
+    }
+
+    #[test]
+    fn fraction_lists_parse_and_need_their_widget() {
+        assert_eq!(parse_fractions("0.25, 0.5 1"), Some(vec![0.25, 0.5, 1.0]));
+        for bad in ["", " , ", "0", "-0.5", "1.01", "50%", "inf", "NaN"] {
+            assert_eq!(parse_fractions(bad), None, "{bad:?}");
+        }
+        let r = with_widget(row("k", "K", "", ""), "fraction-list");
+        assert_eq!(
+            control_for("ad", &KeyRange::Any, Some(&r)),
+            Some(Control::FractionList)
+        );
+        assert_eq!(control_for("as", &KeyRange::Any, Some(&r)), None);
+        // An extension's own `ad` key could hold any numbers.
+        assert_eq!(control_for("ad", &KeyRange::Any, None), None);
     }
 
     #[test]

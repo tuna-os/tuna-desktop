@@ -17,6 +17,10 @@
 - proof:G-LOCK-POWER-UNLOCK
 - proof:G-WALLPAPER-COLORS
 - proof:G-WALLPAPER-COLORS-RESTART
+- proof:G-ACCENT-COLOR
+- proof:G-ACCENT-COLOR-RESTART
+- proof:G-ICON-THEME
+- proof:G-ICON-THEME-RESTART
 
 **Evidence:**
 
@@ -27,4 +31,6 @@ The lock-screen power rows that follow `restart-enabled` have nested gates (`pro
 matched-image capture is still pending.
 The desktop background's `primary-color`, `secondary-color` and `color-shading-type` have nested gates too (`proof:G-WALLPAPER-COLORS`, `proof:G-WALLPAPER-COLORS-RESTART`);
 their matched-image capture is unmeasured.
-Key-count coverage is not behaviour coverage: 20 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#365](https://github.com/tuna-os/tuna-desktop/issues/365))
+So do `accent-color`, on the compositor's tile preview (`proof:G-ACCENT-COLOR`; `proof:G-ACCENT-COLOR-RESTART` proves republication only), and `icon-theme`, on an overview search result (`proof:G-ICON-THEME`, `proof:G-ICON-THEME-RESTART`);
+matched-image capture for both is unmeasured.
+Key-count coverage is not behaviour coverage: 18 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#365](https://github.com/tuna-os/tuna-desktop/issues/365))

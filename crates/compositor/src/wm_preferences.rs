@@ -35,6 +35,11 @@ const KEY_AUTO_RAISE_DELAY: &str = "auto-raise-delay";
 const KEY_RAISE_ON_CLICK: &str = "raise-on-click";
 const KEY_MOUSE_BUTTON_MODIFIER: &str = "mouse-button-modifier";
 const KEY_RESIZE_WITH_RIGHT_BUTTON: &str = "resize-with-right-button";
+/// GNOME's workspace names, by position. Read only when the installed
+/// schema has it.
+const KEY_WORKSPACE_NAMES: &str = "workspace-names";
+/// The most workspaces the names keep, GNOME's limit for a fixed count.
+const MAX_KEPT_WORKSPACES: usize = 36;
 const KEY_POINTER_REST: &str = "focus-change-on-pointer-rest";
 const KEY_CHECK_ALIVE_TIMEOUT: &str = "check-alive-timeout";
 /// Mutter's Wayland settings (`meta-settings.c` `wayland_settings`).
@@ -62,12 +67,16 @@ const KEY_STRUT_TOP: &str = "strut-top";
 const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_KEEP_NAMED_WORKSPACES: &str = "keep-named-workspaces";
 const KEY_SELECTION_BORDER_SIZE: &str = "selection-border-size";
 const KEY_SELECTION_BORDER_RADIUS: &str = "selection-border-radius";
 const KEY_FOCUS_RING_WIDTH: &str = "focus-ring-width";
 const KEY_FOCUS_RING_ACTIVE_COLOR: &str = "focus-ring-active-color";
 const KEY_FOCUS_RING_INACTIVE_COLOR: &str = "focus-ring-inactive-color";
 const KEY_FOCUS_RING_URGENT_COLOR: &str = "focus-ring-urgent-color";
+const KEY_FOCUS_RING_ACTIVE_GRADIENT: &str = "focus-ring-active-gradient";
+const KEY_FOCUS_RING_INACTIVE_GRADIENT: &str = "focus-ring-inactive-gradient";
+const KEY_FOCUS_RING_URGENT_GRADIENT: &str = "focus-ring-urgent-gradient";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
 const KEY_ANIMATION_TIME: &str = "animation-time";
@@ -128,6 +137,25 @@ pub(crate) struct RawWmPreferences {
     pub(crate) launcher_app_ids: Option<Vec<String>>,
     /// `org.tuna.shell.workspaces edge-feedback`; `None` when not installed.
     pub(crate) edge_feedback: Option<bool>,
+    /// `workspace-names`; `None` when the schema lacks it.
+    pub(crate) workspace_names: Option<Vec<String>>,
+}
+
+impl RawWmPreferences {
+    /// How many leading workspaces `keep-named-workspaces` keeps: up to the
+    /// last one with a name that is not blank, 0 when the key is off.
+    pub(crate) fn kept_workspaces(&self) -> u32 {
+        let keep = self
+            .strip
+            .as_ref()
+            .and_then(|strip| strip.keep_named_workspaces)
+            .unwrap_or(false);
+        let names = self.workspace_names.as_deref().unwrap_or_default();
+        names
+            .iter()
+            .rposition(|name| keep && !name.trim().is_empty())
+            .map_or(0, |last| (last + 1).min(MAX_KEPT_WORKSPACES) as u32)
+    }
 }
 
 /// The window layout as read.
@@ -150,11 +178,28 @@ pub(crate) struct RawFocusRing {
     pub(crate) inactive: String,
     /// `focus-ring-urgent-color`, unparsed.
     pub(crate) urgent: String,
+    /// The `focus-ring-*-gradient` keys; `None` when the schema lacks them.
+    pub(crate) gradients: Option<RawRingGradients>,
+}
+
+/// `org.tuna.shell.strip focus-ring-*-gradient` as read, unparsed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RawRingGradients {
+    /// `focus-ring-active-gradient`.
+    pub(crate) active: String,
+    /// `focus-ring-inactive-gradient`.
+    pub(crate) inactive: String,
+    /// `focus-ring-urgent-gradient`.
+    pub(crate) urgent: String,
 }
 
 impl From<&RawFocusRing> for crate::windows::FocusRing {
     fn from(raw: &RawFocusRing) -> Self {
-        Self::from_keys(raw.width, &raw.active, &raw.inactive, &raw.urgent)
+        let ring = Self::from_keys(raw.width, &raw.active, &raw.inactive, &raw.urgent);
+        match &raw.gradients {
+            Some(raw) => ring.with_gradients(&raw.active, &raw.inactive, &raw.urgent),
+            None => ring,
+        }
     }
 }
 
@@ -203,6 +248,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) preset_column_widths: Option<Vec<f64>>,
     /// `insert-hint`; `None` when the schema lacks it.
     pub(crate) insert_hint: Option<bool>,
+    /// `keep-named-workspaces`; `None` when the schema lacks it.
+    pub(crate) keep_named_workspaces: Option<bool>,
     /// `default-column-width`; `None` when the schema lacks it.
     pub(crate) default_column_width: Option<f64>,
     /// `focus-follows-mouse-max-scroll`; `None` when the schema lacks it.
@@ -246,6 +293,11 @@ trait NativeReader {
     /// Change one `org.tuna.shell.strip` key to `value`, in GVariant text.
     #[cfg(test)]
     fn set_strip_key(&self, _key: &str, _value: &str) {
+        panic!("not a native watch fixture");
+    }
+    /// Change `workspace-names` alone.
+    #[cfg(test)]
+    fn set_workspace_names(&self, _names: &[&str]) {
         panic!("not a native watch fixture");
     }
 }
@@ -631,6 +683,8 @@ fn migrate_layout_mode(
 
 struct GioReader {
     wm: gio::Settings,
+    /// Whether `wm` has `workspace-names` (an array of strings).
+    workspace_names: bool,
     /// `org.gnome.mutter`, when installed with either key read from it.
     mutter: Option<gio::Settings>,
     /// Whether `mutter` has `focus-change-on-pointer-rest` (a boolean).
@@ -647,6 +701,8 @@ struct GioReader {
     selection_style: bool,
     /// Whether `strip` has the `focus-ring-*` keys (an integer, strings).
     focus_ring: bool,
+    /// Whether `strip` has the `focus-ring-*-gradient` keys (strings).
+    focus_ring_gradients: bool,
     /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
     touchpad_swipe: bool,
     /// Whether `strip` has `strip-swipe-fingers` (an enum).
@@ -667,6 +723,8 @@ struct GioReader {
     strip_presets: bool,
     /// Whether `strip` has `insert-hint` (a boolean).
     strip_insert_hint: bool,
+    /// Whether `strip` has `keep-named-workspaces` (a boolean).
+    strip_keep_named: bool,
     /// Whether `strip` has `default-column-width` (a double).
     strip_default_width: bool,
     /// Whether `strip` has `focus-follows-mouse-max-scroll` (a double).
@@ -836,6 +894,17 @@ impl GioReader {
                     ],
                 )
             });
+        self.focus_ring_gradients = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_FOCUS_RING_ACTIVE_GRADIENT, "s"),
+                        (KEY_FOCUS_RING_INACTIVE_GRADIENT, "s"),
+                        (KEY_FOCUS_RING_URGENT_GRADIENT, "s"),
+                    ],
+                )
+            });
         self.touchpad_swipe = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_TOUCHPAD_SWIPE, "s")]));
         self.strip_swipe_fingers = self.strip.is_some()
@@ -873,6 +942,9 @@ impl GioReader {
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
         self.strip_insert_hint = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_INSERT_HINT, "b")]));
+        self.strip_keep_named = self.strip.is_some()
+            && strip
+                .is_some_and(|schema| schema_matches(schema, &[(KEY_KEEP_NAMED_WORKSPACES, "b")]));
         self.strip_default_width = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_DEFAULT_COLUMN_WIDTH, "d")]));
@@ -911,6 +983,7 @@ impl GioReader {
         if !schema_matches(wm, &WM_KEYS) {
             return Err(ReadError("wm preferences key/type mismatch".into()));
         }
+        let workspace_names = schema_matches(wm, &[(KEY_WORKSPACE_NAMES, "as")]);
         let wm = gio::Settings::new_full(wm, backend, None);
         let pointer_rest =
             mutter.is_some_and(|schema| schema_matches(schema, &[(KEY_POINTER_REST, "b")]));
@@ -929,6 +1002,7 @@ impl GioReader {
             .collect();
         Ok(Self {
             wm,
+            workspace_names,
             mutter,
             pointer_rest,
             check_alive,
@@ -937,6 +1011,7 @@ impl GioReader {
             strip: None,
             selection_style: false,
             focus_ring: false,
+            focus_ring_gradients: false,
             touchpad_swipe: false,
             strip_swipe_fingers: false,
             strip_swipe_sensitivity: false,
@@ -947,6 +1022,7 @@ impl GioReader {
             strip_struts: false,
             strip_presets: false,
             strip_insert_hint: false,
+            strip_keep_named: false,
             strip_default_width: false,
             strip_hover_max_scroll: false,
             strip_animations: false,
@@ -1042,6 +1118,12 @@ impl NativeReader for GioReader {
             .set_value(key, &value)
             .expect("set the strip key fixture");
     }
+    #[cfg(test)]
+    fn set_workspace_names(&self, names: &[&str]) {
+        self.wm
+            .set_strv(KEY_WORKSPACE_NAMES, names)
+            .expect("set the workspace-names fixture");
+    }
     fn read(&mut self) -> Result<RawWmPreferences, ReadError> {
         // Watches connected BEFORE these reads; GSettings emits `changed`
         // only for keys read since. Fixed types bound all data.
@@ -1096,15 +1178,24 @@ impl NativeReader for GioReader {
                     None
                 },
                 focus_ring: if self.focus_ring {
-                    let color = |key| strip.value(key).get::<String>().ok_or_else(error);
+                    let text = |key| strip.value(key).get::<String>().ok_or_else(error);
                     Some(RawFocusRing {
                         width: strip
                             .value(KEY_FOCUS_RING_WIDTH)
                             .get::<i32>()
                             .ok_or_else(error)?,
-                        active: color(KEY_FOCUS_RING_ACTIVE_COLOR)?,
-                        inactive: color(KEY_FOCUS_RING_INACTIVE_COLOR)?,
-                        urgent: color(KEY_FOCUS_RING_URGENT_COLOR)?,
+                        active: text(KEY_FOCUS_RING_ACTIVE_COLOR)?,
+                        inactive: text(KEY_FOCUS_RING_INACTIVE_COLOR)?,
+                        urgent: text(KEY_FOCUS_RING_URGENT_COLOR)?,
+                        gradients: if self.focus_ring_gradients {
+                            Some(RawRingGradients {
+                                active: text(KEY_FOCUS_RING_ACTIVE_GRADIENT)?,
+                                inactive: text(KEY_FOCUS_RING_INACTIVE_GRADIENT)?,
+                                urgent: text(KEY_FOCUS_RING_URGENT_GRADIENT)?,
+                            })
+                        } else {
+                            None
+                        },
                     })
                 } else {
                     None
@@ -1171,6 +1262,16 @@ impl NativeReader for GioReader {
                     Some(
                         strip
                             .value(KEY_INSERT_HINT)
+                            .get::<bool>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                keep_named_workspaces: if self.strip_keep_named {
+                    Some(
+                        strip
+                            .value(KEY_KEEP_NAMED_WORKSPACES)
                             .get::<bool>()
                             .ok_or_else(error)?,
                     )
@@ -1279,6 +1380,15 @@ impl NativeReader for GioReader {
             ),
             None => None,
         };
+        let workspace_names = if self.workspace_names {
+            Some(
+                value(KEY_WORKSPACE_NAMES)
+                    .get::<Vec<String>>()
+                    .ok_or_else(error)?,
+            )
+        } else {
+            None
+        };
         Ok(RawWmPreferences {
             focus,
             xwayland_grab_access_rules,
@@ -1288,6 +1398,7 @@ impl NativeReader for GioReader {
             mosaic_overflow,
             launcher_app_ids,
             edge_feedback,
+            workspace_names,
         })
     }
     fn write_layout_mode(&mut self, mode: LayoutMode) {
@@ -1666,7 +1777,7 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 27] = [
+        const CHANGES: [(&str, &str); 31] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_SELECTION_BORDER_SIZE, "14"),
             (KEY_SELECTION_BORDER_RADIUS, "0"),
@@ -1674,6 +1785,9 @@ mod tests {
             (KEY_FOCUS_RING_ACTIVE_COLOR, "'#ff0000'"),
             (KEY_FOCUS_RING_INACTIVE_COLOR, "'#00ff00'"),
             (KEY_FOCUS_RING_URGENT_COLOR, "'#0000ff'"),
+            (KEY_FOCUS_RING_ACTIVE_GRADIENT, "'#ff0000 #0000ff'"),
+            (KEY_FOCUS_RING_INACTIVE_GRADIENT, "'#00ff00 #000000 90'"),
+            (KEY_FOCUS_RING_URGENT_GRADIENT, "'#0000ff #ffffff 45'"),
             (KEY_CENTER_FOCUSED_COLUMN, "'on-overflow'"),
             (KEY_STRIP_GAPS, "24"),
             (KEY_STRUT_LEFT, "40"),
@@ -1682,6 +1796,7 @@ mod tests {
             (KEY_STRUT_BOTTOM, "30"),
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
             (KEY_INSERT_HINT, "false"),
+            (KEY_KEEP_NAMED_WORKSPACES, "true"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
             (KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "0.25"),
             (KEY_OPEN_WINDOW_POSITION, "'left'"),
@@ -1753,6 +1868,7 @@ mod tests {
             })
         );
         // Each part of the ring reads its own key.
+        let gradient = |from, to, angle| Some(crate::windows::Gradient { from, to, angle });
         assert_eq!(
             last.focus_ring
                 .as_ref()
@@ -1762,6 +1878,9 @@ mod tests {
                 active: [1.0, 0.0, 0.0],
                 inactive: [0.0, 1.0, 0.0],
                 urgent: [0.0, 0.0, 1.0],
+                active_gradient: gradient([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 180),
+                inactive_gradient: gradient([0.0, 1.0, 0.0], [0.0; 3], 90),
+                urgent_gradient: gradient([0.0, 0.0, 1.0], [1.0; 3], 45),
             })
         );
         // Each edge reads its own key.
@@ -1777,6 +1896,100 @@ mod tests {
         retire(&reader);
     }
 
+    /// A schema from before the gradient keys keeps the ring's width and
+    /// colours (#2027).
+    #[test]
+    fn a_schema_without_ring_gradients_keeps_the_ring_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped
+            .split_once("<key name=\"focus-ring-active-gradient\"")
+            .unwrap();
+        let (_, after) = rest
+            .split_once("<key name=\"center-focused-column\"")
+            .unwrap();
+        let older = format!("{before}<key name=\"center-focused-column\"{after}").replace(
+            "<default>'#7fc8ff'</default>",
+            "<default>'#ff0000'</default>",
+        );
+        assert!(!older.contains("-gradient\""));
+        std::fs::write(dir.path().join("ship.gschema.xml"), older).unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let raw = completed(&reader, &mut loop_, Instant::now());
+        let ring = raw.strip.unwrap().focus_ring.unwrap();
+        assert_eq!(ring.gradients, None);
+        assert_eq!(
+            crate::windows::FocusRing::from(&ring),
+            crate::windows::FocusRing {
+                active: [1.0, 0.0, 0.0],
+                ..crate::windows::FocusRing::default()
+            }
+        );
+        retire(&reader);
+    }
+
+    /// `workspace-names` alone causes the re-read, and with
+    /// `keep-named-workspaces` on says how many workspaces to keep (#2006).
+    #[test]
+    fn workspace_names_changed_alone_are_read_live() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ship.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        let wm = WM_XML.replace(
+            "</schema>",
+            "<key name='workspace-names' type='as'><default>[]</default></key></schema>",
+        );
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{wm}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        // A frozen poll clock: only the `changed` callback may re-read.
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(first.workspace_names, Some(Vec::new()));
+        assert_eq!(
+            first.strip.as_ref().and_then(|s| s.keep_named_workspaces),
+            Some(false),
+            "off by default"
+        );
+        let mut change = |act: fn(&dyn NativeReader)| {
+            let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
+                LOCAL.with(|local| {
+                    let local = local.borrow();
+                    act(local.as_ref().unwrap().native.as_deref().unwrap());
+                });
+                glib::ControlFlow::Break
+            });
+            source.attach(Some(&reader.shared.context));
+            completed(&reader, &mut loop_, poll_at)
+        };
+        let named = change(|native| native.set_workspace_names(&["Mail", "", "Code", " "]));
+        assert_eq!(
+            named.workspace_names.as_deref(),
+            Some(["Mail", "", "Code", " "].map(String::from).as_slice())
+        );
+        assert_eq!(named.kept_workspaces(), 0, "the key is off");
+        let mut kept = change(|native| native.set_strip_key(KEY_KEEP_NAMED_WORKSPACES, "true"));
+        assert_eq!(kept.kept_workspaces(), 3, "up to the last name");
+        kept.workspace_names = Some(vec!["Name".into(); 40]);
+        assert_eq!(kept.kept_workspaces(), 36);
+        kept.workspace_names = Some(vec![String::new(), " ".into()]);
+        assert_eq!(kept.kept_workspaces(), 0, "every name is blank");
+        kept.workspace_names = None;
+        assert_eq!(kept.kept_workspaces(), 0, "no such key");
+        retire(&reader);
+    }
+
     #[test]
     fn missing_mutter_schema_reads_wm_keys_and_keeps_the_shell_default() {
         let dir = tempfile::tempdir().unwrap();
@@ -1789,6 +2002,7 @@ mod tests {
         let raw = completed(&reader, &mut loop_, Instant::now());
         assert_eq!(raw.focus.focus_change_on_pointer_rest, None);
         assert_eq!(raw.focus.check_alive_timeout_ms, None);
+        assert_eq!(raw.workspace_names, None);
         // Mutter's built-in grab rules alone then apply.
         assert_eq!(raw.xwayland_grab_access_rules, None);
         let mut policy = FocusPolicy::default();

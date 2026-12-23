@@ -103,7 +103,7 @@ and plans under `.spektacular/` are historical records, not current state
 - [portal-service-integration.md](portal-service-integration.md) — adding or
   changing a D-Bus interface or portal backend.
 - [notifications.md](notifications.md) — the body markup, sizes and counts
-  a notification may use.
+  a notification may use, and how it names its conversation.
 - [extensions.md](extensions.md) — the current Rhai script host and the
   planned extension architecture.
 - [extension-ports.md](extension-ports.md) — where each of Dakota's GNOME
@@ -309,14 +309,15 @@ format. Architecture decisions are recorded there, not in other documents.
   the compositor's main loop. Accepted.
 - [0016](adr/0016-scroll-mode-vertical-workspaces.md) — scroll mode stacks
   workspaces vertically, as niri does. Proposed.
-- [0017](adr/0017-cloud-drive-service.md) — cloud drive D-Bus contract, with
-  the sync engine behind a trait. Accepted for the contract and mock slice.
 - [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
 - [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace
   GTK4 and libadwaita in the shell. Proposed.
 - [0019](adr/0019-scroll-mode-output-model.md) — scroll mode keeps a
   strip per output on one shared workspace list. Proposed.
+- [0020](adr/0020-cloud-drive-service.md) — cloud drive D-Bus contract, with
+  the sync engine behind a trait. Accepted for the contract, mock and
+  record store slices.
 
 Design proposals, not yet decisions:
 

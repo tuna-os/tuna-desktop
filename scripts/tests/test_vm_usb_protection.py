@@ -29,7 +29,7 @@ class Session:
         self.stopped = 0
         # What gsd-power left when the gate's steps ended, and a script of
         # what happens to the session after them.
-        self.power_save_mode = 0
+        self.power_save_mode = 3 if fault == "blanked" else 0
         self.looks = 0
 
     @property
@@ -243,6 +243,18 @@ class Drive(unittest.TestCase):
         written, error = self.fails("start-fails", "usbguard did not start")
         self.assertIsNone(error)
         self.assertIn("usbguard did not start", written["error"])
+
+    def test_a_blanked_output_is_lit_again_for_the_rest_of_the_tour(self):
+        session = Session("blanked")
+        ok, detail, _, error = self.drive(session)
+        self.assertTrue(ok, detail)
+        self.assertIsNone(error)
+        self.assertEqual(session.inputs, [("ctrl",)])
+
+    def test_an_output_that_stays_dark_stops_the_tour_and_says_so(self):
+        _, _, _, error = self.drive(Session("stays-dark"))
+        self.assertIn("did not come back unlocked and lit", str(error))
+        self.assertIn("locked=False at PowerSaveMode 3", str(error))
 
     def test_an_unrestored_guest_fails_and_stops_the_tour(self):
         _, error = self.fails("not-restored", "not restored")

@@ -31,6 +31,10 @@
 - cargo:a_toggle_before_the_restore_lands_wins
 - cargo:semantic_map_changes_reset_but_repeat_and_aids_preferences_do_not
 - proof:G-GSD-CUSTOM
+- proof:G-GSD-CUSTOM-SETTINGS
+- proof:G-GSD-CUSTOM-CONFLICT
+- proof:G-GSD-CUSTOM-LOCK
+- proof:G-GSD-CUSTOM-RESTART
 
 **Evidence:**
 
@@ -41,9 +45,10 @@ with `per-window` each window and the overview restore their own source and new 
 The compositor keeps Num Lock, Caps Lock and the active layout across keymap reloads as mutter does (additive Smithay patch), restores `numlock-state` at startup while `remember-numlock-state` is set and saves every change (`crates/compositor/src/numlock.rs`; G-NUMLOCK covers saving and reloads, startup restore is unit-tested).
 Settings' custom shortcuts (`org.gnome.settings-daemon.plugins.media-keys custom-keybindings`) are run by gnome-settings-daemon 51's media-keys plugin, which the installed session starts and which grabs them through the shell's `org.gnome.Shell` `GrabAccelerators` as in GNOME;
 the GTK proof's G-GSD-LAUNCHER covers a gsd launcher key and G-GSD-CUSTOM presses Bluefin's Ctrl+Alt+T through gsd's grab.
+With real keys against the real gsd-media-keys, the GTK proof also makes GNOME Settings 51.0's own writes for Add, Edit, Reset and Remove Custom Shortcut (G-GSD-CUSTOM-SETTINGS), two shortcuts or a shell keybinding on one chord and Settings' Replace (G-GSD-CUSTOM-CONFLICT), the lock screen (G-GSD-CUSTOM-LOCK), and an absent then restarted gsd-media-keys reading the saved shortcuts (G-GSD-CUSTOM-RESTART).
 `xkb-model` reaches the compositor's keymap through `InputSettings.xkb_model` (wire 0.65; a refused model falls back to the default).
 The panel's keyboard indicator follows GNOME's `InputSourceIndicator` (`crates/shell-gtk/src/input_sources.rs`): the current source's short name in a panel button between accessibility and the system menu, hidden with fewer than two sources;
 its menu lists the sources by xkeyboard-config name (GNOME's subscripted short names when two share one), with Show Keyboard Layout and Keyboard Settings (G-INPUT-PANEL).
 Open: IBus sources take no part in switching (the keymap holds XKB sources and the shell drives no IBus engine);
 the shell drives the compositor's layout with relative `SwitchInputSource` steps from its own record, so a shell restart or XKB group-toggle options can desynchronise it until the next source change.
-The custom-shortcut journey in GNOME Settings (Add/Edit/Remove/Reset, absent gsd, conflicts, lock mode, persistence) is not yet exercised on the shipped session ([#346](https://github.com/tuna-os/tuna-desktop/issues/346))
+The custom-shortcut gates make GNOME Settings' writes, not clicks in its window, and run nested with the host distribution's gsd-media-keys: the journey through the Settings window on the shipped session, across a login, is not yet exercised ([#346](https://github.com/tuna-os/tuna-desktop/issues/346))

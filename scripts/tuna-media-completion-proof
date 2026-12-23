@@ -22,6 +22,14 @@ def verdict(status, unchanged, output):
             and 'MEDIA-COMPLETION pass old=0.4800 guarded=0.4200 callback-scheduler failure timeout' in output)
 
 
+def write_audio_stand_ins(bin_dir):
+    script=Path(__file__).resolve().parent/'lib/media-completion-fixture.py'
+    (bin_dir/'wpctl').write_bytes(script.read_bytes());(bin_dir/'wpctl').chmod(0o700)
+    # Production reads pw-dump before wpctl; an unreadable graph keeps it on wpctl and off the host's PipeWire.
+    (bin_dir/'pw-dump').write_text('#!/bin/sh\necho "pw-dump: simulated unreadable graph" >&2\nexit 1\n')
+    (bin_dir/'pw-dump').chmod(0o700)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--admission', type=Path, required=True)
@@ -48,8 +56,7 @@ def main():
     args.artifacts.mkdir(parents=True, exist_ok=False)
     fixture=(args.artifacts/'fixture').resolve();fixture.mkdir(mode=0o700)
     bin_dir=fixture/'bin';bin_dir.mkdir(mode=0o700)
-    script=root/'scripts/lib/media-completion-fixture.py'
-    (bin_dir/'wpctl').write_bytes(script.read_bytes());(bin_dir/'wpctl').chmod(0o700)
+    write_audio_stand_ins(bin_dir)
     marker=fixture/'diagnostics';marker.touch(mode=0o600)
     for directory in ('runtime', 'config', 'cache', 'data'):
         (fixture/directory).mkdir(mode=0o700)
@@ -88,7 +95,7 @@ def main():
         status=125
     receipt={'build_admission':admission,'cargo_artifact':artifacts[0],'filter':FILTER,'argv':argv,'exit_status':status,
              'source_lock_executable_unchanged':unchanged,'owned_group_gone':owned_group_gone,'output_sha256':digest(args.artifacts/'output.txt'),
-             'scope':'actual production MediaKeys/GSettings/GLib/subprocess interleave, owned simulated wpctl; actual hardware routing and installed audio qualification separate'}
+             'scope':'actual production MediaKeys/GSettings/GLib/subprocess interleave, owned simulated wpctl and always-failing simulated pw-dump; actual hardware routing and installed audio qualification separate'}
     (args.artifacts/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
     if not verdict(status,unchanged,text):raise RuntimeError('exact real MediaKeys test did not execute/pass')
 

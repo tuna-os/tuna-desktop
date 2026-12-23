@@ -191,7 +191,8 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(POLL)
-        raise RuntimeError(f"the session did not come back unlocked and lit after {GATE}: {value}")
+        raise RuntimeError(f"the session did not come back unlocked and lit after {GATE}: locked={value['locked']} "
+                           f"at PowerSaveMode {value['power_save_mode']}; last sample {value}")
 
     def until(step, predicate, timeout, serial=None):
         deadline = time.monotonic() + timeout

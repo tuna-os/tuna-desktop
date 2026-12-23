@@ -192,6 +192,8 @@ class WorkspaceMotionReference(unittest.TestCase):
 
 
 SWIPE_REFERENCE, SWIPE_RAW = "WORKSPACE-SWIPE-REFERENCE ", "WORKSPACE-SWIPE-RAW "
+SWIPE_VALUES = "WORKSPACE-SWIPE-VALUES "
+DIGEST = "0123456789abcdef" * 4
 
 
 def synthetic_swipe_capture():
@@ -231,7 +233,7 @@ class WorkspaceSwipeReference(unittest.TestCase):
             directory, out = Path(tmp) / "capture", Path(tmp) / "reference.json"
             directory.mkdir()
             (directory / "workspace-swipe.json").write_text(json.dumps(capture))
-            (directory / "image.txt").write_text("image synthetic\n")
+            (directory / "image.txt").write_text(f"image {DIGEST} package-1\n")
             for swipe in synthetic_swipe_capture()["swipes"]:
                 for frame in (*swipe["updates"], *swipe["release"]["samples"], swipe["settled"]):
                     if frame["png"] != missing:
@@ -253,8 +255,10 @@ class WorkspaceSwipeReference(unittest.TestCase):
     def test_a_complete_swipe_keeps_input_positions_and_release(self):
         done, reference = self.distil(synthetic_swipe_capture(), "--publish")
         self.assertEqual(done.returncode, 0, done.stderr)
-        last = done.stdout.splitlines()[-1]
-        self.assertEqual(json.loads(last.removeprefix(SWIPE_REFERENCE)), reference)
+        # The short values line is last, so the job log's tail always holds it.
+        line, last = done.stdout.splitlines()[-2:]
+        self.assertEqual(json.loads(line.removeprefix(SWIPE_REFERENCE)), reference)
+        self.assertTrue(last.startswith(SWIPE_VALUES), last)
         self.assertRegex(reference["gnome"]["workspace_swipe_js_sha256"], "^[0-9a-f]{64}$")
         swipes = {s["name"]: s for s in reference["swipes"]}
         self.assertEqual(list(swipes), ["drag-next", "drag-back", "flick-next"])
@@ -265,6 +269,47 @@ class WorkspaceSwipeReference(unittest.TestCase):
         self.assertEqual(drag["release"]["duration_ms"], 200)
         self.assertEqual(drag["settled_workspace"], 1)
         self.assertEqual(swipes["drag-back"]["settled_workspace"], 0)
+
+    def values(self, capture):
+        done, reference = self.distil(capture, "--publish")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.splitlines()[-1], reference
+
+    def test_the_values_line_holds_every_measured_value(self):
+        line, reference = self.values(synthetic_swipe_capture())
+        digest, version, script_sha256, swipes = json.loads(line.removeprefix(SWIPE_VALUES))
+        self.assertEqual(digest, DIGEST)
+        self.assertEqual(version, reference["gnome"]["gnome_shell"])
+        self.assertEqual(script_sha256, reference["gnome"]["workspace_swipe_js_sha256"])
+        # Rebuilt from the documented array order alone.
+        rebuilt = [{
+            "name": name, "spacing": spacing, "snap_points": snap_points, "initial_progress": initial,
+            "updates": [dict(zip(("time_ms", "delta", "progress", "container_x"), u, strict=True))
+                        for u in updates],
+            "end_ms": end_ms,
+            "release": {"end_progress": end, "duration_ms": duration, "mode": mode,
+                        "samples": [dict(zip(("t_ms", "progress", "container_x"), r, strict=True))
+                                    for r in samples]},
+            "settled_workspace": settled,
+        } for name, spacing, snap_points, initial, updates, end_ms,
+            (end, duration, mode, samples), settled in swipes]
+        self.assertEqual(rebuilt, reference["swipes"])
+
+    def test_the_values_line_of_a_full_recording_stays_under_2000_characters(self):
+        # As many movements as workspace-swipe.js makes, with long numbers.
+        capture = synthetic_swipe_capture()
+        for swipe, count in zip(capture["swipes"], (6, 4, 4), strict=True):
+            first, distance = swipe["updates"][0], swipe["base_distance"]
+            swipe["updates"] = []
+            for i in range(count):
+                progress = 0.1234567 * (i + 1)
+                swipe["updates"].append(first | {"time_ms": 1000 + 100 * i, "progress": progress,
+                                                 "container_x": -round(progress * distance)})
+            for sample in swipe["release"]["samples"][:-1]:
+                sample.update(t_ms=123, progress=0.7654321, container_x=-round(0.7654321 * distance))
+        line, reference = self.values(capture)
+        self.assertEqual([len(s["updates"]) for s in reference["swipes"]], [6, 4, 4])
+        self.assertLess(len(line), 2000)
 
     def test_incomplete_swipes_are_rejected_with_raw_evidence(self):
         def edit(change):
