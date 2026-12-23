@@ -1747,6 +1747,33 @@ jobs:
           name: clouddrive
           path: ${{ runner.temp }}/clouddrive/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # The attended-help invitation contract (#1825, ADR 0022): a library with
+      # no transport, media or consent.
+      - name: Verify the attended-help invitation contract
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assist --test contract -- --exact \
+            a_valid_claim_binds_exactly_one_helper \
+            an_expired_or_cancelled_invitation_refuses_a_claim \
+            repeated_wrong_codes_end_the_invitation > "$RUNNER_TEMP/assist/test.log" 2>&1 \
+            && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/assist/test.log"; then
+            cat "$RUNNER_TEMP/assist/test.log"
+            printf '%s\n' 'G-ASSIST-CLAIM pass The right code binds an invitation to exactly one helper key and is consumed' > "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-EXPIRY pass An expired or cancelled invitation refuses the right code' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-GUESS-LIMIT pass Five wrong codes end an invitation, and the right code is then refused' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/test.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: assist
+          path: ${{ runner.temp }}/assist/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify scroll-mode client drag-and-drop
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -4857,6 +4884,10 @@ jobs:
           path: ledger-in/clouddrive
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: assist
+          path: ledger-in/assist
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: scroll-client-dnd
           path: ledger-in/scroll-client-dnd
       - uses: actions/download-artifact@v8.0.2
@@ -4953,6 +4984,7 @@ jobs:
             --assertions ledger-in/corner-tiling/assertions.txt \
             --assertions ledger-in/mosaic-outputs/assertions.txt \
             --assertions ledger-in/clouddrive/assertions.txt \
+            --assertions ledger-in/assist/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \

@@ -5895,6 +5895,15 @@ name = "tuna-agent"
 version = "0.1.0"
 
 [[package]]
+name = "tuna-assist"
+version = "0.1.0"
+dependencies = [
+ "p2panda-core",
+ "rand 0.10.5",
+ "subtle",
+]
+
+[[package]]
 name = "tuna-auth-prompt"
 version = "0.1.0"
 dependencies = [
