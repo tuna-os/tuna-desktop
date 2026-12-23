@@ -8,7 +8,7 @@ name: gnome-reference-capture
 # P-WM-11 (#1035), compares the frames and uploads both as the
 # gnome51-close-dialog artifact. pointer-a11y takes GNOME 51's hover-click pie
 # timer and click-type chooser for P-A11Y-07 (#1203), prints the distilled
-# reference in the job log and uploads it with its frames as the
+# reference in the job log, notices and step summary, and uploads it with its frames as the
 # gnome51-pointer-a11y artifact.
 on:
   workflow_dispatch:
@@ -93,7 +93,14 @@ jobs:
         if: inputs.mode == 'pointer-a11y'
         env:
           OUT: ${{ runner.temp }}/pointer-a11y
-        run: scripts/tuna-pointer-a11y-reference --capture "$OUT" --out "$OUT/pointer-a11y-reference.json"
+        run: |
+          scripts/tuna-pointer-a11y-reference --notices --capture "$OUT" --out "$OUT/pointer-a11y-reference.json"
+          {
+            echo '### GNOME 51 hover-click pie timer and click-type chooser'
+            echo '```json'
+            cat "$OUT/pointer-a11y-reference.json"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7.0.2
         if: always() && inputs.mode == 'pointer-a11y'
         with:
@@ -149,7 +156,7 @@ jobs:
           for file in target/gnome-reference/{24-close-dialog.*,image.txt,failure-summary.txt,*.log}; do
             if [ -f "$file" ]; then cp "$file" "$pair/gnome/"; fi
           done
-          for file in target/tuna-parity/{24-close-dialog.*,compositor-state.json,*.log}; do
+          for file in target/tuna-parity/{24-close-dialog.*,close-dialog-failure.png,compositor-state.json,*.log}; do
             if [ -f "$file" ]; then cp "$file" "$pair/tuna/"; fi
           done
           for file in target/parity-compare/*; do

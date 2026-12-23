@@ -1491,6 +1491,28 @@ echo "tuna-gtk-shell-proof: selection deltas top $sel_top left $sel_left beyond 
 [ "$ring_left" -ge 24 ] ||
     fail G-SCROLL-SELECTION "focus-indicator 'ring' drew no ring beside the column (delta $ring_left)"
 pass G-SCROLL-SELECTION "PaperWM's accent selection frames the focused column 10px out, behind it; 'ring' and 'none' apply live"
+# The selection's own keys (#2027): 14px reaches 12px out, where the
+# default ends at 10px, and square corners fill the outer corner that
+# the rounded ones leave empty.
+tuna_gsettings_set org.tuna.shell.strip selection-border-size 14
+tuna_gsettings_set org.tuna.shell.strip selection-border-radius 0
+cstate '.selection_style == {"size": 14, "radius": 0}' "selection size and radius" ||
+    fail G-SCROLL-SELECTION-STYLE "the selection-border keys were not applied live: $(jq -c .selection_style "$CSTATE")"
+sleep 0.5
+style_png="$ARTIFACTS/24j-scroll-selection-style.png"
+scrot "$style_png" >/dev/null
+style_left="$(px_delta "$style_png" "$none_png" $((fx - 12)) $((fy + 200)) $((fx - 12)) $((fy + 200)))"
+style_corner="$(px_delta "$style_png" "$none_png" $((fx - 11)) $((fy - 11)) $((fx - 11)) $((fy - 11)))"
+echo "tuna-gtk-shell-proof: restyled selection deltas left $style_left corner $style_corner"
+[ "$style_left" -ge 24 ] ||
+    fail G-SCROLL-SELECTION-STYLE "the 14px selection does not show 12px left of the column (delta $style_left)"
+[ "$style_corner" -ge 24 ] ||
+    fail G-SCROLL-SELECTION-STYLE "the square selection does not fill its top-left corner (delta $style_corner)"
+tuna_gsettings_reset org.tuna.shell.strip selection-border-size
+tuna_gsettings_reset org.tuna.shell.strip selection-border-radius
+cstate '.selection_style == {"size": 10, "radius": -1}' "default selection" ||
+    fail G-SCROLL-SELECTION-STYLE "the default selection did not come back: $(jq -c .selection_style "$CSTATE")"
+pass G-SCROLL-SELECTION-STYLE "selection-border-size and selection-border-radius restyle the selection live"
 # Strip columns carry no tiled state (#1497), so libadwaita keeps its
 # rounded corners: just inside the column's top-left corner is what lies
 # behind the window, 40px along the same row is the header bar.
@@ -2086,7 +2108,7 @@ sleep 1
 
 # The scroll-mode setting (#1492, #1497): Super+Shift+T saved its last
 # switch in org.tuna.shell.wm layout-mode; the key moves the session live,
-# and Quick Settings' "Scrolling" toggle shows it and sets it.
+# and Quick Settings' "Window Layout" tile shows it and sets it.
 layout_key() {
     end=$(($(date +%s) + 5))
     until [ "$(gsettings get org.tuna.shell.wm layout-mode)" = "'$1'" ]; do
@@ -2103,11 +2125,11 @@ cstate '.session_mode == "gnome"' "floating from the key" ||
     fail G-SCROLL-SETTING "layout-mode windowed did not leave scroll mode"
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
 sleep 2
-"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scrolling.json" 20 --press "Scrolling" ||
-    fail G-SCROLL-SETTING "could not press the Scrolling quick-settings toggle"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scrolling.json" 20 --press "Window Layout" ||
+    fail G-SCROLL-SETTING "could not press the Window Layout quick-settings tile"
 cstate '.session_mode == "scroll"' "scroll from quick settings" ||
-    fail G-SCROLL-SETTING "the Scrolling toggle did not enter scroll mode"
-layout_key scrolling || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
+    fail G-SCROLL-SETTING "the Window Layout tile did not go back to scroll mode"
+layout_key scrolling || fail G-SCROLL-SETTING "the Window Layout tile did not set the key"
 sleep 1
 scrot "$ARTIFACTS/24o-scroll-quick-settings.png" >/dev/null
 xdotool key Escape
@@ -2116,7 +2138,42 @@ xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating after the toggle" ||
     fail G-SCROLL-SETTING "Super+Shift+T did not leave scroll mode after the toggle"
 layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
-pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
+pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Window Layout tile write it"
+sleep 1
+
+# The Window Layout tile (#2016): its menu picks Mosaic, which closes the
+# panel, and presses then go to Windowed and back to Mosaic, not to the
+# scroll mode used before it.
+qs_layout_press() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-window-layout.json" 20 --press "$1" ||
+        fail G-QS-WINDOW-LAYOUT "could not press $1"
+}
+xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+sleep 2
+qs_layout_press "Window Layout Menu"
+a11y_until "$ARTIFACTS/a11y-window-layout-menu.json" \
+    '[.[] | select(.showing and (.role | test("button")) and (.name == "Windowed" or .name == "Mosaic" or .name == "Scrolling")) | .name] == ["Windowed", "Mosaic", "Scrolling"]' ||
+    fail G-QS-WINDOW-LAYOUT "the menu does not list Windowed, Mosaic and Scrolling"
+scrot "$ARTIFACTS/24o-window-layout-menu.png" >/dev/null
+qs_layout_press "Mosaic"
+layout_key mosaic || fail G-QS-WINDOW-LAYOUT "the Mosaic item did not set the key"
+cstate '.mosaic.active and .session_mode == "gnome"' "mosaic from quick settings" ||
+    fail G-QS-WINDOW-LAYOUT "the Mosaic item did not start Mosaic"
+a11y_until "$ARTIFACTS/a11y-window-layout-closed.json" 'any(.[]; .showing and .name == "Window Layout") | not' ||
+    fail G-QS-WINDOW-LAYOUT "choosing a layout did not close the panel"
+xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+sleep 2
+qs_layout_press "Window Layout"
+layout_key windowed || fail G-QS-WINDOW-LAYOUT "pressing the tile did not go back to Windowed"
+qs_layout_press "Window Layout"
+layout_key mosaic || fail G-QS-WINDOW-LAYOUT "pressing the tile again did not go back to Mosaic"
+qs_layout_press "Window Layout"
+layout_key windowed || fail G-QS-WINDOW-LAYOUT "the tile did not leave Mosaic"
+cstate '.mosaic.active | not' "mosaic off from quick settings" ||
+    fail G-QS-WINDOW-LAYOUT "Windowed did not stop Mosaic"
+xdotool key Escape
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-QS-WINDOW-LAYOUT "the Window Layout tile's menu picks Mosaic; pressing it switches between Windowed and Mosaic"
 sleep 1
 
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by
