@@ -29,7 +29,7 @@ on:
   merge_group:
 
 concurrency:
-  # Scheduled and dispatched runs are full measurements: each gets its own
+  # Scheduled and dispatched runs are measurements: each gets its own
   # group. GitHub keeps one pending run per group, so in main's group a
   # pending full run was replaced by the next push to main (#2140).
   group: ${{ github.workflow }}-${{ github.ref }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format('-{0}', github.run_id) || '' }}

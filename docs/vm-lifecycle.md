@@ -49,7 +49,8 @@ The native Core consumer belongs to the `marlin-vm` lane but is not a member
 of its matrix. `scripts/ci-select-lanes` emits `core_apps`: true whenever
 `marlin-vm` runs on push, schedule and dispatch, and on a pull request only
 when the change also touches the consumer's source, guest observers or image
-transport (`CORE_APPS_SOURCES`). The flag selects three jobs together, using
+transport (`CORE_APPS_SOURCES`). A dispatch with `core_apps_only` sets it and
+skips the `marlin-vm` matrix. The flag selects three jobs together, using
 the original same-run `arch-package` producer:
 
 | Job | What it does |
@@ -157,7 +158,8 @@ Only then does its `assertions.txt` record `V-CORE-APPS`,
 `V-CORE-APPS-BASIC`, `-DATA`, `-MEDIA`, `-SYSTEM`, `-WEB` and
 `V-CORE-APPS-AUTOTZ` as pass; on any failure all seven are written as fail,
 with each leg's own state in the description and in `join.json`. An absent,
-skipped, cancelled or failed leg therefore fails the join. `ci-gate` fails
+skipped, cancelled or failed leg therefore fails the join. `ci-gate`
+(`core-apps-gate` on a `core_apps_only` dispatch) fails
 when the consumer was selected and the join did not succeed, including a
 skipped join. `parity-ledger` needs the join, runs only if it succeeded
 whenever it was selected, and reads its `assertions.txt`; no ledger row cites

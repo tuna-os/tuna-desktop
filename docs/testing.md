@@ -31,8 +31,9 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)). `select-lanes` and `check` always run, except
-that the nightly (05:07 UTC) skips `check` and every proof lane when a push,
+[Merge queue](#merge-queue)); a `core_apps_only` dispatch (below) does not.
+`select-lanes` and `check` always run, except that the nightly
+(05:07 UTC) skips `check` and every proof lane when a push,
 nightly or dispatch already passed the full battery on the same commit; only
 `gate`, `select-lanes` and `ci-gate` run then. The `gate` job
 (tuna-os/ci's shared schedule gate) looks for a successful `ci` run, and
@@ -115,9 +116,10 @@ when any selected job fails or is cancelled. Only unselected proof lanes may
 be skipped, and `check` only on a [skipped nightly](#which-lanes-a-pull-request-runs);
 the `native-core-apps` join in particular must succeed whenever
 its consumer was selected, so a skipped join fails the gate too. To run
-every lane on a branch, dispatch `ci` on it.
+every lane on a branch, dispatch `ci` on it without `core_apps_only`.
 
-On push, schedule and dispatch that job reports as the check `ci-gate`. On a
+On push, schedule and dispatch that job reports as the check `ci-gate`, except
+that a `core_apps_only` dispatch reports it as `core-apps-gate`. On a
 pull request or merge group it reports as `proof-lanes`, and the check named
 `ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
 only for `select-lanes` and `check`. A pull request therefore merges on
