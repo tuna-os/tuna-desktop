@@ -1151,6 +1151,7 @@ dependencies = [
 [[package]]
 name = "rune-adwaita"
 version = "0.1.0"
+source = "git+https://github.com/hanthor/rune-adwaita?rev=e0f5b6479604054538f280edd163b0a153f009da#e0f5b6479604054538f280edd163b0a153f009da"
 dependencies = [
  "roxmltree",
  "rune",
