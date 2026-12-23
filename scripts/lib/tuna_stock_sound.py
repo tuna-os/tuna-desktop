@@ -29,6 +29,12 @@ def named_node(graph, name):
     return nodes[0] if nodes else None
 
 
+def node_state(graph, name):
+    """The node's state, such as `running`, or None without the node."""
+    node = named_node(graph, name)
+    return None if node is None else node['info'].get('state')
+
+
 def channel_volumes(graph, name):
     """The node's linear per-channel volumes, or None without the node."""
     node = named_node(graph, name)
@@ -65,3 +71,22 @@ def summary(graph, names):
     return {'sink': default_node(graph, DEFAULT_SINK),
             'source': default_node(graph, DEFAULT_SOURCE),
             'volumes': {name: channel_volumes(graph, name) for name in names}}
+
+
+def row_control(records, label, role):
+    """The index of the one showing `role` in the list row labelled `label`.
+
+    Every application's slider has the same accessible name, so only its
+    row's label tells which stream it belongs to.
+    """
+    found = set()
+    for text in records:
+        if not (text['showing'] and text['role'] == 'label' and text['name'] == label):
+            continue
+        rows = [index for index in text['ancestors'] if records[index]['role'] == 'list item']
+        if rows:
+            found.update(index for index, record in enumerate(records)
+                         if record['showing'] and record['role'] == role and rows[-1] in record['ancestors'])
+    if len(found) > 1:
+        raise ValueError(f'{len(found)} showing {role} controls are in rows labelled {label}')
+    return found.pop() if found else None
