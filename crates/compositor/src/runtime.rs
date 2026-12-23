@@ -5773,7 +5773,7 @@ impl Runtime {
         let pointer = with_pointer.then(|| {
             let busy = self.state.startup.pending(Instant::now());
             let what = crate::cursor::Pointer::resolve(
-                &self.state.cursor_image,
+                &self.state.effective_cursor_image(),
                 self.manager.grab_cursor(),
                 self.state.pointer_focused(),
             )
@@ -9692,7 +9692,7 @@ impl Runtime {
             )
         } else if cursor_shown {
             crate::cursor::Pointer::resolve(
-                &self.state.cursor_image,
+                &self.state.effective_cursor_image(),
                 self.manager.grab_cursor(),
                 self.state.pointer_focused(),
             )
