@@ -238,6 +238,10 @@ CODE_OWNED = [
     ("crates/compositor/src/bell.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-sound-proof.py", ["portal-security"]),
     ("scripts/lib/tuna_stock_sound.py", ["portal-security"]),
+    # V-STOCK-SCREEN-READER (#352): the compositor's Orca following the
+    # Screen Reader switch of stock Settings.
+    ("crates/compositor/src/orca.rs", ["portal-security"]),
+    ("scripts/lib/tuna-stock-screen-reader-proof.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
