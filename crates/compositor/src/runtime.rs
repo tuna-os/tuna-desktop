@@ -3987,7 +3987,8 @@ impl Runtime {
                 .map(|p| p.alpha)
                 .collect::<Vec<_>>(),
             // GNOME's tile preview while a dragged window is over a
-            // snap edge: the window and the area it would fill.
+            // snap edge or a Mosaic slot: the window and the area it
+            // would fill.
             "tile_preview": self.manager.tile_preview(&self.state).map(|(id, r)| {
                 serde_json::json!({
                     "window": id,

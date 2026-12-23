@@ -14187,6 +14187,169 @@ fn mosaic_drop_on_a_slot_reorders_and_persists_across_relaunch() {
     assert_eq!((x(&f, f.id_b), x(&f, f.id_a)), (236, 544));
 }
 
+/// Mosaic (experiment, #2033): held over another window's slot, the tile
+/// preview shows where the dragged window lands: not the slot itself, as
+/// the row is centred again. Over its own slot, or none, there is none.
+#[test]
+fn mosaic_drag_previews_where_the_window_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = mosaic_with_order_store(&dir.path().join("mosaic-order.json"));
+    let (a, b) = (f.id_a, f.id_b);
+    for to in [(640.0, 700.0).into(), mosaic_centre(&f, a)] {
+        mosaic_hold(&mut f, a, to);
+        assert_eq!(f.manager.tile_preview(&f.comp.state), None, "at {to:?}");
+        mosaic_let_go(&mut f);
+    }
+
+    let (to, slot) = (mosaic_centre(&f, b), f.manager.geometry(b).unwrap());
+    mosaic_hold(&mut f, a, to);
+    let (dragged, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert_eq!(dragged, a);
+    assert_ne!(rect, slot);
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b, a]);
+    assert_eq!(f.manager.geometry(a), Some(rect));
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
+}
+
+/// Mosaic (experiment, #2033): the drop ranks shrunk windows by their use
+/// anew, so the preview has the size the dragged window grows back to.
+#[test]
+fn mosaic_drag_previews_the_size_a_shrunk_window_lands_at() {
+    let mut f = mosaic_shrunk(true);
+    let (a, b) = (f.id_a, f.id_b);
+    let shrunk = f.manager.geometry(b).unwrap().size;
+    assert!(shrunk.w < 870, "beta was not shrunk: {shrunk:?}");
+    let to = mosaic_centre(&f, a);
+    mosaic_hold(&mut f, b, to);
+    let (dragged, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert_eq!(dragged, b);
+    assert_eq!((rect.size.w, rect.size.h), (870, 690));
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b, a]);
+    assert_eq!(f.manager.geometry(b), Some(rect));
+}
+
+/// Mosaic (experiment, #2033): a window that goes away during the drag is
+/// left out of the preview, as it is out of the layout after the drop.
+#[test]
+fn mosaic_drag_preview_leaves_out_a_window_minimized_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = mosaic_with_order_store(&dir.path().join("mosaic-order.json"));
+    let (a, b) = (f.id_a, f.id_b);
+    let c = mosaic_open(&mut f, "c");
+    let to = mosaic_centre(&f, b);
+    mosaic_hold(&mut f, a, to);
+    let (_, with_c) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert!(f.manager.minimize(&mut f.comp.state, c.id));
+    let (_, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert_ne!(rect, with_c);
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b, a]);
+    assert_eq!(f.manager.geometry(a), Some(rect));
+}
+
+/// Mosaic (experiment, #2033): a window that opens, or comes back, during
+/// the drag is in the preview, at the place it takes in the layout after the
+/// drop.
+#[test]
+fn mosaic_drag_preview_makes_room_for_a_window_that_joins_meanwhile() {
+    use tuna_shell_control::WindowAction::{ToggleMosaicFloat, ToggleTiledLeft};
+    let lands_with = |f: &mut Fixture, alone: Option<Rectangle<i32, Logical>>, tiled: &[u64]| {
+        let (_, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+        assert_ne!(Some(rect), alone);
+        mosaic_let_go(f);
+        assert_mosaic_tiled(f, tiled);
+        assert_eq!(f.manager.geometry(f.id_a), Some(rect));
+    };
+
+    // Opened: as the newest, also when its app had the first place before.
+    for remembered in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = mosaic_with_order_store(&dir.path().join("mosaic-order.json"));
+        let (a, b) = (f.id_a, f.id_b);
+        if remembered {
+            let c = mosaic_open(&mut f, "c");
+            mosaic_drop_on(&mut f, c.id, a);
+            assert_mosaic_tiled(&f, &[c.id, a, b]);
+            mosaic_close(&mut f, c);
+        }
+        let to = mosaic_centre(&f, b);
+        mosaic_hold(&mut f, a, to);
+        let alone = f.manager.tile_preview(&f.comp.state).map(|(_, rect)| rect);
+        let c = mosaic_open(&mut f, "c");
+        lands_with(&mut f, alone, &[b, a, c.id]);
+    }
+
+    // Minimized, floated above the mosaic or tiled to an edge, and back.
+    for action in [None, Some(ToggleMosaicFloat), Some(ToggleTiledLeft)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = mosaic_with_order_store(&dir.path().join("mosaic-order.json"));
+        let (a, b) = (f.id_a, f.id_b);
+        let c = mosaic_open(&mut f, "c");
+        assert!(match action {
+            None => f.manager.minimize(&mut f.comp.state, c.id),
+            Some(action) => f.manager.window_action(&mut f.comp.state, c.id, action),
+        });
+        // Above the tiled one, which covers its corner.
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_mosaic_tiled(&f, &[a, b]);
+        let to = mosaic_centre(&f, b);
+        mosaic_hold(&mut f, a, to);
+        let alone = f.manager.tile_preview(&f.comp.state).map(|(_, rect)| rect);
+        assert!(match action {
+            None => f.manager.focus(&mut f.comp.state, Some(c.id)),
+            Some(action) => f.manager.window_action(&mut f.comp.state, c.id, action),
+        });
+        f.manager.reconcile(&mut f.comp.state);
+        lands_with(&mut f, alone, &[b, a, c.id]);
+    }
+}
+
+/// Mosaic (experiment, #2033): a window that changes its own size during the
+/// drag has the new one in the preview, as in the layout after the drop.
+#[test]
+fn mosaic_drag_preview_follows_a_window_resized_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = mosaic_with_order_store(&dir.path().join("mosaic-order.json"));
+    let (a, b) = (f.id_a, f.id_b);
+    let to = mosaic_centre(&f, b);
+    mosaic_hold(&mut f, a, to);
+    let (_, before) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    fix_beta_size(&mut f, (400, 300));
+    f.manager.reconcile(&mut f.comp.state);
+    let (_, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert_ne!(rect, before);
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b, a]);
+    assert_eq!(f.manager.geometry(a), Some(rect));
+}
+
+/// Mosaic (experiment, #2033): at a screen edge a tiled window's preview is
+/// the area it snaps to, and without `edge-tiling` there is none.
+#[test]
+fn mosaic_drag_to_a_screen_edge_previews_the_snap() {
+    for edge_tiling in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = mosaic_with_order_store(&dir.path().join("mosaic-order.json"));
+        f.manager.apply_workspace_policy(
+            &mut f.comp.state,
+            tuna_shell_control::WorkspacePolicy {
+                edge_tiling,
+                ..Default::default()
+            },
+        );
+        let a = f.id_a;
+        mosaic_hold(&mut f, a, (1279.0, 400.0).into());
+        let right = Rectangle::new((640, 32).into(), (640, 768).into());
+        assert_eq!(
+            f.manager.tile_preview(&f.comp.state),
+            edge_tiling.then_some((a, right))
+        );
+    }
+}
+
 /// A further window of alpha's client.
 struct ExtraWindow {
     id: u64,
@@ -14408,7 +14571,9 @@ fn mosaic_drop_of_an_overflowing_window_keeps_the_order() {
     let mut f = mosaic_overflowing(MosaicOverflow::Transient);
     let (a, b) = (f.id_a, f.id_b);
     let to = mosaic_centre(&f, a) + Point::from((30.0, 0.0));
-    mosaic_drag(&mut f, b, to);
+    mosaic_hold(&mut f, b, to);
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
+    mosaic_let_go(&mut f);
     let summary = f.manager.mosaic_summary();
     assert_eq!(summary["tiled"], serde_json::json!([a]));
     assert_eq!(summary["overflow"], serde_json::json!([b]));
@@ -14436,6 +14601,7 @@ fn mosaic_snapping_move_over_a_slot_keeps_the_order() {
     press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
     f.manager
         .pointer_motion(&mut f.comp.state, to + Point::from((1.0, 0.0)), 12);
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     mosaic_let_go(&mut f);
     release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
     assert_eq!(f.manager.geometry(a).unwrap(), home);
@@ -14457,11 +14623,14 @@ fn mosaic_drop_on_a_slot_reorders_without_edge_tiling() {
     );
     let (a, b) = (f.id_a, f.id_b);
     let to = mosaic_centre(&f, b);
-    mosaic_drag(&mut f, a, to);
+    mosaic_hold(&mut f, a, to);
+    let (_, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    mosaic_let_go(&mut f);
     assert_eq!(
         f.manager.mosaic_summary()["tiled"],
         serde_json::json!([b, a])
     );
+    assert_eq!(f.manager.geometry(a), Some(rect));
 }
 
 /// Mosaic (experiment, #2033): a click that ends a keyboard move (Alt+F7)
@@ -14477,6 +14646,7 @@ fn mosaic_click_ending_a_keyboard_move_keeps_the_order() {
         .manager
         .window_action(&mut f.comp.state, a, tuna_shell_control::WindowAction::Move));
     assert!(f.manager.grab_active());
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, true, 11);
     f.manager
@@ -14531,7 +14701,9 @@ fn mosaic_drop_on_a_slot_not_shown_keeps_the_order() {
     let (a, b) = (f.id_a, f.id_b);
     let to = mosaic_centre(&f, b);
     mosaic_hold(&mut f, a, to);
+    assert!(f.manager.tile_preview(&f.comp.state).is_some());
     assert!(f.manager.minimize(&mut f.comp.state, b));
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     mosaic_let_go(&mut f);
     assert!(f.manager.focus(&mut f.comp.state, Some(b)));
     f.manager.reconcile(&mut f.comp.state);
@@ -14541,7 +14713,9 @@ fn mosaic_drop_on_a_slot_not_shown_keeps_the_order() {
     let (a, b) = (f.id_a, f.id_b);
     let to = mosaic_centre(&f, b);
     mosaic_hold(&mut f, a, to);
+    assert!(f.manager.tile_preview(&f.comp.state).is_some());
     assert!(f.manager.set_maximized(&mut f.comp.state, b, true));
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     mosaic_let_go(&mut f);
     assert!(f.manager.set_maximized(&mut f.comp.state, b, false));
     f.manager.reconcile(&mut f.comp.state);
@@ -14550,7 +14724,9 @@ fn mosaic_drop_on_a_slot_not_shown_keeps_the_order() {
     let mut f = mosaic_with_order_store(&store);
     let (a, to) = (f.id_a, mosaic_centre(&f, f.id_b));
     mosaic_hold(&mut f, a, to);
+    assert!(f.manager.tile_preview(&f.comp.state).is_some());
     f.manager.set_overview_open(true);
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     mosaic_let_go(&mut f);
     f.manager.set_overview_open(false);
     f.manager.reconcile(&mut f.comp.state);
@@ -14566,7 +14742,9 @@ fn mosaic_drop_on_a_slot_not_shown_keeps_the_order() {
     f.manager.reconcile(&mut f.comp.state);
     let to = mosaic_centre(&f, b);
     mosaic_hold(&mut f, a, to);
+    assert!(f.manager.tile_preview(&f.comp.state).is_some());
     assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     mosaic_let_go(&mut f);
     assert_mosaic_order_untouched(f, &store);
 }

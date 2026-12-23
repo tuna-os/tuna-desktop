@@ -23,7 +23,7 @@ const MAX_FILE_BYTES: u64 = 64 * 1024;
 const FORMAT_VERSION: i64 = 1;
 
 /// One window's place in the order.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Entry {
     /// Names the entry while the order around it changes.
     key: u64,
@@ -59,6 +59,17 @@ impl SavedOrder {
         order.entries = apps.into_iter().map(|app| order.entry(app)).collect();
         order.path = Some(path);
         order
+    }
+
+    /// A copy to try changes on: it is kept nowhere.
+    pub(super) fn detached(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            next_key: self.next_key,
+            held: self.held.clone(),
+            path: None,
+            saving: None,
+        }
     }
 
     fn entry(&mut self, app: String) -> Entry {

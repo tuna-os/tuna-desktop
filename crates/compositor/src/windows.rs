@@ -6098,18 +6098,7 @@ impl WindowManager {
             if snapped || self.is_launcher(id) {
                 return;
             }
-            // `edge-tiling` governs the screen edges only, not Mosaic.
-            let snap = if self.workspace_policy.edge_tiling {
-                snap_target_for_outputs_with_corners(
-                    point,
-                    &state.output_slices(),
-                    state.primary_size().w,
-                    self.workspace_policy.corner_tiling,
-                )
-            } else {
-                None
-            };
-            match snap {
+            match self.move_snap_target(state, point) {
                 Some(Snap::Maximize) => {
                     self.set_maximized(state, id, true);
                 }
@@ -6124,9 +6113,24 @@ impl WindowManager {
         }
     }
 
+    /// The screen edge or corner a move let go at `point` snaps to.
+    /// `edge-tiling` governs these only, not Mosaic.
+    fn move_snap_target(&self, state: &State, point: Point<f64, Logical>) -> Option<Snap> {
+        if !self.workspace_policy.edge_tiling {
+            return None;
+        }
+        snap_target_for_outputs_with_corners(
+            point,
+            &state.output_slices(),
+            state.primary_size().w,
+            self.workspace_policy.corner_tiling,
+        )
+    }
+
     /// GNOME's tile preview while a moved window is over a snap edge:
     /// the dragged window and the area it would fill on release (the
-    /// work area, or one half of it). A strip move shows niri's insert
+    /// work area, or one half of it). Over a Mosaic slot, it is where the
+    /// window lands in the new order. A strip move shows niri's insert
     /// hint instead ([`strip_insert_hint`](Self::strip_insert_hint)),
     /// unless `org.tuna.shell.strip insert-hint` is off.
     pub fn tile_preview(&self, state: &State) -> Option<(u64, Rectangle<i32, Logical>)> {
@@ -6138,25 +6142,26 @@ impl WindowManager {
                 .strip_insert_hint(state, owner)
                 .map(|hint| (owner.id, hint));
         }
-        if !self.workspace_policy.edge_tiling {
-            return None;
-        }
         // update_move: no tile preview while snapping.
         if self.move_snapping {
             return None;
         }
-        let Some(PointerGrab::Move { id, .. }) = self.grab else {
+        let Some(PointerGrab::Move { id, keyboard, .. }) = self.grab else {
             return None;
         };
         if self.is_launcher(id) {
             return None;
         }
-        let snap = snap_target_for_outputs_with_corners(
-            self.grab_point(),
-            &state.output_slices(),
-            state.primary_size().w,
-            self.workspace_policy.corner_tiling,
-        )?;
+        // The same precedence as `end_grab`: a screen edge, then Mosaic.
+        let point = self.grab_point();
+        let Some(snap) = self.move_snap_target(state, point) else {
+            if keyboard {
+                return None;
+            }
+            return self
+                .mosaic_drop_preview(state, id, point)
+                .map(|rect| (id, rect));
+        };
         let work = self
             .window_work_area(state, id)
             .unwrap_or_else(|| Self::work_area(state));
