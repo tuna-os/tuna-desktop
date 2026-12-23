@@ -14,6 +14,11 @@ Usage:
       word or letter by letter.
   tuna-orca-speech.py count LOG MARK LINE
       Print how many lines spoken after "=== MARK" are exactly LINE.
+  tuna-orca-speech.py week-later LOG MARK LATER
+      Exit 1 unless Orca spoke one full date ("Sunday, November 29 2026",
+      the calendar's day label) after "=== MARK" and the date exactly
+      seven days later after "=== LATER". A step with no date, or with two
+      different ones, fails. Prints both dates.
   tuna-orca-speech.py report LOG STEP...
       Print a whole recording: for each STEP, in order, "=== STEP" and
       every line spoken after that marker, verbatim, or "(silent)"; speech
@@ -31,8 +36,11 @@ line per utterance Orca sends, as Orca sends it; the proof appends its
 import os
 import sys
 import time
+from datetime import datetime, timedelta
 
 MARK = "=== "
+# crates/shell-gtk/src/calendar.rs labels each day button this way.
+DAY_LABEL = "%A, %B %-d %Y"
 
 
 def section(text, mark):
@@ -88,6 +96,37 @@ def expect(log, mark, timeout, wanted):
                 print(f"  {line}", file=sys.stderr)
             return 1
         time.sleep(0.2)
+
+
+def full_date(line):
+    """The date `line` names when it is exactly a calendar day label, or None."""
+    try:
+        day = datetime.strptime(line, DAY_LABEL.replace("%-d", "%d"))
+    except ValueError:
+        return None
+    # strptime takes any weekday and a padded day; the label has neither.
+    return day if day.strftime(DAY_LABEL) == line else None
+
+
+def week_later(log, mark, later):
+    text = read(log)
+    days = []
+    for step in (mark, later):
+        spoken = section(text, step) or []
+        dates = {day for day in map(full_date, spoken) if day}
+        if len(dates) != 1:
+            print(f"after '{step}' Orca spoke {len(dates)} full dates, not one; it said:",
+                  file=sys.stderr)
+            for line in spoken:
+                print(f"  {line}", file=sys.stderr)
+            return 1
+        days.append(dates.pop())
+    first, second = (day.strftime(DAY_LABEL) for day in days)
+    if days[1] - days[0] != timedelta(days=7):
+        print(f"'{later}' spoke {second}, not the day a week after {first}", file=sys.stderr)
+        return 1
+    print(f"{first}\n{second}")
+    return 0
 
 
 def report(log, steps):
@@ -146,6 +185,8 @@ def main(argv):
         spoken = section(read(argv[2]), argv[3]) or []
         print(sum(1 for line in spoken if line == argv[4]))
         return 0
+    if len(argv) == 5 and argv[1] == "week-later":
+        return week_later(argv[2], argv[3], argv[4])
     if len(argv) >= 4 and argv[1] == "report":
         return report(argv[2], argv[3:])
     if len(argv) == 3 and argv[1] == "window":

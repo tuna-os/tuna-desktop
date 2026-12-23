@@ -83,6 +83,67 @@ class ProofCommands(unittest.TestCase):
         self.assertEqual(self.run_helper("count", "lock-type", "●"), (0, "2\n"))
 
 
+class WeekLater(unittest.TestCase):
+    """`week-later` reads the calendar's full-date labels a step apart."""
+
+    def week_later(self, first, second):
+        log = "\n".join(["=== day", *first, "=== week", *second]) + "\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spoken.log"
+            path.write_text(log, encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                status = m.main(["tuna-orca-speech.py", "week-later", str(path), "day", "week"])
+        return status, out.getvalue(), err.getvalue()
+
+    def test_seven_days_later_passes_and_prints_both_dates(self):
+        self.assertEqual(
+            self.week_later(["tab", "Sunday, December 6 2026", "button."],
+                            ["down", "Sunday, December 13 2026", "button."]),
+            (0, "Sunday, December 6 2026\nSunday, December 13 2026\n", ""))
+
+    def test_a_month_or_year_boundary_passes(self):
+        for first, second in (("Sunday, November 29 2026", "Sunday, December 6 2026"),
+                              ("Sunday, December 27 2026", "Sunday, January 3 2027"),
+                              ("Tuesday, February 22 2028", "Tuesday, February 29 2028")):
+            self.assertEqual(self.week_later([first], [second])[0], 0, f"{first} to {second}")
+
+    def test_any_other_interval_fails(self):
+        for second in ("Sunday, December 6 2026", "Monday, December 7 2026",
+                       "Sunday, November 29 2026", "Sunday, December 20 2026"):
+            status, out, err = self.week_later(["Sunday, December 6 2026"], [second])
+            self.assertEqual((status, out), (1, ""), second)
+            self.assertIn(second, err)
+
+    def test_a_step_without_a_date_fails_and_reports_what_was_said(self):
+        day = "Sunday, December 6 2026"
+        # GNOME's own "06 button", a wrong weekday and an impossible date are
+        # not the label calendar.rs sets.
+        for other in ([], ["06", "button."], ["Monday, December 6 2026"],
+                      ["Sunday, December 06 2026"], ["Sunday, December 32 2026"]):
+            for steps, name in (((other, [day]), "day"), (([day], other), "week")):
+                status, out, err = self.week_later(*steps)
+                self.assertEqual((status, out), (1, ""), other)
+                self.assertIn(f"'{name}'", err)
+                for line in other:
+                    self.assertIn(line, err)
+
+    def test_two_distinct_dates_in_a_step_fail_but_a_repeat_does_not(self):
+        first, second = "Sunday, December 6 2026", "Sunday, December 13 2026"
+        self.assertEqual(self.week_later([first, first], [second])[0], 0)
+        self.assertEqual(self.week_later([first, second], [second])[0], 1)
+        self.assertEqual(self.week_later([first], [first, second])[0], 1)
+
+    def test_a_missing_marker_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spoken.log"
+            path.write_text("=== day\nSunday, December 6 2026\n", encoding="utf-8")
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(m.week_later(str(path), "day", "week"), 1)
+        self.assertIn("'week'", err.getvalue())
+
+
 class Report(unittest.TestCase):
     """`report` shows a whole recording and fails when it is incomplete."""
 

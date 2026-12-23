@@ -210,8 +210,9 @@ into `orca-speech-artifacts/greeter`; the gtk-shell job's Orca 46 cannot run it.
 The separate `gnome-orca-reference` workflow records GNOME 51's own Orca with
 `scripts/tuna-gnome-reference --orca`. What it said at each step, with the
 package versions, is in its `record` job log and check summary. The dash gate
-(`G-ORCA-SPEECH-DASH`) takes its string from there, and the calendar gate is
-to. The recording is a reference and qualifies nothing by itself.
+(`G-ORCA-SPEECH-DASH`) takes its string from there, and the calendar gate
+(`G-ORCA-SPEECH-CALENDAR`) is compared with it. The recording is a reference
+and qualifies nothing by itself.
 
 This factory revision includes the executable-mode fix from
 [`tunaos-packages#960`](https://github.com/tuna-os/tunaos-packages/pull/960).
@@ -2567,9 +2568,9 @@ said, one `=== <step>` mark per step, and `image.txt` the package versions. The
 script prints both, keeps the speech as `spoken-report.txt`, and fails when a
 step is missing or Orca said nothing; it asserts no utterance. The
 `gnome-orca-reference` workflow runs it on demand and on pull requests that
-touch the recorder. The recording is the reference for `G-ORCA-SPEECH-DASH` in
-`scripts/tuna-orca-speech-proof` and for a future `G-ORCA-SPEECH-CALENDAR`
-gate there.
+touch the recorder. The recording is the reference for `G-ORCA-SPEECH-DASH` and
+`G-ORCA-SPEECH-CALENDAR` in `scripts/tuna-orca-speech-proof`; where the
+calendar differs from it, the gate's comment says so.
 
 ## Rounded background blur parity
 
