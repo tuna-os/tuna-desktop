@@ -238,6 +238,10 @@ before decoding.
   and which part of the strip is in view, in thousandths
   (`STRIP_VIEW_SCALE`). `None` outside scroll mode, on an empty strip and
   while locked (#2010).
+- Parental lock (0.95): `CommandKind::SetParentalLock { locked }` (peers >=95)
+  says whether the parental session limit is reached. While it is, the
+  compositor refuses to unlock, after a successful authentication and on
+  logind's `Unlock`; only an explicit `locked: false` clears it (#1637).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

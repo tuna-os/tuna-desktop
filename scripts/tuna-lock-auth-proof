@@ -67,6 +67,11 @@
 #     T-REMOVED     (emulated card) pulling the card while its PIN is asked
 #                   ends that conversation, stays locked and goes back to
 #                   the password, which unlocks
+#   G-LOCK-AUTH-SMARTCARD-HINT
+#     H-CLOCK-HINT  (emulated card) the clock says "Click or press a key";
+#                   after Smartcard was chosen, Escape goes back to a clock
+#                   that says "Insert smartcard", still locked; the next
+#                   prompt asks for the password and the default is back
 #   G-LOCK-AUTH-METHOD
 #     M-AUTH-METHOD the bottom-left indicator names fingerprint while the
 #                   reader waits beside the prompt; it is absent on the
@@ -119,7 +124,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,104p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,109p' "$0"; exit 0 ;;
         *) echo "tuna-lock-auth-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -199,6 +204,7 @@ ledger_id() {
         F-*) echo G-LOCK-AUTH-NO-PRINTS ;;
         S-*) echo G-LOCK-AUTH-SMARTCARD ;;
         T-*) echo G-LOCK-AUTH-SMARTCARD-REMOVED ;;
+        H-*) echo G-LOCK-AUTH-SMARTCARD-HINT ;;
         L-*) echo G-LOCK-AUTH-CHOICE-LIST ;;
         W-*) echo G-LOCK-AUTH-WEB-LOGIN ;;
         M-*) echo G-LOCK-AUTH-METHOD ;;
@@ -498,6 +504,8 @@ still_locked() {
 
 HINT_PRESS="(or place finger on reader)"
 HINT_SWIPE="(or swipe finger across reader)"
+CLOCK_HINT="Click or press a key"
+CARD_CLOCK_HINT="Insert smartcard"
 OTP_INFO="A verification code was sent to your device"
 CARD_FAILURE="Sorry, smart card authentication didn’t work. Please try again."
 PIN_QUESTION="Enter PIN for Emulated Card"
@@ -1091,6 +1099,51 @@ hidden T-2-password "$PIN_QUESTION" || fail T-REMOVED "the PIN question outlived
 to_code_step
 unlock_with_code
 pass T-REMOVED "emulated card: pulling it while its PIN was asked cancelled the conversation, stayed locked and went back to the Password, which unlocked"
+
+# --- H: the clock's hint for the smart card -------------------------------
+# authServices.js RoleProperties gives the smart card a hint, which
+# unlockDialog.js _selectAuthMechanism hands to the clock (selectAuthHint);
+# Clock._updateHint puts it before the default. Escape keeps it, the next
+# prompt's password clears it.
+CURRENT_CASE=H-CLOCK-HINT
+PASSWORD_ASKED="query service=password step=1 secret=true question=Password"
+printf '%s' "$PIN" >"$CARD"
+chmod 600 "$CARD"
+lock_session
+dump H-0-clock
+showing H-0-clock "$CLOCK_HINT" || fail H-CLOCK-HINT "the clock does not say '$CLOCK_HINT'"
+hidden H-0-clock "$CARD_CLOCK_HINT" || fail H-CLOCK-HINT "'$CARD_CLOCK_HINT' shows before the card was chosen"
+m="$(mark)"
+lift
+twait "$m" "$PASSWORD_ASKED" 20 >/dev/null || fail H-CLOCK-HINT "the prompt is not asking for the Password"
+choose_smartcard H-1
+xdotool key Escape
+# The hint is transparent until 4 s of idle, then fades in over 300 ms.
+sleep 6
+dump H-2-card-clock
+shot H-2-card-clock
+hidden H-2-card-clock "$PIN_QUESTION" || fail H-CLOCK-HINT "the PIN question is still showing on the clock"
+showing H-2-card-clock "$CARD_CLOCK_HINT" || fail H-CLOCK-HINT "the clock does not say '$CARD_CLOCK_HINT'"
+hidden H-2-card-clock "$CLOCK_HINT" || fail H-CLOCK-HINT "the clock still says '$CLOCK_HINT'"
+still_locked 0 || fail H-CLOCK-HINT "going back to the clock unlocked the session"
+m="$(mark)"
+lift
+twait "$m" "$PASSWORD_ASKED" 20 >/dev/null || fail H-CLOCK-HINT "the next prompt did not ask for the Password"
+sleep 0.5
+xdotool key Escape
+sleep 1
+dump H-3-clock
+shot H-3-clock
+hidden H-3-clock "Password" || fail H-CLOCK-HINT "the prompt is still showing on the clock"
+showing H-3-clock "$CLOCK_HINT" || fail H-CLOCK-HINT "'$CLOCK_HINT' did not come back with the password"
+hidden H-3-clock "$CARD_CLOCK_HINT" || fail H-CLOCK-HINT "'$CARD_CLOCK_HINT' outlived the password's prompt"
+still_locked 0 || fail H-CLOCK-HINT "the session unlocked"
+m="$(mark)"
+lift
+twait "$m" "$PASSWORD_ASKED" 20 >/dev/null || fail H-CLOCK-HINT "the last prompt did not ask for the Password"
+to_code_step
+unlock_with_code
+pass H-CLOCK-HINT "emulated card: '$CLOCK_HINT' on the clock; '$CARD_CLOCK_HINT' instead after Smartcard was chosen and Escape pressed, still locked; '$CLOCK_HINT' again once the next prompt asked for the Password"
 
 # --- M: the auth-method indicator ---------------------------------------
 # unlockDialog.js _authIndicatorButton: fingerprint is the one mechanism

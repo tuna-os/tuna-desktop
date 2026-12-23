@@ -265,8 +265,10 @@ pass G-WELLBEING-BEDTIME "controlled clock covers entering, warning, reaching an
 
 # Parental session limits reach the live wellbeing consumer over the system
 # bus, from AccountsService and malcontent-timerd stand-ins. Reaching the
-# limit locks the screen; the password still unlocks it, since neither
-# authentication nor logind Unlock consults the limit yet (#1637).
+# limit locks the screen, and until the limit is released the compositor
+# refuses the right password too; after the release the password unlocks
+# (#1637). It refuses logind's Unlock by the same decision, which has no
+# logind here and is unit-tested only.
 MALCONTENT_CALLS="$ARTIFACTS/malcontent-calls"
 : >"$MALCONTENT_CALLS"
 malcontent_stub() {
@@ -281,20 +283,42 @@ parental_locked() {
     [ -n "$PAM_ON" ] || return 0
     cstate '.locked' "locked by the parental limit" 10 || fail G-WELLBEING-PARENTAL "$1"
 }
-# Releasing the limit does not unlock the session; the password does.
-parental_unlock() {
-    [ -n "$PAM_ON" ] || return 0
-    sleep 1
-    cstate '.locked' "still locked after the release" 2 ||
-        fail G-WELLBEING-PARENTAL "$1 unlocked the session without authentication"
+# Type the right password at the lock screen, whether its curtain is still
+# down or the prompt is up with the last refusal.
+parental_type_password() {
     # Motion first: the pointer may still be where the last unlock left it.
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1 ||
         fail G-WELLBEING-PARENTAL "could not lift the curtain"
     sleep 1
+    xdotool key ctrl+a BackSpace || fail G-WELLBEING-PARENTAL "could not clear the password entry"
+    sleep 0.3
     xdotool type --delay 30 "$UNLOCK_PASSWORD" ||
         fail G-WELLBEING-PARENTAL "could not type the password"
     xdotool key Return || fail G-WELLBEING-PARENTAL "could not submit the password"
+}
+# While the limit is reached even the right password does not unlock.
+parental_refused() {
+    [ -n "$PAM_ON" ] || return 0
+    cstate '.parental_locked' "the compositor holds the parental limit" 10 ||
+        fail G-WELLBEING-PARENTAL "the reached limit did not get to the compositor"
+    parental_refused_mark="$(log_mark)"
+    parental_type_password
+    log_wait "$parental_refused_mark" "tuna-compositor: verified unlock refused: parental time limit reached" 15 ||
+        fail G-WELLBEING-PARENTAL "the compositor did not refuse the right password at the limit"
+    sleep 1
+    cstate '.locked and .parental_locked' "still locked after the refusal" 2 ||
+        fail G-WELLBEING-PARENTAL "the right password unlocked the session at the limit"
+}
+# Releasing the limit does not unlock the session; the password does.
+parental_unlock() {
+    [ -n "$PAM_ON" ] || return 0
+    cstate '(.parental_locked | not)' "the parental limit released" 10 ||
+        fail G-WELLBEING-PARENTAL "$1 did not release the limit in the compositor"
+    sleep 1
+    cstate '.locked' "still locked after the release" 2 ||
+        fail G-WELLBEING-PARENTAL "$1 unlocked the session without authentication"
+    parental_type_password
     cstate '(.locked | not)' "unlocked" 15 ||
         fail G-WELLBEING-PARENTAL "the password did not unlock after $1"
 }
@@ -371,6 +395,7 @@ log_wait "$parental_reach_mark" "parental state ParentalLimitReached unlock_allo
 log_wait "$parental_reach_mark" "parental-limit notice $PARENTAL_NOTICE_ID updated urgency=high: Session time limit reached" 15 ||
     fail G-WELLBEING-PARENTAL "reaching the deadline did not update the warning notice"
 parental_locked "reaching the deadline did not lock the screen"
+parental_refused
 
 # Losing timerd never releases the reached limit; its return with an
 # extended estimate does.
@@ -491,7 +516,7 @@ if [ -z "$PAM_ON" ]; then
     cstate '.lock_screen_allowed' "lock screen allowed again" ||
         fail G-WELLBEING-PARENTAL "resetting disable-lock-screen did not reach the compositor"
 fi
-parental_lock_result="locks the screen there until the password is typed, also after the limit is released"
+parental_lock_result="locks the screen there, refuses the right password until the limit is released and takes it after"
 [ -n "$PAM_ON" ] || parental_lock_result="(screen lock not asserted: no pam_wrapper)"
 pass G-WELLBEING-PARENTAL "over D-Bus the live shell records usage while limits are on, warns across 60 seconds, reaches the parental limit, $parental_lock_result, keeps the limit without timerd, and clears it on an extension, a policy edit or a retried call"
 

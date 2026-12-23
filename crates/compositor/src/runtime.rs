@@ -37,7 +37,7 @@ use smithay::{
 };
 
 use crate::control::{ControlHub, PeerGate};
-use crate::lock::{content_visible, SessionLock, DEFAULT_IDLE_TIMEOUT_MS};
+use crate::lock::{content_visible, SessionLock, UnlockDecision, DEFAULT_IDLE_TIMEOUT_MS};
 use crate::occlusion::FrameCost;
 
 /// Idle timeout for the session lock: `TUNA_IDLE_TIMEOUT_MS` overrides
@@ -1166,6 +1166,10 @@ pub struct Runtime {
     /// from input timestamps. The hub mirror carries the flag to shell
     /// snapshots; the shell never owns it.
     lock: SessionLock,
+    /// The parental session limit is reached: nothing unlocks the session
+    /// (#1637). Only the shell's explicit `SetParentalLock` changes it, so
+    /// it outlives a shell that disconnects or crashes.
+    parental_locked: bool,
     blank: crate::lock::IdleBlank,
     /// GNOME's desktop-level transitions (lock curtain, hot-corner
     /// ripples, startup, monitor change), sampled once per frame.
@@ -2225,6 +2229,7 @@ impl Runtime {
             cursor: crate::cursor::Cursor::new(),
             triggers: TriggerState::default(),
             lock: SessionLock::new(idle_timeout_ms()),
+            parental_locked: false,
             blank: crate::lock::IdleBlank::default(),
             transitions: crate::transitions::Transitions::new(Duration::ZERO),
             screenshot_flashes: Default::default(),
@@ -2932,12 +2937,27 @@ impl Runtime {
         }
     }
 
+    /// Release the lock for a verified user, consuming `epoch`. The one grant
+    /// of every authentication path. A reached parental limit refuses it
+    /// before the epoch is spent.
     fn apply_verified_unlock(&mut self, epoch: u64) -> bool {
-        if !self.is_locked() || !self.unlock_slot.grant(&self.unlock_generation, epoch) {
+        match self.unlock_decision() {
+            UnlockDecision::NotLocked => return false,
+            UnlockDecision::ParentalLimit => {
+                eprintln!("tuna-compositor: verified unlock refused: parental time limit reached");
+                return false;
+            }
+            UnlockDecision::Release => {}
+        }
+        if !self.unlock_slot.grant(&self.unlock_generation, epoch) {
             return false;
         }
         self.release_lock();
         true
+    }
+
+    fn unlock_decision(&self) -> UnlockDecision {
+        crate::lock::unlock_decision(self.is_locked(), self.parental_locked)
     }
 
     fn release_lock(&mut self) {
@@ -2984,11 +3004,16 @@ impl Runtime {
     /// connects it to `deactivate()`, which ends the lock without a password.
     /// logind only emits it for the session's owner or a polkit-authorized
     /// caller. A password check or conversation in flight is denied, never
-    /// applied.
+    /// applied. While the parental limit is reached the signal does nothing.
     #[cfg(feature = "drm")]
     fn unlock_for_logind(&mut self) {
-        if !self.is_locked() {
-            return;
+        match self.unlock_decision() {
+            UnlockDecision::NotLocked => return,
+            UnlockDecision::ParentalLimit => {
+                eprintln!("tuna-compositor: logind unlock refused: parental time limit reached");
+                return;
+            }
+            UnlockDecision::Release => {}
         }
         self.unlock_slot.release_by_session(&self.unlock_generation);
         self.release_lock();
@@ -3814,6 +3839,7 @@ impl Runtime {
                 "disable_while_typing_timeout_ms": self.input_settings.disable_while_typing_timeout_ms,
             },
             "locked": self.is_locked(),
+            "parental_locked": self.parental_locked,
             // Administrative lockdown backstop (#357): the live
             // `disable-lock-screen` decision `Lock` and idle obey.
             "lock_screen_allowed": self.control.lock_screen_allowed(),
@@ -3869,6 +3895,9 @@ impl Runtime {
             "workspace_swipe_fingers": self.workspace_swipe_fingers.count(),
             "strip_swipe_sensitivity": self.strip_swipe_tuning.sensitivity,
             "strip_swipe_friction": self.strip_swipe_tuning.friction,
+            // The `org.tuna.shell.strip.keybindings` keys not at their
+            // defaults, each with its accelerators (#2002).
+            "strip_keybindings_changed": self.manager.changed_strip_keybindings(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
             // the selection reaches `selection_style.size` past it).
@@ -8089,6 +8118,10 @@ impl Runtime {
         if let Some(ms) = outcome.idle_timeout {
             self.lock.set_timeout(if ms == 0 { u64::MAX } else { ms });
         }
+        // The parental limit, before anything below can unlock (#1637).
+        if let Some(locked) = outcome.parental_lock {
+            self.parental_locked = locked;
+        }
         // Adopt a control-command lock (manual lock set path): the hub
         // flag flipped without the idle machine, so mirror it locally,
         // dismiss the overview, and raise the exclusive surface.
@@ -8889,6 +8922,9 @@ impl Runtime {
             );
             self.manager
                 .set_high_contrast(raw.high_contrast.unwrap_or(false));
+            if self.manager.set_strip_keybindings(&raw.strip_keybindings) {
+                self.publish_state();
+            }
             if let Some(strip) = &raw.strip {
                 self.manager
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(
@@ -8941,6 +8977,12 @@ impl Runtime {
                 if self
                     .manager
                     .set_insert_hint(strip.insert_hint.unwrap_or(true))
+                {
+                    self.active_at = now;
+                }
+                if self
+                    .manager
+                    .set_edge_previews(strip.edge_previews.unwrap_or_default())
                 {
                     self.active_at = now;
                 }
@@ -9069,7 +9111,12 @@ impl Runtime {
         }
         if !self.is_locked() {
             self.manager.repick_pointer_window(&mut self.state);
-            self.manager.run_focus_timers(&mut self.state, now);
+            if self.manager.run_focus_timers(&mut self.state, now) {
+                self.active_at = now;
+            }
+        } else {
+            // Or it would activate as the session unlocks.
+            self.manager.cancel_edge_dwell();
         }
     }
 
@@ -11454,7 +11501,7 @@ mod centering_follow_tests {
 
     #[test]
     fn centering_nicks_round_trip() {
-        for mode in [C::Never, C::Always, C::OnOverflow] {
+        for mode in [C::Never, C::Always, C::OnOverflow, C::Edge] {
             assert_eq!(C::from_nick(mode.nick()), mode);
         }
         assert_eq!(C::from_nick("bogus"), C::Never);

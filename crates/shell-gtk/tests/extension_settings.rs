@@ -336,7 +336,7 @@ fn window_layout_page_writes_its_keys(
             &strip,
             STRIP,
             "center-focused-column",
-            &["never", "on-overflow", "always"],
+            &["never", "on-overflow", "always", "edge"],
         ),
         (&strip, STRIP, "touchpad-swipe", &["niri", "gnome"]),
     ] {
