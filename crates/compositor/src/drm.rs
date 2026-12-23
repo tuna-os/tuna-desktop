@@ -51,6 +51,7 @@ use crate::windows::ManagerInput;
 pub mod color;
 pub mod cursor_plane;
 pub mod cursor_thread;
+pub mod devices;
 pub mod input_drain;
 pub mod input_event;
 pub mod lease;
@@ -717,11 +718,11 @@ pub struct DrmBackend {
     relative_motion_events: u64,
     /// Ctrl+Alt+F<n> VT switching (Mutter's `switch-to-session-<n>`).
     vt_chord: VtChord,
-    /// libinput devices, for GNOME's touchpad and mouse settings (#60).
-    devices: Vec<smithay::reexports::input::Device>,
-    /// Caps/Num/Scroll Lock LEDs on every keyboard, from the seat's XKB
-    /// state (Mutter's `meta_seat_impl_sync_leds_in_impl`).
-    keyboard_leds: crate::keyboard_leds::KeyboardLeds,
+    /// The input devices present, for GNOME's touchpad and mouse settings
+    /// (#60) and the keyboards' lock LEDs.
+    devices: devices::SeatDevices,
+    /// Carries out what `devices` asks of them. Shared with `input`.
+    device_table: devices::SharedDeviceTable,
     /// Mutter's seat touch-mode and the last pointing device, for the
     /// on-screen keyboard's auto-show (#349).
     touch_mode: crate::osk::TouchMode,
@@ -1248,9 +1249,10 @@ impl DrmBackend {
         // fd readable: the draining source hands them over on the loop's
         // first dispatch instead of at the first later input (Mutter's
         // seat processes its events right after assigning it).
-        let (input, input_drain) =
-            input_drain::Draining::new(input_drain::LibinputSource::new(libinput.clone()))
-                .map_err(|e| DrmInitError(format!("libinput: drain ping: {e}")))?;
+        let input = input_drain::LibinputSource::new(libinput.clone());
+        let device_table = input.devices();
+        let (input, input_drain) = input_drain::Draining::new(input)
+            .map_err(|e| DrmInitError(format!("libinput: drain ping: {e}")))?;
         let mut backend = Self {
             session,
             drm,
@@ -1273,8 +1275,8 @@ impl DrmBackend {
             pointer: (0.0, 0.0).into(),
             shared_pointer: cursor_thread::SharedPointer::new((0.0, 0.0).into(), Vec::new()),
             vt_chord: VtChord::default(),
-            devices: Vec::new(),
-            keyboard_leds: Default::default(),
+            devices: Default::default(),
+            device_table,
             touch_mode: Default::default(),
             input_settings: Default::default(),
             tablets: Default::default(),
@@ -2378,53 +2380,29 @@ impl DrmBackend {
         self.note_touch_mode(&event);
         match event {
             SourceEvent::Input(record) => self.translate_record(record, layout),
-            SourceEvent::DeviceAdded { id, device } => {
+            SourceEvent::DeviceAdded { id, info, tablet } => {
                 // A lid switch reports its initial state only when closed.
-                {
-                    use smithay::reexports::input::{
-                        event::switch::Switch as LibinputSwitch, DeviceCapability,
-                    };
-                    if device.has_capability(DeviceCapability::Switch)
-                        && device.switch_has_switch(LibinputSwitch::Lid) == Ok(true)
-                    {
-                        let name = device.sysname().to_owned();
-                        self.closed_lids.retain(|lid| *lid != name);
-                    }
+                if info.lid_switch {
+                    self.closed_lids.retain(|lid| *lid != info.sysname);
                 }
-                // Mutter counts a two-finger touchpad before applying its settings.
-                self.devices.push(device);
-                // A keyboard relights the seat's lock LEDs at once, on
-                // every keyboard: on hotplug (the kernel's console handler
-                // has just reset them all) and when libinput re-adds every
-                // device after a VT switch back.
-                self.keyboard_leds.device_added(&mut self.devices);
-                let two_finger = self.two_finger_available();
-                if let Some(device) = self.devices.last_mut() {
-                    libinput::apply(&self.input_settings, device, two_finger);
-                }
-                if let Some(device) = self.devices.last() {
-                    let monitors = self.mapped_monitors();
-                    self.tablets.set_monitors(monitors);
+                let commands = self.devices.added(id, info.clone(), &self.input_settings);
+                self.device_table.borrow_mut().execute(commands);
+                let monitors = self.mapped_monitors();
+                self.tablets.set_monitors(monitors);
+                if let Some(device) = &tablet {
                     self.tablets.device_added(id, device);
-                    let device = device.clone();
-                    self.sync_touch_monitors();
-                    self.touchscreens.device_added(id, &device);
                 }
+                self.sync_touch_monitors();
+                self.touchscreens.device_added(id, &info);
                 self.recount_touch_devices();
                 Vec::new()
             }
-            SourceEvent::DeviceRemoved { id, device } => {
+            SourceEvent::DeviceRemoved { id } => {
                 self.corner_pressure.reset();
-                let had_two_finger = self.two_finger_available();
-                self.devices.retain(|d| *d != device);
+                let commands = self.devices.removed(id, &self.input_settings);
                 self.tablets.device_removed(id);
                 self.touchscreens.device_removed(id);
-                // Mutter reapplies every setting once the last touchpad that
-                // scrolls with two fingers leaves (edge scrolling may return).
-                if had_two_finger && !self.two_finger_available() {
-                    let settings = self.input_settings.clone();
-                    self.apply_input_settings(&settings);
-                }
+                self.device_table.borrow_mut().execute(commands);
                 self.recount_touch_devices();
                 Vec::new()
             }
@@ -2586,16 +2564,8 @@ impl DrmBackend {
             self.corner_pressure.reset();
         }
         self.input_settings = settings.clone();
-        let two_finger = self.two_finger_available();
-        for device in &mut self.devices {
-            libinput::apply(settings, device, two_finger);
-        }
-    }
-
-    /// Whether any present touchpad scrolls with two fingers (Mutter's
-    /// `two_finger_devices`), which makes edge scrolling yield.
-    fn two_finger_available(&self) -> bool {
-        self.devices.iter().any(libinput::has_two_finger_scroll)
+        let commands = self.devices.configure(settings);
+        self.device_table.borrow_mut().execute(commands);
     }
 
     /// The seat's touch-mode state (#349).
@@ -2640,33 +2610,27 @@ impl DrmBackend {
 
     /// Recount the device classes mutter's `update_touch_mode` reads.
     fn recount_touch_devices(&mut self) {
-        use smithay::reexports::input::{
-            event::switch::Switch as LibinputSwitch, DeviceCapability,
-        };
-        self.touch_mode.has_touchscreen = self
-            .devices
-            .iter()
-            .any(|d| d.has_capability(DeviceCapability::Touch));
-        self.touch_mode.has_pointer = self
-            .devices
-            .iter()
-            .any(|d| d.has_capability(DeviceCapability::Pointer));
-        self.touch_mode.has_tablet_switch = self.devices.iter().any(|d| {
-            d.has_capability(DeviceCapability::Switch)
-                && d.switch_has_switch(LibinputSwitch::TabletMode) == Ok(true)
-        });
+        self.touch_mode.has_touchscreen = self.devices.any(|info| info.touch);
+        self.touch_mode.has_pointer = self.devices.any(|info| info.pointer);
+        self.touch_mode.has_tablet_switch = self.devices.any(|info| info.tablet_mode_switch);
     }
 
-    /// Live libinput state for every tracked device (#343), see
-    /// [`libinput::device_state`].
     /// The seat keyboard's LED state now: lit on every keyboard when it
     /// changed.
     pub fn sync_keyboard_leds(&mut self, state: Option<smithay::input::keyboard::LedState>) {
-        self.keyboard_leds.update(state, self.devices.iter_mut());
+        let commands = self.devices.sync_leds(state);
+        self.device_table.borrow_mut().execute(commands);
     }
 
+    /// Live libinput state for every tracked device (#343), see
+    /// [`libinput::device_state`]. It reads the devices directly; slice (b2)
+    /// of ADR 0015 must turn this into a request to the input thread.
     pub fn input_device_states(&self) -> Vec<serde_json::Value> {
-        self.devices.iter().map(libinput::device_state).collect()
+        let table = self.device_table.borrow();
+        self.devices
+            .ids()
+            .filter_map(|id| table.get(id).map(libinput::device_state))
+            .collect()
     }
 
     /// The lit logical monitors as the input mapper matches them: the

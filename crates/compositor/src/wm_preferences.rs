@@ -19,6 +19,7 @@ use crate::focus_policy::{RawFocusSettings, MUTTER_SCHEMA, WM_SCHEMA};
 use crate::night_light::ReadError;
 use crate::night_light_settings::CacheStatus;
 use crate::wake::Wake;
+use crate::window_rules::RawRule;
 use crate::windows::LayoutMode;
 use gio::{glib, prelude::*};
 use std::cell::RefCell;
@@ -86,6 +87,7 @@ const KEY_FOCUS_RING_ACTIVE_GRADIENT: &str = "focus-ring-active-gradient";
 const KEY_FOCUS_RING_INACTIVE_GRADIENT: &str = "focus-ring-inactive-gradient";
 const KEY_FOCUS_RING_URGENT_GRADIENT: &str = "focus-ring-urgent-gradient";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
+const KEY_WINDOW_RULES: &str = "window-rules";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
 const KEY_ANIMATION_TIME: &str = "animation-time";
 const KEY_WORKSPACE_SWITCH_ANIMATION: &str = "workspace-switch-animation";
@@ -94,6 +96,7 @@ const KEY_WINDOW_MOVEMENT_ANIMATION: &str = "window-movement-animation";
 const KEY_WINDOW_RESIZE_ANIMATION: &str = "window-resize-animation";
 const KEY_WINDOW_OPEN_ANIMATION: &str = "window-open-animation";
 const KEY_WINDOW_CLOSE_ANIMATION: &str = "window-close-animation";
+const KEY_DRIFT_SPEED: &str = "drift-speed";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`).
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
 /// Where a window Mosaic has no room for goes (#2177).
@@ -273,10 +276,14 @@ pub(crate) struct RawStripSettings {
     pub(crate) keep_named_workspaces: Option<bool>,
     /// `default-column-width`; `None` when the schema lacks it.
     pub(crate) default_column_width: Option<f64>,
+    /// `window-rules`, unparsed; `None` when the schema lacks it.
+    pub(crate) window_rules: Option<Vec<RawRule>>,
     /// `focus-follows-mouse-max-scroll`; `None` when the schema lacks it.
     pub(crate) focus_follows_mouse_max_scroll: Option<f64>,
     /// The animation keys; `None` when the schema lacks any of them.
     pub(crate) animations: Option<AnimationKeys>,
+    /// `drift-speed`; `None` when the schema lacks it.
+    pub(crate) drift_speed: Option<i32>,
 }
 
 #[derive(Clone, Copy)]
@@ -768,10 +775,14 @@ struct GioReader {
     strip_keep_named: bool,
     /// Whether `strip` has `default-column-width` (a double).
     strip_default_width: bool,
+    /// Whether `strip` has `window-rules` (an array of dictionaries).
+    window_rules: bool,
     /// Whether `strip` has `focus-follows-mouse-max-scroll` (a double).
     strip_hover_max_scroll: bool,
     /// Whether `strip` has every animation key (added together, #2025).
     strip_animations: bool,
+    /// Whether `strip` has `drift-speed` (an integer).
+    strip_drift_speed: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `overflow`.
@@ -1032,6 +1043,8 @@ impl GioReader {
         self.strip_default_width = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_DEFAULT_COLUMN_WIDTH, "d")]));
+        self.window_rules = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_WINDOW_RULES, "aa{sv}")]));
         self.strip_hover_max_scroll = self.strip.is_some()
             && strip.is_some_and(|schema| {
                 schema_matches(schema, &[(KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "d")])
@@ -1051,6 +1064,8 @@ impl GioReader {
                     ],
                 )
             });
+        self.strip_drift_speed = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_DRIFT_SPEED, "i")]));
         self.a11y = a11y
             .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
@@ -1114,8 +1129,10 @@ impl GioReader {
             strip_edge_previews: false,
             strip_keep_named: false,
             strip_default_width: false,
+            window_rules: false,
             strip_hover_max_scroll: false,
             strip_animations: false,
+            strip_drift_speed: false,
             a11y: None,
             mosaic: None,
             launcher: None,
@@ -1456,6 +1473,16 @@ impl NativeReader for GioReader {
                 } else {
                     None
                 },
+                window_rules: if self.window_rules {
+                    Some(
+                        strip
+                            .value(KEY_WINDOW_RULES)
+                            .get::<Vec<RawRule>>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
                 focus_follows_mouse_max_scroll: if self.strip_hover_max_scroll {
                     Some(
                         strip
@@ -1480,6 +1507,16 @@ impl NativeReader for GioReader {
                         window_open: text(KEY_WINDOW_OPEN_ANIMATION)?,
                         window_close: text(KEY_WINDOW_CLOSE_ANIMATION)?,
                     })
+                } else {
+                    None
+                },
+                drift_speed: if self.strip_drift_speed {
+                    Some(
+                        strip
+                            .value(KEY_DRIFT_SPEED)
+                            .get::<i32>()
+                            .ok_or_else(error)?,
+                    )
                 } else {
                     None
                 },
@@ -2026,6 +2063,10 @@ mod tests {
             (KEY_EDGE_PREVIEW_TIMEOUT, "250"),
             (KEY_KEEP_NAMED_WORKSPACES, "true"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
+            (
+                KEY_WINDOW_RULES,
+                "[{'app-id': <'a'>, 'default-column-width': <0.75>}]",
+            ),
             (KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "0.25"),
             (KEY_OPEN_WINDOW_POSITION, "'left'"),
             (KEY_TOUCHPAD_SWIPE, "'gnome'"),
@@ -2040,6 +2081,7 @@ mod tests {
             (KEY_WINDOW_RESIZE_ANIMATION, "'off'"),
             (KEY_WINDOW_OPEN_ANIMATION, "'off'"),
             (KEY_WINDOW_CLOSE_ANIMATION, "'spring'"),
+            (KEY_DRIFT_SPEED, "5"),
         ];
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -2114,6 +2156,11 @@ mod tests {
                 urgent_gradient: gradient([0.0, 0.0, 1.0], [1.0; 3], 45),
             })
         );
+        // The rules reach the matcher in the shape the schema stores.
+        let (rules, skipped) =
+            crate::window_rules::WindowRules::from_raw(last.window_rules.as_ref().unwrap());
+        assert!(skipped.is_empty());
+        assert_eq!(rules.default_column_width(Some("a"), ""), Some(0.75));
         // Each edge reads its own key.
         assert_eq!(
             last.struts,
@@ -2202,6 +2249,33 @@ mod tests {
             }
         );
         retire(&reader);
+    }
+
+    /// An installed schema from before `drift-speed` keeps every other key.
+    #[test]
+    fn a_schema_without_drift_speed_keeps_the_strip_keys() {
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped.split_once("<key name=\"drift-speed\"").unwrap();
+        let (_, after) = rest.split_once("</key>").unwrap();
+        for (schema, speed) in [
+            (shipped.to_owned(), Some(2)),
+            (format!("{before}{after}"), None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("ship.gschema.xml"), schema).unwrap();
+            compile(
+                dir.path(),
+                &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+            );
+            let (wake, mut loop_) = wake_loop();
+            let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+            let strip = completed(&reader, &mut loop_, Instant::now())
+                .strip
+                .unwrap();
+            assert_eq!(strip.drift_speed, speed);
+            assert_eq!(strip.animations, Some(AnimationKeys::default()));
+            retire(&reader);
+        }
     }
 
     /// `workspace-names` alone causes the re-read, and with

@@ -638,8 +638,14 @@ class Workflow(unittest.TestCase):
                     "needs.select-lanes.outputs.core_apps == 'true'")
         # Each names its needs' results: the implicit success() would also
         # need the schedule gate above select-lanes (#2105).
-        for name in ('core-apps-image', 'core-apps-leg'):
-            passed = ''.join(f"needs.{need}.result == 'success' && " for need in self.jobs[name]['needs'])
+        # Only a pull request asks the check jobs to have passed (#2055).
+        checks = ['check', 'check-scripts', 'check-lint']
+        checked = ("(github.event_name != 'pull_request' || (needs.check.result == 'success' && "
+                   "needs.check-scripts.result == 'success' && needs.check-lint.result == 'success')) && ")
+        for name, gate in (('core-apps-image', checked), ('core-apps-leg', '')):
+            needs = self.jobs[name]['needs']
+            self.assertEqual([need for need in needs if need in checks], checks if gate else [])
+            passed = ''.join(f"needs.{need}.result == 'success' && " for need in needs if need not in checks) + gate
             self.assertEqual(self.jobs[name]['if'], '${{ !cancelled() && ' + passed + selected + ' }}')
         self.assertEqual(self.jobs['native-core-apps']['if'], '${{ always() && ' + selected + ' }}')
         self.assertEqual(self.jobs['select-lanes']['outputs']['core_apps'],
