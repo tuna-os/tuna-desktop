@@ -1,0 +1,509 @@
+#!/usr/bin/python3
+"""Drive stock GNOME 51 Settings' Sound panel against a private PipeWire.
+
+Usage: tuna-stock-sound-proof.py initial|restarted (run by
+tests/portal-reference/sound-run.sh; see stock-sound.md beside it).
+
+Every change under test is a real key event to a Settings widget found by
+its accessible name. PipeWire's own tools only read the result back, and
+remove the selected output for the unavailable-device case.
+"""
+import functools
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import time
+
+import pyatspi
+from gi.repository import Gio, GLib
+
+import tuna_stock_sound as sound
+
+OUT = Path('/out')
+STATE = OUT / 'compositor-state.json'
+WIREPLUMBER_STATE = OUT / 'state/wireplumber'
+BUS = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+NAME = 'org.gnome.Settings'
+EXE = Path('/usr/bin/gnome-control-center')
+SHELL = Path('/candidate/usr/bin/tuna-shell-gtk')
+COMPOSITOR = Path('/candidate/usr/bin/tuna-compositor')
+FIRST_SINK, SECOND_SINK = 'tuna-sound-first-sink', 'tuna-sound-second-sink'
+FIRST_SOURCE, SECOND_SOURCE = 'tuna-sound-first-source', 'tuna-sound-second-source'
+NODES = (FIRST_SINK, SECOND_SINK, FIRST_SOURCE, SECOND_SOURCE)
+LABELS = {FIRST_SINK: 'Tuna First Speakers', SECOND_SINK: 'Tuna Second Speakers',
+          FIRST_SOURCE: 'Tuna First Microphone', SECOND_SOURCE: 'Tuna Second Microphone'}
+# PulseAudio's 16-bit cubic volumes round what Settings writes.
+ROUNDING = 1e-3
+BALANCE = .3
+
+
+def bus_call(method, signature, args):
+    return BUS.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                         'org.freedesktop.DBus', method,
+                         GLib.Variant(signature, args), None,
+                         Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+
+
+def drain():
+    while GLib.MainContext.default().pending():
+        GLib.MainContext.default().iteration(False)
+
+
+def wait_for(predicate, label, seconds=15):
+    """The predicate's first true value; the failure carries its last one."""
+    end = time.monotonic() + seconds
+    value = None
+    while time.monotonic() < end:
+        drain()
+        try:
+            value = predicate()
+        except GLib.GError as error:  # an accessible died while being read
+            value = None
+            print(f'{label}: {error}', flush=True)
+        if value:
+            return value
+        time.sleep(.1)
+    raise RuntimeError(label)
+
+
+def save(name, value):
+    (OUT / f'{PHASE}-{name}.json').write_text(json.dumps(value, indent=2))
+
+
+def screenshot(case):
+    subprocess.run(['scrot', '-o', str(OUT / f'{PHASE}-{case}.png')], check=True, timeout=10)
+
+
+def scene():
+    return json.loads(STATE.read_text())
+
+
+@functools.lru_cache
+def digest(path, *_file):
+    """The hash of one program file, read again only when the file changes."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def process_identity(pid, executable):
+    actual = Path(f'/proc/{pid}/exe').resolve(strict=True)
+    if actual != executable.resolve(strict=True):
+        raise RuntimeError(f'process {pid} runs {actual}, not {executable}')
+    file = actual.stat()
+    fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    return {'pid': pid, 'parent': int(fields[1]), 'start_ticks': fields[19], 'executable': str(actual),
+            'sha256': digest(actual, file.st_dev, file.st_ino, file.st_size, file.st_mtime_ns)}
+
+
+def bus_identity(name, executable):
+    owner = bus_call('GetNameOwner', '(s)', (name,))
+    pid = bus_call('GetConnectionUnixProcessID', '(s)', (owner,))
+    uid = bus_call('GetConnectionUnixUser', '(s)', (owner,))
+    if uid != os.getuid() or uid != 1000:
+        raise RuntimeError(f'{name} does not belong to the ordinary user')
+    return {'owner': owner, 'uid': uid, **process_identity(pid, executable)}
+
+
+def graph():
+    return json.loads(subprocess.check_output(['pw-dump'], timeout=10))
+
+
+def reading():
+    return sound.summary(graph(), NODES)
+
+
+def tree(pid, label):
+    """A bounded walk of one process: its accessibles and their records."""
+    nodes, records = [], []
+
+    def walk(node, depth, ancestors):
+        if depth > 48 or len(nodes) >= 4096:
+            raise RuntimeError('bounded accessible tree exceeded')
+        node.clear_cache()
+        state = node.getState()
+        record = {'name': node.name or '', 'role': node.getRoleName(), 'depth': depth,
+                  'showing': state.contains(pyatspi.STATE_SHOWING),
+                  'focused': state.contains(pyatspi.STATE_FOCUSED),
+                  'ancestors': ancestors}
+        if record['role'] == 'slider':
+            record['value'] = node.queryValue().currentValue
+        index = len(nodes)
+        nodes.append(node)
+        records.append(record)
+        for child_index in range(node.childCount):
+            child = node.getChildAtIndex(child_index)
+            if child is not None:
+                walk(child, depth + 1, ancestors + [index])
+
+    desktop = pyatspi.Registry.getDesktop(0)
+    for index in range(desktop.childCount):
+        app = desktop.getChildAtIndex(index)
+        if app is not None and app.get_process_id() == pid:
+            walk(app, 0, [])
+    save(f'{label}-a11y', records)
+    return nodes, records
+
+
+def only(records, role, name):
+    """The index of the one showing accessible with this role and name."""
+    found = [index for index, record in enumerate(records)
+             if record['showing'] and record['role'] == role and record['name'] == name]
+    if len(found) > 1:
+        raise RuntimeError(f'{len(found)} showing accessibles are the {role} {name}')
+    return found[0] if found else None
+
+
+def labels_under(records, index):
+    return [record['name'] for record in records
+            if index in record['ancestors'] and record['showing'] and record['role'] == 'label']
+
+
+def host_window():
+    """The compositor's own X11 window, focused: where real input goes."""
+    hosts = subprocess.check_output(['xdotool', 'search', '--onlyvisible', '--name', '^Smithay'],
+                                    text=True, timeout=5).split()
+    if len(hosts) != 1:
+        raise RuntimeError('expected exactly one actual Smithay keyboard host')
+    pid = int(subprocess.check_output(['xdotool', 'getwindowpid', hosts[0]], text=True, timeout=5))
+    if process_identity(pid, COMPOSITOR) != HOST:
+        raise RuntimeError('keyboard host identity changed from the original candidate compositor')
+    subprocess.run(['xdotool', 'windowfocus', '--sync', hosts[0]], check=True, timeout=5)
+    return hosts[0]
+
+
+def key(name):
+    """One real key press and release."""
+    host_window()
+    subprocess.run(['xdotool', 'key', name], check=True, timeout=5)
+    drain()
+    time.sleep(.2)
+
+
+def click(node):
+    """One real click in the middle of a top bar control."""
+    # The bar starts at the output's origin, so window coordinates are the output's.
+    box = node.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+    subprocess.run(['xdotool', 'mousemove', '--window', host_window(), str(box.x + box.width // 2),
+                    str(box.y + box.height // 2), 'click', '1'], check=True, timeout=5)
+
+
+def shell_slider(case):
+    """The quick-settings volume slider's level, from the shell's own tree."""
+    pressed = None
+
+    def opened():
+        nonlocal pressed
+        nodes, records = tree(SESSION['pid'], f'{case}-shell')
+        slider = only(records, 'slider', 'Volume')
+        if slider is not None:
+            return records[slider]
+        # The button toggles: give one press time to map the menu.
+        if pressed is None or time.monotonic() - pressed > 5:
+            button = only(records, 'button', 'System')
+            if button is not None:
+                click(nodes[button])
+                pressed = time.monotonic()
+        return None
+    return wait_for(opened, f'{case}: the shell shows no quick-settings volume slider')['value']
+
+
+def shell_follows(case, name):
+    """Wait until the shell's slider shows `name`'s level, then close it."""
+    seen = {}
+
+    def level():
+        volumes = sound.channel_volumes(graph(), name)
+        seen.update(expected=sound.slider_percent(volumes), slider=shell_slider(case))
+        return abs(seen['expected'] - seen['slider']) <= 1
+    try:
+        wait_for(level, f'{case}: the shell slider does not show the level of {name}')
+    except RuntimeError as error:
+        raise RuntimeError(f'{error}: {seen}') from error
+    finally:
+        save(f'{case}-shell-slider', seen)
+        screenshot(f'{case}-shell')
+    key('Escape')
+    wait_for(lambda: only(tree(SESSION['pid'], f'{case}-shell-closed')[1], 'slider', 'Volume') is None,
+             f'{case}: quick settings did not close')
+
+
+class Settings:
+    """One run of the installed Sound panel."""
+
+    def __init__(self, case):
+        self.case = case
+
+    def __enter__(self):
+        metadata = EXE.stat()
+        if metadata.st_uid != 0 or metadata.st_mode & 0o022 or not stat.S_ISREG(metadata.st_mode):
+            raise RuntimeError(f'{self.case}: Settings is not the installed root-owned program')
+        self.log = (OUT / f'{PHASE}-{self.case}-settings.log').open('w')
+        self.process = subprocess.Popen([str(EXE), 'sound'], stdout=self.log, stderr=self.log)
+        try:
+            wait_for(lambda: bus_call('NameHasOwner', '(s)', (NAME,)), f'{self.case}: Settings did not start', 30)
+            self.identity = bus_identity(NAME, EXE)
+            if self.identity['pid'] != self.process.pid:
+                raise RuntimeError(f'{self.case}: another process owns {NAME}')
+            save(f'{self.case}-settings-identity', self.identity)
+            self.focused()
+            wait_for(lambda: self.selected('Output Device') and self.selected('Input Device'),
+                     f'{self.case}: the Sound panel shows no devices', 30)
+        except BaseException:
+            self.stop()
+            raise
+        return self
+
+    def __exit__(self, kind, error, trace):
+        if kind is not None:
+            screenshot(f'{self.case}-failure')
+        self.stop()
+        if kind is None:
+            wait_for(lambda: not bus_call('NameHasOwner', '(s)', (NAME,)), f'{self.case}: Settings did not exit')
+            wait_for(lambda: not scene()['windows'], f'{self.case}: the desktop still has windows')
+
+    def stop(self):
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=10)
+        finally:
+            self.log.close()
+
+    def guard(self):
+        if self.process.poll() is not None or bus_identity(NAME, EXE) != self.identity:
+            raise RuntimeError(f'{self.case}: the original Settings process changed')
+        if bus_identity('org.gnome.Shell', SHELL) != SESSION:
+            raise RuntimeError(f'{self.case}: the original shell process changed')
+
+    def focused(self):
+        wait_for(lambda: scene().get('focused_app_id') == NAME, f'{self.case}: Settings has no compositor focus')
+
+    def tree(self):
+        self.guard()
+        return tree(self.identity['pid'], f'{self.case}-settings')
+
+    def selected(self, row):
+        """The device a closed device row names."""
+        _, records = self.tree()
+        combo = only(records, 'combo box', row)
+        if combo is None:
+            return None
+        names = [name for name in labels_under(records, combo) if name in LABELS.values()]
+        return names[0] if len(names) == 1 else None
+
+    def focus(self, role, name):
+        """Reach a control with genuine Tabs only."""
+        self.focused()
+        for _ in range(60):
+            nodes, records = self.tree()
+            index = only(records, role, name)
+            if index is not None and records[index]['focused']:
+                return
+            key('Tab')
+        raise RuntimeError(f'{self.case}: Tab never focused the {role} {name}')
+
+    def choose(self, row, name):
+        """Open a device row, walk to the device's item and press Return."""
+        label = LABELS[name]
+        self.focus('combo box', row)
+        key('Return')
+
+        def current():
+            _, records = self.tree()
+            for index, record in enumerate(records):
+                if record['focused'] and record['role'] == 'list item':
+                    names = [text for text in labels_under(records, index) if text in LABELS.values()]
+                    if len(names) == 1:
+                        return names[0]
+            return None
+        first = wait_for(current, f'{self.case}: the {row} list did not open')
+        if first == label:
+            raise RuntimeError(f'{self.case}: {label} was already selected')
+        screenshot(f'{self.case}-list')
+        for direction in ('Down', 'Down', 'Down', 'Up', 'Up', 'Up'):
+            if current() == label:
+                break
+            key(direction)
+        if wait_for(current, f'{self.case}: the {row} list lost its focus') != label:
+            raise RuntimeError(f'{self.case}: arrow keys never reached {label}')
+        key('Return')
+        wait_for(lambda: self.selected(row) == label, f'{self.case}: {row} does not show {label}')
+
+    def balance(self):
+        _, records = self.tree()
+        index = only(records, 'slider', 'Balance')
+        return None if index is None else records[index]['value']
+
+    def move_balance(self, target):
+        """Arrow keys on the focused Balance slider, one step at a time."""
+        self.focus('slider', 'Balance')
+        for _ in range(60):
+            value = self.balance()
+            if value is None:
+                raise RuntimeError(f'{self.case}: the Balance slider is missing')
+            if abs(value - target) < .011:
+                return
+            key('Right' if value < target else 'Left')
+        raise RuntimeError(f'{self.case}: arrow keys never moved Balance to {target}')
+
+
+def reaches(case, expected, label):
+    """Wait for a PipeWire reading that `expected` accepts, and keep it."""
+    seen = {}
+
+    def accepted():
+        seen.update(reading())
+        return expected(seen)
+    try:
+        wait_for(accepted, f'{case}: {label}')
+    except RuntimeError as error:
+        raise RuntimeError(f'{error}: {seen}') from error
+    finally:
+        save(f'{case}-pipewire', seen)
+    return seen
+
+
+def unchanged(case, before, after, names=NODES, keys=('sink', 'source'), tolerance=ROUNDING):
+    """`names` keep their volumes and `keys` their defaults."""
+    for entry in keys:
+        if before[entry] != after[entry]:
+            raise RuntimeError(f'{case}: the default {entry} changed: {before[entry]} -> {after[entry]}')
+    for name in names:
+        if not sound.same_volumes(before['volumes'][name], after['volumes'][name], tolerance):
+            raise RuntimeError(f'{case}: {name} changed: {before["volumes"][name]} -> {after["volumes"][name]}')
+
+
+def untouched(case, before, show=None):
+    """Opening and closing the panel changes no default and no volume."""
+    with Settings(case) as settings:
+        if show is not None:
+            show(settings)
+        time.sleep(2)
+        settings.guard()
+        screenshot(case)
+        save(f'{case}-open-pipewire', reading())
+        unchanged(case, before, reading())
+    time.sleep(1)
+    after = reading()
+    save(f'{case}-pipewire', after)
+    unchanged(case, before, after)
+
+
+def flushed():
+    """WirePlumber writes its state files a moment after the last change."""
+    def stamps():
+        return [(WIREPLUMBER_STATE / name).stat().st_mtime_ns for name in ('default-nodes', 'stream-properties')]
+    end = time.monotonic() + 30
+    before, quiet = stamps(), time.monotonic()
+    while time.monotonic() - quiet < 4:
+        if time.monotonic() > end:
+            raise RuntimeError('persistence: WirePlumber never stopped writing its state')
+        time.sleep(.2)
+        now = stamps()
+        if now != before:
+            before, quiet = now, time.monotonic()
+
+
+def initial():
+    baseline = reaches('baseline', lambda now: now['sink'] == FIRST_SINK and now['source'] == FIRST_SOURCE
+                       and all(now['volumes'][name] for name in NODES), 'the fixture devices are not the defaults')
+    for pair in ((FIRST_SINK, SECOND_SINK), (FIRST_SOURCE, SECOND_SOURCE)):
+        levels = [sound.slider_percent(baseline['volumes'][name]) for name in pair]
+        if abs(levels[0] - levels[1]) < 20:
+            raise RuntimeError(f'baseline: {pair} do not have clearly different levels: {levels}')
+    shell_follows('baseline', FIRST_SINK)
+    untouched('negative-control', baseline)
+
+    with Settings('output') as settings:
+        settings.choose('Output Device', SECOND_SINK)
+        after = reaches('output', lambda now: now['sink'] == SECOND_SINK, 'the default sink did not follow Settings')
+        unchanged('output', baseline, after, keys=('source',))
+        screenshot('output')
+        shell_follows('output', SECOND_SINK)
+        settings.guard()
+
+    with Settings('input') as settings:
+        settings.choose('Input Device', SECOND_SOURCE)
+        after = reaches('input', lambda now: now['source'] == SECOND_SOURCE, 'the default source did not follow Settings')
+        unchanged('input', {**baseline, 'sink': SECOND_SINK}, after, keys=('sink',))
+        screenshot('input')
+        settings.guard()
+    chosen = after
+    others = tuple(name for name in NODES if name != SECOND_SINK)
+
+    def right(now):
+        left, loud = now['volumes'][SECOND_SINK]
+        # The panel lowers one side and leaves the other at its level.
+        return (abs((left / loud) ** (1 / 3) - (1 - BALANCE)) < .02
+                and abs(loud - chosen['volumes'][SECOND_SINK][1]) <= ROUNDING)
+
+    with Settings('balance') as settings:
+        settings.move_balance(BALANCE)
+        after = reaches('balance-right', right, 'the left channel did not drop below the right one')
+        unchanged('balance-right', chosen, after, names=others)
+        screenshot('balance-right')
+        shell_follows('balance-right', SECOND_SINK)
+        settings.move_balance(0)
+        after = reaches('balance-centre', lambda now: sound.same_volumes(
+            now['volumes'][SECOND_SINK], chosen['volumes'][SECOND_SINK], ROUNDING),
+            'the channels are not equal again at the centre')
+        left, loud = after['volumes'][SECOND_SINK]
+        if abs(left - loud) > 1e-6:
+            raise RuntimeError(f'balance-centre: channels differ: {left} and {loud}')
+        unchanged('balance-centre', chosen, after)
+        screenshot('balance-centre')
+        settings.move_balance(BALANCE)
+        after = reaches('balance-kept', right, 'the balance did not move off centre again')
+        unchanged('balance-kept', chosen, after, names=others)
+        settings.guard()
+    flushed()
+    save('final', reading())
+    unchanged('balance-kept', after, reading())
+
+
+def restarted():
+    previous = json.loads((OUT / 'initial-session.json').read_text())
+    if (SESSION['pid'], SESSION['start_ticks']) == (previous['pid'], previous['start_ticks']) \
+            or SESSION['parent'] == previous['parent'] or SESSION['sha256'] != previous['sha256']:
+        raise RuntimeError('persistence: the same compositor and shell did not genuinely restart')
+    kept = json.loads((OUT / 'initial-final.json').read_text())
+    if kept['sink'] != SECOND_SINK or kept['source'] != SECOND_SOURCE:
+        raise RuntimeError(f'persistence: the first session ended on other devices: {kept}')
+    restored = reaches('persistence', lambda now: not [
+        name for name in NODES if not sound.same_volumes(now['volumes'][name], kept['volumes'][name], ROUNDING)]
+        and now['sink'] == kept['sink'] and now['source'] == kept['source'],
+        f'the choices and volumes did not return to {kept}')
+    shell_follows('persistence', SECOND_SINK)
+
+    def shows(settings):
+        for row, name in (('Output Device', SECOND_SINK), ('Input Device', SECOND_SOURCE)):
+            wait_for(lambda row=row, name=name: settings.selected(row) == LABELS[name],
+                     f'persistence-panel: {row} does not show {LABELS[name]}')
+        wait_for(lambda: abs((settings.balance() or 0) - BALANCE) < .02,
+                 'persistence-panel: the Balance slider is not where it was left')
+    untouched('persistence-panel', restored, shows)
+
+    with Settings('vanished') as settings:
+        node = sound.named_node(graph(), SECOND_SINK)['id']
+        subprocess.run(['pw-cli', 'destroy', str(node)], check=True, timeout=10)
+        after = reaches('vanished', lambda now: now['volumes'][SECOND_SINK] is None and now['sink'] == FIRST_SINK,
+                        'the default did not fall back to the remaining sink')
+        unchanged('vanished', restored, after, names=(FIRST_SINK, FIRST_SOURCE, SECOND_SOURCE), keys=('source',))
+        wait_for(lambda: settings.selected('Output Device') == LABELS[FIRST_SINK],
+                 'vanished: Settings does not show the remaining output')
+        screenshot('vanished')
+        shell_follows('vanished', FIRST_SINK)
+        settings.guard()
+
+
+PHASE = sys.argv[1]
+PHASES = {'initial': initial, 'restarted': restarted}
+if PHASE not in PHASES:
+    raise SystemExit(f'unknown phase {PHASE}')
+wait_for(lambda: bus_call('NameHasOwner', '(s)', ('org.gnome.Shell',)), 'the GTK shell did not start', 30)
+SESSION = bus_identity('org.gnome.Shell', SHELL)
+HOST = process_identity(SESSION['parent'], COMPOSITOR)
+save('session', SESSION)
+PHASES[PHASE]()
