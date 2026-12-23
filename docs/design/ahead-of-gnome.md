@@ -152,11 +152,12 @@ Notes:
   - The switch writes gsd-power's own key, and the menu shows only with
     a light sensor.
   - A nested proof drives it against the mock iio-sensor-proxy.
-- **13** needs a shell-control protocol bump, because it adds a
-  window-menu action. Several PRs are renumbering around 0.74/0.75, so
-  coordinate when it lands.
+- **13** is built: `org.tuna.shell.privacy capture-exclusion`, with a
+  window-menu action (control 0.99).
   - Upstream has no app-facing protocol yet, so Tuna offers it as a
     user choice in the window menu.
+  - The nested proof `scripts/tuna-capture-exclusion-proof` checks streams,
+    screenshots and the screenshot UI.
 - **14** is built: `org.tuna.shell.workspaces edge-feedback`. A key step
   with nowhere to go bumps the strip 0.04 workspace and a swipe stretches
   at most 0.12; neither moves with animations off or Reduced Motion.

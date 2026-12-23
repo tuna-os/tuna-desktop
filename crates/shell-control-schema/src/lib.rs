@@ -421,9 +421,13 @@ impl ProtocolVersion {
     /// `0.98` appends `AuthService::Passkey` and `AuthEvent::Passkey`: SSSD's
     /// passkey on the lock screen through GDM, on web login's conversation
     /// (#366). Positional postcard peers must ship together.
+    /// `0.99` appends `WorkspacePolicy::capture_exclusion`,
+    /// `ToggleCaptureExclusion` to `WindowAction` and `capture_excluded` to
+    /// `WindowMenu`: Hide from Screen Sharing (#1725). Positional postcard
+    /// peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 98,
+        minor: 99,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1837,6 +1841,10 @@ pub enum WindowAction {
     /// it back (Tuna's `toggle-mosaic-float`). Does nothing while Mosaic is
     /// not arranging windows.
     ToggleMosaicFloat,
+    /// Leave the window and its dialogs out of screen casts and screenshots,
+    /// or put them back; on a dialog, the window it belongs to. Does nothing while
+    /// `org.tuna.shell.privacy capture-exclusion` is off. Since 0.99.
+    ToggleCaptureExclusion,
 }
 
 /// A direction on screen.
@@ -2095,6 +2103,10 @@ pub enum Message {
         /// Whether `ToggleMosaicFloat` would act on it now: not while it is
         /// maximized, fullscreen or tiled to an edge. Since 0.89.
         mosaic_can_toggle: bool,
+        /// Whether it is left out of screen casts and screenshots; `None`
+        /// while `org.tuna.shell.privacy capture-exclusion` is off.
+        /// Since 0.99.
+        capture_excluded: Option<bool>,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
     /// the overview; the shell shows GNOME's switcher popup. Sits last.
@@ -2540,6 +2552,9 @@ pub struct WorkspacePolicy {
     pub edge_tiling: bool,
     /// Tuna's opt-in quarter tiling (`org.tuna.shell.wm corner-tiling`).
     pub corner_tiling: bool,
+    /// Tuna's opt-in Hide from Screen Sharing window-menu item
+    /// (`org.tuna.shell.privacy capture-exclusion`). Since 0.99.
+    pub capture_exclusion: bool,
 }
 
 impl Default for WorkspacePolicy {
@@ -2550,6 +2565,7 @@ impl Default for WorkspacePolicy {
             only_on_primary: true,
             edge_tiling: true,
             corner_tiling: false,
+            capture_exclusion: false,
         }
     }
 }
@@ -4131,6 +4147,7 @@ mod tests {
                             only_on_primary: !enabled,
                             edge_tiling: enabled,
                             corner_tiling: !enabled,
+                            capture_exclusion: enabled,
                         },
                         ..Default::default()
                     })),
@@ -4138,6 +4155,7 @@ mod tests {
             }
         }
         assert!(!WorkspacePolicy::default().corner_tiling);
+        assert!(!WorkspacePolicy::default().capture_exclusion);
     }
 
     #[test]
@@ -4276,11 +4294,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_98() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 98));
-        // A 0.97 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 99).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_99() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 99));
+        // A 0.98 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 100).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -7233,11 +7251,11 @@ mod mosaic_float_wire_tests {
     use super::*;
 
     #[test]
-    fn window_menu_ends_with_the_0_89_mosaic_fields_and_round_trips() {
-        for (mosaic_floated, mosaic_can_toggle, tail) in [
-            (None, false, &[0, 0][..]),
-            (Some(false), true, &[1, 0, 1]),
-            (Some(true), false, &[1, 1, 0]),
+    fn window_menu_ends_with_the_0_89_and_0_99_fields_and_round_trips() {
+        for (mosaic_floated, mosaic_can_toggle, capture_excluded, tail) in [
+            (None, false, None, &[0, 0, 0][..]),
+            (Some(false), true, Some(false), &[1, 0, 1, 1, 0]),
+            (Some(true), false, Some(true), &[1, 1, 0, 1, 1]),
         ] {
             let message = Message::WindowMenu {
                 window: 300,
@@ -7250,10 +7268,11 @@ mod mosaic_float_wire_tests {
                 workspace_right: true,
                 mosaic_floated,
                 mosaic_can_toggle,
+                capture_excluded,
             };
             let frame = encode_frame(&message);
             // After the variant tag: the varint window id, the zigzag
-            // position and the older flags, then what 0.89 appended.
+            // position and the older flags, then what 0.89 and 0.99 appended.
             assert_eq!(&frame[5..15], &[0xac, 0x02, 2, 1, 1, 0, 1, 0, 1, tail[0]]);
             assert_eq!(&frame[14..], tail);
             assert_eq!(decode_frame(&frame).unwrap(), message);
@@ -7268,6 +7287,8 @@ mod mosaic_float_wire_tests {
         };
         let quarter = tag(WindowAction::ToggleTiledBottomRight)[0];
         assert_eq!(tag(WindowAction::ToggleMosaicFloat), [quarter + 1]);
+        // 0.99 follows it (#1725).
+        assert_eq!(tag(WindowAction::ToggleCaptureExclusion), [quarter + 2]);
         let command = Message::Command {
             id: 1,
             kind: CommandKind::WindowAction {

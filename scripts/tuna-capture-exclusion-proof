@@ -1,0 +1,459 @@
+#!/usr/bin/python3
+"""tuna-capture-exclusion-proof — Hide from Screen Sharing (ahead of GNOME,
+#1725; mutter!5466, gnome-shell!4543) in the nested session.
+
+Usage: scripts/tuna-capture-exclusion-proof --bin-dir TARGET/debug --artifacts DIR [--display :N]
+
+Runs under scripts/lib/tuna-proof-session --bus (it re-executes itself
+there). Starts a private Xvfb, PipeWire, settings (keyfile backend) and the
+nested compositor with tuna-shell-gtk, then two libadwaita test windows: a
+red one to hide and a blue one that stays. Screenshots and screen casts are
+asked for from inside the installed xdg-desktop-portal-gnome executable, as
+the portal does (scripts/lib/tuna-service-identity-probe.c and
+tuna-portal-cast-probe.c); the screen itself is read with scrot. "Absent"
+means that every pixel where a hidden window is, shadow included, is the one
+the same kind of capture had there before any window opened.
+
+Gates (assertions.txt):
+  G-CAPEXCL-OFF         org.tuna.shell.privacy capture-exclusion at its
+                        default (false): the window menu has no Hide from
+                        Screen Sharing and captures show the window (GNOME 51)
+  G-CAPEXCL-MENU        with the key on, the window menu's item marks the
+                        window; the menu then says so on the item and offers
+                        no screenshot of the window
+  G-CAPEXCL-CAST        the window and a dialog it opens later are absent from
+                        a monitor and an area stream; both are on screen
+  G-CAPEXCL-SCREENSHOT  they are absent from a screenshot, and a screenshot
+                        of the focused window gives nothing
+  G-CAPEXCL-UI          the screenshot UI shows neither in its frozen screen
+                        nor among its window previews, which show the other
+  G-CAPEXCL-UNDO        with the key off again the window is captured
+Exits nonzero on any failure. Screenshots land in the artifacts dir.
+"""
+import argparse
+import hashlib
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from PIL import Image, ImageChops
+
+if __name__ == "__main__" and not os.environ.get("TUNA_PROOF_PRIVATE_BUS"):
+    # One owned session on a private bus: nothing this run starts outlives it (#1082).
+    session = str(Path(__file__).resolve().parent / "lib/tuna-proof-session")
+    os.execve(session, [session, "--bus", "--", sys.executable, *sys.argv],
+              os.environ | {"TUNA_PROOF_PRIVATE_BUS": "1"})
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument("--bin-dir", type=Path, required=True)
+p.add_argument("--artifacts", type=Path, required=True)
+p.add_argument("--display", help="explicit private X display; default: Xvfb picks a free one")
+a = p.parse_args()
+root = Path(__file__).resolve().parent.parent
+art = a.artifacts.resolve()
+art.mkdir(parents=True, exist_ok=True)
+runtime = art / "runtime"
+runtime.mkdir(mode=0o700, exist_ok=True)
+os.chmod(runtime, 0o700)
+state = art / "state.json"
+state.unlink(missing_ok=True)
+(art / "assertions.txt").unlink(missing_ok=True)
+SOCKET = "capture-exclusion-proof"
+WIDTH, HEIGHT = 1280, 800
+bin_dir = a.bin_dir.resolve()
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+manifest = {
+    "source_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
+    "source_dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True).strip()),
+    "binaries": {name: {"path": str(bin_dir / name), "sha256": digest(bin_dir / name)}
+                 for name in ("tuna-compositor", "tuna-shell-gtk")},
+    "proof_sha256": digest(Path(__file__).resolve()),
+    "backend": "winit/Xvfb/llvmpipe", "gnome_comparison": False,
+}
+(art / "manifest.json").write_text(json.dumps(manifest, indent=2))
+
+env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(art / "config"),
+           XDG_DATA_HOME=str(art / "data"), XDG_STATE_HOME=str(art / "state"),
+           GSETTINGS_BACKEND="keyfile", TUNA_COMPOSITOR_STATE=str(state), TUNA_XWAYLAND="0",
+           PIPEWIRE_RUNTIME_DIR=str(runtime),
+           LIBGL_ALWAYS_SOFTWARE="1", ADW_DISABLE_PORTAL="1", GSK_RENDERER="cairo")
+env.pop("DISPLAY", None)
+env.pop("WAYLAND_DISPLAY", None)
+
+processes = []
+logs = []
+
+
+def spawn(args, name, extra=None, **kw):
+    log = (art / f"{name}.log").open("w")
+    logs.append(log)
+    proc = subprocess.Popen(args, env=env | (extra or {}), stdout=log, stderr=subprocess.STDOUT,
+                            start_new_session=True, **kw)
+    processes.append(proc)
+    return proc
+
+
+def stop(proc):
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+
+def wait_state(check, label, timeout=30):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            data = json.loads(state.read_text())
+            if check(data):
+                return data
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        time.sleep(.05)
+    raise AssertionError(f"timed out: {label}; see {art}")
+
+
+SCHEMA = "org.tuna.shell.privacy"
+ITEM = "Hide from Screen Sharing"
+PANEL = 40  # below the top bar, whose clock and sharing indicator change
+
+
+def gset(key, value):
+    subprocess.run(["gsettings", "set", SCHEMA, key, value], env=env, check=True)
+
+
+def xdo(*args):
+    subprocess.run(["xdotool", *map(str, args)], env=env, check=True)
+
+
+def screen(name):
+    """What the user sees."""
+    path = art / f"{name}.png"
+    subprocess.run(["scrot", "-o", str(path)], env=env, check=True)
+    return Image.open(path).convert("RGB")
+
+
+def backend():
+    found = next((b for b in ("/usr/libexec/xdg-desktop-portal-gnome", "/usr/lib/xdg-desktop-portal-gnome")
+                  if Path(b).exists()), None)
+    assert found, "installed GNOME portal backend missing"
+    return found
+
+
+def build_probe(name):
+    out = art / f"{name}.so"
+    flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "gio-2.0"], text=True).split()
+    subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o", str(out),
+                    str(root / f"scripts/lib/{name}.c"), *flags], check=True)
+    return str(out)
+
+
+def shell_screenshot(method, args, name):
+    """org.gnome.Shell.Screenshot's answer to the portal."""
+    out = art / f"{name}.txt"
+    out.unlink(missing_ok=True)
+    with (art / f"{name}.log").open("w") as log:
+        subprocess.run([backend()], env=env | {
+            "TUNA_PROBE_OUT": str(out), "TUNA_PROBE_NAME": "org.freedesktop.impl.portal.desktop.gnome",
+            "TUNA_PROBE_DEST": "org.gnome.Shell.Screenshot", "TUNA_PROBE_PATH": "/org/gnome/Shell/Screenshot",
+            "TUNA_PROBE_METHOD": f"org.gnome.Shell.Screenshot.{method}", "TUNA_PROBE_ARGS": args,
+            "LD_PRELOAD": identity_probe,
+        }, stdout=log, stderr=subprocess.STDOUT, timeout=30, check=True)
+    return out.read_text().strip()
+
+
+def screenshot(name):
+    path = art / f"{name}.png"
+    path.unlink(missing_ok=True)
+    answer = shell_screenshot("Screenshot", f"(false, false, '{path}')", name)
+    assert answer.startswith("accepted (true"), f"screenshot refused: {answer}"
+    return Image.open(path).convert("RGB")
+
+
+def cast(name, area=None):
+    """One frame of a stream of the monitor, or of `area`."""
+    path, node, stop_file = (art / f"{name}{end}" for end in (".png", ".node", ".stop"))
+    for old in (path, node, stop_file):
+        old.unlink(missing_ok=True)
+    extra = {"TUNA_CAST_OUT": str(node), "TUNA_CAST_STOP": str(stop_file), "LD_PRELOAD": cast_probe}
+    if area:
+        extra["TUNA_CAST_AREA"] = " ".join(map(str, area))
+    session = spawn([backend()], f"{name}-session", extra)
+    end = time.monotonic() + 20
+    while not node.exists():
+        assert session.poll() is None and time.monotonic() < end, f"no stream; see {name}-session.log"
+        time.sleep(.05)
+    with (art / f"{name}-gst.log").open("w") as log:
+        subprocess.run(["gst-launch-1.0", "-q", "pipewiresrc", f"path={node.read_text().strip()}",
+                        "num-buffers=1", "!", "videoconvert", "!", "pngenc", "!", "filesink",
+                        f"location={path}"], env=env, stdout=log, stderr=log, timeout=30, check=True)
+    stop_file.touch()
+    assert session.wait(timeout=10) == 0, f"the cast session failed; see {name}-session.log"
+    return Image.open(path).convert("RGB")
+
+
+def dump(label, press=None):
+    """The shell's accessible tree (after pressing `press`, if given)."""
+    out = art / f"a11y-{label}.json"
+    args = ["/usr/bin/python3", str(root / "scripts/lib/tuna-a11y-dump.py"), "tuna-shell-gtk", str(out), "20"]
+    subprocess.run(args + (["--press", press] if press else []), env=env, check=True,
+                   capture_output=True, timeout=60)
+    return json.loads(out.read_text())
+
+
+def showing(tree, name):
+    return [n for n in tree if n["name"] == name and n["showing"]]
+
+
+def window_menu(window, label):
+    """Open the window's menu from its header bar; the shell's tree."""
+    x, y, w, _ = window["rect"]
+    xdo("mousemove", x + w // 2, y + 20, "click", 3)
+    end = time.monotonic() + 10
+    while not showing(tree := dump(label), "Always on Top"):
+        assert time.monotonic() < end, "the window menu did not open"
+        time.sleep(.2)
+    return tree
+
+
+def by_app(d, app):
+    return next(w for w in d["windows"] if w["app_id"] == app)
+
+
+def hidden_area(windows, shown):
+    """A mask of where `windows` are, 30px of shadow around them included,
+    less the top bar and the `shown` window with its shadow."""
+    mask = Image.new("L", (WIDTH, HEIGHT), 0)
+    for w in windows:
+        x, y, width, height = w["rect"]
+        mask.paste(255, (max(x - 30, 0), max(y - 30, 0), min(x + width + 30, WIDTH),
+                         min(y + height + 30, HEIGHT)))
+    x, y, width, height = shown["buffer_rect"]
+    mask.paste(0, (max(x, 0), max(y, 0), max(x + width, 0), max(y + height, 0)))
+    mask.paste(0, (0, 0, WIDTH, PANEL))
+    assert mask.histogram()[255] > 20000, "the hidden windows are all but covered"
+    return mask
+
+
+def changed(image, before, mask):
+    """The share of the masked pixels that differ between two captures."""
+    r, g, b = ImageChops.difference(image, before).split()
+    most = ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v > 12 else 0)
+    return ImageChops.multiply(most, mask).histogram()[255] / mask.histogram()[255]
+
+
+COLORS = {"red": (0xe0, 0x1b, 0x24), "blue": (0x35, 0x84, 0xe4)}
+
+
+def count(image, wanted):
+    """How many pixels have the red or the blue window's colour, at any
+    brightness down to a third: a modal dialog and the screenshot UI dim."""
+    color = COLORS[wanted]
+
+    def matches(pixel):
+        level = max(pixel) / max(color)
+        return level > .33 and all(abs(p / level - c) < 16 for p, c in zip(pixel, color))
+
+    return sum(n for n, pixel in image.getcolors(WIDTH * HEIGHT) if matches(pixel))
+
+
+success = False
+results = []
+try:
+    if a.display:
+        if Path(f"/tmp/.X11-unix/X{a.display.lstrip(':')}").exists():
+            raise RuntimeError("display already in use; choose a private unused display")
+        spawn(["Xvfb", a.display, "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"], "xvfb")
+        env["DISPLAY"] = a.display
+    else:
+        # tuna-xvfb picks a free display and locks it, so concurrent proofs never collide.
+        r, w = os.pipe()
+        spawn([str(root / "scripts/lib/tuna-xvfb"), "-displayfd", str(w), "-screen", "0",
+               f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"], "xvfb", pass_fds=(w,))
+        os.close(w)
+        number, deadline = b"", time.monotonic() + 30
+        while not number.endswith(b"\n"):
+            assert select.select([r], [], [], max(0, deadline - time.monotonic()))[0], "Xvfb readiness timeout"
+            chunk = os.read(r, 32)
+            assert chunk, "Xvfb exited before choosing a display"
+            number += chunk
+        os.close(r)
+        env["DISPLAY"] = ":" + number.decode().strip()
+    for _ in range(100):
+        if subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0:
+            break
+        time.sleep(.05)
+
+    schemas = art / "schemas"
+    schemas.mkdir(exist_ok=True)
+    shutil.copy(root / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
+    subprocess.run(["glib-compile-schemas", str(schemas)], check=True)
+    env["GSETTINGS_SCHEMA_DIR"] = str(schemas)
+    identity_probe = build_probe("tuna-service-identity-probe")
+    cast_probe = build_probe("tuna-portal-cast-probe")
+    spawn(["pipewire"], "pipewire")
+    end = time.monotonic() + 10
+    while not (runtime / "pipewire-0").exists():
+        assert time.monotonic() < end, "PipeWire did not start"
+        time.sleep(.05)
+    spawn(["wireplumber"], "wireplumber")
+
+    spawn([str(bin_dir / "tuna-compositor"), "--socket", SOCKET,
+           "--shell-bin", str(bin_dir / "tuna-shell-gtk")], "compositor")
+    wait_state(lambda d: d["rendered_frames"] >= 5 and not d["locked"], "session ready", timeout=60)
+    wid = subprocess.run(["xdotool", "search", "--name", "Smithay"], env=env,
+                         capture_output=True, text=True).stdout.split()[0]
+    subprocess.run(["xdotool", "windowfocus", "--sync", wid], env=env, check=False)
+    # Let the startup cover settle, then keep the bare desktop.
+    time.sleep(3)
+    AREA = (0, 100, 1000, 600)
+    bare = {"screen": screen("00-screen"), "cast": cast("00-cast"),
+            "area": cast("00-area", AREA), "screenshot": screenshot("00-screenshot")}
+
+    assert count(bare["cast"], "red") < 50, "the bare desktop has the hidden window's red"
+
+    def open_window(title, color, size, requests=None):
+        extra = {"WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland", "TUNA_TEST_SIZE": size,
+                 "TUNA_TEST_SOLID_BACKGROUND": "1"}
+        if requests:
+            extra["TUNA_TEST_REQUESTS"] = str(requests)
+        spawn(["/usr/bin/python3", str(root / "scripts/lib/tuna-test-window.py"), title, color],
+              f"window-{title.lower()}", extra)
+        app = f"tuna-test-{title.lower()}"
+        wait_state(lambda d: by_app(d, app), title)
+
+    requests = art / "requests.json"
+    requests.unlink(missing_ok=True)
+    open_window("Other", "#3584e4", "400x300")
+    open_window("Secret", "#e01b24", "480x360", requests)
+    time.sleep(1.5)
+    d = wait_state(lambda d: d["focused"] == by_app(d, "tuna-test-secret")["id"], "secret focused")
+    secret = by_app(d, "tuna-test-secret")
+
+    # Key off: GNOME 51's menu and captures.
+    tree = window_menu(secret, "menu-off")
+    assert not showing(tree, ITEM), f"{ITEM} is in the menu with the key off"
+    xdo("key", "Escape")
+    time.sleep(.5)
+    seen = {"cast": count(cast("01-cast"), "red"), "screenshot": count(screenshot("01-screenshot"), "red")}
+    assert min(seen.values()) > 5000, f"captures miss a window nobody hid: {seen}"
+    assert wait_state(lambda d: True, "off")["capture_excluded"] == []
+    results.append(f"G-CAPEXCL-OFF pass key default false: no {ITEM} in the window menu; captures show "
+                   f"the window (red pixels: {seen})")
+
+    # Key on: the item marks the window, and the menu shows it.
+    gset("capture-exclusion", "true")
+    wait_state(lambda d: d["multitasking"]["capture_exclusion"], "key on", timeout=10)
+    tree = window_menu(secret, "menu-on")
+    item, = showing(tree, ITEM)
+    assert not item["description"], f"an unmarked window's item says {item['description']!r}"
+    dump("menu-press", press=ITEM)
+    wait_state(lambda d: d["capture_excluded"] == [secret["id"]], "marked", timeout=10)
+    time.sleep(.5)
+    tree = window_menu(secret, "menu-marked")
+    item, = showing(tree, ITEM)
+    assert "left out" in item["description"], f"no cue on the marked window's item: {item}"
+    time.sleep(.5)
+    screen("02-menu-marked")
+    xdo("key", "Escape")
+    time.sleep(.5)
+    results.append(f"G-CAPEXCL-MENU pass {ITEM} marks window {secret['id']}; its item then says "
+                   f"{item['description']!r}")
+
+    # A dialog opened after the mark is hidden with its window.
+    staged = requests.with_suffix(".tmp")
+    staged.write_text(json.dumps({"generation": 1, "request": "alert"}))
+    os.replace(staged, requests)
+
+    def dialog_of(d):
+        return next(w for w in d["windows"] if w["parent_window_id"] == secret["id"])
+
+    d = wait_state(lambda d: d["focused"] == dialog_of(d)["id"], "dialog")
+    time.sleep(1)
+    d = wait_state(lambda d: dialog_of(d), "dialog settled")
+    secret, dialog, other = by_app(d, "tuna-test-secret"), dialog_of(d), by_app(d, "tuna-test-other")
+    assert sorted(d["capture_excluded"]) == sorted([secret["id"], dialog["id"]]), d["capture_excluded"]
+    both, only_dialog = hidden_area([secret, dialog], other), Image.new("L", (WIDTH, HEIGHT), 0)
+    x, y, w, h = dialog["rect"]
+    only_dialog.paste(255, (x, y, x + w, y + h))
+    now = screen("03-screen")
+    on_screen = {"red": count(now, "red"), "dialog": round(changed(now, bare["screen"], only_dialog), 3)}
+    assert on_screen["red"] > 3000 and on_screen["dialog"] > .5, f"not on screen: {on_screen}"
+    left = {}
+    frame = cast("03-cast")
+    left["monitor"] = changed(frame, bare["cast"], both)
+    assert count(frame, "blue") > 5000, "the stream lost the other window"
+    x, y, w, h = AREA
+    crop = (x, y, x + w, y + h)
+    left["area"] = changed(cast("03-area", AREA), bare["area"], both.crop(crop))
+    assert max(left.values()) < .01, f"hidden windows show in a stream: {left}"
+    results.append(f"G-CAPEXCL-CAST pass window {secret['id']} and its dialog {dialog['id']} on screen "
+                   f"({on_screen}); share of their pixels that changed in the streams: {left}")
+
+    frame = screenshot("04-screenshot")
+    share = changed(frame, bare["screenshot"], both)
+    assert share < .01 and count(frame, "blue") > 5000, f"hidden windows show in a screenshot: {share}"
+    path = art / "04-window.png"
+    path.unlink(missing_ok=True)
+    answer = shell_screenshot("ScreenshotWindow", f"(true, false, false, '{path}')", "04-window")
+    assert answer.startswith("accepted (false") and not path.exists(), f"a window screenshot was taken: {answer}"
+    results.append(f"G-CAPEXCL-SCREENSHOT pass share of their pixels that changed: {share}; "
+                   f"ScreenshotWindow of the focused dialog: {answer}")
+
+    # The screenshot UI: its frozen screen (c), then its window previews (w).
+    xdo("key", "Print")
+    end = time.monotonic() + 15
+    while not showing(dump("screenshot-ui"), "Selection"):
+        assert time.monotonic() < end, "the screenshot UI did not open"
+        time.sleep(.2)
+    seen = {}
+    for key, mode in (("c", "screen"), ("w", "windows")):
+        xdo("key", key)
+        time.sleep(1.5)
+        shown = screen(f"05-ui-{mode}")
+        seen[mode] = {color: count(shown, color) for color in ("red", "blue")}
+        assert seen[mode]["red"] < 50 and seen[mode]["blue"] > 3000, f"screenshot UI, {mode}: {seen[mode]}"
+    xdo("key", "Escape")
+    time.sleep(1)
+    results.append(f"G-CAPEXCL-UI pass the frozen screen and the window previews show only the other window: {seen}")
+
+    # Key off: nothing stays hidden.
+    gset("capture-exclusion", "false")
+    wait_state(lambda d: d["capture_excluded"] == [] and not d["multitasking"]["capture_exclusion"],
+               "key off", timeout=10)
+    red = count(cast("06-cast"), "red")
+    assert red > 3000, f"the window is still hidden with the key off: {red}"
+    results.append(f"G-CAPEXCL-UNDO pass with the key off the stream shows the window again ({red} red pixels)")
+
+    log = (art / "compositor.log").read_text(errors="replace")
+    assert "panicked" not in log, "compositor or shell panicked"
+    success = True
+finally:
+    for proc in reversed(processes):
+        stop(proc)
+    for log in logs:
+        log.close()
+    shutil.rmtree(runtime, ignore_errors=True)
+
+if success:
+    (art / "assertions.txt").write_text("\n".join(results) + "\n")
+    print("\n".join(results))
+    print(f"capture exclusion proof passed: {art}")

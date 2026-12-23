@@ -259,6 +259,9 @@ before decoding.
   an answer to the passkey or to the web login of the same request uses up
   both. `passkey_valid` bounds its texts. SSSD's challenge, kerberos value and
   mechanism id stay in the compositor (#366).
+- Hide from Screen Sharing (0.99): appends `WorkspacePolicy::capture_exclusion`,
+  `WindowAction::ToggleCaptureExclusion` and `Message::WindowMenu`'s
+  `capture_excluded`, `None` while the setting is off (peers >=99, #1725).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
