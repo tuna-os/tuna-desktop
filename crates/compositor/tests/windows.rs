@@ -14901,6 +14901,98 @@ fn mosaic_float_keeps_a_grown_window_on_its_output() {
     );
 }
 
+/// Mosaic (experiment, #2304): a window floated while a maximized one holds
+/// the layout never shows in the slot the held layout has for it; the other
+/// miniatures keep their slots and stacking.
+#[test]
+fn mosaic_floated_window_is_never_a_miniature() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let (mut f, _, _) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+    let toplevel = client_c.toplevel.as_ref().unwrap();
+    toplevel.set_min_size(1300, 700);
+    toplevel.set_max_size(1300, 700);
+    client_c.surface.as_ref().unwrap().commit();
+    sync_client(&mut f.comp, &conn_c, &mut queue_c, &mut client_c);
+    f.manager.reconcile(&mut f.comp.state);
+    let front = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "gamma")
+        .unwrap()
+        .id;
+    assert!(f.manager.resize_window(front, 1300, 700));
+    assert!(f.manager.focus(&mut f.comp.state, Some(front)));
+    f.manager.reconcile(&mut f.comp.state);
+    let (floated, other) = (f.id_a, f.id_b);
+    assert!(f.manager.mosaic_stash(floated).is_some());
+    let slot = f.manager.mosaic_stash(other);
+    assert!(slot.is_some());
+
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.focus(&mut f.comp.state, Some(floated)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.mosaic_stash(floated).is_none());
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, floated, ToggleMosaicFloat));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_floated(floated), Some(true));
+    assert!(f.manager.mosaic_stash(floated).is_none());
+    let place = real_rect(&f, floated);
+
+    // Under the maximized window again, at full size.
+    assert!(f.manager.focus(&mut f.comp.state, Some(front)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_stash(floated), None);
+    assert_eq!(real_rect(&f, floated), place);
+    assert_eq!(f.manager.mosaic_stash(other), slot);
+    assert!(f.manager.mosaic_stash_covered(other));
+    assert_eq!(drawn_order(&f), [floated, other, front]);
+
+    // Restored, the other one is still a miniature, above every window.
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_stash(floated), None);
+    assert_eq!(real_rect(&f, floated), place);
+    assert!(f.manager.mosaic_stash(other).is_some());
+    assert!(!f.manager.mosaic_stash_covered(other));
+    assert_eq!(f.manager.window_at(slot_center(&f, other)), Some(other));
+    assert_eq!(f.manager.window_at((640.0, 100.0).into()), Some(floated));
+}
+
+/// Mosaic (experiment, #2304): floating a covered miniature, or tiling it
+/// again, changes what is under a resting pointer without any motion.
+#[test]
+fn mosaic_float_toggle_repicks_the_window_under_a_resting_pointer() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let (mut f, front, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    f.comp.state.add_output("side", None, 1280, 800);
+    f.comp.state.set_output_location("side", (1280, 0));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, true));
+    f.manager.reconcile(&mut f.comp.state);
+    // At full size the miniature reaches past the maximized window.
+    assert_eq!(real_rect(&f, stashed), (0, 66, 1300, 700));
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1290.0, 400.0).into(), 1);
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.repick_pointer_window(&mut f.comp.state);
+    let pointer = f.comp.test_seat().get_pointer().unwrap();
+    assert!(pointer.current_focus().is_none());
+    for under in [f.manager.surface_of(stashed), None] {
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, stashed, ToggleMosaicFloat));
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager.repick_pointer_window(&mut f.comp.state);
+        assert_eq!(pointer.current_focus(), under);
+    }
+}
+
 /// Mosaic (experiment, #2038): a window maximized or made fullscreen while
 /// its dialog has the focus covers the floated windows, dialog on top;
 /// restored, both are under them again.

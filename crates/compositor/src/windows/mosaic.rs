@@ -379,9 +379,13 @@ impl WindowManager {
     /// the slot elsewhere: see
     /// [`mosaic_drawn_stash`](Self::mosaic_drawn_stash). Under a maximized
     /// or fullscreen window it keeps the slot, unless it was focused over
-    /// that window.
+    /// that window. A window the user floated has none, though the held
+    /// layout may still list it.
     pub fn mosaic_stash(&self, id: u64) -> Option<(Rectangle<i32, Logical>, f64)> {
-        if !self.mosaic_active() || self.window_layout(id) != Some(WindowLayout::Floating) {
+        if !self.mosaic_active()
+            || self.window_layout(id) != Some(WindowLayout::Floating)
+            || self.mosaic.floated.contains(&id)
+        {
             return None;
         }
         let workspace = self.mosaic_workspace(id)?;
@@ -841,6 +845,8 @@ impl WindowManager {
         if !self.mosaic_can_toggle(id) {
             return false;
         }
+        // It leaves, or takes back, the slot a held layout has for it.
+        self.pointer_scene_dirty.set(true);
         if self.mosaic.floated.remove(&id) {
             return true;
         }
