@@ -2502,14 +2502,26 @@ xdotool key super+Page_Down
 # Frozen at the start: the model switched, the old workspace still fills the screen.
 cstate ".active_workspace == $slide_home + 1 and (.workspace_slide.in_flight | .position == .from_slot and .to_slot == .from_slot + 1 and .record.motion == \"slide\")" "slide started" ||
     fail G-WORKSPACE-SLIDE "Super+Page_Down did not start a slide from the current workspace"
-anim_clock 10125
-# Ease-out-cubic is 87.5% of the way at half time.
-cstate '.workspace_slide.in_flight | ((.position - .from_slot) - 0.875 | . < 0.001 and . > -0.001)' "slide half way" ||
-    fail G-WORKSPACE-SLIDE "the slide was not 87.5% across at 125 ms"
-snapshot_state "$CSTATE" "$ARTIFACTS/workspace-slide-in-flight.json"
-scrot "$ARTIFACTS/24g-workspace-slide-mid.png" >/dev/null 2>&1 || true
+# At each time gnome-shell 51.2 was sampled (workspace-motion.js), the strip
+# is where GNOME drew it.
+slide_gnome="$ROOT/tests/gnome-reference/workspace-motion-reference.json"
+for slide_ms in 31 62 125 188; do
+    slide_expected="$(jq -er --argjson t "$slide_ms" '.switch.samples[] | select(.t_ms == $t) | .progress' "$slide_gnome")" ||
+        fail G-WORKSPACE-SLIDE-GNOME51 "the GNOME 51 capture has no sample at $slide_ms ms"
+    anim_clock $((10000 + slide_ms))
+    if [ "$slide_ms" = 125 ]; then
+        # Ease-out-cubic is 87.5% of the way at half time.
+        cstate '.workspace_slide.in_flight | ((.position - .from_slot) - 0.875 | . < 0.001 and . > -0.001)' "slide half way" ||
+            fail G-WORKSPACE-SLIDE "the slide was not 87.5% across at 125 ms"
+        snapshot_state "$CSTATE" "$ARTIFACTS/workspace-slide-in-flight.json"
+        scrot "$ARTIFACTS/24g-workspace-slide-mid.png" >/dev/null 2>&1 || true
+    fi
+    cstate ".workspace_slide.in_flight | ((.position - .from_slot) - $slide_expected | . < 0.001 and . > -0.001)" "slide at GNOME's $slide_ms ms position" ||
+        fail G-WORKSPACE-SLIDE-GNOME51 "the slide was not $slide_expected across at $slide_ms ms, where GNOME 51 drew it"
+done
 anim_clock 10250
 slide_settled $((slide_home + 1)) "slide settled" || fail G-WORKSPACE-SLIDE "the slide had not settled at 250 ms"
+pass G-WORKSPACE-SLIDE-GNOME51 "a key switch's slide is within 0.001 of the gnome-shell 51.2 capture at 31/62/125/188 ms and settled at 250 ms"
 slide_last >"$ARTIFACTS/workspace-slide-key.json"
 jq -e --argjson home "$slide_home" \
     '.motion == "slide" and (.gesture | not) and .from == $home and .to == $home + 1

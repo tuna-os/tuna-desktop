@@ -705,6 +705,9 @@
 #   G-WS-DOTS-SWIPE-POLICY a held swipe slides the strip and moves the
 #                  dots under Reduced Motion and animations off too; the
 #                  release snaps the dots
+#   G-WORKSPACE-SLIDE-GNOME51 a key switch's slide is where gnome-shell 51.2
+#                  drew it at 31/62/125/188 ms of the frozen clock and
+#                  settled at 250 ms (workspace-motion-reference.json, #596)
 #   G-WS-EDGE-STRETCH edge feedback stretches a swipe past the first
 #                  workspace and springs back; with the key off it holds
 #                  at the edge
