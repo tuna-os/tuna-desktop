@@ -203,7 +203,7 @@ pub enum Handled {
     /// Where scroll mode's view is in the strip (0.93), for the top bar's
     /// position bar; `None` while there is no strip to show.
     StripView(Option<tuna_shell_control::StripView>),
-    /// The user did something in scroll mode (0.98), for its tour (#2015).
+    /// The user did something in scroll mode (0.99), for its tour (#2015).
     LayoutEvent(tuna_shell_control::LayoutEvent),
     /// An overview window drag started or ended (0.67): the dash fades.
     OverviewWindowDrag(bool),

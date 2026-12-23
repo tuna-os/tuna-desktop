@@ -1889,11 +1889,11 @@ fn strip_view_is_sent_on_change_and_to_newcomers_from_minor_94() {
 
 /// What the user did in scroll mode (#2015): sent once and in order to the
 /// shells connected then, not replayed to one joining later, and never sent
-/// to a peer older than 0.98.
+/// to a peer older than 0.99.
 #[test]
-fn layout_events_are_sent_once_in_order_from_minor_98() {
+fn layout_events_are_sent_once_in_order_from_minor_99() {
     use tuna_shell_control::LayoutEvent;
-    for minor in [97, 98] {
+    for minor in [98, 99] {
         let dir = private_tempdir();
         let path = dir.path().join("control.sock");
         let mut hub =
@@ -1934,7 +1934,7 @@ fn layout_events_are_sent_once_in_order_from_minor_98() {
                 _ => {}
             }
         }
-        let expected = if minor >= 98 {
+        let expected = if minor >= 99 {
             vec![
                 LayoutEvent::ColumnMoved,
                 LayoutEvent::ViewMoved,
