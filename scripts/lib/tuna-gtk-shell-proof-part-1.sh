@@ -2751,44 +2751,44 @@ group_holds() {
                     | if .depth <= $node.depth then break $end else . end]
                 | any(.[]; .showing and .name == $name)))' "$1" >/dev/null
 }
-notify_thread "Thread One" "room-7" || fail G-NOTIFY-THREAD "Notify call failed"
-notify_thread "Other Thread" "room-8" || fail G-NOTIFY-THREAD "Notify call failed"
-notify_thread "Thread Two" "room-7" || fail G-NOTIFY-THREAD "Notify call failed"
-notify "No Thread" "A note outside any conversation" || fail G-NOTIFY-THREAD "Notify call failed"
+notify_thread "Thread One" "room-7" || notify_fail G-NOTIFY-THREAD "Notify call failed"
+notify_thread "Other Thread" "room-8" || notify_fail G-NOTIFY-THREAD "Notify call failed"
+notify_thread "Thread Two" "room-7" || notify_fail G-NOTIFY-THREAD "Notify call failed"
+notify "No Thread" "A note outside any conversation" || notify_fail G-NOTIFY-THREAD "Notify call failed"
 sleep 1.5
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-thread.json" 20 ||
-    fail G-NOTIFY-THREAD "accessibility dump failed"
+    notify_fail G-NOTIFY-THREAD "accessibility dump failed"
 scrot "$ARTIFACTS/14d-notification-thread.png" >/dev/null
 THREAD_GROUP="Tuna Desktop Proof: Thread Two"
 button_showing "$ARTIFACTS/a11y-thread.json" "$THREAD_GROUP" ||
-    fail G-NOTIFY-THREAD "no collapsed group named for the conversation"
+    notify_fail G-NOTIFY-THREAD "no collapsed group named for the conversation"
 group_holds "$ARTIFACTS/a11y-thread.json" "$THREAD_GROUP" "2" ||
-    fail G-NOTIFY-THREAD "the collapsed conversation does not show its count"
+    notify_fail G-NOTIFY-THREAD "the collapsed conversation does not show its count"
 button_showing "$ARTIFACTS/a11y-thread.json" "Tuna Desktop Proof" ||
-    fail G-NOTIFY-THREAD "the app's other notifications have no group of their own"
+    notify_fail G-NOTIFY-THREAD "the app's other notifications have no group of their own"
 group_holds "$ARTIFACTS/a11y-thread.json" "Tuna Desktop Proof" "No Thread" ||
-    fail G-NOTIFY-THREAD "the app's group does not show its newest card"
+    notify_fail G-NOTIFY-THREAD "the app's group does not show its newest card"
 for name in "Thread One" "Other Thread"; do
     if showing "$ARTIFACTS/a11y-thread.json" "$name"; then
-        fail G-NOTIFY-THREAD "\"$name\" shows in full in a collapsed group"
+        notify_fail G-NOTIFY-THREAD "\"$name\" shows in full in a collapsed group"
     fi
 done
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-thread-open.json" 20 \
-    --press "$THREAD_GROUP" || fail G-NOTIFY-THREAD "could not press the conversation"
+    --press "$THREAD_GROUP" || notify_fail G-NOTIFY-THREAD "could not press the conversation"
 scrot "$ARTIFACTS/14e-notification-thread-expanded.png" >/dev/null
 for name in "Thread Two" "Thread One" "2" "Collapse"; do
     group_holds "$ARTIFACTS/a11y-thread-open.json" "$THREAD_GROUP" "$name" ||
-        fail G-NOTIFY-THREAD "the expanded conversation does not show \"$name\""
+        notify_fail G-NOTIFY-THREAD "the expanded conversation does not show \"$name\""
 done
 button_showing "$ARTIFACTS/a11y-thread-open.json" "Tuna Desktop Proof" ||
-    fail G-NOTIFY-THREAD "the app's group did not stay collapsed"
+    notify_fail G-NOTIFY-THREAD "the app's group did not stay collapsed"
 if showing "$ARTIFACTS/a11y-thread-open.json" "Other Thread"; then
-    fail G-NOTIFY-THREAD "expanding the conversation expanded the app's group"
+    notify_fail G-NOTIFY-THREAD "expanding the conversation expanded the app's group"
 fi
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-thread-cleared.json" 20 \
-    --press "Clear" || fail G-NOTIFY-THREAD "could not press Clear"
+    --press "Clear" || notify_fail G-NOTIFY-THREAD "could not press Clear"
 showing "$ARTIFACTS/a11y-thread-cleared.json" "No Notifications" ||
-    fail G-NOTIFY-THREAD "Clear did not empty the list"
+    notify_fail G-NOTIFY-THREAD "Clear did not empty the list"
 pass G-NOTIFY-THREAD "a conversation groups apart from its app's others, with its count, and expands on press"
 xdotool key Escape
 # The next click belongs to the panel, after the calendar's popup grab
