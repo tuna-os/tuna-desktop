@@ -3,7 +3,8 @@
 //! Maximize or Restore, Move, Resize, Always on Top, Always on Visible
 //! Workspace, Move to Workspace Left/Right (not for a window on every
 //! workspace), Close; and Float Above Mosaic while Tuna's Mosaic layout
-//! arranges the window. Drawn as GNOME's popup
+//! arranges the window, and Hide from Screen Sharing with
+//! `org.tuna.shell.privacy capture-exclusion` on. Drawn as GNOME's popup
 //! menu 7px under the click, first item focused. It opens with
 //! BoxPointer's fade alone (`menu.open({fadeOnly: true})`,
 //! `windowMenu.js:239`) and closes with its full close (fade, 6px rise,
@@ -37,7 +38,12 @@ pub struct Row {
     pub item: Option<Item>,
     pub sensitive: bool,
     pub checked: bool,
+    /// An icon after the label, for a state worth more than a check mark.
+    pub icon: Option<&'static str>,
 }
+
+/// The cue on a window that is left out of captures.
+const HIDDEN_FROM_CAPTURE_ICON: &str = "view-conceal-symbolic";
 
 /// GNOME's rows for this window (`None` item: a separator).
 pub fn rows(req: &WindowMenuRequest) -> Vec<Row> {
@@ -46,9 +52,16 @@ pub fn rows(req: &WindowMenuRequest) -> Vec<Row> {
         item: Some(item),
         sensitive,
         checked,
+        icon: None,
     };
     let mut rows = vec![
-        row("Take Screenshot", Item::Screenshot, true, false),
+        // A window left out of captures has no screenshot to take.
+        row(
+            "Take Screenshot",
+            Item::Screenshot,
+            req.capture_excluded != Some(true),
+            false,
+        ),
         row("Hide", Item::Action(WindowAction::Minimize), true, false),
         row(
             if req.maximized { "Restore" } else { "Maximize" },
@@ -81,6 +94,18 @@ pub fn rows(req: &WindowMenuRequest) -> Vec<Row> {
             floated,
         ));
     }
+    // Tuna's capture exclusion (#1725); GNOME's own rows otherwise.
+    if let Some(excluded) = req.capture_excluded {
+        rows.push(Row {
+            icon: excluded.then_some(HIDDEN_FROM_CAPTURE_ICON),
+            ..row(
+                "Hide from Screen Sharing",
+                Item::Action(WindowAction::ToggleCaptureExclusion),
+                true,
+                excluded,
+            )
+        });
+    }
     // A window on every workspace has nowhere to move to.
     if req.workspace_left && !req.sticky {
         rows.push(row(
@@ -103,6 +128,7 @@ pub fn rows(req: &WindowMenuRequest) -> Vec<Row> {
         item: None,
         sensitive: false,
         checked: false,
+        icon: None,
     });
     rows.push(row("Close", Item::Close, true, false));
     rows
@@ -209,8 +235,19 @@ impl WindowMenu {
             let label = gtk::Label::new(Some(row.label));
             label.set_xalign(0.0);
             content.append(&label);
+            if let Some(icon) = row.icon {
+                let icon = gtk::Image::from_icon_name(icon);
+                icon.set_hexpand(true);
+                icon.set_halign(gtk::Align::End);
+                content.append(&icon);
+            }
             let button = gtk::Button::builder().child(&content).build();
             button.add_css_class("popup-menu-item");
+            if row.icon.is_some() {
+                button.update_property(&[gtk::accessible::Property::Description(
+                    "This window is left out of screen sharing and screenshots",
+                )]);
+            }
             // Rows without an action of ours stay visible but greyed.
             let sensitive = row.sensitive && row.item.is_some();
             button.set_sensitive(sensitive);
@@ -321,6 +358,7 @@ mod tests {
             workspace_right: true,
             mosaic_floated: None,
             mosaic_can_toggle: false,
+            capture_excluded: None,
         }
     }
 
@@ -349,6 +387,30 @@ mod tests {
             assert!(!held.sensitive);
             assert_eq!(held.checked, state);
         }
+    }
+
+    #[test]
+    fn hide_from_screen_sharing_shows_with_its_setting_and_marks_the_window() {
+        let menu = |capture_excluded| {
+            let rows = rows(&WindowMenuRequest {
+                capture_excluded,
+                ..req(false, false)
+            });
+            let action = Item::Action(WindowAction::ToggleCaptureExclusion);
+            let hide = rows.iter().find(|r| r.item == Some(action)).cloned();
+            (rows[0].sensitive, hide)
+        };
+        assert_eq!(menu(None), (true, None), "GNOME's menu without the setting");
+        let (screenshot, hide) = menu(Some(false));
+        let hide = hide.unwrap();
+        assert_eq!(hide.label, "Hide from Screen Sharing");
+        assert!(screenshot && hide.sensitive && !hide.checked);
+        assert_eq!(hide.icon, None);
+        let (screenshot, hide) = menu(Some(true));
+        let hide = hide.unwrap();
+        assert!(hide.sensitive && hide.checked);
+        assert_eq!(hide.icon, Some("view-conceal-symbolic"));
+        assert!(!screenshot, "there is no picture of it to take");
     }
 
     #[test]

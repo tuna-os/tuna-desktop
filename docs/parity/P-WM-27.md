@@ -21,7 +21,7 @@
 - cargo:layout_events_report_switching_and_moving_between_workspaces
 - cargo:layout_events_leave_out_workspaces_renumbered_by_compaction
 - cargo:layout_events_report_the_overview_and_leaving_scroll_mode
-- cargo:layout_events_are_sent_once_in_order_from_minor_100
+- cargo:layout_events_are_sent_once_in_order_from_minor_101
 - cargo:layout_event_follows_strip_layout_and_round_trips
 - cargo:what_changes_behind_the_lock_is_not_reported
 - cargo:a_step_advances_only_on_its_own_event

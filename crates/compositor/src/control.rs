@@ -890,13 +890,13 @@ impl<'a> Session<'a> {
         self.conn.write_frame(&Message::StripView { view })
     }
 
-    /// Send what the user just did in scroll mode. Peers older than 0.100
+    /// Send what the user just did in scroll mode. Peers older than 0.101
     /// cannot decode it and receive nothing.
     pub fn send_layout_event(
         &mut self,
         event: tuna_shell_control::LayoutEvent,
     ) -> Result<(), ControlError> {
-        if self.peer_minor < 100 {
+        if self.peer_minor < 101 {
             return Ok(());
         }
         self.conn.write_frame(&Message::LayoutEvent { event })
@@ -2835,7 +2835,7 @@ pub struct ControlHub {
     switcher_queue: Vec<SwitcherAction>,
     /// Outputs whose hidden dock a push revealed, not yet sent.
     dock_pressure_queue: Vec<String>,
-    /// What the user did in scroll mode (0.100) since the last poll.
+    /// What the user did in scroll mode (0.101) since the last poll.
     layout_event_queue: Vec<tuna_shell_control::LayoutEvent>,
     /// The connection whose switcher thumbnails are drawn. The shell
     /// clears them when its popup's fade ends; a shell that goes away

@@ -205,7 +205,7 @@ pub enum Handled {
     /// Where scroll mode's view is in the strip (0.93), for the top bar's
     /// position bar; `None` while there is no strip to show.
     StripView(Option<tuna_shell_control::StripView>),
-    /// The user did something in scroll mode (0.100), for its tour (#2015).
+    /// The user did something in scroll mode (0.101), for its tour (#2015).
     LayoutEvent(tuna_shell_control::LayoutEvent),
     /// An overview window drag started or ended (0.67): the dash fades.
     OverviewWindowDrag(bool),
@@ -1692,6 +1692,7 @@ impl ControlClient {
                 workspace_right,
                 mosaic_floated,
                 mosaic_can_toggle,
+                capture_excluded,
             } => Ok(Handled::WindowMenu(WindowMenuRequest {
                 window,
                 x,
@@ -1703,6 +1704,7 @@ impl ControlClient {
                 workspace_right,
                 mosaic_floated,
                 mosaic_can_toggle,
+                capture_excluded,
             })),
             Message::PointerOutput { name } => {
                 self.pointer_output = name;
@@ -2100,6 +2102,9 @@ pub struct WindowMenuRequest {
     pub mosaic_floated: Option<bool>,
     /// Whether it can be floated or tiled again as it is now.
     pub mosaic_can_toggle: bool,
+    /// Whether it is left out of screen casts and screenshots; `None`
+    /// while the setting is off (#1725).
+    pub capture_excluded: Option<bool>,
 }
 
 /// Where to show gnome-shell's close dialog: over the frame of a window

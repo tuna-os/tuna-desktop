@@ -267,8 +267,11 @@ before decoding.
   the active workspace's columns, left to right, with their windows, width and
   which one is focused, on every change; `None` outside scroll mode and while
   locked. `StripLayout::is_valid` bounds it (`MAX_STRIP_WINDOWS`) (#2014).
-- Layout event (0.100): `Message::LayoutEvent { event }` (compositor to shell,
-  peers >=100) says what the user just did in scroll mode, such as
+- Hide from Screen Sharing (0.100): appends `WorkspacePolicy::capture_exclusion`,
+  `WindowAction::ToggleCaptureExclusion` and `Message::WindowMenu`'s
+  `capture_excluded`, `None` while the setting is off (peers >=100, #1725).
+- Layout event (0.101): `Message::LayoutEvent { event }` (compositor to shell,
+  peers >=101) says what the user just did in scroll mode, such as
   `ColumnMoved` or `ViewMoved`, once per action, for the layout's tour. It
   names no window, and what happens while locked is not reported (#2015).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tests/portal-reference/journey-report.sh
+. "$ROOT/tests/portal-reference/journey-report.sh"
 if [ "$#" != 4 ] || [ "$1" != --candidate ] || [ "$3" != --out ]; then echo 'usage: tuna-portal-security --candidate DIR --out DIR' >&2; exit 2; fi
 candidate="$(realpath "$2")"
 out="$(realpath -m "$4")"
@@ -26,6 +28,13 @@ report_failure() {
             tail -n 20 "$log" | awk 1 >&2 || true
         done
 }
+# annotate_failure NAME OUTPUT_DIR STATUS: one error annotation with the reason
+# from the stage's newest journey log.
+annotate_failure() {
+    local log
+    log="$(find "$2" -maxdepth 1 -type f -name 'journey-*.log' -size +0 -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2-)"
+    printf '::error title=portal-security %s::%s\n' "$1" "$(journey_reason "$log" "$3")" >&2
+}
 # run_stage NAME OUTPUT_DIR IMAGE SCRIPT: stop at the first failing stage, with
 # its exit status and its name as the last line.
 run_stage() {
@@ -34,6 +43,7 @@ run_stage() {
     podman run --rm --network=none --security-opt label=disable --volume "$ROOT:/repo:ro" --volume "$candidate:/candidate:ro" --volume "$2:/out" "$3" "$4" || status=$?
     [ "$status" != 0 ] || return 0
     report_failure "$2" || true
+    annotate_failure "$1" "$2" "$status" || true
     echo "tuna-portal-security: stage $1 failed with status $status" >&2
     exit "$status"
 }
