@@ -5921,6 +5921,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-clouddrive"
+version = "0.1.0"
+dependencies = [
+ "blocking",
+ "futures-lite",
+ "rustix 1.1.6",
+ "sha2 0.11.3",
+ "tempfile",
+ "zbus",
+]
+
+[[package]]
 name = "tuna-compositor"
 version = "0.1.0"
 dependencies = [

@@ -658,6 +658,16 @@ class Selection(unittest.TestCase):
         # Control: the session target beside it still rotates journey.
         self.assertNotIn('journey', pr("share/systemd/user/tuna-session.target", run=1))
 
+    def test_clouddrive_runs_the_lane_that_proves_its_contract(self):
+        # #1977: G-CLOUDDRIVE-* run in desktop-proofs; nothing installs the
+        # library, so no other lane sees it.
+        for path in ("crates/clouddrive/src/drive.rs",
+                     "crates/clouddrive/tests/contract.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn('desktop-proofs', pr(path, run=run))
+                    self.assertNotIn('gtk-shell', pr(path, run=run))
+
     def test_accounts_portal_runs_the_lane_that_activates_it(self):
         # #1548: arch-package installs the package and starts the portal
         # from its activation file; no other lane runs it.

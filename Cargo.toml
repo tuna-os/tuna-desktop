@@ -6,6 +6,7 @@ members = [
     "crates/auth-prompt",
     "crates/background",
     "crates/backlight",
+    "crates/clouddrive",
     "crates/compositor",
     "crates/crash-agent",
     "crates/extension",

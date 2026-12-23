@@ -308,6 +308,8 @@ format. Architecture decisions are recorded there, not in other documents.
   the compositor's main loop. Accepted.
 - [0016](adr/0016-scroll-mode-vertical-workspaces.md) — scroll mode stacks
   workspaces vertically, as niri does. Proposed.
+- [0017](adr/0017-cloud-drive-service.md) — cloud drive D-Bus contract, with
+  the sync engine behind a trait. Accepted for the contract and mock slice.
 
 Design proposals, not yet decisions:
 
