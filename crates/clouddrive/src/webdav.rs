@@ -268,6 +268,16 @@ impl WebDav {
         user: &str,
         app_password: &str,
     ) -> Result<Self, InvalidAccount> {
+        let timeouts = (STALL_TIMEOUT, TRANSFER_TIMEOUT);
+        Self::with_timeouts(collection_url, user, app_password, timeouts)
+    }
+
+    fn with_timeouts(
+        collection_url: &str,
+        user: &str,
+        app_password: &str,
+        (stall, transfer): (Duration, Duration),
+    ) -> Result<Self, InvalidAccount> {
         let url = Url::parse(collection_url)
             .map_err(|_| InvalidAccount("the server address is not valid"))?;
         let loopback = match url.host() {
@@ -312,12 +322,12 @@ impl WebDav {
             .accept_encoding("identity")
             .timeout_resolve(Some(CONNECT_TIMEOUT))
             .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_per_read(Some(STALL_TIMEOUT))
-            .timeout_per_write(Some(STALL_TIMEOUT))
-            .timeout_send_request(Some(STALL_TIMEOUT))
-            .timeout_recv_response(Some(STALL_TIMEOUT))
-            .timeout_send_body(Some(TRANSFER_TIMEOUT))
-            .timeout_recv_body(Some(TRANSFER_TIMEOUT))
+            .timeout_per_read(Some(stall))
+            .timeout_per_write(Some(stall))
+            .timeout_send_request(Some(stall))
+            .timeout_recv_response(Some(stall))
+            .timeout_send_body(Some(transfer))
+            .timeout_recv_body(Some(transfer))
             .tls_config(tls)
             .user_agent(concat!("tuna-clouddrive/", env!("CARGO_PKG_VERSION")));
         if plain {
@@ -598,6 +608,102 @@ impl Engine for WebDav {
             404 => Err(EngineError::NotFound),
             412 => Err(EngineError::RevisionMismatch),
             _ => Err(refusal("DELETE", &response)),
+        }
+    }
+}
+
+/// The other tests are in `tests/webdav.rs`; these need short timeouts.
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::mpsc;
+
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(60);
+    const SHORT: Duration = Duration::from_millis(300);
+
+    /// Runs `call` on an engine whose server sends `answer` and then a byte
+    /// each `pause`, and reads nothing after the first part of the request.
+    /// Fails if the call does not end long before [`LONG`].
+    fn against_a_slow_server(
+        answer: &'static str,
+        pause: Duration,
+        timeouts: (Duration, Duration),
+        call: impl FnOnce(&WebDav) -> Result<(), EngineError> + Send + 'static,
+    ) -> Result<(), EngineError> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let url = format!("http://{}/dav", listener.local_addr().unwrap());
+        // Ends with the test process, or when the client hangs up.
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(answer.as_bytes());
+            loop {
+                std::thread::sleep(pause);
+                if stream.write_all(b"x").is_err() {
+                    return;
+                }
+            }
+        });
+        let (done, result) = mpsc::channel();
+        std::thread::spawn(move || {
+            let engine = WebDav::with_timeouts(&url, "alice", "secret", timeouts).unwrap();
+            let _ = done.send(call(&engine));
+        });
+        result
+            .recv_timeout(LONG / 4)
+            .expect("the call is given up in time")
+    }
+
+    #[test]
+    fn a_webdav_server_that_stalls_is_given_up_as_offline() {
+        const BODY: &str = "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 1000\r\n\r\nabc";
+        let list = |engine: &WebDav| engine.list("").map(drop);
+        let fetch = |engine: &WebDav| engine.fetch("a.txt", &mut Vec::new()).map(drop);
+        let upload = |engine: &WebDav| {
+            // More than the connection's buffers hold.
+            let size = 64 * 1024 * 1024;
+            let revision = Revision::new("\"v1\"");
+            engine
+                .upload("a.txt", &mut io::repeat(b'x'), size, Some(&revision))
+                .map(drop)
+        };
+        // Then the content is sent, and nobody reads it.
+        const GO_ON: &str = "HTTP/1.1 100 Continue\r\n\r\n";
+        const HEADERS: &str = "HTTP/1.1 200 OK\r\nX-Long: ";
+        let stall = (SHORT, LONG);
+        let transfer = (LONG, SHORT);
+        let often = SHORT / 10;
+        let results = [
+            ("no answer", against_a_slow_server("", LONG, stall, list)),
+            (
+                "half a body",
+                against_a_slow_server(BODY, LONG, stall, fetch),
+            ),
+            (
+                "an upload",
+                against_a_slow_server(GO_ON, LONG, stall, upload),
+            ),
+            // Never silent, but these would take far too long.
+            (
+                "slow headers",
+                against_a_slow_server(HEADERS, often, stall, list),
+            ),
+            (
+                "a slow body",
+                against_a_slow_server(BODY, often, transfer, fetch),
+            ),
+            (
+                "a slow upload",
+                against_a_slow_server(GO_ON, LONG, transfer, upload),
+            ),
+        ];
+        for (case, result) in results {
+            assert!(
+                matches!(result, Err(EngineError::Offline)),
+                "{case}: {result:?}"
+            );
         }
     }
 }

@@ -27,6 +27,7 @@ struct Remote {
     failure: Option<String>,
     during_fetch: Option<Hook>,
     during_revision: Option<Hook>,
+    during_upload: Option<Hook>,
     before_upload: Option<Hook>,
 }
 
@@ -109,6 +110,11 @@ impl MockRemote {
     /// Runs once while the next revision query is in progress.
     pub fn during_next_revision(&self, hook: impl FnOnce() + Send + 'static) {
         self.lock().during_revision = Some(Box::new(hook));
+    }
+
+    /// Runs once as the next upload starts, before any of its content is read.
+    pub fn during_next_upload(&self, hook: impl FnOnce() + Send + 'static) {
+        self.lock().during_upload = Some(Box::new(hook));
     }
 
     /// Runs once as the next upload arrives, before its revision check.
@@ -200,6 +206,10 @@ impl Engine for MockRemote {
         size: u64,
         replaces: Option<&Revision>,
     ) -> Result<Revision, EngineError> {
+        let hook = self.lock().during_upload.take();
+        if let Some(hook) = hook {
+            hook();
+        }
         let mut bytes = Vec::new();
         content
             .read_to_end(&mut bytes)

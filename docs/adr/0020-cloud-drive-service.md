@@ -182,12 +182,13 @@ external program. It has been tested only against the small server in
 - *Downloads.* Nothing is written before an answer with a strong ETag. One that
   ends early is an error, and so is one that announces no length and is not
   chunked, since a lost connection would look like its end.
-- *Uploads.* `PUT` with the exact size and always a condition. The folders of a
-  new file are looked up and created first, as its content can be read only once.
-  If the answer has no strong ETag, the upload counts as failed. The engine does
-  not ask for the ETag afterwards: it could be another writer's version, which a
-  later upload would replace. The next sync finds the same content on both sides
-  and records it.
+- *Uploads.* `PUT` with the exact size and always a condition. A file that grows
+  meanwhile is sent as it was and stays unsynced; one that shrinks fails. The
+  folders of a new file are looked up and created first, as its content can be
+  read only once. If the answer has no strong ETag, the upload counts as failed.
+  The engine does not ask for the ETag afterwards: it could be another writer's
+  version, which a later upload would replace. The next sync finds the same
+  content on both sides and records it.
 - *Errors.* Only a 404 for the item means that it does not exist, as the core
   then removes an unchanged local copy. Connection, name lookup and timeout
   failures and 502, 503 and 504 are offline. TLS failures and all other statuses
@@ -337,5 +338,5 @@ For the service itself:
   ledger row [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
 - `crates/clouddrive/tests/webdav.rs`: the WebDAV engine under a drive, against
   the test server.
-- Open: a real Nextcloud, OneDrive and Google Drive, accounts, Files integration, notifications and the
-  Flatpak portal journey.
+- Open: a real Nextcloud, OneDrive and Google Drive, accounts, Files
+  integration, notifications and the Flatpak portal journey.

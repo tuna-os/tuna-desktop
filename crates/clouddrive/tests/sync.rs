@@ -4,7 +4,7 @@ mod support;
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
@@ -321,6 +321,68 @@ fn a_remote_change_during_an_upload_becomes_a_conflict() {
     assert_eq!(f.remote.read("a.txt").unwrap(), "theirs");
     assert_eq!(f.read("a.txt"), "theirs");
     assert_eq!(f.read("a (conflicted copy).txt"), "mine");
+}
+
+#[test]
+fn a_file_that_grows_during_its_upload_is_sent_as_it_was_and_stays_unsynced() {
+    for remote in [&[("a.txt", "one")][..], &[]] {
+        let f = Fixture::new(remote);
+        if !remote.is_empty() {
+            f.pin("a.txt").unwrap();
+        }
+        f.write("a.txt", "mine");
+        let file = f.local("a.txt");
+        f.remote.during_next_upload(move || {
+            let mut file = fs::File::options().append(true).open(file).unwrap();
+            file.write_all(b" and more").unwrap();
+        });
+        f.sync();
+        assert_eq!(f.remote.read("a.txt").unwrap(), "mine");
+        assert_eq!(f.read("a.txt"), "mine and more");
+        assert_eq!(f.state("a.txt"), ItemState::Syncing);
+        assert!(matches!(f.free("a.txt"), Err(DriveError::Unsynced)));
+
+        // What was sent is known as the base: the rest is an ordinary edit.
+        f.sync();
+        assert_eq!(f.remote.read("a.txt").unwrap(), "mine and more");
+        assert_eq!(f.state("a.txt"), ItemState::Synced);
+        assert_eq!(f.names(), ["a.txt"]);
+    }
+}
+
+#[test]
+fn a_file_that_shrinks_during_its_upload_fails_and_is_kept() {
+    for remote in [&[("a.txt", "one")][..], &[]] {
+        let f = Fixture::new(remote);
+        if !remote.is_empty() {
+            f.pin("a.txt").unwrap();
+        }
+        f.write("a.txt", "mine and more");
+        let file = f.local("a.txt");
+        // In place, so the open file is the one that shrinks.
+        f.remote
+            .during_next_upload(move || fs::write(file, "mine").unwrap());
+        let report = f.drive.sync(&|event| f.record(event)).unwrap();
+        assert!(
+            matches!(
+                &report.failed[..],
+                [(path, DriveError::Local(error))]
+                    if path == "a.txt" && error.kind() == ErrorKind::UnexpectedEof
+            ),
+            "{:?}",
+            report.failed
+        );
+        let before = remote.first().map(|(_, content)| (*content).to_owned());
+        assert_eq!(f.remote.read("a.txt"), before);
+        assert_eq!(f.read("a.txt"), "mine");
+        assert_eq!(f.state("a.txt"), ItemState::Error);
+
+        // Nothing was recorded, so the next sync sends it without a conflict.
+        f.sync();
+        assert_eq!(f.remote.read("a.txt").unwrap(), "mine");
+        assert_eq!(f.state("a.txt"), ItemState::Synced);
+        assert_eq!(f.names(), ["a.txt"]);
+    }
 }
 
 #[test]

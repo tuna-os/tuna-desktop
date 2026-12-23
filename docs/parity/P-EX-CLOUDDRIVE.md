@@ -92,6 +92,16 @@
 - cargo:an_unsafe_webdav_account_is_refused
 - cargo:a_webdav_web_address_needs_a_nextcloud_file_id
 - cargo:exactly_the_given_size_is_read
+- cargo:a_file_that_grows_during_its_upload_is_sent_as_it_was_and_stays_unsynced
+- cargo:a_file_that_shrinks_during_its_upload_fails_and_is_kept
+- cargo:a_local_failure_is_not_blamed_on_the_webdav_server
+- cargo:an_encoded_webdav_download_is_refused
+- cargo:the_folders_of_a_new_webdav_file_are_created_safely
+- cargo:a_webdav_file_that_is_deleted_or_changed_meanwhile_is_told_apart
+- cargo:a_webdav_answer_about_another_item_is_refused
+- cargo:a_path_outside_the_webdav_collection_is_never_requested
+- cargo:a_proxy_never_sees_a_loopback_webdav_account
+- cargo:a_webdav_server_that_stalls_is_given_up_as_offline
 
 **Evidence:**
 

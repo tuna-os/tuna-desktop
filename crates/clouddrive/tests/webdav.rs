@@ -530,6 +530,197 @@ fn a_webdav_upload_sends_exactly_the_given_size() {
     assert!(matches!(early, Err(EngineError::Other(_))), "{early:?}");
 }
 
+/// Fails each read and write.
+struct Broken;
+
+impl io::Read for Broken {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+impl io::Write for Broken {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::StorageFull.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Is interrupted by a signal before each read.
+struct Interrupted<'a>(&'a [u8], bool);
+
+impl io::Read for Interrupted<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.1 = !self.1;
+        match self.1 {
+            true => Err(io::ErrorKind::Interrupted.into()),
+            false => self.0.read(buffer),
+        }
+    }
+}
+
+#[test]
+fn a_local_failure_is_not_blamed_on_the_webdav_server() {
+    let server = DavServer::with(&[("a.txt", "one")]);
+    let engine = server.engine();
+    let kind = |result: Result<Revision, EngineError>| match result {
+        Err(EngineError::Local(error)) => error.kind(),
+        result => panic!("{result:?}"),
+    };
+    let full = engine.fetch("a.txt", &mut Broken);
+    assert_eq!(kind(full), io::ErrorKind::StorageFull);
+    let unreadable = engine.upload("b.txt", &mut Broken, 3, None);
+    assert_eq!(kind(unreadable), io::ErrorKind::PermissionDenied);
+    assert_eq!(server.paths(), ["a.txt"]);
+
+    engine
+        .upload("b.txt", &mut Interrupted(b"two", false), 3, None)
+        .unwrap();
+    assert_eq!(server.read("b.txt").unwrap(), "two");
+}
+
+#[test]
+fn an_encoded_webdav_download_is_refused() {
+    let server = DavServer::with(&[("a.txt", "one")]);
+    let headers = "ETag: \"v1\"\r\nContent-Encoding: gzip\r\n";
+    server.answer(move |r| (r.method == "GET").then(|| respond("200 OK", headers, "packed")));
+    let mut content = Vec::new();
+    let result = server.engine().fetch("a.txt", &mut content);
+    assert!(matches!(result, Err(EngineError::Other(_))), "{result:?}");
+    assert_eq!(content, b"");
+}
+
+#[test]
+fn the_folders_of_a_new_webdav_file_are_created_safely() {
+    // Another device creates the folder first.
+    let server = DavServer::with(&[("file", "one")]);
+    let engine = server.engine();
+    server.write_before_next("MKCOL", "new/b.txt", "theirs");
+    upload(&engine, "new/a.txt", "mine", None).unwrap();
+    assert_eq!(server.paths(), ["file", "new/a.txt", "new/b.txt"]);
+
+    // A file is in the way, or the folder is refused: nothing is sent.
+    let sent = server.requests().len();
+    for path in ["file/a.txt", "file/deep/a.txt"] {
+        let result = upload(&engine, path, "mine", None);
+        assert!(
+            matches!(result, Err(EngineError::Other(_))),
+            "{path}: {result:?}"
+        );
+    }
+    server.answer(|r| (r.method == "MKCOL").then(|| status("403 Forbidden")));
+    let refused = upload(&engine, "other/a.txt", "mine", None);
+    assert!(matches!(refused, Err(EngineError::Other(_))), "{refused:?}");
+    let requests = server.requests().split_off(sent);
+    assert!(
+        !requests.iter().any(|line| line.starts_with("PUT")),
+        "{requests:?}"
+    );
+    assert_eq!(server.read("file").unwrap(), "one");
+}
+
+#[test]
+fn a_webdav_file_that_is_deleted_or_changed_meanwhile_is_told_apart() {
+    let server = DavServer::with(&[("a.txt", "one")]);
+    let engine = server.engine();
+    let revision = engine.revision("a.txt").unwrap();
+    // Some servers answer so when `If-Match` names a file that is gone. As a
+    // mismatch, it makes the core look again.
+    server.answer(|r| (r.method == "PUT").then(|| status("404 Not Found")));
+    let gone = upload(&engine, "a.txt", "mine", Some(&revision));
+    assert!(
+        matches!(gone, Err(EngineError::RevisionMismatch)),
+        "{gone:?}"
+    );
+    // For a new file it is the folder that is gone.
+    let no_folder = upload(&engine, "b.txt", "mine", None);
+    assert!(
+        matches!(no_folder, Err(EngineError::Other(_))),
+        "{no_folder:?}"
+    );
+
+    server.answer(|r| (r.method == "DELETE").then(|| status("404 Not Found")));
+    let gone = engine.delete("a.txt", &revision);
+    assert!(matches!(gone, Err(EngineError::NotFound)), "{gone:?}");
+    server.write_before_next("DELETE", "a.txt", "theirs");
+    let changed = engine.delete("a.txt", &revision);
+    assert!(
+        matches!(changed, Err(EngineError::RevisionMismatch)),
+        "{changed:?}"
+    );
+    assert_eq!(server.read("a.txt").unwrap(), "theirs");
+}
+
+#[test]
+fn a_webdav_answer_about_another_item_is_refused() {
+    let server = DavServer::with(&[("a.txt", "one")]);
+    let engine = server.engine();
+    let a = file_entry(&format!("{COLLECTION}/a.txt"));
+    let b = file_entry(&format!("{COLLECTION}/b.txt"));
+    for entries in [b.clone(), format!("{b}{a}"), String::new()] {
+        let answer = multistatus(&entries);
+        server.answer(move |_| Some(answer.clone()));
+        let result = engine.revision("a.txt");
+        assert!(matches!(result, Err(EngineError::Other(_))), "{result:?}");
+    }
+}
+
+#[test]
+fn a_path_outside_the_webdav_collection_is_never_requested() {
+    let server = DavServer::with(&[("a.txt", "one")]);
+    let engine = server.engine();
+    let revision = Revision::new("\"v1\"");
+    for path in ["..", "../a.txt", "x/../../a.txt", "./a.txt", "x//a.txt"] {
+        for result in [
+            engine.list(path).map(drop),
+            engine.revision(path).map(drop),
+            engine.fetch(path, &mut Vec::new()).map(drop),
+            upload(&engine, path, "mine", Some(&revision)).map(drop),
+            upload(&engine, path, "mine", None).map(drop),
+            engine.delete(path, &revision),
+            engine.web_url(path).map(drop),
+        ] {
+            assert!(
+                matches!(result, Err(EngineError::Other(_))),
+                "{path}: {result:?}"
+            );
+        }
+    }
+    assert_eq!(server.requests(), [""; 0]);
+}
+
+/// The proxy is read from the environment, so this runs one of the other tests
+/// again, in a process where it is set.
+#[test]
+fn a_proxy_never_sees_a_loopback_webdav_account() {
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", proxy.local_addr().unwrap());
+    let visits = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&visits);
+    std::thread::spawn(move || {
+        // Hangs up at once, so that a use of the proxy fails the test quickly.
+        for _visit in proxy.incoming() {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_webdav_drive_lists_downloads_and_uploads"])
+        .env("ALL_PROXY", address)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && text.contains("1 passed"),
+        "{text}"
+    );
+    assert_eq!(visits.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn an_unsafe_webdav_account_is_refused() {
     let new = |url: &str| WebDav::new(url, USER, PASSWORD);
@@ -574,7 +765,7 @@ fn a_webdav_web_address_needs_a_nextcloud_file_id() {
     let origin = server.url().replace(COLLECTION, "");
     let expected = format!("{origin}/cloud/index.php/f/4711");
     assert_eq!(engine.web_url("a.txt").unwrap(), Some(expected));
-    for id in ["", "12/../../x", "-1", "١"] {
+    for id in ["", " ", "12/../../x", "-1", "١"] {
         server.set_file_id(id);
         assert_eq!(engine.web_url("a.txt").unwrap(), None, "{id}");
     }
