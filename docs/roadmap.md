@@ -56,6 +56,12 @@ Screen-reader speech, physical GPU/VT/suspend behavior and completed 24-hour end
 
 Public extension APIs remain optional later work, outside the initial core release unless scope changes through the recorded decision process. In-process shell extensions, an unbounded plugin authority model and unsupported platform claims are outside this roadmap. No shipped feature deprecation is scheduled; protocol version changes must preserve the documented compatibility contract or explicitly reject incompatible peers.
 
+### Settings / Control Center
+
+Through v1, Tuna Desktop keeps stock GNOME Control Center 51 with the small `patches/gnome-control-center/` queue in [tuna-os/ohio](https://github.com/tuna-os/ohio). There is no fork or clean-room Settings app before v1 ([#1765](https://github.com/tuna-os/tuna-desktop/issues/1765)). Tuna's own settings live beside it: [#1573](https://github.com/tuna-os/tuna-desktop/issues/1573) tracks the GUI for `org.tuna.shell.*` tweaks, and [tuna-system](https://github.com/tuna-os/tuna-system) handles OS management.
+
+Revisit this after v1 with an ADR, or earlier if GNOME 52 or later breaks compatibility or the Ohio patch queue grows past a handful of patches.
+
 ### Where contributors can help
 
 Useful contributions include reproducible GNOME 51 comparisons, accessibility and language journeys, hardware support reports with exact kernel/GPU/driver/topology, protocol and service failure regressions, comparable performance traces, and packaging/recovery verification. Start from an open [roadmap issue](https://github.com/users/hanthor/projects/4) and identify the acceptance evidence your change supplies.
