@@ -146,8 +146,24 @@ class Selection(unittest.TestCase):
     def test_the_copr_spec_runs_the_fedora_package_lane(self):
         # #1365: the spec is built into an RPM only by fedora-package.
         for run in range(len(m.ROTATION)):
-            self.assertEqual(pr("packaging/copr/tuna-desktop.spec", run=run), ["fedora-package"])
+            for path in ("packaging/copr/tuna-desktop.spec", ".copr/Makefile", "scripts/tuna-copr-srpm"):
+                self.assertEqual(pr(path, run=run), ["fedora-package"], path)
         self.assertNotIn("fedora-package", m.ROTATION)
+
+    def test_the_fedora_package_job_builds_as_copr_does(self):
+        # COPR runs .copr/Makefile's srpm target, then rebuilds the SRPM with
+        # no define: the version must be in the spec the SRPM carries.
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("\n  fedora-package:\n", 1)[1].split("\n  aur-package:\n", 1)[0]
+        self.assertIn("make -f .copr/Makefile srpm ", job)
+        self.assertIn("rpmbuild --rebuild ", job)
+        for bypass in ("rpmbuild -b", "--define", "tuna_semver"):
+            self.assertNotIn(bypass, job)
+        # A stamp equal to the spec's fallback would not show a lost one.
+        stamp = re.search(r"^ +semver=(\S+)$", job, re.MULTILINE)[1]
+        self.assertNotIn(stamp, (ROOT / "packaging/copr/tuna-desktop.spec").read_text())
+        # The source RPM lies beside the package: dnf must not install it.
+        self.assertIn("dnf -y install fedora-rpms/tuna-desktop-[0-9]*.x86_64.rpm", job)
 
     def test_the_fedora_package_job_proves_the_installed_rpm(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
