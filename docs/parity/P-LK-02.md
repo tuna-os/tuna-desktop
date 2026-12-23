@@ -34,6 +34,7 @@
 - proof:G-LOCK-AUTH-CHOICE-LIST
 - cargo:the_locks_channel_enables_custom_json_only_with_the_setting
 - proof:G-LOCK-AUTH-WEB-LOGIN
+- cargo:actual_gtk_web_login_dialog_fits_small_outputs
 - cargo:a_web_login_unlocks_only_once_it_was_approved
 - cargo:a_cancelled_expired_or_stale_web_login_stays_locked
 - cargo:an_unavailable_web_login_leaves_the_password_alone
