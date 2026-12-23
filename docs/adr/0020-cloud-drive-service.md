@@ -34,7 +34,8 @@ talks to a storage service sits behind a Rust trait and can be replaced.
   name, the local one `name (conflicted copy).ext`, with a number if that name
   is taken. If a file is saved twice while its local content is being dropped,
   the later save has the original name and the earlier one is the copy. Every
-  conflict copy is signalled and uploaded by the next sync.
+  conflict copy is signalled and uploaded by the next sync, unless it is held
+  (below).
 - Disabling an account must never discard unsynced local changes without
   asking. The slice that adds accounts must implement this.
 - Remote names are untrusted. Absolute paths, `..`, empty components and NUL
@@ -106,9 +107,18 @@ are in the folder. They may be another account's, and a scan would upload all of
 them to this one. So a drive opened over a folder that is not empty, with no
 store or a rejected one, holds new local files.
 
-- While they are held, files with a record and files the remote lists sync as
-  usual. The others are not uploaded; `SyncReport::held` lists them. An explicit
-  `Pin` of one still uploads it.
+- A local file is of known origin once it was synced with this remote, or if it
+  is a conflict copy of such a file. Those sync as usual, and so do
+  placeholders.
+- Any other local file is held. If the remote has the same content at its path,
+  it is recorded as synced. Otherwise nothing is uploaded, replaced or renamed,
+  and `SyncReport::held` lists it. This includes a file the remote has with
+  other content: a conflict copy of it would be uploaded by the next sync.
+- `Pin` of a held file fails with `Failed` and uploads nothing, so the hold
+  cannot be passed one file at a time over D-Bus.
+- A file saved at a placeholder's path during its download becomes a conflict
+  copy, which is held too.
+- To compare a held file, each sync downloads the remote one without storing it.
 - `Drive::accept_local_files` lifts the hold, once that is saved. The service
   must ask the user first; how is left to the slice that adds accounts.
 - A drive that starts with an empty folder holds nothing. If the core cannot
@@ -119,9 +129,9 @@ one JSON file. The caller chooses the file, and an identity for the account
 and remote that is not a secret.
 
 - The file holds a format version (now 2), the identity, the drive's root,
-  whether local files are held and, for each path, the pin and the base: the revision and SHA-256 digest both sides
-  last agreed on. A conflict copy not uploaded yet is listed without a base.
-  Credentials and error texts are never stored.
+  whether local files are held and, for each path, the pin and the base: the
+  revision and SHA-256 digest both sides last agreed on. A conflict copy not uploaded
+  yet is listed without a base. Credentials and error texts are never stored.
 - The file must be outside the drive, with symlinks in its folder resolved.
   It has mode 0600 and is replaced in one rename, with the file and its folder
   synced to disk.

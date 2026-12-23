@@ -589,3 +589,121 @@ fn a_failed_save_leaves_local_files_held() {
     f.sync();
     assert_eq!(f.remote.paths(), ["a.txt"]);
 }
+
+/// A restarted drive that lost its store, so that it holds `files`.
+fn held(remote: &[(&str, &str)], files: &[(&str, &str)]) -> Fixture {
+    let mut f = Fixture::new(remote);
+    for (path, content) in files {
+        f.write(path, content);
+    }
+    f.stop();
+    fs::remove_file(f.store()).unwrap();
+    f.start();
+    assert!(f.drive().local_files_held());
+    f
+}
+
+/// Syncs twice, then twice more after a restart. Each time exactly `held` is
+/// held, nothing fails and the remote has only `remote`.
+fn assert_held(f: &mut Fixture, held: &[&str], remote: &[&str]) {
+    for sync in 0..4 {
+        if sync == 2 {
+            f.restart();
+        }
+        let report = f.drive().sync(&|_| {}).unwrap();
+        assert_eq!(report.held, held, "sync {sync}");
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(f.remote.paths(), remote, "sync {sync}");
+    }
+}
+
+#[test]
+fn a_held_file_that_differs_from_the_remote_one_is_left_alone() {
+    let mut f = held(
+        &[("a.txt", "theirs"), ("same.txt", "same")],
+        &[("a.txt", "mine"), ("same.txt", "same"), ("z.txt", "mine")],
+    );
+    assert_held(&mut f, &["a.txt", "z.txt"], &["a.txt", "same.txt"]);
+    assert_eq!(f.names(), ["a.txt", "same.txt", "z.txt"]);
+    assert_eq!(f.read("a.txt"), "mine");
+    assert_eq!(f.remote.read("a.txt").unwrap(), "theirs");
+    assert_eq!(f.state("a.txt"), ItemState::Syncing);
+    assert_eq!(f.state("same.txt"), ItemState::Synced);
+
+    // Once accepted, an ordinary conflict.
+    f.drive().accept_local_files().unwrap();
+    f.sync();
+    f.sync();
+    assert_eq!(f.read("a.txt"), "theirs");
+    assert_eq!(f.remote.read("a.txt").unwrap(), "theirs");
+    assert_eq!(f.remote.read(COPY).unwrap(), "mine");
+}
+
+#[test]
+fn a_held_file_is_not_uploaded_when_the_remote_one_is_deleted() {
+    // Deleted between two listings, or after the listing of the same sync.
+    for during_sync in [false, true] {
+        let mut f = held(&[("a.txt", "theirs")], &[("a.txt", "mine")]);
+        if during_sync {
+            let remote = f.remote.clone();
+            f.remote
+                .during_next_revision(move || remote.remove("a.txt"));
+        } else {
+            f.drive().refresh(&|_| {}).unwrap();
+            f.remote.remove("a.txt");
+        }
+        assert_held(&mut f, &["a.txt"], &[]);
+        assert_eq!(f.read("a.txt"), "mine");
+    }
+}
+
+#[test]
+fn a_held_file_cannot_be_pinned_until_accepted() {
+    let mut f = held(
+        &[("a.txt", "theirs"), ("same.txt", "same"), ("far.txt", "x")],
+        &[("a.txt", "mine"), ("same.txt", "same"), ("z.txt", "mine")],
+    );
+    for path in ["a.txt", "z.txt"] {
+        assert!(matches!(f.pin(path), Err(DriveError::Held)), "{path}");
+    }
+    // Nothing of unknown origin would be uploaded for these.
+    f.pin("same.txt").unwrap();
+    f.pin("far.txt").unwrap();
+    let remote = ["a.txt", "far.txt", "same.txt"];
+    assert_held(&mut f, &["a.txt", "z.txt"], &remote);
+    assert_eq!(f.names(), ["a.txt", "far.txt", "same.txt", "z.txt"]);
+    assert_eq!(f.read("a.txt"), "mine");
+
+    f.drive().accept_local_files().unwrap();
+    f.pin("z.txt").unwrap();
+    assert_eq!(f.remote.read("z.txt").unwrap(), "mine");
+}
+
+#[test]
+fn a_file_saved_during_a_download_is_held_too() {
+    let mut f = held(&[("a.txt", "theirs")], &[("z.txt", "mine")]);
+    let file = f.local("a.txt");
+    f.remote
+        .during_next_fetch(move || fs::write(file, "mine").unwrap());
+    f.pin("a.txt").unwrap();
+    assert_eq!(f.read("a.txt"), "theirs");
+    assert_eq!(f.read(COPY), "mine");
+    assert_held(&mut f, &[COPY, "z.txt"], &["a.txt"]);
+}
+
+/// The hold is for files of unknown origin, not for changes to synced ones.
+#[test]
+fn a_synced_file_still_syncs_and_conflicts_while_others_are_held() {
+    let mut f = held(&[("a.txt", "one"), ("b.txt", "one")], &[("z.txt", "mine")]);
+    f.pin("a.txt").unwrap();
+    f.pin("b.txt").unwrap();
+    f.write("a.txt", "mine");
+    f.remote.write("a.txt", "theirs");
+    f.write("b.txt", "edited");
+    assert_eq!(f.drive().sync(&|_| {}).unwrap().held, ["z.txt"]);
+    assert_eq!(f.remote.read("b.txt").unwrap(), "edited");
+    // The copy is known to be this account's, also after a restart.
+    f.restart();
+    assert_held(&mut f, &["z.txt"], &[COPY, "a.txt", "b.txt"]);
+    assert_eq!(f.remote.read(COPY).unwrap(), "mine");
+}
