@@ -7,10 +7,10 @@ default. It also starts two PulseAudio clients that play a tone at different
 levels. `scripts/lib/tuna-stock-sound-proof.py` then drives the panel.
 
 Every change under test is a real key event: Tab reaches the named control, and
-Return, the arrow keys and Return pick a device, or arrow keys move the Balance
-slider, the System Sounds or an application's slider, the alert list or the shell's
+Return, the arrow keys and Return pick a device, or arrow keys move the Balance,
+Fade or Subwoofer slider, the System Sounds or an application's slider, the alert list or the shell's
 volume slider. `wpctl` only sets
-the baseline, `pw-dump` only reads results, and `pw-cli` creates the devices and
+the baselines, `pw-dump` only reads results, and `pw-cli` creates the devices and
 removes one. The journey checks:
 
 - **Negative control:** opening and closing the panel changes no default and no
@@ -61,12 +61,21 @@ removes one. The journey checks:
 - **Unavailable device:** the selected sink's node is destroyed with Settings open.
   The default, Settings and the shell slider move to the remaining sink, and
   Settings and the shell keep their processes.
+- **Fade and subwoofer:** last, `pw-cli` adds a null sink with the channels FL, FR,
+  FC, LFE, RL and RR, all at one level, while the stereo sink is the configured
+  default. As a negative control, the panel shows Balance but neither Fade nor
+  Subwoofer for the stereo sink. Return and the arrow keys then choose the new sink,
+  and both sliders show; as a second control, opening the panel and leaving it alone
+  changes nothing. Moving Fade left of its centre lowers only FL, FR and FC, the shell
+  slider stays at the loudest channel, and the centre restores the levels. Moving
+  Subwoofer lowers only LFE. Channels are read by name from the node's own channel
+  map, again after a second, and the other devices and both defaults never change.
 
 The artifact directory `stock-sound` keeps the PipeWire readings, accessibility
 trees and a screenshot per case. For each alert case it also keeps the setting
 with the theme files, and the bell count with the themes asked for. A pass writes
-`V-STOCK-SOUND-MIXER`, `V-STOCK-SOUND-BALANCE`, `V-STOCK-SOUND-ALERT-VOLUME` and
-`V-STOCK-SOUND-ALERT` to `assertions.txt`.
+`V-STOCK-SOUND-MIXER`, `V-STOCK-SOUND-BALANCE`, `V-STOCK-SOUND-ALERT-VOLUME`,
+`V-STOCK-SOUND-ALERT` and `V-STOCK-SOUND-SURROUND` to `assertions.txt`.
 
 A bell is one `gdk_display_beep` from a GTK client without a window, which reaches
 the compositor as xdg-system-bell. The desktop's `canberra-gtk-play` is a wrapper
@@ -76,4 +85,4 @@ level of the stream the real player opens.
 
 These are null devices in a container and a nested session, not real hardware:
 they have no device route, so the shell's route write has unit tests only.
-Device profiles (#1733) and fade and subwoofer (#2365) are not driven here.
+Device profiles (#1733) are not driven here.

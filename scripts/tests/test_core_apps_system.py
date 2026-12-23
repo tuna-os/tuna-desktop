@@ -926,6 +926,123 @@ class DisksControls(unittest.TestCase):
         self.assertEqual((state["typed"], state["text"], state["clicks"]), ([], "tcsel", 2))
 
 
+class SearchBarReopenControls(unittest.TestCase):
+    """Run 51315164782: System Monitor's search entry never emptied. Closing
+    and reopening its search bar clears and focuses the entry, for that app
+    only and once."""
+
+    QUERY = "tcsel5467e424"
+    ACTOR = {"id": "org.gnome.SystemMonitor", "window_id": 32}
+
+    def desktop(self, closes=True, reopened_text=""):
+        """Clicks never focus the entry; only a reopened search bar does."""
+        state = {"open": True, "focused": False, "text": self.QUERY, "chords": [], "typed": [],
+                 "clicks_after_reopen": 0}
+
+        def keys(*chord):
+            state["chords"].append(chord)
+            if chord == ("ctrl", "f") and closes:
+                state["open"] = not state["open"]
+                state["focused"] = state["open"]
+                state["text"] = reopened_text
+
+        def click_path(actor, path):
+            state["clicks_after_reopen"] += ("ctrl", "f") in state["chords"]
+
+        def type_ascii(text):
+            state["typed"].append(text)
+            state["text"] += text
+
+        def tree(actor):
+            nodes = [{"path": [0], "role": "panel", "name": "Processes", "text": None,
+                      "focused": not state["focused"], "editable": False, "showing": True}]
+            if state["open"]:
+                nodes.append({"path": [1], "role": "text", "name": "", "text": state["text"],
+                              "focused": state["focused"], "editable": True, "showing": True})
+            return {"nodes": nodes}
+
+        def await_state(label, read, predicate, timeout=10):
+            assert timeout == 10
+            observed = read()
+            if predicate(observed):
+                return observed
+            expired = TimeoutError("actual readiness absolute deadline expired: " + label)
+            expired.last_observation = observed
+            raise expired
+
+        return SimpleNamespace(
+            state=lambda: {"native_keyboard_windows": [{"window_id": 32, "actual_keyboard_focus": True}]},
+            click_path=click_path, keys=keys, type_ascii=type_ascii, tree=tree, await_state=await_state,
+            ime=lambda actor, name, field_path: state.update(focused=True) or "composed"), state
+
+    def reopens(self, state):
+        return state["chords"].count(("ctrl", "f"))
+
+    def test_reopened_search_bar_takes_the_query_without_another_click(self):
+        desktop, state = self.desktop()
+        found = core_apps_system._search(desktop, self.ACTOR, self.QUERY, reopen_search=True)
+        self.assertEqual(found["text"], self.QUERY)
+        self.assertEqual((state["typed"], self.reopens(state), state["clicks_after_reopen"]),
+                         ([self.QUERY], 2, 0))
+
+    def test_ime_restore_write_recovers_too(self):
+        desktop, state = self.desktop()
+        core_apps_system._ime_search(desktop, self.ACTOR, self.QUERY, reopen_search=True)
+        self.assertEqual((state["typed"], self.reopens(state)), ([self.QUERY] * 2, 4))
+
+    def test_failed_recovery_types_nothing_and_is_not_repeated(self):
+        for options, reopens in (({"closes": False}, 1), ({"reopened_text": "stale"}, 2)):
+            desktop, state = self.desktop(**options)
+            with self.subTest(options), self.assertRaisesRegex(
+                    RuntimeError, "^native entry could not be cleared before typing: .*search bar did not") as caught:
+                core_apps_system._search(desktop, self.ACTOR, self.QUERY, reopen_search=True)
+            self.assertEqual((state["typed"], self.reopens(state)), ([], reopens))
+            self.assertEqual(caught.exception.last_observation, desktop.tree(None))
+
+    def test_other_apps_never_send_the_extra_ctrl_f(self):
+        desktop, state = self.desktop()
+        with self.assertRaises(RuntimeError) as caught:
+            core_apps_system._search(desktop, {"id": "org.gnome.Logs", "window_id": 32}, self.QUERY)
+        self.assertEqual((state["typed"], self.reopens(state)), ([], 0))
+        # The failure says what it saw, never the entry's text.
+        self.assertEqual(str(caught.exception), "native entry could not be cleared before typing: "
+                         "1 visible editable entries, text lengths [13]; focused: panel 'Processes'")
+        self.assertEqual(caught.exception.last_observation, desktop.tree(None))
+
+    def test_a_clear_failure_without_a_tree_says_so(self):
+        desktop, _ = self.desktop()
+
+        def await_state(label, read, predicate, timeout=10):
+            if label == "write-entry-focused":
+                return read()
+            raise TimeoutError("no read: " + label)
+        desktop.await_state = await_state
+        with self.assertRaisesRegex(RuntimeError, "before typing: no tree was read: no read: write-entry-cleared"):
+            core_apps_system._write_entry(desktop, self.ACTOR, {"path": [1]}, self.QUERY)
+
+    def test_only_system_monitor_opts_in(self):
+        class Reached(Exception):
+            pass
+        guest = {"selected": {"nice": 0, "comm": "tcsel"}, "unselected": {"nice": 0, "comm": "tcneg"},
+                 "token": "TOKEN", "absent": "ABSENT"}
+        payload = {"nodes": [{"path": [0], "role": "list", "name": "", "showing": True},
+                             {"path": [0, 0], "role": "label", "name": "TOKEN producer-payload", "showing": True}]}
+        desktop = mock.MagicMock()
+        desktop.guest.return_value = guest
+        for journey, expected in ((core_apps_system._monitor, {"reopen_search": True}),
+                                  (core_apps_system._logs, {})):
+            with self.subTest(journey.__name__), \
+                    mock.patch.object(core_apps_system, "_ime_search") as ime, \
+                    mock.patch.object(core_apps_system, "_copy_entry"), \
+                    mock.patch.object(core_apps_system, "_click"), \
+                    mock.patch.object(core_apps_system, "_await_text", return_value=payload), \
+                    mock.patch.object(core_apps_system, "_search", side_effect=Reached) as search:
+                with self.assertRaises(Reached):
+                    journey(desktop)
+                self.assertEqual(ime.call_args.kwargs, expected)
+                self.assertEqual(search.call_args.kwargs, expected)
+
+
 class FocusedEntry(unittest.TestCase):
     """_focused_entry polls: focus is a landing, not a snapshot."""
 

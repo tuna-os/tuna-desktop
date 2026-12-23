@@ -25,6 +25,7 @@ pub(super) enum StripAction {
     MoveColumn(i32),
     MoveColumnEnd(i32),
     MoveColumnToWorkspace(i32),
+    MoveWorkspace(i32),
     MoveWindow(i32),
     Drift(i32),
     ConsumeOrExpel(i32),
@@ -49,6 +50,13 @@ pub(super) enum StripAction {
     TakeWindow,
     TakeAnotherWindow,
     CloseWindow,
+    FocusWindowOrWorkspace(i32),
+    SwapWindow(i32),
+    /// As `FocusColumn` and `FocusWindow`, wrapping at either end.
+    FocusColumnLoop(i32),
+    FocusWindowLoop(i32),
+    /// The column at this index, from 0 at the left.
+    FocusNthColumn(usize),
 }
 
 impl StripAction {
@@ -57,35 +65,31 @@ impl StripAction {
     pub(super) fn navigates(self) -> bool {
         matches!(
             self,
-            Self::FocusColumn(_) | Self::FocusColumnEnd(_) | Self::FocusWindow(_)
+            Self::FocusColumn(_)
+                | Self::FocusColumnEnd(_)
+                | Self::FocusWindow(_)
+                | Self::FocusWindowOrWorkspace(_)
+                | Self::FocusColumnLoop(_)
+                | Self::FocusWindowLoop(_)
+                | Self::FocusNthColumn(_)
         )
     }
 }
 
 /// Every key of `org.tuna.shell.strip.keybindings`, with the schema's
 /// default for a session without it.
-const KEYS: [(&str, StripAction, &[&str]); 43] = {
+const KEYS: [(&str, StripAction, &[&str]); 63] = {
     use StripAction as A;
     [
         (
             "focus-column-left",
             A::FocusColumn(-1),
-            &[
-                "<Super>Left",
-                "<Super>comma",
-                "<Super><Alt>Left",
-                "<Super><Control><Alt>Left",
-            ],
+            &["<Super>Left", "<Super>comma"],
         ),
         (
             "focus-column-right",
             A::FocusColumn(1),
-            &[
-                "<Super>Right",
-                "<Super>period",
-                "<Super><Alt>Right",
-                "<Super><Control><Alt>Right",
-            ],
+            &["<Super>Right", "<Super>period"],
         ),
         (
             "focus-column-first",
@@ -117,8 +121,6 @@ const KEYS: [(&str, StripAction, &[&str]); 43] = {
                 "<Super><Shift>comma",
                 "<Super><Control>comma",
                 "<Super><Control><Shift>comma",
-                "<Super><Shift><Alt>Left",
-                "<Super><Control><Shift><Alt>Left",
             ],
         ),
         (
@@ -131,8 +133,6 @@ const KEYS: [(&str, StripAction, &[&str]); 43] = {
                 "<Super><Shift>period",
                 "<Super><Control>period",
                 "<Super><Control><Shift>period",
-                "<Super><Shift><Alt>Right",
-                "<Super><Control><Shift><Alt>Right",
             ],
         ),
         (
@@ -154,6 +154,16 @@ const KEYS: [(&str, StripAction, &[&str]); 43] = {
             "move-column-to-workspace-down",
             A::MoveColumnToWorkspace(1),
             &["<Super><Control>Page_Down"],
+        ),
+        (
+            "move-workspace-up",
+            A::MoveWorkspace(-1),
+            &["<Super><Shift>Page_Up"],
+        ),
+        (
+            "move-workspace-down",
+            A::MoveWorkspace(1),
+            &["<Super><Shift>Page_Down"],
         ),
         (
             "move-window-up",
@@ -286,6 +296,33 @@ const KEYS: [(&str, StripAction, &[&str]); 43] = {
             &["<Super><Control>t"],
         ),
         ("close-window", A::CloseWindow, &["<Super>BackSpace"]),
+        // niri's and PaperWM's further actions, without a chord.
+        (
+            "focus-window-or-workspace-up",
+            A::FocusWindowOrWorkspace(-1),
+            &[],
+        ),
+        (
+            "focus-window-or-workspace-down",
+            A::FocusWindowOrWorkspace(1),
+            &[],
+        ),
+        ("swap-window-left", A::SwapWindow(-1), &[]),
+        ("swap-window-right", A::SwapWindow(1), &[]),
+        ("focus-column-left-or-last", A::FocusColumnLoop(-1), &[]),
+        ("focus-column-right-or-first", A::FocusColumnLoop(1), &[]),
+        ("focus-window-up-or-bottom", A::FocusWindowLoop(-1), &[]),
+        ("focus-window-down-or-top", A::FocusWindowLoop(1), &[]),
+        ("focus-column-second", A::FocusNthColumn(1), &[]),
+        ("focus-column-third", A::FocusNthColumn(2), &[]),
+        ("focus-column-fourth", A::FocusNthColumn(3), &[]),
+        ("focus-column-fifth", A::FocusNthColumn(4), &[]),
+        ("focus-column-sixth", A::FocusNthColumn(5), &[]),
+        ("focus-column-seventh", A::FocusNthColumn(6), &[]),
+        ("focus-column-eighth", A::FocusNthColumn(7), &[]),
+        ("focus-column-ninth", A::FocusNthColumn(8), &[]),
+        ("focus-column-tenth", A::FocusNthColumn(9), &[]),
+        ("focus-column-eleventh", A::FocusNthColumn(10), &[]),
     ]
 };
 
@@ -504,6 +541,25 @@ mod tests {
                     .any(|o| (o.keysym, o.mods) == (b.keysym, b.mods)),
                 "{b:?} is bound twice"
             );
+        }
+    }
+
+    #[test]
+    fn the_nth_column_keys_count_from_the_second() {
+        let nth: Vec<_> = KEYS
+            .into_iter()
+            .filter_map(|(name, action, _)| match action {
+                StripAction::FocusNthColumn(index) => Some((name, index)),
+                _ => None,
+            })
+            .collect();
+        let ordinals = [
+            "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+            "eleventh",
+        ];
+        assert_eq!(nth.len(), ordinals.len());
+        for (i, ordinal) in ordinals.into_iter().enumerate() {
+            assert_eq!(nth[i], (format!("focus-column-{ordinal}").as_str(), i + 1));
         }
     }
 

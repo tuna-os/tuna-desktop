@@ -2270,14 +2270,36 @@ cstate ".focused_rect[2] == $((WIDTH - 32))" "Super+F full width again" ||
 xdotool key super+f
 cstate ".focused_rect[2] == $full_before" "Super+F width back again" ||
     fail G-SCROLL-KEYBINDINGS "Super+F did not give the column its width back after the reset"
-# The full width moved the view: center the column again, as
+# An action without a default chord works once it has one: PaperWM's
+# switch-second, pressed on the first column. Then back to the gate's own.
+tuna_gsettings_set org.tuna.shell.strip.keybindings focus-column-second "['<Super>y']"
+cstate '.strip_keybindings_changed == {"focus-column-second": ["<Super>y"]}' "bound focus-column-second" 10 ||
+    fail G-SCROLL-KEYBINDINGS "the compositor did not follow focus-column-second"
+xdotool key super+Home
+cstate "($COLUMN_ORDER | length) >= 2 and .focused == ${COLUMN_ORDER}[0]" "first column focused before Super+Y" ||
+    fail G-SCROLL-KEYBINDINGS "Super+Home did not focus the first of two or more columns: $(column_order)"
+xdotool key super+y
+cstate ".focused == ${COLUMN_ORDER}[1]" "Super+Y second column" ||
+    fail G-SCROLL-KEYBINDINGS "Super+Y did not focus the second column of $(column_order)"
+tuna_gsettings_reset org.tuna.shell.strip.keybindings focus-column-second
+cstate '.strip_keybindings_changed == {}' "focus-column-second reset" 10 ||
+    fail G-SCROLL-KEYBINDINGS "the compositor did not follow the reset of focus-column-second"
+for _ in 1 2 3 4 5 6 7 8; do
+    keys_focus="$(jq .focused "$CSTATE")"
+    [ "$keys_focus" != "$full_column" ] || break
+    xdotool key super+Right
+    cstate ".focused != $keys_focus" "focus one column right" 5 || break
+done
+cstate ".focused == $full_column" "focus back after focus-column-second" ||
+    fail G-SCROLL-KEYBINDINGS "focus did not return to column $full_column after focus-column-second"
+# The full width and the focus moved the view: center the column again, as
 # G-SCROLL-FULL-CENTER left it for the gates below.
 xdotool key super+c
 strip_whole "column whole after the shortcuts gate" ||
     fail G-SCROLL-KEYBINDINGS "the column is not whole after the gate"
 cstate ".strip_animating == false and .focused == $full_column and .strip_offset == $full_offset" "strip back after the shortcuts gate" 10 ||
     fail G-SCROLL-KEYBINDINGS "the strip is not back where G-SCROLL-FULL-CENTER left it"
-pass G-SCROLL-KEYBINDINGS "org.tuna.shell.strip.keybindings toggle-full-width moves from Super+F to Super+Y live, does nothing cleared, and a reset brings Super+F back"
+pass G-SCROLL-KEYBINDINGS "org.tuna.shell.strip.keybindings toggle-full-width moves from Super+F to Super+Y live, does nothing cleared, and a reset brings Super+F back; focus-column-second, unbound by default, focuses the second column once bound to Super+Y"
 # niri's remaining width and height binds (#1666), on three columns of the
 # gate's own right of the focused one: P1 and P2 at the 1/3 preset, P3 at
 # the default half, too wide to be whole beside them. The height preset
@@ -2503,7 +2525,32 @@ cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "retu
     fail G-SCROLL-WORKSPACES "the returned column did not move to the first place"
 restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before (now $(column_order))"
-pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces"
+# niri's move-workspace-up and -down (#2003), with the shell's keys grabbed.
+# GNOME's Super+Shift+Alt+Right still moves one window, which puts windows on
+# two workspaces; the swap then trades every window's workspace.
+WINDOW_WORKSPACES='([.windows[] | {key: (.id | tostring), value: .workspace}] | from_entries)'
+next_workspace=$((scroll_workspace + 1))
+workspaces_before="$(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+xdotool key super+shift+alt+Right
+workspaces_split="$(jq -cn --argjson w "$workspaces_before" --arg id "$moved_column" --argjson to "$next_workspace" '$w | .[$id] = $to')"
+cstate ".focused == $moved_column and .active_workspace == $next_workspace and $WINDOW_WORKSPACES == $workspaces_split" "one window on the next workspace" ||
+    fail G-SCROLL-WORKSPACES "Super+Shift+Alt+Right did not move the focused window alone: $workspaces_before then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+workspaces_swapped="$(jq -cn --argjson w "$workspaces_split" --argjson a "$scroll_workspace" --argjson b "$next_workspace" '$w | map_values(if . == $a then $b elif . == $b then $a else . end)')"
+xdotool key super+shift+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and $WINDOW_WORKSPACES == $workspaces_swapped" "workspaces swapped" ||
+    fail G-SCROLL-WORKSPACES "Super+Shift+Page_Up did not swap the workspaces: $workspaces_split then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+xdotool key super+shift+Page_Down
+cstate ".focused == $moved_column and .active_workspace == $next_workspace and $WINDOW_WORKSPACES == $workspaces_split" "workspaces swapped back" ||
+    fail G-SCROLL-WORKSPACES "Super+Shift+Page_Down did not swap the workspaces back: $workspaces_swapped then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+xdotool key super+ctrl+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and $WINDOW_WORKSPACES == $workspaces_before" "window back on its workspace" ||
+    fail G-SCROLL-WORKSPACES "the moved window did not return to its workspace"
+xdotool key super+ctrl+Home
+cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "returned window first" ||
+    fail G-SCROLL-WORKSPACES "the returned window's column did not move to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the swaps (now $(column_order))"
+pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, and Super+Shift+Alt+Right moves one window"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"

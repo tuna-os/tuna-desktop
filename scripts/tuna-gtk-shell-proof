@@ -77,6 +77,9 @@
 #   window presenting itself without focus demands attention and gets
 #   GNOME's "“%s” is ready" notification, which focuses it; focus withdraws
 #   it, #1185) and G-SHELL-STABLE only.
+#   --keyring-prompter-only runs panel readiness, G-KEYRING-PROMPTER and
+#   G-KEYRING-ISOLATION (a gcr client's password prompts in the shell's
+#   system-modal dialog, #1188) and G-SHELL-STABLE only.
 #   --dnd-overview-only runs panel readiness, G-DND-OVERVIEW (real GTK drags
 #   open the overview from the hot corner and the Activities button, activate
 #   a window preview after 750 ms, and return to the starting workspace on
@@ -104,6 +107,10 @@
 #   --extensions-only runs desktop readiness, G-EXTENSIONS and the
 #   extension ports' gates (G-VALENT-QS, G-TAILSCALE-INDICATOR,
 #   G-TAILSCALE-FILES) alone.
+#   --extension-broker-only runs desktop readiness, G-EXTENSION-BROKER-SHELL
+#   (TUNA_EXTENSION_BROKER=1: extensions survive the shell being killed,
+#   #1902; scripts/lib/tuna-extension-broker-proof.sh) and G-SHELL-STABLE
+#   only.
 #   --panel-dash-only runs panel readiness, G-PANEL-LAYOUT and
 #   G-DASH-FAVORITES-RUNNING (#1198, #1199) and G-SHELL-STABLE only, at
 #   TUNA_SCALE in the proof's locale; a scale other than 1 adds
@@ -382,7 +389,8 @@
 #                  responding" dialog, which goes once it answers again
 #   G-CLOSE-DIALOG a Wayland window that answers its pings gets no close
 #                  dialog; held with SIGSTOP it gets GNOME's "not responding"
-#                  dialog. Wait hides it and leaves the app running, it comes
+#                  dialog, its card and buttons the sizes measured on GNOME
+#                  51. Wait hides it and leaves the app running, it comes
 #                  back while the app stays hung, and Force Quit kills the app
 #   G-SUBSURFACE-STACKING a subsurface placed above its window shows over
 #                  it and one placed below shows under it, on the desktop,
@@ -409,6 +417,9 @@
 #                  list, and mru-sources keeps the order (#346)
 #   G-INPUT-PER-WINDOW per-window: each window restores its own source on
 #                  focus, new windows start on the first (#346)
+#   G-INPUT-SOURCE-SYNC a grp:caps_toggle layout switch becomes the shell's
+#                  current source, saves mru-sources, and the next
+#                  Super+Space starts from it (#346)
 #   G-NUMLOCK      Num Lock changes save numlock-state only while
 #                  remember-numlock-state is set; a keymap reload keeps
 #                  the lock and the active source (#346)
@@ -866,6 +877,9 @@
 #   G-EXT-BUDSLINK the BudsLink port against a stand-in BlueZ and BudsLink
 #               app: its menu shows the connected earbuds, through the
 #               port's D-Bus filter
+#   G-EXTENSION-SEARCH the Search sample is sent only what is typed after
+#               its manifest's prefix, its row reports back when chosen,
+#               and goes when the extension is disabled
 #   G-EXT-POWER-STATUS an update staged just now turns the power button
 #                   yellow, one staged 8 days ago red (checked in pixels),
 #                   and a top-bar menu says why
@@ -947,7 +961,9 @@
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-SCROLL-KEYBINDINGS org.tuna.shell.strip.keybindings rebinds and
-#                    clears scroll mode's shortcuts live (#2002)
+#                    clears scroll mode's shortcuts live, and binds
+#                    focus-column-second, which has none by default
+#                    (#2002)
 #   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
 #                    column's client it is fullscreen, in place (#2029)
 #   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
@@ -1036,6 +1052,7 @@ SEARCH_LEAK_ONLY=0
 SEARCH_KEYNAV_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
+KEYRING_PROMPTER_ONLY=0
 CLIPBOARD_ONLY=0
 GTK_NOTIFICATIONS_ONLY=0
 DND_OVERVIEW_ONLY=0
@@ -1049,6 +1066,7 @@ BLUR_APPS_ONLY=0
 COLOR_FILTER_ONLY=0
 AIRPLANE_KBD_ONLY=0
 EXTENSIONS_ONLY=0
+EXTENSION_BROKER_ONLY=0
 SOUND_ALERTS_ONLY=0
 REMOTE_ACCESS_ONLY=0
 WELCOME_ONLY=0
@@ -1105,6 +1123,7 @@ while [ $# -gt 0 ]; do
         --search-keynav-only) SEARCH_KEYNAV_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-attention-only) WINDOW_ATTENTION_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --keyring-prompter-only) KEYRING_PROMPTER_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --clipboard-only) CLIPBOARD_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --gtk-notifications-only) GTK_NOTIFICATIONS_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --lock-menu-only) LOCK_MENU_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1117,6 +1136,7 @@ while [ $# -gt 0 ]; do
         --airplane-kbd-only) AIRPLANE_KBD_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --dock-only) DOCK_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extensions-only) EXTENSIONS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
+        --extension-broker-only) EXTENSION_BROKER_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --panel-dash-only) PANEL_DASH_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --dnd-overview-only) DND_OVERVIEW_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --inhibit-portal-only) INHIBIT_PORTAL_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1772,6 +1792,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-search-keynav-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-attention-proof.sh"
+. "$ROOT/scripts/lib/tuna-keyring-prompter-proof.sh"
 . "$ROOT/scripts/lib/tuna-clipboard-history-proof.sh"
 . "$ROOT/scripts/lib/tuna-clipboard-proof.sh"
 . "$ROOT/scripts/lib/tuna-gtk-notifications-proof.sh"
@@ -1781,6 +1802,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-blur-apps-proof.sh"
 . "$ROOT/scripts/lib/tuna-color-filter-proof.sh"
 . "$ROOT/scripts/lib/tuna-shake-proof.sh"
+. "$ROOT/scripts/lib/tuna-extension-broker-proof.sh"
 . "$ROOT/scripts/lib/tuna-airplane-kbd-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
@@ -2554,6 +2576,9 @@ fi
 if [ "$SHAKE_ONLY" = 1 ]; then
     shake_setup
 fi
+if [ "$EXTENSION_BROKER_ONLY" = 1 ]; then
+    extension_broker_shell_setup
+fi
 # Persist the disabled policy before the GTK publisher starts. The portal
 # probe must observe it on first acquisition, before testing live toggles.
 if [ "$ONLY_NO_CAMERA_POLICY" = 0 ]; then
@@ -3018,6 +3043,38 @@ close_dialog_click() {
         ' "$ARTIFACTS/a11y-close-dialog-$2.json")" || return 1
     xdotool mousemove --window "$WID" "${close_xy% *}" "${close_xy#* }" click 1
 }
+# close_dialog_sizes TREE: compare the dialog's sizes in TREE with GNOME 51's
+# measured ones. Sizes only, as GTK's origins vary (close_dialog_click). The
+# card's height is compared without its two labels, whose line height is the
+# font's. Prints measured against expected; fails on a mismatch.
+close_dialog_sizes() {
+    jq -r --slurpfile gnome "$ROOT/tests/gnome-reference/close-dialog-reference.json" '
+        "“tuna-test-hung” Is Not Responding" as $title
+        | def size(f): [.[] | select(.showing and (.bounds[2] // 0) > 0 and f)][0].bounds
+            | if . == null then null else .[2:4] end;
+        def rest($card; $title; $text):
+            if $card and $title and $text then $card[1] - $title[1] - $text[1] else null end;
+        size(.role != "label" and .name == $title) as $card
+        | size(.role != "label" and .name == "Force Quit") as $force
+        | size(.role != "label" and .name == "Wait") as $wait
+        | size(.role == "label" and .name == $title) as $heading
+        | size(.role == "label" and (.name | startswith("You may choose to wait"))) as $text
+        | $gnome[0] as $g
+        | ($g.buttons | map({key: .label, value: .rect}) | from_entries) as $b
+        | [
+            ["card width", $card[0], $g.card.rect[2], 2],
+            ["Force Quit width", $force[0], $b["Force Quit"][2], 2],
+            ["Force Quit height", $force[1], $b["Force Quit"][3], 2],
+            ["Wait width", $wait[0], $b["Wait"][2], 2],
+            ["Wait height", $wait[1], $b["Wait"][3], 2],
+            ["card height without its labels", rest($card; $heading; $text),
+                $g.card.rect[3] - $g.title.rect[3] - $g.description.rect[3], 3]
+          ]
+        | map(. + [.[1] != null and (.[1] - .[2] | fabs) <= .[3]])
+        | (map("\(.[0]) \(.[1] // "missing"), GNOME \(.[2]) +/-\(.[3])\(if .[4] then "" else " MISMATCH" end)") | join("; ")),
+          (if all(.[]; .[4]) then empty else halt_error(1) end)
+        ' "$1" 2>/dev/null
+}
 close_dialog_gate() {
     ping_before="$(jq -c '[.windows[] | .id]' "$CSTATE")"
     WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Hung "#1a5fb4" \
@@ -3043,6 +3100,9 @@ close_dialog_gate() {
         fail G-CLOSE-DIALOG "no close dialog for a Wayland window that stopped answering xdg_wm_base.ping"
     close_dialog_click Wait wait ||
         fail G-CLOSE-DIALOG "the dialog does not offer Force Quit and Wait for the hung app"
+    close_sizes="$(close_dialog_sizes "$ARTIFACTS/a11y-close-dialog-wait.json")" ||
+        fail G-CLOSE-DIALOG "the dialog is not the size of GNOME 51's: ${close_sizes:-its tree could not be read}"
+    echo "close dialog sizes: $close_sizes"
     close_dialog_hidden "Wait hid the dialog" 4 ||
         fail G-CLOSE-DIALOG "Wait left the close dialog up"
     # Still stopped (T), not killed, and still mapped.
@@ -3067,7 +3127,7 @@ close_dialog_gate() {
     HUNG_PID=""
     [ "$hung_status" = 137 ] ||
         fail G-CLOSE-DIALOG "the hung app ended with status $hung_status, not Force Quit's SIGKILL"
-    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog, Wait hid it and left the app running, it came back, and Force Quit killed the app"
+    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog, Wait hid it and left the app running, it came back, and Force Quit killed the app; its card and buttons are the size of GNOME 51's"
 }
 
 # The globals a client finds (P-SY-06, #89): wayland-info against this
@@ -3838,6 +3898,16 @@ if [ "$WINDOW_ATTENTION_ONLY" = 1 ]; then
     shell_stable_gate
     exit 0
 fi
+if [ "$KEYRING_PROMPTER_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "keyring prompter desktop ready" ||
+        fail G-KEYRING-PROMPTER "desktop never became ready"
+    # Let the startup cover settle before the first prompt.
+    sleep 3
+    keyring_prompter_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
 if [ "$REMOTE_ACCESS_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "remote access desktop ready" ||
         fail G-REMOTE-ACCESS-INDICATOR "desktop never became ready"
@@ -4341,6 +4411,11 @@ EXT
             ext_fail "dev did not stream the first executable's raw stderr"
         ext_retry ext_field "$EXT_DEV_ID" state running &&
             ext_retry ext_shows showing "Developer v1" || ext_fail "dev did not run the manifest's contribution"
+        # What the shell answered hello with, in the same stream (#1968).
+        grep -Fxq "tuna-shell-gtk: $EXT_DEV_ID started with extension API 1" "$EXT_DEV_STDERR" &&
+            grep -Fxq "tuna-shell-gtk: capabilities: add-indicator" "$EXT_DEV_STDERR" &&
+            grep -Eq '^tuna-shell-gtk: features: (.*, )?notification-actions(, .*)?$' "$EXT_DEV_STDERR" ||
+            ext_fail "dev did not print the API version, capabilities and features"
         ext_build_dev v2
         ext_retry grep -Fxq "$EXT_DEV_LINE v2" "$EXT_DEV_STDERR" &&
             ext_retry ext_shows showing "Developer v2" &&
@@ -4352,7 +4427,7 @@ EXT
         EXT_DEV_PID=
         [ "$(gsettings list-recursively org.tuna.shell.extensions)" = "$EXT_SETTINGS_BEFORE" ] ||
             ext_fail "dev changed extension settings"
-        EXT_DEV_EVIDENCE="; dev streamed raw stderr across a rebuild and removed its extension on exit"
+        EXT_DEV_EVIDENCE="; dev printed the API version, capabilities and features, streamed raw stderr across a rebuild and removed its extension on exit"
     fi
     pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
 }
@@ -5112,6 +5187,98 @@ EXT
     pass G-SYSTEM-STATUS "an extension subscribed to restart-pending is sent it at once, again with since when a restart marker appears and when it goes, and nothing once read-system-status is revoked; an unknown topic is refused"
 }
 
+# Extensions in overview search (docs/extensions.md, "Answering searches"):
+# the Search sample (tuna-extension-hello under that id) declares the
+# prefix "hi " and says in its top-bar cell how many searches it was sent,
+# the last one's terms and the row chosen.
+extension_search_gate() {
+    XS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
+    if [ "$GRID_CANCEL_ONLY" = 1 ] || { [ ! -x "$XS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; }; then
+        echo "tuna-gtk-shell-proof: G-EXTENSION-SEARCH skipped: no sample extension in this slice"
+        return 0
+    fi
+    [ -x "$XS_BIN" ] || fail G-EXTENSION-SEARCH "no sample extension at $XS_BIN"
+    XS_ID=org.tuna.extensions.Search
+    XS_DUMP="$ARTIFACTS/a11y-extension-search.json"
+    XS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/$XS_ID.toml"
+    mkdir -p "$XDG_DATA_HOME/tuna/extensions"
+    cat >"$XS_MANIFEST" <<EXT
+id = "$XS_ID"
+name = "Search sample"
+description = "Proof sample"
+exec = "$XS_BIN"
+api = 1
+capabilities = ["add-indicator", "add-search-provider"]
+search-prefix = "hi "
+EXT
+    xs_fail() {
+        scrot "$ARTIFACTS/03k-extension-search-fail.png" >/dev/null 2>&1 || true
+        xdotool key Escape key Escape
+        tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
+        rm -f "$XS_MANIFEST"
+        fail G-EXTENSION-SEARCH "$1"
+    }
+    xs_dump() { "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$XS_DUMP" 20 "$@" >/dev/null 2>&1; }
+    # xs_wait FILTER: a showing node's name matches the jq regex.
+    xs_wait() {
+        for _ in $(seq 1 40); do
+            xs_dump && jq -e --arg re "$1" 'any(.[]; .showing and (.name | test($re)))' "$XS_DUMP" >/dev/null && return 0
+            sleep 0.5
+        done
+        return 1
+    }
+    xs_open() {
+        xdotool key Super_L
+        cstate '.overview_open' "extension search overview" || xs_fail "the overview did not open"
+        sleep 1
+    }
+    # The first Escape clears the search, the next closes the overview.
+    xs_close() {
+        xdotool key Escape
+        cstate '.overview_open | not' "extension search closed" 3 && return 0
+        xdotool key Escape
+        cstate '.overview_open | not' "extension search closed" || xs_fail "the overview did not close"
+    }
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$XS_ID']"
+    xs_wait '^searches=0 last= chosen=$' || xs_fail "the sample never showed its cell"
+    # Text without the prefix reaches nothing: not the words, not a count.
+    xs_open
+    xdotool type --delay 40 "wor hi wor"
+    sleep 2
+    xs_dump || xs_fail "accessibility dump failed"
+    hidden "$XS_DUMP" "Greet wor" || xs_fail "a search without the prefix was answered"
+    xs_close
+    xs_wait '^searches=0 last= chosen=$' || xs_fail "a search without the prefix reached the extension"
+    # With it, only the words after it.
+    xs_open
+    xdotool type --delay 40 "hi wor"
+    xs_wait '^Greet wor$' || xs_fail "the extension's result is not listed"
+    xs_wait '^Search sample$' || xs_fail "the result does not name its extension"
+    scrot "$ARTIFACTS/03k-extension-search.png" >/dev/null
+    xs_dump --press "Greet wor" || xs_fail "could not press the result"
+    cstate '.overview_open | not' "extension search activated" || xs_fail "the overview stayed open after the result was chosen"
+    xs_wait '^searches=[1-9][0-9]* last=wor chosen=greet$' ||
+        xs_fail "the chosen result, or only the words after the prefix, did not reach the extension"
+    # Disabled while its row shows: the row goes, and does not come back.
+    xs_open
+    xdotool type --delay 40 "hi bye"
+    xs_wait '^Greet bye$' || xs_fail "the extension did not answer a second search"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
+    xs_gone=0
+    for _ in $(seq 1 20); do
+        xs_dump && hidden "$XS_DUMP" "Greet bye" && xs_gone=1 && break
+        sleep 0.5
+    done
+    [ "$xs_gone" = 1 ] || xs_fail "the result stayed after the extension was disabled"
+    xdotool type --delay 40 "s"
+    sleep 2
+    xs_dump || xs_fail "accessibility dump failed"
+    hidden "$XS_DUMP" "Greet byes" || xs_fail "a disabled extension still answered"
+    xs_close
+    rm -f "$XS_MANIFEST"
+    pass G-EXTENSION-SEARCH "an extension with add-search-provider is sent only the words typed after its manifest's prefix and nothing of any other search; its row is listed under its name, reports back when chosen and goes at once when the extension is disabled"
+}
+
 if [ "$EXTENSIONS_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "extensions desktop ready" ||
         fail G-EXTENSIONS "desktop never became ready"
@@ -5126,6 +5293,16 @@ if [ "$EXTENSIONS_ONLY" = 1 ]; then
     power_status_gate
     decoration_gate
     system_status_gate
+    extension_search_gate
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$EXTENSION_BROKER_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "extension broker desktop ready" ||
+        fail G-EXTENSION-BROKER-SHELL "desktop never became ready"
+    sleep 3
+    extension_broker_shell_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

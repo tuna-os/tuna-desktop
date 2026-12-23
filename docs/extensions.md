@@ -64,9 +64,11 @@ replaces, for [settings migration](#settings-and-the-extensions-window).
 
 ### Capabilities
 
-Everything else is denied. No capability reaches input, pixels, window
+Everything else is denied. No capability reaches raw input, pixels, window
 contents, the compositor, the shell control socket or capture, and none
-reads the clipboard.
+reads the clipboard. One, `add-search-provider`, is sent words the user
+types, only after the extension's own search prefix. It is *sensitive*:
+the Extensions window marks it and asks before turning the extension on.
 
 | Capability | What it allows |
 |---|---|
@@ -78,6 +80,7 @@ reads the clipboard.
 | `supersede-tray-items` | Hide the StatusNotifier tray items named in the manifest while the extension runs |
 | `decorate-shell` | Add a tone and a badge to an allowlisted shell-owned control (see [Decorating shell controls](#decorating-shell-controls)) |
 | `read-system-status` | Subscribe to read-only facts about the system: a pending restart and the uptime (see [System status](#system-status)) |
+| `add-search-provider` | Sensitive. Answer overview searches that start with the manifest's `search-prefix`, and see what is typed after it (see [Answering searches](#answering-searches)) |
 
 A request for a capability the manifest never declared is a protocol
 violation and closes the connection. A request for a declared capability
@@ -88,7 +91,8 @@ that has been revoked is refused, and the extension keeps running.
 Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 64 KiB (`crates/extension/src/protocol.rs`). The first request must be
 `hello` with `api` 1 and the manifest's `id`. The shell answers
-`welcome` with the capabilities granted now.
+`welcome` with the capabilities granted now and the
+[features](#features) it implements.
 
 | Extension to shell | Needs |
 |---|---|
@@ -98,17 +102,20 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `set-toggle {key, title, subtitle, icon, active, menu_title, items}` | `add-quick-settings-toggle` |
 | `set-decoration {key, anchor, tone, badge}` | `decorate-shell` |
 | `subscribe {topic}`, `unsubscribe {topic}` | `read-system-status` |
+| `search-results {serial, results}` | `add-search-provider` |
 | `remove {key}` | none |
 | `notify {title, body, icon, id, actions}` | `send-notification` |
 | `pong {serial}` | none |
 
 | Shell to extension | When |
 |---|---|
-| `welcome {api, granted, features}` | after hello; `features` names the API 1 additions this shell has (`menu-item-kinds`, `system-status`), and an older shell sends none |
+| `welcome {api, granted, features}` | after hello; `features` names the API 1 additions this shell implements ([Features](#features)), and an older shell sends none |
 | `activate {key, active}` | an indicator or menu button was pressed, or a toggle switched (`active` is the requested state) |
 | `menu-item {key, item, value}` | a menu row was chosen; only rows the extension drew are ever reported. `value` comes only from a slider |
 | `notification-action {id, action}` | a button on a notification the extension sent was pressed; only actions it sent on that `id` are reported, and a dismissal reports nothing |
 | `status {topic, value}` | once after `subscribe`, and again when the value changes |
+| `search {serial, terms}` | the user typed the extension's `search-prefix` in the overview and at least one word after it; `terms` are those words, lowercase |
+| `activate-result {id}` | a row of the extension's answer to the current search was chosen |
 | `ping {serial}` | heartbeat, every 5 s |
 | `denied {request, reason}` | a request was refused; the extension keeps running |
 | `shutdown` | the extension is being turned off |
@@ -166,6 +173,32 @@ tooltip, as in GNOME: its label, or else its tooltip, is its accessible
 name. An area the shell doesn't know becomes `panel`, and so does every
 area on a shell that predates `area`.
 
+#### Features
+
+API 1 only grows, and a shell ignores a field it does not know. So
+`welcome` lists one stable name per addition the shell implements, and an
+extension picks a fallback when a name is missing
+(`Extension::supports(name)` in the Rust SDK). Shells from before the list
+send none, even for additions they have.
+
+| Feature | Covers | Added in |
+|---|---|---|
+| `menu-item-detail` | `detail` and `detail_icon` on menu rows | #1552 |
+| `panel-menu-placement` | `placement` on `set-panel-menu` | #1678 |
+| `indicator-area` | `area` on `set-indicator` | #1780 |
+| `notification-actions` | `id` and `actions` on `notify`, and the `notification-action` event | #1951 |
+| `menu-controls` | The row kinds `submenu`, `slider`, `segment` and `gauge`, `parent` and `value` on rows, and `value` on the `menu-item` event | #2048 |
+| `menu-item-copy` | `copy` on menu rows | #2048 |
+| `menu-item-show-applications` | `show_applications` on menu rows | #2048 |
+| `decorations` | `set-decoration` | #2048 |
+| `menu-item-kinds` | The row kinds `switch` and `progress`, and `subtitle` and `fraction` on rows | #2380 |
+| `system-status` | `subscribe` and `unsubscribe`, and the `status` event ([System status](#system-status)) | #2485 |
+| `search-provider` | The `search` and `activate-result` events, and `search-results` ([Answering searches](#answering-searches)) | #1911 |
+
+A new addition appends its name to `FEATURES` in
+`crates/extension/src/protocol.rs` and its row here; a unit test compares
+the two.
+
 ### Icons
 
 Icon names resolve in the user's icon theme first. An extension can
@@ -214,13 +247,13 @@ notification.
 
 `MenuItem::switch(id, label, on)`, `MenuItem::progress(id, label, fraction)`
 and `with_subtitle(text)` build the `menu-item-kinds` rows, and
-`Extension::has_feature` says whether the shell draws them:
+`Extension::supports` says whether the shell draws them:
 
 ```rust
 use tuna_extension::protocol::{MenuItem, FEATURE_MENU_ITEM_KINDS};
 
 let mut items = vec![MenuItem::action("open", "Open").with_subtitle("In a window")];
-if ext.has_feature(FEATURE_MENU_ITEM_KINDS) {
+if ext.supports(FEATURE_MENU_ITEM_KINDS) {
     items.push(MenuItem::switch("share", "Share", sharing));
     // `None` while the size is unknown.
     items.push(MenuItem::progress("copy", "Copying", Some(0.4)).with_subtitle("2 of 5"));
@@ -252,6 +285,15 @@ tuna-extensions dev ./org.example.Hello.toml
 The shell runs it for as long as the command is open. Rebuild the executable
 in place (an atomic rename over it works too) and the shell restarts that
 extension. The command streams the extension's raw stderr to your terminal.
+Each time the extension says hello, the shell adds its API version, the
+capabilities it granted and its [features](#features) to the same stream:
+
+```text
+tuna-shell-gtk: org.example.Hello started with extension API 1
+tuna-shell-gtk: capabilities: add-indicator
+tuna-shell-gtk: features: menu-item-detail, panel-menu-placement, …
+```
+
 If the extension crashes, the shell waits for the next rebuild instead of
 retrying automatically or spending the installed extension crash budget.
 Press Ctrl+C to stop the extension and remove its contributions and its
@@ -280,6 +322,8 @@ method to start an arbitrary executable.
 | Request rate | 50/s sustained, burst 100, or the connection closes |
 | Notifications | burst 5, then one every 2 s; excess refused |
 | Notification actions | 3 per notification; `id` and action ids are keys (64 bytes), labels are one line of text (256 bytes); actions need an `id`; the shell remembers the last 16 keyed notifications per extension |
+| Search results | 5 rows per answer; `id` is a key, `label` and `subtitle` are one line of text (256 bytes) |
+| Search text | a query over 256 bytes is not sent |
 | Hello | within 10 s of launch |
 | Heartbeat | ping every 5 s; an unanswered ping by the next one is a hang |
 | Outgoing queue | 256 events; a full queue disconnects |
@@ -342,6 +386,20 @@ The breadcrumb is a heuristic. An unrelated shell crash inside an
 extension's 1.5 s window quarantines that extension for the session, and
 a crash that GTK defers past the window names nothing; the second crash
 then turns on safe mode.
+
+### Extensions that outlive the shell (opt-in)
+
+By default the shell runs every extension, so a shell restart restarts
+them all. With `TUNA_EXTENSION_BROKER=1` in the session's environment the
+compositor runs `tuna-extension-broker` beside the shell and the broker
+runs them instead ([ADR 0014](adr/0014-extension-broker-process.md)):
+after a shell crash the extensions keep running and the new shell draws
+what they show. While the broker is away their items stay in place,
+insensitive; when its restart budget is spent they go, and the Extensions
+window lists them as failed. The crash guard above still applies. This is
+a prototype: Restart for one extension, `tuna-extensions dev`, the reason
+an extension failed and picking up a replaced executable do not work in
+this mode yet.
 
 ### Process environment
 
@@ -551,6 +609,62 @@ What each topic reveals is in the
 [security model](security-model.md#system-status-topics); a new topic
 needs an entry there. Code: `crates/extension/src/system_status.rs`.
 
+### Answering searches
+
+An extension can list results in the overview's search. It declares the
+word that addresses it, ending in a space, with the capability:
+
+```toml
+capabilities = ["add-search-provider"]
+search-prefix = "ts "
+```
+
+- The prefix is one word of 2 to 16 lowercase letters, digits or `-`, then
+  one space. A manifest with only one of the two keys is invalid.
+- Typing `ts lap` sends `search {serial, terms: ["lap"]}`. The query must
+  start with the prefix (in either case). Nothing is sent for any other
+  text, for the prefix alone or while it is being typed.
+- Answer with `search-results {serial, results}` and the same `serial`.
+  Each result is `{id, label, subtitle, icon}`; `subtitle` and `icon` (a
+  themed icon name) are optional. The first answer to the newest search is
+  shown. Answers to older searches and second answers are dropped, so an
+  extension may answer late. No results is an empty list.
+- The rows are listed under the extension's name, ahead of the apps'
+  search providers. Choosing one closes the overview and sends
+  `activate-result {id}`.
+- Extensions that declare the same prefix are each asked.
+- Disabling the extension, revoking the capability or a crash removes its
+  rows at once, and it is asked nothing more. GNOME's
+  `org.gnome.desktop.search-providers disable-external` turns these
+  results off too.
+- The feature name in `welcome` is `search-provider`.
+
+```rust
+use tuna_extension::protocol::{Event, Request, SearchResult};
+
+while let Some(event) = ext.next_event()? {
+    match event {
+        Event::Search { serial, terms } => ext.send(&Request::SearchResults {
+            serial,
+            results: vec![SearchResult {
+                id: "files:laptop".into(),
+                label: "Open files".into(),
+                subtitle: format!("matches {}", terms.join(" ")),
+                icon: "folder-remote-symbolic".into(),
+            }],
+        })?,
+        Event::ActivateResult { id } => eprintln!("chose {id}"),
+        _ => {}
+    }
+}
+```
+
+What this reveals is in the
+[security model](security-model.md#extension-search). Code:
+`crates/extension/src/broker.rs` (`Session::search`),
+`crates/shell-gtk/src/extension_search.rs`. The standalone broker's link
+([ADR 0014](adr/0014-extension-broker-process.md)) carries no searches yet.
+
 ### Superseding tray items
 
 An extension that replaces an app's tray icon names it in
@@ -753,6 +867,9 @@ Each page lists only keys the port reads.
   none under fixture roots), the broker tests (grant, unknown topic) and
   proof `G-SYSTEM-STATUS` (a fixture marker appears in a nested session and
   the sample extension receives `restart-pending` with `since`).
+- Search: the broker tests (which text is sent, the grant, stale answers,
+  bounds), the headless host test (rows drawn, chosen and removed) and
+  proof `G-EXTENSION-SEARCH`.
 - `cargo test -p tuna-shell-gtk extensions:: tray::`: the lifecycle
   (enable, disable, crash loop, notice, manual restart, stale
   connections) and tray superseding on hide, restore, crash and revoke.
@@ -805,7 +922,8 @@ A public extension adds bounded, declarative contributions through
 explicitly granted, revocable capabilities. Examples are indicators,
 search results and layout requests. By default an extension cannot:
 
-- observe raw input, keystrokes, the clipboard, pixels or window contents;
+- observe raw input, keystrokes (beyond the words typed after its own
+  [search prefix](#answering-searches)), the clipboard, pixels or window contents;
 - read or write arbitrary files or use the network;
 - inject input or drive window management directly;
 - obtain capture, remote input or permission escalation through its own

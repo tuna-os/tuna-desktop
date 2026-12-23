@@ -5895,6 +5895,15 @@ name = "tuna-agent"
 version = "0.1.0"
 
 [[package]]
+name = "tuna-assist"
+version = "0.1.0"
+dependencies = [
+ "p2panda-core",
+ "rand 0.10.5",
+ "subtle",
+]
+
+[[package]]
 name = "tuna-auth-prompt"
 version = "0.1.0"
 dependencies = [
@@ -5965,6 +5974,7 @@ dependencies = [
  "smithay",
  "tempfile",
  "tuna-background",
+ "tuna-extension",
  "tuna-gdm",
  "tuna-magnifier",
  "tuna-output",
@@ -6159,22 +6169,27 @@ dependencies = [
 name = "tuna-shell-gtk"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "async-channel",
+ "cbc",
  "gio",
  "glib",
  "glib-build-tools",
  "gtk4",
  "gtk4-layer-shell",
  "gtk4-session-lock",
+ "hkdf",
  "jiff",
  "libadwaita",
  "libc",
  "libgweather",
+ "num-bigint",
  "pipewire",
  "resvg",
  "roxmltree",
  "rustix 1.1.6",
  "serde_json",
+ "sha2 0.11.3",
  "signal-hook",
  "svgtypes",
  "tempfile",
@@ -6194,6 +6209,7 @@ dependencies = [
  "wayland-protocols",
  "xkbcommon 0.9.0",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]

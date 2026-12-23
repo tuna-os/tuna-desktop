@@ -639,5 +639,88 @@ class AlarmDialogButton(unittest.TestCase):
         self.assertEqual(clicks, [])
 
 
+class AlarmConfigFailure(unittest.TestCase):
+    """Run 51315164782: the saved alarm's row showed its switch and Delete
+    button but no named title or time. The step still fails; it now says
+    whether the alarm was persisted and what its row holds."""
+
+    ACTOR = {'id': 'org.gnome.clocks'}
+    EXPIRED = 'actual readiness absolute deadline expired: clocks-real-alarm-config'
+    SAVED = {'name': 'core-alarm-x', 'hour': 7, 'minute': 5}
+
+    @staticmethod
+    def row_node(name, role, path, showing=True, text=None, bounds=(1, 2, 3, 4)):
+        return {'name': name, 'role': role, 'path': path, 'showing': showing, 'text': text,
+                'bounds': list(bounds) if showing else None}
+
+    def tree(self):
+        n = self.row_node
+        return {'nodes': [
+            n('Clocks', 'frame', [0], bounds=(0, 0, 870, 690)),
+            n('World', 'page tab', [0, 0]),
+            n('', 'list item', [0, 1, 0]),
+            n('Enable Alarm', 'switch', [0, 1, 0, 0]),
+            n('Delete', 'button', [0, 1, 0, 1, 0]),
+            n('', 'label', [0, 1, 0, 1, 1], text='07:05'),
+            n('', 'label', [0, 1, 0, 1, 2], showing=False)]}
+
+    def fail(self, alarms, observation, guest_error=None):
+        from core_apps_web import alarm_config_content
+        expired = TimeoutError(self.EXPIRED)
+        expired.last_observation = observation
+        reads = []
+
+        class Desktop:
+            def await_state(self, label, read, predicate, timeout=10):
+                raise expired
+
+            def guest(self, domain, operation, **arguments):
+                reads.append((domain, operation, arguments))
+                if guest_error is not None:
+                    raise guest_error
+                return {'values': {'alarms': alarms}}
+        with self.assertRaises(TimeoutError) as caught:
+            alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5)
+        self.assertEqual(reads, [('web', 'state', {'app': 'org.gnome.clocks'})])
+        return expired, caught.exception
+
+    def test_persisted_alarm_still_fails_and_describes_its_row(self):
+        tree = self.tree()
+        _, failure = self.fail([self.SAVED], tree)
+        self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: yes; alarm row: '
+                         'label "" text shown [1,2,3,4], label "" no-text hidden no-bounds, '
+                         'list item "" no-text shown [1,2,3,4], '
+                         'switch "Enable Alarm" no-text shown [1,2,3,4], '
+                         'button "Delete" no-text shown [1,2,3,4]')
+        self.assertIs(failure.last_observation, tree)
+
+    def test_a_different_alarm_is_not_the_persisted_one(self):
+        for change in ({'name': 'other'}, {'hour': 8}, {'minute': 6}):
+            with self.subTest(change):
+                _, failure = self.fail([self.SAVED | change], self.tree())
+                self.assertIn('; alarm persisted: no; ', str(failure))
+
+    def test_a_missing_row_or_tree_is_named(self):
+        for observation in (None, {'nodes': self.tree()['nodes'][:4]}):
+            _, failure = self.fail([], observation)
+            self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: no; alarm row: not found')
+
+    def test_a_failed_guest_read_keeps_the_original_error(self):
+        expired, failure = self.fail([], self.tree(), RuntimeError('guest read failed'))
+        self.assertIs(failure, expired)
+        self.assertEqual(str(failure), self.EXPIRED)
+
+    def test_the_visible_name_is_what_passes(self):
+        from core_apps_web import alarm_config_content
+        shown = self.tree()
+        shown['nodes'].append(self.row_node('core-alarm-x', 'label', [0, 1, 0, 1, 3]))
+
+        class Desktop:
+            def await_state(self, label, read, predicate, timeout=10):
+                assert predicate(shown) and not predicate({'nodes': shown['nodes'][:-1]})
+                return shown
+        self.assertIs(alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5), shown)
+
+
 if __name__ == '__main__':
     unittest.main()

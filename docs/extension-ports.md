@@ -88,7 +88,9 @@ v1 must never grant:
 
 Out-of-process search providers already exist for apps
 (`org.gnome.Shell.SearchProvider2`, `crates/shell-gtk/src/providers.rs`).
-An `add-search-provider` capability is left for a later API minor.
+A Tuna extension can answer searches that start with its own prefix, with
+`add-search-provider` ([extensions](extensions.md#answering-searches)). No
+port uses it yet.
 
 ## How settings carry over
 

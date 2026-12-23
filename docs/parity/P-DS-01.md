@@ -2,14 +2,16 @@
 
 **Behavior:** Night Light: colour temperature, schedule, manual times and temporary disable
 
-**Status:** partial
+**Status:** pass
 
-**Owner:** Remaining: V-NIGHT-LIGHT (the marlin-vm leg, installed-image pixels) and V-NIGHT-LIGHT-GEOCLUE (the marlin-vm-autotz leg, the live GeoClue daemon) are written but not yet confirmed green in CI, so they are not cited ([#1204](https://github.com/tuna-os/tuna-desktop/issues/1204)).
+**Owner:** —
 
 **Tests:**
 
 - proof:G-QS-NIGHT
 - proof:G-NIGHT-LIGHT-PIXELS
+- proof:V-NIGHT-LIGHT
+- proof:V-NIGHT-LIGHT-GEOCLUE
 - proof:G-QS-EXTERNAL-SYNC
 - proof:D-COLOR-HDR-NIGHT-LIGHT
 - proof:D-COLOR-HDR-NIGHTLIGHT
@@ -67,6 +69,9 @@ For BT.2100 output, Night Light is applied after FP16 composition in linear ligh
 G-QS-NIGHT drives `NightLightPreview` over the session bus, watches `Temperature` ease to the key and back to 6500 K, and requires the matching `PropertiesChanged` signals in `gdbus monitor`.
 On hardware DRM outputs with `GAMMA_LUT` or `CTM`, `D-GAMMA` (`scripts/tuna-drm-smoke`) reads back the kernel's `GAMMA_LUT` matching colord 1.4.7's Planckian blackbody at 3000 K (and `vcgt × 3000 K`) while confirming `tint_fallback == false` so the GL tint stays off.
 G-NIGHT-LIGHT-PIXELS (`scripts/lib/tuna-night-light-proof.sh`, `scripts/lib/tuna-night-light-pixels.py`) inspects actual nested framebuffer pixels of a window, client cursor surface and named theme cursor against colord's 2700 K Planckian blackbody within 2 levels, verifies saved screenshots stay untinted like GNOME 51, and verifies exact neutral restoration at 6500 K.
-V-NIGHT-LIGHT (`scripts/lib/vm_desktop_gates.py`) is written to check installed-image framebuffer pixels at 2700 K against GNOME 51's colord reference.
+V-NIGHT-LIGHT (`scripts/lib/vm_desktop_gates.py`, the marlin-vm leg) compares the installed image's framebuffer pixels in a window and the cursor at 2700 K with the colord 1.4.7 blackbody reference GNOME 51 uses, within 3 levels.
+That reference is colord's computed blackbody, not a paired GNOME 51 screenshot.
 The compositor is a GeoClue2 client (`gnome-color-panel`, gsd 51's ID, city accuracy) that writes valid, moved fixes to `night-light-last-coordinates`, follows the Location Services switch and recovers from GeoClue errors and restarts (`crates/compositor/src/night_light_geoclue.rs`, tested against a stub GeoClue service on a private bus).
-V-NIGHT-LIGHT-GEOCLUE (`scripts/lib/core_apps_autotz.py`, the marlin-vm-autotz leg) is written to check it against the packaged GeoClue daemon, with Location Services off as its negative control ([#1204](https://github.com/tuna-os/tuna-desktop/issues/1204))
+V-NIGHT-LIGHT-GEOCLUE (`scripts/lib/core_apps_autotz.py`, the marlin-vm-autotz leg) checks that the packaged GeoClue daemon's fix reaches `night-light-last-coordinates` through the compositor, and that the key stays unchanged while Location Services is off.
+Both passed in [main run 51325799985](https://github.com/tuna-os/tuna-desktop/actions/runs/51325799985) (commit 150e6996f), in jobs marlin-vm and marlin-vm-autotz;
+the marlin-vm job as a whole failed, on two Orca gates (V-ORCA-ACTIVATION and V-ORCA-LOGOUT) ([#1204](https://github.com/tuna-os/tuna-desktop/issues/1204))
