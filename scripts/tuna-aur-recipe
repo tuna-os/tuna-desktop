@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""tuna-aur-recipe — write the AUR's tuna-desktop-git PKGBUILD.
+
+Usage:
+  scripts/tuna-aur-recipe [--source-url URL] [--recipe PKGBUILD] OUTDIR
+
+Derives OUTDIR/PKGBUILD from packaging/arch/PKGBUILD, so the release recipe
+and the AUR's cannot drift: same dependencies, build and payload, but built
+from the repository's latest commit and versioned by `git describe`. Every
+line it replaces must be there exactly once; otherwise it writes nothing and
+exits 1. It publishes nothing (#1365).
+
+--source-url replaces the repository makepkg clones, so CI can build the
+commit under test: file:///path/to/checkout#commit=SHA.
+"""
+import argparse
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+UPSTREAM = "https://github.com/tuna-os/tuna-desktop.git"
+
+HEADER = """\
+#
+# Arch Linux package for the latest Tuna Desktop commit. Generated from
+# packaging/arch/PKGBUILD by scripts/tuna-aur-recipe in the Tuna Desktop
+# repository: change it there. `git describe` versions the package and stamps
+# every binary's --version. pacman forbids "-" in pkgver, so commit 12 after
+# v1.0.0-beta.4 becomes 1.0.0beta.4.r12.gabc1234.
+
+"""
+
+# makepkg runs pkgver() in the clone and writes the result back to pkgver=.
+FUNCTIONS = """\
+_srcroot() {
+    printf '%s' "$srcdir/tuna"
+}
+
+_describe() {
+    git -C "$(_srcroot)" describe --long --tags --match 'v[0-9]*'
+}
+
+pkgver() {
+    local described
+    described="$(_describe)" || return 1
+    sed -E 's/^v//; s/-([0-9]+)-(g[0-9a-f]+)$/.r\\1.\\2/; s/-//g' <<<"$described"
+}
+"""
+
+# (what the line is, pattern, replacement); each pattern matches once.
+EDITS = [
+    ("the header comment", r"^#\n# Arch Linux package for .*?\n\n(?=pkgname=)", HEADER),
+    ("pkgname", r"^pkgname=tuna-desktop$", "pkgname=tuna-desktop-git"),
+    ("replaces", r"^# Upgrades the package's former name in place.*\nreplaces=\(.*\n", ""),
+    ("conflicts", r"^conflicts=\((?=')", "conflicts=('tuna-desktop' "),
+    ("provides", r"^provides=\((?=')", "provides=('tuna-desktop' "),
+    ("_semver and pkgver", r"^_semver=(\S+)\npkgver=\$\{_semver/-/\}$",
+     lambda m: f"pkgver={m[1].replace('-', '')}.r0.g0000000"),
+    ("the source block", (r'^if \[\[ -n "\$\{TUNA_LOCAL_SRC:-\}" \]\]; then\n    source=\(\)\n.*?\n'
+                          r'    source=\("tuna::git\+\$\{url\}\.git#tag=v\$\{_semver\}"\)\n.*?^fi$'), None),
+    ("_srcroot()", r"^_srcroot\(\) \{\n.*?^\}\n", lambda m: FUNCTIONS),
+    ("the TUNA_VERSION stamp", r'^    export TUNA_VERSION="v\$\{_semver\}"$',
+     '    TUNA_VERSION="$(_describe)" || return 1\n    export TUNA_VERSION'),
+    ("check()'s locals", r"^check\(\) \{\n    local bin$",
+     'check() {\n    local bin expected\n    expected="$(_describe)" || return 1\n    expected="${expected#v}"'),
+    ("check()'s comparison", r'!= "\$_semver"', '!= "$expected"'),
+    ("check()'s message", r"expected \$_semver\b", "expected $expected"),
+]
+
+
+def derive(text, source_url):
+    source = f"source=('tuna::git+{source_url}')\nsha256sums=('SKIP')"
+    for what, pattern, replacement in EDITS:
+        if replacement is None:
+            replacement = lambda m: source
+        regex = re.compile(pattern, re.MULTILINE | re.DOTALL if ".*?" in pattern else re.MULTILINE)
+        found = len(regex.findall(text))
+        if found != 1:
+            raise ValueError(f"expected {what} once in the recipe, found {found}")
+        text = regex.sub(replacement, text)
+    # A new use of what the derived recipe does not have must be handled here.
+    for gone in ("_semver", "TUNA_LOCAL_SRC", "replaces="):
+        if gone in text:
+            raise ValueError(f"the recipe still uses {gone} after every replacement")
+    return text
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("outdir", type=Path)
+    parser.add_argument("--source-url", default=UPSTREAM, help="git URL makepkg clones (default: %(default)s)")
+    parser.add_argument("--recipe", type=Path, default=ROOT / "packaging/arch/PKGBUILD",
+                        help="recipe to derive from (default: packaging/arch/PKGBUILD)")
+    args = parser.parse_args()
+    # The URL lands in a single-quoted bash word.
+    if not re.fullmatch(r"[A-Za-z0-9@%+=:,./#?~_-]+", args.source_url):
+        parser.error(f"--source-url has characters a recipe cannot hold: {args.source_url!r}")
+    try:
+        recipe = derive(args.recipe.read_text(encoding="utf-8"), args.source_url)
+    except (OSError, ValueError) as error:
+        print(f"tuna-aur-recipe: {error}", file=sys.stderr)
+        return 1
+    args.outdir.mkdir(parents=True, exist_ok=True)
+    (args.outdir / "PKGBUILD").write_text(recipe, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

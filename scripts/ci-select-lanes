@@ -80,7 +80,8 @@ LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
     "portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk",
-    "arch-package", "nix-package", "fedora-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
+    "arch-package", "nix-package", "fedora-package", "aur-package", "marlin-image", "marlin-vm", "parity-ledger",
+    "docs-shots",
 ]
 
 # The merge queue's whole battery beside check: one nested GTK session
@@ -99,7 +100,7 @@ MERGE_QUEUE = ["gtk-shell-smoke"]
 CORE = ["desktop-proofs", "gtk-shell"]
 
 # Interchangeable end-to-end coverage of the same build, rotated per run.
-# nix-package and fedora-package are not here: each is a release build from scratch,
+# nix-package, fedora-package and aur-package are not here: each is a release build from scratch,
 # run where its recipe or a shared input changes and on main.
 # marlin-image is not here: ci.yml runs it on push, schedule and dispatch
 # only (it rebuilds what marlin-vm builds), so a pull request rotating it
@@ -188,6 +189,8 @@ CODE_OWNED = [
     # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
     # back from a kernel.
     ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
+    # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
+    ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
     ("crates/compositor/src/windows.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
@@ -320,15 +323,18 @@ OWNED = [
     ("crates/extension/src/scope.rs", ["gtk-shell"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
-    # workspace-swipe, pointer-a11y and close-dialog scripts and the
-    # workspace-motion and pointer-a11y distillers are tested without the
-    # container in desktop-proofs.
+    # workspace-swipe, swipe-motion, pointer-a11y and close-dialog scripts and
+    # the workspace-motion, swipe-motion and pointer-a11y distillers are tested
+    # without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-workspace-motion-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/tuna-swipe-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-swipe-motion-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-swipe.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/swipe-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-pointer-a11y-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-pointer-a11y-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/pointer-a11y.js", ["desktop-proofs"]),
@@ -540,9 +546,11 @@ OWNED = [
     # in both packages and the images; journey checks the installed layout.
     ("share/systemd/user/tuna-greeter.service", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
-    # The Accounts portal (#1548): only arch-package runs it, started from its
-    # packaged activation file.
-    ("crates/portal-accounts/*", ["arch-package"]),
+    # The Accounts portal (#1548): arch-package starts it from its packaged
+    # activation file, and desktop-proofs calls it as a sandboxed app
+    # (G-ACCOUNTS-*).
+    ("crates/portal-accounts/*", ["arch-package", "desktop-proofs"]),
+    ("scripts/tuna-accounts-portal-proof", ["desktop-proofs"]),
     ("share/dbus-1/services/org.tunaos.portal.Accounts.service", ["arch-package"]),
     ("share/systemd/user/tuna-portal-accounts.service", ["arch-package"]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),
@@ -647,7 +655,9 @@ OWNED = [
     # its harness and the pinned GTK 4.23.2 build.
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
     ("tests/session-restore-gtk/*", ["session-restore-gtk"]),
-    ("packaging/arch/*", PACKAGE_CONSUMERS),
+    # aur-package builds the AUR recipe scripts/tuna-aur-recipe derives from it (#1365).
+    ("packaging/arch/*", [*PACKAGE_CONSUMERS, "aur-package"]),
+    ("scripts/tuna-aur-recipe", ["aur-package"]),
     # The Nix flake (#1365): only its own lane evaluates and builds it.
     ("flake.*", ["nix-package"]),
     # The Fedora COPR spec (#1365): only its own lane builds the RPM.
@@ -746,6 +756,7 @@ NO_LANE = [
     "tests/gnome-reference/overview-motion.js",
     "tests/gnome-reference/workspace-motion.js",
     "tests/gnome-reference/workspace-swipe.js",
+    "tests/gnome-reference/swipe-motion.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]
 

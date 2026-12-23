@@ -51,6 +51,8 @@
 //!   size and the place it is given, above the tiled windows even when one
 //!   of them has the focus; `new-workspace` leaves it alone.
 //! - Scroll mode wins: while the strip is on Mosaic does nothing.
+//! - Super+Ctrl+arrows focus the neighbouring window, with Shift they
+//!   swap the focused window with it (#2034).
 //! - Each output is laid out separately (#2036): its own work area, window
 //!   order and overflow, for the windows lying mostly on it. An unplugged
 //!   output keeps its order, so its windows return to their places when it
@@ -97,9 +99,10 @@ pub fn stash_buffer(
 
 /// The gap between stashed slots, and between them and the work area.
 const STASH_GAP: i32 = 8;
-use crate::mosaic_layout::{self, Rect, Tile};
+use crate::mosaic_layout::{self, Layout, Rect, Tile};
 use crate::state::WindowUpdate;
 use crate::State;
+use tuna_shell_control::Direction;
 
 /// Where a window goes when Mosaic has no room for it
 /// (`org.tuna.shell.mosaic overflow`, #2177).
@@ -1660,6 +1663,117 @@ impl WindowManager {
             layout.ranked.clone_from(&inputs.tiles);
             layout.applied = Some(inputs);
         }
+    }
+
+    /// Super+Ctrl+arrow (#2034): focus the neighbour of the focused window
+    /// in `direction`, or with `swap` change places with it. A dialog
+    /// stands for the window it belongs to. False, with nothing done, when
+    /// Mosaic is not arranging windows in view: the key goes on as usual.
+    pub(super) fn mosaic_chord(
+        &mut self,
+        state: &mut State,
+        direction: Direction,
+        swap: bool,
+    ) -> bool {
+        if !self.mosaic_active() || self.overview_open || self.session_locked {
+            return false;
+        }
+        // Windows may have changed since the last refresh.
+        self.arrange_mosaic(state);
+        let Some(mut focused) = self.model.focused() else {
+            return true;
+        };
+        // Bounded: a parent cycle a client builds cannot spin here.
+        for _ in 0..8 {
+            let Some(parent) = self.transient_parent(focused) else {
+                break;
+            };
+            focused = parent;
+        }
+        // The layout of the output the window is on.
+        let outputs = state.output_slices();
+        let Some((output, _)) = self
+            .windows
+            .get(&focused)
+            .and_then(|window| Self::output_of(window.geometry, &outputs))
+        else {
+            return true;
+        };
+        let workspace = self.model.active_workspace();
+        if self.grab_active() || self.mosaic_covered(workspace, output, &outputs) {
+            // The layout is held: so are its windows.
+            return true;
+        }
+        let Some(arranged) = self.mosaic.outputs.get(output) else {
+            return true;
+        };
+        let Some(inputs) = arranged
+            .applied
+            .as_ref()
+            .filter(|inputs| inputs.workspace == workspace)
+        else {
+            return true;
+        };
+        // The arrangement applied: the layout is a pure function.
+        let current = mosaic_layout::layout(inputs.work, &inputs.tiles);
+        if swap {
+            let Some(order) = current.swapped(inputs.work, &inputs.tiles, focused, direction)
+            else {
+                return true;
+            };
+            if let Some(layout) = self.mosaic.outputs.get_mut(output) {
+                // Only this workspace's windows trade their places in the
+                // order.
+                let mut order_iter = order.iter().copied();
+                for slot in &mut layout.order {
+                    if order.contains(slot) {
+                        *slot = order_iter.next().unwrap_or(*slot);
+                    }
+                }
+                // The same tiles in the new order keep their recency ranks:
+                // the layout applied is the one `swapped` checked.
+                layout
+                    .ranked
+                    .sort_by_key(|tile| order.iter().position(|id| *id == tile.id));
+            }
+            self.arrange_mosaic(state);
+            // The neighbour may now lie under a resting pointer: the window
+            // that moved keeps the focus.
+            self.stick_focus(self.model.focused());
+        } else {
+            let tiled = current.placed.iter().any(|(id, _)| *id == focused);
+            let next = if tiled {
+                current.neighbour(focused, direction)
+            } else {
+                self.mosaic_nearest(&current, focused, direction)
+            };
+            if next.is_some() {
+                self.focus(state, next);
+            }
+        }
+        true
+    }
+
+    /// The tiled window whose centre is nearest that of `id`, a window
+    /// outside the arrangement (one that overflows), in `direction`.
+    fn mosaic_nearest(&self, layout: &Layout, id: u64, direction: Direction) -> Option<u64> {
+        let from = self.windows.get(&id)?.geometry;
+        layout
+            .placed
+            .iter()
+            .filter_map(|(id, r)| {
+                let dx = i64::from(2 * r.x + r.w - 2 * from.loc.x - from.size.w);
+                let dy = i64::from(2 * r.y + r.h - 2 * from.loc.y - from.size.h);
+                let ahead = match direction {
+                    Direction::Left => dx < 0,
+                    Direction::Right => dx > 0,
+                    Direction::Up => dy < 0,
+                    Direction::Down => dy > 0,
+                };
+                ahead.then_some((dx * dx + dy * dy, *id))
+            })
+            .min()
+            .map(|(_, id)| id)
     }
 
     /// Move every transient window (dialogs) by the delta Mosaic moved

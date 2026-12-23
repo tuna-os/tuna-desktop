@@ -1156,11 +1156,13 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `desktop-proofs` | `scripts/tuna-app-content --artifacts "$RUNNER_TEMP/app-content-artifacts"` | `python3-venv`; the script installs Playwright and Chromium itself | Chromium maps as a Wayland client, tiles with Super+Left, closes with Alt+F4; uploaded as `app-content-shots` |
 | `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
 | `desktop-proofs` | `scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/agent-proof"` | `python3-gi` | [Agent tools](agent-testing.md) in a live session: controls clicked by role and name, `tuna-mcp` changing the running shell and undoing it, the `tuna-agent` MCP server; writes `assertions.txt`, uploaded as `agent-proof` |
+| `desktop-proofs` | `scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-portal"` | `apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal` | The Accounts portal on a private bus with the real permission store, called by a bubblewrap app with a `/.flatpak-info`: consent asked once, refusal remembered, nothing after revocation, `SignIn`'s prefilled URL, no token in any reply; the dialog, identity service and browser launcher are stand-ins; writes `assertions.txt`, uploaded as `accounts-portal` |
 | `gtk-shell-shard` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --shard N --artifacts gtk-shell-artifacts`, N = 1 to 4 ([Proof shards](#proof-shards)) | gtk4-layer-shell (`scripts/ci-install-gtk4-layer-shell`), `xwayland pipewire wireplumber at-spi2-core python3-pyatspi fonts-cantarell ffmpeg libpam-wrapper` and the GStreamer PipeWire plugins; see the job for the full list | GTK shell panel, calendar, quick settings, overview, notifications, lock and unlock, AT-SPI trees; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
 | `gtk-shell-smoke` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts gtk-shell-smoke-artifacts` | as for `gtk-shell` | The merge queue's battery: bar, app windows, overview, lock and unlock through PAM; writes `assertions.txt` |
 | `fedora-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts fedora-package-artifacts`, after `dnf builddep` + `rpmbuild -ba packaging/copr/tuna-desktop.spec` and `dnf install` of the RPM (see the job) | as for `gtk-shell`, on Fedora 45 | The `gtk-shell-smoke` gates on the installed RPM; writes `assertions.txt` |
+| `aur-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts aur-package-artifacts`, after `scripts/tuna-aur-recipe --source-url "file://$PWD#commit=$(git rev-parse HEAD)" DIR`, `makepkg --syncdeps` in `DIR` and `pacman -U` of the package (see the job) | as for `gtk-shell`, on Arch Linux | The `gtk-shell-smoke` gates on the installed `tuna-desktop-git` package; writes `assertions.txt` |
 | `nix-package` | `TUNA_PROOF_BIN_DIR="$PWD/nix-proof-bin" TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts nix-package-artifacts`, after `nix build .#nested` (see the job for `nix-proof-bin`) | as for `gtk-shell`, plus Nix with flakes | The `gtk-shell-smoke` gates on the session `nix run .#nested` starts; writes `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-drm-smoke --artifacts drm-smoke-artifacts` | `seatd jq ffmpeg kmod python3-evdev python3-gi gir1.2-gtk-4.0 gsettings-desktop-schemas acl`; run `scripts/ci-install-vkms` after `apt-get update` to ensure vkms for the running kernel | Hardware backend on the vkms virtual KMS device; needs `sudo` for `modprobe`, seatd, uinput and the card's seat ACL (`setfacl`, which a logind seat session would grant; the DRM lease device opens its own non-master fd) |
 | `drm-smoke` | `scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt` | as above, after `scripts/tuna-drm-smoke` (its vkms card and debug build) | Idle wakeup budget (#1542): a DRM session with `tuna-shell-gtk` left alone for 90 s, then every thread's voluntary context switches over 60 s; `tuna-compositor` and `tuna-shell-gtk` must each stay under 1 wakeup/s. `threads.txt` names the thread that broke it; appends D-IDLE-WAKEUPS to drm-smoke's `assertions.txt` |
@@ -1445,6 +1447,19 @@ of motion to move it by exactly that much. Twenty moves may draw at most ten
 frames, where the composited cursor repaints for each. A card without a
 cursor plane fails the gate. The plane is still moved from the main loop, so
 this does not prove that the cursor survives a stall.
+
+`D-CURSOR-STALL-CONTROL` measures that in the same session. It is a control:
+it passes because the cursor still freezes. The script writes `3000` to the
+session's `TUNA_PROOF_STALL_FILE`, and the compositor's main thread sleeps
+that long, between a `main loop stall begin` and a `main loop stall end` log
+line. The gate injects 40,30 px of motion during the sleep and requires the
+kernel's plane not to move. It fails if the stall ended before the plane was
+read. After the stall the pointer and the plane must reach the exact final
+position, so no motion was lost. The kernel's state during and after the
+stall is kept as `cursor-stall-kernel-during.txt` and
+`cursor-stall-kernel-after.txt`. Once the input thread moves the plane
+(ADR 0015 slice (b2)), `D-CURSOR-STALL` replaces this gate and requires the
+plane to follow during the stall.
 
 `D-OVERVIEW-EXIT` starts a session in the overview, as a GDM login does,
 and presses Escape once on an emulated USB keyboard
@@ -2557,6 +2572,23 @@ touch the recorder. The recording is the reference for `G-ORCA-SPEECH-DASH` in
 `scripts/tuna-orca-speech-proof` and for a future `G-ORCA-SPEECH-CALENDAR`
 gate there.
 
+`scripts/tuna-gnome-reference --swipe-motion` records GNOME 51's three-finger
+touchpad swipes on a host with podman (`tests/gnome-reference/swipe-motion.js`).
+The input is synthetic events handed to GNOME's own `TouchpadSwipeGesture`, with
+fixed timestamps and natural scrolling on: it exercises GNOME's recogniser,
+tracker and drawing, not libinput or a physical touchpad. Four swipes start on
+the desktop: a slow one up and a slow one sideways, each held at two positions
+and released to settle back, and a flick each way that opens the overview or
+switches workspace. `swipe-motion.json` has every event, what GNOME drew at each
+hold (the overview state, or the workspace strip's progress and x), the
+release's duration and target, and the settled state, with a frame per hold and
+per settled state. `scripts/tuna-swipe-motion-reference` distils it to
+`swipe-motion-reference.json` and rejects a failed or incomplete capture, a hold
+that never moved and a swipe that ended in the wrong place. The manual
+`gnome-motion-reference` workflow runs both and prints the distilled JSON in its
+log. No reference has been recorded yet and no gate compares Tuna Desktop with
+one.
+
 ## Rounded background blur parity
 
 The `blur-parity` lane runs `scripts/tuna-blur-parity --candidate DIR`
@@ -2807,12 +2839,31 @@ needs, with no checkout, network or timing. The same results always give the
 same verdict, so it can recover only when a job it needs recovers, or when
 its runner is lost. For nearly all of that week (until #2110 on 2026-12-19)
 the check named `ci-gate` on a pull request needed every proof lane, so each
-lane's flake was also counted against it. The audit's other candidates,
-`colour-native` (3), `journey` (2) and `gtk-shell-shard (3)` (2), account for
-at most 7 of the 10. This follows from the workflow's definition and history.
+lane's flake was also counted against it.
 
-Still open in #2112: which job failed in each of the 10 runs. At least 3 of
-them are unexplained. The report mode of
+The [report of 2026-12-22](https://github.com/tuna-os/tuna-desktop/actions/runs/51197235103)
+agrees. It found 11 recovered `ci-gate` attempts (the audit counted 10), and
+each had another red or cancelled job in the same attempt:
+
+| Run | Attempt | Other jobs in the attempt |
+| --- | --- | --- |
+| 49053672419 | 1 | `coverage / coverage` failed |
+| 49835691196 | 1 | `check` failed |
+| 50168988702 | 1 | `marlin-vm` failed |
+| 50179591369 | 1 | `journey` and `gtk-shell` failed |
+| 50211527310 | 1 | `colour-native` failed |
+| 50295284234 | 1 | `colour-native` failed |
+| 50310821490 | 1 | `gtk-shell-shard (3)` failed |
+| 50345069301 | 2 | `journey-shard (3)` failed |
+| 50413931112 | 1 | `journey-package` failed |
+| 50423486775 | 1 | `ratchet / Ratchet` failed |
+| 50430590448 | 1 | none failed; `marlin-vm` was cancelled |
+
+So no recovery shows a flake of `ci-gate` itself. Being red in the same
+attempt does not by itself prove that a job caused the gate's failure: which
+jobs the gate needs changed in #2110.
+
+The report mode of
 [`scripts/tuna-ci-rerun`](../scripts/tuna-ci-rerun) lists, for every rerun of
 the `ci` runs created on the given UTC dates (both included, at most 14 days),
 each job that failed or was cancelled, the first step that did, and its
@@ -2843,7 +2894,8 @@ GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
 Since then a pull request's `ci-gate` needs only `select-lanes` and the three
 `check` jobs, and the lanes report as `proof-lanes`, so a lane's flake no
 longer reaches the required check. When `ci-gate` is red, look for the red job
-it lists. Its quarantine entry counts only when none is red.
+it lists. The gate is not in the quarantine list: a flake belongs to the job
+that failed.
 
 If the compositor cannot start the shell at all, for example because
 `--shell-bin` or `TUNA_PROOF_BIN_DIR` names a missing binary, `nested.log`

@@ -851,6 +851,8 @@
 #   G-SCROLL         niri's scrollable tiling: gaps, view follows focus, mark
 #   G-SCROLL-SELECTION PaperWM's accent selection frames the focused
 #                    column 10px out, behind it; 'ring' and 'none' live
+#   G-SCROLL-FOCUS-RING focus-ring-width and focus-ring-active-color restyle
+#                    the 'ring' indicator live (#2027)
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
@@ -875,8 +877,9 @@
 #                    and Super+Shift+-/= by a tenth, Super+Ctrl+F expands a
 #                    column, Super+Ctrl+C centers the whole columns,
 #                    Super+Ctrl+Shift+R and Super+Ctrl+R step and reset
-#                    the height; a Super+middle double click toggles the
-#                    full width on a side, resets the height on the bottom
+#                    the height, also of a window alone in its column; a
+#                    Super+middle double click toggles the full width on
+#                    a side, resets the height on the bottom
 #   G-SCROLL-TABS    Super+W tabs the focused column (niri Mod+W), its
 #                    focused window stays the shown tab, it survives
 #                    Super+Shift+T, and clicking a segment of the tab
@@ -1749,9 +1752,11 @@ export TUNA_WINDOW_TRACE
 TUNA_MEDIA_DIAGNOSTICS="$ARTIFACTS/media-diagnostics-enabled"
 export TUNA_MEDIA_DIAGNOSTICS
 
-# Accessibility bus for GTK's AT-SPI backend.
-if [ -x /usr/libexec/at-spi-bus-launcher ]; then
-    /usr/libexec/at-spi-bus-launcher --launch-immediately >"$ARTIFACTS/atspi.log" 2>&1 &
+# Accessibility bus for GTK's AT-SPI backend; Arch keeps it in /usr/lib.
+AT_SPI_LAUNCHER=/usr/libexec/at-spi-bus-launcher
+[ -x "$AT_SPI_LAUNCHER" ] || AT_SPI_LAUNCHER=/usr/lib/at-spi-bus-launcher
+if [ -x "$AT_SPI_LAUNCHER" ]; then
+    "$AT_SPI_LAUNCHER" --launch-immediately >"$ARTIFACTS/atspi.log" 2>&1 &
     AT_SPI_PID=$!
     # Bind all GTK/pyatspi processes to this proof's private accessibility
     # bus, rather than rediscovering a shared runtime bus for each dump.
