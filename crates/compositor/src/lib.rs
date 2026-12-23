@@ -1922,7 +1922,7 @@ impl State {
             .collect()
     }
 
-    /// Each output's name and logical width.
+    /// Each output's name and logical `(width, height)`.
     pub fn output_logical_sizes(&self) -> Vec<(String, (i32, i32))> {
         self.outputs
             .iter()

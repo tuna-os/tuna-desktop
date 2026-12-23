@@ -4529,12 +4529,11 @@ impl Runtime {
         // frame takes precedence.
         if let Some(direction) = self.manager.take_edge_bump() {
             if !suspended {
-                let axis = self.manager.slide_axis();
+                let path = self.manager.slide_path(output);
                 self.manager.workspace_slide_mut().bump(
                     active,
                     &workspaces,
-                    output,
-                    axis,
+                    path,
                     policy,
                     direction,
                     now,
@@ -5144,7 +5143,10 @@ impl Runtime {
         orientation: crate::touchpad_swipe::Orientation,
         time: u32,
     ) {
-        use crate::{touchpad_swipe::Orientation, workspace_slide::Axis};
+        use crate::{
+            touchpad_swipe::Orientation,
+            workspace_slide::{Axis, SlidePath},
+        };
         let axis = match orientation {
             Orientation::Horizontal => Axis::Horizontal,
             Orientation::Vertical => Axis::Vertical,
@@ -5152,12 +5154,15 @@ impl Runtime {
         let policy = self.input_settings.motion;
         let now = self.animation_clock.now();
         let size = self.state.primary_size();
-        let output = (size.w, size.h);
+        let path = SlidePath {
+            output: (size.w, size.h),
+            axis,
+        };
         let model = self.manager.model();
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
-        slide.begin_swipe(active, &workspaces, output, axis, policy, time, now);
+        slide.begin_swipe(active, &workspaces, path, policy, time, now);
     }
 
     /// The strip follows the fingers' travel `dx` along its axis (negative

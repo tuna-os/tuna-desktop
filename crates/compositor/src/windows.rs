@@ -2457,13 +2457,12 @@ impl WindowManager {
             self.workspace_tracker.remap(&indices);
             let active = self.model.active_workspace();
             if active != previous_active {
-                let axis = self.slide_axis();
+                let path = self.slide_path(output);
                 // This is the same workspace after renumbering, not a user switch.
                 self.workspace_slide.observe(
                     active,
                     self.model.workspaces(),
-                    output,
-                    axis,
+                    path,
                     motion,
                     true,
                     animation_now,
@@ -2557,14 +2556,16 @@ impl WindowManager {
         &self.workspace_slide
     }
 
-    /// The axis a key, wheel or other model switch slides on: scroll mode
-    /// stacks its workspaces vertically, as niri does (ADR 0016). A swipe
-    /// brings its own.
-    pub fn slide_axis(&self) -> crate::workspace_slide::Axis {
-        match self.mode {
-            SessionMode::Scroll => crate::workspace_slide::Axis::Vertical,
-            SessionMode::Gnome => crate::workspace_slide::Axis::Horizontal,
-        }
+    /// What a key, wheel or other model switch slides along on a primary
+    /// output of that size: scroll mode stacks its workspaces vertically, as
+    /// niri does (ADR 0016). A swipe brings its own axis.
+    pub fn slide_path(&self, output: (i32, i32)) -> crate::workspace_slide::SlidePath {
+        use crate::workspace_slide::{Axis, SlidePath};
+        let axis = match self.mode {
+            SessionMode::Scroll => Axis::Vertical,
+            SessionMode::Gnome => Axis::Horizontal,
+        };
+        SlidePath { output, axis }
     }
 
     /// Follow the active workspace once a frame
@@ -2581,14 +2582,13 @@ impl WindowManager {
         } else {
             Default::default()
         };
-        let axis = self.slide_axis();
+        let path = self.slide_path(output);
         self.workspace_slide
             .set_switch_animation(settings.workspace_switch, settings.time);
         self.workspace_slide.observe(
             self.model.active_workspace(),
             self.model.workspaces(),
-            output,
-            axis,
+            path,
             policy,
             suspended,
             now,
@@ -2599,7 +2599,7 @@ impl WindowManager {
         &mut self.workspace_slide
     }
 
-    /// How far the workspace switch shifts `id` this frame (0 when no
+    /// How far the workspace switch shifts `id` this frame (zero when no
     /// switch is drawn or the window is on every workspace).
     pub fn slide_offset(&self, id: u64) -> Point<i32, Logical> {
         if !self.workspace_slide.running() || self.on_all_workspaces(id) {

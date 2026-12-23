@@ -30,7 +30,7 @@ use tuna_compositor::windows::{
     RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
     W_KEYCODE,
 };
-use tuna_compositor::workspace_slide::Axis;
+use tuna_compositor::workspace_slide::{Axis, SlidePath};
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
 use wayland_client::{
@@ -79,6 +79,17 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 const PUMP_ROUNDS: usize = 200;
 /// Button code for BTN_LEFT, sent in the pointer-button test.
 const BTN_LEFT: u32 = 0x110;
+
+/// GNOME's sideways workspace slide on a 1280x800 primary output.
+const ROW: SlidePath = SlidePath {
+    output: (1280, 800),
+    axis: Axis::Horizontal,
+};
+/// Scroll mode's vertical one on the same output.
+const STACK: SlidePath = SlidePath {
+    output: (1280, 800),
+    axis: Axis::Vertical,
+};
 
 /// One protocol client: bound globals plus the mapped surface and every
 /// observation the tests assert on.
@@ -8694,27 +8705,15 @@ fn tabbed_column_draws_only_its_active_tab_during_a_workspace_slide() {
     let on = tuna_shell_control::MotionPolicy::default();
     let active = f.manager.model().active_workspace();
     let workspaces = f.manager.model().workspaces().to_vec();
-    f.manager.workspace_slide_mut().observe(
-        active,
-        &workspaces,
-        (1280, 800),
-        Axis::Horizontal,
-        on,
-        false,
-        t0,
-    );
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, ROW, on, false, t0);
     assert!(f.manager.switch_relative(&mut f.comp.state, 1));
     let active = f.manager.model().active_workspace();
     let workspaces = f.manager.model().workspaces().to_vec();
-    f.manager.workspace_slide_mut().observe(
-        active,
-        &workspaces,
-        (1280, 800),
-        Axis::Horizontal,
-        on,
-        false,
-        t0,
-    );
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, ROW, on, false, t0);
     assert!(f
         .manager
         .workspace_slide_mut()
@@ -10815,27 +10814,15 @@ fn primary_only_leaves_secondary_unshifted_and_every_output_slides_each_by_its_o
     // Primary-only: secondary stays at dx 0 and neither output clips.
     let active = f.manager.model().active_workspace();
     let workspaces = f.manager.model().workspaces().to_vec();
-    f.manager.workspace_slide_mut().observe(
-        active,
-        &workspaces,
-        (1280, 800),
-        Axis::Horizontal,
-        on,
-        false,
-        t0,
-    );
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, ROW, on, false, t0);
     assert!(f.manager.switch_relative(&mut f.comp.state, 1));
     let active = f.manager.model().active_workspace();
     let workspaces = f.manager.model().workspaces().to_vec();
-    f.manager.workspace_slide_mut().observe(
-        active,
-        &workspaces,
-        (1280, 800),
-        Axis::Horizontal,
-        on,
-        false,
-        t0,
-    );
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, ROW, on, false, t0);
     assert!(f.manager.workspace_slide_mut().step(half));
     let expected_primary = -(0.875 * f64::from(1280 + 100)).round() as i32;
     assert_eq!(f.manager.slide_offset(f.id_a).x, expected_primary);
@@ -10852,15 +10839,9 @@ fn primary_only_leaves_secondary_unshifted_and_every_output_slides_each_by_its_o
     let active = f.manager.model().active_workspace();
     let workspaces = f.manager.model().workspaces().to_vec();
     let t1 = std::time::Duration::from_secs(20);
-    f.manager.workspace_slide_mut().observe(
-        active,
-        &workspaces,
-        (1280, 800),
-        Axis::Horizontal,
-        on,
-        false,
-        t1,
-    );
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, ROW, on, false, t1);
     assert!(!f
         .manager
         .workspace_slide_mut()
@@ -10879,15 +10860,9 @@ fn primary_only_leaves_secondary_unshifted_and_every_output_slides_each_by_its_o
     let workspaces = f.manager.model().workspaces().to_vec();
     let t2 = std::time::Duration::from_secs(30);
     let half2 = t2 + std::time::Duration::from_millis(125);
-    f.manager.workspace_slide_mut().observe(
-        active,
-        &workspaces,
-        (1280, 800),
-        Axis::Horizontal,
-        on,
-        false,
-        t2,
-    );
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, ROW, on, false, t2);
     assert!(f.manager.workspace_slide_mut().step(half2));
     let expected_secondary = -(0.875 * f64::from(800 + 100)).round() as i32;
     assert_eq!(f.manager.slide_offset(f.id_a).x, expected_primary);
@@ -10918,27 +10893,15 @@ fn primary_only_leaves_secondary_unshifted_and_every_output_slides_each_by_its_o
     };
     let t3 = std::time::Duration::from_secs(40);
     let half3 = t3 + std::time::Duration::from_millis(125);
-    f.manager.workspace_slide_mut().observe(
-        active,
-        &workspaces,
-        (1280, 800),
-        Axis::Horizontal,
-        fade,
-        false,
-        t3,
-    );
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, ROW, fade, false, t3);
     assert!(f.manager.switch_relative(&mut f.comp.state, -1));
     let active = f.manager.model().active_workspace();
     let workspaces = f.manager.model().workspaces().to_vec();
-    f.manager.workspace_slide_mut().observe(
-        active,
-        &workspaces,
-        (1280, 800),
-        Axis::Horizontal,
-        fade,
-        false,
-        t3,
-    );
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, ROW, fade, false, t3);
     assert!(f.manager.workspace_slide_mut().step(half3));
     assert_eq!(f.manager.slide_offset(f.id_a).x, 0);
     assert_eq!(f.manager.slide_offset(f.id_b).x, 0);
@@ -11020,24 +10983,8 @@ fn scroll_mode_switches_slide_windows_vertically_and_other_layouts_sideways() {
     let workspaces = f.manager.model().workspaces().to_vec();
     let home = f.manager.model().window(b).unwrap().workspace;
     let slide = f.manager.workspace_slide_mut();
-    slide.observe(
-        home,
-        &workspaces,
-        (1280, 800),
-        Axis::Vertical,
-        on,
-        true,
-        now,
-    );
-    slide.observe(
-        active,
-        &workspaces,
-        (1280, 800),
-        Axis::Vertical,
-        on,
-        false,
-        now,
-    );
+    slide.observe(home, &workspaces, STACK, on, true, now);
+    slide.observe(active, &workspaces, STACK, on, false, now);
     assert!(slide.step(now + ms(125)));
     assert_eq!(f.manager.slide_offset(a), (0, along(880.0)).into());
     assert_eq!(f.manager.slide_offset(b), (0, along(660.0)).into());
@@ -11062,15 +11009,7 @@ fn right_to_left_mirrors_the_workspace_strip_under_a_held_swipe() {
     for (rtl, expected) in [(false, -quarter), (true, quarter), (false, -quarter)] {
         f.manager.set_window_placement(false, rtl);
         let slide = f.manager.workspace_slide_mut();
-        slide.begin_swipe(
-            active,
-            &[active, active + 1],
-            (1280, 800),
-            Axis::Horizontal,
-            on,
-            0,
-            t0,
-        );
+        slide.begin_swipe(active, &[active, active + 1], ROW, on, 0, t0);
         slide.update_swipe(-100.0, 10);
         assert!(slide.step(t0));
         assert_eq!(f.manager.slide_offset(f.id_a).x, expected, "rtl {rtl}");
@@ -11084,15 +11023,9 @@ fn right_to_left_mirrors_the_workspace_strip_under_a_held_swipe() {
             .2;
         assert_eq!(drawn.loc.x - home.loc.x, expected, "drawn, rtl {rtl}");
         // Settle the strip before the next swipe.
-        f.manager.workspace_slide_mut().observe(
-            active,
-            &[active, active + 1],
-            (1280, 800),
-            Axis::Horizontal,
-            on,
-            true,
-            t0,
-        );
+        f.manager
+            .workspace_slide_mut()
+            .observe(active, &[active, active + 1], ROW, on, true, t0);
     }
 }
 
@@ -13075,8 +13008,7 @@ fn mosaic_stash_slides_with_its_workspace() {
         f.manager.workspace_slide_mut().observe(
             active,
             &workspaces,
-            (1280, 800),
-            Axis::Horizontal,
+            ROW,
             tuna_shell_control::MotionPolicy::default(),
             false,
             now,
