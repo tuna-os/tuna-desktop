@@ -230,7 +230,7 @@ fn is_top_bar_namespace(namespace: &str) -> bool {
 }
 
 /// Whether `surface` is a mapped top bar ([`is_top_bar_namespace`]).
-fn is_top_bar_surface(state: &State, surface: &WlSurface) -> bool {
+pub(crate) fn is_top_bar_surface(state: &State, surface: &WlSurface) -> bool {
     state
         .panel_surfaces
         .iter()

@@ -1599,6 +1599,23 @@ class Desktop(NativeDesktop):
                if row['status'] == 'failed' else row['status'])
             for row in cleanup_errors), 500)
 
+    @staticmethod
+    def _on_screen(failure):
+        """One bounded line of what a failed wait last saw, or '' without a tree.
+
+        Roles and names only, dialogs first: never a node's text, and nothing
+        of a password field.
+        """
+        observation = getattr(failure, 'last_observation', None)
+        nodes = observation.get('nodes') if isinstance(observation, dict) else None
+        if not isinstance(nodes, list):
+            return ''
+        named = [node for node in nodes if node.get('showing') and node.get('name')
+                 and node.get('role') != 'password text']
+        named.sort(key=lambda node: node.get('role') not in ('dialog', 'alert'))
+        rows = dict.fromkeys('%s "%s"' % (node.get('role'), node['name']) for node in named)
+        return core_apps_legs.one_line('last on screen: ' + ', '.join(rows), 597) if rows else ''
+
     def _incomplete(self, failure, cleanup_errors):
         """One bounded line for assertions.txt: the cause and how far the leg got."""
         cause = core_apps_legs.one_line(failure, 500)
@@ -1611,8 +1628,10 @@ class Desktop(NativeDesktop):
             opened = [app for app in self._actors if app not in completed]
             if opened:
                 progress += ', opened but not completed: ' + ', '.join(opened)
+        on_screen = self._on_screen(failure)
         return ('actual Core matrix incomplete: ' + type(failure).__name__ + ': ' + cause
                 + ' (' + progress + ')'
+                + ('; ' + on_screen if on_screen else '')
                 + ('; ' + self._unrestored(cleanup_errors) if cleanup_errors else '')
                 + '; original failure evidence retained')
 

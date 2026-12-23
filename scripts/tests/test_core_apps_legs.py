@@ -270,6 +270,52 @@ class LegRun(unittest.TestCase):
         self.assertNotIn('\n', message)
         self.assertLess(len(message), 1000)
 
+    def incomplete(self, observation=None):
+        """The leg's row for a readiness timeout that last saw `observation`."""
+        desktop = self.desktop('web', self.own)
+        failure = TimeoutError('actual readiness absolute deadline expired: clocks-real-alarm-config')
+        if observation is not None:
+            failure.last_observation = observation
+        return desktop._incomplete(failure, [])
+
+    PLAIN = ('actual Core matrix incomplete: TimeoutError: actual readiness absolute deadline expired: '
+             'clocks-real-alarm-config (before any application was assigned)')
+    RETAINED = '; original failure evidence retained'
+
+    @staticmethod
+    def shown(role, name, **changes):
+        return {'role': role, 'name': name, 'showing': True, 'text': None} | changes
+
+    def test_failed_wait_names_what_was_on_screen_dialogs_first(self):
+        message = self.incomplete({'nodes': [
+            self.shown('frame', 'Clocks'), self.shown('panel', ''), self.shown('panel', None),
+            self.shown('label', 'Hidden', showing=False), self.shown('text', 'Title', text='typed value'),
+            self.shown('label', 'two\nlines'), self.shown('frame', 'Clocks'),
+            self.shown('dialog', 'New Alarm')]})
+        self.assertEqual(message, self.PLAIN + '; last on screen: dialog "New Alarm", frame "Clocks", '
+                                               'text "Title", label "two lines"' + self.RETAINED)
+
+    def test_on_screen_summary_never_carries_a_password_field(self):
+        message = self.incomplete({'nodes': [
+            self.shown('password text', 'secret-name', text='secret-text'), self.shown('frame', 'Clocks')]})
+        self.assertNotIn('secret', message)
+        self.assertIn('last on screen: frame "Clocks"', message)
+        self.assertEqual(self.incomplete({'nodes': [self.shown('password text', 'secret-name')]}),
+                         self.PLAIN + self.RETAINED)
+
+    def test_on_screen_summary_is_one_bounded_line(self):
+        message = self.incomplete({'nodes': [self.shown('label', 'row %d\n' % n) for n in range(500)]})
+        summary = message.removeprefix(self.PLAIN + '; ').removesuffix(self.RETAINED)
+        self.assertNotIn('\n', message)
+        self.assertGreater(len(summary), 500)
+        self.assertLessEqual(len(summary), 600)
+
+    def test_failure_without_an_observed_tree_keeps_its_row(self):
+        # await_state also polls state, counts and file rows, which hold no tree.
+        for observation in (None, {'nodes': 3}, {'nodes': []}, {'locked': False}, [{'path': 'x'}]):
+            with self.subTest(observation=observation):
+                self.assertEqual(self.incomplete(observation), self.PLAIN + self.RETAINED)
+
     def test_leg_that_fails_before_its_assignment_says_so(self):
         desktop = self.desktop('data', self.own)
         desktop._observer_members = {'/usr/libexec/tuna-core-apps/guest.py': '9' * 64}

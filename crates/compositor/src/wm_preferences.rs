@@ -74,6 +74,9 @@ const KEY_FOCUS_RING_WIDTH: &str = "focus-ring-width";
 const KEY_FOCUS_RING_ACTIVE_COLOR: &str = "focus-ring-active-color";
 const KEY_FOCUS_RING_INACTIVE_COLOR: &str = "focus-ring-inactive-color";
 const KEY_FOCUS_RING_URGENT_COLOR: &str = "focus-ring-urgent-color";
+const KEY_FOCUS_RING_ACTIVE_GRADIENT: &str = "focus-ring-active-gradient";
+const KEY_FOCUS_RING_INACTIVE_GRADIENT: &str = "focus-ring-inactive-gradient";
+const KEY_FOCUS_RING_URGENT_GRADIENT: &str = "focus-ring-urgent-gradient";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
 const KEY_ANIMATION_TIME: &str = "animation-time";
@@ -175,11 +178,28 @@ pub(crate) struct RawFocusRing {
     pub(crate) inactive: String,
     /// `focus-ring-urgent-color`, unparsed.
     pub(crate) urgent: String,
+    /// The `focus-ring-*-gradient` keys; `None` when the schema lacks them.
+    pub(crate) gradients: Option<RawRingGradients>,
+}
+
+/// `org.tuna.shell.strip focus-ring-*-gradient` as read, unparsed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RawRingGradients {
+    /// `focus-ring-active-gradient`.
+    pub(crate) active: String,
+    /// `focus-ring-inactive-gradient`.
+    pub(crate) inactive: String,
+    /// `focus-ring-urgent-gradient`.
+    pub(crate) urgent: String,
 }
 
 impl From<&RawFocusRing> for crate::windows::FocusRing {
     fn from(raw: &RawFocusRing) -> Self {
-        Self::from_keys(raw.width, &raw.active, &raw.inactive, &raw.urgent)
+        let ring = Self::from_keys(raw.width, &raw.active, &raw.inactive, &raw.urgent);
+        match &raw.gradients {
+            Some(raw) => ring.with_gradients(&raw.active, &raw.inactive, &raw.urgent),
+            None => ring,
+        }
     }
 }
 
@@ -266,6 +286,8 @@ trait NativeReader {
     fn write_previous_layout_mode(&mut self, _mode: LayoutMode) {}
     /// Write `org.tuna.shell.strip open-window-position`.
     fn write_open_window_position(&mut self, _nick: &'static str) {}
+    /// Write `org.tuna.shell.strip center-focused-column`.
+    fn write_center_focused_column(&mut self, _nick: &'static str) {}
     #[cfg(test)]
     fn change(&self) {
         panic!("not a native watch fixture");
@@ -408,6 +430,10 @@ impl Reader {
     /// Persist a Super+Shift+W cycle, like [`Self::write_layout_mode`].
     pub(crate) fn write_open_window_position(&self, nick: &'static str) {
         self.write(move |native| native.write_open_window_position(nick));
+    }
+    /// Persist a Super+Shift+C cycle, like [`Self::write_layout_mode`].
+    pub(crate) fn write_center_focused_column(&self, nick: &'static str) {
+        self.write(move |native| native.write_center_focused_column(nick));
     }
     /// Run one write on the owned worker, in the order requested.
     fn write(&self, write: impl Fn(&mut dyn NativeReader) + Send + 'static) {
@@ -681,6 +707,8 @@ struct GioReader {
     selection_style: bool,
     /// Whether `strip` has the `focus-ring-*` keys (an integer, strings).
     focus_ring: bool,
+    /// Whether `strip` has the `focus-ring-*-gradient` keys (strings).
+    focus_ring_gradients: bool,
     /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
     touchpad_swipe: bool,
     /// Whether `strip` has `strip-swipe-fingers` (an enum).
@@ -872,6 +900,17 @@ impl GioReader {
                     ],
                 )
             });
+        self.focus_ring_gradients = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_FOCUS_RING_ACTIVE_GRADIENT, "s"),
+                        (KEY_FOCUS_RING_INACTIVE_GRADIENT, "s"),
+                        (KEY_FOCUS_RING_URGENT_GRADIENT, "s"),
+                    ],
+                )
+            });
         self.touchpad_swipe = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_TOUCHPAD_SWIPE, "s")]));
         self.strip_swipe_fingers = self.strip.is_some()
@@ -978,6 +1017,7 @@ impl GioReader {
             strip: None,
             selection_style: false,
             focus_ring: false,
+            focus_ring_gradients: false,
             touchpad_swipe: false,
             strip_swipe_fingers: false,
             strip_swipe_sensitivity: false,
@@ -1144,15 +1184,24 @@ impl NativeReader for GioReader {
                     None
                 },
                 focus_ring: if self.focus_ring {
-                    let color = |key| strip.value(key).get::<String>().ok_or_else(error);
+                    let text = |key| strip.value(key).get::<String>().ok_or_else(error);
                     Some(RawFocusRing {
                         width: strip
                             .value(KEY_FOCUS_RING_WIDTH)
                             .get::<i32>()
                             .ok_or_else(error)?,
-                        active: color(KEY_FOCUS_RING_ACTIVE_COLOR)?,
-                        inactive: color(KEY_FOCUS_RING_INACTIVE_COLOR)?,
-                        urgent: color(KEY_FOCUS_RING_URGENT_COLOR)?,
+                        active: text(KEY_FOCUS_RING_ACTIVE_COLOR)?,
+                        inactive: text(KEY_FOCUS_RING_INACTIVE_COLOR)?,
+                        urgent: text(KEY_FOCUS_RING_URGENT_COLOR)?,
+                        gradients: if self.focus_ring_gradients {
+                            Some(RawRingGradients {
+                                active: text(KEY_FOCUS_RING_ACTIVE_GRADIENT)?,
+                                inactive: text(KEY_FOCUS_RING_INACTIVE_GRADIENT)?,
+                                urgent: text(KEY_FOCUS_RING_URGENT_GRADIENT)?,
+                            })
+                        } else {
+                            None
+                        },
                     })
                 } else {
                     None
@@ -1367,6 +1416,9 @@ impl NativeReader for GioReader {
     fn write_open_window_position(&mut self, nick: &'static str) {
         self.write_position(nick);
     }
+    fn write_center_focused_column(&mut self, nick: &'static str) {
+        self.write_centering(nick);
+    }
 }
 impl GioReader {
     fn write_layout(&self, key: &str, mode: LayoutMode) {
@@ -1380,6 +1432,13 @@ impl GioReader {
         if let Some(strip) = self.strip.as_ref().filter(|_| self.open_position) {
             if strip.string(KEY_OPEN_WINDOW_POSITION) != nick {
                 let _ = strip.set_string(KEY_OPEN_WINDOW_POSITION, nick);
+            }
+        }
+    }
+    fn write_centering(&self, nick: &str) {
+        if let Some(strip) = self.strip.as_ref().filter(|_| self.strip_centering) {
+            if strip.string(KEY_CENTER_FOCUSED_COLUMN) != nick {
+                let _ = strip.set_string(KEY_CENTER_FOCUSED_COLUMN, nick);
             }
         }
     }
@@ -1734,7 +1793,7 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 28] = [
+        const CHANGES: [(&str, &str); 31] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_SELECTION_BORDER_SIZE, "14"),
             (KEY_SELECTION_BORDER_RADIUS, "0"),
@@ -1742,6 +1801,9 @@ mod tests {
             (KEY_FOCUS_RING_ACTIVE_COLOR, "'#ff0000'"),
             (KEY_FOCUS_RING_INACTIVE_COLOR, "'#00ff00'"),
             (KEY_FOCUS_RING_URGENT_COLOR, "'#0000ff'"),
+            (KEY_FOCUS_RING_ACTIVE_GRADIENT, "'#ff0000 #0000ff'"),
+            (KEY_FOCUS_RING_INACTIVE_GRADIENT, "'#00ff00 #000000 90'"),
+            (KEY_FOCUS_RING_URGENT_GRADIENT, "'#0000ff #ffffff 45'"),
             (KEY_CENTER_FOCUSED_COLUMN, "'on-overflow'"),
             (KEY_STRIP_GAPS, "24"),
             (KEY_STRUT_LEFT, "40"),
@@ -1822,6 +1884,7 @@ mod tests {
             })
         );
         // Each part of the ring reads its own key.
+        let gradient = |from, to, angle| Some(crate::windows::Gradient { from, to, angle });
         assert_eq!(
             last.focus_ring
                 .as_ref()
@@ -1831,6 +1894,9 @@ mod tests {
                 active: [1.0, 0.0, 0.0],
                 inactive: [0.0, 1.0, 0.0],
                 urgent: [0.0, 0.0, 1.0],
+                active_gradient: gradient([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 180),
+                inactive_gradient: gradient([0.0, 1.0, 0.0], [0.0; 3], 90),
+                urgent_gradient: gradient([0.0, 0.0, 1.0], [1.0; 3], 45),
             })
         );
         // Each edge reads its own key.
@@ -1842,6 +1908,43 @@ mod tests {
                 top: 10,
                 bottom: 30,
             })
+        );
+        retire(&reader);
+    }
+
+    /// A schema from before the gradient keys keeps the ring's width and
+    /// colours (#2027).
+    #[test]
+    fn a_schema_without_ring_gradients_keeps_the_ring_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped
+            .split_once("<key name=\"focus-ring-active-gradient\"")
+            .unwrap();
+        let (_, after) = rest
+            .split_once("<key name=\"center-focused-column\"")
+            .unwrap();
+        let older = format!("{before}<key name=\"center-focused-column\"{after}").replace(
+            "<default>'#7fc8ff'</default>",
+            "<default>'#ff0000'</default>",
+        );
+        assert!(!older.contains("-gradient\""));
+        std::fs::write(dir.path().join("ship.gschema.xml"), older).unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let raw = completed(&reader, &mut loop_, Instant::now());
+        let ring = raw.strip.unwrap().focus_ring.unwrap();
+        assert_eq!(ring.gradients, None);
+        assert_eq!(
+            crate::windows::FocusRing::from(&ring),
+            crate::windows::FocusRing {
+                active: [1.0, 0.0, 0.0],
+                ..crate::windows::FocusRing::default()
+            }
         );
         retire(&reader);
     }
@@ -2253,6 +2356,25 @@ mod tests {
                 previous: LayoutMode::Mosaic,
             })
         );
+        retire(&reader);
+    }
+
+    #[test]
+    fn focus_mode_writes_are_read_back_live() {
+        let dir = tempfile::tempdir().unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}{STRIP_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let mode = |raw: RawWmPreferences| raw.strip.and_then(|strip| strip.center_focused_column);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(mode(first).as_deref(), Some("never"));
+        reader.write_center_focused_column("on-overflow");
+        let changed = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(mode(changed).as_deref(), Some("on-overflow"));
         retire(&reader);
     }
 

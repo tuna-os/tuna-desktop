@@ -464,7 +464,7 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
 /// active only once Super+Shift+T switched the session to scroll mode,
 /// except that toggle itself. Super+Return is the shell's own grab
 /// ([`keybindings::scroll_bindings`]).
-const SCROLL_CHORDS: [(&str, &str, bool); 17] = [
+const SCROLL_CHORDS: [(&str, &str, bool); 19] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
@@ -474,6 +474,16 @@ const SCROLL_CHORDS: [(&str, &str, bool); 17] = [
     ("Focus the column on the right", "<Super>Right", true),
     ("Move the column left", "<Super><Shift>Left", true),
     ("Move the column right", "<Super><Shift>Right", true),
+    (
+        "Move the column to the next workspace",
+        "<Super><Control>Page_Down",
+        true,
+    ),
+    (
+        "Move the column to the previous workspace",
+        "<Super><Control>Page_Up",
+        true,
+    ),
     ("Focus the window above in the column", "<Super>Up", true),
     ("Focus the window below in the column", "<Super>Down", true),
     ("Move the window up in the column", "<Super><Shift>Up", true),
@@ -2064,6 +2074,19 @@ mod tests {
         assert!(!all.iter().any(|e| e.title == "Unbound"));
         assert!(find("Cycle the column width").scroll_mode);
         assert!(find("Hide or show the top bar").scroll_mode);
+        for (title, accel) in [
+            (
+                "Move the column to the next workspace",
+                "<Super><Control>Page_Down",
+            ),
+            (
+                "Move the column to the previous workspace",
+                "<Super><Control>Page_Up",
+            ),
+        ] {
+            assert_eq!(find(title).accels, [accel]);
+            assert!(find(title).scroll_mode);
+        }
         let new_window = find("Open a new window of the app");
         assert_eq!(new_window.accels, ["<Super>Return"]);
         assert!(new_window.scroll_mode);

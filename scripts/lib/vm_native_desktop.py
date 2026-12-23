@@ -140,12 +140,13 @@ class NativeDesktop:
                 failure['late_observation_error'] = str(late)[:2000]
             failure['last_read_error'] = None if last_error is None else repr(last_error)
             self.retain('failed-' + label, failure)
-            if late is not None:
-                raise TimeoutError('actual readiness absolute deadline expired: ' + label) from late
-            if last_error is None:
-                raise TimeoutError('actual readiness absolute deadline expired: ' + label)
-            raise TimeoutError('actual readiness absolute deadline expired: ' + label
-                               + '; last read error: ' + repr(last_error)) from last_error
+            message = 'actual readiness absolute deadline expired: ' + label
+            if late is None and last_error is not None:
+                message += '; last read error: ' + repr(last_error)
+            expired = TimeoutError(message)
+            # The caller's failure report can then say what was on screen.
+            expired.last_observation = observed
+            raise expired from (last_error if late is None else late)
         finally:
             self._deadline = previous
 

@@ -5007,6 +5007,46 @@ fn super_ctrl_wheel_moves_the_column_between_workspaces() {
     assert_eq!((b_rect.loc.x, b_rect.size.w), (a_rect.loc.x, 826));
 }
 
+/// niri's Mod+Ctrl+Page_Down/Up: every window of a shared column goes to
+/// the next/previous workspace, focus follows, and the first and last
+/// workspace stop it. The keys never reach the client.
+#[test]
+fn super_ctrl_page_keys_move_the_whole_column_between_workspaces() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.model_mut().set_fixed_workspace_count(Some(2));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    // B shares A's column.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    let shared = rects3(&f);
+    clear_three(&mut f);
+    let down = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, PAGE_DOWN_KEYCODE];
+    let up = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, PAGE_UP_KEYCODE];
+    // Workspaces of A, B and C, after a chord that keeps A focused.
+    let after = |f: &mut ThreeFixture, chord: &[u32]| {
+        chord3(f, chord);
+        assert_eq!(f.manager.model().focused(), Some(a));
+        let on = [a, b, c].map(|id| f.manager.model().window(id).unwrap().workspace);
+        assert_eq!(f.manager.model().active_workspace(), on[0]);
+        on
+    };
+
+    assert_eq!(after(&mut f, &up), [0, 0, 0], "nothing above the first");
+    assert_eq!(rects3(&f), shared);
+    assert_eq!(after(&mut f, &down), [1, 1, 0]);
+    assert_eq!(rects3(&f)[..2], shared[..2], "the column keeps its shape");
+    assert_eq!(after(&mut f, &down), [1, 1, 0], "nothing below the last");
+    assert_eq!(rects3(&f)[..2], shared[..2]);
+    assert_eq!(after(&mut f, &up), [0, 0, 0]);
+
+    sync_three(&mut f);
+    for key in [PAGE_UP_KEYCODE, PAGE_DOWN_KEYCODE] {
+        assert!(!f.client_a.keys.contains(&(key, true)));
+    }
+}
+
 /// Moves windows to workspace 1 one by one, the last ending up focused
 /// there, and goes back to workspace 0.
 fn send_to_second_workspace(f: &mut ThreeFixture, ids: &[u64]) {
@@ -5312,7 +5352,17 @@ fn focus_ring_color_follows_the_settings_and_the_keyboard() {
     let mut f = three_windows();
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
-    let ring = FocusRing::from_keys(8, "#ff0000", "#00ff00", "#0000ff");
+    let ring = FocusRing::from_keys(8, "#ff0000", "#00ff00", "#0000ff").with_gradients(
+        "#ff0000 #0000ff",
+        "#00ff00 #0000ff 90",
+        "",
+    );
+    let angle = |f: &ThreeFixture| {
+        f.manager
+            .focus_ring_gradient(&f.comp.state)
+            .map(|gradient| gradient.angle)
+    };
+    assert_eq!(angle(&f), None);
     assert_eq!(
         f.manager.focus_ring_color(&f.comp.state),
         Some(FocusRing::default().active)
@@ -5323,6 +5373,7 @@ fn focus_ring_color_follows_the_settings_and_the_keyboard() {
         f.manager.focus_ring_color(&f.comp.state),
         Some([1.0, 0.0, 0.0])
     );
+    assert_eq!(angle(&f), Some(180));
 
     let (conn, mut queue, mut client, surface, layer) = shell_layer(
         &mut f.comp,
@@ -5335,6 +5386,7 @@ fn focus_ring_color_follows_the_settings_and_the_keyboard() {
         f.manager.focus_ring_color(&f.comp.state),
         Some([0.0, 1.0, 0.0])
     );
+    assert_eq!(angle(&f), Some(90));
 
     set_layer_keyboard(
         &mut f.comp,
@@ -17111,6 +17163,62 @@ fn super_shift_w_asks_for_the_position_to_be_saved() {
     // Applying the key (read back) writes nothing.
     f.manager.set_open_window_position(OpenWindowPosition::End);
     assert!(f.manager.take_position_writes().is_empty());
+}
+
+const FOCUS_MODE_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, C_KEYCODE];
+
+/// Super+Shift+C (PaperWM's focus-mode switch, #2009) steps through every
+/// centering mode and wraps, and asks once per press for it to be saved.
+#[test]
+fn super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    clear_three(&mut f);
+    assert_eq!(f.manager.centering_mode(), CenterFocusedColumn::Never);
+    for mode in [
+        CenterFocusedColumn::Always,
+        CenterFocusedColumn::OnOverflow,
+        CenterFocusedColumn::Never,
+    ] {
+        chord3(&mut f, &FOCUS_MODE_CHORD);
+        assert_eq!(f.manager.centering_mode(), mode);
+        assert_eq!(f.manager.take_centering_writes(), vec![mode]);
+    }
+    sync_three(&mut f);
+    assert!(!f.client_a.keys.contains(&(C_KEYCODE, true)));
+    // Applying the setting (read back) writes nothing.
+    assert!(f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        24,
+        vec![0.5],
+        CenterFocusedColumn::Always
+    ));
+    assert!(f.manager.take_centering_writes().is_empty());
+}
+
+/// The new mode moves the view at once, without a focus change, while
+/// Super+C centers once and leaves the mode alone.
+#[test]
+fn super_shift_c_centers_the_focused_column_at_once() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    chord3(&mut f, &FOCUS_MODE_CHORD);
+    // Centered: gap + start - (work - width) / 2 = 16 + 632 - 332.
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().loc.x, 332);
+
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, C_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    assert_eq!(f.manager.centering_mode(), CenterFocusedColumn::Never);
+    assert!(f.manager.take_centering_writes().is_empty());
 }
 
 fn strip_titles(f: &Fixture) -> Vec<String> {

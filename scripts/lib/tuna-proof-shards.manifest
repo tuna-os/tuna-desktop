@@ -119,6 +119,10 @@ gtk-shell	assertions.txt	G-GRID-PAGE-PEEK
 gtk-shell	assertions.txt	G-GRID-REORDER
 gtk-shell	assertions.txt	G-GRID-SHORT-PAGES
 gtk-shell	assertions.txt	G-GSD-CUSTOM
+gtk-shell	assertions.txt	G-GSD-CUSTOM-CONFLICT
+gtk-shell	assertions.txt	G-GSD-CUSTOM-LOCK
+gtk-shell	assertions.txt	G-GSD-CUSTOM-RESTART
+gtk-shell	assertions.txt	G-GSD-CUSTOM-SETTINGS
 gtk-shell	assertions.txt	G-GSD-LAUNCHER
 gtk-shell	assertions.txt	G-GSD-MEDIA-OWNER
 gtk-shell	assertions.txt	G-GSD-MIC-MUTE
@@ -165,7 +169,6 @@ gtk-shell	assertions.txt	G-LOCK-FOCUS
 gtk-shell	assertions.txt	G-LOCK-KEY
 gtk-shell	assertions.txt	G-LOCK-MANUAL-FADE
 gtk-shell	assertions.txt	G-LOCK-POINTER
-gtk-shell	assertions.txt	G-LOCK-POWER-MENU
 gtk-shell	assertions.txt	G-LOCK-POWER-UNLOCK
 gtk-shell	assertions.txt	G-LOCK-SLIDE
 gtk-shell	assertions.txt	G-LOCK-SWIPE-SECURITY
@@ -176,6 +179,7 @@ gtk-shell	assertions.txt	G-LOCKDOWN-LOG-OUT
 gtk-shell	assertions.txt	G-LOCKDOWN-SAVE-TO-DISK
 gtk-shell	assertions.txt	G-LOCKDOWN-SHOW-PASSWORD
 gtk-shell	assertions.txt	G-MEDIA-AMPLIFICATION
+gtk-shell	assertions.txt	G-MEDIA-BALANCE
 gtk-shell	assertions.txt	G-MEDIA-LOCK
 gtk-shell	assertions.txt	G-MEDIA-VOLUME
 gtk-shell	assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
@@ -294,6 +298,7 @@ gtk-shell	assertions.txt	G-SCROLL
 gtk-shell	assertions.txt	G-SCROLL-COLUMNS
 gtk-shell	assertions.txt	G-SCROLL-DIALOG
 gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING
+gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
 gtk-shell	assertions.txt	G-SCROLL-FULL-CENTER
 gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
@@ -961,6 +966,10 @@ tuna-deb-installed-proof	controls/assertions.txt	G-GRID-PAGE-PEEK
 tuna-deb-installed-proof	controls/assertions.txt	G-GRID-REORDER
 tuna-deb-installed-proof	controls/assertions.txt	G-GRID-SHORT-PAGES
 tuna-deb-installed-proof	controls/assertions.txt	G-GSD-CUSTOM
+tuna-deb-installed-proof	controls/assertions.txt	G-GSD-CUSTOM-CONFLICT
+tuna-deb-installed-proof	controls/assertions.txt	G-GSD-CUSTOM-LOCK
+tuna-deb-installed-proof	controls/assertions.txt	G-GSD-CUSTOM-RESTART
+tuna-deb-installed-proof	controls/assertions.txt	G-GSD-CUSTOM-SETTINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-GSD-LAUNCHER
 tuna-deb-installed-proof	controls/assertions.txt	G-GSD-MEDIA-OWNER
 tuna-deb-installed-proof	controls/assertions.txt	G-GSD-MIC-MUTE
@@ -1020,6 +1029,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-LOCKDOWN-LOG-OUT
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCKDOWN-SAVE-TO-DISK
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCKDOWN-SHOW-PASSWORD
 tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-AMPLIFICATION
+tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-BALANCE
 tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-VOLUME
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
@@ -1137,6 +1147,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-COLUMNS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-DIALOG
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FULL-CENTER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
