@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CI image only: build tuna-vm-sandbox-client and tuna-vm-shortcuts-client, and
-# a local Flatpak repository holding them as the org.tuna.VmSandbox and
-# org.tuna.VmShortcuts apps on a minimal runtime made of the clients' own
+# a local Flatpak repository holding them as the org.tuna.VmSandbox,
+# org.tuna.VmSandboxHost and org.tuna.VmShortcuts apps on a minimal runtime made of the clients' own
 # shared libraries. V-INTROSPECT and V-GLOBAL-SHORTCUTS install them from that
 # local repository in the booted guest and run them in Flatpak's real sandbox.
 set -euo pipefail
@@ -11,9 +11,12 @@ trap 'rm -rf "$build"' EXIT
 xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
 wayland-scanner client-header "$xml" "$build/xdg-shell-client.h"
 wayland-scanner private-code "$xml" "$build/xdg-shell-protocol.c"
+foreign=/usr/share/wayland-protocols/unstable/xdg-foreign/xdg-foreign-unstable-v2.xml
+wayland-scanner client-header "$foreign" "$build/xdg-foreign-client.h"
+wayland-scanner private-code "$foreign" "$build/xdg-foreign-protocol.c"
 # shellcheck disable=SC2046 # pkg-config flags are meant to split
 cc -std=c11 -O2 -Wall -Wextra -Werror -I"$build" /build/tuna-vm-sandbox-client.c \
-  "$build/xdg-shell-protocol.c" $(pkg-config --cflags --libs wayland-client) \
+  "$build/xdg-shell-protocol.c" "$build/xdg-foreign-protocol.c" $(pkg-config --cflags --libs wayland-client) \
   -o "$build/tuna-vm-sandbox-client"
 install -Dm755 "$build/tuna-vm-sandbox-client" /usr/libexec/tuna-vm-sandbox-client
 gio=$(pkg-config --cflags --libs gio-unix-2.0) # its own command, so a failure stops the build
@@ -53,6 +56,12 @@ command=tuna-vm-sandbox-client
 sockets=wayland;
 EOF
 
+# The same client under a second app ID: V-INTROSPECT-TRANSIENT's parent window.
+host="$build/host"
+cp -a "$app" "$host"
+sed -i 's/^name=org\.tuna\.VmSandbox$/name=org.tuna.VmSandboxHost/' "$host/metadata"
+grep -qx 'name=org.tuna.VmSandboxHost' "$host/metadata"
+
 # The portal admits a Flatpak caller only when it finds the app's exported
 # desktop entry (xdg-desktop-portal XDP_APP_INFO_FLAG_REQUIRE_GAPPINFO).
 # Portals need no permission, so this app has none.
@@ -78,6 +87,7 @@ mkdir -p "$repo"
 ostree init --mode=archive-z2 --repo="$repo"
 flatpak build-export --runtime --files=files --arch=x86_64 "$repo" "$runtime" 1
 flatpak build-export --arch=x86_64 "$repo" "$app" 1
+flatpak build-export --arch=x86_64 "$repo" "$host" 1
 flatpak build-export --arch=x86_64 "$repo" "$shortcuts" 1
 flatpak build-update-repo "$repo"
 mkdir -p /usr/share/tuna-vm-sandbox

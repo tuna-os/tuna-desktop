@@ -39,7 +39,7 @@ No live result exists for this source leaf yet. A successful gate qualifies its 
 
 ## Remaining #592 requirements
 
-This menu does not yet list configured XKB/IBus input sources or select a particular configured source. The existing cyclic source shortcut remains. A configured source chooser needs an authoritative active-source mapping and consumer proof. This change does not cover all toolkit composition clients, Unicode offsets, moving caret/windows, or all focus transitions. Existing IME gates remain required. Native installed and hardware cases remain open.
+This menu lists the properties of the active engine only. The configured XKB and IBus input sources are listed and chosen in the panel's keyboard menu and with Super+Space (`crates/shell-gtk/src/input_sources.rs`, G-INPUT-SOURCE-IBUS), over the same connection and owner checks. This change does not cover all toolkit composition clients, Unicode offsets, moving caret/windows, or all focus transitions. Existing IME gates remain required. Native installed and hardware cases remain open.
 
 ## Recovery follow-up
 

@@ -3617,6 +3617,9 @@ impl WindowManager {
 
     fn restore_pre_overview_focus(&mut self, state: &mut State) {
         self.overview_held = None;
+        // The park took the keyboard from an exclusive layer surface that
+        // held it: `reconcile_exclusive_layer` hands it over again (#2530).
+        self.exclusive_held = None;
         let visible: HashSet<_> = self
             .visible_entries()
             .into_iter()
