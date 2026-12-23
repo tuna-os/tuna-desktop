@@ -5934,13 +5934,18 @@ dependencies = [
 name = "tuna-clouddrive"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "blocking",
  "futures-lite",
+ "percent-encoding",
+ "roxmltree",
  "rustix 1.1.6",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
+ "ureq",
  "url",
  "zbus",
 ]
