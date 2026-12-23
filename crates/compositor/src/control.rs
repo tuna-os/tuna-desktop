@@ -375,6 +375,8 @@ pub struct Session<'a> {
     blur_part_styles: Vec<tuna_shell_control::BlurPartStyle>,
     /// The last `WorkspaceEdge` direction, drained by the hub (#1726).
     workspace_edge: Option<i32>,
+    /// The sum of the `FocusStripColumn` steps, drained by the hub (#2010).
+    strip_column_steps: i32,
     /// Blur my Shell's overview blur (sigma, brightness), `Some(None)`
     /// turning it off, when the shell changed it.
     overview_blur: Option<Option<(u32, u32)>>,
@@ -524,6 +526,7 @@ impl<'a> Session<'a> {
             blur_effects: None,
             blur_part_styles: Vec::new(),
             workspace_edge: None,
+            strip_column_steps: 0,
             overview_blur: None,
             lock_blur: None,
             dock_pressure: None,
@@ -660,6 +663,12 @@ impl<'a> Session<'a> {
     /// the last call (#1726).
     pub fn take_workspace_edge(&mut self) -> Option<i32> {
         self.workspace_edge.take()
+    }
+
+    /// The columns to move the strip's focus by since the last call:
+    /// positive to the right (#2010).
+    pub fn take_strip_column_steps(&mut self) -> i32 {
+        std::mem::take(&mut self.strip_column_steps)
     }
 
     /// Whether the shell woke the locked screen since the last call.
@@ -1245,6 +1254,36 @@ impl<'a> Session<'a> {
                     CommandStatus::Applied
                 };
                 let applied = matches!(status, CommandStatus::Applied);
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::FocusStripColumn { step },
+            } => {
+                if self.peer_minor < 96 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "focus-strip-column requires negotiated minor 96".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                let status = if self.locked.get() {
+                    CommandStatus::Denied {
+                        reason: "locked".into(),
+                    }
+                } else if step == 0 {
+                    CommandStatus::Denied {
+                        reason: "focus strip column needs a direction".into(),
+                    }
+                } else {
+                    self.strip_column_steps = self.strip_column_steps.saturating_add(step.signum());
+                    CommandStatus::Applied
+                };
+                let applied = status == CommandStatus::Applied;
                 self.conn
                     .write_frame(&Message::CommandResult { id, status })?;
                 Ok(Handled::CommandResult { id, applied })
@@ -2367,6 +2406,7 @@ fn apply_command(
         | CommandKind::SetRefractedBlurEffects { .. }
         | CommandKind::SetRefractedBlurPartStyle { .. }
         | CommandKind::WorkspaceEdge { .. }
+        | CommandKind::FocusStripColumn { .. }
         | CommandKind::SetOverviewBlur { .. }
         | CommandKind::SetLockBlur { .. }
         | CommandKind::SetDockPressure { .. }
@@ -2444,6 +2484,9 @@ pub struct PollOutcome {
     pub blur_part_styles: Vec<tuna_shell_control::BlurPartStyle>,
     /// The edge a shell-owned workspace key ran into (`-1` or `1`).
     pub workspace_edge: Option<i32>,
+    /// Columns to move the strip's focus by, positive to the right: wheel
+    /// steps over the top bar (#2010).
+    pub strip_column_steps: i32,
     /// Blur my Shell's overview blur (sigma, brightness thousandths; `None`:
     /// off), when changed.
     pub overview_blur: Option<Option<(u32, u32)>>,
@@ -3649,6 +3692,9 @@ impl ControlHub {
                     if let Some(edge) = session.take_workspace_edge() {
                         outcome.workspace_edge = Some(edge);
                     }
+                    outcome.strip_column_steps = outcome
+                        .strip_column_steps
+                        .saturating_add(session.take_strip_column_steps());
                     if let Some(effects) = session.blur_effects.take() {
                         outcome.blur_effects = Some(effects);
                     }

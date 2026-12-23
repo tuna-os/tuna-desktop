@@ -4748,6 +4748,46 @@ fn super_wheel_focuses_columns_like_niri() {
     assert_eq!(f.manager.model().focused(), Some(f.id_c));
 }
 
+/// The wheel over the top bar (#2010): each step focuses the neighbouring
+/// column at once, with no Super held, stops at both ends of the strip, and
+/// does nothing in the overview or outside scroll mode.
+#[test]
+fn panel_wheel_steps_focus_the_neighbouring_column() {
+    let mut f = three_windows();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert!(!f.manager.focus_strip_column(&mut f.comp.state, -1));
+    assert_eq!(f.manager.model().focused(), Some(c));
+
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    for (step, focused, offset) in [
+        (1, b, 0.0),
+        (1, c, 632.0),
+        (1, c, 632.0),
+        (-1, b, 632.0),
+        (-1, a, 0.0),
+        (-1, a, 0.0),
+        // Steps that arrived together.
+        (2, c, 632.0),
+        (-9, a, 0.0),
+    ] {
+        assert!(f.manager.focus_strip_column(&mut f.comp.state, step));
+        assert_eq!(f.manager.model().focused(), Some(focused), "step {step}");
+        assert_eq!(f.manager.strip_selected(), Some(focused), "step {step}");
+        assert_eq!(f.manager.strip_offset(), offset, "step {step}");
+    }
+
+    // Nothing is left as a preview for Escape to take back.
+    assert!(f.manager.focus_strip_column(&mut f.comp.state, 1));
+    tap3(&mut f, ESCAPE_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+
+    f.manager.set_overview_open(true);
+    assert!(!f.manager.focus_strip_column(&mut f.comp.state, 1));
+    assert_eq!(f.manager.model().focused(), Some(b));
+}
+
 /// Super+wheel down/up focuses the workspace below/above, at most once
 /// per niri's 150 ms cooldown.
 #[test]

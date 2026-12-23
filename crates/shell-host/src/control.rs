@@ -1162,6 +1162,17 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// A wheel step over the top bar in scroll mode (0.96, #2010): focus
+    /// the column to the right (`1`) or left (`-1`) of the focused one.
+    pub fn focus_strip_column(&mut self, step: i32) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::FocusStripColumn { step },
+        })?;
+        Ok(id)
+    }
+
     /// Ask the compositor to show the pad OSD for `target`
     /// (`org.gnome.Shell.Wacom.PadOsd.Show` or the pad chooser). The
     /// result is `Denied` when the pad is unknown or has no layout.

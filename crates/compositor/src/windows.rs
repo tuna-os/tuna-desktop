@@ -11292,6 +11292,21 @@ impl WindowManager {
         true
     }
 
+    /// The wheel over the top bar (#2010): focus the column `step` places
+    /// to the right (negative: left) of the focused one, stopping at the
+    /// strip's ends. No key is held whose release would commit a preview, so
+    /// the focus moves at once. False outside scroll mode and in the
+    /// overview.
+    pub fn focus_strip_column(&mut self, state: &mut State, step: i32) -> bool {
+        if self.mode != SessionMode::Scroll || self.overview_open {
+            return false;
+        }
+        self.cancel_strip_pointer(state);
+        self.focus_neighbor_in_strip(state, step);
+        self.commit_strip_preview(state);
+        true
+    }
+
     /// Windows from the most recently selected or focused.
     fn strip_recent(&self) -> impl Iterator<Item = u64> + '_ {
         self.strip_preview
