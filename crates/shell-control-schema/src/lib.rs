@@ -391,9 +391,12 @@ impl ProtocolVersion {
     /// `0.90` appends `CommandKind::SetLockBlur`: Blur my Shell's
     /// lockscreen component, the lock background's blur and brightness
     /// (#1946). Positional postcard peers must ship together.
+    /// `0.91` appends `refraction` to `BlurEffects`: the lens and tint of
+    /// Blur my Shell's refraction effect (#2244).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 90,
+        minor: 91,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -800,8 +803,8 @@ pub enum CommandKind {
     /// alpha 0 draws none) blended by `blend_mode` (Blur my Shell's
     /// dropdown order, below 32; an unsupported mode draws as Normal),
     /// `noise_milli` of grain (at most 1000) and `saturation_milli`
-    /// (1000 leaves colours as they are, at most 4000). Out-of-range
-    /// values are rejected, see [`BlurEffects::is_valid`].
+    /// (1000 leaves colours as they are, at most 4000), and since 0.91 a
+    /// [`BlurRefraction`]. Out-of-range values are rejected, see [`BlurEffects::is_valid`].
     SetBlurEffects { effects: BlurEffects },
     /// Since 0.84: a workspace key ran into the first (`-1`) or last (`1`)
     /// workspace. The shell owns those keys in its own session and only
@@ -887,6 +890,48 @@ pub struct BlurEffects {
     pub blend_mode: u32,
     pub noise_milli: u32,
     pub saturation_milli: u32,
+    /// Since 0.91.
+    pub refraction: BlurRefraction,
+}
+
+/// Since 0.91: Blur my Shell's refraction effect, as Tuna draws it: a lens
+/// along the inner edge of the blurred shape, and a tint over all of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlurRefraction {
+    /// How far the lens bends, thousandths, at most 1000; 0 draws none.
+    pub strength_milli: u32,
+    /// Width of the lens from the edge inward, logical pixels, at most 500.
+    pub edge_size: u32,
+    /// The tint, RGBA thousandths, each at most 1000. Its alpha already
+    /// holds the effect's tint strength; 0 draws none.
+    pub tint_rgba_milli: [u32; 4],
+}
+
+impl BlurRefraction {
+    /// Largest lens width, logical pixels.
+    pub const MAX_EDGE_SIZE: u32 = 500;
+    /// Draws nothing.
+    pub const NEUTRAL: Self = Self {
+        strength_milli: 0,
+        edge_size: 0,
+        tint_rgba_milli: [0; 4],
+    };
+
+    /// Whether every field is within its bound.
+    pub fn is_valid(&self) -> bool {
+        self.strength_milli <= BlurEffects::MAX_UNIT_MILLI
+            && self.edge_size <= Self::MAX_EDGE_SIZE
+            && self
+                .tint_rgba_milli
+                .iter()
+                .all(|c| *c <= BlurEffects::MAX_UNIT_MILLI)
+    }
+}
+
+impl Default for BlurRefraction {
+    fn default() -> Self {
+        Self::NEUTRAL
+    }
 }
 
 impl BlurEffects {
@@ -896,12 +941,13 @@ impl BlurEffects {
     pub const MAX_BLEND_MODES: u32 = 32;
     /// Largest saturation multiplier, in thousandths.
     pub const MAX_SATURATION_MILLI: u32 = 4000;
-    /// Draws nothing: no colour, no grain, saturation as it is.
+    /// Draws nothing: no colour, no grain, saturation as it is, no lens.
     pub const NEUTRAL: Self = Self {
         color_rgba_milli: [0; 4],
         blend_mode: 0,
         noise_milli: 0,
         saturation_milli: 1000,
+        refraction: BlurRefraction::NEUTRAL,
     };
 
     /// Whether every field is within its bound.
@@ -912,6 +958,7 @@ impl BlurEffects {
             && self.blend_mode < Self::MAX_BLEND_MODES
             && self.noise_milli <= Self::MAX_UNIT_MILLI
             && self.saturation_milli <= Self::MAX_SATURATION_MILLI
+            && self.refraction.is_valid()
     }
 }
 
@@ -3890,11 +3937,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_90() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 90));
-        // A 0.89 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 89).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 91).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_91() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 91));
+        // A 0.90 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 90).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 92).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -6409,6 +6456,11 @@ mod blur_effects_wire_tests {
                 blend_mode: 3,
                 noise_milli: 100,
                 saturation_milli: 1100,
+                refraction: BlurRefraction {
+                    strength_milli: 1000,
+                    edge_size: 32,
+                    tint_rgba_milli: [714, 714, 714, 100],
+                },
             },
         };
         let mut buffer = [0_u8; 64];
@@ -6425,8 +6477,41 @@ mod blur_effects_wire_tests {
             blend_mode: 31,
             noise_milli: 1000,
             saturation_milli: 4000,
+            refraction: BlurRefraction {
+                strength_milli: 1000,
+                edge_size: 500,
+                tint_rgba_milli: [1000; 4],
+            },
         };
         assert!(ok.is_valid());
+        // Every field at its largest still fits a frame.
+        let message = Message::Command {
+            id: 5,
+            kind: CommandKind::SetBlurEffects { effects: ok },
+        };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        let glass = ok.refraction;
+        for refraction in [
+            BlurRefraction {
+                strength_milli: 1001,
+                ..glass
+            },
+            BlurRefraction {
+                edge_size: 501,
+                ..glass
+            },
+            BlurRefraction {
+                tint_rgba_milli: [0, 1001, 0, 0],
+                ..glass
+            },
+            BlurRefraction {
+                tint_rgba_milli: [0, 0, 0, 1001],
+                ..glass
+            },
+        ] {
+            let bad = BlurEffects { refraction, ..ok };
+            assert!(!bad.is_valid(), "{bad:?}");
+        }
         for bad in [
             BlurEffects {
                 color_rgba_milli: [0, 0, 1001, 0],

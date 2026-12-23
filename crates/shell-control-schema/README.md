@@ -212,6 +212,11 @@ before decoding.
   brightness_milli }` (peers >=90) draws the lock background with Blur my
   Shell's lockscreen pipeline, never brighter than GNOME's 0.65; not enabled
   it is GNOME 51's own look (#1946).
+- Refraction (0.91): appends `BlurEffects::refraction`, a `BlurRefraction
+  { strength_milli, edge_size, tint_rgba_milli }` (peers >=91): the lens
+  along the edge of a blurred shape and its tint, bounded
+  (`BlurRefraction::is_valid`); `BlurRefraction::NEUTRAL` draws nothing
+  (#2244).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

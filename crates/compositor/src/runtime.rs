@@ -10967,13 +10967,14 @@ impl Scene {
                     crate::background_blur::EffectParams::default(),
                 ),
             };
+            let frame_scale = sx.max(sy);
             let behind = crate::background_blur::Behind {
                 index: under,
                 rects,
-                radius: (radius * sx.max(sy)) as f32,
+                radius: (radius * frame_scale) as f32,
                 alpha: element.alpha(),
                 brightness,
-                effects,
+                effects: effects.scaled(frame_scale as f32),
             };
             let Some(sample) = behind.sample() else {
                 continue;
@@ -12563,15 +12564,7 @@ fn draw_slots(
                     .iter()
                     .flat_map(|rect| visible.iter().filter_map(|v| v.intersection(*rect)))
                     .collect();
-                crate::background_blur::draw_behind(
-                    frame,
-                    &under,
-                    blur.radius,
-                    blur.alpha,
-                    blur.brightness,
-                    &blur.effects,
-                    output,
-                )?;
+                crate::background_blur::draw_behind(frame, blur, &under, output)?;
             }
         }
         let visible = std::slice::from_ref(visible);

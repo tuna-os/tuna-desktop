@@ -4324,6 +4324,15 @@ mod auth_origin_tests {
             [(4, CommandStatus::Denied { .. })]
         ));
         assert!(outcome.blur_part_styles.is_empty());
+        let mut bent = style(BlurPart::Panel, 10, 600);
+        bent.effects.refraction.strength_milli = 1001;
+        send(&mut client, 5, bent);
+        let outcome = hub.poll(&mut model);
+        assert!(matches!(
+            drain(&mut client).as_slice(),
+            [(5, CommandStatus::Denied { .. })]
+        ));
+        assert!(outcome.blur_part_styles.is_empty());
     }
     /// Blur my Shell's settings can change while the lock screen shows.
     #[test]
