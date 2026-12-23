@@ -142,8 +142,8 @@ the overview, Tuna Desktop does the same
   left it, starting at their velocity.
 - An up or down swipe switches workspaces: fingers up with natural scrolling
   goes to the next one.
-- Four or more fingers keep GNOME's gestures, so four fingers up opens the
-  overview, as niri's four-finger swipe does.
+- By default, four or more fingers keep GNOME's gestures, so four fingers up
+  opens the overview, as niri's four-finger swipe does.
 
 The floating layout, the overview and the lock screen keep GNOME 51's
 gestures unchanged. `gsettings set org.tuna.shell.strip touchpad-swipe gnome`
@@ -157,9 +157,16 @@ strip, as PaperWM's horizontal swipe setting does: `three` (the default),
 swipe with any other number of fingers switches workspaces, GNOME's gesture.
 Up and down swipes do not change.
 
+`workspace-swipe-fingers` in the same schema does the same for the up and
+down swipes that switch workspaces, as PaperWM's separate workspace swipe
+setting does: `three` (the default), `four` or `disabled`. An up or down
+swipe with any other number of fingers, three or more, moves the overview,
+GNOME's gesture, so `disabled` hands every vertical swipe to the overview.
+Sideways swipes do not change.
+
 `strip-swipe-sensitivity` and `strip-swipe-friction` in the same schema tune
-that swipe, each from 0.1 to 10 with `1.0`, niri's behaviour, as the default.
-Sensitivity multiplies how far the strip moves for the same finger travel.
+the strip swipe, each from 0.1 to 10 with `1.0`, niri's behaviour, as the
+default. Sensitivity multiplies how far the strip moves for the same finger travel.
 Friction divides how far it coasts after the fingers lift, so higher values
 stop sooner. They multiply Tuna's defaults and are not PaperWM's raw
 `swipe-sensitivity` and `swipe-friction` numbers.
@@ -495,3 +502,20 @@ The candidate directory must contain `usr/bin/tuna-compositor` and
 both compositors, checks endpoint geometry/content and records timing and
 pixel reports in the `niri-parity` artifact. The broader interactions remain
 in `gtk-shell`; both jobs must pass before the comparison change is merged.
+
+### Binds outside the layout
+
+niri binds Super+Shift+P to `power-off-monitors`. Tuna Desktop has the
+action, in every layout, but leaves it unbound as GNOME 51 has no such key.
+To bind it as niri does:
+
+```sh
+gsettings set org.tuna.shell.keybindings power-off-monitors "['<Shift><Super>p']"
+```
+
+The displays turn back on with the next key press, click, scroll, touch or
+pointer motion.
+
+niri's screencast target switching (`set-dynamic-cast-window`,
+`set-dynamic-cast-monitor` and `clear-dynamic-cast-target`) is not
+implemented.

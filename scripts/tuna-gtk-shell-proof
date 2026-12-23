@@ -921,6 +921,9 @@
 #                    sideways swipes, or none, live (#2028)
 #   G-SCROLL-SWIPE-TUNING strip-swipe-sensitivity scales a held swipe and
 #                    strip-swipe-friction its coast, live (#2028)
+#   G-SCROLL-WORKSPACE-SWIPE-FINGERS workspace-swipe-fingers switches
+#                    workspaces with four-finger up and down swipes, or
+#                    none, and the overview keeps the rest, live (#2028)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-SCROLL-KEYBINDINGS org.tuna.shell.strip.keybindings rebinds and
@@ -1964,6 +1967,15 @@ tuna_gsettings_set org.tuna.shell.tray enabled true
 # org.gnome.shell exists. Preserve their bindings in a private fixture overlay.
 "$PY" "$ROOT/scripts/lib/tuna-keybinding-schema.py" "$ARTIFACTS/schemas"
 if [ -f "$ARTIFACTS/schemas/org.tuna.fixture-keybindings.gschema.xml" ]; then
+    glib-compile-schemas "$ARTIFACTS/schemas"
+    GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
+    export GSETTINGS_SCHEMA_DIR
+fi
+# Installed older desktop schemas can lack GNOME 51's screensaver
+# restart-enabled even though org.gnome.desktop.screensaver exists.
+# Preserve their keys in a private fixture overlay (G-LOCK-POWER-MENU).
+"$PY" "$ROOT/scripts/lib/tuna-screensaver-schema.py" "$ARTIFACTS/schemas"
+if [ -f "$ARTIFACTS/schemas/org.gnome.desktop.screensaver.gschema.xml" ]; then
     glib-compile-schemas "$ARTIFACTS/schemas"
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR

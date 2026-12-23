@@ -2405,7 +2405,7 @@ impl DrmBackend {
                 if let Some(device) = self.devices.last() {
                     let monitors = self.mapped_monitors();
                     self.tablets.set_monitors(monitors);
-                    self.tablets.device_added(device);
+                    self.tablets.device_added(id, device);
                     let device = device.clone();
                     self.sync_touch_monitors();
                     self.touchscreens.device_added(id, &device);
@@ -2417,7 +2417,7 @@ impl DrmBackend {
                 self.corner_pressure.reset();
                 let had_two_finger = self.two_finger_available();
                 self.devices.retain(|d| *d != device);
-                self.tablets.device_removed(&device);
+                self.tablets.device_removed(id);
                 self.touchscreens.device_removed(id);
                 // Mutter reapplies every setting once the last touchpad that
                 // scrolls with two fingers leaves (edge scrolling may return).
@@ -2429,12 +2429,12 @@ impl DrmBackend {
                 Vec::new()
             }
             // Drawing tablets (P-IN-05): queued for the window manager.
-            SourceEvent::TabletTool(event) => {
-                self.tablet_tool(event);
+            SourceEvent::TabletTool { record, handle } => {
+                self.tablet_tool(record, handle);
                 Vec::new()
             }
-            SourceEvent::TabletPad(event) => {
-                self.tablets.pad_event(event);
+            SourceEvent::TabletPad(record) => {
+                self.tablets.pad_event(record);
                 Vec::new()
             }
         }
@@ -2607,8 +2607,6 @@ impl DrmBackend {
     /// `last-device-changed`, which skips keyboards.
     fn note_touch_mode(&mut self, event: &SourceEvent) {
         use smithay::backend::input::{Switch, SwitchState};
-        use smithay::reexports::input::event::{EventTrait, TabletToolEvent};
-        use smithay::reexports::input::DeviceCapability;
         let touchscreen = match event {
             SourceEvent::Input(InputRecord::SwitchToggle {
                 sysname,
@@ -2630,9 +2628,9 @@ impl DrmBackend {
                 None
             }
             SourceEvent::Input(record) => record.device().map(|device| device.touch),
-            SourceEvent::TabletTool(
-                event @ (TabletToolEvent::Axis(_) | TabletToolEvent::Tip(_)),
-            ) => Some(event.device().has_capability(DeviceCapability::Touch)),
+            SourceEvent::TabletTool { record, .. } => {
+                record.used_device().map(|device| device.touch)
+            }
             _ => None,
         };
         if let Some(touchscreen) = touchscreen {
@@ -2698,10 +2696,14 @@ impl DrmBackend {
             .collect()
     }
 
-    fn tablet_tool(&mut self, event: smithay::reexports::input::event::TabletToolEvent) {
+    fn tablet_tool(
+        &mut self,
+        record: input_event::ToolRecord,
+        handle: Option<smithay::reexports::input::event::tablet_tool::TabletTool>,
+    ) {
         let monitors = self.mapped_monitors();
         self.tablets.set_monitors(monitors);
-        self.tablets.tool_event(event);
+        self.tablets.tool_event(record, handle);
     }
 
     /// Tablet events the last libinput dispatch produced, in order.

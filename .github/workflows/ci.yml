@@ -481,6 +481,9 @@ jobs:
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
       - run: python3 scripts/tests/test_sh_syntax.py
       - run: python3 scripts/tests/test_proof_shard_helpers.py
+      # The screensaver fixture adds only GNOME 51's `restart-enabled`
+      # (G-LOCK-POWER-MENU, #365).
+      - run: python3 scripts/tests/test_screensaver_schema.py
       # gtk-shell lints each of these just before its proof, which merges do not wait for.
       - run: shellcheck -x scripts/tuna-lock-auth-proof scripts/tuna-magnifier-proof scripts/tuna-osk-proof scripts/tuna-greeter-proof
       # The locked wayland-protocols XML stager's integrity checks (#1744).
@@ -569,6 +572,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_shell_gates.py
       - run: python3 scripts/tests/test_vm_search_gates.py
       - run: python3 scripts/tests/test_vm_lockdown_gates.py
+      - run: python3 scripts/tests/test_vm_input_aids.py
       # The service-identity probe must compile under the strict -std=c11
       # -Werror flags the image build uses (#1793 merge groups).
       - run: python3 scripts/tests/test_vm_identity_probe_build.py
@@ -4656,6 +4660,18 @@ jobs:
           python3 scripts/lib/vm_gnome_reference.py compare
           --gnome native-reference-in/gnome/wm-reference/member.json
           --tuna native-reference-in/tuna/wm-reference/member.json
+          --out native-reference-context
+      # P-A11Y-04: the same QMP keys gave a GTK client the same input on both.
+      # Report-only: the pair has not yet matched in a CI run, and a red report
+      # would block releases, which need the whole ci run to succeed. The verdict
+      # is the annotation and input-aids-pair.json. Remove --report-only once a
+      # run records a match.
+      - name: Compare the keyboard input aids with stock GNOME 51 (report-only)
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 scripts/lib/vm_input_aids.py compare --report-only
+          --gnome native-reference-in/gnome/input-aids/member.json
+          --tuna native-reference-in/tuna/input-aids/member.json
           --out native-reference-context
       - uses: actions/upload-artifact@v7.0.2
         if: always()

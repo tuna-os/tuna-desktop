@@ -575,6 +575,10 @@ class GuestAgent:
             raise ValueError("finite positive guest-agent operation timeout required")
         path = "/usr/libexec/tuna-vm-lifecycle"
         argv = [action, *map(str, arguments)]
+        if action.startswith("aids-"):
+            # The keyboard input aids' probe is the same file in the lifecycle
+            # image and the paired reference images, which have no lifecycle probe.
+            path = "/usr/libexec/tuna-vm-input-aids"
         if action == "gnome-reference":
             # Prepare alone gets headroom (240s guest budget: round-18 showed
             # GNOME Settings absent from every poll walk for 107s); all other
