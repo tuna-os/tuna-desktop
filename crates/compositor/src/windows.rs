@@ -11283,13 +11283,113 @@ impl WindowManager {
         if next as i32 == pos && focused != anchor {
             return true;
         }
-        let members = &columns[next].1;
+        self.select_strip_column(state, &columns[next].1);
+        true
+    }
+
+    /// Select, of a column's `members`, the window focused last. `members`
+    /// must not be empty.
+    fn select_strip_column(&mut self, state: &mut State, members: &[u64]) {
         let target = self
             .strip_recent()
             .find(|id| members.contains(id))
             .unwrap_or(members[0]);
         self.preview_strip_focus(state, target);
-        true
+    }
+
+    /// The selected window's column among `columns`, itself or through a
+    /// dialog.
+    fn strip_selected_column(&self, columns: &[(u64, Vec<u64>)]) -> Option<usize> {
+        let anchor = self.strip_anchor(self.strip_selected()?);
+        Self::strip_locate(columns, anchor).map(|(column, _)| column)
+    }
+
+    /// niri `focus-column-left-or-last` / `focus-column-right-or-first`:
+    /// [`Self::focus_neighbor_in_strip`], wrapping at the strip's ends.
+    fn focus_column_looping(&mut self, state: &mut State, step: i32) {
+        let columns = self.strip_active_columns();
+        if columns.len() < 2 {
+            return;
+        }
+        let pos = self.strip_selected_column(&columns).unwrap_or(0) as i32;
+        let next = (pos + step).rem_euclid(columns.len() as i32) as usize;
+        self.select_strip_column(state, &columns[next].1);
+    }
+
+    /// PaperWM `switch-second` to `switch-eleventh`: select the column at
+    /// `index`; nothing when there is none, or it is selected already.
+    fn focus_nth_column(&mut self, state: &mut State, index: usize) {
+        let columns = self.strip_active_columns();
+        let Some((_, members)) = columns.get(index) else {
+            return;
+        };
+        if self.strip_selected_column(&columns) != Some(index) {
+            self.select_strip_column(state, members);
+        }
+    }
+
+    /// niri `focus-window-up-or-bottom` / `focus-window-down-or-top`:
+    /// [`Self::focus_in_column`], wrapping at the column's ends.
+    fn focus_window_looping(&mut self, state: &mut State, step: i32) {
+        let Some((_, _, columns, column, tile)) = self.strip_focus_columns() else {
+            return;
+        };
+        let members = &columns[column].1;
+        if members.len() < 2 {
+            return;
+        }
+        let next = (tile as i32 + step).rem_euclid(members.len() as i32) as usize;
+        self.preview_strip_focus(state, members[next]);
+    }
+
+    /// niri `focus-window-or-workspace-up/down`: the window above or below
+    /// in the column or, past its end or without a strip window focused,
+    /// the workspace that way.
+    fn focus_window_or_workspace(&mut self, state: &mut State, step: i32) {
+        let inside = self
+            .strip_focus_columns()
+            .is_some_and(|(_, _, columns, column, tile)| {
+                tile.checked_add_signed(step as isize)
+                    .is_some_and(|next| next < columns[column].1.len())
+            });
+        if inside {
+            self.focus_in_column(state, step);
+        } else {
+            self.commit_strip_preview(state);
+            self.switch_relative_key(state, step);
+        }
+    }
+
+    /// niri `swap-window-left/right`: the focused window and the active
+    /// one of the neighbouring column take each other's place, focus
+    /// staying on the moved window. The columns keep their widths, except
+    /// that two windows alone in theirs trade places column and all.
+    /// Nothing at the strip's end.
+    fn swap_window(&mut self, state: &mut State, step: i32) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, workspace, mut columns, column, tile)) = self.strip_focus_columns()
+        else {
+            return false;
+        };
+        let Some(other) = column
+            .checked_add_signed(step as isize)
+            .filter(|other| *other < columns.len())
+        else {
+            return true;
+        };
+        if columns[column].1.len() == 1 && columns[other].1.len() == 1 {
+            return self.move_focused_in_strip(state, step);
+        }
+        let swapped = self.tab_active(&columns[other].1);
+        let Some((_, slot)) = Self::strip_locate(&columns, swapped) else {
+            return false;
+        };
+        columns[column].1[tile] = swapped;
+        columns[other].1[slot] = focused;
+        for id in [focused, swapped] {
+            self.set_strip_height(id, TileHeight::AUTO);
+        }
+        self.finish_strip_change(state, workspace, columns)
     }
 
     /// Windows from the most recently selected or focused.
@@ -14368,6 +14468,21 @@ impl WindowManager {
             }
             A::FocusColumn(step) => {
                 self.focus_neighbor_in_strip(state, step);
+            }
+            A::FocusWindowOrWorkspace(step) => {
+                self.focus_window_or_workspace(state, step);
+            }
+            A::FocusColumnLoop(step) => {
+                self.focus_column_looping(state, step);
+            }
+            A::FocusWindowLoop(step) => {
+                self.focus_window_looping(state, step);
+            }
+            A::FocusNthColumn(index) => {
+                self.focus_nth_column(state, index);
+            }
+            A::SwapWindow(step) => {
+                self.swap_window(state, step);
             }
             // The focus step clamps.
             A::FocusColumnEnd(step) => {
