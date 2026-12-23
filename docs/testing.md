@@ -2426,11 +2426,11 @@ after the lane merges what they wrote:
 - `gtk-shell-shard` 1 to 4 each start their own nested session and run one
   part of `scripts/tuna-gtk-shell-proof` (`--shard N` sources
   `scripts/lib/tuna-gtk-shell-proof-part-1.sh` to `-part-4.sh` alone);
-  shard 5 runs no part. The
-  job's other steps (the slices, the native and standalone proofs, the
-  Python suites) are spread over the five so each takes about the same
-  time. The `gtk-shell` job downloads the five `gtk-shell-shard-N`
-  artifacts, merges them into one `gtk-shell` artifact laid out as the
+  shard 5 runs no part. A failed gate is also reported as a GitHub error
+  annotation titled with the gate id. The job's other steps (the slices, the
+  native and standalone proofs, the Python suites) are spread over the five
+  so each takes about the same time. The `gtk-shell` job downloads the five
+  `gtk-shell-shard-N` artifacts, merges them into one `gtk-shell` artifact laid out as the
   single job's was, seals the walkthrough and exposes the same
   `proof_artifact_id`, so `parity-ledger` and `docs-shots` read it
   unchanged. It also builds the admitted GTK test executable
