@@ -2226,6 +2226,21 @@ jobs:
           name: magnifier-scroll-proof
           path: ${{ runner.temp }}/magnifier-scroll/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # Ahead of GNOME (#1725, mutter!5466): Hide from Screen Sharing in the
+      # window menu, off by default; the marked window and its dialog stay
+      # out of streams, screenshots and the screenshot UI.
+      - name: Prove capture exclusion
+        if: matrix.shard == 5
+        run: |
+          /usr/bin/python3 scripts/tuna-capture-exclusion-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/capture-exclusion" --display :123
+          mkdir -p gtk-shell-artifacts/capture-exclusion
+          cp "$RUNNER_TEMP/capture-exclusion/assertions.txt" "$RUNNER_TEMP/capture-exclusion/manifest.json" gtk-shell-artifacts/capture-exclusion/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ matrix.shard == 5 && (failure() || github.event_name != 'pull_request') }}
+        with:
+          name: capture-exclusion-proof
+          path: ${{ runner.temp }}/capture-exclusion/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Ahead of GNOME (#1724, os-mockups battery-status): the battery
       # gauge in the top bar and the quick-settings pill, off by default,
       # against the UPower stub on a private system bus.
@@ -5207,6 +5222,7 @@ jobs:
             --assertions ledger-in/gtk-shell/shortcuts-layout/assertions.txt \
             --assertions ledger-in/gtk-shell/magnifier/assertions.txt \
             --assertions ledger-in/gtk-shell/magnifier-scroll/assertions.txt \
+            --assertions ledger-in/gtk-shell/capture-exclusion/assertions.txt \
             --assertions ledger-in/gtk-shell/session-restore/assertions.txt \
             --assertions ledger-in/gtk-shell/motion-pairing/assertions.txt \
             --assertions ledger-in/gtk-shell/motion-pairing-slow/assertions.txt \
