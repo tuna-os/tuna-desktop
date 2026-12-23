@@ -59,6 +59,7 @@
 - cargo:the_resize_popup_follows_its_switch_and_keeps_wcag_contrast
 - cargo:a_terminals_size_counts_in_its_increments_over_its_base
 - cargo:only_a_window_with_an_increment_over_a_pixel_has_a_count
+- cargo:a_window_without_a_base_size_counts_from_its_minimum
 - cargo:resize_popup_follows_clipboard_consent_and_bounds_the_window
 - cargo:hub_carries_the_resize_popup_and_replays_it
 - cargo:turning_blur_off_live_replaces_the_popups_rules

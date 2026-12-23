@@ -6,6 +6,8 @@
 //! whose `WM_NORMAL_HINTS` name an increment over one pixel gets it;
 //! xdg-shell has no increments, so no Wayland window does.
 
+#[cfg(feature = "xwayland")]
+use smithay::reexports::x11rb::properties::WmSizeHints;
 use smithay::utils::{Logical, Size};
 use tuna_shell_control::ResizePopup;
 
@@ -31,6 +33,17 @@ fn cells(
     ))
 }
 
+/// The size `hints` count increments from: the base size, or without one the
+/// minimum size (ICCCM 4.1.2.3, as mutter).
+#[cfg(feature = "xwayland")]
+fn base_size(hints: &WmSizeHints) -> Size<i32, Logical> {
+    hints
+        .base_size
+        .or(hints.min_size)
+        .unwrap_or_default()
+        .into()
+}
+
 impl WindowManager {
     /// The resize popup for the running interactive resize, if its window
     /// gets one: over its client area, on the output it overlaps most.
@@ -50,11 +63,11 @@ impl WindowManager {
             return None;
         };
         // XWayland runs at scale 1: the hints' pixels are logical ones.
-        let increment = surface.size_hints()?.size_increment?;
+        let hints = surface.size_hints()?;
+        let increment = hints.size_increment?;
         let frame = self.shifted(id, window.geometry);
         let client = X11Frame::of(surface).client_rect(frame);
-        let base = surface.base_size().unwrap_or_default();
-        let (columns, rows) = cells(client.size, base, increment)?;
+        let (columns, rows) = cells(client.size, base_size(&hints), increment)?;
         let (connector, origin) = state
             .output_slices()
             .into_iter()
@@ -115,5 +128,22 @@ mod tests {
                 Some((80, 480))
             );
         }
+    }
+
+    #[cfg(feature = "xwayland")]
+    #[test]
+    fn a_window_without_a_base_size_counts_from_its_minimum() {
+        let hints = |base_size, min_size| WmSizeHints {
+            base_size,
+            min_size,
+            ..WmSizeHints::new()
+        };
+        let min_only = base_size(&hints(None, Some((104, 84))));
+        assert_eq!(min_only, size(104, 84));
+        assert_eq!(cells(size(804, 484), min_only, (10, 20)), Some((70, 20)));
+        // A base size wins over the minimum, an explicit zero too.
+        assert_eq!(base_size(&hints(Some((4, 4)), Some((104, 84)))), size(4, 4));
+        assert_eq!(base_size(&hints(Some((0, 0)), Some((104, 84)))), size(0, 0));
+        assert_eq!(base_size(&hints(None, None)), size(0, 0));
     }
 }
