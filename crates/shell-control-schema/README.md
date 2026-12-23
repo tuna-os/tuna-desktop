@@ -272,8 +272,12 @@ before decoding.
   `capture_excluded`, `None` while the setting is off (peers >=100, #1725).
 - Scroll-mode floating layer (0.101): appends `WindowAction::ToggleStripFloat`
   and `Message::WindowMenu`'s `strip_floated` (peers >=101, #1668).
-- Background menu (0.102): `Message::BackgroundMenu { connector, x, y }`
-  (appended, peers >=102) asks for gnome-shell's background menu ("Change
+- Sandboxed windows (0.102): `Message::WindowSandboxes { windows }` (peers
+  >=102) names the Flatpak or Snap app id of every window from one, whole on
+  every change, and none while locked. The shell matches windows to desktop
+  files with it. At most `MAX_SANDBOXED_WINDOWS`.
+- Background menu (0.103): `Message::BackgroundMenu { connector, x, y }`
+  (appended, peers >=103) asks for gnome-shell's background menu ("Change
   Background…", "Display Settings", "Settings") after a right click, or a
   press or touch held 500 ms, on the bare wallpaper. `x`/`y` are logical
   pixels local to the output `connector` (`None`: the primary output). Never

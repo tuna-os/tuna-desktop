@@ -31,11 +31,11 @@ class PlaneRes(ctypes.Structure):
 GETPLANERESOURCES = kms.iowr(0xB5, ctypes.sizeof(PlaneRes))
 
 
-def cursor_plane_ids(path):
-    """The object ids of the card's cursor planes."""
+def plane_ids(path, kind):
+    """The object ids of the card's planes of KMS type `kind`."""
     fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
     try:
-        # Only such clients are told of cursor planes.
+        # Only such clients are told of primary and cursor planes.
         fcntl.ioctl(fd, kms.SET_CLIENT_CAP, kms.SetClientCap(kms.DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1))
         count = PlaneRes()
         fcntl.ioctl(fd, GETPLANERESOURCES, count)
@@ -44,7 +44,7 @@ def cursor_plane_ids(path):
         fcntl.ioctl(fd, GETPLANERESOURCES, full)
         return [plane for plane in list(ids)[: full.count_planes]
                 if kms.object_properties(fd, plane, DRM_MODE_OBJECT_PLANE).get("type")
-                == DRM_PLANE_TYPE_CURSOR]
+                == kind]
     finally:
         os.close(fd)
 
@@ -92,7 +92,7 @@ def main():
     with open(sys.argv[2], encoding="utf-8") as stream:
         text = stream.read()
     try:
-        print(json.dumps(cursor_planes(cursor_plane_ids(sys.argv[1]), text)))
+        print(json.dumps(cursor_planes(plane_ids(sys.argv[1], DRM_PLANE_TYPE_CURSOR), text)))
     except ValueError as error:
         raise SystemExit(f"drm_cursor_plane: {error}")
 
