@@ -1784,6 +1784,7 @@ impl WindowManager {
             "column_animations",
             self.column_animations.contains_key(&id),
         );
+        check("mosaic_springs", self.mosaic_springs_name(id));
         check("strip_hints", self.strip_hints.contains_key(&id));
         check(
             "strip_resize_heights",
@@ -2260,7 +2261,7 @@ impl WindowManager {
                             .window(id)
                             .is_some_and(|entry| entry.workspace == active));
                 (visible.contains(&id) || animating)
-                    .then(|| (id, w.surface.clone(), self.shifted(id, w.geometry)))
+                    .then(|| (id, w.surface.clone(), self.drawn(id, w.geometry)))
             })
             .collect()
     }
@@ -2433,7 +2434,11 @@ impl WindowManager {
             return;
         }
         let new = window.geometry;
-        self.size_changes.request(id, old, new);
+        // Springing in the mosaic, it starts where it is drawn, scaled.
+        match self.mosaic_take_spring(id) {
+            Some(drawn) => self.size_changes.request_scaled(id, drawn, new),
+            None => self.size_changes.request(id, old, new),
+        }
     }
 
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
@@ -2444,7 +2449,7 @@ impl WindowManager {
             .iter()
             .filter_map(|id| {
                 let window = self.windows.get(id).filter(|_| !hidden.contains(id))?;
-                let mut geometry = self.shifted(*id, window.geometry);
+                let mut geometry = self.drawn(*id, window.geometry);
                 if !self.on_all_workspaces(*id) {
                     let workspace = self.model.window(*id)?.workspace;
                     geometry.loc.x += self.frame_slide_placement(*id, workspace)?.dx;
@@ -2637,7 +2642,14 @@ impl WindowManager {
     /// Where `id` is drawn this frame (see
     /// [`render_windows`](Self::render_windows)).
     pub fn render_geometry(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
-        self.geometry(id).map(|geometry| self.shifted(id, geometry))
+        self.geometry(id).map(|geometry| self.drawn(id, geometry))
+    }
+
+    /// Where window `id`, at `geometry`, is drawn: on its way to its place
+    /// in the mosaic, else [`shifted`](Self::shifted).
+    fn drawn(&self, id: u64, geometry: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        self.mosaic_drawn(id)
+            .unwrap_or_else(|| self.shifted(id, geometry))
     }
 
     /// `geometry` moved by the strip view's lag when `id` is a strip
@@ -4488,6 +4500,7 @@ impl WindowManager {
         }
         self.stacking.retain(|other| *other != id);
         self.scroll_dialogs.remove(&id);
+        self.mosaic_land(id);
         self.settle_strip_columns();
         self.focus_history.retain(|other| *other != id);
         let was_selected = self.strip_preview.first() == Some(&id);
@@ -5473,6 +5486,7 @@ impl WindowManager {
         }
         self.settle(id);
         self.let_go_osk_slide(id);
+        self.mosaic_land_family(id);
         if self.mode == SessionMode::Scroll {
             if let Some(owner) = self.strip_pointer_owner(state, id, button) {
                 let geometry_start = self.shifted(id, self.windows[&id].geometry);
@@ -5704,6 +5718,7 @@ impl WindowManager {
         }
         self.settle(id);
         self.let_go_osk_slide(id);
+        self.mosaic_land_family(id);
         if self.mode == SessionMode::Scroll {
             if self.strip_resize_double_click(state, id, edges, button) {
                 return;
@@ -8113,6 +8128,7 @@ impl WindowManager {
             return true;
         }
         window.minimized = true;
+        self.mosaic_land_family(id);
         // Only on being hidden: a minimized window keeps its column, and
         // navigating to that column restores it on commit.
         let parents = self.transient_parents();
@@ -8322,6 +8338,7 @@ impl WindowManager {
             if let Some(window) = self.windows.get_mut(id) {
                 window.minimized = true;
             }
+            self.mosaic_land_family(*id);
         }
         self.sync_x11_iconic();
         self.apply_focus(state, None);
@@ -9750,6 +9767,7 @@ impl WindowManager {
     pub fn set_motion_allowed(&mut self, enabled: bool) {
         self.animations_enabled = enabled;
         if !enabled {
+            self.mosaic_land_all();
             self.snap_strip_view();
             for animation in self.column_animations.values_mut() {
                 animation.step(0.0, false);
