@@ -10113,7 +10113,7 @@ impl WindowManager {
         crate::strip_view::strip_view(
             columns.len(),
             focused,
-            f64::from(self.strip_total(&columns, view_w) + 2 * self.strip_gap),
+            f64::from(self.strip_total(&columns, view_w) + 2 * self.strip_layout_gap()),
             f64::from(view_w),
             self.strip_offset(),
         )

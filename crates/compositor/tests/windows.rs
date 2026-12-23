@@ -3598,6 +3598,18 @@ fn strip_border_makes_room_around_every_column_live() {
         .set_strip_border(&mut f.comp.state, FocusRing::border_default()));
     hover_view(&mut f, 0.0);
     assert_eq!(strip_columns(&f), plain);
+
+    // A strip scrolled to its last column gets its place back too, as
+    // G-SCROLL-BORDER expects.
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[2])));
+    let scrolled = strip_columns(&f);
+    assert_eq!(scrolled[2], (648, 48, 616, 736));
+    for width in [8, 0] {
+        assert!(f
+            .manager
+            .set_strip_border(&mut f.comp.state, strip_border(width)));
+    }
+    assert_eq!(strip_columns(&f), scrolled);
 }
 
 #[test]
@@ -6291,6 +6303,23 @@ fn strip_view_position_follows_the_focused_column_and_the_view() {
     // Scrolling moves the view and leaves the focus.
     assert!(f.manager.scroll_strip_view(&mut f.comp.state, -316.0));
     assert_eq!(seen(&f), (3, Some(2), 165, 835));
+    // A border counts toward the strip's width on both sides of each column
+    // (#2027): the last one still ends the bar.
+    let border = |f: &mut ThreeFixture, width| {
+        f.manager.set_strip_border(
+            &mut f.comp.state,
+            FocusRing {
+                width,
+                ..FocusRing::border_default()
+            },
+        )
+    };
+    assert!(border(&mut f, 40));
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 5000.0));
+    assert_eq!(seen(&f), (3, Some(2), 317, 1000));
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, -5000.0));
+    assert_eq!(seen(&f), (3, Some(2), 0, 683));
+    assert!(border(&mut f, 0));
     // Two half-width columns fit; the other workspace has its own strip.
     assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_c, 1));
     let (columns, _, start, end) = seen(&f);
