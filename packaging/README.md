@@ -4,6 +4,7 @@
 |---|---|---|
 | Debian / Ubuntu `.deb` (Ubuntu 26.04) | `scripts/tuna-release` | CI `journey` job |
 | Arch Linux package (TunaOS Marlin) | `packaging/arch/PKGBUILD` | CI `arch-package` job |
+| AUR recipe `tuna-desktop-git` (not published yet) | `scripts/tuna-aur-recipe OUTDIR`, which derives it from `packaging/arch/PKGBUILD` | CI `aur-package` job, which builds it with `makepkg` and runs the nested smoke proof on the installed package (#1365) |
 | Fedora COPR spec | `packaging/copr/tuna-desktop.spec` | CI `fedora-package` job, which builds the RPM and runs the nested smoke proof on the installed package (#1365) |
 | Nix flake (`nix run .#nested`) | `flake.nix`, `flake.lock` | CI `nix-package` job, which runs the nested smoke proof on it |
 | Marlin preview image | `packaging/marlin/Containerfile` | CI `marlin-image` job (main) |

@@ -330,8 +330,8 @@ not only by the broker (`crates/extension/src/sandbox.rs`), with
 exec. An empty `[sandbox]` table means the default deny below;
 extensions without the table run unconfined
 (`supervisor::Launched::sandbox` reports `"not sandboxed"`). Of the
-in-tree extensions, Power Status and Syncthing are confined
-([below](#in-tree-extensions)):
+in-tree extensions, Power Status, Syncthing, Valent and BudsLink are
+confined ([below](#in-tree-extensions)):
 
 - Filesystem: read-only `/usr`, `/etc`, `/lib*`, `/bin`, `/sbin`, `/opt`,
   `/proc`, `/sys` and `/dev`, the extension's own binary, and a read-write
@@ -395,10 +395,11 @@ net-connect = ["127.0.0.1:8384"]    # host:port; Landlock filters the port
 |---|---|---|
 | Power Status | confined, nothing declared | It checks restart markers for existence, reads `/proc/uptime` and calls the session manager over D-Bus |
 | Syncthing | confined: dconf and `127.0.0.1:8384` | It reads its settings and the health endpoint; `systemctl --user` uses Unix sockets. A `port` setting other than 8384 also needs that port in the manifest's `net-connect`, or the tile shows Error |
+| Valent | confined: dconf | It reads its settings and drives Valent over D-Bus; icons and desktop files are only checked for existence |
+| BudsLink | confined: dconf | It reads its settings and reaches BlueZ and the BudsLink app over D-Bus; icons are looked up under `/usr/share/icons` |
 | Tailscale | unconfined | It writes received files to Downloads and the file manager's bookmarks |
 | Command Menu | unconfined | It runs the user's own commands, which may need anything |
 | Agent Quota | unconfined | Its endpoint is configured by the user, so no fixed port covers it |
-| Valent, BudsLink | unconfined | Not ported yet ([#1903](https://github.com/tuna-os/tuna-desktop/issues/1903)) |
 
 Same-user processes are out of scope
 ([ADR 0010](adr/0010-same-uid-trusted-identity.md)).

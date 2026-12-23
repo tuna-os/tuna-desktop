@@ -226,6 +226,7 @@ mod window_attention;
 mod window_menu;
 mod windows_consent;
 mod wired;
+mod workspace_names;
 mod world_clocks;
 mod ws_dots;
 mod ws_popup;
@@ -787,6 +788,7 @@ impl overview::OverviewActions for ShellActions {
 struct CompassWindows {
     shell: Rc<RefCell<Shell>>,
     consent: Rc<windows_consent::Consent>,
+    workspace_names: Rc<workspace_names::WorkspaceNames>,
 }
 
 impl compass_windows::Backend for CompassWindows {
@@ -806,9 +808,11 @@ impl compass_windows::Backend for CompassWindows {
             return (Vec::new(), Vec::new());
         };
         match shell.control.as_ref() {
-            Some(control) => {
-                compass_windows::from_model(control.model(), control.workspace_infos())
-            }
+            Some(control) => compass_windows::from_model(
+                control.model(),
+                control.workspace_infos(),
+                &self.workspace_names.names(),
+            ),
             None => (Vec::new(), Vec::new()),
         }
     }
@@ -1179,6 +1183,14 @@ fn render_pills(shell: &mut Shell) {
     }
     shell.pills.show(&wanted);
     shell.pill_state = wanted;
+}
+
+/// The active workspace's position among the compositor's, which the
+/// `workspace-names` entries go by.
+fn active_workspace_position(shell: &Shell) -> Option<usize> {
+    let model = shell.control.as_ref()?.model();
+    let active = model.active_workspace();
+    model.workspaces().iter().position(|id| *id == active)
 }
 
 /// What the date menu draws above and below its calendar column
@@ -3733,6 +3745,16 @@ fn build(app: &adw::Application) {
     let bar = gtk::CenterBox::new();
     let panel_left = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     panel_left.append(&activities);
+    // Scroll mode's workspace name (#2006), beside the button so that
+    // Activities keeps its name and its press area.
+    let workspace_label = workspace_names::label();
+    panel_left.append(&workspace_label);
+    let workspace_names = workspace_names::WorkspaceNames::new(
+        workspace_names::settings(),
+        layout_mode::settings(),
+        move |text| workspace_names::show(&workspace_label, text),
+    );
+    workspace_names.set_active(active_workspace_position(&shell.borrow()));
     bar.set_start_widget(Some(&panel_left));
     let panel_center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     panel_center.append(&clock);
@@ -4486,6 +4508,7 @@ fn build(app: &adw::Application) {
         Rc::new(CompassWindows {
             shell: shell.clone(),
             consent: windows_consent::Consent::new(app.upcast_ref(), windows_consent::settings()),
+            workspace_names: workspace_names.clone(),
         }),
     );
 
@@ -5592,7 +5615,13 @@ fn build(app: &adw::Application) {
             let resync_after = resync_after.clone();
             clipboard_consent.watch(move || resync_after(Duration::ZERO));
         }
+        // Compass's WindowsChanged comes from a sync too.
+        {
+            let resync_after = resync_after.clone();
+            workspace_names.connect_names_changed(move || resync_after(Duration::ZERO));
+        }
         let sync: Rc<dyn Fn(Drained)> = {
+            let workspace_names = workspace_names.clone();
             let (chrome, notify, switcher_ui) =
                 (chrome.clone(), notify.clone(), switcher_ui.clone());
             let switcher_was_open = Rc::new(Cell::new(false));
@@ -5658,6 +5687,7 @@ fn build(app: &adw::Application) {
                     .filter(|c| !c.needs_snapshot())
                     .map(|c| c.locked());
                 render_pills(&mut shell);
+                workspace_names.set_active(active_workspace_position(&shell));
                 // After the model: a swipe's release retimes the switch
                 // the model just reported.
                 if let Some((position, duration_us)) = workspace_progress {

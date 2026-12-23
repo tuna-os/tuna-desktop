@@ -57,6 +57,7 @@ pub mod input_drain;
 pub mod lease;
 pub mod libinput;
 pub mod libwacom;
+pub mod main_loop_stall;
 pub mod privacy;
 pub mod tablet;
 pub mod touch;

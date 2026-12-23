@@ -2102,6 +2102,39 @@ layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the flo
 pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
 sleep 1
 
+# Scroll mode's workspace name (#2006): GNOME's workspace-names, by
+# position, shown after Activities for the active workspace in scroll mode
+# only. The names start at the current workspace's position.
+ws_name_shows() {
+    a11y_until "$ARTIFACTS/a11y-scroll-ws-name-$1.json" \
+        "[.[] | select(.showing and .role == \"label\" and (.name == \"Gate Mail\" or .name == \"Gate Code\")) | .name] == $2 and any(.[]; .showing and .name == \"Activities\")"
+}
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-name.json"
+ws_name_home="$(jq .active_workspace "$ARTIFACTS/scroll-ws-name.json")"
+ws_name_list="$(jq -r '. as $s | (.workspaces | index($s.active_workspace)) as $at |
+    [range($at) | "\u0027\u0027"] + ["\u0027Gate Mail\u0027", "\u0027Gate Code\u0027"] | "[" + join(", ") + "]"' "$ARTIFACTS/scroll-ws-name.json")"
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+ws_name_shows floating '[]' || fail G-SCROLL-WS-NAME "a workspace name shows outside scroll mode"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate '.session_mode == "scroll"' "scroll for the workspace name" ||
+    fail G-SCROLL-WS-NAME "layout-mode scrolling did not enter scroll mode"
+ws_name_shows first '["Gate Mail"]' || fail G-SCROLL-WS-NAME "the panel does not show the first workspace's name"
+scrot "$ARTIFACTS/24o-scroll-workspace-name.png" >/dev/null
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_name_home" "second named workspace" ||
+    fail G-SCROLL-WS-NAME "Ctrl+Alt+Right did not switch workspace"
+ws_name_shows second '["Gate Code"]' || fail G-SCROLL-WS-NAME "the second workspace's name did not replace the first"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate '.session_mode == "gnome"' "floating after the workspace name" ||
+    fail G-SCROLL-WS-NAME "layout-mode windowed did not leave scroll mode"
+ws_name_shows off '[]' || fail G-SCROLL-WS-NAME "a workspace name still shows after scroll mode"
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_name_home" "workspace restored after the names" ||
+    fail G-SCROLL-WS-NAME "Ctrl+Alt+Left did not return to the first workspace"
+pass G-SCROLL-WS-NAME "the panel shows the active workspace's workspace-names entry in scroll mode only and follows a switch"
+sleep 1
+
 # GNOME's workspace switcher popup: a dark pill above the bottom edge
 # right after a workspace key.
 xdotool key super+Page_Down

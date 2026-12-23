@@ -418,8 +418,11 @@ fn node_level(node: &Value) -> Option<(f64, bool)> {
     let props = node["info"]["params"]["Props"].as_array()?.first()?;
     let volume = props["channelVolumes"]
         .as_array()
-        .and_then(|channels| channels.first())
-        .and_then(Value::as_f64)
+        .and_then(|channels| {
+            // The loudest channel, as libgvc reports a stream's level: a
+            // balance lowers only the other side.
+            channels.iter().filter_map(Value::as_f64).reduce(f64::max)
+        })
         .or_else(|| props["volume"].as_f64())?;
     // WirePlumber's mixer API exposes the cubic (perceptual) scale.
     Some((
@@ -438,6 +441,18 @@ mod tests {
         let (percent, muted) = node_level(&node).unwrap();
         assert!((percent - 120.0).abs() < 0.000001);
         assert!(!muted);
+    }
+
+    /// Settings' Balance lowers one side; GNOME's sliders keep showing the
+    /// loudest channel (libgvc's `pa_cvolume_max`), whichever side it is.
+    #[test]
+    fn an_unbalanced_sink_reads_at_its_loudest_channel() {
+        for channels in [json!([0.027, 0.343]), json!([0.343, 0.027])] {
+            let node =
+                json!({"info":{"params":{"Props":[{"channelVolumes":channels,"mute":false}]}}});
+            let (percent, _) = node_level(&node).unwrap();
+            assert!((percent - 70.0).abs() < 0.000001, "{channels}: {percent}");
+        }
     }
 
     fn feed(state: &mut AudioState, mut value: Value) {
