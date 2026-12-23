@@ -2541,9 +2541,24 @@ fn quick_settings_popover(
     let dark = qs_tile("dark-mode-symbolic", "Dark Style", None);
     let dnd_tile = qs_tile("notifications-disabled-symbolic", "Do Not Disturb", None);
     let auto_rotate = qs_tile("rotation-allowed-symbolic", "Auto Rotate", None);
-    // Tuna Desktop's scrolling layout (#1497): niri's strip of columns,
+    // Tuna Desktop's window layouts (#1497, #2016):
     // `org.tuna.shell.wm layout-mode`, which the compositor follows live.
-    let scrolling = qs_tile("view-dual-symbolic", "Scrolling", None);
+    let layout_menu_ui = QsMenu::new(layout_mode::Layout::Windowed.icon(), layout_mode::TITLE);
+    let layout_items: Vec<_> = layout_mode::Layout::ALL
+        .into_iter()
+        .map(|layout| {
+            let (button, ornament) = layout_menu_ui.item(Some(layout.icon()), layout.label());
+            let popover = popover.clone();
+            button.connect_clicked(move |_| popover.popdown());
+            (layout, button, ornament)
+        })
+        .collect();
+    let layout_tile = qs_menu_tile(
+        layout_mode::Layout::Windowed.icon(),
+        layout_mode::TITLE,
+        None,
+        &layout_menu_ui,
+    );
     // GNOME 51's Keyboard toggle (status/backlight.js): its menu sets no
     // header and holds only the brightness slider or the level buttons.
     let kbd_menu_ui = QsMenu::new(kbd_backlight::ICON, kbd_backlight::TITLE);
@@ -2657,8 +2672,15 @@ fn quick_settings_popover(
     );
     // GNOME 51 panel.js adds `_autoRotate` after `_rfkill`.
     grid.add("auto-rotate", "Device", "Auto Rotate", &auto_rotate, None);
-    // Tuna's own toggle after GNOME's.
-    grid.add("scrolling", "Device", "Scrolling", &scrolling, None);
+    // Tuna's own toggle after GNOME's. The id is the one the Scrolling
+    // toggle before it had: users' stored order and hidden set name it.
+    grid.add(
+        "scrolling",
+        "Device",
+        layout_mode::TITLE,
+        &layout_tile,
+        Some(&layout_menu_ui),
+    );
     grid.add(
         "caffeine",
         "Device",
@@ -2761,29 +2783,18 @@ fn quick_settings_popover(
             }
         });
     }
-    // The Scrolling tile follows its key whoever changes it (Super+Shift+T
-    // in the compositor, gsettings), like Dark Style.
     let layout = layout_mode::settings();
     strip_position::wire(
         &icons.strip_position,
         settings(STRIP_SCHEMA).as_ref(),
         layout.as_ref(),
     );
-    match layout {
-        Some(layout) => {
-            scrolling.button.set_active(layout_mode::scrolling(&layout));
-            {
-                let button = scrolling.button.clone();
-                layout.connect_changed(Some(layout_mode::KEY), move |s, _| {
-                    button.set_active(layout_mode::scrolling(s));
-                });
-            }
-            scrolling.button.connect_toggled(move |t| {
-                layout_mode::set_scrolling(&layout, t.is_active());
-            });
-        }
-        None => scrolling.present(false),
-    }
+    layout_mode::wire(
+        &layout_tile,
+        &layout_menu_ui.header_icon,
+        layout_items,
+        layout.as_ref(),
+    );
     match settings(COLOR_SCHEMA) {
         Some(color) => {
             night
