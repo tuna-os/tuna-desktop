@@ -55,6 +55,7 @@ WORKFLOWS = {
         "scripts/tuna-stress", "scripts/tuna-hotplug-stress", "scripts/tuna-wayland-adversary-build",
         "scripts/lib/tuna-wayland-adversary.c", "scripts/lib/tuna-service-stubs.py",
         "scripts/lib/tuna_process_metrics.py", "scripts/lib/tuna_display_state_watch.py",
+        "scripts/lib/tuna_tablet_cycle.py", "scripts/lib/tuna-uinput-tablet.py",
         ".github/workflows/stress.yml",
     ],
     "fuzz": [

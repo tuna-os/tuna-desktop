@@ -2716,10 +2716,10 @@ impl DrmBackend {
     /// Tablets and pads for the compositor state file. Like
     /// [`Self::input_device_states`], it reads the calibration directly from
     /// the devices until slice (b2).
-    pub fn tablets_introspect(&self) -> serde_json::Value {
+    pub fn tablets_introspect(&self, locked: bool) -> serde_json::Value {
         let table = self.device_table.borrow();
         self.tablets
-            .introspect(|id| table.get(id)?.config_calibration_matrix())
+            .introspect(|id| table.get(id)?.config_calibration_matrix(), locked)
     }
 
     /// Move the drawn cursor to where the window manager put the pointer.

@@ -1225,7 +1225,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `drm-smoke` | `scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt` | as above, after `scripts/tuna-drm-smoke` (its vkms card and debug build) | Idle wakeup budget (#1542): a DRM session with `tuna-shell-gtk` left alone for 90 s, then every thread's voluntary context switches over 60 s; `tuna-compositor` and `tuna-shell-gtk` must each stay under 1 wakeup/s. `threads.txt` names the thread that broke it; appends D-IDLE-WAKEUPS to drm-smoke's `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-extension-memory-proof --artifacts drm-smoke-artifacts/extension-memory --assertions drm-smoke-artifacts/assertions.txt` | `jq dbus-user-session` and a running systemd user manager (any desktop login; CI uses `loginctl enable-linger`); needs neither vkms nor `sudo` | An extension's memory limit, enforced by the kernel (#1903): `crates/extension/tests/memory_limit.rs` runs in the user manager's `session.slice`, where the real broker launches an extension that takes 1 GiB; its scope's 512 MiB limit must kill it and the broker must count one failure. Appends D-EXTENSION-MEMORY to drm-smoke's `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt` | as above; Linux 6.19 or newer for vkms configfs (the job pins `ubuntu-26.04`) | Two connectors of a vkms configfs device: mirroring, disabling and kept layouts, workspaces on the primary only, the workspace slide and touchpad swipes per monitor, right-to-left swipes, mixed fractional/integer scale, the screenshot UI's per-monitor screen selectors; appends to drm-smoke's `assertions.txt` |
-| `hotplug` | `scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts` | as for `drm-smoke`, plus `libpam-wrapper colord pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools xdg-desktop-portal-gnome`; Linux 6.19+ for vkms configfs (the job pins `ubuntu-26.04`) | Connector hotplug on vkms: outputs, window re-homing, a full unplug, lock, colord and screencast gates (see [Output hotplug storm](#output-hotplug-storm)); writes `assertions.txt` |
+| `hotplug` | `scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts` | as for `drm-smoke`, plus `libpam-wrapper colord pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools xdg-desktop-portal-gnome`; Linux 6.19+ for vkms configfs (the job pins `ubuntu-26.04`) | Connector hotplug on vkms: outputs, window re-homing, a full unplug, lock, colord, screencast and tablet switch-monitor gates (see [Output hotplug storm](#output-hotplug-storm)); writes `assertions.txt` |
 
 The `desktop-proofs` app content and scroll-mode strip proofs download
 Playwright and Chromium into a temporary venv on every run, so they need
@@ -2904,6 +2904,19 @@ draws (`frame_cost`) must hold no window or layer (`content_roots` 0, no
 unplugged, then the session unlocks through a real PAM stack (pam_wrapper
 serving `tuna-lock` from a private password file, typed on the uinput
 keyboard); the clients must draw on A again and Super open the overview.
+
+Last, with A, B and C in a row, `H-TABLET-CYCLE` (P-IN-05) rests the pen of
+an emulated Wacom Intuos Pro M (`scripts/lib/tuna-uinput-tablet.py
+intuos-pro-m`) on the desktop and presses its upper button, which a private
+GSettings keyfile sets to `switch-monitor`. An external tablet, unlike
+D-TABLET's display-integrated Cintiq, also stops at the span of all monitors
+(Mutter's `cycle_logical_monitors`). Two laps must each visit A, B, C and
+the span once, in the same order (`scripts/lib/tuna_tablet_cycle.py`). After
+every press the state's `tablets` must name the output, a pen a quarter in
+and half down the tablet must land there on it, and the tablet's `output`
+key must hold it. C is then unplugged while the tablet is on it: the tablet
+spans A and B and cycles only them, and once C is plugged back it is in the
+cycle again.
 
 Pull requests and dispatches run 4 rounds, nightly 30; a dispatch's
 `hotplug_rounds` input (and `churn_rounds` for the churn lane) runs

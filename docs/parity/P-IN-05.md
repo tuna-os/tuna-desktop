@@ -4,11 +4,12 @@
 
 **Status:** pass
 
-**Owner:** Hardware-only, post-v1 ([#1262](https://github.com/tuna-os/tuna-desktop/issues/1262)): pad mode-switch groups and LEDs (uinput cannot create the LED sysfs entries), pressure range and eraser-button settings (libinput 1.26/1.29), dials (libinput 1.26), left-handed (the 22HD is not reversible) and real tablets. Cycling across several monitors is covered by cargo:monitors_cycle_through_the_span_unless_integrated; D-TABLET cycles on vkms's one output, and the several-output run belongs on the 3-connector vkms setup of `scripts/tuna-hotplug-stress` (#1262)
+**Owner:** Hardware-only, post-v1 ([#1262](https://github.com/tuna-os/tuna-desktop/issues/1262)): pad mode-switch groups and LEDs (uinput cannot create the LED sysfs entries), pressure range and eraser-button settings (libinput 1.26/1.29), dials (libinput 1.26), left-handed (the 22HD is not reversible) and real tablets. Cycling across several monitors needs no hardware: H-TABLET-CYCLE proves it on three vkms connectors
 
 **Tests:**
 
 - proof:D-TABLET
+- proof:H-TABLET-CYCLE
 - cargo:tablet_area_becomes_libinputs_calibration_matrix
 - cargo:keep_aspect_uses_the_monitor_ratio_only_for_absolute_mapping
 - cargo:automatic_external_tablets_span_the_desktop_and_a_set_output_picks_one
@@ -42,9 +43,11 @@
 - cargo:drm::tablet::tests::a_pad_pairs_with_the_tablet_of_its_group_in_either_order
 - cargo:drm::tablet::tests::tablet_settings_become_commands_only_when_they_change
 - cargo:drm::tablet::tests::a_tool_takes_its_settings_as_it_comes_into_proximity
+- cargo:drm::tablet::tests::switch_monitor_cycles_the_pen_over_the_connected_monitors_across_hotplug
 
 **Evidence:**
 
 Emulated (ADR 0008 item 5): `zwp_tablet_manager_v2` with tools and pads, libinput tablet routing, libwacom identification, Mutter 51's `org.gnome.desktop.peripherals.tablet`/`stylus` settings (mapping, output, area, keep-aspect, pressure curve, stylus and pad button actions, keybindings, switch-monitor) and gnome-shell's pad OSD (`org.gnome.Shell.Wacom.PadOsd`) pass D-TABLET on vkms with a uinput Wacom Cintiq 22HD and a GTK stylus client, including relative mapping, hotplug and the locked session.
+On the three vkms connectors of `scripts/tuna-hotplug-stress`, an emulated external tablet (Wacom Intuos Pro M) cycles with `switch-monitor` through every output and the span of them all, before, during and after one of them is unplugged (H-TABLET-CYCLE).
 Tablet, pad and tool settings reach libinput as owned commands, resolved on the main loop and carried out by the device table (`crates/compositor/src/drm/devices.rs`).
 Owner decision 2026-11-20 ([#344](https://github.com/tuna-os/tuna-desktop/issues/344#issuecomment-7044258979)): passes for v1 on this emulated tablet input

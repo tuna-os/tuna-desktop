@@ -459,6 +459,9 @@ class Selection(unittest.TestCase):
         # H-CAST-REMOVED's wait for the portal backend's display state.
         self.assertEqual(pr("scripts/lib/tuna_display_state_watch.py"), ["hotplug"])
         self.assertEqual(pr("scripts/tests/test_display_state_watch.py"), ["hotplug"])
+        # H-TABLET-CYCLE's oracle (#1262).
+        self.assertEqual(pr("scripts/lib/tuna_tablet_cycle.py"), ["hotplug"])
+        self.assertEqual(pr("scripts/tests/test_tablet_cycle.py"), ["hotplug"])
 
     def test_hotplug_code_always_runs_the_hotplug_lane_beside_the_code_lanes(self):
         # #203: window re-homing, lock surfaces on new outputs, colord
@@ -868,10 +871,16 @@ class Selection(unittest.TestCase):
     def test_uinput_emulators_run_drm_smoke_without_rotation(self):
         # Only tuna-drm-smoke drives them; as code paths they rotated lanes
         # and could skip drm-smoke.
-        for name in ("keyboard", "touchpad", "tablet"):
+        for name in ("keyboard", "touchpad"):
             for run in range(len(m.ROTATION)):
                 self.assertEqual(pr(f"scripts/lib/tuna-uinput-{name}.py", run=run),
                                  ["drm-smoke", "arch-package", "marlin-vm"], name)
+        # The hotplug storm drives the tablet too (H-TABLET-CYCLE, #1262).
+        for path in ("scripts/lib/tuna-uinput-tablet.py",
+                     "tests/settings/gnome51-peripherals-tablet.gschema.xml"):
+            for run in range(len(m.ROTATION)):
+                self.assertEqual(pr(path, run=run),
+                                 ["drm-smoke", "hotplug", "arch-package", "marlin-vm"], path)
 
     def test_the_cursor_plane_always_runs_drm_smoke(self):
         # #1931: D-CURSOR-PLANE is the only proof against a kernel. The

@@ -1425,8 +1425,9 @@ jobs:
         with:
           tool: gtk4-layer-shell
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
-      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/tuna-dock-monitors-proof scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py
+      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/tuna-dock-monitors-proof scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py scripts/lib/tuna_tablet_cycle.py scripts/lib/tuna-uinput-tablet.py
       - run: python3 scripts/tests/test_display_state_watch.py
+      - run: python3 scripts/tests/test_tablet_cycle.py
       - run: scripts/ci-install-vkms
       - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk
       - name: Plug and unplug outputs under a hardware session; gate outputs, windows, lock, colord, casts and growth

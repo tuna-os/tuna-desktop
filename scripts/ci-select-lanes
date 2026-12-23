@@ -562,6 +562,7 @@ OWNED = [
     ("scripts/tests/test_drm_dual.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_input_startup.py", ["drm-smoke"]),
     ("scripts/tests/test_display_state_watch.py", ["hotplug"]),
+    ("scripts/tests/test_tablet_cycle.py", ["hotplug"]),
     ("scripts/tests/test_native_product.py", ["marlin-vm"]),
     ("scripts/tests/test_remote_security_failure_report.py", ["remote-security"]),
     ("scripts/tuna-gtk-accessibility-proof", ["gtk-shell"]),
@@ -699,7 +700,11 @@ OWNED = [
     ("scripts/lib/tuna-state-snapshot.sh", ["gtk-shell", "journey", "drm-smoke", "orca-speech"]),
     # tuna_gsettings_set/reset: a write waits until the shell has seen it.
     ("scripts/lib/tuna-settings.sh", ["gtk-shell", "journey", "drm-smoke", "orca-speech"]),
-    # The uinput keyboard, touchpad and tablet emulators tuna-drm-smoke drives.
+    # D-TABLET's emulated tablet and GNOME's schemas for it, also
+    # H-TABLET-CYCLE's on three outputs (#1262).
+    ("scripts/lib/tuna-uinput-tablet.py", ["drm-smoke", "hotplug"]),
+    ("tests/settings/gnome51-peripherals-tablet.gschema.xml", ["drm-smoke", "hotplug"]),
+    # The uinput keyboard and touchpad emulators tuna-drm-smoke drives.
     ("scripts/lib/tuna-uinput-*.py", ["drm-smoke"]),
     # D-TOUCHPAD-SWIPE's GTK client (P-IN-02): what a toolkit hears of
     # touchpad scrolls, swipes, pinches and holds.
@@ -723,6 +728,7 @@ OWNED = [
     # Also the churn lane's (scripts/tuna-stress, nested stress workflow).
     ("scripts/lib/tuna_process_metrics.py", ["hotplug"]),
     ("scripts/lib/tuna_display_state_watch.py", ["hotplug"]),
+    ("scripts/lib/tuna_tablet_cycle.py", ["hotplug"]),
     # Helpers only the remote desktop reference harness runs.
     ("scripts/lib/tuna-portal-remote-client.py", ["remote-security"]),
     ("scripts/lib/tuna-remote-*", ["remote-security"]),
