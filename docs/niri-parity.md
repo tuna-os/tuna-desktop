@@ -49,6 +49,7 @@ In the strip:
 | Super+Ctrl+Up / Super+Ctrl+Down | Move the window within its column |
 | Super+Ctrl+Shift+F | Windowed fullscreen: the app is told it is fullscreen while its window stays the same column, for sharing a presentation or video (niri `toggle-windowed-fullscreen`); again, the app leaving fullscreen, the window becoming a dialog or leaving scroll mode ends it |
 | Super+Shift+F | Fullscreen |
+| Super+Return | Open another window of the focused app (PaperWM `new-window`); nothing for an app with a single main window or no desktop file |
 | Super+Backspace | Close the window |
 | Super+Ctrl+B | Hide the top bar, or show it again (PaperWM); windows keep their place, and the overview and an open top-bar menu still show it |
 | Super+Up / Super+Down | Focus the window above or below in a shared column (with Shift: move it) |
