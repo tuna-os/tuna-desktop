@@ -7,7 +7,7 @@ use std::rc::{Rc, Weak};
 use gio::prelude::*;
 use gtk4::{gio, glib};
 
-use crate::audio_state::{AudioState, Balance};
+use crate::audio_state::AudioState;
 
 const AMPLIFIED_KEY: &str = "allow-volume-above-100-percent";
 
@@ -251,13 +251,13 @@ impl MediaKeys {
                 .set(Some((self.0.diagnostic_clamp.replace(0), "clamp")));
             let this = self.clone();
             read_level(false, move |level| {
-                let Some((percent, _, balance)) = level else {
+                let Some((percent, _, unbalanced)) = level else {
                     this.finish(false);
                     return;
                 };
                 let limit = output_limit(this.0.sound.as_ref());
                 if percent > limit {
-                    write_level(false, balance.as_ref(), limit, move |result| {
+                    write_level(false, unbalanced.as_ref(), limit, move |result| {
                         this.finish(result.is_some());
                     });
                 } else {
@@ -275,7 +275,7 @@ impl MediaKeys {
         let target = default_node(microphone);
         let this = self.clone();
         read_level(microphone, move |level| {
-            let Some((percent, muted, balance)) = level else {
+            let Some((percent, muted, unbalanced)) = level else {
                 this.finish(false);
                 return;
             };
@@ -291,8 +291,8 @@ impl MediaKeys {
                     output_limit(this.0.sound.as_ref())
                 },
             );
-            let unbalanced = balance.is_some();
-            write_level(microphone, balance.as_ref(), percent, move |success| {
+            let keeps_balance = unbalanced.is_some();
+            write_level(microphone, unbalanced.as_ref(), percent, move |success| {
                 if success.is_none() {
                     this.finish(false);
                     return;
@@ -308,7 +308,7 @@ impl MediaKeys {
                             // wpctl reports one channel, not always the loudest.
                             let observed =
                                 out.as_deref().and_then(parse_volume).map(|(first, muted)| {
-                                    (if unbalanced { percent } else { first }, muted)
+                                    (if keeps_balance { percent } else { first }, muted)
                                 });
                             if let Some((percent, muted)) = observed {
                                 (this.0.osd)(percent, muted, microphone);
@@ -337,24 +337,24 @@ fn default_node(microphone: bool) -> &'static str {
     }
 }
 
-/// The default device's level, mute and, when its channels differ, its
-/// balance. Without a readable graph the device counts as balanced.
-fn read_level(microphone: bool, done: impl FnOnce(Option<(f64, bool, Option<Balance>)>) + 'static) {
-    audio_command(&["pw-dump", "--no-colors"], move |graph| {
-        let balance = graph.and_then(|graph| {
+/// The default device's level, mute and, only when its channels differ, the
+/// graph its balance is in. Without a readable graph it counts as balanced.
+fn read_level(
+    microphone: bool,
+    done: impl FnOnce(Option<(f64, bool, Option<AudioState>)>) + 'static,
+) {
+    audio_command("pw-dump", &["--no-colors"], move |graph| {
+        let unbalanced = graph.and_then(|graph| {
             let mut state = AudioState::default();
             state.feed(graph.as_bytes()).ok()?;
-            state.default_balance(microphone)
+            Some((state.unbalanced_level(!microphone)?, state))
         });
         wpctl(&["get-volume", default_node(microphone)], move |out| {
-            done(
-                out.as_deref()
-                    .and_then(parse_volume)
-                    .map(|(percent, muted)| {
-                        let percent = balance.as_ref().map_or(percent, Balance::percent);
-                        (percent, muted, balance)
-                    }),
-            );
+            let level = out.as_deref().and_then(parse_volume);
+            done(level.map(|(percent, muted)| match unbalanced {
+                Some((loudest, state)) => (loudest, muted, Some(state)),
+                None => (percent, muted, None),
+            }));
         });
     });
 }
@@ -362,20 +362,20 @@ fn read_level(microphone: bool, done: impl FnOnce(Option<(f64, bool, Option<Bala
 /// Set the default device's level, keeping the balance `read_level` found.
 fn write_level(
     microphone: bool,
-    balance: Option<&Balance>,
+    unbalanced: Option<&AudioState>,
     percent: f64,
     done: impl FnOnce(Option<String>) + 'static,
 ) {
-    if let Some(balance) = balance {
-        let argv = balance.write_command(percent);
-        audio_command(&argv.each_ref().map(String::as_str), done);
+    let balanced = unbalanced.and_then(|state| state.balanced_volume_write(!microphone, percent));
+    if let Some(args) = balanced {
+        audio_command("pw-cli", &args.each_ref().map(String::as_str), done);
     } else {
         let volume = format!("{:.4}", percent / 100.0);
         wpctl(&["set-volume", default_node(microphone), &volume], done);
     }
 }
 
-type AudioCommand = (Vec<String>, Box<dyn FnOnce(Option<String>)>);
+type AudioCommand = (&'static str, Vec<String>, Box<dyn FnOnce(Option<String>)>);
 thread_local! {
     static COMMANDS: RefCell<VecDeque<AudioCommand>> = const { RefCell::new(VecDeque::new()) };
     static NEXT_INSTANCE: Cell<u64> = const { Cell::new(0) };
@@ -383,26 +383,36 @@ thread_local! {
     static OBSERVERS: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
     #[cfg(test)]
     static DIAGNOSTIC_ROWS: RefCell<Vec<serde_json::Value>> = const { RefCell::new(Vec::new()) };
-    /// A test's audio service: takes a command's argv, returns its stdout.
+    /// A test's audio service: takes a program and its arguments, returns
+    /// its stdout.
     #[cfg(test)]
     static TEST_AUDIO: RefCell<Option<TestAudio>> = const { RefCell::new(None) };
 }
 #[cfg(test)]
-type TestAudio = Rc<dyn Fn(&[&str]) -> Option<String>>;
+type TestAudio = Rc<dyn Fn(&str, &[&str]) -> Option<String>>;
 
 /// Serialize slider writes with key mutations and the live policy clamp: an
 /// older amplified slider write must finish before a policy clamp reads it.
 pub(crate) fn wpctl(args: &[&str], done: impl FnOnce(Option<String>) + 'static) {
-    audio_command(&[&["wpctl"], args].concat(), done);
+    audio_command("wpctl", args, done);
 }
 
-fn audio_command(argv: &[&str], done: impl FnOnce(Option<String>) + 'static) {
+/// Run `program` in the same queue as [`wpctl`]'s commands.
+pub(crate) fn audio_command(
+    program: &'static str,
+    args: &[&str],
+    done: impl FnOnce(Option<String>) + 'static,
+) {
     if COMMANDS.with_borrow(|queue| queue.len() >= 128) {
         done(None);
         return;
     }
     COMMANDS.with_borrow_mut(|queue| {
-        queue.push_back((argv.iter().map(|s| s.to_string()).collect(), Box::new(done)))
+        queue.push_back((
+            program,
+            args.iter().map(|s| s.to_string()).collect(),
+            Box::new(done),
+        ))
     });
     next_command();
 }
@@ -411,7 +421,7 @@ fn next_command() {
     if COMMAND_BUSY.get() {
         return;
     }
-    let Some((args, done)) = COMMANDS.with_borrow_mut(VecDeque::pop_front) else {
+    let Some((program, args, done)) = COMMANDS.with_borrow_mut(VecDeque::pop_front) else {
         // This runs after communicate completion, done(), busy release and
         // next scheduling. A fixture child exit/set-volume write is earlier.
         OBSERVERS.with_borrow_mut(|observers| {
@@ -428,20 +438,21 @@ fn next_command() {
     };
     COMMAND_BUSY.set(true);
     let argv: Vec<_> = args.iter().map(String::as_str).collect();
-    run_audio_command(&argv, move |result| {
+    run_command(program, &argv, move |result| {
         done(result);
         COMMAND_BUSY.set(false);
         next_command();
     });
 }
 
-fn run_audio_command(argv: &[&str], done: impl FnOnce(Option<String>) + 'static) {
+fn run_command(program: &str, args: &[&str], done: impl FnOnce(Option<String>) + 'static) {
     #[cfg(test)]
     if let Some(audio) = TEST_AUDIO.with_borrow(Clone::clone) {
-        done(audio(argv));
+        done(audio(program, args));
         return;
     }
-    let argv: Vec<_> = argv.iter().map(std::ffi::OsStr::new).collect();
+    let mut argv = vec![std::ffi::OsStr::new(program)];
+    argv.extend(args.iter().map(std::ffi::OsStr::new));
     let launcher = gio::SubprocessLauncher::new(
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
     );
@@ -595,9 +606,10 @@ mod balance_tests {
             writes: Vec::new(),
         }));
         let service = audio.clone();
-        TEST_AUDIO.set(Some(Rc::new(move |argv| {
+        TEST_AUDIO.set(Some(Rc::new(move |program, args| {
             let mut audio = service.borrow_mut();
-            match argv {
+            let command = [&[program], args].concat();
+            match command.as_slice() {
                 ["pw-dump", ..] => return audio.dump.then(|| graph(&audio)),
                 ["wpctl", "get-volume", _] => {
                     return Some(format!("Volume: {:.2}\n", audio.channels[0].cbrt()))
@@ -606,7 +618,7 @@ mod balance_tests {
                 ["wpctl", "set-volume", _, level] => {
                     let level = level.parse::<f64>().unwrap().powi(3);
                     audio.channels.fill(level);
-                    audio.writes.push(argv.join(" "));
+                    audio.writes.push(command.join(" "));
                 }
                 ["pw-cli", "set-param", _, _, params] => {
                     let list = params.split("channelVolumes: [").nth(1).unwrap();
@@ -617,9 +629,9 @@ mod balance_tests {
                         .split(',')
                         .map(|v| v.trim().parse().unwrap())
                         .collect();
-                    audio.writes.push(argv.join(" "));
+                    audio.writes.push(command.join(" "));
                 }
-                _ => panic!("unexpected audio command {argv:?}"),
+                _ => panic!("unexpected audio command {command:?}"),
             }
             Some(String::new())
         })));
@@ -677,7 +689,7 @@ mod balance_tests {
         let (audio, _) = play(&[0.216, 1.728], true, true, &[]);
         assert_eq!(
             audio.writes,
-            ["pw-cli set-param 40 Route { index: 2, device: 3, props: { channelVolumes: [ 0.125000000, 1.000000000 ] }, save: true }"]
+            ["pw-cli set-param 40 Route { index: 2, device: 3, props: { channelVolumes: [ 0.125000000000, 1.000000000000 ] }, save: true }"]
         );
     }
 
