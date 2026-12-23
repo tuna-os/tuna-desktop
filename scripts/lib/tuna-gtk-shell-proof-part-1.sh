@@ -2685,7 +2685,7 @@ pass G-NOTIFY-IMAGE "an image-data picture shows in the banner and the date menu
 # opens a field; what is typed there reaches the sender on Enter.
 case "$capabilities" in
     *"'inline-reply'"*) ;;
-    *) fail G-NOTIFY-REPLY "GetCapabilities answered $capabilities, without inline-reply" ;;
+    *) notify_fail G-NOTIFY-REPLY "GetCapabilities answered $capabilities, without inline-reply" ;;
 esac
 REPLY_SIGNALS="$ARTIFACTS/notify-reply-signals.txt"
 gdbus monitor --session --dest org.freedesktop.Notifications \
@@ -2694,7 +2694,7 @@ reply_monitor=$!
 sleep 0.5
 reply_fail() {
     kill "$reply_monitor" 2>/dev/null || true
-    fail G-NOTIFY-REPLY "$1"
+    notify_fail G-NOTIFY-REPLY "$1"
 }
 # Critical: it opens expanded, its buttons showing, and never times out.
 reply_id="$(gdbus call --session --dest org.freedesktop.Notifications \
@@ -2722,13 +2722,13 @@ grep -qF "org.freedesktop.Notifications.NotificationReplied (uint32 $reply_id, '
 kill "$reply_monitor" 2>/dev/null || true
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-reply-sent.json" 20 ||
-    fail G-NOTIFY-REPLY "accessibility dump failed"
+    notify_fail G-NOTIFY-REPLY "accessibility dump failed"
 if showing "$ARTIFACTS/a11y-reply-sent.json" "Proof Reply"; then
-    fail G-NOTIFY-REPLY "the banner stays after its reply was sent"
+    notify_fail G-NOTIFY-REPLY "the banner stays after its reply was sent"
 fi
 open_calendar
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-reply-cleared.json" 20 --press "Clear" ||
-    fail G-NOTIFY-REPLY "could not press Clear"
+    notify_fail G-NOTIFY-REPLY "could not press Clear"
 sleep 1
 xdotool key Escape
 sleep 1
