@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT, V-XWAYLAND, V-X11-* and V-SWITCH-MONITOR (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT, V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS and V-SWITCH-MONITOR (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -8,6 +8,7 @@ DisplayConfig, the compositor's own state snapshot and xdg-desktop-portal-gnome.
 It never synthesizes input: the lane sends real keyboard and pointer input
 through QEMU.
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -25,8 +26,16 @@ PICKER = "/usr/libexec/tuna-vm-picker"
 WATCH = "/usr/libexec/tuna-vm-introspect-watch"
 SANDBOX_CLIENT = "/usr/libexec/tuna-vm-sandbox-client"
 BOUNDARY = "/usr/libexec/tuna-vm-service-boundary"
+DESKTOP_GATES = "/usr/libexec/tuna-vm-desktop-gates"
 SANDBOX_APP = "org.tuna.VmSandbox"
 FLATPAK_REPO = "/usr/share/tuna-vm/flatpak-repo"
+SHORTCUTS_CLIENT = "/usr/libexec/tuna-vm-shortcuts-client"
+# The app IDs the portal must derive: from the native caller's systemd unit
+# name and from the Flatpak caller's sandbox.
+SHORTCUTS_APPS = {"native": "org.tuna.VmShortcutsNative", "flatpak": "org.tuna.VmShortcuts"}
+SHORTCUTS_SERVICES = {"frontend": "org.freedesktop.portal.Desktop",
+                      "backend": "org.freedesktop.impl.portal.desktop.gnome",
+                      "provider": "org.gnome.Settings.GlobalShortcutsProvider"}
 NONCE = re.compile(r"[0-9a-f]{16}")
 
 
@@ -86,12 +95,12 @@ def as_user(*command, extra=(), check=True, timeout=15):
                           timeout=timeout, check=check)
 
 
-def spawn_user(*command, extra=()):
+def spawn_user(*command, extra=(), stdout=subprocess.DEVNULL):
     env = user_env()
     return subprocess.Popen(["runuser", "-u", OWNER.pw_name, "--", "env", f"XDG_RUNTIME_DIR={RUNTIME}",
                              f"DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus", f"HOME={OWNER.pw_dir}",
                              *(f"{k}={v}" for k, v in env.items()), *extra, *command],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL, stdout=stdout,
                             stderr=subprocess.DEVNULL, start_new_session=True).pid
 
 
@@ -648,17 +657,21 @@ def monitors_xml(action):
     raise ValueError("unknown monitors-xml action")
 
 
+def flatpak_install(app):
+    subprocess.run(["flatpak", "remote-add", "--system", "--if-not-exists", "--no-gpg-verify",
+                    "tuna-vm", f"file://{FLATPAK_REPO}"], check=True, capture_output=True, timeout=60)
+    subprocess.run(["flatpak", "install", "--system", "-y", "--noninteractive", "tuna-vm", app],
+                   check=True, capture_output=True, timeout=300)
+    # `flatpak info`'s summary view aborts on this minimal app (flatpak
+    # flatpak-main.c flatpak_run assertion); the metadata view is checked.
+    info = subprocess.run(["flatpak", "info", "--system", "--show-metadata", app], check=True,
+                          capture_output=True, text=True, timeout=30).stdout
+    return {"installed": app, "metadata": info.splitlines()[:12]}
+
+
 def flatpak(action):
     if action == "install":
-        subprocess.run(["flatpak", "remote-add", "--system", "--if-not-exists", "--no-gpg-verify",
-                        "tuna-vm", f"file://{FLATPAK_REPO}"], check=True, capture_output=True, timeout=60)
-        subprocess.run(["flatpak", "install", "--system", "-y", "--noninteractive", "tuna-vm", SANDBOX_APP],
-                       check=True, capture_output=True, timeout=300)
-        # `flatpak info`'s summary view aborts on this minimal app (flatpak
-        # flatpak-main.c flatpak_run assertion); the metadata view is checked.
-        info = subprocess.run(["flatpak", "info", "--system", "--show-metadata", SANDBOX_APP], check=True,
-                              capture_output=True, text=True, timeout=30).stdout
-        return {"installed": SANDBOX_APP, "metadata": info.splitlines()[:12]}
+        return flatpak_install(SANDBOX_APP)
     if action in ("sandboxed", "forged"):
         command = (["flatpak", "run", SANDBOX_APP, SANDBOX_APP] if action == "sandboxed"
                    else [SANDBOX_CLIENT, SANDBOX_APP])
@@ -740,7 +753,152 @@ def service_boundary():
     return json.loads(done.stdout)
 
 
+def shortcuts_log(role, key):
+    return RUNTIME / f"tuna-vm-shortcuts-{role}-{key}.jsonl"
+
+
+def shortcuts_process(key):
+    """The caller's own process, not flatpak's or bwrap's that carry its arguments."""
+    for proc in pathlib.Path("/proc").iterdir():
+        try:
+            if (proc.name.isdigit() and proc.stat().st_uid == OWNER.pw_uid
+                    and pathlib.Path(os.readlink(proc / "exe")).name == "tuna-vm-shortcuts-client"
+                    and key.encode() in (proc / "cmdline").read_bytes().split(b"\0")):
+                return proc
+        except OSError:
+            continue
+    return None
+
+
+def shortcuts_start(role, key, letter):
+    if role not in ("unidentified", *SHORTCUTS_APPS) or not re.fullmatch(r"[a-z]", letter):
+        raise ValueError("unknown shortcuts caller")
+    log = shortcuts_log(role, key)
+    os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+    os.chown(log, OWNER.pw_uid, OWNER.pw_gid)
+    arguments = (key, f"CTRL+ALT+{letter}")
+    if role == "native":
+        # As a desktop launches an app: an installed desktop entry, and the
+        # process in the systemd user unit named after it, which is where
+        # the portal reads a host caller's app ID.
+        app = SHORTCUTS_APPS[role]
+        entry = pathlib.Path(OWNER.pw_dir, ".local/share/applications", f"{app}.desktop")
+        text = ("[Desktop Entry]\nType=Application\nName=Tuna VM native portal caller\n"
+                f"Exec={SHORTCUTS_CLIENT}\nNoDisplay=true\n")
+        as_user("sh", "-c", 'mkdir -p "$(dirname "$1")" && printf %s "$2" > "$1"', "sh", str(entry), text)
+        as_user("systemd-run", "--user", "--quiet", "--collect", f"--unit=app-tuna-{app}@{key}.service",
+                f"--property=StandardOutput=append:{log}", SHORTCUTS_CLIENT, *arguments)
+    else:
+        # The unidentified caller stays in the guest agent's system unit.
+        command = (["flatpak", "run", SHORTCUTS_APPS[role]] if role == "flatpak" else [SHORTCUTS_CLIENT])
+        with log.open("a") as stream:
+            spawn_user(*command, *arguments, stdout=stream)
+    return {"role": role, "app_id": SHORTCUTS_APPS.get(role)}
+
+
+def shortcuts_state(role, key):
+    # A line still being written has no newline yet.
+    events = [json.loads(line) for line in shortcuts_log(role, key).read_text().splitlines(keepends=True)
+              if line.endswith("\n")]
+    proc = shortcuts_process(key)
+    result = {"events": events, "alive": proc is not None, "sandboxed": None, "cgroup": None, "persisted": ""}
+    if proc is not None:
+        result.update(pid=int(proc.name), sandboxed=(proc / "root/.flatpak-info").exists(),
+                      cgroup=(proc / "cgroup").read_text().strip())
+    if role in SHORTCUTS_APPS:
+        # What GNOME Settings' provider saved for this app ID.
+        path = f"/org/gnome/settings-daemon/global-shortcuts/{SHORTCUTS_APPS[role]}/"
+        result["persisted"] = as_user("gsettings", "get", "org.gnome.settings-daemon.global-shortcuts.application:"
+                                      + path, "shortcuts").stdout.strip()
+    return result
+
+
+def shortcuts_signal(role, key, number):
+    proc = shortcuts_process(key)
+    if proc is None:
+        raise RuntimeError(f"the {role} caller is not running")
+    os.kill(int(proc.name), number)
+    return {"signalled": int(proc.name)}
+
+
+def user_shortcut_owners():
+    """Session user: the PID owning each service's name now; starts none."""
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def ask(method, name):
+        return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method,
+                             GLib.Variant("(s)", (name,)), None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    return {key: ask("GetConnectionUnixProcessID", name) if ask("NameHasOwner", name) else None
+            for key, name in SHORTCUTS_SERVICES.items()}
+
+
+def shortcuts_identity():
+    """The portal, its GNOME backend and GNOME Settings' provider: process,
+    executable and the installed package it belongs to."""
+    rows = {}
+    for name, pid in json.loads(as_user(sys.executable, __file__, "user-shortcut-owners").stdout).items():
+        if pid is None:
+            rows[name] = None
+            continue
+        proc = pathlib.Path(f"/proc/{pid}")
+        exe = os.readlink(proc / "exe")
+        info = (proc / "exe").stat()
+        package = subprocess.run(["pacman", "-Qo", exe], capture_output=True, text=True, timeout=20)
+        rows[name] = {"pid": pid, "uid": proc.stat().st_uid, "exe": exe, "exe_uid": info.st_uid,
+                      "exe_mode": info.st_mode & 0o7777,
+                      "start_ticks": int((proc / "stat").read_text().rsplit(")", 1)[1].split()[19]),
+                      "sha256": hashlib.sha256((proc / "exe").read_bytes()).hexdigest(),
+                      "package": package.stdout.strip().partition(" is owned by ")[2] or None}
+    return rows
+
+
+def shortcuts_restart():
+    """Restart the portal and its GNOME backend, and end the provider, which
+    D-Bus starts again on the next request."""
+    provider = json.loads(as_user(sys.executable, __file__, "user-shortcut-owners").stdout)["provider"]
+    if provider is not None:
+        os.kill(provider, signal.SIGTERM)
+        wait_for(lambda: not pathlib.Path(f"/proc/{provider}").exists(), 10, "the provider did not exit")
+    for unit in ("xdg-desktop-portal-gnome.service", "xdg-desktop-portal.service"):
+        as_user("systemctl", "--user", "restart", unit, timeout=50)
+    return {"provider_ended": provider}
+
+
+def shortcuts(action, *args):
+    if action == "install":
+        return flatpak_install(SHORTCUTS_APPS["flatpak"])
+    if action == "identity":
+        return shortcuts_identity()
+    if action == "restart":
+        return shortcuts_restart()
+    if action == "tree":
+        provider = json.loads(as_user(sys.executable, __file__, "user-shortcut-owners").stdout)["provider"]
+        if provider is None:
+            raise RuntimeError("GNOME Settings' provider is not running")
+        return json.loads(as_user(sys.executable, DESKTOP_GATES, "--a11y-dump-all", str(provider), timeout=40).stdout)
+    role, key = args[0], nonce(args[1])
+    if action == "start":
+        return shortcuts_start(role, key, args[2])
+    if role not in ("unidentified", *SHORTCUTS_APPS):
+        raise ValueError("unknown shortcuts caller")
+    if action == "state":
+        return shortcuts_state(role, key)
+    if action == "configure":
+        return shortcuts_signal(role, key, signal.SIGUSR1)
+    if action == "stop":
+        if shortcuts_process(key) is not None:
+            shortcuts_signal(role, key, signal.SIGTERM)
+        wait_for(lambda: shortcuts_process(key) is None, 10, "the shortcuts caller did not exit")
+        shortcuts_log(role, key).unlink()
+        return {"stopped": role}
+    raise ValueError("unknown shortcuts action")
+
+
 def main():
+    if len(sys.argv) == 2 and sys.argv[1] == "user-shortcut-owners":
+        print(json.dumps(user_shortcut_owners()))
+        return
     if len(sys.argv) == 4 and sys.argv[1] == "--scale-client":
         scale_client_worker(sys.argv[2], sys.argv[3])
         return
@@ -790,6 +948,8 @@ def main():
         result = flatpak(action.removeprefix("app-flatpak-"))
     elif action.startswith("app-drm-"):
         result = drm(action.removeprefix("app-drm-"))
+    elif action.startswith("app-shortcuts-"):
+        result = shortcuts(action.removeprefix("app-shortcuts-"), *sys.argv[2:])
     elif action == "app-service-boundary":
         result = service_boundary()
     elif action == "app-background":
