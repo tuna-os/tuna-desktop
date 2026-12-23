@@ -400,6 +400,19 @@ mod tests {
         assert!(grants(&p, &home.join(".config/dconf"), false));
         // The API key is never read (#1657), so its directory stays shut.
         assert!(!grants(&p, &home.join(".config/syncthing"), false));
+
+        // Their settings, and D-Bus, which Landlock does not filter.
+        for id in ["org.tuna.extensions.Valent", "org.tuna.extensions.BudsLink"] {
+            let m = load(id);
+            assert!(m.sandbox.is_some(), "{id} declares [sandbox]");
+            let p = plan(&m, &lookup);
+            assert!(p.ports.is_empty(), "{id}");
+            assert!(grants(&p, &rt.join("dconf"), true), "{id}");
+            assert!(grants(&p, &home.join(".config/dconf"), false), "{id}");
+            for write in [false, true] {
+                assert!(!grants(&p, &home, write), "{id}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

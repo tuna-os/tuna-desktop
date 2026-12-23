@@ -103,6 +103,9 @@ class Selection(unittest.TestCase):
                      "tests/gnome-reference/workspace-motion.js",
                      "tests/gnome-reference/swipe-motion.js",
                      "tests/gnome-reference/workspace-swipe.js",
+                     "scripts/tuna-pointer-a11y-reference",
+                     "scripts/lib/tuna-pointer-a11y-reference-tests.py",
+                     "tests/gnome-reference/pointer-a11y.js",
                      "tests/gnome-reference/close-dialog.js",
                      "scripts/lib/tuna-close-dialog-compare"):
             for run in (0, 4):
@@ -157,6 +160,31 @@ class Selection(unittest.TestCase):
         self.assertIn("dnf5-plugins", job)
         self.assertNotIn("--skip-unavailable", job)
         self.assertIn("fedora-package", ci.split("\n  ci-gate:", 1)[1].split("\n    steps:", 1)[0])
+
+    def test_the_aur_recipe_generator_runs_only_the_aur_package_lane(self):
+        # #1365: only aur-package builds the tuna-desktop-git recipe.
+        for run in range(len(m.ROTATION)):
+            self.assertEqual(pr("scripts/tuna-aur-recipe", run=run), ["aur-package"])
+            # The generator derives it from the Arch recipe.
+            self.assertEqual(pr("packaging/arch/PKGBUILD", run=run), [
+                "portal-security", "remote-security", "niri-parity", "arch-package", "aur-package",
+                "marlin-image", "marlin-vm"])
+        self.assertNotIn("aur-package", m.ROTATION)
+
+    def test_the_aur_package_job_proves_the_installed_package(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("\n  aur-package:\n", 1)[1].split("\n  marlin-image:\n", 1)[0]
+        self.assertIn("scripts/tuna-aur-recipe --source-url", job)
+        self.assertIn("fetch-depth: 0", job)
+        self.assertIn("su - builder", job)
+        self.assertIn("makepkg --printsrcinfo", job)
+        self.assertIn("pacman -U", job)
+        self.assertIn('TUNA_REQUIRE_PAM_WRAPPER: "1"', job)
+        self.assertIn("TUNA_PROOF_BIN_DIR: /usr/bin", job)
+        self.assertIn("scripts/tuna-gtk-shell-proof --smoke-only --artifacts aur-package-artifacts", job)
+        for skip in ("--nodeps", "--nocheck", "--skippgpcheck", "secrets.", "permissions:"):
+            self.assertNotIn(skip, job)
+        self.assertIn("aur-package", ci.split("\n  ci-gate:", 1)[1].split("\n    steps:", 1)[0])
 
     def test_docs_only_runs_no_lane(self):
         self.assertEqual(pr("README.md", "docs/perf/x.md", ".github/workflows/fuzz.yml",
@@ -385,6 +413,17 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
                     self.assertTrue({"portal-security", "gtk-shell", "arch-package"} <= set(lanes))
+        # V-STOCK-SOUND-MIXER (#1733): only portal-security drives stock
+        # Settings' Sound panel; the sources keep the lanes they had.
+        for path in ("crates/shell-gtk/src/audio_state.rs", "scripts/lib/tuna-stock-sound-proof.py",
+                     "scripts/lib/tuna_stock_sound.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertTrue({"portal-security", "arch-package", *m.CORE, *m.rotation(run, 2)}
+                                    <= set(pr(path, run=run)))
+        self.assertIn("portal-security", pr("tests/portal-reference/sound-run.sh"))
+        # Control: other shell code reaches it only by rotation.
+        self.assertNotIn("portal-security", pr("crates/shell-gtk/src/audio_devices.rs", run=0))
         # Control: other compositor code reaches hotplug only by rotation.
         self.assertNotIn("hotplug", pr("crates/compositor/src/lib.rs", run=0))
         self.assertIn("hotplug", m.ROTATION)
@@ -712,6 +751,13 @@ class Selection(unittest.TestCase):
             self.assertIn("hotplug", lanes, run)
             self.assertEqual(pr("scripts/lib/drm_cursor_plane.py", run=run),
                              ["drm-smoke", "arch-package", "marlin-vm"], run)
+
+    def test_the_main_loop_stall_always_runs_drm_smoke(self):
+        # #1931: only D-CURSOR-STALL-CONTROL stalls the main loop.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/main_loop_stall.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
 
     def test_touchpad_gestures_always_run_drm_smoke(self):
         # P-IN-02: D-TOUCHPAD-SWIPE is the only real-libinput proof of the

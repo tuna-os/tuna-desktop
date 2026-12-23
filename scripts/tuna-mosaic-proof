@@ -36,8 +36,13 @@ Gates (assertions.txt):
                      again (#2038)
   G-MOSAIC-RELAYOUT  closing the overflow window and one tiled window
                      re-arranges the rest, still valid
+  G-MOSAIC-KEYS      Super+Ctrl+Left and Right focus the neighbouring tiled
+                     window without moving any; with Shift the focused window
+                     changes places with it, and back (#2034)
   G-MOSAIC-REORDER   a tiled window dropped on another's slot takes that slot
                      in the order, and again when it is relaunched
+  G-MOSAIC-DROP-PREVIEW  while that window is held over the slot, the tile
+                     preview is the rectangle it lands at (#2033)
   G-MOSAIC-SHRINK    the evaluation's eight windows (one fixed-size): all
                      tile, shrunk toward their minimum (at least
                      360x240, never below the client's), the fixed one at
@@ -212,9 +217,14 @@ def valid_arrangement(data, label):
     return work, tiled
 
 
-def drag(wid, rect, dx, dy):
-    """Drag window `wid` by its header bar, as a user would; its rect
-    just before the button is released."""
+def pointer_at(data, x, y):
+    seen = data["pointer_position"]
+    return seen is not None and abs(seen[0] - x) <= 1 and abs(seen[1] - y) <= 1
+
+
+def drag(wid, rect, dx, dy, preview=False):
+    """Drag window `wid` by its header bar, as a user would; the state
+    just before the button is released, with a tile preview if `preview`."""
     x, y = rect[0] + rect[2] // 2, rect[1] + 20
     subprocess.run(["xdotool", "mousemove", str(x), str(y), "mousedown", "1"], env=env, check=True)
     time.sleep(.2)
@@ -222,10 +232,12 @@ def drag(wid, rect, dx, dy):
         subprocess.run(["xdotool", "mousemove", str(x + dx * step // 10), str(y + dy * step // 10)],
                        env=env, check=True)
         time.sleep(.05)
-    held = wait(lambda d: d["interactive_move_window"] == wid and rects(d)[wid][:2] != rect[:2],
+    # The preview is of where the pointer stops, not of a slot on the way.
+    held = wait(lambda d: d["interactive_move_window"] == wid and rects(d)[wid][:2] != rect[:2]
+                and (not preview or (d["tile_preview"] and pointer_at(d, x + dx, y + dy))),
                 f"dragging-{wid}", timeout=5)
     subprocess.run(["xdotool", "mouseup", "1"], env=env, check=True)
-    return rects(held)[wid]
+    return held
 
 
 def dump(label, press=None):
@@ -294,8 +306,8 @@ try:
     for schema in old_keys:
         subprocess.run(["gsettings", "set", schema, "enabled", "true"], env=env, check=True)
 
-    spawn([str(bin_dir / "tuna-compositor"), "--socket", SOCKET,
-           "--shell-bin", str(bin_dir / a.shell)], "compositor")
+    compositor = spawn([str(bin_dir / "tuna-compositor"), "--socket", SOCKET,
+                        "--shell-bin", str(bin_dir / a.shell)], "compositor")
     wait(lambda d: d["rendered_frames"] >= 5 and d["session_mode"] == "scroll" and not d["mosaic"]["active"],
          "migrated", timeout=60)
     wait_setting("org.tuna.shell.wm", "layout-mode", "scrolling")
@@ -358,6 +370,44 @@ try:
     results.append("G-MOSAIC-FREEZE pass maximized coverage held the layout; restore moved no windows")
 
     before = {i: rects(four)[i] for i in four["mosaic"]["tiled"]}
+
+    # Keyboard (#2034): walk along the focused window's row, then swap in it.
+    # Rows [2, 2]: every window has exactly one neighbour beside it.
+    # Xvfb has no window manager to focus the nested window: without X focus
+    # the chords reach nobody.
+    host = subprocess.check_output(["xdotool", "search", "--pid", str(compositor.pid), "--name", "Smithay"],
+                                   env=env, text=True).split()
+    assert len(host) == 1, f"not one nested compositor window: {host}"
+    subprocess.run(["xdotool", "windowfocus", "--sync", host[0]], env=env, check=True)
+
+    def chord(keys):
+        subprocess.run(["xdotool", "key", keys], env=env, check=True)
+
+    def centre_x(d, wid):
+        return rects(d)[wid][0] + rects(d)[wid][2] / 2
+
+    start = four["focused"]
+    assert start in four["mosaic"]["tiled"], f"focused window {start} is not tiled"
+    row = [i for i, r in rects(four).items()
+           if r[1] < rects(four)[start][1] + rects(four)[start][3] and rects(four)[start][1] < r[1] + r[3]]
+    assert len(row) == 2, f"windows {row} share a row, not two"
+    other = next(i for i in row if i != start)
+    way, back = ("Right", "Left") if centre_x(four, other) > centre_x(four, start) else ("Left", "Right")
+    chord(f"super+ctrl+{way}")
+    wait(lambda d: d["focused"] == other and rects(d) == rects(four), "keys-focus", timeout=10)
+    chord(f"super+ctrl+{back}")
+    wait(lambda d: d["focused"] == start and rects(d) == rects(four), "keys-focus-back", timeout=10)
+    chord(f"super+ctrl+shift+{way}")
+    swapped = wait(lambda d: d["focused"] == start
+                   and (centre_x(d, start) > centre_x(d, other)) == (way == "Right"),
+                   "keys-swap", timeout=10)
+    screenshot("01b-swapped")
+    valid_arrangement(swapped, "swapped")
+    chord(f"super+ctrl+shift+{back}")
+    wait(lambda d: d["focused"] == start and rects(d) == rects(four), "keys-swap-back", timeout=10)
+    results.append(f"G-MOSAIC-KEYS pass super+ctrl+{way} focuses window {other} from {start}; "
+                   f"with shift they change places, and back")
+
     # Drag a tiled window away: Mosaic waits out the grab, then puts it back.
     alpha = next(w["id"] for w in four["windows"] if w["app_id"] == "tuna-test-alpha")
     drag(alpha, before[alpha], 150, 120)
@@ -472,13 +522,22 @@ try:
     assert order(three) == ["alpha", "charlie", "delta"], f"unexpected order {order(three)}"
     charlie = next(w["id"] for w in three["windows"] if w["app_id"] == "tuna-test-charlie")
     source, slot = rects(three)[alpha], rects(three)[charlie]
-    drag(alpha, source, slot[0] + slot[2] // 2 - (source[0] + source[2] // 2),
-         slot[1] + slot[3] // 2 - (source[1] + 20))
+    held = drag(alpha, source, slot[0] + slot[2] // 2 - (source[0] + source[2] // 2),
+                slot[1] + slot[3] // 2 - (source[1] + 20), preview=True)
+    preview = held["tile_preview"]
+    assert preview["window"] == alpha, f"the preview is of another window than {alpha}: {preview}"
     reordered = ["charlie", "alpha", "delta"]
     dropped = wait(lambda d: d["interactive_move_window"] is None and settled(3)(d) and order(d) == reordered,
                    "drag-reorder", timeout=10)
     screenshot("03b-reordered")
     valid_arrangement(dropped, "reordered")
+    # Its client commits the size it lands at a moment later.
+    landed = wait(lambda d: rects(d)[alpha] == preview["rect"] and d["tile_preview"] is None,
+                  "drop-preview-landed", timeout=10)
+    time.sleep(.5)
+    landed = wait(lambda d: rects(d)[alpha] == preview["rect"], "drop-preview-stays", timeout=5)
+    results.append(f"G-MOSAIC-DROP-PREVIEW pass the preview over charlie's slot, {preview['rect']}, "
+                   f"is where alpha landed: {rects(landed)[alpha]}")
     stop(clients.pop("Alpha"))
     wait(settled(2), "reorder-alpha-closed")
     clients["Alpha"] = open_window("Alpha", sizes["Alpha"], colors[0])
@@ -726,6 +785,7 @@ except Exception as error:
     if last_state is None:
         print("last state: unavailable", flush=True)
     else:
+        print(f"last focus: {last_state.get('focused')}", flush=True)
         print(f"last mosaic: {last_state.get('mosaic')}", flush=True)
         windows = last_state.get("windows", [])
         print(f"last window rects: {[(window.get('id'), window.get('rect')) for window in windows]}",

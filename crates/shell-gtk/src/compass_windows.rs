@@ -154,10 +154,12 @@ pub fn update_client_lists(
 /// recently used first (Mutter's tab list order), then any the history has
 /// not seen; ids that do not fit the contract's `u` are left out. A
 /// workspace's index is its position among the model's sorted ids, the one
-/// the workspace keys use.
+/// the workspace keys use. `setting` (GNOME's `workspace-names`) names a
+/// workspace the compositor sent no name for.
 pub fn from_model(
     model: &tuna_shell_host::model::ShellModel,
     names: &[tuna_shell_control::WorkspaceInfo],
+    setting: &[String],
 ) -> (Vec<Window>, Vec<Workspace>) {
     let ids = model.workspaces();
     let entries = model.windows();
@@ -187,12 +189,14 @@ pub fn from_model(
         .collect();
     let workspaces = ids
         .iter()
-        .map(|id| Workspace {
+        .enumerate()
+        .map(|(position, id)| Workspace {
             name: names
                 .iter()
                 .find(|info| info.id == u64::from(*id))
                 .and_then(|info| info.name.clone())
-                .filter(|name| !name.is_empty()),
+                .filter(|name| !name.is_empty())
+                .or_else(|| crate::workspace_names::name_at(setting, position).map(str::to_owned)),
             active: *id == model.active_workspace(),
         })
         .collect();
@@ -553,7 +557,7 @@ mod tests {
             name: Some("Two".into()),
             active: true,
         }];
-        let (windows, workspaces) = from_model(&model, &names);
+        let (windows, workspaces) = from_model(&model, &names, &[]);
         let ids: Vec<u32> = windows.iter().map(|w| w.id).collect();
         assert_eq!(&ids[..2], &[2, 1], "most recently used first");
         assert!(ids.contains(&3));
@@ -576,6 +580,37 @@ mod tests {
                     active: true
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn workspace_names_setting_fills_in_for_the_compositor() {
+        let mut model = tuna_shell_host::model::ShellModel::new();
+        model.apply_window_list(Vec::new(), vec![0, 1, 2, 3]);
+        let info = |id, name: Option<&str>| tuna_shell_control::WorkspaceInfo {
+            id,
+            name: name.map(str::to_owned),
+            active: id == 0,
+        };
+        let sent = [
+            info(0, None),
+            info(1, Some("Sent")),
+            info(2, Some("")),
+            info(3, None),
+        ];
+        let setting = ["One", "Two", "Three", " "].map(str::to_owned);
+        let names = |setting: &[String]| -> Vec<Option<String>> {
+            let (_, workspaces) = from_model(&model, &sent, setting);
+            workspaces.into_iter().map(|w| w.name).collect()
+        };
+        let some = |name: &str| Some(name.to_owned());
+        assert_eq!(
+            names(&setting),
+            [some("One"), some("Sent"), some("Three"), None]
+        );
+        assert_eq!(
+            names(&setting[..1]),
+            [some("One"), some("Sent"), None, None]
         );
     }
 

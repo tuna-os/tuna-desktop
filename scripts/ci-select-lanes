@@ -80,7 +80,8 @@ LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
     "portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk",
-    "arch-package", "nix-package", "fedora-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
+    "arch-package", "nix-package", "fedora-package", "aur-package", "marlin-image", "marlin-vm", "parity-ledger",
+    "docs-shots",
 ]
 
 # The merge queue's whole battery beside check: one nested GTK session
@@ -99,7 +100,7 @@ MERGE_QUEUE = ["gtk-shell-smoke"]
 CORE = ["desktop-proofs", "gtk-shell"]
 
 # Interchangeable end-to-end coverage of the same build, rotated per run.
-# nix-package and fedora-package are not here: each is a release build from scratch,
+# nix-package, fedora-package and aur-package are not here: each is a release build from scratch,
 # run where its recipe or a shared input changes and on main.
 # marlin-image is not here: ci.yml runs it on push, schedule and dispatch
 # only (it rebuilds what marlin-vm builds), so a pull request rotating it
@@ -188,6 +189,8 @@ CODE_OWNED = [
     # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
     # back from a kernel.
     ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
+    # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
+    ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
     ("crates/compositor/src/windows.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
@@ -198,6 +201,10 @@ CODE_OWNED = [
     ("crates/compositor/src/mutter.rs", ["hotplug", "portal-security"]),
     ("scripts/lib/tuna-portal-capture-client.py", ["portal-security"]),
     ("scripts/lib/tuna-pipewire-dump.py", ["portal-security"]),
+    # V-STOCK-SOUND-MIXER (#1733): the shell slider following stock Settings.
+    ("crates/shell-gtk/src/audio_state.rs", ["portal-security"]),
+    ("scripts/lib/tuna-stock-sound-proof.py", ["portal-security"]),
+    ("scripts/lib/tuna_stock_sound.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
@@ -315,9 +322,9 @@ OWNED = [
     ("crates/extension/src/scope.rs", ["gtk-shell"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
-    # workspace-swipe, swipe-motion and close-dialog scripts and the
-    # workspace-motion and swipe-motion distillers are tested without the
-    # container in desktop-proofs.
+    # workspace-swipe, swipe-motion, pointer-a11y and close-dialog scripts and
+    # the workspace-motion, swipe-motion and pointer-a11y distillers are tested
+    # without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
@@ -327,6 +334,9 @@ OWNED = [
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-swipe.js", ["desktop-proofs"]),
     ("tests/gnome-reference/swipe-motion.js", ["desktop-proofs"]),
+    ("scripts/tuna-pointer-a11y-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-pointer-a11y-reference-tests.py", ["desktop-proofs"]),
+    ("tests/gnome-reference/pointer-a11y.js", ["desktop-proofs"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
     ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
@@ -642,7 +652,9 @@ OWNED = [
     # its harness and the pinned GTK 4.23.2 build.
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
     ("tests/session-restore-gtk/*", ["session-restore-gtk"]),
-    ("packaging/arch/*", PACKAGE_CONSUMERS),
+    # aur-package builds the AUR recipe scripts/tuna-aur-recipe derives from it (#1365).
+    ("packaging/arch/*", [*PACKAGE_CONSUMERS, "aur-package"]),
+    ("scripts/tuna-aur-recipe", ["aur-package"]),
     # The Nix flake (#1365): only its own lane evaluates and builds it.
     ("flake.*", ["nix-package"]),
     # The Fedora COPR spec (#1365): only its own lane builds the RPM.

@@ -34,6 +34,10 @@ case "$1" in
                     printf 'script %s\nGREF workspace swipe done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = pointer-a11y ]; then
+                    printf 'script %s\nGREF pointer a11y done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = swipe-error ]; then
                     for arg in "$@"; do
                         case "$arg" in
@@ -187,6 +191,17 @@ check_annotation swipe-motion-error 'swipe-motion.js stage=overview-flick: fake 
 grep -Fq -- '# --swipe-motion runs swipe-motion.js' "$TMP/help"
 [ "$(tail -n 1 "$TMP/help")" = '# PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").' ]
 
+# --pointer-a11y runs its own script, with motion, and needs its own marker.
+mkdir -p "$TMP/pointer-a11y"
+TUNA_GREF_TEST_MODE=pointer-a11y TUNA_GREF_TEST_DIR="$TMP/pointer-a11y" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --pointer-a11y --out "$TMP/out-pointer-a11y" >"$TMP/pointer-a11y.stdout" 2>"$TMP/pointer-a11y.stderr"
+grep -Fxq 'script GREF_SCRIPT=pointer-a11y.js' "$TMP/out-pointer-a11y/gnome-shell.log"
+rm -f "$TMP/success/attempts"
+check_failure_log success 'GREF workspace motion done' --pointer-a11y
+grep -Fq "capture incomplete (no 'GREF pointer a11y done')" "$TMP/success.stderr"
+[ "$(grep -c 'pointer-a11y\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+
 # --close-dialog runs its own script and needs its own marker.
 mkdir -p "$TMP/close-dialog"
 TUNA_GREF_TEST_MODE=close-dialog TUNA_GREF_TEST_DIR="$TMP/close-dialog" \
@@ -304,5 +319,6 @@ grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.summary"
 
 python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
 
 echo 'tuna-gnome-reference tests: passed'
