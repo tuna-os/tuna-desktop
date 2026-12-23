@@ -390,10 +390,7 @@ impl Host {
         }
         let labels: Vec<bool> = children
             .iter()
-            .map(|c| {
-                c.has_css_class(crate::workspace_names::LABEL_CLASS)
-                    || c.has_css_class(crate::strip_view::CLASS)
-            })
+            .map(|c| belongs_to_item_before(|class| c.has_css_class(class)))
             .collect();
         let items = panel_items(&labels);
         let after = insert_after(items.len(), placement.position).map(|i| &children[items[i]]);
@@ -2326,9 +2323,21 @@ fn insert_after(children: usize, position: u32) -> Option<usize> {
     position.min(children).checked_sub(1)
 }
 
+/// Whether a panel widget with these CSS classes is no item of its own: the
+/// workspace name, its colour swatch and the position bar.
+fn belongs_to_item_before(has_class: impl Fn(&str) -> bool) -> bool {
+    [
+        crate::workspace_names::LABEL_CLASS,
+        crate::workspace_names::SWATCH_CLASS,
+        crate::strip_view::CLASS,
+    ]
+    .into_iter()
+    .any(has_class)
+}
+
 /// The panel items a placement counts, each as the index of its last
-/// widget: the workspace name and the position bar (`labels`) belong to the
-/// item before them, so positions stay GNOME's.
+/// widget: the widgets marked in `labels` belong to the item before them
+/// (`belongs_to_item_before`), so positions stay GNOME's.
 fn panel_items(labels: &[bool]) -> Vec<usize> {
     (0..labels.len())
         .filter(|&i| labels.get(i + 1) != Some(&true))
@@ -2617,6 +2626,23 @@ mod tests {
         assert_eq!(panel_items(&[false, false, true]), [0, 2]);
         // Activities, the workspace name, the position bar, an extension.
         assert_eq!(panel_items(&[false, true, true, false]), [2, 3]);
+    }
+
+    /// Activities, the workspace's colour swatch and name, the position bar
+    /// and an extension's menu are two items: position 1 is after the bar.
+    #[test]
+    fn placement_does_not_count_the_workspace_swatch_as_an_item() {
+        let labels = [
+            "panel-button",
+            crate::workspace_names::SWATCH_CLASS,
+            crate::workspace_names::LABEL_CLASS,
+            crate::strip_view::CLASS,
+            "panel-button",
+        ]
+        .map(|own| belongs_to_item_before(|class| class == own));
+        let items = panel_items(&labels);
+        assert_eq!(items, [3, 4]);
+        assert_eq!(insert_after(items.len(), 1).map(|i| items[i]), Some(3));
     }
 
     /// Build an extension session and its connection inside a headless

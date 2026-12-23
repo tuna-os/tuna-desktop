@@ -530,11 +530,22 @@ only in scroll mode:
 - [Window rules](#window-rules) do not choose a workspace yet
   ([#2007](https://github.com/tuna-os/tuna-desktop/issues/2007)); this key does.
 
+`gsettings set org.tuna.shell.strip workspace-colors "{'Mail': '#3584e4'}"`
+gives a named workspace a colour, as PaperWM's per-workspace colour does
+(`G-SCROLL-WS-COLOR`). In scroll mode the panel shows a small mark in that
+colour before the active workspace's name. It is empty by default:
+
+- Names are compared as in `open-on-workspace`: without surrounding spaces and
+  case-sensitive. An unnamed workspace has no mark.
+- A colour is exactly `#rrggbb`; any other value shows no mark.
+- The colour marks the name in the panel only. It does not tint the desktop,
+  and the name's text stays white.
+
 Not planned: `empty-workspace-above-first`. Names go by position, so an empty
 first workspace would shift every name.
 
 Deferred in [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006):
-PaperWM's per-workspace colour, background, directory and top-bar visibility.
+PaperWM's per-workspace background, directory and top-bar visibility.
 
 ## Window rules
 

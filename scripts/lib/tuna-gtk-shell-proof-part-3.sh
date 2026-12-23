@@ -2821,6 +2821,54 @@ cstate ".active_workspace == $ws_name_home" "workspace restored after the names"
 pass G-SCROLL-WS-NAME "the panel shows the active workspace's workspace-names entry in scroll mode only and follows a switch"
 sleep 1
 
+# The colour of a named workspace (#2006): workspace-colors draws a mark
+# just left of the name, live, and the name goes back without it.
+ws_color_label() {
+    a11y_until "$ARTIFACTS/a11y-scroll-ws-color-$1.json" \
+        "any(.[]; .showing and .role == \"label\" and .name == \"Gate Mail\" and .bounds[2] > 0 and ($2))" || return 1
+    read -r ws_color_x ws_color_y <<EOF
+$(jq -r '[.[] | select(.showing and .role == "label" and .name == "Gate Mail")][0].bounds |
+    "\(.[0] | floor) \(.[1] + .[3] / 2 | floor)"' "$ARTIFACTS/a11y-scroll-ws-color-$1.json")
+EOF
+}
+# Whether the pixel $2,$3 of the screenshot $1 is the mark's green.
+ws_color_seen() {
+    ws_color_px="$(px "$1" "$2" "$3")"
+    read -r ws_color_r ws_color_g ws_color_b <<PIXEL
+$ws_color_px
+PIXEL
+    [ "${ws_color_r:-255}" -le 60 ] && [ "${ws_color_g:-0}" -ge 180 ] && [ "${ws_color_b:-255}" -le 60 ]
+}
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate '.session_mode == "scroll"' "scroll for the workspace colour" ||
+    fail G-SCROLL-WS-COLOR "layout-mode scrolling did not enter scroll mode"
+ws_color_label plain true || fail G-SCROLL-WS-COLOR "the panel does not show the workspace's name"
+ws_color_plain_x="$ws_color_x"
+tuna_gsettings_set org.tuna.shell.strip workspace-colors "{'Gate Mail': '#00c800'}"
+ws_color_label marked ".bounds[0] >= $((ws_color_plain_x + 10))" ||
+    fail G-SCROLL-WS-COLOR "workspace-colors made no room for a mark before the name"
+ws_color_mark_x=$((ws_color_x - 8))
+sleep 0.5
+scrot -o "$ARTIFACTS/24o-scroll-workspace-color.png" >/dev/null
+ws_color_seen "$ARTIFACTS/24o-scroll-workspace-color.png" "$ws_color_mark_x" "$ws_color_y" ||
+    fail G-SCROLL-WS-COLOR "the workspace's colour is not drawn left of its name (pixel $ws_color_px)"
+tuna_gsettings_reset org.tuna.shell.strip workspace-colors
+ws_color_label reset ".bounds[0] < $((ws_color_plain_x + 1))" ||
+    fail G-SCROLL-WS-COLOR "the name did not go back to its place without a colour"
+sleep 0.5
+scrot -o "$ARTIFACTS/24o-scroll-workspace-color-reset.png" >/dev/null
+for ws_color_at in "$ws_color_mark_x" $((ws_color_x - 8)); do
+    ! ws_color_seen "$ARTIFACTS/24o-scroll-workspace-color-reset.png" "$ws_color_at" "$ws_color_y" ||
+        fail G-SCROLL-WS-COLOR "the workspace's colour still shows after the reset (pixel $ws_color_px)"
+done
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace colour" ||
+    fail G-SCROLL-WS-COLOR "layout-mode windowed did not leave scroll mode on the first workspace"
+pass G-SCROLL-WS-COLOR "workspace-colors draws the active workspace's colour just left of its name, live, and a reset removes it"
+sleep 1
+
 # Named workspaces that always exist (#2006): keep-named-workspaces keeps
 # every position up to the last name, plus one empty workspace, in scroll
 # mode. The one name goes past every workspace there is now.

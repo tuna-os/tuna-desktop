@@ -3803,11 +3803,17 @@ fn build(app: &adw::Application) {
     // Scroll mode's workspace name (#2006), beside the button so that
     // Activities keeps its name and its press area.
     let workspace_label = workspace_names::label();
+    let workspace_swatch = workspace_names::Swatch::new();
+    panel_left.append(workspace_swatch.widget());
     panel_left.append(&workspace_label);
     let workspace_names = workspace_names::WorkspaceNames::new(
         workspace_names::settings(),
         layout_mode::settings(),
-        move |text| workspace_names::show(&workspace_label, text),
+        settings(STRIP_SCHEMA),
+        move |text, color| {
+            workspace_names::show(&workspace_label, text);
+            workspace_swatch.set(color);
+        },
     );
     workspace_names.set_active(active_workspace_position(&shell.borrow()));
     // Scroll mode's position bar (#2010).

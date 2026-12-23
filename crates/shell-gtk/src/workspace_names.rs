@@ -7,9 +7,11 @@
 //!
 //! In scroll mode (`layout-mode`) the panel shows the active workspace's
 //! name after Activities, as PaperWM does. GNOME's panel shows none, so the
-//! label is hidden in every other layout.
+//! label is hidden in every other layout. `org.tuna.shell.strip
+//! workspace-colors` puts a swatch of the name's colour before it.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gio::prelude::*;
@@ -24,6 +26,14 @@ const KEY: &str = "workspace-names";
 /// the label is no panel item of its own.
 pub const LABEL_CLASS: &str = "workspace-name";
 const MAX_WIDTH_CHARS: i32 = 20;
+/// In `org.tuna.shell.strip`: workspace name to `#rrggbb`.
+const COLORS_KEY: &str = "workspace-colors";
+/// The swatch's CSS class, which tells extension placement the same.
+pub const SWATCH_CLASS: &str = "workspace-swatch";
+const SWATCH_SIZE: i32 = 10;
+
+/// Red, green and blue, each 0 to 1.
+pub type Rgb = [f64; 3];
 
 /// The name of the workspace at `position`; `None` when its entry is
 /// missing or blank.
@@ -41,6 +51,23 @@ pub fn panel_text(scrolling: bool, names: &[String], active: Option<usize>) -> O
         .and_then(|position| name_at(names, position))
 }
 
+/// `color` when it is exactly `#rrggbb`.
+fn parse_color(color: &str) -> Option<Rgb> {
+    let hex = color.strip_prefix('#')?;
+    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| crate::logic::hex_rgb(color))
+}
+
+/// The valid colour `colors` gives the workspace `name`. Names compare
+/// without surrounding spaces and are case-sensitive, as in
+/// `open-on-workspace`.
+fn color_of(colors: &BTreeMap<String, String>, name: &str) -> Option<Rgb> {
+    colors
+        .iter()
+        .find(|(listed, _)| listed.trim() == name.trim())
+        .and_then(|(_, color)| parse_color(color))
+}
+
 /// The names setting; `None` when the schema or key is not installed.
 pub fn settings() -> Option<gio::Settings> {
     crate::settings(SCHEMA).filter(|settings| {
@@ -50,32 +77,45 @@ pub fn settings() -> Option<gio::Settings> {
     })
 }
 
-type Show = Box<dyn Fn(Option<&str>)>;
+type Show = Box<dyn Fn(Option<&str>, Option<Rgb>)>;
 
-/// The names and the active position, shown again whenever either or the
-/// layout changes.
+/// The names, their colours and the active position, shown again whenever
+/// any of them or the layout changes.
 pub struct WorkspaceNames {
     names: Option<gio::Settings>,
     layout: Option<gio::Settings>,
+    /// `org.tuna.shell.strip`, only when it has `workspace-colors`.
+    colors: Option<gio::Settings>,
     active: Cell<Option<usize>>,
     show: Show,
 }
 
 impl WorkspaceNames {
-    /// Follow `names` and `layout`, handing `show` the panel's text (`None`:
-    /// hidden) now and after each change.
+    /// Follow `names`, `layout` and the colours in `strip`, handing `show`
+    /// the panel's text (`None`: hidden) and its colour (`None`: no swatch)
+    /// now and after each change. An older `strip` schema has no colours.
     pub fn new(
         names: Option<gio::Settings>,
         layout: Option<gio::Settings>,
-        show: impl Fn(Option<&str>) + 'static,
+        strip: Option<gio::Settings>,
+        show: impl Fn(Option<&str>, Option<Rgb>) + 'static,
     ) -> Rc<Self> {
         let this = Rc::new(Self {
             names,
             layout,
+            colors: strip.filter(|settings| {
+                settings
+                    .settings_schema()
+                    .is_some_and(|schema| schema.has_key(COLORS_KEY))
+            }),
             active: Cell::new(None),
             show: Box::new(show),
         });
-        for (settings, key) in [(&this.names, KEY), (&this.layout, layout_mode::KEY)] {
+        for (settings, key) in [
+            (&this.names, KEY),
+            (&this.layout, layout_mode::KEY),
+            (&this.colors, COLORS_KEY),
+        ] {
             if let Some(settings) = settings {
                 let weak = Rc::downgrade(&this);
                 settings.connect_changed(Some(key), move |_, _| {
@@ -89,12 +129,22 @@ impl WorkspaceNames {
         this
     }
 
-    /// Reads both keys every time, even while hidden: GSettings reports a
+    /// Reads every key each time, even while hidden: GSettings reports a
     /// key's changes only once it was read with a handler connected.
     fn refresh(&self) {
         let names = self.names();
         let scrolling = self.layout.as_ref().is_some_and(layout_mode::scrolling);
-        (self.show)(panel_text(scrolling, &names, self.active.get()));
+        let colors = self.colors();
+        let text = panel_text(scrolling, &names, self.active.get());
+        (self.show)(text, text.and_then(|name| color_of(&colors, name)));
+    }
+
+    /// The colours by name; empty without the setting.
+    fn colors(&self) -> BTreeMap<String, String> {
+        self.colors
+            .as_ref()
+            .and_then(|settings| settings.value(COLORS_KEY).get())
+            .unwrap_or_default()
     }
 
     /// The names by position; empty without the setting.
@@ -136,6 +186,52 @@ pub fn show(label: &gtk::Label, text: Option<&str>) {
     label.set_text(name);
     label.update_property(&[gtk::accessible::Property::Label(name)]);
     label.set_visible(text.is_some());
+}
+
+/// The colour mark before the name. It is decorative: the label carries the
+/// name.
+pub struct Swatch {
+    area: gtk::DrawingArea,
+    color: Rc<Cell<Option<Rgb>>>,
+}
+
+impl Swatch {
+    /// The hidden swatch.
+    pub fn new() -> Self {
+        let color = Rc::new(Cell::new(None::<Rgb>));
+        let area = gtk::DrawingArea::builder()
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .content_width(SWATCH_SIZE)
+            .content_height(SWATCH_SIZE)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        area.add_css_class(SWATCH_CLASS);
+        {
+            let color = color.clone();
+            area.set_draw_func(move |_, cr, w, h| {
+                if let Some([r, g, b]) = color.get() {
+                    let (w, h) = (f64::from(w), f64::from(h));
+                    cr.arc(w / 2.0, h / 2.0, w.min(h) / 2.0, 0.0, std::f64::consts::TAU);
+                    cr.set_source_rgb(r, g, b);
+                    let _ = cr.fill();
+                }
+            });
+        }
+        Self { area, color }
+    }
+
+    pub fn widget(&self) -> &gtk::DrawingArea {
+        &self.area
+    }
+
+    /// Show `color`, or hide the swatch.
+    pub fn set(&self, color: Option<Rgb>) {
+        if self.color.replace(color) != color {
+            self.area.queue_draw();
+            self.area.set_visible(color.is_some());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -187,9 +283,14 @@ mod tests {
         let shown = Rc::new(RefCell::new(Some("never shown".to_owned())));
         let ui = {
             let shown = shown.clone();
-            WorkspaceNames::new(Some(names.clone()), Some(layout.clone()), move |text| {
-                *shown.borrow_mut() = text.map(str::to_owned);
-            })
+            WorkspaceNames::new(
+                Some(names.clone()),
+                Some(layout.clone()),
+                None,
+                move |text, _| {
+                    *shown.borrow_mut() = text.map(str::to_owned);
+                },
+            )
         };
         let renamed = Rc::new(Cell::new(0));
         {
@@ -226,10 +327,154 @@ mod tests {
         let shown = Rc::new(Cell::new(true));
         let ui = {
             let shown = shown.clone();
-            WorkspaceNames::new(None, None, move |text| shown.set(text.is_some()))
+            WorkspaceNames::new(None, None, None, move |text, color| {
+                shown.set(text.is_some() || color.is_some())
+            })
         };
         ui.set_active(Some(0));
         assert!(!shown.get());
         assert!(ui.names().is_empty());
+    }
+
+    const SHELL_XML: &str =
+        include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+    const BLUE: Rgb = [0.0, 0.0, 1.0];
+    const RED: Rgb = [1.0, 0.0, 0.0];
+
+    fn map(colors: &[(&str, &str)]) -> BTreeMap<String, String> {
+        colors
+            .iter()
+            .map(|(name, color)| (name.to_string(), color.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn workspace_color_is_exactly_rrggbb() {
+        assert_eq!(parse_color("#0000ff"), Some(BLUE));
+        assert_eq!(parse_color("#FF0000"), Some(RED));
+        for invalid in [
+            "",
+            "#",
+            "0000ff",
+            "#00f",
+            "#0000ff00",
+            " #0000ff",
+            "#0000ff ",
+            "##0000ff",
+            "#+1+1+1",
+            "#00000g",
+            "#0000é",
+            "blue",
+            "rgb(0,0,255)",
+            "#0000ff;}",
+        ] {
+            assert_eq!(parse_color(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn workspace_color_goes_by_trimmed_case_sensitive_name() {
+        let colors = map(&[(" Mail ", "#0000ff"), ("Code", "#ff0000"), ("Chat", "red")]);
+        assert_eq!(color_of(&colors, "Mail"), Some(BLUE));
+        assert_eq!(color_of(&colors, "\tCode "), Some(RED));
+        assert_eq!(color_of(&colors, "mail"), None, "another case");
+        assert_eq!(color_of(&colors, "Chat"), None, "not a colour");
+        assert_eq!(color_of(&colors, "Music"), None, "not listed");
+        assert_eq!(color_of(&map(&[]), "Mail"), None);
+    }
+
+    /// The live names, layout and strip settings, and what the panel shows.
+    struct Panel {
+        ui: Rc<WorkspaceNames>,
+        names: gio::Settings,
+        layout: gio::Settings,
+        strip: gio::Settings,
+        shown: Rc<RefCell<(Option<String>, Option<Rgb>)>>,
+        _fixtures: [SettingsFixture; 2],
+    }
+
+    /// The first of 'Mail' and an unnamed workspace, in scroll mode.
+    fn panel(shell_xml: &str) -> Panel {
+        let names_fixture = SettingsFixture::new(NAMES_XML);
+        let shell_fixture = SettingsFixture::new(shell_xml);
+        let names = names_fixture.settings(SCHEMA);
+        let layout = shell_fixture.settings("org.tuna.shell.wm");
+        let strip = shell_fixture.settings("org.tuna.shell.strip");
+        names.set_strv(KEY, ["Mail", ""]).unwrap();
+        layout.set_string(layout_mode::KEY, "scrolling").unwrap();
+        let shown = Rc::new(RefCell::new((None, None)));
+        let ui = {
+            let shown = shown.clone();
+            WorkspaceNames::new(
+                Some(names.clone()),
+                Some(layout.clone()),
+                Some(strip.clone()),
+                move |text, color| *shown.borrow_mut() = (text.map(str::to_owned), color),
+            )
+        };
+        ui.set_active(Some(0));
+        Panel {
+            ui,
+            names,
+            layout,
+            strip,
+            shown,
+            _fixtures: [names_fixture, shell_fixture],
+        }
+    }
+
+    #[test]
+    fn workspace_color_follows_its_key_the_names_the_layout_and_the_switch() {
+        let _guard = crate::test_dispatch_guard();
+        let context = glib::MainContext::default();
+        let panel = panel(SHELL_XML);
+        let shows = |text: Option<&str>, color: Option<Rgb>| {
+            dispatch_until(&context, || {
+                *panel.shown.borrow() == (text.map(str::to_owned), color)
+            });
+        };
+        let set = |colors: &[(&str, &str)]| {
+            panel
+                .strip
+                .set_value(COLORS_KEY, &map(colors).to_variant())
+                .unwrap();
+        };
+        shows(Some("Mail"), None);
+        set(&[("Mail", "#0000ff"), ("Code", "#ff0000"), ("", "#ff0000")]);
+        shows(Some("Mail"), Some(BLUE));
+        panel.ui.set_active(Some(1));
+        shows(None, None);
+        panel.names.set_strv(KEY, ["Mail", "Code"]).unwrap();
+        shows(Some("Code"), Some(RED));
+        panel
+            .layout
+            .set_string(layout_mode::KEY, "windowed")
+            .unwrap();
+        shows(None, None);
+        // Changed while hidden: it counts once the name shows again.
+        set(&[("Code", "#0000ff")]);
+        panel
+            .layout
+            .set_string(layout_mode::KEY, "scrolling")
+            .unwrap();
+        shows(Some("Code"), Some(BLUE));
+        set(&[("Code", "blue")]);
+        shows(Some("Code"), None);
+        set(&[("Code", "#ff0000")]);
+        shows(Some("Code"), Some(RED));
+        panel.strip.reset(COLORS_KEY);
+        shows(Some("Code"), None);
+    }
+
+    #[test]
+    fn workspace_name_shows_without_a_color_key_in_the_schema() {
+        let _guard = crate::test_dispatch_guard();
+        let (before, rest) = SHELL_XML
+            .split_once("<key name=\"workspace-colors\"")
+            .unwrap();
+        let (_, after) = rest.split_once("</key>").unwrap();
+        let panel = panel(&format!("{before}{after}"));
+        assert!(panel.ui.colors.is_none());
+        assert_eq!(*panel.shown.borrow(), (Some("Mail".to_owned()), None));
     }
 }

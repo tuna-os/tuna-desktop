@@ -496,6 +496,17 @@
         scrolling layout.
       </description>
     </key>
+    <key name="workspace-colors" type="a{ss}">
+      <default>{}</default>
+      <summary>Colours of named workspaces in the scrolling layout</summary>
+      <description>
+        Maps a workspace name from org.gnome.desktop.wm.preferences
+        workspace-names to a colour as "#rrggbb", for example
+        {'Mail': '#3584e4'}. The top bar shows a mark in that colour before
+        the name of the active workspace. Any other value shows no mark.
+        Applies only to the scrolling layout.
+      </description>
+    </key>
     <key name="default-column-width" type="d">
       <range min="0.0" max="1.0"/>
       <default>0.5</default>
