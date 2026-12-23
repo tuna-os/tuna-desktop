@@ -412,7 +412,8 @@ mod tests {
     /// The three-finger swipes GNOME 51's own trackers were handed
     /// (`tests/gnome-reference/swipe-motion.js`): the same events hold the
     /// overview and the workspace strip where GNOME drew them and release
-    /// to the same place in the same time.
+    /// to the same place in the same time. The strip's way there is checked
+    /// against the curve GNOME drew a key switch on.
     #[test]
     fn a_swipe_matches_the_gnome_51_capture() {
         use crate::workspace_slide::WORKSPACE_SPACING;
@@ -422,6 +423,10 @@ mod tests {
         const WIDTH: i32 = 1280;
         let reference: serde_json::Value = serde_json::from_str(include_str!(
             "../../../tests/gnome-reference/swipe-motion-reference.json"
+        ))
+        .unwrap();
+        let key_switch: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/workspace-motion-reference.json"
         ))
         .unwrap();
         let number = |v: &serde_json::Value| v.as_f64().unwrap();
@@ -553,6 +558,39 @@ mod tests {
                 assert_eq!(settled["overview_visible"], visible, "{name}");
                 assert_eq!(settled["active_workspace"], 0, "{name}");
             } else {
+                // GNOME's release was not sampled part way. It eases the same
+                // MonitorGroup `progress` with the same EASE_OUT_CUBIC as a
+                // key switch (gnome-shell 51.0 js/ui/workspaceAnimation.js,
+                // `_switchWorkspaceEnd`, lines 548-576), so the curve measured
+                // from the key switch, scaled to the captured release, says
+                // where the strip should be.
+                let start = replay.slide.value(t0).unwrap();
+                if let Some(hold) = held.last() {
+                    let what = format!("{name}: release start");
+                    near(&what, start, number(&hold["progress"]), 0.001);
+                } else {
+                    // GNOME recorded no hold for the flick: its start is
+                    // Tuna's own, so only the way from there is compared.
+                    assert_eq!(name, "workspace-flick");
+                }
+                let curve = &key_switch["switch"]["transitions"][0];
+                assert_eq!(curve["property"], "progress");
+                assert_eq!(curve["mode"], "EASE_OUT_CUBIC");
+                let samples = key_switch["switch"]["samples"].as_array().unwrap();
+                // The last sample is the end, which the settled case covers.
+                let (last, part_way) = samples.split_last().unwrap();
+                assert_eq!(last["t_ms"], curve["duration_ms"]);
+                assert_eq!(part_way.len(), 5);
+                for sample in part_way {
+                    let fraction = number(&sample["t_ms"]) / number(&curve["duration_ms"]);
+                    let now = t0 + Duration::from_secs_f64(fraction * duration / 1000.0);
+                    near(
+                        &format!("{name}: {fraction} of the release"),
+                        replay.slide.value(now).unwrap(),
+                        start + (target - start) * number(&sample["progress"]),
+                        0.005,
+                    );
+                }
                 // The snapshot rounds the release to a millisecond.
                 let end = t0 + Duration::from_secs_f64((duration + 1.0) / 1000.0);
                 assert_eq!(replay.slide.value(end), Some(progress), "{name}");

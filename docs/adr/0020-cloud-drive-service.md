@@ -7,6 +7,7 @@
 - Date: 2026-12-23. First numbered 0017, which the Google Drive ADR keeps.
 - Owner: project
 - Related: [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977),
+  [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978) (shell),
   [#1979](https://github.com/tuna-os/tuna-desktop/issues/1979) (file actions),
   [#1980](https://github.com/tuna-os/tuna-desktop/issues/1980),
   [accounts design](../design/accounts-collab-office.md)
@@ -47,15 +48,18 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | Member | Signature | Meaning |
 | --- | --- | --- |
 | `ListFolders` | `() → a(ss)` | Each drive's name and local root |
-| `GetState` | `s → s` | `online-only`, `syncing`, `synced` or `error` |
+| `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` |
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
+| `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
+| `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
+| `StatusChanged` (signal) | `su` | What `GetStatus` now returns |
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
-`UnsyncedChanges`, `NoWebUrl`, `Offline` or `Failed`. `Pin`, `FreeUpSpace` and
+`UnsyncedChanges`, `NoWebUrl`, `WebOnly`, `Offline` or `Failed`. `Pin`, `FreeUpSpace` and
 `GetWebUrl` take files, not folders. A file changed on one side and waiting for a sync is `syncing`.
 
 **Data safety in the sync core.**
@@ -172,16 +176,78 @@ link.
 - GVFS locations are not covered yet: the method takes local paths below a
   cloud folder.
 
-Later slices:
+**Web-only items (#1979).** Native Google Docs, Sheets and Slides have no bytes.
+The engine says which items are like that; the core knows no provider's types.
 
-1. Mark native Google Docs, Sheets and Slides as web-only items without bytes,
-   so that they are never downloaded as an empty file and open in the browser
-   by default.
-2. Files menu entries for Open in browser and Copy link, only on cloud items.
+- Such an item is `web-only`. It is never downloaded, so there is never an empty
+  or partial file for it. `Pin` and open fail with `WebOnly`, set no pin and
+  leave the state as it is. A sync skips it without a failure, and `GetWebUrl`
+  works.
+- The engine also refuses to give a revision or content, or to take an upload,
+  so an item that changes kind after the listing is just as safe.
+- A local file already at that path is never overwritten, deleted, renamed or
+  uploaded. Its state is `error`, each sync reports it, and `FreeUpSpace` is
+  refused. This is so for a held file too.
+- As with any remote file, nothing is uploaded below its path.
+- If the item becomes an ordinary file, it syncs again by the usual rules, with
+  the pin it had before. `FreeUpSpace` drops such an old pin.
+- The store does not hold the kind: the next listing tells it again.
+
+Later slices of #1979:
+
+1. Files menu entries for Open in browser and Copy link, only on cloud items.
+2. Opening a web-only item in the browser by default. This also needs the Files
+   integration: so far the core only refuses to download it.
 3. Version history: list revisions, then restore one.
 4. Share: people, link scope, and view or edit access. This changes who can
    see a file, so it needs its own design and security review.
 5. Send to a cloud folder from the share portal.
+
+**Overall status and pause (#1978).**
+
+- The state is the first that applies of:
+  1. `paused`;
+  2. `error`: a file failed, or the last listing of the remote failed for a
+     reason other than being offline;
+  3. `offline`: the last attempt to reach the service found it offline;
+  4. `syncing`: at least one file is syncing or waiting for a sync;
+  5. `up-to-date`.
+- The number of files is given in every state. Neither member names a file or
+  an account, or repeats an engine's error text.
+- `GetStatus` uses the states last reported for the files. It reads no file,
+  asks the engine nothing and answers during a transfer. So a local change or a
+  new file is not counted until an operation notices it, and after a start
+  nothing is counted before the first one. A held file counts as waiting if
+  the remote has its name too, as `GetState` says `syncing` for it.
+- An answer from the service ends `offline`. Only a listing that works ends the
+  error of a failed one. A new file that failed before it had a record is an
+  error until a later sync gets through without such a failure.
+- `StatusChanged` is sent only if the state or the number differs from the last
+  one sent, or, for the first, from that at the start. The service checks after
+  each file event, at the end of each call about a file, and after `SetPaused`.
+- `SetPaused` does not wait for a transfer, and repeating a value is not an
+  error. While paused, a sync contacts no engine, and says so in
+  `SyncReport::paused`. A sync that is running finishes its current file and
+  stops before the next. `Pin`, `FreeUpSpace` and opening a file are a person's
+  explicit requests and still work.
+- Limits: the pause is kept in memory only, so it ends with the service. And
+  `SetPaused(false)` starts no sync, because nothing schedules syncs yet.
+
+**Shell integration (#1978).** Nothing in the shell uses this yet. Later slices,
+in order:
+
+1. A "Cloud drives" row in Quick Settings, with Pause/Resume and Open folder.
+   It is hidden while no service owns the bus name or the service lists no
+   folder. Proved in the nested shell against a stub service.
+2. Notifications for conflicts, with Show conflict, and for errors. Sign in
+   again waits for the GOA slice.
+3. Automatic pause on metered connections and in power-saver mode, with an
+   override, and the reason shown in the row.
+4. Remote search and Recent, once a real engine and GOA accounts exist. Search
+   is served as `org.gnome.Shell.SearchProvider2`, which the shell already
+   queries asynchronously with a deadline (`crates/shell-gtk/src/providers.rs`),
+   so it cannot hold up local results. No remote request is made for an account
+   whose Files switch is off in GOA.
 
 **So far.** `crates/clouddrive` is a library with the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, tested
@@ -249,6 +315,8 @@ For the service itself:
 - Each sync walks the whole folder, and reads and hashes every file in it.
 - `GetState` reads and hashes a downloaded file. Emblems for large folders
   will need a cheaper check first.
+- The overall status goes through all records after each file event. Large
+  drives will need a running count first.
 - The exchange rename needs `RENAME_EXCHANGE` from the file system. Without
   it a download over an existing file fails and changes nothing.
 
@@ -256,15 +324,17 @@ For the service itself:
 
 - `crates/clouddrive/tests/sync.rs`: states, pinning, free up space,
   conflicts, races, hostile names, symlinks, new local files, what the scan
-  leaves out or reports, clashes of a file with a folder, and web addresses.
+  leaves out or reports, clashes of a file with a folder, web addresses,
+  web-only items, the overall status and pausing.
 - `crates/clouddrive/src/tree.rs`: the scan's limits on depth, unreadable
   folders and other file systems.
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
   stores, held local files, and failed saves.
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
-  `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`
-  and `G-CLOUDDRIVE-WEB-URL` for ledger row
+  `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
+  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-WEB-ONLY` and `G-CLOUDDRIVE-STATUS` for
+  ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
 - Open: a real engine, accounts, Files integration, notifications and the
   Flatpak portal journey.

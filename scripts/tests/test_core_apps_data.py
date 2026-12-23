@@ -459,5 +459,49 @@ class ContactsInAppImportCancel(unittest.TestCase):
             self.run_import(eds_uid="uid-2")
 
 
+class ContactsAddressBookChoice(unittest.TestCase):
+    """Run 51315164782: the CardDAV source also matched the local book's row
+    ("existing local addressbook preference not unique: 2"). Contacts 51.0
+    format_persona_store_name shows "Local Address Book" for the
+    system-address-book store only, and any other source's own name."""
+
+    LOCAL = {'uid': 'system-address-book', 'name': 'Personal'}
+    REMOTE = {'uid': 'tuna-carddav', 'name': 'Tuna CardDAV'}
+
+    class Chosen(Exception):
+        pass
+
+    def choose(self, source, names, setup):
+        rows = [node(name, 'list item', [0, 9, index]) for index, name in enumerate(names)]
+        if setup:
+            nodes = [node('Contacts Setup', 'dialog', [0])] + rows
+        else:
+            nodes = [node('Main Menu', 'toggle button', [0, 1]),
+                     node('Preferences', 'menu item', [0, 2])] + rows
+        desktop = Desktop(nodes)
+
+        def click_path(actor, path):
+            raise self.Chosen(next(row['name'] for row in rows if row['path'] == list(path)))
+        desktop.click_path = click_path
+        with self.assertRaises(self.Chosen) as chosen:
+            core_apps_data._contacts_setup(desktop, {'id': 'org.gnome.Contacts'}, source)
+        return str(chosen.exception)
+
+    def test_each_source_picks_its_own_row(self):
+        for setup in (False, True):
+            for alias in ('Local Address Book', 'On This Computer'):
+                names = [alias, 'Tuna CardDAV']
+                with self.subTest(setup=setup, alias=alias):
+                    self.assertEqual(self.choose(self.REMOTE, names, setup), 'Tuna CardDAV')
+                    self.assertEqual(self.choose(self.LOCAL, names, setup), alias)
+
+    def test_two_rows_sharing_the_wanted_name_still_fail(self):
+        for setup in (False, True):
+            for source, name in ((self.REMOTE, 'Tuna CardDAV'), (self.LOCAL, 'Local Address Book')):
+                with self.subTest(setup=setup, name=name), \
+                        self.assertRaisesRegex(RuntimeError, 'not unique: 2'):
+                    self.choose(source, [name, name], setup)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -58,7 +58,7 @@ dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY GDK_BACKEND GTK_A11Y 
 export TUNA_COMPOSITOR_STATE=/out/compositor-state.json
 env -u WAYLAND_DISPLAY /candidate/usr/bin/tuna-compositor --backend winit --socket portal-proof --width 1280 --height 800 --shell-bin /candidate/usr/bin/tuna-shell-gtk >/out/compositor.log 2>&1 & compositor_pid=$!
 end=$((SECONDS + 30))
-until [ -S "$XDG_RUNTIME_DIR/portal-proof" ] && [ -s "$TUNA_COMPOSITOR_STATE" ]; do [ "$SECONDS" -lt "$end" ] || exit 1; sleep .1; done
+until [ -S "$XDG_RUNTIME_DIR/portal-proof" ] && [ -s "$TUNA_COMPOSITOR_STATE" ]; do [ "$SECONDS" -lt "$end" ] || { echo 'timed out waiting for the compositor socket and state file' >&2; exit 1; }; sleep .1; done
 export WAYLAND_DISPLAY=portal-proof GDK_BACKEND=wayland
 python3 /repo/scripts/lib/tuna-test-window.py 'Portal Proof' '#3584e4' >/out/window.log 2>&1 &
 python3 /repo/scripts/lib/tuna-a11y-dump.py tuna-shell-gtk /out/a11y-shell.json 30
@@ -82,7 +82,7 @@ for parent_mode in none x11 wayland; do
             ready_seconds=15
             [ "$parent_mode" = none ] || ready_seconds=30
             end=$((SECONDS + ready_seconds))
-            until [ -s "$file_out.waiting.json" ]; do [ "$SECONDS" -lt "$end" ] || { cat "$file_out.log"; exit 1; }; sleep .1; done
+            until [ -s "$file_out.waiting.json" ]; do [ "$SECONDS" -lt "$end" ] || { cat "$file_out.log"; echo "timed out waiting for the file chooser client: $file_out.waiting.json" >&2; exit 1; }; sleep .1; done
             python3 /repo/scripts/lib/tuna-portal-filechooser-ui.py "$file_out" >"$file_out-ui.log" 2>&1
             wait "$file_client"
         done
@@ -100,7 +100,7 @@ fi
 for decision in cancel grant; do
     python3 /repo/scripts/lib/tuna-portal-screenshot-client.py "/out/screenshot-$decision.png" "$decision" >"/out/screenshot-$decision.log" 2>&1 & shot_client=$!
     end=$((SECONDS + 15))
-    until [ -s "/out/screenshot-$decision.waiting" ]; do [ "$SECONDS" -lt "$end" ] || { cat "/out/screenshot-$decision.log"; exit 1; }; sleep .1; done
+    until [ -s "/out/screenshot-$decision.waiting" ]; do [ "$SECONDS" -lt "$end" ] || { cat "/out/screenshot-$decision.log"; echo "timed out waiting for the screenshot client: /out/screenshot-$decision.waiting" >&2; exit 1; }; sleep .1; done
     python3 /repo/scripts/lib/tuna-portal-consent.py "/out/a11y-screenshot-$decision.json" "$decision"
     wait "$shot_client"
     if [ "$decision" = cancel ]; then
@@ -134,7 +134,7 @@ done
 python3 /repo/scripts/lib/tuna-portal-capture-client.py /out/backend-disconnect.png backend-disconnect >/out/backend-disconnect.log 2>&1 & client=$!
 python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-backend-disconnect.json grant
 end=$((SECONDS + 30))
-until [ -s /out/backend-disconnect.active ]; do [ "$SECONDS" -lt "$end" ] || exit 1; sleep .1; done
+until [ -s /out/backend-disconnect.active ]; do [ "$SECONDS" -lt "$end" ] || { echo 'timed out waiting for the active backend-disconnect capture stream' >&2; exit 1; }; sleep .1; done
 kill "$portal_backend_pid"
 touch /out/backend-disconnect.revoke
 wait "$client"
@@ -146,12 +146,12 @@ python3 /repo/scripts/lib/tuna-portal-ready.py org.freedesktop.portal.Desktop or
 python3 /repo/scripts/lib/tuna-portal-capture-client.py /out/lock-grant.png revoke >/out/lock-grant.log 2>&1 & client=$!
 python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-lock-grant.json grant
 end=$((SECONDS + 30))
-until [ -s /out/lock-grant.active ] && jq -e '.capture_streams > 0 and (.locked | not)' "$TUNA_COMPOSITOR_STATE" >/dev/null; do [ "$SECONDS" -lt "$end" ] || exit 1; sleep .1; done
+until [ -s /out/lock-grant.active ] && jq -e '.capture_streams > 0 and (.locked | not)' "$TUNA_COMPOSITOR_STATE" >/dev/null; do [ "$SECONDS" -lt "$end" ] || { echo 'timed out waiting for an active capture stream before the lock' >&2; exit 1; }; sleep .1; done
 gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.SetActive true >/out/lock.log
 end=$((SECONDS + 5))
 touch /out/lock-grant.revoke
 wait "$client"
-until jq -e '.locked and .capture_streams == 0' "$TUNA_COMPOSITOR_STATE" >/dev/null; do [ "$SECONDS" -lt "$end" ] || exit 1; sleep .1; done
+until jq -e '.locked and .capture_streams == 0' "$TUNA_COMPOSITOR_STATE" >/dev/null; do [ "$SECONDS" -lt "$end" ] || { echo 'timed out waiting for the lock to revoke the capture streams' >&2; exit 1; }; sleep .1; done
 python3 /repo/scripts/lib/tuna-capture-security-client.py > /out/locked-denial.log
 python3 /repo/scripts/lib/tuna-portal-screenshot-client.py /out/screenshot-locked.png locked >/out/screenshot-locked.log 2>&1
 python3 /repo/scripts/lib/tuna-portal-capture-client.py /out/locked.png locked >/out/locked.log 2>&1 & client=$!

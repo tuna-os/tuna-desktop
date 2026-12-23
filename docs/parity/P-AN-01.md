@@ -4,7 +4,7 @@
 
 **Status:** pass (nested)
 
-**Owner:** GNOME 51 captures of the shell families, including the Reduced Motion workspace-switch difference recorded in P-AN-05, and physical GPU/DRM hardware remain missing, so the row is nested only (tracked in [#497](https://github.com/tuna-os/tuna-desktop/issues/497), [#499](https://github.com/tuna-os/tuna-desktop/issues/499), [#500](https://github.com/tuna-os/tuna-desktop/issues/500) and [#501](https://github.com/tuna-os/tuna-desktop/issues/501) for the shell families, the workspace-switch difference under [#497](https://github.com/tuna-os/tuna-desktop/issues/497), and [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) for physical hardware)
+**Owner:** GNOME 51 captures of the shell families and physical GPU/DRM hardware remain missing, so the row is nested only (tracked in [#497](https://github.com/tuna-os/tuna-desktop/issues/497), [#499](https://github.com/tuna-os/tuna-desktop/issues/499), [#500](https://github.com/tuna-os/tuna-desktop/issues/500) and [#501](https://github.com/tuna-os/tuna-desktop/issues/501) for the shell families, and [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) for physical hardware); the Reduced Motion workspace-switch difference is not a missing capture but a deliberate deviation recorded in P-AN-05
 
 **Tests:**
 

@@ -86,6 +86,48 @@ class GraphTests(unittest.TestCase):
         self.assertIsNone(sound.node_state([playing], 'radio'))
 
 
+SURROUND = ('FL', 'FR', 'FC', 'LFE', 'RL', 'RR')
+
+
+def surround(volumes, positions=SURROUND):
+    """A graph whose one sink has these channels."""
+    sink = node('surround', volumes)
+    if positions is not None:
+        sink['info']['params']['Props'][0]['channelMap'] = list(positions)
+    return [sink]
+
+
+class ChannelTests(unittest.TestCase):
+    LEVEL = dict.fromkeys(SURROUND, .216)
+
+    def test_volumes_are_paired_with_the_nodes_own_map(self):
+        volumes = [.1, .2, .3, .4, .5, .6]
+        self.assertEqual(sound.channels(surround(volumes), 'surround'), dict(zip(SURROUND, volumes)))
+        self.assertEqual(sound.channels(surround(volumes, SURROUND[::-1]), 'surround')['LFE'], .3)
+        self.assertIsNone(sound.channels(surround(volumes), 'vanished'))
+
+    def test_a_missing_or_mismatched_map_is_refused(self):
+        for positions in (None, (), SURROUND[:2], (*SURROUND[:5], 'FL')):
+            with self.subTest(positions), self.assertRaisesRegex(ValueError, 'surround maps'):
+                sound.channels(surround([.216] * 6, positions), 'surround')
+        with self.assertRaisesRegex(ValueError, 'no channel volumes'):
+            sound.channels(surround([]), 'surround')
+
+    def test_only_the_channels_that_moved_are_changed(self):
+        self.assertEqual(sound.changed_channels(self.LEVEL, {**self.LEVEL, 'LFE': .2161}, 1e-3), set())
+        self.assertEqual(sound.changed_channels(self.LEVEL, {**self.LEVEL, 'LFE': .064}, 1e-3), {'LFE'})
+        front = dict.fromkeys(('FL', 'FR', 'FC'), .074)
+        self.assertEqual(sound.changed_channels(self.LEVEL, {**self.LEVEL, **front}, 1e-3), {'FL', 'FR', 'FC'})
+
+    def test_a_wrong_channel_that_moved_shows(self):
+        moved = {**self.LEVEL, 'LFE': .064, 'RL': .3}
+        self.assertEqual(sound.changed_channels(self.LEVEL, moved, 1e-3), {'LFE', 'RL'})
+
+    def test_another_channel_layout_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'channels changed'):
+            sound.changed_channels(self.LEVEL, {'FL': .216, 'FR': .216}, 1e-3)
+
+
 def alert(identifier, event, volumes=None, state='suspended', role='Notification'):
     return {'id': identifier, 'type': 'PipeWire:Interface:Node',
             'info': {'state': state, 'props': {'node.name': 'player', 'media.role': role, 'event.id': event},

@@ -4,6 +4,8 @@ import json
 
 DEFAULT_SINK = 'default.audio.sink'
 DEFAULT_SOURCE = 'default.audio.source'
+# The user's explicit choice, which WirePlumber keeps when a device appears.
+CONFIGURED_SINK = 'default.configured.audio.sink'
 # Where pipewire-pulse keeps PulseAudio's `sink-input-by-media-role:event`,
 # the entry GNOME Settings' System Sounds slider writes.
 SYSTEM_SOUNDS = 'restore.stream.Output/Audio.media.role:Notification'
@@ -54,11 +56,35 @@ def channel_volumes(graph, name):
     return None if node is None else node_volumes(node, name)
 
 
-def node_volumes(node, name):
+def volume_props(node, name):
     for props in (node['info'].get('params') or {}).get('Props') or []:
         if props.get('channelVolumes'):
-            return [float(volume) for volume in props['channelVolumes']]
+            return props
     raise ValueError(f'{name} reports no channel volumes')
+
+
+def node_volumes(node, name):
+    return [float(volume) for volume in volume_props(node, name)['channelVolumes']]
+
+
+def channels(graph, name):
+    """The node's linear volume by channel position, such as `LFE`, from its
+    own channel map, or None without the node."""
+    node = named_node(graph, name)
+    if node is None:
+        return None
+    volumes = node_volumes(node, name)
+    positions = volume_props(node, name).get('channelMap') or []
+    if len(positions) != len(volumes) or len(set(positions)) != len(positions):
+        raise ValueError(f'{name} maps {len(volumes)} volumes to the channels {positions}')
+    return dict(zip(positions, volumes))
+
+
+def changed_channels(before, after, tolerance=1e-4):
+    """The positions whose volume differs between two `channels` readings."""
+    if before.keys() != after.keys():
+        raise ValueError(f'the channels changed: {list(before)} -> {list(after)}')
+    return {position for position in before if abs(before[position] - after[position]) > tolerance}
 
 
 def monitor_updates(text):

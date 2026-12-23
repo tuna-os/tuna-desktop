@@ -109,7 +109,10 @@ tests. GTK (`gtk-shell`) and grid-cancel comparison
 require the successful current-run `check`, so those two jobs need it;
 the ledger also consumes its test list, and image publication waits for
 it. Package and screenshot consumers still wait for their producing proof
-jobs.
+jobs. On a pull request, `marlin-vm` and the native Core consumer
+(`core-apps-image` and its legs) start only after the three check jobs
+(`check`, `check-scripts` and `check-lint`) pass; on other events they wait
+for those jobs but run whatever the result.
 
 The `ci-gate` job requires both infrastructure jobs to succeed and fails
 when any selected job fails or is cancelled. Only unselected proof lanes may
@@ -202,6 +205,11 @@ The existing `orca-speech` artifact retains `native-orca-factory.log` and
 `native-orca-package.txt` (factory commit, source epoch, DEB SHA-256, installed
 version and application-script package ownership). This is nested speech-proof
 evidence, not package or image qualification.
+
+`G-ORCA-SPEECH-PANEL-INACTIVE` reads the accessibility bus, not speech: once
+Super+S and Super+V each close on Escape, no frame of the shell may keep the
+AT-SPI active state and the focused window's frame must have it. A new Orca
+starts reading at the active frame.
 
 The proof's last two gates kill Orca (`G-ORCA-SPEECH-CRASH`) and restart the
 session (`G-ORCA-SPEECH-RESTART`). Each needs a new Orca without a key press
@@ -365,6 +373,15 @@ shell's banner must read "“Attention Window” is ready" under the app's name,
 a click on the banner must focus the window and withdraw the notification, and
 after a second refusal a click on the window itself must withdraw it too.
 `window-attention.png` in DIR shows the banner.
+
+`scripts/tuna-gtk-shell-proof --keyring-prompter-only --artifacts DIR` runs
+the keyring prompter gates (#1188) with a fixture that speaks gcr's prompter
+protocol (`scripts/lib/tuna-keyring-prompter-probe.py`). G-KEYRING-PROMPTER
+answers a password, a new password with a mismatch first, and confirm prompts
+in the real dialog and checks what the client receives and that the screen is
+dimmed. G-KEYRING-ISOLATION has a second client try to perform, stop and take
+over the first one's prompt while `dbus-monitor` watches the bus.
+`keyring-password.png` and `keyring-new.png` in DIR show the dialog.
 
 `scripts/tuna-gtk-shell-proof --clipboard-only --artifacts DIR` runs the
 clipboard history gates (#1556, `docs/design/clipboard-history.md`) with a
@@ -614,6 +631,11 @@ cursor's actual pixels with `scripts/lib/cursor-pixels.py`: G-SHAKE-OFF
 shake-to-find` on: 24 px, 48 px halfway through 200 ms, 72 px, held 2 s,
 back to 24 px), G-SHAKE-DRAG (no shake with a button held) and
 G-SHAKE-REDUCED (animations off: 72 px at once).
+`scripts/tuna-gtk-shell-proof --extension-broker-only --artifacts DIR`
+runs a session with `TUNA_EXTENSION_BROKER=1`
+(`scripts/lib/tuna-extension-broker-proof.sh`) and kills its shell:
+G-EXTENSION-BROKER-SHELL (the broker and the sample extension keep their
+PIDs, and the restarted shell shows and drives the extension again).
 `scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts DIR` proves
 GNOME 51's Airplane Mode and Keyboard tiles (P-PN-05) against emulated
 daemons: `scripts/lib/tuna-gsd-rfkill-kbd-stub.py` stands in for gsd-rfkill
@@ -714,13 +736,15 @@ in `search-keynav-{steps,pixels}.txt`. The navigation itself is St's
 G-CLOSE-DIALOG (#1035, P-WM-11), GNOME 51's "not responding" dialog for a
 Wayland app. A libadwaita window must answer its pings for 8 s of pointer
 motion with no dialog. Held with SIGSTOP, it must get the dialog with Force
-Quit and Wait. Escape with no click first, then a pointer click on Wait, must
-hide the dialog and leave the app running, and the dialog must come back while
-the app is still hung. A window maximized over the hung one must cover the
-dialog and get the click on its Wait button. A click on Force Quit must end
-the app with SIGKILL and close its window, and so must Enter, with no click,
-for a second hung app. `close-dialog-{wait,covered,force-quit}.png` in DIR show
-the dialog each time. The slice takes about a minute; CI runs the gate in the full proof (part 1),
+Quit and Wait, its card and buttons the sizes measured on GNOME 51
+(`tests/gnome-reference/close-dialog-reference.json`). Escape with no click
+first, then a pointer click on Wait, must hide the dialog and leave the app
+running, and the dialog must come back while the app is still hung. A window
+maximized over the hung one must cover the dialog and get the click on its
+Wait button. A click on Force Quit must end the app with SIGKILL and close its
+window, and so must Enter, with no click, for a second hung app.
+`close-dialog-{wait,covered,force-quit}.png` in DIR show the dialog each time.
+The slice takes about a minute; CI runs the gate in the full proof (part 1),
 from the source build and from the installed `.deb`. G-X11-PING, also in
 part 1, covers an X11 app's `_NET_WM_PING`.
 
@@ -1679,6 +1703,14 @@ and reporting only; no leg has run. The script exits 2 on malformed input and
 owed and needs a change a worker cannot make; until then this unit test is
 not run by CI.
 
+The Overview search leg has its own VM journey: the report-only
+`marlin-vm-suite-search` leg types the title of a real document into the
+overview and opens it from the section of the FlatPark build of Letters, Tables
+or Decks ([vm-lifecycle](vm-lifecycle.md#report-only-flatpark-suite-search),
+#1756). It is **not yet run**; it runs on schedule and dispatch only, cannot
+fail `marlin-vm`, and is not a ledger input. Its logic is tested without a
+guest by `python3 scripts/tests/test_vm_suite_search.py`.
+
 ## GNOME Core applications: installed-image evidence
 
 `tuna-app-content` qualifies nested Chromium content, not the 28 Core
@@ -1871,7 +1903,8 @@ their receipts before `V-CORE-APPS` is written
 ([Required native Core applications](vm-lifecycle.md#required-native-core-applications)).
 The partition, the per-leg share and the join verdict are covered by
 `scripts/tests/test_core_apps_legs.py`, and selection by
-`scripts/lib/ci-select-lanes-tests.py`; the split itself has not yet run in CI.
+`scripts/lib/ci-select-lanes-tests.py`. The split has run in CI, but only the
+`basic` leg has passed ([#1881](https://github.com/tuna-os/tuna-desktop/issues/1881)).
 
 Connections' clipboard is checked from local to remote only: the URI copied
 from its own entry must reach the VNC server's clipboard, which Connections
@@ -2238,8 +2271,13 @@ offset, within 2 px. Both pair positions and timing, not pixels, and not the
 popup's fade: the capture's popup is opaque at every sample. The
 `gnome-motion-reference` workflow records the capture and
 `scripts/tuna-workspace-motion-reference` distils it. `G-SWIPE-GNOME51`, described
-below, pairs the finger-following swipe's holds and release the same way; the
-strip's positions part way through a release are not paired yet.
+below, pairs the finger-following swipe's holds, release target and release time.
+`cargo:a_swipe_matches_the_gnome_51_capture` also checks the strip's positions
+part way through a release, within 0.005 of a workspace, against the measured
+key-switch curve applied to the captured release target and time. GNOME's
+release itself was not sampled part way;
+`tests/gnome-reference/workspace-swipe.js` can record it as optional
+confirmation.
 
 The workspace popup's 100 ms fade starts at the display/fade request, not
 the first GTK tick. A delayed first frame therefore samples the fade's

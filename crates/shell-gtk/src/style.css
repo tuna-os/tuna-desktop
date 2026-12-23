@@ -1291,7 +1291,8 @@ window.tuna-audio-device-selection {
 }
 
 .tuna-end-session .modal-dialog-content-box,
-.tuna-audio-device-selection .modal-dialog-content-box {
+.tuna-audio-device-selection .modal-dialog-content-box,
+.tuna-close-dialog .modal-dialog-content-box {
   padding-top: 12px;
 }
 
@@ -1359,6 +1360,13 @@ window.tuna-close-dialog {
 
 .tuna-close-dialog .message-dialog-description {
   color: #ffffff;
+}
+
+/* The default button's background as measured on GNOME 51
+   (tests/gnome-reference/close-dialog-reference.json); the focus ring is
+   the shared rule's. */
+.tuna-close-dialog .modal-dialog-button.suggested-action:focus {
+  background-color: rgba(215, 232, 252, 0.14);
 }
 
 /* GNOME 51's Dialog.ListSection in the end-session dialog

@@ -337,7 +337,10 @@ moved to `userVerifier.js` and the auth services):
   greeter draws GNOME's prompts locally and answers with a CustomJSON
   `Reply` (`{"authSelection": {"status": "Ok", "<id>": {…}}}`): password
   (`{"password"}`), smartcard certificates (one: its PIN; several: "Select
-  Identity" then the PIN; none: "Insert Smartcard"), passkey (insert-key
+  Identity" then the PIN; none: "Insert Smartcard"; one with `usesKeypad`,
+  which SSSD sends since 2.13.3 and gnome-shell reads after 51: its
+  instruction alone, and the reply at once, as the reader takes the PIN),
+  passkey (insert-key
   instruction, PIN with the attempts warning, touch instruction) and web
   login: the `initPrompt` button ("Log In"), then `webLogin.js`'s dialog
   (link prompt, a 150 px QR code of the URL, the URL without its scheme,
@@ -350,7 +353,11 @@ moved to `userVerifier.js` and the auth services):
   restarts the passkey prompt when a FIDO2 token is plugged in or out
   (`fido2TokenManager.js`, udev `hidraw` with `ID_FIDO_TOKEN`); the greeter
   does not watch udev yet, so after the insert-key instruction the user
-  goes Back and chooses again.
+  goes Back and chooses again. A denied answer begins `gdm-switchable-auth`
+  again with the same mechanism. `sssd_golden.rs` runs the requests SSSD and
+  tuna-idbroker send (tuna-os/tuna-auth's golden files,
+  `crates/greeter/tests/fixtures/authselection/`) through the prompt and
+  compares its replies with the ones they accept.
 - **Expired SSSD password.** SSSD reports expiry only as PAM text: with
   the password mechanism selected, `Info` "Password expired. Change your
   password now." shows and the following `SecretInfoQuery`s ("New
@@ -744,7 +751,7 @@ Super+Alt+S then stops it and starts it again.
 | Login Options' mechanisms (`_onMechanismsChanged`, `selectMechanism`) | yes | yes | G-GREETER-SMARTCARD, G-GREETER-POLICY-AUTH; cargo: `login_options_select_the_first_mechanism_and_start_it`, `no_mechanism_is_chosen_while_an_answer_is_checked` |
 | Switchable auth, CustomJSON web login (`eidp`) | yes | yes | G-GREETER-WEB-LOGIN; cargo: `sssd_web_login_*`, `missing_switchable_service_cascades_to_password`, `plain_pam_on_the_switchable_service_is_not_sssd` |
 | SSSD passkey (insert key, PIN with the attempts warning, touch) | yes | yes, but a FIDO2 token plugged in does not restart the prompt (no udev watch: Back and choose again) | G-GREETER-PASSKEY; cargo: `sssd_passkey_without_the_key_asks_for_it`, `sssd_passkey_pin_then_touch_replies_json`, `sssd_passkey_warns_only_of_its_last_three_attempts` |
-| SSSD smartcard certificates ("Select Identity", PIN) | yes | yes | G-GREETER-SSSD-SMARTCARD; cargo: `sssd_smartcard_lists_certificates_then_asks_the_pin` |
+| SSSD smartcard certificates ("Select Identity", PIN) | yes | yes | G-GREETER-SSSD-SMARTCARD; cargo: `sssd_smartcard_lists_certificates_then_asks_the_pin`, `golden_smartcards_ask_the_pin_and_name_the_certificate`, `a_keypad_*` |
 | SSSD expired password (`_resettingPassword`) | yes | yes | G-GREETER-PASSWORD-EXPIRED; cargo: `an_expired_sssd_password_is_changed_through_pam_queries`, `only_the_password_mechanism_takes_the_expiry_notice` |
 | Multi-step (2FA after the password, Back at step 2 soft-resets) | yes | yes | G-GREETER-MULTISTEP; cargo: `a_second_query_after_the_password_is_the_next_step` |
 | Accessibility menu (bottom right, GNOME's ten toggles in order) and their effects: Orca, OSK, Zoom, Large Text, High Contrast, Visual Alerts, keyboard aids | yes | yes | G-GREETER-A11Y-MENU, G-GREETER-ORCA, G-GREETER-OSK, G-GREETER-LARGE-TEXT; cargo: `a11y::tests::*` (Screen Reader → `SetScreenReader`), `control::tests::*` (the control socket's frames and dial errors), `chrome::tests::*` (the prompt keyboard's focus and layout) |
