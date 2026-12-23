@@ -500,6 +500,7 @@ jobs:
       - run: python3 scripts/tests/test_explicit_sync_vm.py
       # The real-browser xdg_toplevel_drag proof's parsing and geometry checks (#1742).
       - run: python3 scripts/tests/test_toplevel_drag_proof.py
+      - run: python3 scripts/tests/test_portal_area.py
       # The gtk-office-suite qualification lane reporter (#1757).
       - run: python3 scripts/tests/test_office_suite_lane.py
       # Relative links and repo paths in the Markdown this change edits

@@ -203,6 +203,7 @@ mod rfkill;
 mod run_dialog;
 mod screencast;
 mod screensaver;
+mod screenshot_request;
 mod screenshot_screens;
 mod screenshot_selection;
 mod screenshot_ui;
@@ -4643,6 +4644,8 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    // Apps' interactive screenshots, asked for through the portal.
+    screenshot_request::serve(&screenshot_ui);
 
     // GNOME Shell is the session's polkit agent.
     polkit::start(app.upcast_ref());
@@ -5976,6 +5979,8 @@ fn build(app: &adw::Application) {
                 }
                 // Thunderbolt devices enrol only in an unlocked session.
                 thunderbolt.sync_lock(authoritative_lock);
+                // A lock closes the screenshot UI and drops its frozen screen.
+                screenshot_ui.sync_lock(authoritative_lock);
                 // The keyring's prompts work only in an unlocked session
                 // (keyring.js `enable`/`disable` by session mode).
                 keyring_prompter.sync_lock(authoritative_lock);

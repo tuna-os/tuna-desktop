@@ -688,8 +688,10 @@ class Selection(unittest.TestCase):
             # Hotplug-proven colour sources also run hotplug (CODE_OWNED).
             hotplug = ["hotplug"] if path in ("crates/compositor/src/drm/color.rs",
                                               "crates/compositor/src/screencast.rs") else []
-            # and a cast the GNOME 52 portal gate.
-            portal = ["portal-security"] if path == "crates/compositor/src/screencast.rs" else []
+            # and a cast the GNOME 52 portal gate, a screenshot the
+            # interactive one.
+            portal = ["portal-security"] if path in ("crates/compositor/src/screencast.rs",
+                                                     "crates/compositor/src/screenshot.rs") else []
             self.assertEqual(pr(path, size=0),
                              ["drm-smoke", *hotplug, "gtk-shell", *portal, "arch-package", "marlin-vm"], path)
         for path in ("scripts/tuna-color-gnome-reference-ci",
@@ -982,17 +984,28 @@ class Selection(unittest.TestCase):
         # the per-monitor screen selectors; the GTK shell proof their keys.
         # drm-smoke's qualification closure adds the native colour consumer
         # (NEEDS: marlin-vm, which needs arch-package).
-        for path in ("crates/shell-gtk/src/screenshot_ui.rs",
-                     "crates/shell-gtk/src/screenshot_screens.rs"):
+        # The UI an app's portal request opens also runs V-PORTAL-INTERACTIVE.
+        for path, portal in (("crates/shell-gtk/src/screenshot_ui.rs", ["portal-security"]),
+                             ("crates/shell-gtk/src/screenshot_screens.rs", [])):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertEqual(pr(path, run=run),
-                                     ["drm-smoke", "desktop-proofs", "gtk-shell",
+                                     ["drm-smoke", "desktop-proofs", "gtk-shell", *portal,
                                       "arch-package", "marlin-vm"])
         # Control: the area selection's keys still rotate lanes.
         lanes = pr("crates/shell-gtk/src/screenshot_selection.rs", run=3)
         self.assertIn("gtk-shell", lanes)
         self.assertEqual(set(m.rotation(3, 2)) - set(lanes), set())
+
+    def test_interactive_portal_screenshots_run_portal_security(self):
+        # V-PORTAL-INTERACTIVE (#590) runs only in portal-security.
+        for path in ("crates/shell-gtk/src/screenshot_request.rs",
+                     "crates/compositor/src/screenshot.rs",
+                     "scripts/lib/tuna-portal-interactive-ui.py",
+                     "scripts/lib/tuna_portal_area.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("portal-security", pr(path, run=run))
 
     def test_pointer_aids_run_the_two_output_leg(self):
         # D-A11Y-DWELL-OUTPUT (scripts/tuna-drm-dual, drm-smoke) proves the

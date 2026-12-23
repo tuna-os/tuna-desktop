@@ -32,6 +32,7 @@ use gtk4::{gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::screencast::Recorder;
+use crate::screenshot_request::Requests;
 use crate::screenshot_screens::{
     layout, neighbour, parse_outputs, recording_area, selected_on_open, ShotOutput,
 };
@@ -181,6 +182,21 @@ pub fn initially_selected(windows: &[ShotWindow]) -> Option<usize> {
 /// (`crate::gradia`).
 pub type Notify = Rc<dyn Fn(&str, &str, Option<&std::path::Path>)>;
 
+/// GNOME's `UIMode`: what the UI was opened for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UiMode {
+    Screenshot,
+    Screencast,
+    /// `SCREENSHOT_ONLY`: an app waits for a picture, so no recording.
+    ScreenshotOnly,
+}
+
+impl UiMode {
+    fn offers_cast(self, supported: bool) -> bool {
+        supported && self != Self::ScreenshotOnly
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Selection,
@@ -326,6 +342,12 @@ pub struct ScreenshotUi {
     notify: Notify,
     recorder: Rc<Recorder>,
     move_pointer: Rc<dyn Fn((f64, f64))>,
+    /// Who waits for this opening's screenshot (the portal).
+    requests: Requests,
+    /// The screen is being frozen; the UI is not shown yet.
+    opening: Cell<bool>,
+    /// Bumped by every close, so a freeze still under way is dropped.
+    epoch: Cell<u64>,
 }
 
 fn icon_label_button(icon: &str, label: &str) -> gtk::ToggleButton {
@@ -460,6 +482,9 @@ impl ScreenshotUi {
             notify,
             recorder,
             move_pointer,
+            requests: Requests::default(),
+            opening: Cell::new(false),
+            epoch: Cell::new(0),
         });
 
         {
@@ -808,7 +833,25 @@ impl ScreenshotUi {
 
     /// Freeze the screen and show the UI.
     pub fn open(self: &Rc<Self>) {
-        self.open_in(false);
+        self.open_in(UiMode::Screenshot);
+    }
+
+    /// `InteractiveScreenshotAsync`: the UI without its video switch.
+    /// `done` gets the saved file, or `None` when the UI closes without
+    /// one. A UI already open answers this request too, as GNOME's
+    /// `screenshot-taken` and `closed` signals reach every invocation.
+    pub fn open_for_request(self: &Rc<Self>, done: crate::screenshot_request::Done) {
+        self.requests.add(done);
+        self.open_in(UiMode::ScreenshotOnly);
+    }
+
+    /// GNOME closes the UI whenever the session mode changes
+    /// (`_sessionUpdated`): the screen frozen before a lock is not there
+    /// to capture after it.
+    pub fn sync_lock(&self, locked: Option<bool>) {
+        if locked == Some(true) && (self.opening.get() || self.window.borrow().is_some()) {
+            self.close();
+        }
     }
 
     /// GNOME's `show-screen-recording-ui`: the UI in screencast mode, or
@@ -818,24 +861,46 @@ impl ScreenshotUi {
             self.recorder.stop(|_| {});
             return;
         }
-        self.open_in(true);
+        self.open_in(UiMode::Screencast);
     }
 
-    fn open_in(self: &Rc<Self>, cast: bool) {
+    /// `_syncCastButton`: recording is offered where it works, and never
+    /// to an app waiting for a picture.
+    fn sync_cast_button(&self, mode: UiMode) {
+        self.cast
+            .set_sensitive(mode.offers_cast(crate::screencast::supported()));
+    }
+
+    fn open_in(self: &Rc<Self>, mode: UiMode) {
+        if self.opening.get() {
+            return;
+        }
         if self
             .window
             .borrow()
             .as_ref()
             .is_some_and(|w| w.is_visible())
         {
+            // Already open: an app's request only takes the switch away.
+            if mode == UiMode::ScreenshotOnly {
+                self.set_cast(false);
+                self.sync_cast_button(mode);
+            }
             return;
         }
+        self.opening.set(true);
+        self.epoch.set(self.epoch.get() + 1);
+        let epoch = self.epoch.get();
         let dir = glib::user_runtime_dir();
         let outputs_dir = dir.join("tuna-screenshot-outputs");
         let windows_dir = dir.join("tuna-screenshot-windows");
         let weak = Rc::downgrade(self);
         gio::bus_get(gio::BusType::Session, gio::Cancellable::NONE, move |conn| {
-            let Ok(conn) = conn else { return };
+            let Some(ui) = weak.upgrade() else { return };
+            let Ok(conn) = conn else {
+                ui.abandon(epoch);
+                return;
+            };
             let conn2 = conn.clone();
             // Every monitor frozen, each in its own pixels, as GNOME's
             // stage screenshot freezes them all.
@@ -857,6 +922,7 @@ impl ScreenshotUi {
                             eprintln!(
                                 "tuna-shell-gtk: screenshot UI could not freeze the screen: {e}"
                             );
+                            ui.abandon(epoch);
                             return;
                         }
                     };
@@ -871,8 +937,13 @@ impl ScreenshotUi {
                             })
                         })
                         .collect();
+                    if ui.epoch.get() != epoch {
+                        // Closed (a lock) while the screen was being frozen.
+                        return;
+                    }
                     if screens.is_empty() {
                         eprintln!("tuna-shell-gtk: screenshot UI could not freeze the screen");
+                        ui.abandon(epoch);
                         return;
                     }
                     *ui.screens.borrow_mut() = screens;
@@ -898,13 +969,29 @@ impl ScreenshotUi {
                                     Vec::new()
                                 }
                             };
+                            if ui.epoch.get() != epoch {
+                                for window in &windows {
+                                    let _ = std::fs::remove_file(&window.path);
+                                }
+                                return;
+                            }
                             ui.set_windows(windows);
-                            ui.show(cast);
+                            ui.sync_cast_button(mode);
+                            ui.show(mode == UiMode::Screencast);
+                            ui.opening.set(false);
                         },
                     );
                 },
             );
         });
+    }
+
+    /// Opening `epoch` failed before anything was shown.
+    fn abandon(&self, epoch: u64) {
+        if self.epoch.get() == epoch {
+            self.opening.set(false);
+            self.requests.take().finish(None);
+        }
     }
 
     /// Build the window selector's buttons (screenshot.js
@@ -1197,6 +1284,10 @@ impl ScreenshotUi {
         for old in self.windows.borrow_mut().drain(..) {
             self.fixed.remove(&old.button);
         }
+        self.opening.set(false);
+        self.epoch.set(self.epoch.get() + 1);
+        // GNOME's `closed`: whoever still waits gets no picture.
+        self.requests.take().finish(None);
     }
 
     /// Screen `index` frozen, scaled to its overlay's logical size.
@@ -1352,6 +1443,7 @@ impl ScreenshotUi {
                     .iter()
                     .find(|w| w.button.is_active())
                     .map(|w| w.texture.clone());
+                let waiting = self.requests.take();
                 self.close();
                 match chosen {
                     // The window's own picture, at its full size.
@@ -1363,11 +1455,15 @@ impl ScreenshotUi {
                             w: tw,
                             h: th,
                         };
-                        self.saved(save(&texture, whole, tw, th, saves_to_disk()));
+                        let shot = save(&texture, whole, tw, th, saves_to_disk());
+                        waiting.finish(self.saved(shot));
                     }
                     // No selector (the compositor could not picture the
                     // windows): the focused window, as before.
-                    None => (self.shoot_window)(),
+                    None => {
+                        waiting.finish(None);
+                        (self.shoot_window)();
+                    }
                 }
             }
             Mode::Screen => {
@@ -1381,6 +1477,7 @@ impl ScreenshotUi {
                 else {
                     return;
                 };
+                let waiting = self.requests.take();
                 self.close();
                 let (tw, th) = (f64::from(texture.width()), f64::from(texture.height()));
                 let whole = Rect {
@@ -1389,7 +1486,8 @@ impl ScreenshotUi {
                     w: tw,
                     h: th,
                 };
-                self.saved(save(&texture, whole, tw, th, saves_to_disk()));
+                let shot = save(&texture, whole, tw, th, saves_to_disk());
+                waiting.finish(self.saved(shot));
             }
             Mode::Selection => {
                 let Some(texture) = self
@@ -1404,20 +1502,20 @@ impl ScreenshotUi {
                     Some(sel) if sel.w >= 1.0 && sel.h >= 1.0 => sel,
                     _ => return,
                 };
+                let waiting = self.requests.take();
                 self.close();
-                self.saved(save(
-                    &texture,
-                    crop,
-                    f64::from(w),
-                    f64::from(h),
-                    saves_to_disk(),
-                ));
+                let shot = save(&texture, crop, f64::from(w), f64::from(h), saves_to_disk());
+                waiting.finish(self.saved(shot));
             }
         }
     }
 
-    /// Put a captured screenshot on the clipboard and say so.
-    fn saved(&self, result: Option<(gdk::Texture, Option<std::path::PathBuf>)>) {
+    /// Put a captured screenshot on the clipboard and say so. The file it
+    /// was saved to, if any.
+    fn saved(
+        &self,
+        result: Option<(gdk::Texture, Option<std::path::PathBuf>)>,
+    ) -> Option<std::path::PathBuf> {
         match result {
             Some((cropped, file)) => {
                 if let Some(display) = gdk::Display::default() {
@@ -1428,8 +1526,12 @@ impl ScreenshotUi {
                     "You can paste the image from the clipboard.",
                     file.as_deref(),
                 );
+                file
             }
-            None => eprintln!("tuna-shell-gtk: screenshot UI could not save"),
+            None => {
+                eprintln!("tuna-shell-gtk: screenshot UI could not save");
+                None
+            }
         }
     }
 }
@@ -1641,6 +1743,10 @@ mod tests {
             }
             assert!(window.is_mapped(), "screenshot layer must map");
         };
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let waiting = answers.clone();
+        ui.requests
+            .add(Box::new(move |file| waiting.borrow_mut().push(file)));
         ui.show(false);
         let first = ui.window.borrow().clone().unwrap();
         mapped(&first);
@@ -1652,6 +1758,7 @@ mod tests {
             ui.window.borrow().is_none(),
             "close-request must retire window"
         );
+        assert_eq!(*answers.borrow(), [None], "closing answers the request");
         assert!(ui.overlay.parent().is_none());
 
         ui.show(false);
@@ -1677,6 +1784,14 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn an_apps_request_never_offers_recording() {
+        assert!(UiMode::Screenshot.offers_cast(true));
+        assert!(UiMode::Screencast.offers_cast(true));
+        assert!(!UiMode::ScreenshotOnly.offers_cast(true));
+        assert!(!UiMode::Screenshot.offers_cast(false));
     }
 
     #[test]
