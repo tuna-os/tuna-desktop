@@ -338,6 +338,8 @@ pub struct Session<'a> {
     switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
     /// Pending `rotate-monitor` presses (#1536), drained by the hub.
     rotate_monitor: usize,
+    /// A pending `power-off-monitors` press (#2031), drained by the hub.
+    power_off_monitors: bool,
     /// Latest `SetOverviewSearch` from the shell, drained by the hub.
     overview_search: Option<bool>,
     /// Latest `SetOverviewAppGrid` from the shell, drained by the hub.
@@ -504,6 +506,7 @@ impl<'a> Session<'a> {
             display_change: Vec::new(),
             switch_monitor: Vec::new(),
             rotate_monitor: 0,
+            power_off_monitors: false,
             overview_search: None,
             overview_app_grid: None,
             unlock_request: None,
@@ -937,9 +940,9 @@ impl<'a> Session<'a> {
     }
 
     /// Send the layout an XKB group toggle locked (#346). Peers older than
-    /// 0.93 cannot decode it and receive nothing.
+    /// 0.94 cannot decode it and receive nothing.
     pub fn send_input_source_changed(&mut self, index: u32) -> Result<(), ControlError> {
-        if self.peer_minor < 93 {
+        if self.peer_minor < 94 {
             return Ok(());
         }
         self.conn
@@ -1666,6 +1669,32 @@ impl<'a> Session<'a> {
             }
             Message::Command {
                 id,
+                kind: CommandKind::PowerOffMonitors,
+            } => {
+                if self.peer_minor < 93 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "power-off-monitors requires negotiated minor 93".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                let status = if self.locked.get() {
+                    CommandStatus::Denied {
+                        reason: "locked".into(),
+                    }
+                } else {
+                    self.power_off_monitors = true;
+                    CommandStatus::Applied
+                };
+                let applied = status == CommandStatus::Applied;
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
                 kind:
                     CommandKind::RequestPadOsd {
                         target,
@@ -2297,6 +2326,7 @@ fn apply_command(
         | CommandKind::CompleteDisplayChange { .. }
         | CommandKind::SwitchMonitor { .. }
         | CommandKind::RotateMonitor
+        | CommandKind::PowerOffMonitors
         | CommandKind::BeginVerification { .. }
         | CommandKind::AnswerQuery { .. }
         | CommandKind::CancelVerification
@@ -2432,6 +2462,8 @@ pub struct PollOutcome {
     pub switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
     /// Pending `rotate-monitor` presses (#1536).
     pub rotate_monitor: usize,
+    /// The `power-off-monitors` key was pressed (#2031).
+    pub power_off_monitors: bool,
     /// Admitted pad OSD requests (pad id, edition mode), in order.
     pub pad_osd_requests: Vec<(u32, bool)>,
     /// Pad OSDs the shell closed, in order.
@@ -3346,7 +3378,7 @@ impl ControlHub {
         }
     }
 
-    /// Tell the shell the layout an XKB group toggle locked (wire 0.93;
+    /// Tell the shell the layout an XKB group toggle locked (wire 0.94;
     /// older peers receive nothing). Written at once, not queued: the next
     /// poll answers commands before it flushes the queue, and a report
     /// written after the result of a `SetInputSource` it predates would
@@ -3502,6 +3534,7 @@ impl ControlHub {
                         .switch_monitor
                         .extend(std::mem::take(&mut session.switch_monitor));
                     outcome.rotate_monitor += std::mem::take(&mut session.rotate_monitor);
+                    outcome.power_off_monitors |= std::mem::take(&mut session.power_off_monitors);
                     outcome
                         .pad_osd_requests
                         .extend(std::mem::take(&mut session.pad_osd_requests));
@@ -4382,11 +4415,11 @@ mod auth_origin_tests {
             })
             .unwrap();
     }
-    /// A group toggle's report is new in 0.93 and is on the wire before the
+    /// A group toggle's report is new in 0.94 and is on the wire before the
     /// result of any command the hub reads later.
     #[test]
-    fn input_source_changes_reach_only_minor93_ahead_of_later_results() {
-        for minor in [92, 93] {
+    fn input_source_changes_reach_only_minor94_ahead_of_later_results() {
+        for minor in [93, 94] {
             let (_dir, mut hub, mut model) = setup();
             let mut client = connect_as(&mut hub, &mut model, ProtocolVersion::new(0, minor));
             client
@@ -4397,7 +4430,7 @@ mod auth_origin_tests {
                 .unwrap();
             hub.send_input_source_changed(1);
             assert_eq!(hub.poll(&mut model).input_sources, [2]);
-            if minor >= 93 {
+            if minor >= 94 {
                 assert_eq!(
                     client.read_frame().unwrap(),
                     Message::InputSourceChanged { index: 1 }

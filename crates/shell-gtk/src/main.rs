@@ -300,7 +300,7 @@ struct Drained {
     menus: Vec<tuna_shell_host::control::WindowMenuRequest>,
     consent: Option<Option<(u64, String)>>,
     clipboard_consent: Option<Option<(u64, String)>>,
-    /// Layouts XKB group toggles made active, in order (wire 0.93, #346).
+    /// Layouts XKB group toggles made active, in order (wire 0.94, #346).
     input_sources: Vec<u32>,
     /// The latest display-change confirmation countdown, in seconds.
     display_change: Option<u32>,
@@ -4855,6 +4855,12 @@ fn build(app: &adw::Application) {
                         let mut shell = shell.borrow_mut();
                         if let Some(control) = shell.control.as_mut() {
                             let _ = control.rotate_monitor();
+                        }
+                    }
+                    Action::PowerOffMonitors => {
+                        let mut shell = shell.borrow_mut();
+                        if let Some(control) = shell.control.as_mut() {
+                            let _ = control.power_off_monitors();
                         }
                     }
                     Action::ShowScreenshotUi => screenshot_ui.open(),

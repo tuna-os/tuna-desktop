@@ -242,6 +242,7 @@ gtk-shell	assertions.txt	G-POWER-DIALOG
 gtk-shell	assertions.txt	G-POWER-ESCAPE
 gtk-shell	assertions.txt	G-POWER-MENU
 gtk-shell	assertions.txt	G-POWER-OFF
+gtk-shell	assertions.txt	G-POWER-OFF-KEY
 gtk-shell	assertions.txt	G-POWER-SAVE-MODE
 gtk-shell	assertions.txt	G-PRIVACY-PORTAL
 gtk-shell	assertions.txt	G-QS-ABSENT
@@ -316,6 +317,7 @@ gtk-shell	assertions.txt	G-SCROLL-TABS
 gtk-shell	assertions.txt	G-SCROLL-TOP-BAR
 gtk-shell	assertions.txt	G-SCROLL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
+gtk-shell	assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACES
 gtk-shell	assertions.txt	G-SCROLL-WS-KEEP
 gtk-shell	assertions.txt	G-SCROLL-WS-NAME
@@ -343,6 +345,7 @@ gtk-shell	assertions.txt	G-SUSPEND-LOCK
 gtk-shell	assertions.txt	G-SWIPE-APPGRID
 gtk-shell	assertions.txt	G-SWIPE-DIRECTIONS
 gtk-shell	assertions.txt	G-SWIPE-FOLLOW
+gtk-shell	assertions.txt	G-SWIPE-GNOME51
 gtk-shell	assertions.txt	G-SWIPE-MOMENTUM
 gtk-shell	assertions.txt	G-SWIPE-OVERVIEW-SCROLL
 gtk-shell	assertions.txt	G-SWIPE-PROGRESS
@@ -1093,6 +1096,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-POWER-DIALOG
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-ESCAPE
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-MENU
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-OFF
+tuna-deb-installed-proof	controls/assertions.txt	G-POWER-OFF-KEY
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-SAVE-MODE
 tuna-deb-installed-proof	controls/assertions.txt	G-PRIVACY-PORTAL
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-ABSENT
@@ -1166,6 +1170,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TABS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TOP-BAR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACES
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-KEEP
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-NAME
@@ -1192,6 +1197,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SUSPEND-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-APPGRID
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-DIRECTIONS
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-FOLLOW
+tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-GNOME51
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-MOMENTUM
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-OVERVIEW-SCROLL
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-PROGRESS

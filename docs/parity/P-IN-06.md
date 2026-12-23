@@ -26,7 +26,7 @@
 - cargo:a_fresh_record_activates_its_own_source_by_index
 - cargo:the_shell_sets_the_input_source_from_any_layout
 - cargo:a_group_toggle_reports_the_input_source_once
-- cargo:input_source_changes_reach_only_minor93_ahead_of_later_results
+- cargo:input_source_changes_reach_only_minor94_ahead_of_later_results
 - cargo:an_input_source_change_counts_only_with_no_command_outstanding
 - cargo:usable_sources_are_the_keymaps_xkb_layouts
 - cargo:names_come_from_xkeyboard_config_rules
@@ -48,7 +48,7 @@ Input sources, XKB options and repeat settings are live (G-SETTINGS-INPUT, G-A11
 The GTK shell runs gnome-shell 51.0's InputSourceManager (`crates/shell-gtk/src/input_sources.rs`): sources are kept most recent first, seeded from and saved to `mru-sources`;
 Super+Space opens GNOME's switcher popup (a quick tap flips to the second most recent source, held presses step, releasing the modifier picks — also when it is released before the popup holds the keyboard, which the popup checks each time it takes the keyboard; another shell popup or the lock screen steps by position);
 with `per-window` each window and the overview restore their own source and new windows start on the first (G-INPUT-SOURCE-MRU, G-INPUT-PER-WINDOW).
-The shell sets the compositor's layout by index (`SetInputSource`, wire 0.93) on every activation, so a restarted shell puts it on the source it shows;
+The shell sets the compositor's layout by index (`SetInputSource`, wire 0.94) on every activation, so a restarted shell puts it on the source it shows;
 a layout an XKB group toggle such as `grp:caps_toggle` locks is reported back (`InputSourceChanged`) and becomes the shell's current source, in the MRU order, the window's memory and the panel (G-INPUT-SOURCE-SYNC).
 The compositor keeps Num Lock, Caps Lock and the active layout across keymap reloads as mutter does (additive Smithay patch), restores `numlock-state` at startup while `remember-numlock-state` is set and saves every change (`crates/compositor/src/numlock.rs`; G-NUMLOCK covers saving and reloads, startup restore is unit-tested).
 Settings' custom shortcuts (`org.gnome.settings-daemon.plugins.media-keys custom-keybindings`) are run by gnome-settings-daemon 51's media-keys plugin, which the installed session starts and which grabs them through the shell's `org.gnome.Shell` `GrabAccelerators` as in GNOME;
