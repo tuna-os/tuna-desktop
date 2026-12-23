@@ -754,9 +754,9 @@ class Workflow(unittest.TestCase):
         # The whole line: bounded, not captured, and both streams sent to
         # files. "[^|`]" leaves no room for a pipe before the final "||".
         self.assertRegex(call, r'^timeout --kill-after=\d+ \d+ dbus-run-session -- gdbus introspect '
-                               r'[^|`]*>"\$\w+" 2>(?:"\$\w+"|&1)(?: \|\|.*)?$')
+                               r'[^|`]*>"\$[\w/]+" 2>(?:"\$[\w/]+"|&1)(?: \|\|.*)?$')
         self.assertRegex(script, r'for method in GetIdentity ResolveCollaborators SignIn; do\n'
-                                 r'.*\$method\(.*(?:exit 1|portal_failed)')
+                                 r'(?:(?!\ndone\b)[\s\S])*\$method\((?:(?!\ndone\b)[\s\S])*exit 1\n')
 
 
 if __name__ == '__main__':
