@@ -2470,6 +2470,14 @@ if ! cstate '.overview_open | not' "closed" 3; then
     cstate '.overview_open | not' "closed" || fail G-NOTIFY-BANNER "overview would not close"
 fi
 sleep 1
+# Fail gate $1 with message $2, keeping what was on screen: a screenshot,
+# the accessibility tree and the compositor's state (#2385).
+notify_fail() {
+    scrot -o "$ARTIFACTS/$1-fail.png" >/dev/null || true
+    cp "$CSTATE" "$ARTIFACTS/$1-fail-state.json" || true
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/$1-fail-a11y.json" 20 || true
+    fail "$1" "$2"
+}
 notify_hinted() {
     gdbus call --session --dest org.freedesktop.Notifications \
         --object-path /org/freedesktop/Notifications \
@@ -2586,6 +2594,27 @@ sleep 1
 xdotool key Escape
 sleep 1
 
+# The notification above had a link, and assistive tools read its cards.
+# Once another banner replaces them, the next tool to connect must find the
+# same shell: GTK aborted it on the link's stale label (#2385).
+link_shell="$(a11y_shell_pid)" || notify_fail G-NOTIFY-LINK-A11Y "expected exactly one owned shell"
+notify "Proof After Link" "Replaces the banner with a link" || notify_fail G-NOTIFY-LINK-A11Y "Notify call failed"
+sleep 1
+open_calendar
+for _ in 1 2; do
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-after-link.json" 20 ||
+        notify_fail G-NOTIFY-LINK-A11Y "accessibility dump failed"
+done
+[ "$(a11y_shell_pid || true)" = "$link_shell" ] ||
+    notify_fail G-NOTIFY-LINK-A11Y "the shell exited when an assistive tool connected after a notification with a link"
+showing "$ARTIFACTS/a11y-after-link.json" "Proof After Link" ||
+    notify_fail G-NOTIFY-LINK-A11Y "the date menu does not list the next notification"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-after-link-cleared.json" 20 --press "Clear" ||
+    notify_fail G-NOTIFY-LINK-A11Y "could not press Clear"
+pass G-NOTIFY-LINK-A11Y "assistive tools connect to the same shell after a notification with a link is gone"
+xdotool key Escape
+sleep 1
+
 # The image hints (#1982): a sender's picture is drawn beside the text,
 # in the banner and in the date menu's list. image-data holds raw pixels;
 # image-path names a file. Each is a solid colour nothing else draws.
@@ -2660,21 +2689,21 @@ pass G-NOTIFY-IMAGE "an image-data picture shows in the banner and the date menu
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dnd.json" 20 --press "Do Not Disturb" ||
-    fail G-NOTIFY-DND "could not press Do Not Disturb"
+    notify_fail G-NOTIFY-DND "could not press Do Not Disturb"
 xdotool key Escape
 sleep 1
-notify "Quiet Note" "Held back by Do Not Disturb" || fail G-NOTIFY-DND "Notify call failed"
+notify "Quiet Note" "Held back by Do Not Disturb" || notify_fail G-NOTIFY-DND "Notify call failed"
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dnd-banner.json" 20 ||
-    fail G-NOTIFY-DND "accessibility dump failed"
+    notify_fail G-NOTIFY-DND "accessibility dump failed"
 if showing "$ARTIFACTS/a11y-dnd-banner.json" "Quiet Note"; then
-    fail G-NOTIFY-DND "a banner showed with Do Not Disturb on"
+    notify_fail G-NOTIFY-DND "a banner showed with Do Not Disturb on"
 fi
 open_calendar
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dnd-list.json" 20 ||
-    fail G-NOTIFY-DND "accessibility dump failed"
+    notify_fail G-NOTIFY-DND "accessibility dump failed"
 showing "$ARTIFACTS/a11y-dnd-list.json" "Quiet Note" ||
-    fail G-NOTIFY-DND "the held-back notification is missing from the list"
+    notify_fail G-NOTIFY-DND "the held-back notification is missing from the list"
 pass G-NOTIFY-DND "Do Not Disturb holds banners back but keeps the list"
 scrot "$ARTIFACTS/14-dnd-list.png" >/dev/null
 

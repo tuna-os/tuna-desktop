@@ -653,6 +653,11 @@ fn card(n: &Notification) -> Card {
     let body = (!text.is_empty()).then(|| {
         let body = gtk::Label::new(None);
         body.set_markup(&n.body_pango());
+        // Make the links' accessibles now. Left to GTK (4.22.5), they are
+        // made while an assistive tool's first read registers the label,
+        // and register it a second time; that entry outlives the card, and
+        // the next tool to connect aborts the shell (#2385).
+        let _ = body.first_accessible_child();
         body.add_css_class("message-body");
         body.set_xalign(0.0);
         body.set_wrap(true);
