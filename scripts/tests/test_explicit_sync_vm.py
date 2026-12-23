@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -760,6 +761,50 @@ class BuildReceiptHandoffTests(unittest.TestCase):
             containerfile = (ROOT / 'packaging/marlin/vm-lane/Containerfile.explicit-sync').read_text()
             self.assertIn('COPY protocol-xml/wayland-protocols /build/protocols', containerfile)
             self.assertIn('WAYLAND_PROTOCOLS_DIR=/build/protocols', containerfile)
+
+
+class RejectedImportReport(unittest.TestCase):
+    """The client's failed-dmabuf case names what broke before it exits."""
+
+    SOURCE = (ROOT / 'scripts/lib/tuna-explicit-sync-client.c').read_text()
+
+    def report(self, fields, expired, connection_error):
+        """Compile the client's own report function and return its output."""
+        struct = re.search(r'^struct rejected_import \{.*?\};$', self.SOURCE, re.M | re.S)
+        function = re.search(r'^static void report_rejected_import\(.*?^\}$', self.SOURCE, re.M | re.S)
+        self.assertIsNotNone(struct)
+        self.assertIsNotNone(function, 'the client has no rejected-import report')
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'report.c'
+            source.write_text(
+                '#include <stdbool.h>\n#include <stdio.h>\n'
+                + struct.group() + '\n' + function.group() + '\n'
+                + 'int main(void) { struct rejected_import result = {' + fields + '};\n'
+                + f'report_rejected_import(&result, {expired}, {connection_error}); return 0; }}\n')
+            binary = Path(directory) / 'report'
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', str(source), '-o', str(binary)],
+                           check=True)
+            output = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout
+        self.assertTrue(output.endswith('\n'))
+        return json.loads(output)
+
+    def test_each_broken_part_is_named(self):
+        base = {'event': 'case-fail', 'case': 'failed-dmabuf', 'done': False, 'failed': False,
+                'created': False, 'deadline_expired': False, 'connection_error': 0}
+        self.assertEqual(self.report('0', 'true', 0), {**base, 'deadline_expired': True})
+        self.assertEqual(self.report('.done = true, .created = true', 'false', 0),
+                         {**base, 'done': True, 'created': True})
+        self.assertEqual(self.report('.done = true, .failed = true, .created = true', 'false', 0),
+                         {**base, 'done': True, 'failed': True, 'created': True})
+        self.assertEqual(self.report('0', 'false', 71), {**base, 'connection_error': 71})
+
+    def test_report_precedes_the_unchanged_requirement(self):
+        case = self.SOURCE.split('if (!strcmp(scenario, "failed-dmabuf")) {', 1)[1].split('case-pass', 1)[0]
+        self.assertIn('dispatch_for(DEADLINE_MS, &result.done)', case)
+        report = case.index('report_rejected_import(')
+        requirement = case.index('REQUIRE(answered && result.failed && !result.created,')
+        self.assertLess(report, requirement)
+        self.assertIn('failed import must leave the real connection usable', case[requirement:])
 
 
 class FailureRecordTests(unittest.TestCase):

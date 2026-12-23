@@ -327,6 +327,55 @@
         "niri".
       </description>
     </key>
+    <key name="animation-time" type="d">
+      <range min="0.0" max="10.0"/>
+      <default>0.25</default>
+      <summary>Length of scrolling-layout animations, in seconds</summary>
+      <description>
+        PaperWM's animation-time: how long an "easing" animation of the
+        keys below takes when it has no duration-ms of its own. A spring
+        takes the time its parameters give it. Reduced Motion and
+        disabled animations always win over these keys.
+      </description>
+    </key>
+    <key name="workspace-switch-animation" type="s">
+      <default>'easing'</default>
+      <summary>Animation of a workspace switch in the scrolling layout</summary>
+      <description>
+        "off", "easing" or "spring", optionally followed by niri's
+        parameters: "easing duration-ms=250 curve=ease-out-cubic" (or
+        linear, ease-out-quad, ease-out-expo), or "spring
+        damping-ratio=1.0 stiffness=1000 epsilon=0.0001". The default is
+        GNOME's slide; "spring" is niri's. A swipe follows the fingers
+        and settles as in GNOME whatever this says. An invalid value
+        acts as the default.
+      </description>
+    </key>
+    <key name="view-movement-animation" type="s">
+      <default>'spring'</default>
+      <summary>Animation of the scrolling layout's view</summary>
+      <description>
+        How the strip scrolls to a column, written as in
+        workspace-switch-animation. Its spring's stiffness is 800 unless
+        given.
+      </description>
+    </key>
+    <key name="window-movement-animation" type="s">
+      <default>'spring'</default>
+      <summary>Animation of windows moving in the scrolling layout</summary>
+      <description>
+        How a column or window, and the mark on the focused column, moves
+        to a new place, written as in view-movement-animation.
+      </description>
+    </key>
+    <key name="window-resize-animation" type="s">
+      <default>'spring'</default>
+      <summary>Animation of windows resizing in the scrolling layout</summary>
+      <description>
+        How a column or window changes size, written as in
+        view-movement-animation.
+      </description>
+    </key>
   </schema>
   <!-- The keys org.tuna.shell.wm layout-mode replaced, at their old
        paths. The compositor migrates a value set here when it starts, then
@@ -689,6 +738,28 @@
     <key name="blur" type="b">
       <default>true</default>
       <summary>Blur the wallpaper behind the overview</summary>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.blur-my-shell.lockscreen" path="/org/gnome/shell/extensions/blur-my-shell/lockscreen/">
+    <key name="blur" type="b">
+      <default>true</default>
+      <summary>Draw the lock screen with its pipeline's blur</summary>
     </key>
     <key name="pipeline" type="s">
       <default>'pipeline_default'</default>

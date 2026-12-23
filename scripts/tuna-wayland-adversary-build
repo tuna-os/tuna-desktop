@@ -29,14 +29,19 @@ protocols=(
     unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml
     unstable/xdg-foreign/xdg-foreign-unstable-v2.xml
 )
+# Only the icc-flood mode speaks these.
+unfuzzed=(
+    staging/color-management/color-management-v1.xml
+)
 sources=()
 interfaces=(wl_compositor wl_subcompositor wl_shm wl_seat wl_output wl_data_device_manager)
-for protocol in "${protocols[@]}"; do
+for protocol in "${protocols[@]}" "${unfuzzed[@]}"; do
     xml="$protocol_root/$protocol"
     name=$(basename -- "$protocol" .xml)
     wayland-scanner client-header "$xml" "$output_root/$name-client-protocol.h"
     wayland-scanner private-code "$xml" "$output_root/$name-protocol.c"
     sources+=("$output_root/$name-protocol.c")
+    [[ " ${unfuzzed[*]} " != *" $protocol "* ]] || continue
     while read -r interface; do
         interfaces+=("$interface")
     done < <(sed -n 's/.*<interface name="\([a-z0-9_]*\)".*/\1/p' "$xml")

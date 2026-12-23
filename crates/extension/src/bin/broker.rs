@@ -20,6 +20,7 @@ use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
 use tuna_extension::link::{write_link_frame, FromShell, Hub, ToShell};
 use tuna_extension::manifest::{Manifest, MAX_MANIFEST_BYTES};
 use tuna_extension::protocol::{write_frame, Event, FrameError, FrameReader};
+use tuna_extension::scope::Placer;
 use tuna_extension::supervisor::{launch, Decision, Launched, RestartBudget};
 use tuna_extension::Capability;
 
@@ -238,6 +239,8 @@ struct Broker {
     /// Nothing is launched while this is `None`. It outlives the link.
     revoked: Option<BTreeMap<String, BTreeSet<Capability>>>,
     hub: Hub,
+    /// Puts each launched extension in its resource-limited scope.
+    placer: Placer,
     snapshot_sent: bool,
     /// State updates were dropped; the shell is owed a snapshot.
     resync: bool,
@@ -360,6 +363,7 @@ impl Broker {
             extensions: Vec::new(),
             revoked: None,
             hub: Hub::new(),
+            placer: Placer::from_cgroup(),
             snapshot_sent: false,
             resync: false,
             startup_deadline: now + INITIAL_SNAPSHOT_TIMEOUT,
@@ -422,6 +426,7 @@ impl Broker {
             .cloned()
             .unwrap_or_default();
         let launched = launch(manifest)?;
+        self.placer.place(&manifest.id, launched.child.id());
         self.hub
             .insert(Session::new(manifest, &revoked, Instant::now()));
         self.extensions[index].running = Some(running(launched)?);
@@ -1058,6 +1063,108 @@ mod tests {
         let mut broker = Broker::new(link, listener, Vec::new());
         broker.snapshot_sent = true;
         (broker, peer)
+    }
+
+    /// A connected broker with one extension, not launched yet, that
+    /// places it with `helper`. `cat` runs until its socket closes.
+    fn placing_broker(helper: &Path) -> (Broker, UnixStream) {
+        let (mut broker, peer) = connected_broker();
+        let manifest = Manifest::parse(
+            "id = \"org.example.Scope-Test\"\nname = \"Scope\"\nexec = \"/bin/cat\"\napi = 1\n",
+            Path::new("/x/org.example.Scope-Test.toml"),
+            true,
+        )
+        .unwrap();
+        broker.hub.mark_down(&manifest.id);
+        broker.extensions.push(Extension::new(manifest));
+        broker.placer = Placer {
+            helper: helper.into(),
+            enabled: true,
+        };
+        (broker, peer)
+    }
+
+    fn revoke(capabilities: &[Capability]) -> BTreeMap<String, BTreeSet<Capability>> {
+        BTreeMap::from([(
+            "org.example.Scope-Test".to_owned(),
+            capabilities.iter().copied().collect(),
+        )])
+    }
+
+    fn child_pid(broker: &Broker) -> u32 {
+        broker.extensions[0].running.as_ref().unwrap().child.id()
+    }
+
+    #[test]
+    fn broker_asks_for_a_scope_on_every_launch() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source");
+        let helper = directory.path().join("helper");
+        std::fs::write(
+            &source,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"${0%/*}/calls\"\n",
+        )
+        .unwrap();
+        // `install` writes the script, so no process another test forks
+        // meanwhile holds it open for writing (ETXTBSY).
+        assert!(Command::new("install")
+            .args(["-m", "755"])
+            .args([&source, &helper])
+            .status()
+            .unwrap()
+            .success());
+        let calls = directory.path().join("calls");
+        let expect_call = |number: usize, pid: u32| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let text = std::fs::read_to_string(&calls).unwrap_or_default();
+                let lines: Vec<_> = text.lines().collect();
+                if text.ends_with('\n') && lines.len() >= number {
+                    assert_eq!(lines.len(), number, "{text}");
+                    let unit = format!("app-tuna-ext-org.example.Scope\\x2dTest-{pid}.scope");
+                    assert_eq!(
+                        lines[number - 1],
+                        tuna_extension::scope::start_scope_args(&unit, pid).join(" ")
+                    );
+                    return;
+                }
+                assert!(Instant::now() < deadline, "no call {number}: {text}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let (mut broker, _peer) = placing_broker(&helper);
+
+        broker.set_revoked(BTreeMap::new());
+        let first = child_pid(&broker);
+        expect_call(1, first);
+
+        broker.set_revoked(revoke(&[Capability::SendNotification]));
+        let second = child_pid(&broker);
+        assert_ne!(first, second);
+        expect_call(2, second);
+
+        let now = Instant::now();
+        broker.fail_extension(0, "crashed", now);
+        broker.restart_due(now + Duration::from_secs(5));
+        expect_call(3, child_pid(&broker));
+
+        broker.stop_extension(0);
+    }
+
+    #[test]
+    fn a_missing_scope_helper_leaves_the_extension_running() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut broker, _peer) = placing_broker(&directory.path().join("missing"));
+
+        broker.set_revoked(BTreeMap::new());
+        let pid = child_pid(&broker);
+        thread::sleep(Duration::from_millis(100));
+        broker.poll_extensions(Instant::now());
+
+        assert_eq!(child_pid(&broker), pid);
+        assert!(broker.extensions[0].restart_at.is_none());
+        assert!(!broker.extensions[0].disabled);
+        broker.stop_extension(0);
     }
 
     #[test]

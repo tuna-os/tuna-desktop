@@ -124,13 +124,14 @@ the toggle contribution, and routes a press back to that process),
 (grace, finite budget).
 
 The binary withholds revoked capabilities, as the in-shell broker does
-(the `SetRevoked` tests in `crates/extension/tests/broker.rs`). The
-in-shell broker has one protection this binary still lacks, which must be
-added before it is wired in:
+(the `SetRevoked` tests in `crates/extension/tests/broker.rs`).
 
-- **Resource scope.** The shell calls `app_scope::place_extension` after
-  each launch to put the extension in its resource-limited scope. The
-  binary does not.
+After each launch the binary also asks the systemd user manager, through
+`busctl`, to put the extension in the same resource-limited scope the
+in-shell broker gives it (`crates/extension/src/scope.rs`). This is best
+effort and happens only when the broker runs in `session.slice`. CI has no
+systemd user manager, so the tests prove the request, not the enforced
+limit.
 
 The reconnect socket on a filesystem path is a provisional choice of this
 unwired prototype. It replaces the earlier inherited-only proposal because

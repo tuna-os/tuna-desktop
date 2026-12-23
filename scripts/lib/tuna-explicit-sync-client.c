@@ -358,6 +358,14 @@ static void rejected_failed(void *data, struct zwp_linux_buffer_params_v1 *param
 static const struct zwp_linux_buffer_params_v1_listener rejected_listener = {
     .created = rejected_created, .failed = rejected_failed,
 };
+/* `connection_error`: wl_display_get_error(), nonzero once the compositor
+ * disconnected the client instead of answering. */
+static void report_rejected_import(const struct rejected_import *result, bool deadline_expired, int connection_error) {
+    printf("{\"event\":\"case-fail\",\"case\":\"failed-dmabuf\",\"done\":%s,\"failed\":%s,\"created\":%s,"
+           "\"deadline_expired\":%s,\"connection_error\":%d}\n",
+           result->done ? "true" : "false", result->failed ? "true" : "false",
+           result->created ? "true" : "false", deadline_expired ? "true" : "false", connection_error);
+}
 
 /* Match an actual accepted allocation's plane metadata, changing only its
  * backing FD to a regular file. Basic bounds checks must not masquerade as
@@ -560,7 +568,15 @@ int main(int argc, char **argv) {
             struct zwp_linux_buffer_params_v1 *params = regular_fd_params(&a, format);
             zwp_linux_buffer_params_v1_add_listener(params, &rejected_listener, &result);
             zwp_linux_buffer_params_v1_create(params, SIDE, SIDE, format.fourcc, 0);
-            REQUIRE(dispatch_for(DEADLINE_MS, &result.done) && result.failed && !result.created,
+            int64_t started = now_ns();
+            bool answered = dispatch_for(DEADLINE_MS, &result.done);
+            if (!answered || !result.failed || result.created) {
+                int saved = errno;
+                bool expired = !answered && now_ns() - started >= DEADLINE_MS * INT64_C(1000000);
+                report_rejected_import(&result, expired, wl_display_get_error(display));
+                errno = saved;
+            }
+            REQUIRE(answered && result.failed && !result.created,
                     "fallible regular-FD import must fail without creating a wl_buffer");
             zwp_linux_buffer_params_v1_destroy(params);
             REQUIRE(wl_display_roundtrip(display) >= 0, "failed import must leave the real connection usable");
