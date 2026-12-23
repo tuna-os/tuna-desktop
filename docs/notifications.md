@@ -64,8 +64,8 @@ notification's `icon` instead.
 
 ## Inline reply
 
-As a Tuna addition, beyond GNOME 51, a `Notify` sender can take a typed reply
-in the banner, through the extension KDE Plasma introduced:
+As a Tuna addition, beyond GNOME 51, a sender can take a typed reply in the
+banner. A `Notify` sender uses the extension KDE Plasma introduced:
 
 - `GetCapabilities` lists `inline-reply`.
 - An action with the key `inline-reply` is drawn as a button with its label
@@ -79,9 +79,27 @@ in the banner, through the extension KDE Plasma introduced:
 
 The lock screen never offers the field, and locking the session discards an
 unsent reply. Date menu cards draw no actions, so they take no reply either.
-KDE's `x-kde-reply-*` hints are not read. `org.gtk.Notifications`, and so the
-portal's `im.reply-with-text` button purpose, has no inline reply yet
-([#1981](https://github.com/tuna-os/tuna-desktop/issues/1981)).
+KDE's `x-kde-reply-*` hints are not read.
+
+An `org.gtk.Notifications` sender gives a button the `purpose`
+`im.reply-with-text`, as version 2 of the Notification portal names it. The
+button opens the same field; its `label` may be left out ("Reply" is shown).
+Any other purpose is a plain button. The banner offers one reply field: further
+reply buttons are not drawn. Sending an update with the same id replaces the
+notification, so unlike with `replaces_id` an open field closes and its text is
+lost. The text comes back last in the action's parameter array, in the
+portal's documented order, where a button without a `target` leaves it out:
+
+| Button's `action` | The app receives |
+|---|---|
+| `app.NAME` | `org.freedesktop.Application.ActivateAction(NAME, [target, text], platform_data)` |
+| Any other | `ActionInvoked(app_id, id, action, [target, platform_data, text], platform_data)`, a broadcast signal |
+
+A sandboxed app that sends through the portal does not get the field with a
+stock backend: xdg-desktop-portal removes `purpose` unless its backend reports
+version 2 of the interface, and xdg-desktop-portal-gnome 51 does not. That
+needs a downstream patch to the backend, which is not part of this repository.
+A direct `org.gtk.Notifications` caller needs no patch.
 
 ## Conversations
 

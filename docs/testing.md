@@ -430,7 +430,11 @@ a pointer click on its Reply button must reach the app as
 `app.reply("thread-7")` (G-GTK-NOTIFY-PORTAL). What
 xdg-desktop-portal-gnome 51 forwards, a button naming no `app.` action, must
 come back as `ActionInvoked`, and `RemoveNotification` must take a
-notification away (G-GTK-NOTIFY-INVOKED). An `app.` action whose app owns no
+notification away (G-GTK-NOTIFY-INVOKED). A button with the purpose
+`im.reply-with-text` must open the banner's reply field, and the text typed
+there must come back as `ActionInvoked` with the target, the platform data and
+the text (G-GTK-NOTIFY-REPLY, #1981); its client calls org.gtk.Notifications
+directly, not through the portal. An `app.` action whose app owns no
 bus name and has no `.service` activation fails with `ServiceUnknown` and
 must fall back to opening the app once without replaying arguments
 (G-GTK-NOTIFY-NO-OWNER-OPEN, #1855). Needs `bubblewrap` and `flatpak`.
