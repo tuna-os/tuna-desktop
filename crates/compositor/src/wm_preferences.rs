@@ -1672,7 +1672,7 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 27] = [
+        const CHANGES: [(&str, &str); 29] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_SELECTION_BORDER_SIZE, "14"),
             (KEY_SELECTION_BORDER_RADIUS, "0"),
