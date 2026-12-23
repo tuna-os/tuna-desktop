@@ -37,8 +37,9 @@ accelerating while the key is held, as `mousekeys-accel-time` describes. The
 paired comparison (`scripts/lib/vm_input_aids.py compare`) accepts exactly this
 difference, reported as `PASS (explained: …)`: GNOME's path must speed up over
 its first steps and then move 1 px or less for at least five steps, and every
-other step must match. Main run 51407449215 recorded both paths
-([P-A11Y-04](../parity/P-A11Y-04.md)).
+other step must match. Main run 51407449215 recorded both paths, with verdict
+FAIL under the earlier rule. No run has recorded the explained PASS yet, so
+[P-A11Y-04](../parity/P-A11Y-04.md) stays `partial` until one on main does.
 
 The retained real nested input proof gates are G-A11Y-STICKY,
 G-A11Y-SHORTCUTS, G-A11Y-SLOW, G-A11Y-BOUNCE, and G-A11Y-MOUSEKEYS.
