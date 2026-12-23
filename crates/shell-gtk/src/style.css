@@ -86,6 +86,11 @@ window.tuna-panel {
   margin: 0 6px;
 }
 
+/* The hover-click chooser's button is 60px wide in GNOME 51. */
+.tuna-panel menubutton.panel-button.dwell-click > button {
+  padding: 0 15px;
+}
+
 /* Status icons (.system-status-icon): 16px, 4px margins, 4px apart. */
 .tuna-panel .system-status-icon {
   margin: 0 4px;
@@ -1967,6 +1972,33 @@ popover.tuna-tray-menu .popup-sub-menu > button.popup-menu-item:last-child {
 }
 popover.tuna-tray-menu .popup-sub-menu .popup-separator-menu-item {
   margin-right: 2.5em;
+}
+
+/* The hover-click chooser (dwellClick.js, pointer_a11y.rs), measured on
+   GNOME 51 (tests/gnome-reference/pointer-a11y-reference.json): 206x37
+   rows with no gaps, 7px inside a 220px menu, as the tray menus above
+   without the ornament column. */
+popover.tuna-dwell-menu .popup-menu-content {
+  min-width: 206px;
+}
+popover.tuna-dwell-menu button.popup-menu-item {
+  min-height: 19px;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 12px;
+  background: none;
+  box-shadow: none;
+  color: #ffffff;
+  font-weight: normal;
+  outline: none;
+  transition: background-color 100ms;
+}
+popover.tuna-dwell-menu button.popup-menu-item:hover,
+popover.tuna-dwell-menu button.popup-menu-item:focus {
+  background-color: #535359;
+}
+popover.tuna-dwell-menu button.popup-menu-item:active {
+  background-color: #58585e;
 }
 
 /* GNOME 51's app menu (.app-menu, appMenu.js) in the shell's popup-menu

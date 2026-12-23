@@ -113,6 +113,11 @@ class Selection(unittest.TestCase):
             for run in (0, 4):
                 self.assertEqual(pr(path, run=run), ["desktop-proofs"], path)
 
+    def test_the_measured_pointer_a11y_reference_runs_what_reads_it(self):
+        # The distiller's tests, and G-A11Y-DWELL-CHOOSER's measured layout.
+        self.assertEqual(pr("tests/gnome-reference/pointer-a11y-reference.json"),
+                         ["desktop-proofs", "gtk-shell"])
+
     def test_shared_inputs_run_every_lane(self):
         for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml",
                      "third-party/smithay/src/lib.rs", "scripts/ci-prepare-artifacts",

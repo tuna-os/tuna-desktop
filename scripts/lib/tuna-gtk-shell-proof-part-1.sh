@@ -5663,6 +5663,11 @@ cstate '.input_aids.pointer.dwell_click and (.input_aids.pointer.dwell_gesture |
 dwell_button='[.[] | select(.showing and .name == "Dwell Click" and ((.bounds[2] // 0) > 0) and ((.bounds[3] // 0) > 0))][0].bounds | select(. != null)'
 a11y_settled "$ARTIFACTS/a11y-dwell-chooser-button.json" "$dwell_button" ||
     fail G-A11Y-DWELL-CHOOSER "window mode showed no Dwell Click button in the top bar"
+# GNOME 51's measured chooser. Sizes and pitch only: the output's size and
+# GTK's popover frame place it differently.
+dwell_gnome="$ROOT/tests/gnome-reference/pointer-a11y-reference.json"
+jq -e --slurpfile gnome "$dwell_gnome" "$dwell_button"' | (.[2] - $gnome[0].chooser.button.rect[2] | fabs) <= 1' "$ARTIFACTS/a11y-dwell-chooser-button.json" >/dev/null ||
+    fail G-A11Y-DWELL-CHOOSER "the Dwell Click button is not as wide as GNOME's: $(jq -c "$dwell_button" "$ARTIFACTS/a11y-dwell-chooser-button.json")"
 dwell_point="$(jq -r "$dwell_button | \"\\(.[0] + .[2] / 2 | floor) \\(.[1] + .[3] / 2 | floor)\"" "$ARTIFACTS/a11y-dwell-chooser-button.json")"
 xdotool mousemove --window "$WID" "${dwell_point% *}" "${dwell_point#* }" click 1
 dwell_popups='[.layers[] | select(.namespace == "tuna-panel") | .popups[]]'
@@ -5674,6 +5679,10 @@ dwell_rows='[.[] | select(.showing and (.role == "push button" or .role == "butt
 a11y_settled "$ARTIFACTS/a11y-dwell-chooser.json" "$dwell_rows | map(.bounds)" ||
     fail G-A11Y-DWELL-CHOOSER "the chooser does not show GNOME's four click types"
 scrot -o "$ARTIFACTS/a11y-dwell-chooser.png" >/dev/null
+# Each row's width, height and distance below the first, by name.
+dwell_layout='def layout: (map(.rect[1]) | min) as $top | map({key: .name, value: [.rect[2], .rect[3], .rect[1] - $top]}) | from_entries;'
+jq -e --slurpfile gnome "$dwell_gnome" "$dwell_layout $dwell_rows"' | (map({name, rect: .bounds}) | layout) as $rows | ($gnome[0].chooser.rows | map({name: .label, rect}) | layout) as $want | ($want | length) == 4 and all($want | to_entries[]; .key as $name | .value as $row | all(range(3); ($rows[$name][.] - $row[.] | fabs) <= 1))' "$ARTIFACTS/a11y-dwell-chooser.json" >/dev/null ||
+    fail G-A11Y-DWELL-CHOOSER "the chooser's rows are not GNOME's size and pitch: $(jq -c "$dwell_rows | map([.name, .bounds])" "$ARTIFACTS/a11y-dwell-chooser.json")"
 dwell_popup="$(jq -c "${dwell_popups}[0].rect" "$CSTATE")"
 dwell_point="$(jq -er --argjson popup "$dwell_popup" "$dwell_rows"' | (map(.bounds[1]) | min) as $top | (map(.bounds[1] + .bounds[3]) | max) as $bottom | (.[] | select(.name == "Secondary Click") | .bounds) as $row | "\($popup[0] + $popup[2] / 2 | floor) \($popup[1] + $popup[3] / 2 + $row[1] + $row[3] / 2 - ($top + $bottom) / 2 | floor)"' "$ARTIFACTS/a11y-dwell-chooser.json")" ||
     fail G-A11Y-DWELL-CHOOSER "the Secondary Click row has no place on screen"
