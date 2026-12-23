@@ -5704,11 +5704,15 @@ impl WindowManager {
         };
         touch.scroll_x = Some(pos.x);
         self.strip_touch = Some(touch);
-        // The gesture counts touchpad units; undo its scale so the view
-        // stays under the finger.
-        let work_w = f64::from(self.strip_work_area(state).size.w.max(1));
-        let units = crate::strip_swipe::VIEW_GESTURE_WORKING_AREA_MOVEMENT / work_w;
+        let units = self.strip_touch_units(state);
         self.strip_swipe_update(state, (last_x - pos.x) * units, time);
+    }
+
+    /// The touchpad units a strip swipe counts per logical pixel of a
+    /// finger's travel, so that the view stays under the finger.
+    pub fn strip_touch_units(&self, state: &State) -> f64 {
+        let work_w = f64::from(self.strip_work_area(state).size.w.max(1));
+        crate::strip_swipe::VIEW_GESTURE_WORKING_AREA_MOVEMENT / work_w
     }
 
     /// Start moving `id` with the pointer (header-bar drag or Super+drag).
@@ -7750,6 +7754,13 @@ impl WindowManager {
     /// Whether a touch at `pos` would reach a client surface.
     pub fn touch_lands_on_client(&self, state: &State, pos: Point<f64, Logical>) -> bool {
         self.touch_target(state, pos).is_some()
+    }
+
+    /// Whether a touch at `pos` would reach a top bar: not one of its
+    /// menus, nor where the bar is hidden or a fullscreen window covers it.
+    pub fn touch_lands_on_top_bar(&self, state: &State, pos: Point<f64, Logical>) -> bool {
+        self.touch_target(state, pos)
+            .is_some_and(|(surface, _)| crate::layer::is_top_bar_surface(state, &surface))
     }
 
     /// The seat's touch state for the compositor state file.
