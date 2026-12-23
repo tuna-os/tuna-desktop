@@ -181,7 +181,7 @@ impl WindowManager {
     /// `meta_window_x11_client_message`).
     #[cfg(feature = "xwayland")]
     pub(super) fn x11_demands_attention_request(&mut self, xid: u32, demands: bool) {
-        let Some(id) = self.x11_index.get(&xid).copied() else {
+        let Some(id) = self.x11.id_of(xid) else {
             return;
         };
         if demands {
@@ -201,7 +201,7 @@ impl WindowManager {
     /// the same process, and demands attention otherwise.
     #[cfg(feature = "xwayland")]
     pub(super) fn x11_activate_request(&mut self, state: &mut State, xid: u32, source: u32) {
-        let Some(id) = self.x11_index.get(&xid).copied() else {
+        let Some(id) = self.x11.id_of(xid) else {
             return;
         };
         if self.x11_may_activate(id, source) {
