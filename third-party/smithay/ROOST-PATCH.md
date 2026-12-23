@@ -100,8 +100,11 @@ keeps them; clients receive the new keymap with those modifiers. The
 additive XkbContext::set_modifier_locked locks or unlocks one named modifier
 (Num Lock at startup), keeping the others and the layout, and reports the
 change through with_xkb_state's usual modifier and LED notification. The
-existing set_xkb_config is unchanged. The isolated diff is retained in
-KEYMAP-STATE-API-PATCH.diff; the pinned version stays 0.7.0.
+additive Xkb::locked_layout reads the locked layout beside active_layout's
+effective one, so the compositor can report an XKB group toggle but not a
+group that is only held. The existing set_xkb_config is unchanged. The
+isolated diff is retained in KEYMAP-STATE-API-PATCH.diff; the pinned version
+stays 0.7.0.
 
 Issues #503 and #782 additionally change src/backend/renderer/gles/mod.rs
 and texture.rs so that a GLES frame creates one texture read fence instead of
@@ -1110,7 +1113,7 @@ Roost's shell; "tuna-specific" means keep it local.
 | INPUT-METHOD-REPEAT-API-PATCH | upstream candidate | Key repeat through the input-method grab; general. |
 | INSTANCED-TRIANGLES-PATCH | upstream candidate | Renderer performance change with no Roost dependency. |
 | KEYBOARD-DELIVERY-OBSERVER-PATCH | tuna-specific | Observer hook shaped around Roost's input pipeline. |
-| KEYMAP-STATE-API-PATCH | upstream candidate | `XkbContext::set_modifier_locked` and `KeyboardHandle::set_xkb_config_keeping_locks` are general keyboard APIs. |
+| KEYMAP-STATE-API-PATCH | upstream candidate | `XkbContext::set_modifier_locked`, `KeyboardHandle::set_xkb_config_keeping_locks` and `Xkb::locked_layout` are general keyboard APIs. |
 | LOCK-SURFACE-UNMAP-PATCH | upstream candidate | Session-lock surface unmap handling fix. |
 | MIPMAP-MINIFY-PATCH | tuna-specific | Rendering-quality choice tuned for Roost's scene (diff holds only the `6a70ab144` LOD-bias delta over `47dce90bf`). |
 | NATIVE-HDR-API-PATCH | upstream candidate | Connector HDR transactions; large, would need discussion first. |

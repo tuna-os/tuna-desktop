@@ -46,7 +46,9 @@ the compositor's state document:
   D-SWIPE-RTL       in a Hebrew session fingers moving right hold the strip,
                     drawn shifted right, and switch to the next workspace; the
                     overview's cards and thumbnails run right to left and
-                    follow a held swipe right (P-IN-02, #593)
+                    follow a held swipe right; three fingers up reach the app
+                    grid, whose row of workspace cards runs right to left
+                    (P-IN-02, #593)
   D-SCALE-MIXED     monitors.xml gives A a fractional scale and B scale 2; a
                     GTK window dragged to span both gets B's scale when it
                     overlaps B most and A's when it overlaps A most, over
@@ -1062,6 +1064,17 @@ def run(args):
         hold_swipe("overview held right to left",
                    lambda s: dual.check_overview_swipe_right_to_left(s, home, rest_x), dx=15)
         swipe_rest("half swipe in the right-to-left overview went back", home, 1)
+        # The app grid's row of workspace cards mirrors too.
+        send("pad swipe 3 0 -25 300")
+        wait_state("app grid row right to left", lambda s: dual.check_app_grid_right_to_left(s, home, 4))
+        send("pad swipe 3 0 25 250")
+        wait_state("right-to-left app grid went back to the window picker",
+                   lambda s: [] if not s.get("touchpad_swipe", {}).get("active")
+                   and s.get("overview_open") is True and s.get("overview_state") == 1
+                   and s.get("overview_app_grid") is False and s.get("active_workspace") == home
+                   else [f"overview_open {s.get('overview_open')}, overview_state {s.get('overview_state')}, "
+                         f"overview_app_grid {s.get('overview_app_grid')}, workspace {s.get('active_workspace')}, "
+                         f"swipe {s.get('touchpad_swipe')}"])
         send("pad unplug")
         close_clients()
         stop_session()
@@ -1071,7 +1084,9 @@ def run(args):
         record("D-SWIPE-RTL", True,
                f"in a {RTL_LOCALE} session three fingers right held {A}'s window shifted right by the swipe's share "
                f"of {widths[A]} + {dual.SLIDE_SPACING} px and switched to the next workspace, fingers left came back; "
-               f"the overview's cards and four thumbnails ran right to left and followed a held swipe right")
+               f"the overview's cards and four thumbnails ran right to left and followed a held swipe right; three "
+               f"fingers up reached the app grid, whose row of four workspace cards ran right to left, "
+               f"and down came back")
 
         # D-SCALE-MIXED: a fractional and an integer output side by side.
         gate[0] = "D-SCALE-MIXED"

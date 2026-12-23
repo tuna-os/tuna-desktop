@@ -61,6 +61,12 @@
     <value nick="mosaic" value="1"/>
     <value nick="scrolling" value="2"/>
   </enum>
+  <enum id="org.tuna.shell.TourOffer">
+    <value nick="not-offered" value="0"/>
+    <value nick="offered" value="1"/>
+    <value nick="tour" value="2"/>
+    <value nick="skip" value="3"/>
+  </enum>
   <enum id="org.tuna.shell.MosaicOverflow">
     <value nick="transient" value="0"/>
     <value nick="new-workspace" value="1"/>
@@ -145,6 +151,24 @@
         The layout pressing the Quick Settings "Window Layout" tile
         switches to from "windowed". The shell writes it; set layout-mode
         instead.
+      </description>
+    </key>
+    <key name="scrolling-tour-offer" enum="org.tuna.shell.TourOffer">
+      <default>'not-offered'</default>
+      <summary>Whether the Scrolling tour was offered</summary>
+      <description>
+        The tour of the Scrolling layout is offered once. "offered" is an
+        offer without an answer; "tour" and "skip" are the answers. The
+        shell writes it. Nothing offers the tour yet (#2015).
+      </description>
+    </key>
+    <key name="mosaic-tour-offer" enum="org.tuna.shell.TourOffer">
+      <default>'not-offered'</default>
+      <summary>Whether the Mosaic tour was offered</summary>
+      <description>
+        The tour of the Mosaic layout is offered once. "offered" is an
+        offer without an answer; "tour" and "skip" are the answers. The
+        shell writes it. Nothing offers the tour yet (#2015).
       </description>
     </key>
     <key name="corner-tiling" type="b">
@@ -332,6 +356,50 @@
         new column would open, or part of the column it would join.
       </description>
     </key>
+    <key name="edge-preview-enable" type="b">
+      <default>true</default>
+      <summary>Preview off-screen columns at the screen edges</summary>
+      <description>
+        In the scrolling layout, the pointer at a screen edge shows a
+        small preview of the column fully off screen there, as PaperWM's
+        does. Off shows none, and neither a click nor waiting at the edge
+        activates anything.
+      </description>
+    </key>
+    <key name="edge-preview-scale" type="d">
+      <range min="0.05" max="0.5"/>
+      <default>0.15</default>
+      <summary>Size of the edge previews</summary>
+      <description>
+        As a fraction of the previewed window's size.
+      </description>
+    </key>
+    <key name="edge-preview-click-enable" type="b">
+      <default>true</default>
+      <summary>Activate an edge preview by clicking it</summary>
+      <description>
+        A click or tap on the preview focuses its column and scrolls it
+        into view. Off, the preview takes no input: what is beneath it
+        gets the click.
+      </description>
+    </key>
+    <key name="edge-preview-timeout-enable" type="b">
+      <default>false</default>
+      <summary>Activate an edge preview by waiting at the edge</summary>
+      <description>
+        Keeping the pointer at the screen edge for edge-preview-timeout
+        activates the preview as a click does, once until the pointer
+        leaves the edge.
+      </description>
+    </key>
+    <key name="edge-preview-timeout" type="i">
+      <range min="0" max="10000"/>
+      <default>800</default>
+      <summary>Wait at the edge before activating, in milliseconds</summary>
+      <description>
+        Used while edge-preview-timeout-enable is on.
+      </description>
+    </key>
     <key name="keep-named-workspaces" type="b">
       <default>false</default>
       <summary>Keep named workspaces in the scrolling layout</summary>
@@ -351,6 +419,20 @@
         The width a column opens with in the scrolling layout. 0 lets the
         window choose its own initial width, at most the work area's.
         Columns already open keep their widths when this changes.
+      </description>
+    </key>
+    <key name="window-rules" type="aa{sv}">
+      <default>[]</default>
+      <summary>How the windows of chosen apps open</summary>
+      <description>
+        A list of rules, as niri's window-rule and PaperWM's winprops. A
+        rule names the windows it is for with "app-id", "title" or both,
+        and sets "default-column-width" for their new columns, written as
+        in the key of that name. A name is matched exactly, or as a
+        regular expression when put between slashes. The last matching
+        rule wins; a rule that is not valid is skipped. Columns already
+        open keep their widths when this changes. For example:
+        [{'app-id': &lt;'org.gnome.Nautilus'&gt;, 'default-column-width': &lt;0.33&gt;}]
       </description>
     </key>
     <key name="focus-follows-mouse-max-scroll" type="d">
@@ -456,7 +538,9 @@
       <description>
         "off", "easing" or "spring", optionally followed by niri's
         parameters: "easing duration-ms=250 curve=ease-out-cubic" (or
-        linear, ease-out-quad, ease-out-expo), or "spring
+        linear, ease-out-quad, ease-out-expo, or a CSS curve such as
+        cubic-bezier(0.25,0.1,0.25,1), without spaces: x1,y1,x2,y2 with
+        x from 0 to 1 and y from -10 to 10), or "spring
         damping-ratio=1.0 stiffness=1000 epsilon=0.0001". The default is
         GNOME's slide; "spring" is niri's. A swipe follows the fingers
         and settles as in GNOME whatever this says. An invalid value
@@ -504,6 +588,18 @@
       <description>
         Written as in window-open-animation; "off" removes the window at
         once.
+      </description>
+    </key>
+    <key name="drift-speed" type="i">
+      <range min="0" max="20"/>
+      <default>2</default>
+      <summary>Speed of a held drift key, in pixels per millisecond</summary>
+      <description>
+        PaperWM's drift-speed. The drift-left and drift-right shortcuts
+        slide the scrolling layout's view by an eighth of the work area.
+        Held for longer than that step takes at this speed, they go on
+        sliding it until they are released or the strip ends. 0 leaves the
+        step alone, as do Reduced Motion and disabled animations.
       </description>
     </key>
   </schema>
@@ -750,6 +846,79 @@
     <key name="close-window" type="as">
       <default>['&lt;Super&gt;BackSpace']</default>
       <summary>Close the focused window</summary>
+    </key>
+    <!-- niri's and PaperWM's further actions, without a chord. -->
+    <key name="focus-window-or-workspace-up" type="as">
+      <default>[]</default>
+      <summary>Focus the window above, or the previous workspace</summary>
+    </key>
+    <key name="focus-window-or-workspace-down" type="as">
+      <default>[]</default>
+      <summary>Focus the window below, or the next workspace</summary>
+    </key>
+    <key name="swap-window-left" type="as">
+      <default>[]</default>
+      <summary>Swap the window with the one in the column on the left</summary>
+    </key>
+    <key name="swap-window-right" type="as">
+      <default>[]</default>
+      <summary>Swap the window with the one in the column on the right</summary>
+    </key>
+    <key name="focus-column-left-or-last" type="as">
+      <default>[]</default>
+      <summary>Focus the column on the left, or the last one</summary>
+    </key>
+    <key name="focus-column-right-or-first" type="as">
+      <default>[]</default>
+      <summary>Focus the column on the right, or the first one</summary>
+    </key>
+    <key name="focus-window-up-or-bottom" type="as">
+      <default>[]</default>
+      <summary>Focus the window above, or the column's bottom one</summary>
+    </key>
+    <key name="focus-window-down-or-top" type="as">
+      <default>[]</default>
+      <summary>Focus the window below, or the column's top one</summary>
+    </key>
+    <key name="focus-column-second" type="as">
+      <default>[]</default>
+      <summary>Focus the second column</summary>
+    </key>
+    <key name="focus-column-third" type="as">
+      <default>[]</default>
+      <summary>Focus the third column</summary>
+    </key>
+    <key name="focus-column-fourth" type="as">
+      <default>[]</default>
+      <summary>Focus the fourth column</summary>
+    </key>
+    <key name="focus-column-fifth" type="as">
+      <default>[]</default>
+      <summary>Focus the fifth column</summary>
+    </key>
+    <key name="focus-column-sixth" type="as">
+      <default>[]</default>
+      <summary>Focus the sixth column</summary>
+    </key>
+    <key name="focus-column-seventh" type="as">
+      <default>[]</default>
+      <summary>Focus the seventh column</summary>
+    </key>
+    <key name="focus-column-eighth" type="as">
+      <default>[]</default>
+      <summary>Focus the eighth column</summary>
+    </key>
+    <key name="focus-column-ninth" type="as">
+      <default>[]</default>
+      <summary>Focus the ninth column</summary>
+    </key>
+    <key name="focus-column-tenth" type="as">
+      <default>[]</default>
+      <summary>Focus the tenth column</summary>
+    </key>
+    <key name="focus-column-eleventh" type="as">
+      <default>[]</default>
+      <summary>Focus the eleventh column</summary>
     </key>
   </schema>
   <!-- The keys org.tuna.shell.wm layout-mode replaced, at their old
@@ -1381,8 +1550,8 @@
       <default>'cycle-windows'</default>
       <summary>Action on clicking a running app</summary>
       <description>
-        Dash to Dock's actions. Tuna has no window-preview menu: the
-        previews actions cycle the app's windows instead, and the app
+        Dash to Dock's actions. The previews actions open a menu of
+        the app's windows with live previews, and the app
         spread opens the overview.
       </description>
     </key>

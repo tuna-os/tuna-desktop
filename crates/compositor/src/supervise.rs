@@ -517,6 +517,8 @@ impl ShellDriver {
             // rather than inherit an outer session's explicit address.
             command.env_remove("IBUS_ADDRESS");
             command.env("TUNA_CONTROL_SOCKET", control_socket);
+            // Only this session's broker, never an outer session's.
+            command.env_remove(crate::extension_broker::RECONNECT_SOCKET_ENV);
             command.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
             if restarted {
                 command.env(SHELL_RESTARTED_ENV, "1");
@@ -909,6 +911,41 @@ mod tests {
             run_to_exit(&mut clean, t);
         }
         assert!(!clean.safe_mode());
+    }
+
+    /// A compositor started inside another session must not hand its shell
+    /// that session's extension broker (#1902).
+    #[test]
+    fn shell_never_inherits_an_outer_extension_broker_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("shell");
+        let log = dir.path().join("log");
+        let name = "TUNA_EXTENSION_BROKER_SOCKET";
+        let script = format!(
+            "#!/bin/sh\necho \"${{{name}:-none}}\" >>{}\n",
+            log.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let mut driver = ShellDriver::new(
+            RestartPolicy::new(5, 10, 10),
+            bin,
+            "tuna-test.sock".to_owned(),
+            dir.path().join("control.sock"),
+        );
+        // SAFETY: no other test reads or writes this variable.
+        unsafe { std::env::set_var(name, "/outer/shell.sock") };
+        assert_eq!(driver.poll(0), ShellStatus::Running);
+        run_to_exit(&mut driver, 0);
+        driver.set_env(name, "/own/shell.sock");
+        assert_eq!(driver.poll(100), ShellStatus::Running);
+        run_to_exit(&mut driver, 100);
+        unsafe { std::env::remove_var(name) };
+        assert_eq!(
+            std::fs::read_to_string(log).unwrap(),
+            "none\n/own/shell.sock\n"
+        );
     }
 
     #[test]

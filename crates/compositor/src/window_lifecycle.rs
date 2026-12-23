@@ -1612,6 +1612,36 @@ mod tests {
         }
     }
     #[test]
+    fn strip_window_animation_cubic_bezier_keeps_opacity_and_scale_in_range() {
+        let p = policy(MotionLevel::Full);
+        let curve = Curve::CubicBezier {
+            x1: 0.3,
+            y1: -10.0,
+            x2: 0.7,
+            y2: 10.0,
+        };
+        let timing = Timing::new(
+            Some(Animation::Easing {
+                seconds: 0.2,
+                curve,
+            }),
+            0.25,
+        );
+        let normal = Rectangle::new((100, 100).into(), (800, 600).into());
+        let mut largest = 0.0_f64;
+        for at in 0..=200 {
+            for (kind, effect) in KINDS.into_iter().flat_map(|k| EFFECTS.map(|e| (k, e))) {
+                let f = timing.frame(kind, effect, ms(at), p);
+                assert!((0.0..=1.0).contains(&f.alpha), "{at} {f:?}");
+                assert!(f.scale.0 >= 0.0 && f.scale.1 >= 0.0, "{at} {f:?}");
+                let drawn = rect(normal, f).size;
+                assert!(drawn.w >= 0.0 && drawn.h >= 0.0, "{at} {drawn:?}");
+                largest = largest.max(f.scale.0);
+            }
+        }
+        assert!(largest > 1.5, "no overshoot: {largest}");
+    }
+    #[test]
     fn strip_window_animation_overshoot_keeps_opacity_and_scale_in_range() {
         let (p, timing) = (policy(MotionLevel::Full), spring(0.1));
         let mut largest = 0.0_f64;

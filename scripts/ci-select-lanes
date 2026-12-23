@@ -154,6 +154,14 @@ VM_REFERENCES = [
     {"profile": "gnome-reference", "session": "gnome", "artifact": "native-gnome51-reference"},
     {"profile": "tuna-reference", "session": "tuna", "artifact": "native-tuna-reference"},
 ]
+# The FlatPark builds of Letters, Tables and Decks in the overview's search
+# (#1756). Report-only: the leg downloads from FlatPark and Flathub, ci.yml
+# lets it fail without failing marlin-vm, and the ledger does not read it.
+# Schedule and dispatch only, so no pull request, merge group or push waits
+# for it.
+VM_REPORT_ONLY = [
+    {"profile": "suite-search", "artifact": "marlin-vm-suite-search"},
+]
 
 # Code (still CORE plus the rotation) whose only end-to-end proof is one
 # lane, which it therefore always runs. The nested backend has one fixed
@@ -164,13 +172,15 @@ CODE_OWNED = [
     # Scroll-mode layout and client DnD's Wayland integration tests emit
     # ledger assertions in the desktop-proofs lane.
     ("crates/compositor/src/windows.rs", ["desktop-proofs"]),
-    # G-SCROLL-EDGE-PREVIEW (#2011).
+    # G-SCROLL-EDGE-PREVIEW, G-SCROLL-EDGE-DWELL (#2011).
     ("crates/compositor/src/windows/edge_preview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/wm_preferences.rs", ["desktop-proofs"]),
     # G-SCROLL-ANIMATIONS (#2025): scroll mode's animation settings.
     ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
     ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
+    # G-SCROLL-WINDOW-RULES (#2007): per-app column widths.
+    ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
     ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
@@ -189,16 +199,21 @@ CODE_OWNED = [
     # (scripts/tuna-dock-monitors-proof).
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
     ("crates/shell-gtk/src/dock.rs", ["hotplug", "gtk-shell"]),
+    # Its window-preview menu (G-DOCK-PREVIEWS).
+    ("crates/shell-gtk/src/dock_previews.rs", ["gtk-shell"]),
     ("crates/compositor/src/drm/*", ["hotplug"]),
     # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
     # back from a kernel.
     ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
     # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
     ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
-    # libinput events as owned records (#1931), the touch mapping and the
-    # tablets: only drm-smoke's uinput devices (D-INPUT-AT-STARTUP, D-TOUCH*,
-    # D-TOUCHPAD-*, D-HOT-CORNER, D-TABLET) go through them.
+    # libinput events as owned records and device settings and keyboard LEDs
+    # as commands (#1931), the touch mapping and the tablets: only drm-smoke's
+    # uinput devices (D-INPUT-AT-STARTUP, D-POINTER-SETTINGS, D-KEYBOARD-LEDS,
+    # D-TOUCH*, D-TOUCHPAD-*, D-HOT-CORNER, D-TABLET) go through them.
     ("crates/compositor/src/drm/input_event.rs", ["drm-smoke"]),
+    ("crates/compositor/src/drm/devices.rs", ["drm-smoke"]),
+    ("crates/compositor/src/drm/libinput.rs", ["drm-smoke"]),
     ("crates/compositor/src/drm/input_drain.rs", ["drm-smoke"]),
     ("crates/compositor/src/drm/touch.rs", ["drm-smoke"]),
     ("crates/compositor/src/drm/tablet.rs", ["drm-smoke"]),
@@ -273,6 +288,9 @@ CODE_OWNED = [
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
+    # A closed panel menu leaves no shell frame active on AT-SPI:
+    # G-ORCA-SPEECH-PANEL-INACTIVE runs only in orca-speech.
+    ("crates/compositor/src/popup_focus.rs", ["orca-speech"]),
     # Explicit sync on a timeline-capable virgl render node (V-SYNCOBJ):
     # proven only by marlin-vm's explicit-sync leg.
     ("crates/compositor/src/explicit_sync.rs", ["marlin-vm"]),
@@ -337,6 +355,9 @@ OWNED = [
     # its gate, G-EXTENSION-BROKER.
     ("crates/extension/src/bin/broker.rs", ["gtk-shell"]),
     ("crates/extension/src/broker_process.rs", ["gtk-shell"]),
+    # Its opt-in wiring into the session: G-EXTENSION-BROKER-SHELL.
+    ("crates/compositor/src/extension_broker.rs", ["gtk-shell"]),
+    ("crates/shell-gtk/src/extensions/remote.rs", ["gtk-shell"]),
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     # What read-system-status tells extensions: G-SYSTEM-STATUS.
     ("crates/extension/src/system_status.rs", ["gtk-shell"]),
@@ -374,6 +395,8 @@ OWNED = [
     # What it measured: G-A11Y-DWELL-CHOOSER compares the chooser with it.
     ("tests/gnome-reference/pointer-a11y-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
+    # What it measured: G-CLOSE-DIALOG compares the dialog's sizes with it.
+    ("tests/gnome-reference/close-dialog-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
     # Tuna Desktop's side of the pair: no lane runs the capture itself; the
     # same tests run its close-dialog helpers.
@@ -392,6 +415,11 @@ OWNED = [
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: the keyring prompter gates (#1188), their client and
+    # its secret exchange.
+    ("scripts/lib/tuna-keyring-prompter-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-keyring-prompter-probe.py", ["gtk-shell"]),
+    ("scripts/lib/keyring_sx_aes.py", ["gtk-shell"]),
     # Sourced by it: the clipboard history gates (#1556) and their client.
     ("scripts/lib/tuna-clipboard-history-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-clipboard-client.py", ["gtk-shell"]),
@@ -550,6 +578,9 @@ OWNED = [
     ("scripts/lib/tuna-color-filter-check.py", ["gtk-shell"]),
     # Sourced by it: the --shake-only slice (G-SHAKE-*).
     ("scripts/lib/tuna-shake-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: the --extension-broker-only slice
+    # (G-EXTENSION-BROKER-SHELL).
+    ("scripts/lib/tuna-extension-broker-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the --airplane-kbd-only slice (G-QS-AIRPLANE,
     # G-QS-KBD-BACKLIGHT, P-PN-05) and its gsd-rfkill/gsd-power stand-in.
     ("scripts/lib/tuna-airplane-kbd-proof.sh", ["gtk-shell", "journey"]),
@@ -590,11 +621,17 @@ OWNED = [
     # The cloud drive library (#1977): its contract test records
     # G-CLOUDDRIVE-* there, and nothing installs it.
     ("crates/clouddrive/*", ["desktop-proofs"]),
+    # The attended-help invitation library (#1825): its contract test records
+    # G-ASSIST-* there, and nothing installs it.
+    ("crates/assist/*", ["desktop-proofs"]),
     # The Accounts portal (#1548): arch-package starts it from its packaged
     # activation file, and desktop-proofs calls it as a sandboxed app
-    # (G-ACCOUNTS-*).
+    # (G-ACCOUNTS-*) and as an installed Flatpak (G-ACCOUNTS-FLATPAK-*, #2457).
     ("crates/portal-accounts/*", ["arch-package", "desktop-proofs"]),
     ("scripts/tuna-accounts-portal-proof", ["desktop-proofs"]),
+    ("scripts/tuna-accounts-flatpak-proof", ["desktop-proofs"]),
+    # The pinned Playwright whose Chromium that proof opens.
+    ("scripts/lib/playwright-requirements.txt", ["desktop-proofs"]),
     ("share/dbus-1/services/org.tunaos.portal.Accounts.service", ["arch-package"]),
     ("share/systemd/user/tuna-portal-accounts.service", ["arch-package"]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),
@@ -732,6 +769,7 @@ OWNED = [
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_search_gates.py", ["marlin-vm"]),
+    ("scripts/lib/vm_suite_search.py", ["marlin-vm"]),
     ("scripts/lib/vm_lockdown_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_input_aids.py", ["marlin-vm"]),
     # The nested AT-SPI goldens are also V-A11Y-TREE's baseline on the installed image.
@@ -1030,6 +1068,8 @@ def vm_matrix(event):
     legs = list(VM_PRIMARY)
     if event != "pull_request":
         legs += VM_REFERENCES
+    if event in ("schedule", "workflow_dispatch"):
+        legs += VM_REPORT_ONLY
     return {"include": legs}
 
 

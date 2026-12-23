@@ -4,11 +4,27 @@
 
 **Status:** partial
 
-**Owner:** The binary is a prototype and is not wired into `tuna-shell-gtk` or session supervision yet; owner: project ([ADR 0014](../adr/0014-extension-broker-process.md))
+**Owner:** An opt-in prototype (`TUNA_EXTENSION_BROKER=1`), off by default; it does not support restarting one extension, development extensions or fault reasons yet; owner: project ([ADR 0014](../adr/0014-extension-broker-process.md))
 
 **Tests:**
 
 - proof:G-EXTENSION-BROKER
+- proof:G-EXTENSION-BROKER-SHELL
+- cargo:extension_broker_is_off_without_the_switch_and_for_the_greeter
+- cargo:extension_broker_gets_a_private_directory_named_after_the_display
+- cargo:extension_broker_refuses_a_directory_that_is_not_private
+- cargo:extension_broker_resolves_beside_the_compositor_then_on_path
+- cargo:a_broker_does_not_outlive_a_killed_owner
+- cargo:a_broker_whose_owner_is_already_gone_exits
+- cargo:a_crashed_extension_broker_says_when_it_restarts
+- cargo:shell_never_inherits_an_outer_extension_broker_socket
+- cargo:remote_draws_only_what_changed
+- cargo:remote_grace_makes_contributions_insensitive_until_the_snapshot
+- cargo:remote_draws_nothing_once_the_budget_is_spent
+- cargo:remote_leaves_out_quarantined_extensions
+- cargo:remote_never_draws_a_quarantined_extensions_last_data
+- cargo:remote_sends_revocations_before_extensions_on_each_connection
+- cargo:follow_broker_takes_states_from_the_link
 - cargo:broker_keeps_extension_pid_across_shell_reconnect
 - cargo:broker_restarts_an_extension_that_never_sends_hello
 - cargo:broker_delivers_notifications_and_routes_their_actions
@@ -43,5 +59,6 @@ after a shell restart it accepts a new connection on the `TUNA_EXTENSION_BROKER_
 it launches nothing until the shell has sent the revoked capabilities;
 the shell then sends the whole set of enabled extensions, and changes to it leave unchanged extensions running, as does a listed manifest that cannot be read, and a connected shell is told to drop an extension left out;
 the socket must be in a real 0700 directory owned by the user or the broker exits;
-`BrokerProcess` restarts a crashed broker three times in 60 s, then leaves it off, and the shell's view of the link then shows the extensions unavailable; no session starts it yet;
+`BrokerProcess` restarts a crashed broker three times in 60 s, then leaves it off, and the shell's view of the link then shows the extensions unavailable;
+with `TUNA_EXTENSION_BROKER=1` the compositor runs the broker beside the shell, and G-EXTENSION-BROKER-SHELL kills the real shell: the broker and extension PIDs stay, the restarted shell draws the contribution as it was and a press reaches the same process;
 the GTK shell lane proves reconnect stability, extension-set changes, the private socket directory, revoked capabilities, Hello-timeout containment, notification/action routing, broker crash supervision and the resource-scope request on every launch (the request only: `drm-smoke` proves the enforced memory limit, D-EXTENSION-MEMORY in P-EX-13)

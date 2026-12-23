@@ -46,11 +46,11 @@ pub use layer_namespaces::{
     CTRL_ALT_TAB_NAMESPACE, DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE,
     DOCK_NAMESPACE, END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE,
     GTK_PANEL_NAMESPACE, IBUS_CANDIDATES_NAMESPACE, INITIAL_SETUP_PANEL_NAMESPACE,
-    KBD_A11Y_NAMESPACE, MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE,
-    OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
-    POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE,
-    SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE,
-    WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    KBD_A11Y_NAMESPACE, KEYRING_PROMPT_NAMESPACE, MOUNT_OPERATION_NAMESPACE,
+    NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE,
+    PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE,
+    SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
+    SWITCHER_THUMBNAILS_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
 /// Panel height in pixels (compositor ↔ shell contract).
@@ -406,9 +406,17 @@ impl ProtocolVersion {
     /// `0.94` appends compositor-to-shell `StripView`: where scroll mode's
     /// view is in the active workspace's strip, for the top bar's position
     /// bar (#2010). Positional postcard peers must ship together.
+    /// `0.95` appends `CommandKind::SetParentalLock`: the parental session
+    /// limit is reached, so the compositor refuses to unlock (#1637).
+    /// Positional postcard peers must ship together.
+    /// `0.96` appends `CommandKind::SetInputSource` and
+    /// `Message::InputSourceChanged`: the keyboard layout by index, both
+    /// ways, so the shell and the compositor cannot drift apart (#346).
+    /// `SwitchInputSource` keeps its bytes, for the greeter.
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 94,
+        minor: 96,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -857,6 +865,17 @@ pub enum CommandKind {
     /// displays off, as niri's action does, until the next input. Denied
     /// while locked.
     PowerOffMonitors,
+    /// Since 0.95: whether the parental session limit is reached (#1637).
+    /// While `locked`, the compositor refuses to unlock the session, after
+    /// a successful authentication and on logind's `Unlock` alike. It
+    /// neither locks nor unlocks by itself, and outlives the shell that
+    /// sent it: only an explicit `locked: false` clears it.
+    SetParentalLock { locked: bool },
+    /// Since 0.96: make the keyboard layout at `index` of the keymap (the
+    /// XKB `sources` in settings order) the locked one, whichever is active
+    /// now (#346). An index outside the keymap changes nothing. Tokenless,
+    /// like `SwitchInputSource`.
+    SetInputSource { index: u32 },
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -2282,6 +2301,13 @@ pub enum Message {
     /// view is one message, not one per frame. Sent on change and in each
     /// handshake while set, only to peers advertising minor >= 94.
     StripView { view: Option<StripView> },
+    /// Since 0.96: the seat keymap's locked layout became `index` without
+    /// the shell asking: an XKB group toggle such as `grp:caps_toggle`
+    /// (#346). Never sent for the shell's own commands, a keymap reload or
+    /// a momentary group switch; only to peers advertising minor >= 96.
+    /// One read before the result of a later `SetInputSource` is overtaken
+    /// by that command.
+    InputSourceChanged { index: u32 },
 }
 
 /// [`StripView`] positions are fractions of the strip times this.
@@ -3863,6 +3889,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 ));
             }
         }
+        Message::InputSourceChanged { .. } => {}
     }
     Ok(())
 }
@@ -4165,11 +4192,31 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_94() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 94));
-        // A 0.93 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 93).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 95).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_96() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 96));
+        // A 0.95 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 95).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
+    }
+
+    #[test]
+    fn input_source_by_index_is_appended_and_round_trips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 512];
+        // 0.96 sits after 0.95's command and 0.94's message.
+        let parental = CommandKind::SetParentalLock { locked: true };
+        let last = tag(postcard::to_slice(&parental, &mut buffer).unwrap());
+        let set = CommandKind::SetInputSource { index: 2 };
+        let bytes = postcard::to_slice(&set, &mut buffer).unwrap();
+        assert_eq!(bytes, [last + 1, 2]);
+        let strip = Message::StripView { view: None };
+        let last = tag(postcard::to_slice(&strip, &mut buffer).unwrap());
+        let changed = Message::InputSourceChanged { index: 1 };
+        let bytes = postcard::to_slice(&changed, &mut buffer).unwrap();
+        assert_eq!(bytes, [last + 1, 1]);
+        for message in [changed, Message::Command { id: 7, kind: set }] {
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
     }
 
     #[test]
@@ -6951,6 +6998,17 @@ mod blur_effects_wire_tests {
         assert_eq!(tag(&off), lock + 3);
         let message = Message::Command { id: 8, kind: off };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+
+        // 0.95 appends the parental lock (#1637).
+        for locked in [true, false] {
+            let parental = CommandKind::SetParentalLock { locked };
+            assert_eq!(tag(&parental), lock + 4);
+            let message = Message::Command {
+                id: 9,
+                kind: parental,
+            };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
 
         // The older commands carry everything but the refraction.
         let plain = BlurEffects {

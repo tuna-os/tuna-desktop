@@ -112,6 +112,13 @@ pub enum Action {
     Workspace(Target),
     /// Move the focused window there and follow it.
     MoveToWorkspace(Target),
+    /// `switch-to-workspace-up`/`down`: [`Action::Workspace`] in scroll
+    /// mode, which stacks the workspaces (#2004), and [`Action::Swallow`]
+    /// in the other layouts, as in GNOME's one row
+    /// (windowManager.js:1854-1861). See [`resolve_layout_actions`].
+    WorkspaceInColumn(Target),
+    /// `move-to-workspace-up`/`down`, the same way.
+    MoveToWorkspaceInColumn(Target),
     /// Tuna's own keyboard shortcuts overlay
     /// (`org.tuna.shell.keybindings show-keyboard-shortcuts`).
     ShowKeyboardShortcuts,
@@ -123,9 +130,8 @@ pub enum Action {
     /// on the focused window (`show-desktop` needs none).
     Window(tuna_shell_control::WindowAction),
     /// Grabbed and consumed, doing nothing: GNOME 51's keys that have
-    /// no effect in its layout (`switch-to-workspace-up`/`down` and
-    /// `move-to-workspace-up`/`down` with one row of workspaces,
-    /// windowManager.js:1854-1861; `cycle-panels` with no X11 docks).
+    /// no effect in its layout (the up and down workspace keys with one
+    /// row of workspaces; `cycle-panels` with no X11 docks).
     /// Grabbing them keeps the chord from reaching the focused app, as
     /// in GNOME.
     Swallow,
@@ -709,16 +715,38 @@ fn specs() -> Vec<Spec> {
         ] {
             specs.push(window(key, W::MoveTo { place }, vec![]));
         }
-        for (key, defaults) in [
-            ("switch-to-workspace-up", vec!["<Control><Alt>Up"]),
-            ("switch-to-workspace-down", vec!["<Control><Alt>Down"]),
-            ("move-to-workspace-up", vec!["<Control><Shift><Alt>Up"]),
-            ("move-to-workspace-down", vec!["<Control><Shift><Alt>Down"]),
-            ("cycle-panels", vec!["<Control><Alt>Escape"]),
-            ("cycle-panels-backward", vec!["<Shift><Control><Alt>Escape"]),
-        ] {
-            specs.push(wm(key, Action::Swallow, defaults));
-        }
+        specs.extend([
+            wm(
+                "switch-to-workspace-up",
+                Action::WorkspaceInColumn(Target::Left),
+                vec!["<Control><Alt>Up"],
+            ),
+            wm(
+                "switch-to-workspace-down",
+                Action::WorkspaceInColumn(Target::Right),
+                vec!["<Control><Alt>Down"],
+            ),
+            wm(
+                "move-to-workspace-up",
+                Action::MoveToWorkspaceInColumn(Target::Left),
+                vec!["<Control><Shift><Alt>Up"],
+            ),
+            wm(
+                "move-to-workspace-down",
+                Action::MoveToWorkspaceInColumn(Target::Right),
+                vec!["<Control><Shift><Alt>Down"],
+            ),
+            wm(
+                "cycle-panels",
+                Action::Swallow,
+                vec!["<Control><Alt>Escape"],
+            ),
+            wm(
+                "cycle-panels-backward",
+                Action::Swallow,
+                vec!["<Shift><Control><Alt>Escape"],
+            ),
+        ]);
     }
     for n in 2..=12u32 {
         specs.push(Spec {
@@ -887,6 +915,21 @@ pub fn add_scroll_bindings(list: &mut Vec<Binding>, scrolling: bool) {
             .any(|own| own.accelerator.eq_ignore_ascii_case(&binding.accelerator))
     });
     list.extend(ours);
+}
+
+/// Give the up and down workspace keys their meaning in the current
+/// layout: the previous and next workspace in scroll mode, nothing in the
+/// others. They stay in `list` either way, so the chord never reaches the
+/// focused app.
+pub fn resolve_layout_actions(list: &mut [Binding], scrolling: bool) {
+    for binding in list {
+        binding.action = match binding.action {
+            Action::WorkspaceInColumn(target) if scrolling => Action::Workspace(target),
+            Action::MoveToWorkspaceInColumn(target) if scrolling => Action::MoveToWorkspace(target),
+            Action::WorkspaceInColumn(_) | Action::MoveToWorkspaceInColumn(_) => Action::Swallow,
+            action => action,
+        };
+    }
 }
 
 /// The app [`Action::NewWindowOfFocusedApp`] opens a window of: the
@@ -1520,6 +1563,88 @@ mod tests {
                 (Action::NewWindowOfFocusedApp, "<Super>Return"),
             ]
         );
+    }
+
+    /// What each up/down workspace key does with `list` in a layout.
+    fn vertical_keys(mut list: Vec<Binding>, scrolling: bool, accels: [&str; 4]) -> Vec<Action> {
+        resolve_layout_actions(&mut list, scrolling);
+        accels
+            .iter()
+            .map(|accel| {
+                let mut bound = list.iter().filter(|b| b.accelerator == *accel);
+                let action = bound.next().expect(accel).action;
+                assert!(bound.next().is_none(), "{accel} is bound twice");
+                action
+            })
+            .collect()
+    }
+
+    const VERTICAL_DEFAULTS: [&str; 4] = [
+        "<Control><Alt>Up",
+        "<Control><Alt>Down",
+        "<Control><Shift><Alt>Up",
+        "<Control><Shift><Alt>Down",
+    ];
+    const VERTICAL_ACTIONS: [Action; 4] = [
+        Action::Workspace(Target::Left),
+        Action::Workspace(Target::Right),
+        Action::MoveToWorkspace(Target::Left),
+        Action::MoveToWorkspace(Target::Right),
+    ];
+
+    #[test]
+    fn up_and_down_workspace_keys_act_in_scroll_mode_only() {
+        let all = bindings(None, None, None, None, false, &[]);
+        assert_eq!(
+            vertical_keys(all.clone(), true, VERTICAL_DEFAULTS),
+            VERTICAL_ACTIONS
+        );
+        // Windowed and Mosaic: still grabbed, doing nothing, as in GNOME.
+        assert_eq!(
+            vertical_keys(all.clone(), false, VERTICAL_DEFAULTS),
+            [Action::Swallow; 4]
+        );
+        // Nothing else depends on the layout, cycle-panels included.
+        for scrolling in [true, false] {
+            let mut list = all.clone();
+            resolve_layout_actions(&mut list, scrolling);
+            assert_eq!(list.len(), all.len());
+            for (before, after) in all.iter().zip(&list) {
+                if !VERTICAL_DEFAULTS.contains(&before.accelerator.as_str()) {
+                    assert_eq!(before, after);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn up_and_down_workspace_keys_use_the_users_accelerators() {
+        let _guard = crate::test_dispatch_guard();
+        let keys = [
+            ("switch-to-workspace-up", "<Super>F1"),
+            ("switch-to-workspace-down", "<Super>F2"),
+            ("move-to-workspace-up", "<Super>F3"),
+            ("move-to-workspace-down", "<Super>F4"),
+        ];
+        let schema: String = keys
+            .iter()
+            .map(|(key, _)| format!("<key name='{key}' type='as'><default>[]</default></key>"))
+            .collect();
+        let fixture = crate::test_settings::SettingsFixture::new(&format!(
+            "<schemalist><schema id='{WM_SCHEMA}' path='/org/gnome/desktop/wm/keybindings/'>\
+             {schema}</schema></schemalist>"
+        ));
+        let wm = fixture.settings(WM_SCHEMA);
+        for (key, accel) in keys {
+            wm.set_strv(key, [accel]).unwrap();
+        }
+        let list = bindings(None, Some(&wm), None, None, false, &[]);
+        assert!(!list
+            .iter()
+            .any(|b| VERTICAL_DEFAULTS.contains(&b.accelerator.as_str())));
+        let accels = keys.map(|(_, accel)| accel);
+        assert_eq!(vertical_keys(list.clone(), true, accels), VERTICAL_ACTIONS);
+        assert_eq!(vertical_keys(list, false, accels), [Action::Swallow; 4]);
     }
 
     #[test]

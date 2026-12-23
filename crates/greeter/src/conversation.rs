@@ -723,9 +723,7 @@ impl Conversations {
 
     fn start_smartcard(state: &mut State, m: &Switchable) {
         if let [cert] = m.certificates.as_slice() {
-            state.certificate = Some(0);
-            state.prompt = PromptStatus::PinPrompt;
-            Self::query(state, Step::Json, &cert.pin_prompt, true);
+            Self::ask_certificate_pin(state, 0, cert);
             return;
         }
         let prompt = if m.certificates.is_empty() {
@@ -742,6 +740,28 @@ impl Conversations {
                 choices: m.certificates.iter().map(certificate_choice).collect(),
             },
         );
+    }
+
+    /// `_promptSmartcardPin` (gnome-shell after 51): a reader with its own
+    /// keypad takes the PIN there, so only the instruction shows, and the
+    /// reply goes out at once for SSSD to wait on the reader.
+    fn ask_certificate_pin(state: &mut State, index: usize, cert: &Certificate) {
+        state.certificate = Some(index);
+        if cert.uses_keypad {
+            Self::ask(
+                state,
+                Step::Instruction,
+                Ask::Choices {
+                    prompt: cert.pin_prompt.clone(),
+                    choices: Vec::new(),
+                },
+            );
+            Self::reply(state, None);
+            state.prompt = PromptStatus::PinWaiting;
+            return;
+        }
+        state.prompt = PromptStatus::PinPrompt;
+        Self::query(state, Step::Json, &cert.pin_prompt, true);
     }
 
     fn start_web_login(state: &mut State, m: &Switchable) {
@@ -778,13 +798,17 @@ impl Conversations {
                     .and_then(|i| m.certificates.get(i))
                     .cloned()
                     .unwrap_or_default();
-                json!({
+                let mut response = json!({
                     "pin": answer.unwrap_or_default(),
                     "tokenName": cert.token_name,
                     "moduleName": cert.module_name,
                     "keyId": cert.key_id,
                     "label": cert.label,
-                })
+                });
+                if cert.uses_keypad {
+                    response["usesKeypad"] = json!(true);
+                }
+                response
             }
             Role::Passkey => json!({
                 "pin": answer.unwrap_or_default(),
@@ -997,6 +1021,15 @@ impl Conversations {
         std::mem::take(&mut state.inputs)
     }
 
+    /// The switchable service's `_handleCancel`: SSSD is asked for its
+    /// mechanisms again, and the selected one is kept for them.
+    fn await_mechanisms(state: &mut State) {
+        if state.found == MechanismsStatus::Found {
+            state.saved_role = Self::selected_switchable(state).map(|m| m.role);
+            state.found = MechanismsStatus::Waiting;
+        }
+    }
+
     /// `clear()` of every service.
     fn clear(state: &mut State) {
         state.switchables.clear();
@@ -1057,6 +1090,12 @@ impl Host for Conversations {
         }
         if let Some(previous) = state.current.take() {
             state.retiring.push(previous);
+        }
+        if state.found == MechanismsStatus::Found {
+            // Its conversation was denied, so the machine had nothing left
+            // to cancel; GNOME's reset cancels here too.
+            Self::await_mechanisms(&mut state);
+            Self::clear(&mut state);
         }
         state.next_request += 1;
         let request = state.next_request;
@@ -1141,14 +1180,7 @@ impl Host for Conversations {
             Step::Certificate => {
                 let m = Self::selected_switchable(&state)?.clone();
                 let index = m.certificates.iter().position(|c| c.key_id == answer)?;
-                state.certificate = Some(index);
-                state.prompt = PromptStatus::PinPrompt;
-                Self::query(
-                    &mut state,
-                    Step::Json,
-                    &m.certificates[index].pin_prompt,
-                    true,
-                );
+                Self::ask_certificate_pin(&mut state, index, &m.certificates[index]);
             }
             Step::WebIntro => {
                 let m = Self::selected_switchable(&state)?.clone();
@@ -1174,10 +1206,7 @@ impl Host for Conversations {
     fn cancel(&self) -> Option<u64> {
         let mut state = self.state.borrow_mut();
         let begun = state.current.take()?;
-        if state.found == MechanismsStatus::Found {
-            state.saved_role = Self::selected_switchable(&state).map(|m| m.role);
-            state.found = MechanismsStatus::Waiting;
-        }
+        Self::await_mechanisms(&mut state);
         Self::clear(&mut state);
         let request = begun.request;
         if begun.service.is_some() {
@@ -1225,6 +1254,11 @@ impl Host for Conversations {
             return false;
         };
         match (m.role, state.prompt) {
+            // The only certificate's keypad prompt would answer itself
+            // again: a hard reset.
+            (Role::Smartcard, PromptStatus::PinWaiting) if matches!(m.certificates.as_slice(), [cert] if cert.uses_keypad) => {
+                false
+            }
             (Role::Password, PromptStatus::PasswordWaiting)
             | (Role::Smartcard, PromptStatus::PinWaiting)
             | (Role::Passkey, PromptStatus::Touch)

@@ -589,7 +589,9 @@ class Workflow(unittest.TestCase):
         # fail fast on pull requests only (55c957aec); main and dispatch runs every leg
         self.assertEqual(leg['strategy']['fail-fast'], "${{ github.event_name == 'pull_request' }}")
         self.assertEqual(leg['timeout-minutes'], 60)
-        self.assertEqual(self.jobs['marlin-vm']['timeout-minutes'], 60)
+        # Only the lifecycle leg, with five boots and every installed gate, gets longer.
+        self.assertEqual(self.jobs['marlin-vm']['timeout-minutes'],
+                         "${{ matrix.profile == 'lifecycle' && 90 || 60 }}")
         run = self.step(leg, "Complete this leg's original native Core applications")
         self.assertEqual(run['env'], {'CORE_LEG': '${{ matrix.leg }}'})
         self.assertIn('--profile core-apps --core-leg "$CORE_LEG" --require-kvm --boots 1', run['run'])
@@ -636,8 +638,14 @@ class Workflow(unittest.TestCase):
                     "needs.select-lanes.outputs.core_apps == 'true'")
         # Each names its needs' results: the implicit success() would also
         # need the schedule gate above select-lanes (#2105).
-        for name in ('core-apps-image', 'core-apps-leg'):
-            passed = ''.join(f"needs.{need}.result == 'success' && " for need in self.jobs[name]['needs'])
+        # Only a pull request asks the check jobs to have passed (#2055).
+        checks = ['check', 'check-scripts', 'check-lint']
+        checked = ("(github.event_name != 'pull_request' || (needs.check.result == 'success' && "
+                   "needs.check-scripts.result == 'success' && needs.check-lint.result == 'success')) && ")
+        for name, gate in (('core-apps-image', checked), ('core-apps-leg', '')):
+            needs = self.jobs[name]['needs']
+            self.assertEqual([need for need in needs if need in checks], checks if gate else [])
+            passed = ''.join(f"needs.{need}.result == 'success' && " for need in needs if need not in checks) + gate
             self.assertEqual(self.jobs[name]['if'], '${{ !cancelled() && ' + passed + selected + ' }}')
         self.assertEqual(self.jobs['native-core-apps']['if'], '${{ always() && ' + selected + ' }}')
         self.assertEqual(self.jobs['select-lanes']['outputs']['core_apps'],
@@ -720,6 +728,20 @@ class Workflow(unittest.TestCase):
         self.assertEqual(step['env'], {'REPORT': '${{ matrix.report }}', 'GATE': '${{ matrix.gate }}'})
         self.assertNotIn('${{', step['run'])
 
+    def test_sound_feedback_report_names_its_artifact_after_the_verdict(self):
+        job = self.jobs['sound-feedback-report']
+        report = self.step(job, 'Report gate result')
+        upload = job['steps'][-1]
+        self.assertEqual(upload['uses'], 'actions/upload-artifact@v7.0.2')
+        self.assertEqual(upload['with']['name'],
+                         f"${{{{ matrix.report }}}}-${{{{ steps.{report['id']}.outputs.verdict || 'MISSING' }}}}")
+        self.assertEqual(upload['with']['path'], 'report-out/')
+        self.assertEqual(upload['with']['if-no-files-found'], 'ignore')
+        # It runs whatever happened before it and cannot turn the job red.
+        self.assertEqual(upload['if'], 'always()')
+        self.assertIs(upload['continue-on-error'], True)
+        self.assertEqual(job['permissions'], {'contents': 'read'})
+
     def test_sound_feedback_report_handles_pass_fail_and_invalid_results(self):
         job = self.jobs['sound-feedback-report']
         step = self.step(job, 'Report gate result')
@@ -735,13 +757,20 @@ class Workflow(unittest.TestCase):
         def run_step(root):
             summary = root / 'summary.md'
             summary.unlink(missing_ok=True)
+            # Each case is a fresh job: no earlier output or upload directory.
+            output = root / 'output.txt'
+            output.unlink(missing_ok=True)
+            shutil.rmtree(root / 'report-out', ignore_errors=True)
             ran = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=root,
                                  env={**os.environ, 'REPORT': report, 'GATE': gate,
-                                      'GITHUB_STEP_SUMMARY': str(summary)},
+                                      'GITHUB_STEP_SUMMARY': str(summary),
+                                      'GITHUB_OUTPUT': str(output)},
                                  capture_output=True, text=True, timeout=30)
-            return ran, summary.read_text() if summary.exists() else ''
+            uploaded = {path.name: path.read_text() for path in (root / 'report-out').glob('*')}
+            return (ran, summary.read_text() if summary.exists() else '',
+                    output.read_text() if output.exists() else '', uploaded)
 
-        def assert_reported(ran, summary, verdict):
+        def assert_reported(ran, summary, output, uploaded, verdict, content=None, evidence=None):
             # Release tooling needs every job of the run green, so a FAIL
             # verdict is an annotation and a summary line, never a red job.
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
@@ -754,6 +783,15 @@ class Workflow(unittest.TestCase):
             self.assertTrue(annotations[0].startswith(f'::{level}::{line}'), ran.stdout)
             self.assertEqual(len(summary.splitlines()), 1, summary)
             self.assertTrue(summary.startswith(line), summary)
+            # The artifact name carries one of three fixed words, never result text.
+            word = 'MISSING' if content is None else verdict.split()[0]
+            self.assertEqual(output, f'verdict={word}\n')
+            files = {'verdict.txt': summary}
+            if content is not None:
+                files[f'{report}-result.json'] = content
+            if evidence is not None:
+                files[f'{report}.json'] = evidence
+            self.assertEqual(uploaded, files)
 
         with tempfile.TemporaryDirectory() as tmp:
             # A failed download leaves no directory at all.
@@ -787,8 +825,8 @@ class Workflow(unittest.TestCase):
                 # Evidence is only printed: absent or malformed, the verdict stands.
                 for evidence in (None, '{"peak": 4242}', '{broken evidence'):
                     with self.subTest(content=content, evidence=evidence):
-                        ran, summary = run_report(content, evidence)
-                        assert_reported(ran, summary, verdict)
+                        ran, *published = run_report(content, evidence)
+                        assert_reported(ran, *published, verdict, content, evidence)
                         self.assertFalse(any(out.startswith('::error::') for out in ran.stdout.splitlines()))
                         if evidence is not None:
                             self.assertIn(evidence, ran.stdout)

@@ -797,7 +797,7 @@ pub(crate) fn track_initial_commit(surface: &WlSurface) {
     });
 }
 
-fn has_committed(surface: &WlSurface) -> bool {
+pub(crate) fn has_committed(surface: &WlSurface) -> bool {
     with_states(surface, |states| {
         states.data_map.get::<ToplevelCommitted>().is_some()
     })

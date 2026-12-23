@@ -381,6 +381,17 @@ fn describe(action: Action) -> (Category, String, bool) {
         Action::BrightnessCycle => s(C::Media, "Cycle screen brightness"),
         Action::BrightnessCycleMonitor => s(C::Media, "Cycle this monitor's brightness"),
         Action::Window(action) => describe_window(action),
+        // The entry says these work in scroll mode only (`entries`).
+        Action::WorkspaceInColumn(target) | Action::MoveToWorkspaceInColumn(target) => {
+            let up = target == Target::Left;
+            let title = match (action, up) {
+                (Action::WorkspaceInColumn(_), true) => "Move to workspace above",
+                (Action::WorkspaceInColumn(_), false) => "Move to workspace below",
+                (_, true) => "Move window one workspace up",
+                (_, false) => "Move window one workspace down",
+            };
+            s(C::Workspaces, title)
+        }
         // GNOME grabs these so the chord does not reach the focused app,
         // even though the layout gives them nothing to do.
         Action::Swallow => s(C::System, "Reserved by the desktop (does nothing)"),
@@ -707,6 +718,10 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         let mut entry = Entry::new(category, title);
         entry.accels.push(binding.accelerator.clone());
         entry.popular = popular;
+        entry.scroll_mode = matches!(
+            binding.action,
+            Action::WorkspaceInColumn(_) | Action::MoveToWorkspaceInColumn(_)
+        );
         add(entry);
     }
     for (accel, kind) in &sources.switcher {
@@ -1829,7 +1844,7 @@ impl ShortcutsOverlay {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn binding(action: Action, accelerator: &str) -> Binding {
@@ -2111,7 +2126,7 @@ mod tests {
     }
 
     /// [`STRIP_SCHEMA`]'s keys as shipped, for `change` to alter.
-    fn strip_keys(change: impl FnOnce(&gio::Settings)) -> Vec<MediaKey> {
+    pub(crate) fn strip_keys(change: impl FnOnce(&gio::Settings)) -> Vec<MediaKey> {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("org.tuna.shell.gschema.xml"),
@@ -2229,6 +2244,52 @@ mod tests {
     }
 
     #[test]
+    fn up_and_down_workspace_keys_are_listed_for_scroll_mode_only() {
+        let all = entries(&Sources {
+            bindings: keybindings::bindings(None, None, None, None, false, &[]),
+            ..Default::default()
+        });
+        for (title, accel, spoken) in [
+            ("Move to workspace above", "<Control><Alt>Up", "Ctrl+Alt+↑"),
+            (
+                "Move to workspace below",
+                "<Control><Alt>Down",
+                "Ctrl+Alt+↓",
+            ),
+            (
+                "Move window one workspace up",
+                "<Control><Shift><Alt>Up",
+                "Ctrl+Alt+Shift+↑",
+            ),
+            (
+                "Move window one workspace down",
+                "<Control><Shift><Alt>Down",
+                "Ctrl+Alt+Shift+↓",
+            ),
+        ] {
+            let row = all.iter().find(|e| e.title == title).expect(title);
+            assert_eq!(row.category, Category::Workspaces);
+            assert_eq!(row.accels, [accel]);
+            assert!(row.scroll_mode && !row.mosaic);
+            assert_eq!(row.spoken(), format!("{spoken} (scroll mode)"));
+        }
+        // GNOME's own keys work in every layout.
+        let left = all
+            .iter()
+            .find(|e| e.title == "Move to workspace on the left");
+        assert!(!left.unwrap().scroll_mode);
+        // cycle-panels alone is left doing nothing.
+        let reserved = all
+            .iter()
+            .find(|e| e.title == "Reserved by the desktop (does nothing)")
+            .unwrap();
+        assert_eq!(
+            reserved.accels,
+            ["<Control><Alt>Escape", "<Shift><Control><Alt>Escape"]
+        );
+    }
+
+    #[test]
     fn scroll_mode_rows_say_what_the_compositor_does() {
         let strip = shipped_strip_keys();
         let all = entries(&Sources {
@@ -2257,8 +2318,16 @@ mod tests {
             assert_eq!(titles(accel), [title], "{accel}");
         }
         // Every chord and wheel bind the compositor dispatches has a row,
-        // which draws and speaks it.
-        let keys = strip.iter().map(|(_, title, a)| (title.as_str(), a.len()));
+        // which draws and speaks it; an action without a chord has none.
+        let (keys, unbound): (Vec<_>, Vec<_>) = strip
+            .iter()
+            .map(|(_, title, a)| (title.as_str(), a.len()))
+            .partition(|(_, chords)| *chords > 0);
+        assert!(unbound.iter().any(|(t, _)| *t == "Focus the second column"));
+        for (title, _) in unbound {
+            assert!(all.iter().all(|e| e.title != title), "{title}");
+        }
+        let keys = keys.into_iter();
         let wheels = SCROLL_WHEEL_BINDS.iter().map(|b| (b.title, b.wheels.len()));
         for (title, _) in keys.clone().chain(wheels.clone()) {
             assert!(all.iter().any(|e| e.scroll_mode && e.title == title));
