@@ -422,6 +422,13 @@ jobs:
         run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test session_lock_runtime -- --exact actual_runtime_grants_only_the_shell_lock_and_input_reaches_only_its_curtain --nocapture
         env:
           TUNA_REQUIRE_SESSION_LOCK_RUNTIME: "1"
+      # A real click on a text field that clipboard reads just gave focus
+      # back to (#1288): the nested runtime and its supervised input method
+      # keep the field focused, and the focus trace names who dropped it.
+      - name: Text-input focus runtime proof
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test text_input_focus -- --exact a_real_click_on_the_focused_field_after_clipboard_reads_keeps_focus_in_the_actual_runtime --nocapture
+        env:
+          TUNA_REQUIRE_TEXT_INPUT_RUNTIME: "1"
       # The keyboard brings its own icons to a process without the shell's
       # (the greeter): every key icon resolves on a real display.
       - name: On-screen keyboard icons on a display
