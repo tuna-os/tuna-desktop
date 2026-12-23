@@ -19133,3 +19133,290 @@ fn strip_chords_match_the_keysym_under_the_held_modifiers() {
     );
     assert_ne!(focused_width(&f), wider, "AltGr+8 types [");
 }
+
+/// Tap `keycode` with Super held and let go of Super.
+fn super_tap(f: &mut ThreeFixture, keycode: u32) {
+    chord3(f, &[SUPER_LEFT_KEYCODE, keycode]);
+}
+
+/// [`strip_key_fixture`] with alpha and beta sharing the first column,
+/// alpha focused, and gamma alone in the second.
+fn shared_strip_key_fixture() -> ThreeFixture {
+    let mut f = strip_key_fixture();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    super_tap(&mut f, I_KEYCODE);
+    let [a, b, c] = rects3(&f);
+    assert_eq!(a.loc.x, b.loc.x);
+    assert!(a.loc.y < b.loc.y && a.loc.x < c.loc.x);
+    f
+}
+
+const STRIP_J_KEYCODE: u32 = 36;
+const STRIP_K_KEYCODE: u32 = 37;
+
+/// niri's and PaperWM's further actions (#2002) are keys without a chord.
+#[test]
+fn further_strip_actions_have_no_chord_by_default() {
+    let mut f = strip_key_fixture();
+    for key in [
+        "focus-window-or-workspace-up",
+        "focus-window-or-workspace-down",
+        "swap-window-left",
+        "swap-window-right",
+        "focus-column-left-or-last",
+        "focus-column-right-or-first",
+        "focus-window-up-or-bottom",
+        "focus-window-down-or-top",
+        "focus-column-second",
+        "focus-column-third",
+        "focus-column-fourth",
+        "focus-column-fifth",
+        "focus-column-sixth",
+        "focus-column-seventh",
+        "focus-column-eighth",
+        "focus-column-ninth",
+        "focus-column-tenth",
+        "focus-column-eleventh",
+    ] {
+        bind_strip_keys(&mut f, &[(key, &["<Super>j"])]);
+        assert!(
+            f.manager.changed_strip_keybindings().contains_key(key),
+            "{key} is no key"
+        );
+        bind_strip_keys(&mut f, &[(key, &[])]);
+        assert!(
+            f.manager.changed_strip_keybindings().is_empty(),
+            "{key} has a default"
+        );
+    }
+}
+
+#[test]
+fn strip_column_loops_wrap_at_both_ends() {
+    let mut f = strip_key_fixture();
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("focus-column-left-or-last", &["<Super>j"]),
+            ("focus-column-right-or-first", &["<Super>k", "<Alt>k"]),
+        ],
+    );
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    for (key, want) in [
+        (STRIP_K_KEYCODE, c),
+        (STRIP_K_KEYCODE, a),
+        (STRIP_K_KEYCODE, b),
+        (STRIP_J_KEYCODE, a),
+        (STRIP_J_KEYCODE, c),
+        (STRIP_J_KEYCODE, b),
+    ] {
+        super_tap(&mut f, key);
+        assert_eq!(f.manager.model().focused(), Some(want));
+    }
+
+    // With Super alone it only selects until the release, which Escape
+    // cancels.
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, STRIP_K_KEYCODE);
+    tap3(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(a));
+    assert_eq!(f.manager.model().focused(), Some(b));
+    tap3(&mut f, ESCAPE_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+
+    // Without Super it focuses at once.
+    press(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
+    tap3(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    release(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
+}
+
+#[test]
+fn strip_window_loops_wrap_inside_the_column() {
+    let mut f = shared_strip_key_fixture();
+    // Also on an arrow, which a lone window leaves to GNOME only for the
+    // plain focus and move actions.
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("focus-window-up-or-bottom", &["<Super>Up"]),
+            ("focus-window-down-or-top", &["<Super>j"]),
+        ],
+    );
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    for (key, want) in [
+        (STRIP_J_KEYCODE, b),
+        (STRIP_J_KEYCODE, a),
+        (ARROW_UP_KEYCODE, b),
+        (ARROW_UP_KEYCODE, a),
+    ] {
+        super_tap(&mut f, key);
+        assert_eq!(f.manager.model().focused(), Some(want));
+    }
+
+    // Alone in its column: nothing, and the client does not see the key.
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    clear_three(&mut f);
+    let before = rects3(&f);
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    super_tap(&mut f, ARROW_UP_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert_eq!(rects3(&f), before);
+    sync_three(&mut f);
+    assert!(!f.client_c.keys.contains(&(STRIP_J_KEYCODE, true)));
+    assert!(!f.client_c.keys.contains(&(ARROW_UP_KEYCODE, true)));
+}
+
+#[test]
+fn strip_nth_column_focuses_that_column_and_ignores_a_missing_one() {
+    let mut f = strip_key_fixture();
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("focus-column-second", &["<Super>j"]),
+            ("focus-column-third", &["<Super>k"]),
+            ("focus-column-fourth", &["<Super>y"]),
+        ],
+    );
+    const Y_KEYCODE: u32 = 21;
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    super_tap(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    clear_three(&mut f);
+    super_tap(&mut f, Y_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    sync_three(&mut f);
+    assert!(!f.client_b.keys.contains(&(Y_KEYCODE, true)), "consumed");
+
+    // Gamma joins beta's column: its window focused last is chosen.
+    super_tap(&mut f, I_KEYCODE);
+    super_tap(&mut f, ARROW_DOWN_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    super_tap(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(c), "no third column now");
+}
+
+#[test]
+fn strip_focus_window_or_workspace_leaves_the_column_at_its_end() {
+    let mut f = shared_strip_key_fixture();
+    // On the arrows, where a lone window must not maximize instead.
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("focus-window-or-workspace-up", &["<Super>Up"]),
+            ("focus-window-or-workspace-down", &["<Super>Down"]),
+        ],
+    );
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    let home = f.manager.model().active_workspace();
+    // In one hold: the selection is committed before the switch.
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_DOWN_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(b));
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert_eq!(f.manager.model().active_workspace(), home);
+    tap3(&mut f, ARROW_DOWN_KEYCODE);
+    assert_eq!(f.manager.model().active_workspace(), home + 1);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+
+    // The empty workspace has no strip window: up goes straight back.
+    super_tap(&mut f, ARROW_UP_KEYCODE);
+    assert_eq!(f.manager.model().active_workspace(), home);
+    // Any switch focuses the last column; inside the first, up is alpha.
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    super_tap(&mut f, ARROW_UP_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert_eq!(f.manager.model().active_workspace(), home);
+
+    // A window alone in its column goes straight to the workspace.
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    let before = f.manager.geometry(c);
+    super_tap(&mut f, ARROW_DOWN_KEYCODE);
+    assert_eq!(f.manager.model().active_workspace(), home + 1);
+    assert_eq!(f.manager.geometry(c), before);
+}
+
+#[test]
+fn strip_swap_window_trades_places_with_the_neighbouring_column() {
+    let mut f = strip_key_fixture();
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("swap-window-left", &["<Super>j"]),
+            ("swap-window-right", &["<Super>k"]),
+        ],
+    );
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    // Two lone windows: the columns trade places, widths with them.
+    super_tap(&mut f, R_KEYCODE);
+    let widths = |f: &ThreeFixture| rects3(f).map(|rect| rect.size.w);
+    let before = widths(&f);
+    assert_ne!(before[1], before[2]);
+    super_tap(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(strip_order(&f), [a, c, b]);
+    assert_eq!(widths(&f), before);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    // At the strip's end: nothing.
+    let still = rects3(&f);
+    super_tap(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(rects3(&f), still);
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(strip_order(&f), [a, b, c]);
+}
+
+#[test]
+fn strip_swap_window_trades_slots_with_a_shared_column() {
+    let mut f = shared_strip_key_fixture();
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("swap-window-left", &["<Super>j"]),
+            ("swap-window-right", &["<Super>k"]),
+        ],
+    );
+    let (b, c) = (f.id_b, f.id_c);
+    // The shared column gets a width of its own, and beta a height.
+    super_tap(&mut f, R_KEYCODE);
+    super_tap(&mut f, ARROW_DOWN_KEYCODE);
+    let even = rects3(&f);
+    assert_ne!(even[1].size.w, even[2].size.w);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, EQUAL_KEYCODE],
+    );
+    assert_ne!(rects3(&f)[1].size.h, even[1].size.h);
+
+    // Beta and gamma trade slots; the columns keep their widths and both
+    // windows go back to the automatic height.
+    super_tap(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    let sizes = rects3(&f).map(|rect| rect.size);
+    assert_eq!(sizes, [even[0].size, even[2].size, even[1].size]);
+    let [ra, rb, rc] = rects3(&f);
+    assert_eq!(ra.loc.x, rc.loc.x);
+    assert!(ra.loc.y < rc.loc.y && ra.loc.x < rb.loc.x);
+    // Nothing right of the last column.
+    let still = rects3(&f);
+    super_tap(&mut f, STRIP_K_KEYCODE);
+    assert_eq!(rects3(&f), still);
+
+    // Left, beta trades with that column's window focused last: gamma.
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert_eq!(rects3(&f).map(|rect| rect.size), even.map(|rect| rect.size));
+    let [ra, rb, rc] = rects3(&f);
+    assert_eq!(ra.loc.x, rb.loc.x);
+    assert!(ra.loc.y < rb.loc.y && ra.loc.x < rc.loc.x);
+    // Nor left of the first.
+    let still = rects3(&f);
+    super_tap(&mut f, STRIP_J_KEYCODE);
+    assert_eq!(rects3(&f), still);
+}

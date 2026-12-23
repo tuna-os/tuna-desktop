@@ -1,5 +1,5 @@
-//! Supervising the `tuna-extension-broker` process (ADR 0014; not yet
-//! wired into the session).
+//! Supervising the `tuna-extension-broker` process (ADR 0014). The
+//! compositor runs one when `TUNA_EXTENSION_BROKER=1` is set.
 //!
 //! [`BrokerProcess`] belongs to whoever outlives the shell. It starts the
 //! broker and restarts it after a crash with the budget extensions have
@@ -15,10 +15,36 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
+use rustix::process::{getppid, set_parent_process_death_signal, Pid, Signal};
+
 use crate::supervisor::{Decision, RestartBudget};
 
 /// Names the socket the broker accepts shells on.
 pub const RECONNECT_SOCKET_ENV: &str = "TUNA_EXTENSION_BROKER_SOCKET";
+/// Names the process the broker must not outlive ([`follow_owner`]).
+pub const OWNER_PID_ENV: &str = "TUNA_EXTENSION_BROKER_OWNER_PID";
+
+/// In the broker: have the kernel kill this process when its owner dies.
+/// An owner that is killed never drops its [`BrokerProcess`], and a broker
+/// left behind would hold the socket the next session needs. Does nothing
+/// without [`OWNER_PID_ENV`].
+pub fn follow_owner() -> Result<(), String> {
+    let Some(owner) = std::env::var_os(OWNER_PID_ENV) else {
+        return Ok(());
+    };
+    let owner = owner
+        .to_str()
+        .and_then(|pid| pid.parse().ok())
+        .and_then(Pid::from_raw)
+        .ok_or_else(|| format!("{OWNER_PID_ENV} must be a process id"))?;
+    set_parent_process_death_signal(Some(Signal::KILL))
+        .map_err(|e| format!("cannot follow the owner's exit: {e}"))?;
+    // It may have died before the signal was set.
+    if getppid() != Some(owner) {
+        return Err("the owner has exited".into());
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrokerStatus {
@@ -98,6 +124,7 @@ impl BrokerProcess {
         let (link, _) = UnixStream::pair()?;
         Command::new(&self.program)
             .env(RECONNECT_SOCKET_ENV, &self.socket)
+            .env(OWNER_PID_ENV, std::process::id().to_string())
             .stdin(Stdio::from(OwnedFd::from(link)))
             .spawn()
     }

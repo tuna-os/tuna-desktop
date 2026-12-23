@@ -277,6 +277,11 @@ it can affect:
   `scroll-proof-shots`) and runs even when an earlier proof failed.
   `grid-cancel-comparison` runs the grid-cancel comparison after `check`
   and uploads the artifact of that name.
+- Jobs install Ubuntu packages with `scripts/ci-apt-get`. When a mirror is
+  slow, it stops the download and continues from the other Ubuntu archive. On
+  2026-12-23 a slow mirror held 37 steps for 5 to 44 minutes. Jobs that check
+  out the PR's head commit still call `apt-get`, because an older branch has no
+  such script.
 - `marlin-vm` and the native Core consumer (`core-apps-image` and its legs)
   start only after `check`, `check-scripts` and `check-lint` pass, so a commit
   that fails them spends no VM runner
