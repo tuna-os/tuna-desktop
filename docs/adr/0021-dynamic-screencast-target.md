@@ -1,9 +1,10 @@
 # ADR 0021: Switching what a running screencast shows needs its own consent
 
-- Status: Proposed (#2415); owner decision pending. No code may be written
-  before a maintainer rules on it.
+- Status: Declined for now (#2415); may be reopened by a maintainer. The
+  ruling was made by hive-lite, the delegated decision agent, on the
+  maintainer's behalf.
 - Date: 2026-12-23
-- Owner: project (decision pending)
+- Owner: project
 - Related: [#2415](https://github.com/tuna-os/tuna-desktop/issues/2415),
   split from [#2031](https://github.com/tuna-os/tuna-desktop/issues/2031);
   [ADR 0011](0011-lock-auth-and-capture-grant-lifecycle.md) (capture grants),
@@ -75,19 +76,38 @@ Read in xdg-desktop-portal-gnome 51.0
 | Targets | fixed | windows and monitors | windows; monitors need another ruling | both |
 | Cost | none | medium | medium, plus the restrictions | medium |
 
-**Declining** is a sound choice. It is GNOME's behaviour, adds no attack
-surface and blocks nothing in v1. Users can still stop and share again, share
-a whole monitor, or switch scenes in a program such as OBS. The cost is that
-the easy alternative, sharing the monitor, exposes more than switching
-between chosen windows would.
+**A** is GNOME's behaviour, adds no attack surface and blocks nothing in v1.
 
-**D** is rejected whatever the ruling: it is exactly the problem above.
+**D** is rejected in every case, even if the feature is reopened: it is
+exactly the problem above.
 
-## Decision (proposed)
+## Decision
 
-Choose **C**, off by default behind a Tuna setting, and not part of 1.0.
-**Until a maintainer accepts this, A applies.** If any rule below cannot be
-met, decline the feature rather than relax the rule.
+Choose **A**: decline for now. A running screencast keeps the source it was
+granted for life. niri's `set-dynamic-cast-window`,
+`set-dynamic-cast-monitor` and `clear-dynamic-cast-target` are not
+implemented.
+
+- **The consent would be too weak.** The only consent text available is one
+  row title in a dialog this project does not own. It cannot explain that
+  windows chosen later will be shown.
+- **The mechanism is fragile.** Option C depends on how the GNOME portal
+  backend lists and restores windows. That must be checked again for each
+  backend version, especially how it restores a remembered share.
+- **Nothing requires it.** GNOME 51 has no equivalent and v1 does not need
+  it.
+- **There are other ways.** Users can already stop and share again, share a
+  whole monitor, or switch scenes in a program such as OBS.
+
+The accepted cost: sharing a monitor, the easy alternative, exposes more than
+switching between chosen windows would.
+
+## Design considered (option C)
+
+This section is **not approved work**. It records the restricted design that
+was weighed, off by default behind a Tuna setting. Its rules are the minimum
+requirements if the feature is reopened. If any of them cannot be met, the
+feature stays declined; the rule is not relaxed.
 
 ### 1. Is there a separate choice in the share dialog?
 
@@ -110,7 +130,7 @@ window list, titled "Window You Choose Later".
   the remote side could then steer what it sees.
 - The entry offers windows only. A monitor also shows notifications and every
   other window, which this title does not say. `set-dynamic-cast-monitor`
-  stays declined until a separate entry is proposed and ruled on.
+  would need a separate entry with its own ruling.
 
 ### 2. Who may switch?
 
@@ -194,28 +214,33 @@ bandwidth. Reconsider it if common applications fail in testing.
 
 ## Consequences
 
-- The consent text is one row title in a dialog this project does not own. If
-  a maintainer finds that too weak, the answer is to decline, or to take a
-  better choice to the portal upstream first.
-- The mechanism depends on how the GNOME backend lists and restores windows.
-  Each new backend version must be checked, the restore rule above all.
+- Nothing changes in the code. There is no new setting, key binding, picker
+  entry or indicator text, and a stream's source stays fixed when it is
+  created.
+- Users who move from niri lose these three actions and must use one of the
+  other ways above.
+- Some users will share a whole monitor instead, with its notifications and
+  every other window on it.
+
+Reopening the feature with option C would also bring these risks:
+
 - PipeWire nodes are not protected from other unsandboxed programs of the
-  same user (ADR 0011, L6). This does not change that, but such a program
-  could follow the switches too.
-- The user can still share the wrong window by pressing the key at the wrong
-  time. Starting empty, the message and the named indicator reduce this risk;
-  they do not remove it.
+  same user (ADR 0011, L6). Such a program could follow the switches too.
+- The user could still share the wrong window by pressing the key at the
+  wrong time. Starting empty, the message and the named indicator reduce this
+  risk; they do not remove it.
 - Hiding windows from capture (#1725), if built, must also apply here: such a
-  window shows as nothing.
+  window would show as nothing.
 
-## Ruling needed
+## Reopening
 
-1. Accept C, or decline (A)?
-2. If C: is the row title "Window You Choose Later" enough consent, given that
-   the dialog cannot explain it?
-3. If C: are windows only, and one session at a time, the right limits?
+A new maintainer ruling is needed before any code. Either of these is a
+reason to ask for one:
 
-If accepted, the implementation is one feature behind the setting, with unit
+- a portal picker that can state the dynamic choice clearly to the user; or
+- a maintainer explicitly accepting the row title as enough consent.
+
+The implementation would then be one feature behind the setting, with unit
 tests and a proof in the `gtk-shell` lane. At least these must be proven with
 the installed portal: an ordinary share cannot be switched; a remote key is
 refused; a remembered share asks again; closing the target sends a black
