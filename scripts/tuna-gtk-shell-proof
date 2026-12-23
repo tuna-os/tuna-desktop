@@ -452,7 +452,9 @@
 #                  60 s warns, the deadline reaches the non-authenticating
 #                  hard-lock state, losing timerd or a failed call keeps it,
 #                  and an extension, a policy edit with limits still on or
-#                  the retry after a failed call clears it (#1637)
+#                  the retry after a failed call clears it. Active time is
+#                  recorded with timerd only while limits are on, also with
+#                  the screen-time history off, and never in a loop (#1637)
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
 #                  10 min warning, reaching (Time for bed + grayscale),
 #                  leaving at 03:00 rollover, and earliest-wins with a
