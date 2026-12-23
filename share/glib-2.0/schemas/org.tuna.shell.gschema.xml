@@ -569,6 +569,16 @@
         is empty.
       </description>
     </key>
+    <key name="power-off-monitors" type="as">
+      <default>[]</default>
+      <summary>Turn off the displays</summary>
+      <description>
+        Turn every display off until the next key press, click, scroll,
+        touch or pointer motion. The session is not locked. Unbound by
+        default, as GNOME 51 has no such shortcut; niri uses
+        ['&lt;Shift&gt;&lt;Super&gt;p'].
+      </description>
+    </key>
     <key name="toggle-tiled-top-left" type="as">
       <default>[]</default>
       <summary>Tile window to top left</summary>

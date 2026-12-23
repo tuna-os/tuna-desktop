@@ -461,6 +461,23 @@ there is only room for one row above the icons. A sideways three-finger
 swipe still changes workspace in the overview, though the cards now move up
 or down.
 
+### Binds outside the layout
+
+niri binds Super+Shift+P to `power-off-monitors`. Tuna Desktop has the
+action, in every layout, but leaves it unbound as GNOME 51 has no such key.
+To bind it as niri does:
+
+```sh
+gsettings set org.tuna.shell.keybindings power-off-monitors "['<Shift><Super>p']"
+```
+
+The displays turn back on with the next key press, click, scroll, touch or
+pointer motion.
+
+niri's screencast target switching (`set-dynamic-cast-window`,
+`set-dynamic-cast-monitor` and `clear-dynamic-cast-target`) is not
+implemented.
+
 To reproduce without compiling a local GTK shell:
 
 ```sh

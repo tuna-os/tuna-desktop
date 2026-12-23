@@ -349,6 +349,7 @@ fn describe(action: Action) -> (Category, String, bool) {
         Action::OpenAgent => s(C::Overview, "Open the default coding agent"),
         Action::SwitchMonitor => s(C::System, "Switch monitor"),
         Action::RotateMonitor => s(C::System, "Rotate monitor"),
+        Action::PowerOffMonitors => s(C::System, "Turn off the displays"),
         Action::LockScreen => p(C::System, "Lock screen"),
         Action::ShowScreenshotUi => p(C::System, "Take a screenshot interactively"),
         Action::ShowScreenRecordingUi => s(C::System, "Record a screencast interactively"),
@@ -762,6 +763,10 @@ pub fn visible<'a>(all: &'a [Entry], category: Category, query: &str) -> Vec<&'a
 /// by default.
 pub const OPEN_AGENT_KEY: &str = "open-agent";
 
+/// [`SCHEMA`]'s key that turns the displays off until the next input
+/// (#2031); unbound by default.
+pub const POWER_OFF_MONITORS_KEY: &str = "power-off-monitors";
+
 /// [`SCHEMA`]'s toggles on the focused window, unbound by default: tile it
 /// to a quarter, or untile it (#1644; `org.tuna.shell.wm corner-tiling`
 /// governs dragging only, so these work without it), and float it above
@@ -778,8 +783,8 @@ const WINDOW_TOGGLE_KEYS: [(&str, tuna_shell_control::WindowAction); 5] = {
 };
 
 /// Tuna's own bindings from [`SCHEMA`]: the overlay's [`KEY`] (else
-/// [`DEFAULT_ACCELERATOR`]), [`OPEN_AGENT_KEY`] and
-/// [`WINDOW_TOGGLE_KEYS`] (else none) when installed.
+/// [`DEFAULT_ACCELERATOR`]), [`OPEN_AGENT_KEY`],
+/// [`POWER_OFF_MONITORS_KEY`] and [`WINDOW_TOGGLE_KEYS`] (else none) when installed.
 pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
     let read = |key: &str, default: &[&str]| -> Vec<String> {
         match settings.filter(|s| {
@@ -796,6 +801,7 @@ pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
             read(KEY, &[DEFAULT_ACCELERATOR]),
         ),
         (Action::OpenAgent, read(OPEN_AGENT_KEY, &[])),
+        (Action::PowerOffMonitors, read(POWER_OFF_MONITORS_KEY, &[])),
     ]
     .into_iter()
     .chain(WINDOW_TOGGLE_KEYS.map(|(key, action)| (Action::Window(action), read(key, &[]))))
@@ -1790,6 +1796,27 @@ mod tests {
         }
     }
 
+    /// The shipped schema's settings, in memory.
+    fn shipped_settings() -> gio::Settings {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("org.tuna.shell.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        assert!(std::process::Command::new("glib-compile-schemas")
+            .arg(dir.path())
+            .status()
+            .expect("glib-compile-schemas")
+            .success());
+        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        gio::Settings::new_full(
+            &source.lookup(SCHEMA, false).unwrap(),
+            Some(&gio::memory_settings_backend_new()),
+            None,
+        )
+    }
+
     #[test]
     fn a_rows_keys_wrap_only_when_they_do_not_fit() {
         let widths = [100, 50, 80];
@@ -1874,6 +1901,30 @@ mod tests {
     }
 
     #[test]
+    fn the_power_off_monitors_key_is_unbound_by_default_and_follows_a_rebinding() {
+        let off = |b: &Binding| b.action == Action::PowerOffMonitors;
+        // GNOME parity: no new default chord (#2031).
+        assert!(!own_bindings(None).iter().any(off));
+        let own = shipped_settings();
+        assert!(own.strv(POWER_OFF_MONITORS_KEY).is_empty());
+        assert!(!own_bindings(Some(&own)).iter().any(off));
+        own.set_strv(POWER_OFF_MONITORS_KEY, ["<Shift><Super>p"])
+            .unwrap();
+        let bound: Vec<Binding> = own_bindings(Some(&own)).into_iter().filter(off).collect();
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].accelerator, "<Shift><Super>p");
+        // Holding the chord blanks once.
+        assert_eq!(bound[0].flags, tuna_shell_control::GRAB_IGNORE_AUTOREPEAT);
+        // Listed for rebinding in Settings > Keyboard.
+        let keys =
+            include_str!("../../../share/gnome-control-center/keybindings/50-tuna-shell.xml");
+        assert!(keys.contains(r#"<KeyListEntry name="power-off-monitors""#));
+        let (category, title, _) = describe(Action::PowerOffMonitors);
+        assert_eq!(category, Category::System);
+        assert_eq!(title, "Turn off the displays");
+    }
+
+    #[test]
     fn quarter_tiling_keys_are_unbound_by_default() {
         use tuna_shell_control::WindowAction as W;
         // GNOME parity: no new default chord (#1644).
@@ -1928,23 +1979,7 @@ mod tests {
     #[test]
     fn bound_quarter_tiling_keys_tile_that_quarter() {
         use tuna_shell_control::WindowAction as W;
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("org.tuna.shell.gschema.xml"),
-            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
-        )
-        .unwrap();
-        assert!(std::process::Command::new("glib-compile-schemas")
-            .arg(dir.path())
-            .status()
-            .expect("glib-compile-schemas")
-            .success());
-        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
-        let own = gio::Settings::new_full(
-            &source.lookup(SCHEMA, false).unwrap(),
-            Some(&gio::memory_settings_backend_new()),
-            None,
-        );
+        let own = shipped_settings();
         for (key, action) in [
             ("toggle-tiled-top-left", W::ToggleTiledTopLeft),
             ("toggle-tiled-top-right", W::ToggleTiledTopRight),

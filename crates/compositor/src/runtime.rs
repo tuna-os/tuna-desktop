@@ -3130,6 +3130,9 @@ impl Runtime {
     }
 
     fn route_manager_input(&mut self, input: ManagerInput) {
+        // Ahead of every early return: also input an accessibility client
+        // consumes, and input to the lock screen.
+        self.power_save_input(crate::power_save::input_wakes(&input));
         if let Some(monitor) = &self.a11y_keyboard {
             monitor.set_locked(self.is_locked());
             if self
@@ -6838,7 +6841,26 @@ impl Runtime {
     /// them back.
     fn set_power_save_mode(&mut self, mode: i32) {
         let transition = self.power_save.request(mode);
-        self.power_save_share.publish(self.power_save.mode());
+        self.apply_power_save(transition);
+    }
+
+    /// The `power-off-monitors` key (#2031): off until the next input.
+    fn power_off_monitors(&mut self) {
+        let transition = self.power_save.request_by_key();
+        self.apply_power_save(transition);
+    }
+
+    /// The user's input ends a blank the key made. Nobody else would:
+    /// gsd relights only what it blanked.
+    fn power_save_input(&mut self, wakes: bool) {
+        if self.power_save.wakes(wakes) {
+            self.set_power_save_mode(crate::power_save::ON);
+        }
+    }
+
+    fn apply_power_save(&mut self, transition: crate::power_save::Transition) {
+        let mode = self.power_save.mode();
+        self.power_save_share.publish(mode);
         match transition {
             crate::power_save::Transition::Unchanged => return,
             crate::power_save::Transition::PowerOff { disable_outputs } => {
@@ -7774,6 +7796,10 @@ impl Runtime {
                 self.rotate_monitor();
             }
         }
+        // `power-off-monitors` (#2031).
+        if outcome.power_off_monitors && !self.is_locked() {
+            self.power_off_monitors();
+        }
         // The shell's pad OSD (P-IN-05): shown on request, closed by it.
         for (pad, edition_mode) in outcome.pad_osd_requests {
             self.request_pad_osd(pad, edition_mode);
@@ -8519,6 +8545,7 @@ impl Runtime {
         use crate::tablet::TabletEvent;
         let mut waking_blank = false;
         self.flush_motion();
+        self.power_save_input(crate::power_save::tablet_wakes(&event));
         if let Some(time) = event.time() {
             waking_blank = self.blank_alpha() > 0.0;
             self.lock.note_input(u64::from(time));
