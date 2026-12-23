@@ -875,6 +875,8 @@ class Selection(unittest.TestCase):
 
     def test_tooling_of_other_workflows_runs_no_lane(self):
         for path in ("justfile", "scripts/tuna-corral-journey", "scripts/lib/corral_raw.py",
+                     "scripts/lib/corral_qemu.py", "scripts/lib/corral_qemu_disk.go",
+                     ".github/workflows/session-restore-journey.yml",
                      "scripts/tuna-variant-qualification", "scripts/lib/vm_release.py",
                      "scripts/tuna-site", "scripts/lib/tuna-site-tests.py", "site/style.css",
                      "site/site.js", ".github/workflows/pages.yml",
