@@ -2615,8 +2615,15 @@ per settled state. `scripts/tuna-swipe-motion-reference` distils it to
 that never moved and a swipe that ended in the wrong place. The manual
 `gnome-motion-reference` workflow runs both, prints the distilled JSON in its
 log and also publishes it as a job notice (one per swipe if it is too long for a
-single notice) and in the step summary. No reference has been recorded yet and
-no gate compares Tuna Desktop with one.
+single notice) and in the step summary.
+
+The recorded reference is `tests/gnome-reference/swipe-motion-reference.json`.
+`G-SWIPE-GNOME51` replays its events, with their times, through
+`TUNA_PROOF_SWIPE_INPUT` and requires the held progress within 0.001, the same
+release target and settled state, and the release duration within 1 ms.
+`cargo:a_swipe_matches_the_gnome_51_capture` replays them through the trackers
+and also compares the workspace strip's offset, within 1 px. Both compare
+positions and timing from synthetic events, not pixels or a physical touchpad.
 
 ## Rounded background blur parity
 
