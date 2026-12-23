@@ -86,6 +86,6 @@ pub trait Engine: Send + Sync {
     ) -> Result<Revision, EngineError>;
 
     /// Deletes a file still at `replaces`. The sync core does not call this
-    /// yet: a missing local file is a placeholder, not a deletion (ADR 0017).
+    /// yet: a missing local file is a placeholder, not a deletion (ADR 0020).
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError>;
 }

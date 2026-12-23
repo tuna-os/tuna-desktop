@@ -83,7 +83,7 @@ permission store sit behind traits, so the core links no toolkit, compositor or 
 name = "cloud-drive"
 crates = ["tuna-clouddrive"]
 forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@wire", "@media", "@kms", "@x11"]
-reason = """The cloud drive service (#1977, ADR 0017) speaks to the shell and apps only over D-Bus and
+reason = """The cloud drive service (#1977, ADR 0020) speaks to the shell and apps only over D-Bus and
 to a storage service only through its Engine trait, so it links no toolkit, compositor, wire protocol
 or other workspace crate."""
 

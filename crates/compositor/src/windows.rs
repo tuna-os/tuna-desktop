@@ -15,6 +15,7 @@
 mod accelerators;
 mod alive;
 mod attention;
+mod edge_preview;
 mod modifiers;
 mod mosaic;
 pub(crate) mod mosaic_order;
@@ -1029,6 +1030,9 @@ pub struct WindowManager {
     /// they were until Super's release commits; empty when none is under
     /// way.
     strip_preview: Vec<u64>,
+    /// The screen edge whose preview the pointer brought up
+    /// ([`Self::edge_preview`]).
+    edge_hover: Option<edge_preview::EdgeHover>,
     cascade: i32,
     keyboard: Option<KeyboardHandle<State>>,
     pointer: Option<PointerHandle<State>>,
@@ -1126,6 +1130,9 @@ pub struct WindowManager {
     /// Whether a strip move shows where it would drop
     /// (`org.tuna.shell.strip insert-hint`).
     insert_hint: bool,
+    /// How many leading workspaces dynamic compaction keeps in scroll mode
+    /// (`org.tuna.shell.strip keep-named-workspaces`).
+    kept_workspaces: u32,
     /// Width of columns opened from now on; 0 lets the window choose.
     strip_default_width: f64,
     /// Per-app rules for columns opened from now on (#2007).
@@ -1507,6 +1514,7 @@ impl WindowManager {
             stacking: Vec::new(),
             focus_history: Vec::new(),
             strip_preview: Vec::new(),
+            edge_hover: None,
             cascade: 0,
             keyboard,
             pointer,
@@ -1558,6 +1566,7 @@ impl WindowManager {
             strip_struts: StripStruts::default(),
             strip_presets: Self::STRIP_PRESETS.to_vec(),
             insert_hint: true,
+            kept_workspaces: 0,
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
             window_rules: WindowRules::default(),
             uncommitted: HashSet::new(),
@@ -2558,7 +2567,12 @@ impl WindowManager {
         motion: tuna_shell_control::motion::MotionPolicy,
     ) {
         let now = std::time::Instant::now();
-        let keep_alive = self.workspace_tracker.occupying_workspaces(now);
+        let mut keep_alive = self.workspace_tracker.occupying_workspaces(now);
+        // Kept named workspaces count as occupied, like a startup lease; a
+        // fixed count ignores them.
+        if self.session_mode() == SessionMode::Scroll {
+            keep_alive.extend(0..self.kept_workspaces);
+        }
         let retained = self.workspace_tracker.retained_workspaces(now);
         if self.grab.is_some() || overview_dragging {
             return;
@@ -6577,6 +6591,7 @@ impl WindowManager {
             return;
         }
         self.sticky_motion(state, travelled);
+        self.track_edge_hover(state);
         let (target, crossing) = self.pointer_pick(state, pos);
         if let Some(pointer) = self.pointer.clone() {
             let before = pointer.current_focus();
@@ -6650,6 +6665,10 @@ impl WindowManager {
             return (Some((surface, origin.to_f64())), crossing);
         }
         if self.overview_open {
+            return (None, None);
+        }
+        // An edge preview is the compositor's, over the window beneath.
+        if self.on_edge_preview(state, pos) {
             return (None, None);
         }
         // Pointer focus is the window under the pointer, or nothing over
@@ -7099,11 +7118,13 @@ impl WindowManager {
         if pressed && !strip_owned && self.x11_grab_press(state, button, time) {
             return;
         }
-        // The strip's tab indicators are the compositor's own.
+        // The strip's edge previews and tab indicators are the
+        // compositor's own.
         if pressed
             && button == crate::focus_policy::BUTTON_LEFT
             && !strip_owned
-            && self.press_tab(state, self.pointer_pos)
+            && (self.press_edge_preview(state, self.pointer_pos)
+                || self.press_tab(state, self.pointer_pos))
         {
             self.swallowed_button = Some(button);
             return;
@@ -7345,7 +7366,9 @@ impl WindowManager {
         pos: Point<f64, Logical>,
         time: u32,
     ) -> bool {
-        if self.grab.is_none() && self.press_tab(state, pos) {
+        if self.grab.is_none()
+            && (self.press_edge_preview(state, pos) || self.press_tab(state, pos))
+        {
             return true;
         }
         let on_popup = self.popup_at(state, pos).is_some();
@@ -9876,6 +9899,14 @@ impl WindowManager {
     /// `off`). Returns whether it changed.
     pub fn set_insert_hint(&mut self, on: bool) -> bool {
         std::mem::replace(&mut self.insert_hint, on) != on
+    }
+
+    /// Keep the first `count` workspaces while in scroll mode with dynamic
+    /// workspaces (`org.tuna.shell.strip keep-named-workspaces`), from the
+    /// next [`Self::reconcile_dynamic_workspaces`]. Returns whether it
+    /// changed.
+    pub fn set_kept_workspaces(&mut self, count: u32) -> bool {
+        std::mem::replace(&mut self.kept_workspaces, count) != count
     }
 
     /// Apply `org.tuna.shell.strip default-column-width`: the work-area

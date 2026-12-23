@@ -11,6 +11,7 @@
 - proof:G-CLOUDDRIVE-PLACEHOLDER
 - proof:G-CLOUDDRIVE-PIN
 - proof:G-CLOUDDRIVE-CONFLICT
+- proof:G-CLOUDDRIVE-RESTART
 - cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
 - cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
 - cargo:free_up_space_drops_only_synced_content
@@ -26,9 +27,18 @@
 - cargo:hostile_remote_names_are_rejected
 - cargo:nothing_is_written_through_a_symlink
 - cargo:an_engine_error_text_never_reaches_the_bus
+- cargo:a_pin_survives_a_restart_and_follows_the_remote
+- cargo:a_local_edit_made_while_stopped_is_uploaded
+- cargo:edits_on_both_sides_while_stopped_keep_both_versions
+- cargo:a_remote_deletion_while_stopped_removes_only_an_unchanged_file
+- cargo:a_store_of_another_account_is_kept_aside_and_loses_no_file
+- cargo:a_damaged_store_is_kept_aside_and_loses_no_file
+- cargo:an_out_of_date_store_loses_no_content
+- cargo:a_store_inside_the_drive_is_refused
+- cargo:a_failed_save_is_reported_and_leaves_no_pin
 
 **Evidence:**
 
-Only the `org.tuna.CloudDrive1` D-Bus contract and the sync core exist (`crates/clouddrive`, a library), tested against a mock remote on a private bus.
+Only the `org.tuna.CloudDrive1` D-Bus contract and the sync core exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart), tested against a mock remote on a private bus.
 Nothing is installed or user-visible yet: no real engine, GOA accounts, FUSE placeholders, Files menu or emblems, notifications or Flatpak portal journey.
-Contract, data-safety rules and open questions: [ADR 0017](../adr/0017-cloud-drive-service.md).
+Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

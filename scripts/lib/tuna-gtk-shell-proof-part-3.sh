@@ -2278,6 +2278,43 @@ cstate ".active_workspace == $ws_name_home" "workspace restored after the names"
 pass G-SCROLL-WS-NAME "the panel shows the active workspace's workspace-names entry in scroll mode only and follows a switch"
 sleep 1
 
+# Named workspaces that always exist (#2006): keep-named-workspaces keeps
+# every position up to the last name, plus one empty workspace, in scroll
+# mode. The one name goes past every workspace there is now.
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-keep.json"
+ws_keep_home="$(jq .active_workspace "$ARTIFACTS/scroll-ws-keep.json")"
+ws_keep_before="$(jq '.workspaces | length' "$ARTIFACTS/scroll-ws-keep.json")"
+ws_keep_named=$((ws_keep_before + 1))
+ws_keep_after=$((ws_keep_named + 1))
+ws_keep_list="$(jq -r '[.workspaces[] | "\u0027\u0027"] + ["\u0027Gate Keep\u0027"] | "[" + join(", ") + "]"' "$ARTIFACTS/scroll-ws-keep.json")"
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_keep_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and (.workspaces | length) == $ws_keep_before" "scroll before keeping workspaces" ||
+    fail G-SCROLL-WS-KEEP "names alone changed the $ws_keep_before workspaces in scroll mode"
+tuna_gsettings_set org.tuna.shell.strip keep-named-workspaces true
+cstate "(.workspaces | length) == $ws_keep_after" "named workspaces kept" ||
+    fail G-SCROLL-WS-KEEP "keep-named-workspaces did not keep $ws_keep_named workspaces and an empty one"
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_keep_home and (.workspaces | length) == $ws_keep_after" "kept after switching away" ||
+    fail G-SCROLL-WS-KEEP "switching to an empty kept workspace changed the workspaces"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_keep_home" "back from the kept workspace" ||
+    fail G-SCROLL-WS-KEEP "Ctrl+Alt+Left did not return to the first workspace"
+# Past the departed workspace's grace, only the key keeps it.
+sleep 2
+cstate "(.workspaces | length) == $ws_keep_after" "kept after switching back" ||
+    fail G-SCROLL-WS-KEEP "the empty kept workspaces went away after switching back"
+tuna_gsettings_set org.tuna.shell.strip keep-named-workspaces false
+cstate "(.workspaces | length) == $ws_keep_before and .active_workspace == $ws_keep_home" "named workspaces compacted" ||
+    fail G-SCROLL-WS-KEEP "turning keep-named-workspaces off did not compact the workspaces"
+tuna_gsettings_reset org.tuna.shell.strip keep-named-workspaces
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate '.session_mode == "gnome"' "floating after keeping workspaces" ||
+    fail G-SCROLL-WS-KEEP "layout-mode windowed did not leave scroll mode"
+pass G-SCROLL-WS-KEEP "keep-named-workspaces keeps every workspace up to the last name, plus an empty one, live in scroll mode"
+sleep 1
+
 # GNOME's workspace switcher popup: a dark pill above the bottom edge
 # right after a workspace key.
 xdotool key super+Page_Down

@@ -28,5 +28,9 @@ G-CLOSE-DIALOG proves the Wayland path nested, from the source build and from th
 V-CLOSE-DIALOG runs the same sequence on the installed image in the marlin-vm lifecycle lane, with a GTK 4 window and QMP pointer input.
 The paired GNOME 51 frame is scripted: `.github/workflows/gnome-reference-capture.yml`, mode `close-dialog`, captures GNOME's own dialog and Tuna Desktop's over the same stopped window and compares them.
 Still missing: its measured result.
-The first dispatched run (51186239284) captured the GNOME side and its Tuna Desktop side failed, so no comparison has been measured.
+The first dispatched run (51186239284) captured the GNOME side and its Tuna Desktop side failed;
+the second (51257921188) also failed on the Tuna Desktop side, with no close dialog for the stopped window.
+The suspected cause, not confirmed, is GNOME's first-login welcome dialog covering that window;
+the capture now suppresses it.
+No comparison has been measured.
 ([#1035](https://github.com/tuna-os/tuna-desktop/issues/1035))

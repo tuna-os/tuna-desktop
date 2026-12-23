@@ -1,25 +1,19 @@
 # P-WM-24
 
-**Behavior:** Tuna addition beyond GNOME 51: per-app window rules in scroll mode (niri `window-rule`, PaperWM `winprops`)
+**Behavior:** PaperWM's edge previews in scroll mode: the pointer at a screen edge shows a small preview of the fully off-screen column there, and a click focuses it
 
 **Status:** partial
 
-**Owner:** Rules that open a window floating (#1668), maximized or fullscreen (#1670), or on a given workspace or output are tracked in #2007.
+**Owner:** Activation by dwelling at the edge and settings to turn the previews off or scale them are not implemented (#2011).
 
 **Tests:**
 
-- proof:G-SCROLL-WINDOW-RULES
-- cargo:strip_window_rule_sets_the_width_of_matching_windows_only
-- cargo:strip_window_rule_zero_lets_only_the_matching_window_choose
-- cargo:strip_window_rule_matches_an_app_id_sent_before_the_first_commit
-- cargo:window_rules_match_the_exact_app_id_or_a_regex_between_slashes
-- cargo:window_rules_need_every_matcher_and_the_last_match_wins
-- cargo:window_rules_skip_and_report_each_invalid_rule
-- cargo:each_strip_key_changed_alone_is_read_live
+- proof:G-SCROLL-EDGE-PREVIEW
+- cargo:strip_edge_preview_shows_the_off_screen_column_at_the_edge
+- cargo:strip_edge_preview_is_only_for_fully_off_screen_columns_in_the_strip
+- cargo:strip_edge_preview_click_focuses_and_scrolls_to_its_column
 
 **Evidence:**
 
-`org.tuna.shell.strip window-rules` matches a window's app id, title or both, exactly or by regular expression, and sets the width its new column opens with.
-Read live;
-columns already open keep their widths.
-Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
+With the next or previous column fully off screen, the pointer at that edge brings up its window at PaperWM's default 0.15 scale, level with the pointer and inside the work area;
+a click focuses the column and scrolls it into view (`crates/compositor/src/windows/edge_preview.rs`).

@@ -342,6 +342,11 @@
 #   G-OV-SEARCH-STILL the focused, unchanged overview search draws no
 #               frames: the shell's caret is steady, as GNOME's (#503);
 #               the window never spans the panel clock's minute turn
+#   G-ICON-THEME icon-theme redraws the search result's icon live from a
+#               fixture theme, and restoring it brings the old icon back
+#   G-ICON-THEME-RESTART the restarted shell draws the search result from
+#               the saved icon-theme (source builds only, in
+#               G-QS-EDIT-RESTART's shell restart)
 #   G-OV-LAUNCH Enter launches the top result and closes the overview
 #   G-BUSY-CURSOR that launch shows the wait cursor while it is pending,
 #               until its window maps (#1193, P-IN-07)
@@ -454,10 +459,12 @@
 #   G-WELLBEING-PARENTAL the live shell follows AccountsService's session
 #                  limits and malcontent-timerd's estimate on the system bus
 #                  (stubs): timerd is asked only while limits are on, crossing
-#                  60 s warns, the deadline reaches the non-authenticating
-#                  hard-lock state, losing timerd or a failed call keeps it,
-#                  and an extension, a policy edit with limits still on or
-#                  the retry after a failed call clears it. Active time is
+#                  60 s warns, the deadline locks the screen, losing timerd
+#                  or a failed call keeps the limit, and an extension, a
+#                  policy edit with limits still on or the retry after a
+#                  failed call clears it; the session then stays locked until
+#                  the password is typed (lock assertions need pam_wrapper;
+#                  refusing the password is pending). Active time is
 #                  recorded with timerd only while limits are on, also with
 #                  the screen-time history off, and never in a loop (#1637)
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
@@ -790,6 +797,11 @@
 #               drag flush to an edge (#1192, P-WM-12)
 #   G-TILE-PREVIEW dragging a window to the left edge shows GNOME's tile
 #               preview over the left half; dragging back drops it
+#   G-ACCENT-COLOR accent-color recolours the held tile preview live, and
+#               leaves the desktop beside it alone
+#   G-ACCENT-COLOR-RESTART the restarted shell publishes the saved
+#               accent-color to the compositor again (source builds only,
+#               in G-QS-EDIT-RESTART's shell restart)
 #   G-EDGE-TILING-OFF with org.gnome.mutter edge-tiling off the same
 #               drag shows no preview and drops floating (P-WM-08)
 #   G-SWITCHER-WORKSPACE the window and app switchers follow their live
@@ -880,6 +892,9 @@
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
+#   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
+#                    last workspace-names entry, plus an empty one, live
+#                    in scroll mode (#2006)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still
@@ -1191,6 +1206,26 @@ Name=Tuna Probe
 Exec=$ARTIFACTS/bin/tuna-probe
 Icon=applications-system
 Type=Application
+EOF
+# An icon theme whose applications-system, the probe's icon, is solid
+# magenta (G-ICON-THEME). Nothing uses it until icon-theme names it.
+mkdir -p "$XDG_DATA_HOME/icons/TunaProofIcons/scalable/apps"
+cat >"$XDG_DATA_HOME/icons/TunaProofIcons/index.theme" <<EOF
+[Icon Theme]
+Name=TunaProofIcons
+Comment=Tuna Desktop proof fixture
+Inherits=Adwaita,hicolor
+Directories=scalable/apps
+
+[scalable/apps]
+Context=Applications
+Type=Scalable
+Size=96
+MinSize=8
+MaxSize=512
+EOF
+cat >"$XDG_DATA_HOME/icons/TunaProofIcons/scalable/apps/applications-system.svg" <<EOF
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" fill="#ff00ff"/></svg>
 EOF
 # Default calendar launch probe: its argv records the selected day.
 cat >"$ARTIFACTS/calendar-probe" <<EOF
@@ -5162,8 +5197,17 @@ wallpaper_colors_restart_prepare() {
     tuna_gsettings_set org.gnome.desktop.background secondary-color '#0000ff'
     tuna_gsettings_set org.gnome.desktop.background color-shading-type horizontal
     tuna_gsettings_set org.gnome.desktop.background picture-options none
+    icon_theme_before=$(gsettings get org.gnome.desktop.interface icon-theme)
+    tuna_gsettings_set org.gnome.desktop.interface accent-color red
+    tuna_gsettings_set org.gnome.desktop.interface icon-theme TunaProofIcons
     wallpaper_colors_near before-restart "255 0 0" "255 0 0" "0 0 255" ||
         fail G-WALLPAPER-COLORS-RESTART "the gradient did not paint before the restart: $colors_seen"
+    accent_end=$(($(date +%s) + 10))
+    until [ "$(accent_published)" = '#e62d42' ]; do
+        [ "$(date +%s)" -lt "$accent_end" ] ||
+            fail G-ACCENT-COLOR-RESTART "the shell did not publish the red accent before the restart: $(accent_published)"
+        sleep 0.2
+    done
     cp "$XDG_RUNTIME_DIR/tuna-wallpaper" "$ARTIFACTS/wallpaper-drop-before-restart.txt" ||
         fail G-WALLPAPER-COLORS-RESTART "the shell published no background before the restart"
     rm "$XDG_RUNTIME_DIR/tuna-wallpaper"
@@ -5181,6 +5225,129 @@ wallpaper_colors_restart_check() {
         fail G-WALLPAPER-COLORS-RESTART "the gradient did not survive the shell restart: $colors_seen"
     wallpaper_colors_restore
     pass G-WALLPAPER-COLORS-RESTART "the restarted shell publishes the same colours and shading again, and the desktop still shows the gradient"
+    # wallpaper_colors_restart_prepare removed the old file, so this line
+    # is the new shell's. It proves publication, not new pixels.
+    [ "$(accent_published)" = '#e62d42' ] ||
+        fail G-ACCENT-COLOR-RESTART "the restarted shell did not publish the red accent again: $(accent_published)"
+    tuna_gsettings_set org.gnome.desktop.interface accent-color blue
+    pass G-ACCENT-COLOR-RESTART "the restarted shell publishes the saved accent-color to the compositor again"
+}
+# The accent the shell last published to the compositor, as #rrggbb.
+accent_published() { sed -n 3p "$XDG_RUNTIME_DIR/tuna-wallpaper" 2>/dev/null; }
+# G-ACCENT-COLOR, while G-TILE-PREVIEW's drag holds the preview over the
+# left half: the compositor fills it with the accent at half opacity.
+accent_fail() {
+    xdotool mouseup 1
+    fail G-ACCENT-COLOR "$1"
+}
+# Wait until the preview pixel matches the awk condition $2 over r g b (now)
+# and br bg bb (in the first, blue frame), and require the desktop pixel to
+# be the first frame's. accent_seen keeps the last read.
+accent_wait() { # label condition
+    accent_shot="$ARTIFACTS/08-accent-$1.png"
+    accent_end=$(($(date +%s) + 10))
+    while :; do
+        scrot -o "$accent_shot" >/dev/null
+        accent_preview=$(px "$accent_shot" "$accent_x" "$accent_y")
+        accent_desktop=$(px "$accent_shot" "$accent_clear_x" "$accent_clear_y")
+        accent_seen="preview $accent_preview (blue frame $accent_blue), desktop $accent_desktop (blue frame $accent_clear)"
+        if echo "$accent_preview $accent_blue" | awk '
+            function near(a, b) { return a - b <= 6 && b - a <= 6 }
+            NF != 6 { exit 1 }
+            { r = $1; g = $2; b = $3; br = $4; bg = $5; bb = $6; exit !('"$2"') }'; then
+            break
+        fi
+        [ "$(date +%s)" -lt "$accent_end" ] || return 1
+        sleep 0.3
+    done
+    echo "$accent_desktop $accent_clear" | awk '
+        NF != 6 { exit 1 }
+        { for (i = 1; i <= 3; i++) { d = $i - $(i + 3); if (d > 6 || d < -6) exit 1 } }' ||
+        accent_fail "the desktop beside the preview changed with the accent: $accent_seen"
+}
+accent_color_gate() {
+    # A preview point clear of the dragged window and its shadow (the
+    # preview covers every other window), the panel and the dash; and a
+    # desktop point in the other half clear of every window.
+    accent_at="$(jq -er --argjson width "$WIDTH" '
+        [.windows[] | select(.app_id == "tuna-test-beta") | .rect] as $rects |
+        first(range($width / 2 - 40; 60; -20) as $x | range(640; 100; -20) as $y |
+            select(all($rects[]; $x < .[0] - 40 or $x > .[0] + .[2] + 40 or $y < .[1] - 40 or $y > .[1] + .[3] + 40)) |
+            "\($x) \($y)")' "$CSTATE")" ||
+        accent_fail "the dragged window leaves no preview point clear"
+    accent_clear_at="$(jq -er --argjson width "$WIDTH" --argjson height "$HEIGHT" '
+        [.windows[].rect] as $rects |
+        first(range($width - 10; $width / 2 + 40; -20) as $x | range($height - 10; 100; -20) as $y |
+            select(all($rects[]; $x < .[0] - 40 or $x > .[0] + .[2] + 40 or $y < .[1] - 40 or $y > .[1] + .[3] + 40)) |
+            "\($x) \($y)")' "$CSTATE")" ||
+        accent_fail "the windows leave no desktop point clear in the right half"
+    accent_x="${accent_at% *}" accent_y="${accent_at#* }"
+    accent_clear_x="${accent_clear_at% *}" accent_clear_y="${accent_clear_at#* }"
+    accent_blue=$(px "$ARTIFACTS/08-tile-preview.png" "$accent_x" "$accent_y")
+    accent_clear=$(px "$ARTIFACTS/08-tile-preview.png" "$accent_clear_x" "$accent_clear_y")
+    # Half of red #e62d42 less half of blue #3584e4 is +88 red, -81 blue.
+    tuna_gsettings_set org.gnome.desktop.interface accent-color red
+    accent_wait red 'r - br >= 60 && bb - b >= 60' ||
+        accent_fail "accent-color red did not recolour the held tile preview: $accent_seen"
+    tuna_gsettings_set org.gnome.desktop.interface accent-color blue
+    accent_wait blue 'near(r, br) && near(g, bg) && near(b, bb)' ||
+        accent_fail "accent-color blue did not bring the tile preview's first colour back: $accent_seen"
+    cstate '.tile_preview != null' "preview still held" 5 ||
+        accent_fail "the tile preview went while the accent changed"
+    pass G-ACCENT-COLOR "accent-color recolours the held tile preview from blue to red and back live; the desktop beside it does not change"
+}
+# G-ICON-THEME and G-ICON-THEME-RESTART: whether the screen shows the
+# fixture theme's magenta icon. icon_seen keeps the last measurement.
+icon_theme_shows() { # label icon|absent
+    icon_shot="$ARTIFACTS/10-icon-theme-$1.png"
+    icon_end=$(($(date +%s) + 15))
+    while :; do
+        scrot -o "$icon_shot" >/dev/null
+        icon_seen="$("$PY" "$ROOT/scripts/lib/icon-block.py" "$2" "$icon_shot" 2>&1)" && return 0
+        [ "$(date +%s)" -lt "$icon_end" ] || return 1
+        sleep 0.3
+    done
+}
+# With the overview search showing Tuna Probe, after 10-search.png.
+icon_theme_gate() {
+    icon_seen="$("$PY" "$ROOT/scripts/lib/icon-block.py" absent "$ARTIFACTS/10-search.png" 2>&1)" ||
+        fail G-ICON-THEME "the search already showed magenta under the default icon theme: $icon_seen"
+    icon_theme_before=$(gsettings get org.gnome.desktop.interface icon-theme)
+    tuna_gsettings_set org.gnome.desktop.interface icon-theme TunaProofIcons
+    icon_theme_shows fixture icon ||
+        fail G-ICON-THEME "the search result did not take the new theme's icon: $icon_seen"
+    tuna_gsettings_set org.gnome.desktop.interface icon-theme "$icon_theme_before"
+    icon_theme_shows restored absent ||
+        fail G-ICON-THEME "the search result kept the fixture's icon after icon-theme was restored: $icon_seen"
+    # Leave the overview as still as it was found.
+    sleep 1
+    pass G-ICON-THEME "icon-theme redraws the overview search result's icon live, and restoring it brings the old icon back"
+}
+# After wallpaper_colors_restart_prepare set the theme and the shell
+# restarted. Leaves the overview closed and the saved theme restored.
+icon_theme_restart_check() {
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
+    xdotool key Super_L
+    cstate '.overview_open' "overview after the shell restart" ||
+        fail G-ICON-THEME-RESTART "the overview did not open after the shell restart"
+    a11y_until "$ARTIFACTS/a11y-icon-theme-overview.json" 'any(.[]; .name == "Search" and .showing)' 20 ||
+        fail G-ICON-THEME-RESTART "the restarted shell showed no overview search entry"
+    sleep 1
+    xdotool type --delay 40 "tuna probe"
+    a11y_until "$ARTIFACTS/a11y-icon-theme-search.json" 'any(.[]; .name == "Tuna Probe" and .showing)' 20 ||
+        fail G-ICON-THEME-RESTART "the restarted shell's search did not list the probe app"
+    icon_theme_shows restart icon ||
+        fail G-ICON-THEME-RESTART "the restarted shell did not draw the saved theme's icon: $icon_seen"
+    # GNOME's Escape clears a running search; the next closes (#1516).
+    xdotool key Escape
+    cstate '(.overview_open | not) or (.overview_search | not)' "search cleared" 5 ||
+        fail G-ICON-THEME-RESTART "Escape neither cleared the search nor closed the overview"
+    jq -e '.overview_open | not' "$CSTATE" >/dev/null 2>&1 || xdotool key Escape
+    cstate '.overview_open | not' "overview closed" ||
+        fail G-ICON-THEME-RESTART "the overview stayed open"
+    tuna_gsettings_set org.gnome.desktop.interface icon-theme "$icon_theme_before"
+    sleep 1
+    pass G-ICON-THEME-RESTART "the restarted shell draws the overview search result from the saved icon-theme"
 }
 if [ "$WALLPAPER_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "wallpaper desktop ready" ||
