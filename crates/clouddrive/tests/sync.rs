@@ -6,7 +6,8 @@ use std::fs;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 use support::MockRemote;
 use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState};
@@ -469,4 +470,76 @@ fn nothing_is_written_through_a_symlink() {
         fs::read_to_string(outside.join("a.txt")).unwrap(),
         "outside"
     );
+}
+
+#[test]
+fn a_web_address_leaves_a_placeholder_online_only() {
+    let f = Fixture::new(&[("docs/a.txt", "one")]);
+    let url = "https://drive.example/file/d/1/view?usp=drivesdk";
+    f.remote.set_web_url("docs/a.txt", url);
+    f.events();
+    assert_eq!(f.drive.web_url("docs/a.txt").unwrap(), url);
+    assert_eq!(f.state("docs/a.txt"), ItemState::OnlineOnly);
+    assert!(f.names().is_empty());
+    assert!(f.events().is_empty());
+}
+
+#[test]
+fn a_file_without_a_web_address_and_a_folder_are_told_apart() {
+    let f = Fixture::new(&[("docs/a.txt", "one")]);
+    let error = |path| f.drive.web_url(path).unwrap_err();
+    assert!(matches!(error("docs/a.txt"), DriveError::NoWebUrl));
+    assert!(matches!(error("docs"), DriveError::NotFound));
+    assert!(matches!(error("missing"), DriveError::NotFound));
+    assert!(matches!(error("../a.txt"), DriveError::InvalidPath));
+}
+
+#[test]
+fn an_unsafe_web_address_is_refused_and_not_repeated() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    for url in [
+        "",
+        "s3cret",
+        "//drive.example/s3cret",
+        "http://drive.example/s3cret",
+        "javascript:alert('s3cret')",
+        "file:///home/s3cret",
+        "https://",
+        "https:///?s3cret",
+        "https://user@drive.example/s3cret",
+        "https://user:s3cret@drive.example/",
+        "https://:s3cret@drive.example/",
+        " https://drive.example/s3cret",
+        "https://drive.example/s3cret\n",
+        "https://drive.example/a s3cret",
+        "https://drive.example/a\ts3cret",
+        "https://drive.example/a\0s3cret",
+        "https://drive.example/a\u{85}s3cret",
+        "https://drive.example/a\u{2003}s3cret",
+    ] {
+        f.remote.set_web_url("a.txt", url);
+        let error = f.drive.web_url("a.txt").expect_err(url);
+        assert!(
+            matches!(error, DriveError::Engine(EngineError::Other(_))),
+            "{url:?}: {error:?}"
+        );
+        assert!(!format!("{error} {error:?}").contains("s3cret"), "{url:?}");
+    }
+}
+
+#[test]
+fn a_web_address_does_not_wait_for_a_transfer() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    f.remote.set_web_url("a.txt", "https://drive.example/a");
+    let drive = Arc::new(Drive::new(&f.dir.path().join("root"), f.remote.clone()).unwrap());
+    let (send, answer) = mpsc::channel();
+    let during = drive.clone();
+    f.remote.during_next_fetch(move || {
+        let (done, wait) = mpsc::channel();
+        std::thread::spawn(move || done.send(during.web_url("a.txt").unwrap()));
+        send.send(wait.recv_timeout(Duration::from_secs(10)))
+            .unwrap();
+    });
+    drive.pin("a.txt", &|_| {}).unwrap();
+    assert_eq!(answer.recv().unwrap().unwrap(), "https://drive.example/a");
 }
