@@ -35,6 +35,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use tuna_shell_control::scroll_chords::{WheelAxis, SCROLL_CHORDS, SCROLL_WHEEL_BINDS};
 use tuna_shell_control::{
     SwitcherKeyKind, MODE_NORMAL, MODE_OVERVIEW, MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT,
 };
@@ -145,8 +146,8 @@ impl Entry {
             && self
                 .accels
                 .iter()
-                .filter_map(|a| crate::shell_dbus::parse_accelerator(a))
-                .any(|(_, mods)| mods & held == held)
+                .filter_map(|a| accel_mods(a))
+                .any(|mods| mods & held == held)
     }
 
     /// Whether the search `query` finds it: its description, its keys
@@ -202,7 +203,7 @@ impl Entry {
 /// The key caps of a Mutter accelerator, modifiers first in GNOME's
 /// order: `<Shift><Super>Page_Up` is Super, Shift, Page Up.
 pub fn key_caps(accelerator: &str) -> Option<Vec<String>> {
-    let (_, mods) = crate::shell_dbus::parse_accelerator(accelerator)?;
+    let mods = accel_mods(accelerator)?;
     let key = accelerator.rsplit('>').next()?.trim();
     let mut caps: Vec<String> = [
         (MOD_LOGO, "Super"),
@@ -235,6 +236,8 @@ pub fn key_label(name: &str) -> String {
         "Home" => "Home",
         "End" => "End",
         "Print" => "Print",
+        WHEEL_VERTICAL => "Wheel ↑↓",
+        WHEEL_HORIZONTAL => "Wheel ←→",
         "Up" => "↑",
         "Down" => "↓",
         "Left" => "←",
@@ -459,50 +462,66 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
     }
 }
 
-/// The compositor's own scroll-mode chords
-/// (`crates/compositor/src/windows.rs` `on_workspace_key`): fixed keys,
-/// active only once Super+Shift+T switched the session to scroll mode,
-/// except that toggle itself. Super+Return is the shell's own grab
-/// ([`keybindings::scroll_bindings`]).
-const SCROLL_CHORDS: [(&str, &str, bool); 17] = [
+/// Scroll mode's rows that are not in the compositor's own tables
+/// ([`SCROLL_CHORDS`], [`SCROLL_WHEEL_BINDS`]), as `(title, accelerator,
+/// scroll mode only)`: the toggle into and out of it, and the shell's own
+/// grab ([`keybindings::scroll_bindings`]).
+const OTHER_SCROLL_CHORDS: [(&str, &str, bool); 2] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
         false,
     ),
-    ("Focus the column on the left", "<Super>Left", true),
-    ("Focus the column on the right", "<Super>Right", true),
-    ("Move the column left", "<Super><Shift>Left", true),
-    ("Move the column right", "<Super><Shift>Right", true),
-    ("Focus the window above in the column", "<Super>Up", true),
-    ("Focus the window below in the column", "<Super>Down", true),
-    ("Move the window up in the column", "<Super><Shift>Up", true),
-    (
-        "Move the window down in the column",
-        "<Super><Shift>Down",
-        true,
-    ),
-    ("Cycle the column width", "<Super>r", true),
-    ("Cycle the column width backward", "<Super><Shift>r", true),
-    (
-        "Move the window into or out of the column on the left",
-        "<Super>bracketleft",
-        true,
-    ),
-    (
-        "Move the window into or out of the column on the right",
-        "<Super>bracketright",
-        true,
-    ),
-    (
-        "Take the next column's top window into this column",
-        "<Super>comma",
-        true,
-    ),
-    ("Move the column's bottom window out", "<Super>period", true),
-    ("Hide or show the top bar", "<Super><Control>b", true),
     ("Open a new window of the app", "<Super>Return", true),
 ];
+
+/// The wheel's names in an [`Entry`]'s accelerators, where GDK has none.
+const WHEEL_VERTICAL: &str = "Wheel_Vertical";
+const WHEEL_HORIZONTAL: &str = "Wheel_Horizontal";
+
+/// Every scroll-mode row's `(title, accelerator, scroll mode only)`, one
+/// per chord.
+fn scroll_chords() -> Vec<(&'static str, String, bool)> {
+    let accel = |mods: u32, key: &str| {
+        let held: String = [
+            (MOD_CTRL, "<Control>"),
+            (MOD_ALT, "<Alt>"),
+            (MOD_SHIFT, "<Shift>"),
+        ]
+        .iter()
+        .filter(|(bit, _)| mods & bit != 0)
+        .map(|(_, name)| *name)
+        .collect();
+        format!("<Super>{held}{key}")
+    };
+    let mut out: Vec<_> = OTHER_SCROLL_CHORDS
+        .iter()
+        .map(|(title, accel, only)| (*title, (*accel).to_owned(), *only))
+        .collect();
+    for chord in SCROLL_CHORDS {
+        for (mods, key) in chord.keys {
+            out.push((chord.title, accel(*mods, key.name()), true));
+        }
+    }
+    for bind in SCROLL_WHEEL_BINDS {
+        for (mods, axis) in bind.wheels {
+            let key = match axis {
+                WheelAxis::Vertical => WHEEL_VERTICAL,
+                WheelAxis::Horizontal => WHEEL_HORIZONTAL,
+            };
+            out.push((bind.title, accel(*mods, key), true));
+        }
+    }
+    out
+}
+
+/// The modifiers of an [`Entry`]'s accelerator, a wheel's too.
+fn accel_mods(accelerator: &str) -> Option<u32> {
+    let key = accelerator
+        .replace(WHEEL_VERTICAL, "Up")
+        .replace(WHEEL_HORIZONTAL, "Left");
+    crate::shell_dbus::parse_accelerator(&key).map(|(_, mods)| mods)
+}
 
 /// The touch gestures GNOME 51 has (swipeTracker.js, keyboard.js), as
 /// `(category, title, gesture)`: the title merges with a keyboard row of
@@ -704,9 +723,9 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         entry.popular = popular;
         add(entry);
     }
-    for (title, accel, scroll) in SCROLL_CHORDS {
+    for (title, accel, scroll) in scroll_chords() {
         let mut entry = Entry::new(Category::Tiling, title);
-        entry.accels.push(accel.to_owned());
+        entry.accels.push(accel);
         entry.scroll_mode = scroll;
         add(entry);
     }
@@ -1975,7 +1994,12 @@ mod tests {
             .map(|b| b.accelerator)
             .collect();
         all.extend(keybindings::switcher_keys(None).into_iter().map(|(a, _)| a));
-        all.extend(SCROLL_CHORDS.iter().map(|(_, a, _)| (*a).to_owned()));
+        all.extend(
+            scroll_chords()
+                .into_iter()
+                .map(|(_, a, _)| a)
+                .filter(|a| !a.contains("Wheel_")),
+        );
         // Bluefin's and Dakota's custom shortcuts and wm overrides
         // (projectbluefin/common 02-bluefin-keybindings,
         // zz0-bluefin-modifications, ohio 06-dakota-keybindings).
@@ -2086,6 +2110,50 @@ mod tests {
         assert!(popular.iter().any(|e| e.title == "Show keyboard shortcuts"));
         assert!(popular.iter().any(|e| e.title == "Maximize window"));
         assert!(!popular.iter().any(|e| e.title == "Restore window"));
+    }
+
+    #[test]
+    fn scroll_mode_rows_say_what_the_compositor_does() {
+        let all = entries(&Sources::default());
+        let titles = |accel: &str| -> Vec<&str> {
+            all.iter()
+                .filter(|e| e.scroll_mode && e.accels.iter().any(|a| a == accel))
+                .map(|e| e.title.as_str())
+                .collect()
+        };
+        for (accel, title) in [
+            ("<Super><Shift>r", "Cycle the window height"),
+            ("<Super><Alt>r", "Cycle the column width backward"),
+            ("<Super>comma", "Focus the column on the left"),
+            ("<Super>period", "Focus the column on the right"),
+            ("<Super>bracketleft", "Slide the view left"),
+            ("<Super>equal", "Widen the column"),
+            ("<Super>Home", "Focus the first column"),
+            ("<Super>BackSpace", "Close the window"),
+        ] {
+            assert_eq!(titles(accel), [title], "{accel}");
+        }
+        // Every chord and wheel bind the compositor dispatches has a row,
+        // which draws and speaks it.
+        let keys = SCROLL_CHORDS.iter().map(|c| (c.title, c.keys.len()));
+        let wheels = SCROLL_WHEEL_BINDS.iter().map(|b| (b.title, b.wheels.len()));
+        for (title, _) in keys.clone().chain(wheels.clone()) {
+            assert!(all.iter().any(|e| e.scroll_mode && e.title == title));
+        }
+        let listed: usize = all
+            .iter()
+            .filter(|e| e.scroll_mode)
+            .map(|e| e.accels.iter().filter(|a| key_caps(a).is_some()).count())
+            .sum();
+        // Super+Return is the shell's.
+        let bound: usize = keys.chain(wheels).map(|(_, n)| n).sum();
+        assert_eq!(listed, bound + 1);
+        let wheel = all
+            .iter()
+            .find(|e| e.title == "Move the column to the workspace above or below")
+            .unwrap();
+        assert_eq!(wheel.spoken(), "Super+Ctrl+Wheel ↑↓ (scroll mode)");
+        assert!(wheel.uses(MOD_LOGO | MOD_CTRL));
     }
 
     #[test]
