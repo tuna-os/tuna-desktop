@@ -406,13 +406,16 @@ impl ProtocolVersion {
     /// `0.94` appends compositor-to-shell `StripView`: where scroll mode's
     /// view is in the active workspace's strip, for the top bar's position
     /// bar (#2010). Positional postcard peers must ship together.
-    /// `0.95` appends the compositor-to-shell `ResizePopup` message: the
+    /// `0.95` appends `CommandKind::SetParentalLock`: the parental session
+    /// limit is reached, so the compositor refuses to unlock (#1637).
+    /// Positional postcard peers must ship together.
+    /// `0.96` appends the compositor-to-shell `ResizePopup` message: the
     /// size gnome-shell's resize popup shows while an X11 window with
     /// resize increments is resized (#1946). Positional postcard peers
     /// must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 95,
+        minor: 96,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -861,6 +864,12 @@ pub enum CommandKind {
     /// displays off, as niri's action does, until the next input. Denied
     /// while locked.
     PowerOffMonitors,
+    /// Since 0.95: whether the parental session limit is reached (#1637).
+    /// While `locked`, the compositor refuses to unlock the session, after
+    /// a successful authentication and on logind's `Unlock` alike. It
+    /// neither locks nor unlocks by itself, and outlives the shell that
+    /// sent it: only an explicit `locked: false` clears it.
+    SetParentalLock { locked: bool },
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -2286,11 +2295,11 @@ pub enum Message {
     /// view is one message, not one per frame. Sent on change and in each
     /// handshake while set, only to peers advertising minor >= 94.
     StripView { view: Option<StripView> },
-    /// Since 0.95: what gnome-shell's resize popup (`resizePopup.js`) shows
+    /// Since 0.96: what gnome-shell's resize popup (`resizePopup.js`) shows
     /// while an interactive resize runs on an X11 window with resize
     /// increments, `None` once none does (mutter's `show-resize-popup`
     /// signal). Sent whenever it changes and to a newcomer while it shows,
-    /// only to peers advertising minor >= 95.
+    /// only to peers advertising minor >= 96.
     ResizePopup { popup: Option<ResizePopup> },
 }
 
@@ -4212,11 +4221,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_94() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 95));
-        // A 0.94 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 94).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 96).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_96() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 96));
+        // A 0.95 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 95).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -6660,7 +6669,7 @@ mod resize_popup_wire_tests {
             let mut buffer = [0_u8; 64];
             postcard::to_slice(message, &mut buffer).unwrap()[0]
         };
-        // 0.95 appends after 0.94's StripView.
+        // 0.96 appends after 0.94's StripView.
         let strip_view = tag(&Message::StripView { view: None });
         for popup in [Some(popup()), None] {
             let message = Message::ResizePopup { popup };
@@ -7043,6 +7052,17 @@ mod blur_effects_wire_tests {
         assert_eq!(tag(&off), lock + 3);
         let message = Message::Command { id: 8, kind: off };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+
+        // 0.95 appends the parental lock (#1637).
+        for locked in [true, false] {
+            let parental = CommandKind::SetParentalLock { locked };
+            assert_eq!(tag(&parental), lock + 4);
+            let message = Message::Command {
+                id: 9,
+                kind: parental,
+            };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
 
         // The older commands carry everything but the refraction.
         let plain = BlurEffects {

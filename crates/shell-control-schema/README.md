@@ -238,8 +238,12 @@ before decoding.
   and which part of the strip is in view, in thousandths
   (`STRIP_VIEW_SCALE`). `None` outside scroll mode, on an empty strip and
   while locked (#2010).
-- Resize popup (0.95): `Message::ResizePopup { popup: Option<ResizePopup> }`
-  (appended, peers >=95) carries the client area of an X11 window with resize
+- Parental lock (0.95): `CommandKind::SetParentalLock { locked }` (peers >=95)
+  says whether the parental session limit is reached. While it is, the
+  compositor refuses to unlock, after a successful authentication and on
+  logind's `Unlock`; only an explicit `locked: false` clears it (#1637).
+- Resize popup (0.96): `Message::ResizePopup { popup: Option<ResizePopup> }`
+  (appended, peers >=96) carries the client area of an X11 window with resize
   increments while it is resized, and its size in them (a terminal's columns
   and rows); `None` once the resize ends. Decoding bounds the rectangle as
   `ShowCloseDialog`'s and refuses a negative count (#1946).

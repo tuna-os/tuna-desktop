@@ -127,6 +127,7 @@ mod dash_motion;
 mod default_agent;
 mod display_change;
 mod dock;
+mod dock_previews;
 mod events;
 mod extension_restore;
 mod extensions;
@@ -4462,6 +4463,7 @@ fn build(app: &adw::Application) {
         let (show_countdown, hide_countdown) = osd_ui.countdown_hooks();
         let lock_shell = shell.clone();
         let effect_shell = shell.clone();
+        let parental_shell = shell.clone();
         let action_notices = notify.clone();
         let register_notices = notify.clone();
         let drop_notices = notify.clone();
@@ -4534,6 +4536,22 @@ fn build(app: &adw::Application) {
                         }
                     } else {
                         false
+                    }
+                }),
+                // Reconciled like the effects. Before the compositor's Hello
+                // there is nobody to send it to; the next tick tries again.
+                parental_lock: Rc::new(move |locked: bool| {
+                    let mut shell = parental_shell.borrow_mut();
+                    let Some(control) = shell.control.as_mut() else {
+                        return false;
+                    };
+                    match control.reconcile_parental_lock(locked) {
+                        Ok(applied) => applied,
+                        Err(e) if is_would_block(&e) => false,
+                        Err(e) => {
+                            eprintln!("tuna-shell-gtk: wellbeing: parental lock send failed: {e}");
+                            false
+                        }
                     }
                 }),
                 show_countdown,
@@ -5679,6 +5697,13 @@ fn build(app: &adw::Application) {
                 .borrow()
                 .watch_dock_prefs(Rc::new(move || resync_after(Duration::ZERO)));
         }
+        // The dock's window previews move with their menu, not with the
+        // compositor's model (#1950).
+        let dock_previews = overview_ui.borrow().dock_previews();
+        {
+            let resync_after = resync_after.clone();
+            dock_previews.on_frames(Rc::new(move || resync_after(Duration::ZERO)));
+        }
         // So do the blur's styles, pipelines and windows (#1945).
         {
             let resync_after = resync_after.clone();
@@ -5800,8 +5825,17 @@ fn build(app: &adw::Application) {
                     }
                 }
                 // The switcher's window thumbnails: the compositor draws the
-                // windows into the frames, sent whenever they move.
-                let frames = switcher_ui.thumbnail_frames();
+                // windows into the frames, sent whenever they move. The
+                // dock's window previews share the list while the switcher
+                // has no use for it; they close as it opens.
+                let switcher_open = shell
+                    .control
+                    .as_ref()
+                    .is_some_and(|c| c.model().is_switcher_open());
+                let mut frames = switcher_ui.thumbnail_frames();
+                if frames.is_empty() && !switcher_open && !locked {
+                    frames = dock_previews.frames();
+                }
                 if *last_frames.borrow() != frames {
                     if let Some(control) = shell.control.as_mut() {
                         match control.set_switcher_thumbnails(frames.clone()) {
@@ -5846,8 +5880,11 @@ fn build(app: &adw::Application) {
                     })
                     .unwrap_or_default();
                 drop(shell);
+                dock_previews.sync(locked, switcher_open, open);
+                dock_previews.refresh();
                 input_sources.focus(holder);
                 for (window, demands_attention, urgent) in attention_updates {
+                    dock_previews.set_attention(window, demands_attention || urgent);
                     window_attention.update(window, demands_attention, urgent);
                 }
                 {

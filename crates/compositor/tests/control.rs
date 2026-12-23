@@ -1135,7 +1135,7 @@ fn hub_carries_the_switch_monitor_state_and_choices() {
 }
 
 /// What the resize popup shows (#1946): broadcast when it changes, replayed
-/// to a newcomer only while it shows, never sent to a peer older than 0.95.
+/// to a newcomer only while it shows, never sent to a peer older than 0.96.
 #[test]
 fn hub_carries_the_resize_popup_and_replays_it() {
     let popup = tuna_shell_control::ResizePopup {
@@ -1178,7 +1178,7 @@ fn hub_carries_the_resize_popup_and_replays_it() {
     client_write(
         &mut old,
         &Message::Hello {
-            version: ProtocolVersion::new(CURRENT_VERSION.major, 94),
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 95),
         },
     );
     let mut session = Session::handshake(conn, &StateModel::new()).unwrap();

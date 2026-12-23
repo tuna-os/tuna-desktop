@@ -327,6 +327,8 @@ pub struct Session<'a> {
     closed: Vec<u64>,
     /// Latest `SetIdleTimeout` from the shell, drained by the hub.
     idle_timeout: Option<u64>,
+    /// Latest `SetParentalLock` from the shell, drained by the hub.
+    parental_lock: Option<bool>,
     /// The latest accelerator grabs the shell sent, until drained.
     accelerators: Option<Vec<tuna_shell_control::AcceleratorGrab>>,
     /// Window-menu actions the shell asked for, until drained.
@@ -498,6 +500,7 @@ impl<'a> Session<'a> {
             peer_minor: 0,
             closed: Vec::new(),
             idle_timeout: None,
+            parental_lock: None,
             accelerators: None,
             window_actions: Vec::new(),
             shortcut_consent: Vec::new(),
@@ -646,6 +649,11 @@ impl<'a> Session<'a> {
     /// The latest `SetIdleTimeout` the shell sent, once (#63).
     pub fn take_idle_timeout(&mut self) -> Option<u64> {
         self.idle_timeout.take()
+    }
+
+    /// The latest `SetParentalLock` the shell sent, once (#1637).
+    pub fn take_parental_lock(&mut self) -> Option<bool> {
+        self.parental_lock.take()
     }
 
     /// The edge (`-1` or `1`) a shell-owned workspace key ran into since
@@ -948,10 +956,10 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Send what the resize popup shows (#1946). Peers older than 0.95
+    /// Send what the resize popup shows (#1946). Peers older than 0.96
     /// cannot decode it and receive nothing.
     pub fn send_resize_popup(&mut self, popup: &Option<ResizePopup>) -> Result<(), ControlError> {
-        if self.peer_minor < 95 {
+        if self.peer_minor < 96 {
             return Ok(());
         }
         self.conn.write_frame(&Message::ResizePopup {
@@ -1968,6 +1976,28 @@ impl<'a> Session<'a> {
             }
             Message::Command {
                 id,
+                kind: CommandKind::SetParentalLock { locked },
+            } => {
+                if self.peer_minor < 95 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "the parental lock requires negotiated minor 95".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                // The runtime keeps it (drained by the hub): it refuses
+                // unlocks and never changes the lock flag itself.
+                self.parental_lock = Some(locked);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
                 kind: CommandKind::Lock,
             } => {
                 // Administrative lockdown (#357): a disabled lock
@@ -2317,6 +2347,7 @@ fn apply_command(
         }
         // Intercepted by the session before it gets here.
         CommandKind::SetIdleTimeout { .. }
+        | CommandKind::SetParentalLock { .. }
         | CommandKind::SetOverviewSearch { .. }
         | CommandKind::SetOverviewAppGrid { .. }
         | CommandKind::Unlock { .. }
@@ -2393,6 +2424,8 @@ pub struct PollOutcome {
     pub departed_workspaces: Vec<u32>,
     /// Idle-lock timeout the shell asked for (`0` never), if any.
     pub idle_timeout: Option<u64>,
+    /// Whether the parental session limit is reached, if the shell said.
+    pub parental_lock: Option<bool>,
     /// Whether overview search is showing results, if the shell said.
     pub overview_search: Option<bool>,
     /// Whether the overview shows the app grid, if the shell said.
@@ -3537,6 +3570,9 @@ impl ControlHub {
                     outcome.closed.extend(Self::take_closed(session));
                     if let Some(ms) = session.take_idle_timeout() {
                         outcome.idle_timeout = Some(ms);
+                    }
+                    if let Some(locked) = session.take_parental_lock() {
+                        outcome.parental_lock = Some(locked);
                     }
                     if let Some(list) = session.take_accelerators() {
                         outcome.accelerators = Some(list);

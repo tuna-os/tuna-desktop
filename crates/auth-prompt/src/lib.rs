@@ -56,6 +56,9 @@ pub const DEFAULT_QUESTION: &str = "Password";
 /// asked yet (authServicesLegacy.js' mechanism name): never "Password",
 /// which is a different secret.
 pub const SMARTCARD_NAME: &str = "Smartcard";
+/// What the lock screen's clock says while the smart card is the chosen
+/// mechanism (authServices.js `RoleProperties`, the smart card's `hint`).
+pub const SMARTCARD_CLOCK_HINT: &str = "Insert smartcard";
 /// Web login's name in Login Options and, while its offer is on the way, on
 /// the shut entry.
 pub const WEB_LOGIN_NAME: &str = "Web Login";
