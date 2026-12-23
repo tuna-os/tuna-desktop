@@ -3374,7 +3374,8 @@ impl Runtime {
             // first, as GNOME's menus do: it closes the menu and the
             // overview stays. So does a running search: the shell's
             // search takes it and clears (searchController.js `reset`),
-            // and the next Escape closes the overview (#1516).
+            // and the next Escape closes the overview (#1516). The welcome
+            // dialog a login opens over the overview takes it too (#2530).
             if let ManagerInput::Key {
                 keycode: ESCAPE_KEYCODE,
                 pressed: true,
@@ -3384,6 +3385,7 @@ impl Runtime {
                 if self.control.overview_open()
                     && !self.state.popup_grab_active()
                     && !self.overview_search
+                    && !self.state.welcome_dialog_open()
                 {
                     self.control.set_overview(false);
                     return;
