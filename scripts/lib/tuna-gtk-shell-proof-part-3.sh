@@ -1491,6 +1491,28 @@ echo "tuna-gtk-shell-proof: selection deltas top $sel_top left $sel_left beyond 
 [ "$ring_left" -ge 24 ] ||
     fail G-SCROLL-SELECTION "focus-indicator 'ring' drew no ring beside the column (delta $ring_left)"
 pass G-SCROLL-SELECTION "PaperWM's accent selection frames the focused column 10px out, behind it; 'ring' and 'none' apply live"
+# The selection's own keys (#2027): 14px reaches 12px out, where the
+# default ends at 10px, and square corners fill the outer corner that
+# the rounded ones leave empty.
+tuna_gsettings_set org.tuna.shell.strip selection-border-size 14
+tuna_gsettings_set org.tuna.shell.strip selection-border-radius 0
+cstate '.selection_style == {"size": 14, "radius": 0}' "selection size and radius" ||
+    fail G-SCROLL-SELECTION-STYLE "the selection-border keys were not applied live: $(jq -c .selection_style "$CSTATE")"
+sleep 0.5
+style_png="$ARTIFACTS/24j-scroll-selection-style.png"
+scrot "$style_png" >/dev/null
+style_left="$(px_delta "$style_png" "$none_png" $((fx - 12)) $((fy + 200)) $((fx - 12)) $((fy + 200)))"
+style_corner="$(px_delta "$style_png" "$none_png" $((fx - 11)) $((fy - 11)) $((fx - 11)) $((fy - 11)))"
+echo "tuna-gtk-shell-proof: restyled selection deltas left $style_left corner $style_corner"
+[ "$style_left" -ge 24 ] ||
+    fail G-SCROLL-SELECTION-STYLE "the 14px selection does not show 12px left of the column (delta $style_left)"
+[ "$style_corner" -ge 24 ] ||
+    fail G-SCROLL-SELECTION-STYLE "the square selection does not fill its top-left corner (delta $style_corner)"
+tuna_gsettings_reset org.tuna.shell.strip selection-border-size
+tuna_gsettings_reset org.tuna.shell.strip selection-border-radius
+cstate '.selection_style == {"size": 10, "radius": -1}' "default selection" ||
+    fail G-SCROLL-SELECTION-STYLE "the default selection did not come back: $(jq -c .selection_style "$CSTATE")"
+pass G-SCROLL-SELECTION-STYLE "selection-border-size and selection-border-radius restyle the selection live"
 # Strip columns carry no tiled state (#1497), so libadwaita keeps its
 # rounded corners: just inside the column's top-left corner is what lies
 # behind the window, 40px along the same row is the header bar.

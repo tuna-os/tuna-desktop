@@ -165,6 +165,27 @@
         "ring" draws niri's thin focus ring. "none" draws nothing.
       </description>
     </key>
+    <key name="selection-border-size" type="i">
+      <range min="0" max="64"/>
+      <default>10</default>
+      <summary>Size of PaperWM's selection, in logical pixels</summary>
+      <description>
+        How far the selection reaches past the focused window when
+        focus-indicator is "paperwm". 0 draws no selection. What reaches
+        past the gap lies beneath the neighbouring columns.
+      </description>
+    </key>
+    <key name="selection-border-radius" type="i">
+      <range min="-1" max="128"/>
+      <default>-1</default>
+      <summary>Corner radius of PaperWM's selection, in logical pixels</summary>
+      <description>
+        The radius of the selection's four outer corners when
+        focus-indicator is "paperwm". 0 makes them square. -1 follows the
+        window's own corners: their radius, 15, plus
+        selection-border-size.
+      </description>
+    </key>
     <key name="focus-ring-width" type="i">
       <range min="0" max="1024"/>
       <default>4</default>
