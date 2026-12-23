@@ -193,12 +193,13 @@ CODE_OWNED = [
     ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
     # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
     ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
-    # libinput events as owned records (#1931) and the touch mapping: only
-    # drm-smoke's uinput devices (D-INPUT-AT-STARTUP, D-TOUCH*,
-    # D-TOUCHPAD-*, D-HOT-CORNER) go through them.
+    # libinput events as owned records (#1931), the touch mapping and the
+    # tablets: only drm-smoke's uinput devices (D-INPUT-AT-STARTUP, D-TOUCH*,
+    # D-TOUCHPAD-*, D-HOT-CORNER, D-TABLET) go through them.
     ("crates/compositor/src/drm/input_event.rs", ["drm-smoke"]),
     ("crates/compositor/src/drm/input_drain.rs", ["drm-smoke"]),
     ("crates/compositor/src/drm/touch.rs", ["drm-smoke"]),
+    ("crates/compositor/src/drm/tablet.rs", ["drm-smoke"]),
     ("crates/compositor/src/windows.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
