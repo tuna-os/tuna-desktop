@@ -1,13 +1,22 @@
 name: Runa on a GPU
-# Measures Runa Tuna and the GTK shell with a real graphics driver (#2564): how fast they start and
-# what they cost. The script, runa/gpu, is on the proof of concept's branch and not on main. This
-# file is on main because GitHub starts by hand only workflows that are there:
+# Runs Runa Tuna and the GTK shell on graphics devices (#2564). The script, runa/gpu, is on the proof
+# of concept's branch and not on main.
+#
+# Every pull request: vgem, a device of the kernel's with no hardware, on an ordinary runner. Mesa
+# draws on it with the CPU, which finds faults in how frames are handed over and says nothing about
+# speed.
+#
+# By hand: speed, on the GPU of karnataka in tuna-os/cluster. Its runner refuses everything but a
+# dispatch of this file, so a pull request's code never gets there. GitHub needs this file on main
+# too for that, and runs the branch's:
 #
 #   gh workflow run runa-gpu.yml --ref claude/upbeat-dirac-m6jn8d
-#
-# The machine is an AWS one from RunsOn, sized in tuna-os/ci. Its decision 0004 keeps those to
-# trusted events, so no pull request starts this.
 on:
+  push:
+    branches: [claude/upbeat-dirac-m6jn8d]
+    paths: &paths ['runa/**', 'crates/**', 'Cargo.lock', '.github/workflows/runa-gpu.yml']
+  pull_request:
+    paths: *paths
   workflow_dispatch:
     inputs:
       scales:
@@ -20,11 +29,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: runa-gpu-${{ github.ref }}
+  group: runa-gpu-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # On an ordinary runner, so that the GPU doesn't wait for the compiler.
+  # Apart, so that the GPU doesn't wait for the compiler.
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -48,10 +57,11 @@ jobs:
           path: bin
           retention-days: 3
 
-  gpu:
+  vgem:
     needs: build
-    # The pool is in tuna-os/ci's .github/runs-on.yml.
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && format('runs-on={0}/runner=gpu-amd64', github.run_id) || 'ubuntu-24.04' }}
+    if: github.event_name != 'workflow_dispatch'
+    # For its Mesa, which is newer than 24.04's.
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
@@ -61,7 +71,49 @@ jobs:
         with:
           name: runa-gpu-bin
           path: bin
-      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends sway xwayland vulkan-tools xvfb xdotool scrot dbus dbus-x11 libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas gnome-settings-daemon-common fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g
+      - &packages
+        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends sway xwayland vulkan-tools mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas gnome-settings-daemon-common fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
+      - name: Load vgem
+        run: |
+          modinfo vgem >/dev/null 2>&1 || scripts/ci-apt-get install -y "linux-modules-extra-$(uname -r)"
+          sudo modprobe vgem
+          sudo udevadm settle
+          for node in /sys/class/drm/renderD*; do
+            readlink -f "$node/device"
+            sudo chmod a+rw "/dev/dri/${node##*/}"
+          done
+          ls -l /dev/dri
+      - name: Check
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/bin
+        run: |
+          chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/runa-tuna
+          /usr/bin/python3 runa/gpu bin bin/runa-tuna --scales 1 --check --out gpu-report
+      - &summary
+        if: always()
+        run: if [ -f gpu-report/report.md ]; then cat gpu-report/report.md >>"$GITHUB_STEP_SUMMARY"; fi
+      - &report
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: runa-gpu-report
+          path: gpu-report
+          if-no-files-found: ignore
+
+  gpu:
+    needs: build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: tuna-iso-gpu
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-gpu-bin
+          path: bin
+      - *packages
       - name: Measure
         env:
           SCALES: ${{ inputs.scales }}
@@ -70,11 +122,5 @@ jobs:
           chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/runa-tuna
           vulkaninfo --summary
           /usr/bin/python3 runa/gpu bin bin/runa-tuna --scales "$SCALES" --out gpu-report
-      - if: always()
-        run: if [ -f gpu-report/report.md ]; then cat gpu-report/report.md >>"$GITHUB_STEP_SUMMARY"; fi
-      - if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: runa-gpu-report
-          path: gpu-report
-          if-no-files-found: ignore
+      - *summary
+      - *report

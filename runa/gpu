@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Measure Runa and Tuna Desktop's GTK shell on a real GPU.
 
-Usage: runa/gpu GTK_BIN_DIR RUNA_BINARY [--out DIR] [--scales 1,2] [--allow-software]
+Usage: runa/gpu GTK_BIN_DIR RUNA_BINARY [--out DIR] [--scales 1,2] [--allow-software | --check]
 
 The other checks draw with the CPU, under Xvfb. Here tuna-agent's X server is an
 Xwayland inside a headless sway on the GPU, so the compositor and both shells use
 the graphics driver, while the input and the states stay the same. No monitor is
 needed. Without a GPU this fails, unless --allow-software is given (to try the
 script itself: its numbers then say nothing).
+
+--check is for a machine whose graphics device draws with the CPU, such as the
+kernel's vgem. It measures nothing. It fails if the compositor didn't use the
+device, or if Runa's screenshots are far from the GTK shell's.
 
 For each shell and scale: the time until it is ready, its memory, the CPU and GPU
 time it and the compositor take while idle and for ten openings and closings of
@@ -33,6 +37,9 @@ from tuna_agent.session import Session  # noqa: E402
 SIZE = (1920, 1080)
 IDLE = 10
 ROUNDS = 10
+STATES = ("desktop", "overview", "quick-settings")
+# A missing bar or menu is more than this; other letters and edges are less.
+MOST_OFF = 2
 TICK = os.sysconf("SC_CLK_TCK")
 
 # tuna-agent takes its programs from one directory, and asks Mesa for software
@@ -49,6 +56,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 unset LIBGL_ALWAYS_SOFTWARE DISPLAY
+# Without this sway refuses to draw on a device that has no GPU behind it.
+[ -n "$RUNA_GPU_CHECK" ] && export WLR_RENDERER_ALLOW_SOFTWARE=1
 export XDG_RUNTIME_DIR=$(mktemp -d)
 printf 'output HEADLESS-1 resolution %s position 0,0\\ndefault_border none\\n' "$size" >"$XDG_RUNTIME_DIR/config"
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$XDG_RUNTIME_DIR/config" &
@@ -190,6 +199,28 @@ def measure(name, compositor, shell, scale, out):
             session.stop()
 
 
+def differs(out, state, scale):
+    """The share of pixels, in %, in which Runa is clearly unlike the GTK shell."""
+    from PIL import Image, ImageChops
+    gtk, runa = (Image.open(out / f"{name}-{scale}x-{state}.png").convert("RGB") for name in ("gtk", "runa"))
+    off = ImageChops.difference(gtk, runa).convert("L").point(lambda v: 255 * (v > 32))
+    return 100 * off.histogram()[255] / (off.width * off.height)
+
+
+def check(out, results):
+    """What is wrong with frames that went through a device, whatever drew them."""
+    for r in results:
+        if "/dev/dri/" not in r["compositor_driver"]:
+            yield f"{r['shell']} at {r['scale']}: the compositor drew without the device ({r['compositor_driver']})"
+    for scale in {r["scale"] for r in results}:
+        if sum(r["scale"] == scale for r in results) == 2:
+            for state in STATES:
+                off = differs(out, state, scale)
+                print(f"{state} at {scale}: {off:.1f}% unlike the GTK shell")
+                if off > MOST_OFF:
+                    yield f"{state} at {scale} is {off:.1f}% unlike the GTK shell"
+
+
 def table(devices, results):
     lines = ["# Runa on a GPU", ""]
     lines += [f"- {device} ({driver}){'' if real else ': draws with the CPU'}"
@@ -197,8 +228,8 @@ def table(devices, results):
     lines += ["", f"{SIZE[0]}x{SIZE[1]}. Idle is {IDLE} s, the overview {ROUNDS} openings and closings. "
               "Seconds of CPU / GPU; a dash where the driver doesn't tell.", "",
               "| Shell | Scale | Ready | Shell memory | Shell, idle | Compositor, idle "
-              "| Shell, overview | Compositor, overview | Shell draws with |",
-              "|---|---|---|---|---|---|---|---|---|"]
+              "| Shell, overview | Compositor, overview | Shell draws with | Compositor draws with |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
 
     def cost(result, when, part):
         gpu = result[when][f"{part}_gpu"]
@@ -208,7 +239,7 @@ def table(devices, results):
         costs = " | ".join(cost(r, when, part) for when in ("idle", "overview")
                            for part in ("shell", "compositor"))
         lines.append(f"| {r['shell']} | {r['scale']} | {r['ready']} s | {r['shell_mib']} MiB "
-                     f"| {costs} | {r['shell_driver']} |")
+                     f"| {costs} | {r['shell_driver']} | {r['compositor_driver']} |")
     return "\n".join(lines) + "\n"
 
 
@@ -219,7 +250,11 @@ def main():
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parent / "target/gpu")
     parser.add_argument("--scales", default="1,2")
     parser.add_argument("--allow-software", action="store_true")
+    parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    if args.check:
+        args.allow_software = True
+        os.environ["RUNA_GPU_CHECK"] = "1"
     devices = list(vulkan_devices())
     if not args.allow_software and not any(real for _, _, real in devices):
         sys.exit(f"gpu: no Vulkan driver for a GPU here, only {devices}")
@@ -240,6 +275,8 @@ def main():
             if not args.allow_software and result["shell_driver"] in ("software", "lavapipe"):
                 if name == "runa":
                     failures.append(f"runa at {scale} drew with the CPU")
+    if args.check:
+        failures += check(out, results)
     (out / "report.json").write_text(json.dumps({"devices": devices, "results": results}, indent=1))
     (out / "report.md").write_text(table(devices, results))
     print(table(devices, results))
