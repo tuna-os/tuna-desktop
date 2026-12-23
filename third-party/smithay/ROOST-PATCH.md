@@ -718,6 +718,14 @@ by disconnecting, and check that each surface's server-side data is
 dropped. The isolated diff is retained in XDG-DIALOG-CYCLE-PATCH.diff; the
 pinned version stays 0.7.0.
 
+Issue #588 additionally changes src/wayland/viewporter/mod.rs: a second
+get_viewport for a surface raises viewport_exists on the wp_viewporter, whose
+error enum defines it. It was raised on the wl_surface, where the same code
+(0) means invalid_scale. The regression is
+a_second_viewport_is_the_viewporters_viewport_exists_error in
+crates/compositor/tests/protocol_gaps.rs. The isolated diff is retained in
+VIEWPORT-EXISTS-ERROR-PATCH.diff.
+
 Issue #503 additionally changes GlesFrame::render_texture_from_to in
 src/backend/renderer/gles/mod.rs: a texture drawn texel for pixel (the
 source size, turned by the buffer transform, equals the destination size,
@@ -1145,6 +1153,7 @@ Roost's shell; "tuna-specific" means keep it local.
 | TEXT-INPUT-V3-V2-PATCH | tuna-specific | text-input v2 bridging for Roost's input-method stack. |
 | TOUCH-SEQUENCE-API-PATCH | upstream candidate | Touch sequence API and touch DnD fix. |
 | UNSCALED-NEAREST-PATCH | tuna-specific | Sampling choice for Roost's scaling policy. |
+| VIEWPORT-EXISTS-ERROR-PATCH | upstream candidate | Raises `viewport_exists` on the object that defines it. |
 | WINDOW-TYPE-API-PATCH | upstream candidate | Completes EWMH window-type atoms; no match in tree is exhaustive. |
 | WL-SEAT-10-PATCH | upstream candidate | Seat-driven key repeat for wl_seat version 10; the compositor's loop calls it. |
 | X11-ACTIVE-WINDOW-API-PATCH | upstream candidate | `_NET_ACTIVE_WINDOW` support in the XWM. |

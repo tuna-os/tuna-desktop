@@ -323,7 +323,7 @@ format. Architecture decisions are recorded there, not in other documents.
   strip per output on one shared workspace list. Proposed.
 - [0020](adr/0020-cloud-drive-service.md) — cloud drive D-Bus contract, with
   the sync engine behind a trait. Accepted for the contract, mock,
-  record store and new local files slices.
+  record store, new local files, WebDAV engine and schedule slices.
 - [0021](adr/0021-dynamic-screencast-target.md) — switching what a running
   screencast shows needs its own consent. Declined for now.
 - [0022](adr/0022-attended-remote-assistance.md) — attended remote help over
@@ -332,6 +332,10 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0023](adr/0023-remote-assistance-pairing-handshake.md) — pairing handshake
   for remote help: a password-authenticated key exchange over the code, then
   identity signatures. Proposed; needs a security review before any code.
+- [0024](adr/0024-runa-polkit-keyring-consent.md) — polkit, keyring, network
+  password and consent dialogs in Runa, the proof of concept on Rune: shared
+  service code, refusal where a dialog is missing, and where passwords may go.
+  Proposed; the first version on the Runa branch needs a security review.
 
 Design proposals, not yet decisions:
 
