@@ -40,11 +40,11 @@ G-CLOSE-DIALOG proves that too: a window over the hung one covers the dialog and
 The card scales in from 0.8 over 150 ms with Clutter's `EASE_OUT_BACK`, and not at all with animations off; CLOSE-DIALOG-SCALE-IN measures both on the real GTK card.
 V-CLOSE-DIALOG runs the same sequence on the installed image in the marlin-vm lifecycle lane, with a GTK 4 window and QMP pointer input.
 The paired GNOME 51 frame is scripted: `.github/workflows/gnome-reference-capture.yml`, mode `close-dialog`, captures GNOME's own dialog and Tuna Desktop's over the same stopped window and compares them.
-Run 51348356945 (main 8569804ee, 1280x800) is the reviewed one, taken before the layout fix below.
+Run 51411158346 (main 7fb83a807, 1280x800) is the current comparison, taken after the layout fix below.
 The hung window is 320,206,640,420 on both sides, and Tuna Desktop's dialog layer has the same rectangle.
-The whole frames differ by a mean of 4.80, with 3.0% of pixels off by more than 24 levels; the window crop by a mean of 11.23, with 11.6% off.
-Part of that was the card's layout: 12 px instead of 18 px between the title and the description, no extra 12 px above the title, and a width that followed the font instead of GNOME's 411 px of content. How much of the difference the layout made was not measured.
+The whole frames differ by a mean of 2.79, with 0.7% of pixels off by more than 24 levels; the window crop by a mean of 3.55, with 2.8% off.
+The layout fix corrected the card: it had 12 px instead of 18 px between the title and the description, no extra 12 px above the title, and a width that followed the font instead of GNOME's 411 px of content.
 The layout now follows GNOME's figures, committed as `tests/gnome-reference/close-dialog-reference.json`: the cargo test holds the code's widths, gaps and paddings to them, and G-CLOSE-DIALOG the running card's and buttons' sizes.
-This is not a pixel match, and a repeat capture after the fix is still to be taken.
+This is still not a pixel match: 2.8% of the window crop is off.
 Remaining differences: the dialog hides at once, without GNOME's 150 ms fade and scale-out, and follows a moving window as the shell receives its new frame.
 ([#1035](https://github.com/tuna-os/tuna-desktop/issues/1035))

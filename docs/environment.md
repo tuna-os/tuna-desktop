@@ -273,6 +273,7 @@ Options a proof script reads from your environment:
 |---|---|---|
 | `TUNA_PROOF_BIN_DIR` | `scripts/tuna-gtk-shell-proof`, `scripts/tuna-lock-auth-proof`, `scripts/tuna-greeter-proof`, `scripts/tuna-visual-capture`, `scripts/lib/tuna-proof-session-launch` | Run prebuilt binaries from this directory instead of building them. |
 | `TUNA_PROOF_SHELL_BIN` | `scripts/tuna-gtk-shell-proof`, `scripts/lib/tuna-proof-session-launch` | Shell binary for the proof session. |
+| `TUNA_PROOF_STARTUP_OVERVIEW` | `scripts/lib/tuna-proof-session-launch` | `1` starts the proof session in the overview, as a login does (`--startup-overview`); `scripts/tuna-gtk-shell-proof --welcome-only` sets it. |
 | `TUNA_PROOF_COMPANIONS` | `scripts/tuna-gtk-shell-proof:356` | Directory of the compositor's example clients (default `target/debug/examples`). |
 | `TUNA_PROOF_BINARY_SOURCE_COMMIT` | `scripts/tuna-gtk-shell-proof` | Commit recorded for prebuilt binaries in the proof manifest. |
 | `TUNA_VISUAL_BIN_DIR`, `TUNA_PARITY_BIN_DIR` | `scripts/tuna-visual-capture:632`, `scripts/tuna-parity-capture:159-162` | The same as `TUNA_PROOF_BIN_DIR`, for those two scripts. |
