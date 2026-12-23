@@ -104,6 +104,16 @@ shortcuts_overlay_proof() {
     so_until live 'any(.[]; .name == "Maximize window" and .showing and (.description | contains("Super+Alt+M")))' ||
         fail G-SHORTCUTS-OVERLAY "the open overlay did not follow maximize's rebind to Super+Alt+M"
 
+    # Scroll mode's rows say what the compositor does with the keys (#2001).
+    xdotool key ctrl+a BackSpace
+    xdotool type --delay 60 "cycle the"
+    so_until scroll 'any(.[]; .name == "Cycle the window height" and .showing)' ||
+        fail G-SHORTCUTS-OVERLAY "searching 'cycle the' did not find scroll mode's window height"
+    so_row scroll "Cycle the window height" "Super+Shift+R" ||
+        fail G-SHORTCUTS-OVERLAY "Super+Shift+R is not listed as cycling the window height"
+    so_row scroll "Cycle the column width backward" "Super+Alt+R" ||
+        fail G-SHORTCUTS-OVERLAY "Super+Alt+R is not listed as cycling the column width backward"
+
     # Super+? closes it again; Escape closes a reopened one.
     xdotool key super+question
     so_until closed-key "$so_closed" ||
@@ -153,5 +163,5 @@ shortcuts_overlay_proof() {
     so_until rebound-closed "$so_closed" || fail G-SHORTCUTS-OVERLAY "Escape did not close the overlay"
     tuna_gsettings_reset org.tuna.shell.keybindings show-keyboard-shortcuts
     tuna_gsettings_reset org.gnome.settings-daemon.plugins.media-keys custom-keybindings
-    pass G-SHORTCUTS-OVERLAY "Super+? (real Super+Shift+/) opens the shortcuts overlay on a tuna-shortcuts layer listing a rebound maximize, its own key, the overview gesture and a custom shortcut; typing searches; a rebind while open updates it; Super+? and Escape close it; with Large Text (1.5) the card, Close and the modifier chips stay within the output; its key rebinds live"
+    pass G-SHORTCUTS-OVERLAY "Super+? (real Super+Shift+/) opens the shortcuts overlay on a tuna-shortcuts layer listing a rebound maximize, its own key, the overview gesture and a custom shortcut; typing searches; a rebind while open updates it; scroll mode's height and backward width cycles show their chords; Super+? and Escape close it; with Large Text (1.5) the card, Close and the modifier chips stay within the output; its key rebinds live"
 }

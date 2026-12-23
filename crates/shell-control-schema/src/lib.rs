@@ -21,6 +21,7 @@ pub mod gl;
 pub mod gsettings;
 pub mod introspect;
 pub mod motion;
+pub mod scroll_chords;
 pub use motion::{MotionLevel, MotionPolicy};
 
 use serde::{Deserialize, Serialize};
@@ -399,13 +400,16 @@ impl ProtocolVersion {
     /// logging in online from the lock screen through GDM (SSSD's `eidp`),
     /// answered with an empty `AnswerQuery` (#366).
     /// Positional postcard peers must ship together.
-    /// `0.93` appends the compositor-to-shell `ResizePopup` message: the
+    /// `0.93` appends `CommandKind::PowerOffMonitors`: Tuna's optional
+    /// `power-off-monitors` key (#2031), turning the displays off until the
+    /// next input. Positional postcard peers must ship together.
+    /// `0.94` appends the compositor-to-shell `ResizePopup` message: the
     /// size gnome-shell's resize popup shows while an X11 window with
     /// resize increments is resized (#1946). Positional postcard peers
     /// must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 93,
+        minor: 94,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -849,6 +853,11 @@ pub enum CommandKind {
     /// Since 0.91: `SetBlurPartStyle` with a [`BlurRefraction`] (#2244).
     /// Each of the two replaces what the other set for that part.
     SetRefractedBlurPartStyle { style: BlurPartStyle },
+    /// Since 0.93: Tuna's `power-off-monitors` key
+    /// (`org.tuna.shell.keybindings`, unbound by default, #2031): turn the
+    /// displays off, as niri's action does, until the next input. Denied
+    /// while locked.
+    PowerOffMonitors,
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -2268,11 +2277,11 @@ pub enum Message {
     /// `read-clipboard-history` access for `app_id`, or dismiss (`None`).
     /// Sent only to peers advertising minor >= 82 (#1651).
     ClipboardConsent { request: Option<(u64, String)> },
-    /// Since 0.93: what gnome-shell's resize popup (`resizePopup.js`) shows
+    /// Since 0.94: what gnome-shell's resize popup (`resizePopup.js`) shows
     /// while an interactive resize runs on an X11 window with resize
     /// increments, `None` once none does (mutter's `show-resize-popup`
     /// signal). Sent whenever it changes and to a newcomer while it shows,
-    /// only to peers advertising minor >= 93.
+    /// only to peers advertising minor >= 94.
     ResizePopup { popup: Option<ResizePopup> },
 }
 
@@ -4158,11 +4167,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_93() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 93));
-        // A 0.92 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 92).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 94).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_94() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 94));
+        // A 0.93 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 93).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 95).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -6606,7 +6615,7 @@ mod resize_popup_wire_tests {
             let mut buffer = [0_u8; 64];
             postcard::to_slice(message, &mut buffer).unwrap()[0]
         };
-        // 0.93 appends after 0.82's ClipboardConsent.
+        // 0.94 appends after 0.82's ClipboardConsent.
         let consent = tag(&Message::ClipboardConsent { request: None });
         for popup in [Some(popup()), None] {
             let message = Message::ResizePopup { popup };
@@ -6983,6 +6992,12 @@ mod blur_effects_wire_tests {
             let message = Message::Command { id: 7, kind };
             assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
         }
+
+        // 0.93 appends the power-off-monitors key (#2031).
+        let off = CommandKind::PowerOffMonitors;
+        assert_eq!(tag(&off), lock + 3);
+        let message = Message::Command { id: 8, kind: off };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
 
         // The older commands carry everything but the refraction.
         let plain = BlurEffects {

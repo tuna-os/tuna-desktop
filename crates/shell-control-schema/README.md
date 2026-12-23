@@ -229,8 +229,11 @@ before decoding.
   (`MAX_WEB_LOGIN_LABEL_LEN`, `MAX_WEB_LOGIN_URL_LEN`, `MAX_AUTH_TEXT_LEN`,
   an http or https URL); decoding refuses anything else, and `Debug` never
   shows its texts (#366).
-- Resize popup (0.93): `Message::ResizePopup { popup: Option<ResizePopup> }`
-  (appended, peers >=93) carries the client area of an X11 window with resize
+- Power off monitors (0.93): `CommandKind::PowerOffMonitors` (peers >=93)
+  turns the displays off until the next input
+  (`org.tuna.shell.keybindings power-off-monitors`, #2031).
+- Resize popup (0.94): `Message::ResizePopup { popup: Option<ResizePopup> }`
+  (appended, peers >=94) carries the client area of an X11 window with resize
   increments while it is resized, and its size in them (a terminal's columns
   and rows); `None` once the resize ends. Decoding bounds the rectangle as
   `ShowCloseDialog`'s and refuses a negative count (#1946).

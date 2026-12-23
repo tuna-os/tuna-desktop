@@ -166,7 +166,7 @@ pub enum Handled {
         has_builtin: bool,
         current: Option<tuna_shell_control::MonitorSwitchConfig>,
     },
-    /// What the resize popup shows (0.93): the size of the X11 window being
+    /// What the resize popup shows (0.94): the size of the X11 window being
     /// resized, `None` once the resize ends.
     ResizePopup(Option<tuna_shell_control::ResizePopup>),
     /// The keyboard switched Sticky or Slow Keys: save and confirm.
@@ -1106,6 +1106,17 @@ impl ControlClient {
         self.write_message(&Message::Command {
             id,
             kind: CommandKind::RotateMonitor,
+        })?;
+        Ok(id)
+    }
+
+    /// Tuna's `power-off-monitors` key (#2031): turn the displays off
+    /// until the next input.
+    pub fn power_off_monitors(&mut self) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::PowerOffMonitors,
         })?;
         Ok(id)
     }

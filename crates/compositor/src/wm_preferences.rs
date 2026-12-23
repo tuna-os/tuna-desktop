@@ -100,6 +100,8 @@ const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
 /// The fingers that scroll the strip sideways: `three`, `four` or
 /// `disabled` (#2028). Read only when the installed schema has it.
 const KEY_STRIP_SWIPE_FINGERS: &str = "strip-swipe-fingers";
+/// Fingers that switch workspaces up and down (#2028), likewise.
+const KEY_WORKSPACE_SWIPE_FINGERS: &str = "workspace-swipe-fingers";
 /// Multipliers of the strip swipe's travel and deceleration (#2028). Each
 /// is read only when the installed schema has it.
 const KEY_STRIP_SWIPE_SENSITIVITY: &str = "strip-swipe-sensitivity";
@@ -231,6 +233,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) touchpad_swipe: Option<String>,
     /// `strip-swipe-fingers`' nick; `None` when the schema lacks the key.
     pub(crate) strip_swipe_fingers: Option<String>,
+    /// `workspace-swipe-fingers`' nick; `None` when the schema lacks the key.
+    pub(crate) workspace_swipe_fingers: Option<String>,
     /// `strip-swipe-sensitivity`, within its range; `None` when the schema
     /// lacks the key or the value is not finite.
     pub(crate) strip_swipe_sensitivity: Option<f64>,
@@ -286,6 +290,8 @@ trait NativeReader {
     fn write_previous_layout_mode(&mut self, _mode: LayoutMode) {}
     /// Write `org.tuna.shell.strip open-window-position`.
     fn write_open_window_position(&mut self, _nick: &'static str) {}
+    /// Write `org.tuna.shell.strip center-focused-column`.
+    fn write_center_focused_column(&mut self, _nick: &'static str) {}
     #[cfg(test)]
     fn change(&self) {
         panic!("not a native watch fixture");
@@ -428,6 +434,10 @@ impl Reader {
     /// Persist a Super+Shift+W cycle, like [`Self::write_layout_mode`].
     pub(crate) fn write_open_window_position(&self, nick: &'static str) {
         self.write(move |native| native.write_open_window_position(nick));
+    }
+    /// Persist a Super+Shift+C cycle, like [`Self::write_layout_mode`].
+    pub(crate) fn write_center_focused_column(&self, nick: &'static str) {
+        self.write(move |native| native.write_center_focused_column(nick));
     }
     /// Run one write on the owned worker, in the order requested.
     fn write(&self, write: impl Fn(&mut dyn NativeReader) + Send + 'static) {
@@ -707,6 +717,8 @@ struct GioReader {
     touchpad_swipe: bool,
     /// Whether `strip` has `strip-swipe-fingers` (an enum).
     strip_swipe_fingers: bool,
+    /// Whether `strip` has `workspace-swipe-fingers` (an enum).
+    workspace_swipe_fingers: bool,
     /// Whether `strip` has `strip-swipe-sensitivity` (a double).
     strip_swipe_sensitivity: bool,
     /// Whether `strip` has `strip-swipe-friction` (a double).
@@ -910,6 +922,10 @@ impl GioReader {
         self.strip_swipe_fingers = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_STRIP_SWIPE_FINGERS, "s")]));
+        self.workspace_swipe_fingers = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(schema, &[(KEY_WORKSPACE_SWIPE_FINGERS, "s")])
+            });
         self.strip_swipe_sensitivity = self.strip.is_some()
             && strip.is_some_and(|schema| {
                 schema_matches(schema, &[(KEY_STRIP_SWIPE_SENSITIVITY, "d")])
@@ -1014,6 +1030,7 @@ impl GioReader {
             focus_ring_gradients: false,
             touchpad_swipe: false,
             strip_swipe_fingers: false,
+            workspace_swipe_fingers: false,
             strip_swipe_sensitivity: false,
             strip_swipe_friction: false,
             open_position: false,
@@ -1065,6 +1082,11 @@ impl NativeReader for GioReader {
                 strip
                     .set_string(KEY_STRIP_SWIPE_FINGERS, "four")
                     .expect("set the strip-swipe-fingers fixture");
+            }
+            if self.workspace_swipe_fingers {
+                strip
+                    .set_string(KEY_WORKSPACE_SWIPE_FINGERS, "disabled")
+                    .expect("set the workspace-swipe-fingers fixture");
             }
             if self.strip_swipe_sensitivity {
                 strip
@@ -1214,6 +1236,16 @@ impl NativeReader for GioReader {
                     Some(
                         strip
                             .value(KEY_STRIP_SWIPE_FINGERS)
+                            .get::<String>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                workspace_swipe_fingers: if self.workspace_swipe_fingers {
+                    Some(
+                        strip
+                            .value(KEY_WORKSPACE_SWIPE_FINGERS)
                             .get::<String>()
                             .ok_or_else(error)?,
                     )
@@ -1410,6 +1442,9 @@ impl NativeReader for GioReader {
     fn write_open_window_position(&mut self, nick: &'static str) {
         self.write_position(nick);
     }
+    fn write_center_focused_column(&mut self, nick: &'static str) {
+        self.write_centering(nick);
+    }
 }
 impl GioReader {
     fn write_layout(&self, key: &str, mode: LayoutMode) {
@@ -1423,6 +1458,13 @@ impl GioReader {
         if let Some(strip) = self.strip.as_ref().filter(|_| self.open_position) {
             if strip.string(KEY_OPEN_WINDOW_POSITION) != nick {
                 let _ = strip.set_string(KEY_OPEN_WINDOW_POSITION, nick);
+            }
+        }
+    }
+    fn write_centering(&self, nick: &str) {
+        if let Some(strip) = self.strip.as_ref().filter(|_| self.strip_centering) {
+            if strip.string(KEY_CENTER_FOCUSED_COLUMN) != nick {
+                let _ = strip.set_string(KEY_CENTER_FOCUSED_COLUMN, nick);
             }
         }
     }
@@ -1524,6 +1566,7 @@ mod tests {
         <value nick='disabled' value='2'/>\
         </enum><schema id='org.tuna.shell.strip' path='/tuna/strip-proof/'>\
         <key name='strip-swipe-fingers' enum='org.tuna.shell.StripSwipeFingers'><default>'three'</default></key>\
+        <key name='workspace-swipe-fingers' enum='org.tuna.shell.StripSwipeFingers'><default>'three'</default></key>\
         <key name='strip-swipe-sensitivity' type='d'><range min='0.1' max='10.0'/><default>1.0</default></key>\
         <key name='strip-swipe-friction' type='d'><range min='0.1' max='10.0'/><default>1.0</default></key>\
         <key name='focus-indicator' type='s'><default>'follow'</default></key>\
@@ -1700,6 +1743,11 @@ mod tests {
             strip.strip_swipe_fingers.clone()
         };
         assert_eq!(fingers(&first).as_deref(), Some("three"));
+        let workspace_fingers = |read: &RawWmPreferences| {
+            let strip = read.strip.as_ref()?;
+            strip.workspace_swipe_fingers.clone()
+        };
+        assert_eq!(workspace_fingers(&first).as_deref(), Some("three"));
         let tuning = |read: &RawWmPreferences| {
             let strip = read.strip.as_ref()?;
             Some((strip.strip_swipe_sensitivity?, strip.strip_swipe_friction?))
@@ -1769,6 +1817,7 @@ mod tests {
             Some(0.25)
         );
         assert_eq!(fingers(&changed).as_deref(), Some("four"));
+        assert_eq!(workspace_fingers(&changed).as_deref(), Some("disabled"));
         assert_eq!(tuning(&changed), Some((2.0, 4.0)));
         retire(&reader);
     }
@@ -1777,7 +1826,7 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 31] = [
+        const CHANGES: [(&str, &str); 32] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_SELECTION_BORDER_SIZE, "14"),
             (KEY_SELECTION_BORDER_RADIUS, "0"),
@@ -1802,6 +1851,7 @@ mod tests {
             (KEY_OPEN_WINDOW_POSITION, "'left'"),
             (KEY_TOUCHPAD_SWIPE, "'gnome'"),
             (KEY_STRIP_SWIPE_FINGERS, "'four'"),
+            (KEY_WORKSPACE_SWIPE_FINGERS, "'disabled'"),
             (KEY_STRIP_SWIPE_SENSITIVITY, "2.0"),
             (KEY_STRIP_SWIPE_FRICTION, "4.0"),
             (KEY_ANIMATION_TIME, "0.1"),
@@ -2344,6 +2394,25 @@ mod tests {
     }
 
     #[test]
+    fn focus_mode_writes_are_read_back_live() {
+        let dir = tempfile::tempdir().unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}{STRIP_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let mode = |raw: RawWmPreferences| raw.strip.and_then(|strip| strip.center_focused_column);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(mode(first).as_deref(), Some("never"));
+        reader.write_center_focused_column("on-overflow");
+        let changed = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(mode(changed).as_deref(), Some("on-overflow"));
+        retire(&reader);
+    }
+
+    #[test]
     fn ship_schema_has_one_layout_mode_instead_of_two_enabled_keys() {
         let dir = tempfile::tempdir().unwrap();
         let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
@@ -2393,20 +2462,22 @@ mod tests {
     }
 
     #[test]
-    fn ship_schema_scrolls_the_strip_with_three_fingers_by_default() {
+    fn ship_schema_scrolls_the_strip_and_switches_workspaces_with_three_fingers_by_default() {
         use crate::touchpad_swipe::StripSwipeFingers;
         let dir = tempfile::tempdir().unwrap();
         let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
         compile(dir.path(), xml);
         let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
         let schema = schemas.lookup(STRIP_SCHEMA, false).unwrap();
-        assert!(schema_matches(&schema, &[(KEY_STRIP_SWIPE_FINGERS, "s")]));
         let backend = gio::memory_settings_backend_new();
         let settings = gio::Settings::new_full(&schema, Some(&backend), None);
-        assert_eq!(settings.string(KEY_STRIP_SWIPE_FINGERS), "three");
-        for (nick, count) in [("three", Some(3)), ("four", Some(4)), ("disabled", None)] {
-            settings.set_string(KEY_STRIP_SWIPE_FINGERS, nick).unwrap();
-            assert_eq!(StripSwipeFingers::from_nick(nick).count(), count);
+        for key in [KEY_STRIP_SWIPE_FINGERS, KEY_WORKSPACE_SWIPE_FINGERS] {
+            assert!(schema_matches(&schema, &[(key, "s")]), "{key}");
+            assert_eq!(settings.string(key), "three", "{key}");
+            for (nick, count) in [("three", Some(3)), ("four", Some(4)), ("disabled", None)] {
+                settings.set_string(key, nick).unwrap();
+                assert_eq!(StripSwipeFingers::from_nick(nick).count(), count);
+            }
         }
     }
 

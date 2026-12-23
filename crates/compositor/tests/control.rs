@@ -1135,7 +1135,7 @@ fn hub_carries_the_switch_monitor_state_and_choices() {
 }
 
 /// What the resize popup shows (#1946): broadcast when it changes, replayed
-/// to a newcomer only while it shows, never sent to a peer older than 0.93.
+/// to a newcomer only while it shows, never sent to a peer older than 0.94.
 #[test]
 fn hub_carries_the_resize_popup_and_replays_it() {
     let popup = tuna_shell_control::ResizePopup {
@@ -1178,7 +1178,7 @@ fn hub_carries_the_resize_popup_and_replays_it() {
     client_write(
         &mut old,
         &Message::Hello {
-            version: ProtocolVersion::new(CURRENT_VERSION.major, 92),
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 93),
         },
     );
     let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
@@ -1257,6 +1257,91 @@ fn hub_carries_rotate_monitor_and_gates_lock_and_minor() {
         &Message::Command {
             id: 3,
             kind: CommandKind::RotateMonitor,
+        },
+    );
+    assert!(matches!(
+        session.handle_next(&mut old_model),
+        Ok(Handled::ErrorSent {
+            kind: ErrorKind::UnknownCommand
+        })
+    ));
+    assert!(matches!(
+        client_read(&mut old),
+        Message::Error {
+            kind: ErrorKind::UnknownCommand,
+            ..
+        }
+    ));
+}
+
+/// `power-off-monitors` (#2031) requires negotiated minor 93, is denied while
+/// locked, and reaches the runtime poll outcome when unlocked.
+#[test]
+fn hub_carries_power_off_monitors_and_gates_lock_and_minor() {
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+
+    client_write(
+        &mut client,
+        &Message::Command {
+            id: 1,
+            kind: CommandKind::PowerOffMonitors,
+        },
+    );
+    assert!(hub.poll(&mut model).power_off_monitors);
+    assert_eq!(
+        client_read(&mut client),
+        Message::CommandResult {
+            id: 1,
+            status: CommandStatus::Applied,
+        }
+    );
+
+    hub.set_locked(true);
+    hub.poll(&mut model);
+    assert!(matches!(
+        client_read(&mut client),
+        Message::Snapshot { locked: true, .. }
+    ));
+    client_write(
+        &mut client,
+        &Message::Command {
+            id: 2,
+            kind: CommandKind::PowerOffMonitors,
+        },
+    );
+    assert!(!hub.poll(&mut model).power_off_monitors);
+    assert_eq!(
+        client_read(&mut client),
+        Message::CommandResult {
+            id: 2,
+            status: CommandStatus::Denied {
+                reason: "locked".into()
+            },
+        }
+    );
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 92),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    let mut old_model = StateModel::new();
+    client_write(
+        &mut old,
+        &Message::Command {
+            id: 3,
+            kind: CommandKind::PowerOffMonitors,
         },
     );
     assert!(matches!(

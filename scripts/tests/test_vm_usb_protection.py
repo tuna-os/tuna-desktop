@@ -5,9 +5,11 @@ import copy
 import json
 import re
 import sys
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from unittest.mock import patch
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +29,7 @@ class Session:
         self.locked = self.protection = self.running = False
         self.sticks, self.nodes, self.actions, self.inputs, self.plugs = {}, set(), [], [], []
         self.stopped = 0
-        self.dark = fault in ("blanked", "stays-dark")
+        self.dark = fault in ("blanked", "blanks-again", "stays-dark")
 
     @property
     def parameter(self):
@@ -85,6 +87,8 @@ class Session:
             return self.observation()
         if action == "usbguard-stop":
             self.running, self.stopped = False, self.stopped + 1
+            if self.fault == "left-locked-dark":
+                self.locked = self.dark = True
             return {"restored": self.fault != "not-restored", "errors": []}
         if action == "lock-session":
             self.locked = True
@@ -101,8 +105,10 @@ class Session:
         return {"state": {"locked": self.locked, "power_save_mode": 3 if self.dark else 0}}
 
     def keys(self, *names):
+        assert not self.locked, "a wake key never reaches the lock screen"
         self.inputs.append(names)
-        if self.fault != "stays-dark":
+        # "blanks-again": gsd-power's late blank lands right after the first key.
+        if self.fault != "stays-dark" and not (self.fault == "blanks-again" and len(self.inputs) == 1):
             self.dark = False
 
     def password_unlock(self):
@@ -114,7 +120,8 @@ def bus_from_qtree(text):
     return re.search(r"bus: (\S+)", text).group(1)
 
 
-FAST = dict(POLL=0.005, HOLD=0.01, LOCK_TIMEOUT=0.1, POLICY_TIMEOUT=0.1, DEVICE_TIMEOUT=0.1, RECOVER_TIMEOUT=0.1)
+FAST = dict(POLL=0.005, HOLD=0.01, LOCK_TIMEOUT=0.1, POLICY_TIMEOUT=0.1, DEVICE_TIMEOUT=0.1, RECOVER_TIMEOUT=0.2,
+            WAKE_INTERVAL=0.04)
 
 
 @patch.multiple(gate, **FAST)
@@ -135,6 +142,10 @@ class Drive(unittest.TestCase):
         self.assertFalse(session.locked)
         return records[0][1], records[0][2], written, error
 
+    @staticmethod
+    def recovery(written):
+        return [(value["locked"], value["power_save_mode"], value["sent"]) for value in written["recovery"]]
+
     def fails(self, fault, text):
         ok, detail, written, error = self.drive(Session(fault))
         self.assertFalse(ok)
@@ -150,6 +161,7 @@ class Drive(unittest.TestCase):
         self.assertEqual(session.plugs, [(False, True), (True, True), (True, False)])
         self.assertEqual(session.inputs, [])
         self.assertIsNone(written["error"])
+        self.assertEqual(self.recovery(written), [(False, 0, None)])
 
     def test_a_lock_that_never_blocks_fails(self):
         self.fails("policy-never-blocks", "InsertedDevicePolicy never became block")
@@ -173,15 +185,37 @@ class Drive(unittest.TestCase):
 
     def test_a_blanked_output_is_lit_again_for_the_rest_of_the_tour(self):
         session = Session("blanked")
-        ok, detail, _, error = self.drive(session)
+        ok, detail, written, error = self.drive(session)
         self.assertTrue(ok, detail)
         self.assertIsNone(error)
         self.assertEqual(session.inputs, [("ctrl",)])
+        self.assertEqual(self.recovery(written), [(False, 3, "ctrl"), (False, 0, None)])
+
+    def test_a_blank_that_lands_after_the_first_key_is_lit_again(self):
+        session = Session("blanks-again")
+        ok, detail, written, error = self.drive(session)
+        self.assertTrue(ok, detail)
+        self.assertIsNone(error)
+        self.assertEqual(session.inputs, [("ctrl",), ("ctrl",)])
+        self.assertEqual(self.recovery(written)[-1], (False, 0, None))
+        sent = [value["elapsed"] for value in written["recovery"] if value["sent"]]
+        self.assertGreaterEqual(sent[1] - sent[0], 0.02, "keys are spaced, not sent on every poll")
+
+    def test_an_output_still_dark_after_the_password_is_lit_again(self):
+        session = Session("left-locked-dark")
+        ok, detail, written, error = self.drive(session)
+        self.assertTrue(ok, detail)
+        self.assertIsNone(error)
+        self.assertEqual(session.inputs, ["password", ("ctrl",)])
+        self.assertEqual(self.recovery(written), [(True, 3, "password"), (False, 3, "ctrl"), (False, 0, None)])
 
     def test_an_output_that_stays_dark_stops_the_tour_and_says_so(self):
-        _, _, _, error = self.drive(Session("stays-dark"))
+        ok, detail, written, error = self.drive(Session("stays-dark"))
+        self.assertTrue(ok, detail)
         self.assertIn("did not come back unlocked and lit", str(error))
         self.assertIn("locked=False at PowerSaveMode 3", str(error))
+        self.assertIn("'power_save_mode': 3", str(error))
+        self.assertEqual(self.recovery(written)[-1][:2], (False, 3))
 
     def test_an_unrestored_guest_fails_and_stops_the_tour(self):
         _, error = self.fails("not-restored", "not restored")
@@ -229,6 +263,19 @@ def guest(*names, **scope):
 
 
 class Guest(unittest.TestCase):
+    def test_the_bridge_is_ready_only_once_the_daemon_answers_through_it(self):
+        # usbguard-dbus owns its name before it reaches the daemon.
+        refused = subprocess.CalledProcessError(1, "busctl", stderr="NoServer: not connected to the daemon")
+        for answer, ready in ((refused, False), ("", False), ('s "apply-policy"', True)):
+            call = mock.Mock(side_effect=[answer])
+            scope = guest("usbguard_bridge_ready", call=call, subprocess=subprocess)
+            self.assertIs(scope["usbguard_bridge_ready"](), ready)
+
+    def test_gsd_restarts_after_the_bridge_is_ready(self):
+        source = (ROOT / "packaging/marlin/vm-lane/tuna-vm-lifecycle").read_text()
+        start = source[source.index("def usbguard_start("):source.index("def usbguard_protection(")]
+        self.assertLess(start.index("usbguard_bridge_ready"), start.index("restart_usb_protection()"))
+
     def test_sysfs_devices_are_read_and_their_authorization_restored(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
