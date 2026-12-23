@@ -43,7 +43,7 @@ receives a full snapshot before deltas. Frames are the existing length-prefixed
 JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
 
 - Broker to shell: a snapshot first on every connection, then
-  `Available`, `Upsert`, `Removed`, `Unavailable` and `Forgotten` deltas,
+  `Available`, `Upsert`, `Removed`, `Unavailable`, `Failed` and `Forgotten` deltas,
   and notifications with their action buttons. The snapshot is a run of
   frames: `SnapshotBegin`, each extension's availability and one `Upsert`
   per contribution, `SnapshotEnd`. At its end it replaces the shell's
@@ -64,6 +64,11 @@ JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
   Only a lost shell link leaves contributions drawn insensitive.
   `Forgotten` follows when the extension is no longer enabled, and the
   shell then drops the extension itself.
+  When the extension's restart budget is spent, `Failed` follows with the
+  last fault as the user reads it, and takes the place of `Unavailable` in
+  later snapshots. The shell shows the extension as failed with that
+  reason and keeps listing it in `SetExtensions`, so the broker keeps it
+  off across shell restarts too.
 - Shell to broker: `Press`, `MenuItem` and notification-action responses.
   The broker routes them through the same session checks, so the shell can
   only report rows or notification actions the extension sent.
@@ -89,6 +94,12 @@ JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
   the file does not stop it. The broker remembers the set across shell
   links. Manifests on its command line are the initial set, which may be
   empty.
+  `Restart` names one extension the user asked to restart. The broker ends
+  its process, if any, and launches it at once with a fresh budget,
+  whether it was running, waiting to restart or turned off. An extension
+  held back after a shell crash is not in the broker's set; restarting it
+  adds it to `SetExtensions`, which starts it. With no link the request is
+  logged and dropped.
 - Extension processes and their sockets stay owned by the broker; they
   see no change.
 
@@ -159,7 +170,7 @@ notifications. Extensions the crash guard holds back are left out of
 `SetExtensions`, and never drawn even if a snapshot still has them. `G-EXTENSION-BROKER-SHELL`
 (`scripts/lib/tuna-extension-broker-proof.sh`) kills a real shell and
 checks that the broker and extension PIDs stay, the contribution returns
-and a press still reaches the extension.
+and a press still reaches the extension, then restarts that extension.
 
 Evidence for the broker itself:
 `crates/extension/tests/broker.rs` (the real binary keeps the broker and
@@ -169,7 +180,11 @@ the toggle contribution, and routes a press back to that process),
 (grace, finite budget).
 
 The binary withholds revoked capabilities, as the in-shell broker does
-(the `SetRevoked` tests in `crates/extension/tests/broker.rs`). It follows
+(the `SetRevoked` tests in `crates/extension/tests/broker.rs`). It restarts
+one extension on request and reports one whose budget is spent
+(`a_manual_restart_replaces_only_that_extension` and
+`a_spent_budget_is_reported_with_its_reason_until_a_manual_restart`
+there). It follows
 extensions being enabled, disabled and updated at run time (the
 `SetExtensions` tests there) and refuses a reconnect socket outside a
 private directory (`the_reconnect_socket_needs_a_private_directory`).
@@ -193,15 +208,11 @@ The reconnect socket sits on a filesystem path because a new shell process
 needs a way to reach a broker that outlived the old one. The broker
 enforces the 0700 directory rule; the compositor chooses the path.
 
-What remains, each as follow-up work. In broker mode the shell logs that
-the first two are not supported, and otherwise ignores them:
+What remains, each as follow-up work:
 
-- manual restart of one extension (Restart in the Extensions window or a
-  notice), so an extension held back after a shell crash stays off until
-  the next login
-- development extensions (`tuna-extensions dev`)
-- broker-reported fault reasons, sandbox status and the "was turned off"
-  notice: an extension whose own restart budget is spent shows as
-  restarting or starting
+- development extensions (`tuna-extensions dev`), which the shell logs as
+  not supported in broker mode
+- sandbox status and the "was turned off" notice
+- search requests and answers over the link
 - restarting an extension when its executable is replaced
 - turning the switch on by default, a separate decision

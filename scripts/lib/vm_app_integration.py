@@ -1,10 +1,11 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
-V-SCALE-MIXED, V-PICKER-OUTPUTS, V-IME).
+V-SCALE-MIXED, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-IME).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
-tuna-vm-sandbox-client, tuna-vm-shortcuts-client and the root probe tuna-vm-app-integration, reached
+tuna-vm-sandbox-client, tuna-vm-shortcuts-client, tuna-vm-documents-client and the root probe
+tuna-vm-app-integration, reached
 through tuna-vm-lifecycle's app-* actions; the placed GTK window of
 tuna-vm-desktop-gates through its gates-* actions). The guest never synthesizes
 input; every click and key below is a QMP input event on the VM's own
@@ -18,6 +19,7 @@ import re
 import secrets
 import subprocess
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
 
 # Nautilus file chooser typed-location keys: QEMU qcodes for path characters.
@@ -30,6 +32,8 @@ PICKER_CASES = (("OpenFile", "cancel"), ("OpenFile", "accept"), ("SaveFile", "ca
 # V-PICKER-OUTPUTS: the second head's mode and scale (1536x864 logical, room
 # for the 1100x700 caller under Mutter's 80% auto-maximize threshold).
 PICKER_SECOND, PICKER_SCALE = (1920, 1080), 1.25
+# V-PICKER-FLATPAK: the sandboxed caller, tuna-vm-documents-client.
+DOCUMENTS_APP = "org.tuna.VmDocuments"
 # Every gate this boot records, in order.
 # The shell's switch-monitor popup: its layer-shell namespace
 # (crates/shell-gtk/src/monitor_switch.rs NAMESPACE) and GNOME's choices in
@@ -285,6 +289,57 @@ def ime_identity_problems(rows):
               or (row["package"] or "").split(" ")[0] != package):
             problems.append(f"the {name} is not the installed {exe} of {package}: {row}")
     return problems
+
+
+def document_id(uri, mount, name):
+    """The document a portal URI names: file://MOUNT/ID/NAME, else None."""
+    parts = urllib.parse.urlsplit(uri)
+    folder, _, file = urllib.parse.unquote(parts.path).rpartition("/")
+    parent, _, doc = folder.rpartition("/")
+    if (parts.scheme, parts.netloc, parent, file) != ("file", "", mount, name) or not re.fullmatch(r"[0-9a-f]+", doc):
+        return None
+    return doc
+
+
+def response_problem(outcome, response, mount, name):
+    """Why a FileChooser Response to a sandboxed caller does not match what
+    the user did, or None."""
+    code, uris = response["response"], response["uris"]
+    if outcome == "cancel":
+        good = code == 1 and not uris
+    else:
+        good = code == 0 and len(uris) == 1 and document_id(uris[0], mount, name)
+    return None if good else f"{outcome} answered {code} with {uris}"
+
+
+def grant_problems(method, doc, target, documents, before):
+    """The document portal's new permission data: the one chosen file, for
+    the calling app and nobody else."""
+    new = sorted(set(documents) - set(before))
+    if new != [doc]:
+        return [f"documents {new} were granted, not just {doc}"]
+    path, apps = documents[doc]["path"], documents[doc]["apps"]
+    problems = [] if path == target else [f"document {doc} is {path}, not {target}"]
+    if set(apps) != {DOCUMENTS_APP}:
+        problems.append(f"document {doc} is granted to {sorted(apps)}, not only to {DOCUMENTS_APP}")
+    needed = {"read"} if method == "OpenFile" else {"read", "write"}
+    if not needed <= set(apps.get(DOCUMENTS_APP, [])):
+        problems.append(f"document {doc} grants {apps.get(DOCUMENTS_APP)}, without {sorted(needed)}")
+    return problems
+
+
+def probes(events, stage, what):
+    return [e for e in events if (e["event"], e.get("stage"), e.get("what")) == ("probe", stage, what)]
+
+
+def unread_problem(events, stage, what):
+    """Why the sandboxed app was not shown to be refused this file, or None."""
+    found = probes(events, stage, what)
+    if len(found) != 1:
+        return f"the app tried {what} {len(found)} times {stage} the request, not once"
+    if found[0]["content"] or not found[0]["error"]:
+        return f"the app can read {what} {stage} the request"
+    return None
 
 
 def candidates_problem(value):
@@ -758,6 +813,120 @@ class Lane:
                     failures.append(f"{r} stop: {error}")
             self.save(f"picker-locked-{role}-{method}.json", evidence)
         return failures
+
+    # ---- V-PICKER-FLATPAK ------------------------------------------------
+    def run_picker_flatpak(self):
+        """The four Nautilus outcomes for a Flatpak caller with no filesystem
+        permission: what the document portal grants it, and what it does not."""
+        failures, evidence = [], {"cases": []}
+        try:
+            evidence["install"] = self.app("app-documents-install", timeout=400)
+            for method, outcome in PICKER_CASES:
+                case = {"method": method, "outcome": outcome, "failures": []}
+                evidence["cases"].append(case)
+                key = secrets.token_hex(8)
+                try:
+                    self.picker_flatpak_case(case, key)
+                except (RuntimeError, KeyError, TypeError, ValueError, OSError) as error:
+                    case["failures"].append(str(error) if isinstance(error, AppError)
+                                            else f"{type(error).__name__}: {error}")
+                    self.frame(f"picker-flatpak-{method}-{outcome}-failure.png")
+                    self.qmp.keys("esc")  # leave no dialog for the next case
+                finally:
+                    try:
+                        self.app("app-documents-stop", key)
+                    except AppError as error:
+                        case["failures"].append(f"stop: {error}")
+                failures.extend(f"{method} {outcome}: {f}" for f in case["failures"])
+        except (RuntimeError, OSError) as error:
+            failures.append(str(error))
+        finally:
+            self.save("picker-flatpak.json", evidence)
+        return failures
+
+    def picker_flatpak_case(self, case, key):
+        method, outcome, fail = case["method"], case["outcome"], case["failures"].append
+
+        def check(problem):
+            if problem:
+                fail(problem)
+
+        def state():
+            case["state"] = value = self.app("app-documents-state", key)
+            refused = [e for e in value["events"] if e["event"] == "refused"]
+            if refused:
+                raise AppError(f"the caller was refused: {refused}")
+            return value
+
+        def reported(value, name):
+            return next((e for e in value["events"] if e["event"] == name), None)
+
+        def ready():
+            value = state()
+            window = value["window"]
+            return value if (reported(value, "ready") and window
+                             and value["scene"]["focused"] == window["id"]) else None
+        started = case["started"] = self.app("app-documents-start", key, method)
+        caller = wait_for(ready, 60, "the Flatpak caller did not map, export its window and take focus")
+        parent = caller["window"]
+        if not caller["sandboxed"]:
+            fail("the caller does not run in a Flatpak sandbox")
+        for what in ("target", "sibling"):
+            check(unread_problem(caller["events"], "before", what))
+        before = case["before"] = self.app("app-documents-result", key)
+        self.app("app-documents-request", key)
+
+        def dialog():
+            scene = state()["scene"]
+            children = [w for w in scene["windows"] if w.get("parent_window_id") == parent["id"]]
+            return children[0] if len(children) == 1 and scene["focused"] == children[0]["id"] else None
+        wait_for(dialog, 30, "Nautilus dialog did not map as the focused child of the Flatpak caller")
+        time.sleep(1.5)  # let Nautilus finish its first layout before input
+        child = case["dialog"] = dialog()
+        if child is None:
+            raise AppError("Nautilus dialog did not stay the focused child of the Flatpak caller")
+        self.frame(f"picker-flatpak-{method}-{outcome}-dialog.png")
+        offset = center(child["rect"])[0] - center(parent["rect"])[0]
+        if abs(offset) > 2:
+            fail(f"dialog not horizontally centred on its parent: offset {offset}")
+        name = os.path.basename(started["target"])
+        if outcome == "accept" and method == "OpenFile":
+            type_path(self.qmp, name)  # type-ahead, as in V-PICKER
+            time.sleep(1.5)
+        self.qmp.keys("ret" if outcome == "accept" else "esc")
+
+        def answered():
+            value = state()
+            return value["events"] if reported(value, "done") else None
+        events = wait_for(answered, 30, "portal Response never reached the Flatpak caller")
+        response = next(e for e in events if e["event"] == "response")
+        after = case["after"] = self.app("app-documents-result", key)
+        problem = response_problem(outcome, response, after["mount"], name)
+        check(problem)
+        if outcome == "cancel":
+            new = sorted(set(after["documents"]) - set(before["documents"]))
+            if new:
+                fail(f"cancel granted documents {new}")
+            if method == "SaveFile" and after["file"]["exists"]:
+                fail("cancel created the destination")
+        elif not problem:
+            doc = document_id(response["uris"][0], after["mount"], name)
+            for grant in grant_problems(method, doc, after["file"]["path"], after["documents"], before["documents"]):
+                fail(grant)
+            if method == "OpenFile":
+                granted = probes(events, "after", "granted")
+                if [row["content"] for row in granted] != [started["content"]]:
+                    fail(f"the app did not read the file's exact content through its grant: {granted}")
+                for what in ("sibling", "sibling-mount"):
+                    check(unread_problem(events, "after", what))
+            elif after["file"]["content"] != started["content"]:
+                fail(f"the app's text is not at the chosen host path: {after['file']}, "
+                     f"written {[e for e in events if e['event'] == 'written']}")
+
+        def restored():
+            scene = state()["scene"]
+            return scene["focused"] == parent["id"] and all(w["id"] != child["id"] for w in scene["windows"])
+        wait_for(restored, 15, "focus did not return to the Flatpak caller after the dialog closed")
 
     # ---- V-SERVICE-BOUNDARY ---------------------------------------------
     def run_service_boundary(self):
@@ -2268,8 +2437,8 @@ X11_APP_GATES = {
                      "(app-integration/x11-apps.json)",
 }
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
-         "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-SERVICE-BOUNDARY", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR",
-         "V-SCALE-MIXED", "V-PICKER-OUTPUTS", "V-IME")
+         "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK",
+         "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-PICKER-OUTPUTS", "V-IME")
 
 
 DBUS_ERROR = "org.freedesktop.DBus.Error."
@@ -2447,8 +2616,15 @@ def run(qmp, connect, out, record, display_bus):
         boundary, report = lane.run_service_boundary()
         record("V-SERVICE-BOUNDARY", not boundary,
                "; ".join(boundary)[:900] if boundary else boundary_detail(report))
-        # After V-SERVICE-BOUNDARY, whose forged provider name is free only
-        # until the real provider runs.
+        # Both after V-SERVICE-BOUNDARY, whose forged provider names are free
+        # only until the real providers run.
+        flatpak = lane.run_picker_flatpak()
+        record("V-PICKER-FLATPAK", not flatpak,
+               "; ".join(flatpak)[:900] if flatpak else
+               "a Flatpak caller without filesystem permission gets Nautilus OpenFile/SaveFile as focused, centred "
+               "children of its window; cancel answers 1 and grants nothing; accept grants that app alone the chosen "
+               "document, through which it reads or writes the exact content, while an ungranted sibling stays "
+               "unreadable; focus returns to the caller (app-integration/picker-flatpak.json)")
         shortcuts = lane.run_shortcuts()
         record("V-GLOBAL-SHORTCUTS", not shortcuts,
                "; ".join(shortcuts)[:900] if shortcuts else

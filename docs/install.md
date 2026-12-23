@@ -9,6 +9,8 @@
 > including client cursor images, into each frame. `TUNA_HW_CURSOR=1` tries a
 > KMS cursor plane instead where one can show the pointer; it is off by
 > default ([ADR 0015](adr/0015-off-main-loop-hardware-cursor.md)).
+> `TUNA_DIRECT_SCANOUT=1`, also off by default, lets the display read a
+> fullscreen client's buffer directly instead of compositing it.
 
 ## Test-drive in a VM (one command)
 
