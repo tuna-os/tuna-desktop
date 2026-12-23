@@ -251,6 +251,10 @@ before decoding.
   >=97) focuses the column to the right (positive `step`) or left (negative) of
   the focused one in scroll mode, for a wheel over the top bar. Only the sign
   is read; 0 is denied, and so is any step while locked (#2010).
+- Layout event (0.98): `Message::LayoutEvent { event }` (compositor to shell,
+  peers >=98) says what the user just did in scroll mode, such as
+  `ColumnMoved` or `ViewMoved`, once per action, for the layout's tour. It
+  names no window, and what happens while locked is not reported (#2015).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

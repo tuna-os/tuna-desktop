@@ -154,7 +154,8 @@ mod keyring_exchange;
 mod keyring_prompter;
 mod launcher_entry;
 mod layout_mode;
-// The tour's window, which drives this, is a later part of #2015.
+// The tour's window, which drives this with `Handled::LayoutEvent`, is a
+// later part of #2015.
 #[cfg_attr(not(test), expect(dead_code))]
 mod layout_tour;
 mod live_apps;
@@ -535,6 +536,8 @@ fn drain(
             Handled::SeatTouchMode(touch_mode) => out.touch_mode = Some(touch_mode),
             Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
             Handled::StripView(view) => out.strip_view = Some(view),
+            // For the tour's window, a later part of #2015.
+            Handled::LayoutEvent(_) => {}
             Handled::DockPressure { output } => out.dock_pressures.push(output),
             Handled::ClipboardHistory { current, items } => out.clipboard = Some((current, items)),
             Handled::ClipboardRevealed { id, text } => out.clipboard_reveals.push((id, text)),

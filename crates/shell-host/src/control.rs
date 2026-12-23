@@ -203,6 +203,8 @@ pub enum Handled {
     /// Where scroll mode's view is in the strip (0.93), for the top bar's
     /// position bar; `None` while there is no strip to show.
     StripView(Option<tuna_shell_control::StripView>),
+    /// The user did something in scroll mode (0.98), for its tour (#2015).
+    LayoutEvent(tuna_shell_control::LayoutEvent),
     /// An overview window drag started or ended (0.67): the dash fades.
     OverviewWindowDrag(bool),
     /// A window's attention flags changed (0.64): mutter's
@@ -1790,6 +1792,7 @@ impl ControlClient {
             Message::OskAutoShift { shift } => Ok(Handled::OskAutoShift(shift)),
             Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
             Message::StripView { view } => Ok(Handled::StripView(view)),
+            Message::LayoutEvent { event } => Ok(Handled::LayoutEvent(event)),
             Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
             Message::DockPressure { output } => Ok(Handled::DockPressure { output }),
             Message::ClipboardHistory { current, items } => {
@@ -2150,6 +2153,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
         Message::StripView { .. } => "StripView",
+        Message::LayoutEvent { .. } => "LayoutEvent",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
@@ -2806,6 +2810,19 @@ mod tests {
         for view in [Some(shown), None] {
             server_write(&mut peer, &Message::StripView { view });
             assert_eq!(client.poll().expect("view"), Handled::StripView(view));
+        }
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
+    fn layout_events_reach_the_shell_without_moving_the_revision() {
+        use tuna_shell_control::LayoutEvent;
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        for event in [LayoutEvent::ColumnFocused, LayoutEvent::LayoutLeft] {
+            server_write(&mut peer, &Message::LayoutEvent { event });
+            assert_eq!(client.poll().expect("event"), Handled::LayoutEvent(event));
         }
         assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
     }

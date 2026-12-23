@@ -1285,6 +1285,12 @@ pub struct WindowManager {
     strip_edge_direction: i8,
     strip_edge_elapsed: f64,
     strip_edge_first_frame: bool,
+    /// How often the user slid the strip view, for [`Self::layout_snapshot`]:
+    /// the offset alone does not say who moved it.
+    strip_slides: u64,
+    /// The workspaces under numbers that compaction does not change, for
+    /// [`Self::layout_snapshot`].
+    workspace_keys: crate::layout_events::WorkspaceKeys,
     /// The drift key held down ([`Self::step_strip_drift`]).
     strip_drift: Option<StripDrift>,
     /// Where a client drag-and-drop is, and the work area it scrolls
@@ -1779,6 +1785,8 @@ impl WindowManager {
             strip_edge_direction: 0,
             strip_edge_elapsed: 0.0,
             strip_edge_first_frame: false,
+            strip_slides: 0,
+            workspace_keys: Default::default(),
             strip_drift: None,
             client_dnd_edge: None,
             strip_widths: HashMap::new(),
@@ -10393,6 +10401,7 @@ impl WindowManager {
     }
 
     fn remap_strip_offsets(&mut self, indices: &[(u32, u32)]) {
+        self.workspace_keys.remap(indices);
         let remap: HashMap<u32, u32> = indices.iter().copied().collect();
         self.strip_offsets = std::mem::take(&mut self.strip_offsets)
             .into_iter()
@@ -11088,6 +11097,69 @@ impl WindowManager {
         self.strip_pointer_edge_pressure() != 0.0
     }
 
+    /// The user is about to slide the view to `next`.
+    fn note_strip_slide(&mut self, next: f64) {
+        if next != self.strip_offset() {
+            self.strip_slides = self.strip_slides.wrapping_add(1);
+        }
+    }
+
+    /// Scroll mode's layout now, for [`crate::layout_events`]; `None`
+    /// outside scroll mode.
+    pub fn layout_snapshot(&mut self) -> Option<crate::layout_events::Snapshot> {
+        use crate::layout_events::{Column, Snapshot, Width};
+        if self.mode != SessionMode::Scroll {
+            return None;
+        }
+        let active = self.model.active_workspace();
+        let mut workspaces = BTreeMap::new();
+        for workspace in self.model.workspaces().to_vec() {
+            let columns = self
+                .strip_columns_on(workspace)
+                .into_iter()
+                .filter_map(|(id, mut windows)| {
+                    // One on every workspace moves with the view.
+                    windows.retain(|id| {
+                        !self.on_all_workspaces(*id)
+                            && self.windows.get(id).is_some_and(|w| !w.minimized)
+                    });
+                    let width = self.strip_column_width(*windows.first()?);
+                    Some(Column {
+                        id,
+                        windows,
+                        width: Width {
+                            preset: width.preset,
+                            fixed: width.fixed,
+                            full: width.full,
+                            awaits_client: width.awaits_client,
+                        },
+                    })
+                })
+                .collect();
+            workspaces.insert(self.workspace_keys.key(workspace), columns);
+        }
+        Some(Snapshot {
+            active: self.workspace_keys.key(active),
+            fixed_workspaces: self.model.fixed_workspace_count(),
+            workspaces,
+            windows: self.windows.keys().copied().collect(),
+            sent: self
+                .windows
+                .iter()
+                .filter(|(_, window)| matches!(window.open_rule, OpenRule::Sent(_)))
+                .map(|(id, _)| *id)
+                .collect(),
+            focused: self.strip_selected().map(|id| self.strip_anchor(id)),
+            offset: self.strip_offset(),
+            slides: self.strip_slides,
+            sliding: self.strip_gesture.is_some()
+                || self.strip_drift.is_some()
+                || self.strip_edge_direction != 0,
+            grabbed: self.grab.and_then(Self::strip_grab_owner).is_some(),
+            overview: self.overview_open,
+        })
+    }
+
     /// Move the active `workspace`'s view target to `next` and its windows
     /// along with it, without laying out.
     fn slide_strip_view(&mut self, workspace: u32, next: f64) {
@@ -11107,6 +11179,7 @@ impl WindowManager {
             })
             .map(|(id, _)| (*id, self.strip_column_layout_offset(*id)))
             .collect();
+        self.note_strip_slide(next);
         self.set_strip_offset(next);
         for (id, before) in actors {
             let shift = self.strip_column_layout_offset(id).saturating_sub(before);
@@ -11343,6 +11416,7 @@ impl WindowManager {
             return;
         };
         let offset = gesture.update(delta, time, max);
+        self.note_strip_slide(offset);
         self.scroll_strip_view(state, offset - self.strip_offset());
     }
 
@@ -15661,6 +15735,7 @@ impl WindowManager {
         }
         let by = f64::from(step * self.strip_view_size(state).w / 8);
         let offset = (self.strip_offset() + by).clamp(0.0, self.strip_max_offset(state));
+        self.note_strip_slide(offset);
         self.set_strip_offset(offset);
         self.relayout_strip(state);
         self.strip_drift = Some(StripDrift {

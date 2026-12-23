@@ -36,7 +36,7 @@ use tuna_compositor::windows::{
     TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
-use tuna_shell_control::SwitcherAction;
+use tuna_shell_control::{LayoutEvent, SwitcherAction};
 use wayland_client::{
     protocol::{
         wl_buffer::WlBuffer,
@@ -21499,4 +21499,283 @@ fn strip_swap_window_trades_slots_with_a_shared_column() {
     let still = rects3(&f);
     super_tap(&mut f, STRIP_J_KEYCODE);
     assert_eq!(rects3(&f), still);
+}
+
+/// What [`LayoutEvents`](tuna_compositor::layout_events::LayoutEvents)
+/// reports from the real window manager (#2015), with alpha, beta and gamma
+/// as columns and alpha focused. The runtime looks once a tick, after
+/// workspaces were compacted.
+struct Observed {
+    f: ThreeFixture,
+    events: tuna_compositor::layout_events::LayoutEvents,
+}
+
+impl Observed {
+    fn new() -> Self {
+        let mut f = three_windows();
+        f.manager.set_motion_allowed(false);
+        let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+        assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        let mut observed = Self { f, events };
+        assert_eq!(observed.tick(), [], "entering is the baseline");
+        observed
+    }
+
+    fn tick(&mut self) -> Vec<LayoutEvent> {
+        self.f.manager.reconcile(&mut self.f.comp.state);
+        self.f.manager.step_strip_view(0.0);
+        tick_compaction(&mut self.f.manager);
+        self.events.observe(self.f.manager.layout_snapshot())
+    }
+
+    /// Type `Super` and `keys`, a tick after each key goes down or up.
+    #[track_caller]
+    fn keys(&mut self, keys: &[u32], due: &[LayoutEvent]) {
+        let keys = [&[SUPER_LEFT_KEYCODE], keys].concat();
+        let mut events = Vec::new();
+        for key in &keys {
+            press(&mut self.f.manager, &mut self.f.comp, *key);
+            events.extend(self.tick());
+        }
+        for key in keys.iter().rev() {
+            release(&mut self.f.manager, &mut self.f.comp, *key);
+            events.extend(self.tick());
+        }
+        assert_eq!(events, due);
+        assert_eq!(self.tick(), [], "once");
+    }
+}
+
+#[test]
+fn layout_events_report_opening_but_not_closing_a_window() {
+    let mut o = Observed::new();
+    let (conn, mut queue, mut client) = connect(&mut o.f.comp);
+    map_toplevel(&mut o.f.comp, &conn, &mut queue, &mut client, "delta");
+    assert_eq!(o.tick(), [LayoutEvent::WindowOpened]);
+    assert_eq!(o.tick(), []);
+    assert_ne!(o.f.manager.model().focused(), Some(o.f.id_a));
+
+    client.toplevel.as_ref().unwrap().destroy();
+    client.xdg_surface.as_ref().unwrap().destroy();
+    client.surface.as_ref().unwrap().destroy();
+    sync_client(&mut o.f.comp, &conn, &mut queue, &mut client);
+    assert_eq!(o.tick(), []);
+    assert_eq!(o.f.manager.model().windows().count(), 3);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn layout_events_report_focusing_and_moving_a_column() {
+    let mut o = Observed::new();
+    o.keys(&[ARROW_RIGHT_KEYCODE], &[LayoutEvent::ColumnFocused]);
+    // The view follows the focus to the last column.
+    o.keys(&[ARROW_RIGHT_KEYCODE], &[LayoutEvent::ColumnFocused]);
+    assert!(o.f.manager.strip_offset() > 0.0);
+    // There is none after it.
+    o.keys(&[ARROW_RIGHT_KEYCODE], &[]);
+    let left = [SHIFT_LEFT_KEYCODE, ARROW_LEFT_KEYCODE];
+    o.keys(&left, &[LayoutEvent::ColumnMoved]);
+    o.keys(&left, &[LayoutEvent::ColumnMoved]);
+    o.keys(&left, &[]);
+}
+
+#[test]
+fn layout_events_report_cycling_and_adjusting_a_width() {
+    let mut o = Observed::new();
+    o.keys(&[R_KEYCODE], &[LayoutEvent::ColumnWidthCycled]);
+    o.keys(&[EQUAL_KEYCODE], &[LayoutEvent::ColumnWidthAdjusted]);
+    o.keys(&[MINUS_KEYCODE], &[LayoutEvent::ColumnWidthAdjusted]);
+    o.keys(&[F_KEYCODE], &[LayoutEvent::ColumnWidthCycled]);
+    o.keys(&[F_KEYCODE], &[LayoutEvent::ColumnWidthCycled]);
+}
+
+#[test]
+fn layout_events_report_a_resize_once_and_a_double_click_as_a_cycle() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut o = Observed::new();
+    let id = o.f.id_a;
+    let pos = client_resize_at(&mut o.f, id, (100, 100), ResizeEdge::Right, 1000);
+    assert!(o.f.manager.grab_active());
+    assert_eq!(o.tick(), []);
+    for dx in [20.0, 40.0, 60.0] {
+        let to = (pos.x + dx, pos.y).into();
+        o.f.manager.pointer_motion(&mut o.f.comp.state, to, 1010);
+        assert_eq!(o.tick(), [], "still held");
+    }
+    o.f.manager
+        .pointer_button(&mut o.f.comp.state, BTN_LEFT, false, 1020);
+    assert_eq!(o.tick(), [LayoutEvent::ColumnWidthAdjusted]);
+    assert_eq!(o.tick(), []);
+
+    // The first click resizes nothing, the second toggles the full width.
+    click_edge(&mut o.f, id, ResizeEdge::Right, 5000);
+    assert_eq!(o.tick(), []);
+    click_edge(&mut o.f, id, ResizeEdge::Right, 5200);
+    assert_eq!(o.tick(), [LayoutEvent::ColumnWidthCycled]);
+}
+
+#[test]
+fn layout_events_report_joining_and_leaving_a_column() {
+    let mut o = Observed::new();
+    o.keys(&[I_KEYCODE], &[LayoutEvent::WindowJoinedColumn]);
+    let [a, b, _] = rects3(&o.f);
+    assert_eq!(a.loc.x, b.loc.x, "beta is under alpha");
+    o.keys(&[O_KEYCODE], &[LayoutEvent::WindowLeftColumn]);
+    // Into the column on the left, and out again, with the focus.
+    assert!(o.f.manager.focus(&mut o.f.comp.state, Some(o.f.id_b)));
+    assert_eq!(o.tick(), [LayoutEvent::ColumnFocused]);
+    let left = [SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE];
+    o.keys(&left, &[LayoutEvent::WindowJoinedColumn]);
+    o.keys(&left, &[LayoutEvent::WindowLeftColumn]);
+}
+
+#[test]
+fn layout_events_report_a_dragged_window_once_it_is_dropped() {
+    let mut o = Observed::new();
+    let id = o.f.id_a;
+    let drag = |o: &mut Observed, to: Point<f64, Logical>| {
+        start_strip_drag(&mut o.f, id);
+        assert_eq!(o.tick(), []);
+        o.f.manager.pointer_motion(&mut o.f.comp.state, to, 12);
+        assert_eq!(o.tick(), []);
+        o.f.manager
+            .pointer_button(&mut o.f.comp.state, BTN_LEFT, false, 13);
+        release(&mut o.f.manager, &mut o.f.comp, SUPER_LEFT_KEYCODE);
+        let events = o.tick();
+        assert_eq!(o.tick(), []);
+        events
+    };
+    let b = rects3(&o.f)[1];
+    let (x, w) = (f64::from(b.loc.x), f64::from(b.size.w));
+    let y = f64::from(b.loc.y);
+    let onto = (x + w / 3.0, y + 10.0).into();
+    assert_eq!(drag(&mut o, onto), [LayoutEvent::WindowJoinedColumn]);
+    // Out to the strip's start, left of the column it was in.
+    let start = (2.0, y + 300.0).into();
+    assert_eq!(drag(&mut o, start), [LayoutEvent::WindowLeftColumn]);
+    let b = rects3(&o.f)[1];
+    let past = f64::from(b.loc.x + b.size.w) - 5.0;
+    let past = (past, y + 300.0).into();
+    assert_eq!(drag(&mut o, past), [LayoutEvent::ColumnMoved]);
+}
+
+#[test]
+fn layout_events_report_the_user_sliding_the_view() {
+    let mut o = Observed::new();
+    // A held drift key, frame after frame.
+    o.f.manager.set_motion_allowed(true);
+    hold_drift(&mut o.f, RIGHT_BRACE_KEYCODE);
+    let mut events = o.tick();
+    for _ in 0..20 {
+        o.f.manager.step_strip_view(0.01);
+        events.extend(o.tick());
+    }
+    release(&mut o.f.manager, &mut o.f.comp, RIGHT_BRACE_KEYCODE);
+    release(&mut o.f.manager, &mut o.f.comp, SUPER_LEFT_KEYCODE);
+    events.extend(o.tick());
+    assert!(o.f.manager.strip_offset() > 160.0, "it drifted on");
+    assert_eq!(events, [LayoutEvent::ViewMoved]);
+
+    // A view that goes back to the focused column was not slid.
+    assert!(o.f.manager.focus(&mut o.f.comp.state, Some(o.f.id_a)));
+    let slid = o.f.manager.strip_offset();
+    o.f.manager.set_strip_preferences(
+        &mut o.f.comp.state,
+        24,
+        vec![0.5],
+        tuna_compositor::windows::CenterFocusedColumn::Never,
+    );
+    assert_ne!(o.f.manager.strip_offset(), slid);
+    assert_eq!(o.tick(), []);
+
+    // A swipe, which focuses the column it settles on.
+    assert!(o
+        .f
+        .manager
+        .strip_swipe_begin(&mut o.f.comp.state, 1000, SwipeTuning::default()));
+    let mut events = o.tick();
+    for time in [1010, 1020, 1030] {
+        o.f.manager
+            .strip_swipe_update(&mut o.f.comp.state, 100.0, time);
+        events.extend(o.tick());
+    }
+    o.f.manager.strip_swipe_end(&mut o.f.comp.state, 1040);
+    events.extend(o.tick());
+    assert_ne!(o.f.manager.model().focused(), Some(o.f.id_a));
+    assert_eq!(events, [LayoutEvent::ViewMoved, LayoutEvent::ColumnFocused]);
+}
+
+#[test]
+fn layout_events_report_switching_and_moving_between_workspaces() {
+    let mut o = Observed::new();
+    o.keys(&[PAGE_DOWN_KEYCODE], &[LayoutEvent::WorkspaceSwitched]);
+    o.keys(&[PAGE_UP_KEYCODE], &[LayoutEvent::WorkspaceSwitched]);
+    // The view follows the window.
+    assert!(o.f.manager.focus(&mut o.f.comp.state, Some(o.f.id_a)));
+    o.tick();
+    let down = [CTRL_LEFT_KEYCODE, PAGE_DOWN_KEYCODE];
+    o.keys(&down, &[LayoutEvent::WindowMovedToWorkspace]);
+    assert_eq!(o.f.manager.model().active_workspace(), 1);
+    // Swapping two workspaces moves no window out of its own.
+    o.keys(&[SHIFT_LEFT_KEYCODE, PAGE_UP_KEYCODE], &[]);
+    assert_eq!(o.f.manager.model().active_workspace(), 0);
+    o.keys(&[SHIFT_LEFT_KEYCODE, PAGE_DOWN_KEYCODE], &[]);
+    assert_eq!(o.f.manager.model().active_workspace(), 1);
+    // The overview can move one out of sight.
+    assert!(o
+        .f
+        .manager
+        .move_to_workspace(&mut o.f.comp.state, o.f.id_b, 1));
+    assert_eq!(o.tick(), [LayoutEvent::WindowMovedToWorkspace]);
+    // And make a workspace before the others, which renumbers them.
+    assert!(o
+        .f
+        .manager
+        .insert_workspace_and_move(&mut o.f.comp.state, o.f.id_c, 0));
+    assert_eq!(o.tick(), [LayoutEvent::WindowMovedToWorkspace]);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn layout_events_leave_out_workspaces_renumbered_by_compaction() {
+    let mut o = Observed::new();
+    // Alpha on the second workspace and beta on the third, looked at.
+    for (id, workspace) in [(o.f.id_a, 1), (o.f.id_b, 2)] {
+        assert!(o
+            .f
+            .manager
+            .move_to_workspace(&mut o.f.comp.state, id, workspace));
+        assert_eq!(o.tick(), [LayoutEvent::WindowMovedToWorkspace]);
+    }
+    assert!(o.f.manager.switch_workspace(&mut o.f.comp.state, 2));
+    assert_eq!(o.tick(), [LayoutEvent::WorkspaceSwitched]);
+    // Alpha closes, so its workspace goes and beta's becomes the second.
+    let client = &o.f.client_a;
+    client.toplevel.as_ref().unwrap().destroy();
+    client.xdg_surface.as_ref().unwrap().destroy();
+    client.surface.as_ref().unwrap().destroy();
+    sync_three(&mut o.f);
+    let mut events = o.tick();
+    events.extend(o.tick());
+    assert_eq!(o.f.manager.model().active_workspace(), 1);
+    assert_eq!(events, []);
+}
+
+#[test]
+fn layout_events_report_the_overview_and_leaving_scroll_mode() {
+    let mut o = Observed::new();
+    o.f.manager.set_overview_open(true);
+    assert_eq!(o.tick(), [LayoutEvent::OverviewOpened]);
+    assert_eq!(o.tick(), []);
+    o.f.manager.set_overview_open(false);
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.set_scroll(&mut o.f.comp.state, false));
+    assert_eq!(o.tick(), [LayoutEvent::LayoutLeft]);
+    // Nothing is reported outside it, nor for entering it again.
+    assert!(o.f.manager.focus(&mut o.f.comp.state, Some(o.f.id_b)));
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.set_scroll(&mut o.f.comp.state, true));
+    assert_eq!(o.tick(), []);
 }

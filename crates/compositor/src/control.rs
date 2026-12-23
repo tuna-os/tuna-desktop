@@ -883,6 +883,18 @@ impl<'a> Session<'a> {
         self.conn.write_frame(&Message::StripView { view })
     }
 
+    /// Send what the user just did in scroll mode. Peers older than 0.98
+    /// cannot decode it and receive nothing.
+    pub fn send_layout_event(
+        &mut self,
+        event: tuna_shell_control::LayoutEvent,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 98 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::LayoutEvent { event })
+    }
+
     /// Send a window's attention flags (gnome-shell's "is ready"
     /// notification). Peers older than 0.64 cannot decode it and receive
     /// nothing.
@@ -2120,6 +2132,7 @@ impl<'a> Session<'a> {
             | Message::ClipboardRevealed { .. }
             | Message::ClipboardConsent { .. }
             | Message::StripView { .. }
+            | Message::LayoutEvent { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -2203,6 +2216,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
         Message::StripView { .. } => "StripView",
+        Message::LayoutEvent { .. } => "LayoutEvent",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
@@ -2754,6 +2768,8 @@ pub struct ControlHub {
     switcher_queue: Vec<SwitcherAction>,
     /// Outputs whose hidden dock a push revealed, not yet sent.
     dock_pressure_queue: Vec<String>,
+    /// What the user did in scroll mode (0.98) since the last poll.
+    layout_event_queue: Vec<tuna_shell_control::LayoutEvent>,
     /// The connection whose switcher thumbnails are drawn. The shell
     /// clears them when its popup's fade ends; a shell that goes away
     /// first takes them with it, as GNOME's clones die with its popup.
@@ -2908,6 +2924,7 @@ impl ControlHub {
             pad_targets: std::rc::Rc::default(),
             switcher_queue: Vec::new(),
             dock_pressure_queue: Vec::new(),
+            layout_event_queue: Vec::new(),
             switcher_thumbnails_owner: None,
             accelerator_queue: Vec::new(),
             menu_queue: Vec::new(),
@@ -3118,6 +3135,7 @@ impl ControlHub {
             || self.outputs != self.outputs_sent
             || !self.switcher_queue.is_empty()
             || !self.dock_pressure_queue.is_empty()
+            || !self.layout_event_queue.is_empty()
             || self.osk_sent != Some(self.osk)
             || self.osk_shift != self.osk_shift_sent
             || self.touch_mode_sent != Some(self.touch_mode)
@@ -3229,6 +3247,15 @@ impl ControlHub {
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_strip_view(&mut self, view: Option<tuna_shell_control::StripView>) {
         self.strip_view = view;
+    }
+
+    /// The user did `events` in scroll mode, in this order: the next
+    /// [`poll`](Self::poll) tells the shell, once.
+    pub fn push_layout_events(
+        &mut self,
+        events: impl IntoIterator<Item = tuna_shell_control::LayoutEvent>,
+    ) {
+        self.layout_event_queue.extend(events);
     }
 
     /// Refresh whether an overview window drag is running; the next
@@ -4071,6 +4098,11 @@ impl ControlHub {
             }
             if all_sent {
                 self.outputs_sent = self.outputs.clone();
+            }
+        }
+        for event in std::mem::take(&mut self.layout_event_queue) {
+            for session in &mut self.sessions {
+                let _ = session.send_layout_event(event);
             }
         }
         // Broadcast switcher drive events (002 workspaces): each queued

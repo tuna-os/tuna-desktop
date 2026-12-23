@@ -69,29 +69,10 @@ pub fn remember_answer(settings: &gio::Settings, layout: Layout, answer: Answer)
     }
 }
 
-/// Something the compositor reports the user did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Event {
-    WindowOpened,
-    ColumnFocused,
-    ColumnMoved,
-    /// The column took another of the preset widths, or its full width or
-    /// back (a double click on its side edge).
-    ColumnWidthCycled,
-    /// The column grew or shrank to a width of its own.
-    ColumnWidthAdjusted,
-    WindowJoinedColumn,
-    WindowLeftColumn,
-    /// The view moved along the strip: drift keys, a swipe, or a window
-    /// dragged to the screen's edge.
-    ViewMoved,
-    WorkspaceSwitched,
-    WindowMovedToWorkspace,
-    OverviewOpened,
-    /// The session left the tour's layout. The last step asks for it, and
-    /// it ends the tour at any other.
-    LayoutLeft,
-}
+/// Something the compositor reports the user did, as `Handled::LayoutEvent`
+/// brings it. `LayoutLeft` is what the last step asks for, and it ends the
+/// tour at any other.
+pub use tuna_shell_control::LayoutEvent as Event;
 
 /// Scroll mode's touchpad swipes, as `org.tuna.shell.strip` sets them. The
 /// shortcuts overlay lists GNOME's, which differ: in scroll mode three

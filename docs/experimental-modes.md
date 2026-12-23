@@ -18,8 +18,10 @@ scrolling until one was used. The shell keeps that layout in
 
 `scrolling-tour-offer` and `mosaic-tour-offer` remember whether that
 layout's tour was offered, and the answer (#2015). Only the Scrolling
-tour's steps exist so far (`crates/shell-gtk/src/layout_tour.rs`): nothing
-offers or shows a tour yet.
+tour's steps exist so far (`crates/shell-gtk/src/layout_tour.rs`), and the
+compositor reports to the shell each action they wait for
+(`crates/compositor/src/layout_events.rs`, `Message::LayoutEvent`). The
+shell ignores the reports: nothing offers or shows a tour yet.
 
 Super+Shift+T switches to scrolling, and from it back to the layout before
 it, which can be Mosaic. The compositor keeps that layout in

@@ -418,9 +418,12 @@ impl ProtocolVersion {
     /// `0.97` appends `CommandKind::FocusStripColumn`: a wheel step over the
     /// top bar moves between scroll mode's columns (#2010). Positional
     /// postcard peers must ship together.
+    /// `0.98` appends compositor-to-shell `LayoutEvent`: what the user just
+    /// did in scroll mode, for the layout's tour (#2015). Positional postcard
+    /// peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 97,
+        minor: 98,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -2318,6 +2321,37 @@ pub enum Message {
     /// One read before the result of a later `SetInputSource` is overtaken
     /// by that command.
     InputSourceChanged { index: u32 },
+    /// Since 0.98: the user did `event` in scroll mode (#2015), once per
+    /// action and in order. It names no window. What happens while the
+    /// session is locked is not reported, nor is anything replayed in a
+    /// handshake; only to peers advertising minor >= 98.
+    LayoutEvent { event: LayoutEvent },
+}
+
+/// Something the user did in scroll mode ([`Message::LayoutEvent`]), which
+/// a step of the layout's tour can wait for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LayoutEvent {
+    WindowOpened,
+    ColumnFocused,
+    ColumnMoved,
+    /// The column took another of the preset widths, or its full width or
+    /// back (a double click on its side edge).
+    ColumnWidthCycled,
+    /// The column grew or shrank to a width of its own.
+    ColumnWidthAdjusted,
+    WindowJoinedColumn,
+    WindowLeftColumn,
+    /// The user slid the view along the strip, with the focus, the columns
+    /// and their widths as they were: drift keys, a swipe, or a window
+    /// dragged to the screen's edge and dropped back in its place.
+    ViewMoved,
+    WorkspaceSwitched,
+    /// Also when the view followed the window there.
+    WindowMovedToWorkspace,
+    OverviewOpened,
+    /// The session left scroll mode.
+    LayoutLeft,
 }
 
 /// [`StripView`] positions are fractions of the strip times this.
@@ -3899,7 +3933,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 ));
             }
         }
-        Message::InputSourceChanged { .. } => {}
+        Message::InputSourceChanged { .. } | Message::LayoutEvent { .. } => {}
     }
     Ok(())
 }
@@ -4202,11 +4236,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_97() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 97));
-        // A 0.96 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 96).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_98() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 98));
+        // A 0.97 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 99).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -7196,6 +7230,40 @@ mod strip_view_wire_tests {
         ] {
             let frame = encode_frame(&Message::StripView { view: Some(view) });
             assert!(decode_frame(&frame).is_err(), "{view:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod layout_event_wire_tests {
+    use super::*;
+
+    #[test]
+    fn layout_event_follows_input_source_changed_and_round_trips() {
+        let previous = encode_frame(&Message::InputSourceChanged { index: 0 })[4];
+        for (body, event) in [
+            LayoutEvent::WindowOpened,
+            LayoutEvent::ColumnFocused,
+            LayoutEvent::ColumnMoved,
+            LayoutEvent::ColumnWidthCycled,
+            LayoutEvent::ColumnWidthAdjusted,
+            LayoutEvent::WindowJoinedColumn,
+            LayoutEvent::WindowLeftColumn,
+            LayoutEvent::ViewMoved,
+            LayoutEvent::WorkspaceSwitched,
+            LayoutEvent::WindowMovedToWorkspace,
+            LayoutEvent::OverviewOpened,
+            LayoutEvent::LayoutLeft,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let message = Message::LayoutEvent { event };
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], previous + 1);
+            // The event alone: nothing says which window it was.
+            assert_eq!(&frame[5..], [body as u8]);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
         }
     }
 }

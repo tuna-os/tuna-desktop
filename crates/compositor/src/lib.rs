@@ -140,6 +140,7 @@ pub mod input_mapper;
 pub mod introspect;
 pub mod keyboard_leds;
 pub mod layer;
+pub mod layout_events;
 pub mod lock;
 pub mod lockdown;
 pub(crate) mod lockdown_settings;
