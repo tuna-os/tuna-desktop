@@ -380,6 +380,11 @@ impl Lifecycle {
             self.policy,
         ))
     }
+    /// Whether `id` is drawn by its map or restore effect: from its own
+    /// size, not scaled by a mosaic spring.
+    pub fn arriving(&self, id: u64) -> bool {
+        self.opening.contains_key(&id) || self.restoring.contains_key(&id)
+    }
     pub fn is_minimizing(&self, id: u64) -> bool {
         self.minimizing.contains_key(&id)
     }
@@ -770,17 +775,16 @@ pub fn step_frame(
                 // the pivot sits on the buffer rect (windowManager.js:1514).
                 presentation = rect(buffer_geometry, f);
                 fade = f.alpha;
-            } else if let Some((sx, sy)) = crate::windows::committed_size(&surface)
-                .and_then(|committed| manager.mosaic_scale(*id, committed))
-            {
+            } else {
                 // Springing to its place in the mosaic, it is drawn scaled:
                 // so is the frame kept in case it closes on the way.
-                live_scale = (sx, sy);
-                presentation = Rectangle::new(
-                    crate::popup::scaled_surface_origin(&surface, geometry.loc, live_scale),
-                    (f64::from(size.w) * sx, f64::from(size.h) * sy).into(),
-                );
-                capture_geometry = presentation.to_i32_round();
+                let placement = manager.surface_placement(*id, &surface, *geometry);
+                if placement.is_scaled() {
+                    live_scale = placement.scale;
+                    let corner = placement.to_global(size.to_f64().to_point());
+                    presentation = Rectangle::from_extremities(placement.origin, corner);
+                    capture_geometry = presentation.to_i32_round();
+                }
             }
             // A miniature in Mosaic's stash closes from where it is drawn.
             // A minimize keeps its start: its ghost runs the effect itself.

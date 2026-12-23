@@ -70,6 +70,8 @@ struct Client {
     /// Which surface each live touch id went down on, as a toolkit keeps.
     sequences: std::collections::HashMap<i32, u32>,
     events: Vec<Seen>,
+    /// Where on its surface the last touch went down or moved to.
+    touch_at: Option<(f64, f64)>,
     /// Where each down landed, surface-local.
     down_points: Vec<(f64, f64)>,
     pointer_buttons: u32,
@@ -191,6 +193,7 @@ impl Dispatch<WlTouch, ()> for Client {
                 y,
                 ..
             } => {
+                state.touch_at = Some((x, y));
                 state.down_points.push((x, y));
                 let surface = surface.id().protocol_id();
                 state.sequences.insert(id, surface);
@@ -200,10 +203,13 @@ impl Dispatch<WlTouch, ()> for Client {
                     serial,
                 }
             }
-            TouchEvent::Motion { id, .. } => Seen::Motion {
-                surface: state.sequences.get(&id).copied().unwrap_or(0),
-                id,
-            },
+            TouchEvent::Motion { id, x, y, .. } => {
+                state.touch_at = Some((x, y));
+                Seen::Motion {
+                    surface: state.sequences.get(&id).copied().unwrap_or(0),
+                    id,
+                }
+            }
             TouchEvent::Up { id, .. } => Seen::Up {
                 surface: state.sequences.remove(&id).unwrap_or(0),
                 id,
@@ -748,6 +754,60 @@ fn the_keyboard_slides_a_covered_fields_window_up_and_back() {
     assert_eq!(f.manager.geometry(alpha).unwrap().loc.y, -160);
     f.manager.osk_slide(None, None, ms(2100), Duration::ZERO);
     assert_eq!(f.manager.geometry(alpha).unwrap().loc.y, 100);
+}
+
+/// The fixture with alpha on its way to its place in the mosaic.
+fn springing_alpha() -> Fixture {
+    let mut f = fixture();
+    f.comp.state.set_output_size(1280, 800);
+    f.manager.set_motion_allowed(true);
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.resize_window(f.ids[1], 700, 300));
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.step_mosaic(0.0);
+    assert!(f.manager.step_mosaic(0.05));
+    f
+}
+
+/// A touch on a window springing to its place in the mosaic lands on the
+/// point of its surface that is drawn there, and each finger held on it
+/// stays on the point it is over as the window moves on (#2035).
+#[test]
+fn a_touch_on_a_springing_mosaic_window_lands_where_it_is_drawn() {
+    let mut f = springing_alpha();
+    let alpha = f.ids[0];
+    let drawn = f.manager.render_geometry(alpha).unwrap();
+    assert_ne!(drawn.loc, f.manager.geometry(alpha).unwrap().loc);
+    let fingers = [(25, 35), (125, 85)].map(|at| (drawn.loc + Point::from(at)).to_f64());
+    for (slot, pos) in fingers.into_iter().enumerate() {
+        let slot = slot as u32;
+        f.manager.touch_down(&mut f.comp.state, slot, pos, 1);
+        f.manager.touch_frame(&mut f.comp.state);
+        sync(&mut f);
+        let at = pos - drawn.loc.to_f64();
+        assert_eq!(f.client.touch_at, Some((at.x, at.y)));
+    }
+    let mut last = drawn.loc;
+    for landed in [false, true] {
+        if landed {
+            while f.manager.step_mosaic(1.0 / 60.0) {}
+        } else {
+            assert!(f.manager.step_mosaic(0.03));
+        }
+        let now = f.manager.render_geometry(alpha).unwrap().loc;
+        assert_ne!(now, last);
+        last = now;
+        for (slot, pos) in fingers.into_iter().enumerate() {
+            let pos = pos + Point::from((1.0, 0.0));
+            f.manager
+                .touch_motion(&mut f.comp.state, slot as u32, pos, 2);
+            f.manager.touch_frame(&mut f.comp.state);
+            sync(&mut f);
+            let at = pos - now.to_f64();
+            assert_eq!(f.client.touch_at, Some((at.x, at.y)));
+        }
+    }
 }
 
 /// Mosaic (#1722): a touch on a stashed window's miniature reaches the

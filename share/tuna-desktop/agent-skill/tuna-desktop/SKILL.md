@@ -58,7 +58,8 @@ react live; no restart or logout is needed.
     focus-ring-urgent-color, focus-ring-active-gradient,
     focus-ring-inactive-gradient, focus-ring-urgent-gradient`
     (`#rrggbb #rrggbb [angle]`; empty for the plain colour),
-    `touchpad-swipe, strip-swipe-fingers` (`three`, `four` or `disabled`),
+    `touchpad-swipe, strip-swipe-fingers, workspace-swipe-fingers`
+    (`three`, `four` or `disabled` for each finger count),
     `strip-swipe-sensitivity, strip-swipe-friction` (multipliers from 0.1
     to 10, default 1.0) — scrolling's options.
   - `org.tuna.shell.mosaic overflow` (`transient` or `new-workspace`) —

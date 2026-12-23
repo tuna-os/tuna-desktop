@@ -1,4 +1,5 @@
-"""Pure readings of one `pw-dump` graph for the stock Sound panel proof."""
+"""Pure readings of PipeWire graphs, accessibility records and sound themes
+for the stock Sound panel proof."""
 import json
 
 DEFAULT_SINK = 'default.audio.sink'
@@ -136,3 +137,63 @@ def row_control(records, label, role):
     if len(found) > 1:
         raise ValueError(f'{len(found)} showing {role} controls are in rows labelled {label}')
     return found.pop() if found else None
+
+
+def options(records, names):
+    """The showing radio button of each of `names` that has one."""
+    found = {}
+    for index, record in enumerate(records):
+        if record['showing'] and record['role'] == 'radio button' and record['name'] in names:
+            if record['name'] in found:
+                raise ValueError(f'2 showing options are named {record["name"]}')
+            found[record['name']] = index
+    return found
+
+
+def checked_option(records, names):
+    """The one checked option, or None."""
+    checked = [name for name, index in options(records, names).items() if records[index]['checked']]
+    return checked[0] if len(checked) == 1 else None
+
+
+def focused_option(records, names):
+    """The option whose radio button, or the list item holding it, has focus."""
+    for name, index in options(records, names).items():
+        rows = [row for row in records[index]['ancestors'] if records[row]['role'] == 'list item']
+        if any(records[place]['focused'] for place in (index, *rows)):
+            return name
+    return None
+
+
+def bell_themes(calls):
+    """The sound theme each logged player call for the window system bell asks
+    for, oldest first; None for a bell that names no theme. One call is one
+    line of tab-separated arguments."""
+    prefix, themes = 'canberra.xdg-theme.name=', []
+    for line in calls.splitlines():
+        arguments = line.split('\t')
+        if arguments[:2] == ['--id', 'bell-window-system']:
+            named = [argument.removeprefix(prefix) for argument in arguments if argument.startswith(prefix)]
+            themes.append(named[0] if len(named) == 1 else None)
+    return themes
+
+
+def sound_files(directory):
+    """Every file under a user's sound theme directory, links unfollowed,
+    with its modification time: a rewrite with the same content shows too."""
+    files = {}
+    for path in sorted(directory.rglob('*')):
+        if path.is_symlink():
+            content = {'link': str(path.readlink())}
+        elif path.is_file():
+            content = {'text': path.read_text(errors='replace')}
+        else:
+            continue
+        files[str(path.relative_to(directory))] = {**content, 'mtime_ns': path.lstat().st_mtime_ns}
+    return files
+
+
+def alert_target(files, theme):
+    """The file both of a theme's bell sounds link to, or None."""
+    targets = {files.get(f'{theme}/{name}.ogg', {}).get('link') for name in ('bell-terminal', 'bell-window-system')}
+    return targets.pop() if len(targets) == 1 else None

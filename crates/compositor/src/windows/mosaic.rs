@@ -55,8 +55,10 @@
 //! - Scroll mode wins: while the strip is on Mosaic does nothing.
 //! - Moves and resizes spring (#2035): the geometry is at its target at
 //!   once, and only where the window is drawn trails it, on scroll mode's
-//!   springs; input goes by the target. A window joining the arrangement
-//!   appears in its place, a stashed one comes forward from its miniature.
+//!   springs. Input and popups go by where it is drawn, and a held button,
+//!   finger or pen follows its surface; grabbed to be moved or resized,
+//!   the window lands. A window joining the arrangement appears in its
+//!   place, a stashed one comes forward from its miniature.
 //!   Without motion (Reduced Motion, `enable-animations` off) all snap.
 //! - Super+Ctrl+arrows focus the neighbouring window, with Shift they
 //!   swap the focused window with it (#2034), an order kept as a drop's
@@ -109,6 +111,7 @@ pub fn stash_buffer(
 /// The gap between stashed slots, and between them and the work area.
 const STASH_GAP: i32 = 8;
 use crate::mosaic_layout::{self, Layout, Rect, Tile};
+use crate::popup::SurfacePlacement;
 use crate::state::WindowUpdate;
 use crate::State;
 use tuna_shell_control::Direction;
@@ -592,20 +595,30 @@ impl WindowManager {
             .is_some_and(|id| self.mosaic_stash(*id).is_some())
     }
 
+    /// Where stashed window `id`'s `surface` is drawn: scaled, with its
+    /// window geometry in the slot. `None` when it is not in the stash.
+    pub(super) fn mosaic_stash_placement(
+        &self,
+        id: u64,
+        surface: &WlSurface,
+    ) -> Option<SurfacePlacement> {
+        let (slot, scale) = self.mosaic_stash(id)?;
+        let shadow = crate::popup::window_geometry_loc(surface);
+        Some(SurfacePlacement {
+            origin: stash_buffer(slot, scale, shadow, Size::default()).loc,
+            scale: (scale, scale),
+        })
+    }
+
     /// Where the point `local` of window `id`'s `surface` shows: the
     /// inverse of [`input_origin`](Self::input_origin).
-    pub(super) fn surface_point(
+    pub fn surface_point(
         &self,
         id: u64,
         surface: &WlSurface,
         local: Point<f64, Logical>,
     ) -> Option<Point<f64, Logical>> {
-        if let Some((slot, scale)) = self.mosaic_stash(id) {
-            let geometry = crate::popup::window_geometry_loc(surface).to_f64();
-            return Some(slot.loc.to_f64() + (local - geometry).upscale(scale));
-        }
-        let geometry = self.windows.get(&id)?.geometry;
-        Some(crate::popup::surface_origin(surface, geometry.loc).to_f64() + local)
+        Some(self.drawn_placement(id, surface)?.to_global(local))
     }
 
     /// Workspaces were renumbered: each arrangement follows its own.
@@ -1076,7 +1089,16 @@ impl WindowManager {
 
     /// Land `id`: it is drawn at its geometry from now on.
     pub(super) fn mosaic_land(&mut self, id: u64) {
-        self.mosaic.springs.remove(&id);
+        if self.mosaic.springs.remove(&id).is_some() {
+            self.mosaic_moved();
+        }
+    }
+
+    /// Windows are drawn elsewhere than last frame: the one under a
+    /// resting pointer may be another, or be at another point of it.
+    fn mosaic_moved(&self) {
+        self.pointer_scene_dirty.set(true);
+        self.pointer_scene_moved.set(true);
     }
 
     /// Land `id` with its parents and dialogs, which stay together: the
@@ -1100,13 +1122,18 @@ impl WindowManager {
 
     /// Land every window, as when motion is turned off.
     pub(super) fn mosaic_land_all(&mut self) {
+        if self.mosaic.springs.is_empty() {
+            return;
+        }
         self.mosaic.springs.clear();
+        self.mosaic_moved();
     }
 
     /// End `id`'s spring where it is drawn, for the size-change transition
     /// that draws it from there on.
     pub(super) fn mosaic_take_spring(&mut self, id: u64) -> Option<Rectangle<i32, Logical>> {
         let own = self.mosaic.springs.remove(&id)?;
+        self.mosaic_moved();
         Some(own.spring.value())
     }
 
@@ -1138,6 +1165,7 @@ impl WindowManager {
                 spring.retarget(window.geometry);
                 std::mem::take(fresh) || spring.step(dt, true)
             });
+        self.mosaic_moved();
         !self.mosaic.springs.is_empty()
     }
 

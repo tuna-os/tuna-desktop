@@ -2123,6 +2123,55 @@ cstate "(.strip_swipe | not) and .focused == $full_column and .strip_offset > 0"
     fail G-SCROLL-SWIPE-TUNING "the default flick did not return to column $full_column"
 strip_whole "column whole after the swipe tuning" || fail G-SCROLL-SWIPE-TUNING "the swipe-focused column is not whole"
 pass G-SCROLL-SWIPE-TUNING "live, strip-swipe-sensitivity 2 moves a held strip twice as far and strip-swipe-friction 10 settles a flick back on the first column; both default to 1"
+# workspace-swipe-fingers (#2028): the up or down swipe that switches
+# workspaces. With any other count, or 'disabled', GNOME's tracker takes
+# the swipe and moves the overview.
+workspace_fingers_set() {
+    tuna_gsettings_set org.tuna.shell.strip workspace-swipe-fingers "$1"
+    cstate ".workspace_swipe_fingers == $2" "workspace-swipe-fingers $1" 10 ||
+        fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "the compositor did not follow workspace-swipe-fingers $1"
+}
+# workspace_fingers_switch SETTING FINGERS TIME: up leaves the workspace
+# and down, 800 ms later, returns to it.
+workspace_fingers_switch() {
+    strip_swipe begin 0 0 "$3" "$2"
+    strip_swipe update 0 -240 "$(($3 + 10))"
+    strip_swipe end 0 0 "$(($3 + 600))"
+    cstate "(.touchpad_swipe.active | not) and .active_workspace != $swipe_ws and .session_mode == \"scroll\" and (.overview_open | not)" "$2 fingers up with $1" ||
+        fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "a $2-finger up swipe did not switch workspace with workspace-swipe-fingers $1"
+    strip_swipe begin 0 0 "$(($3 + 800))" "$2"
+    strip_swipe update 0 240 "$(($3 + 810))"
+    strip_swipe end 0 0 "$(($3 + 1400))"
+    cstate "(.touchpad_swipe.active | not) and .active_workspace == $swipe_ws and .focused == $full_column and (.overview_open | not)" "$2 fingers down with $1" ||
+        fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "a $2-finger down swipe did not return to the workspace with workspace-swipe-fingers $1"
+}
+# workspace_fingers_overview SETTING FINGERS TIME: up opens the overview on
+# the same workspace. Closing it gives focus back asynchronously.
+workspace_fingers_overview() {
+    strip_swipe begin 0 0 "$3" "$2"
+    strip_swipe update 0 -400 "$(($3 + 10))"
+    strip_swipe end 0 0 "$(($3 + 600))"
+    cstate "(.touchpad_swipe.active | not) and .overview_open and .active_workspace == $swipe_ws and .session_mode == \"scroll\"" "$2 fingers open the overview with $1" ||
+        fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "a $2-finger up swipe did not open the overview on the same workspace with workspace-swipe-fingers $1"
+    xdotool key Escape
+    cstate '.overview_open == false' "overview closed after $2 fingers with $1" ||
+        fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "the overview did not close after $2 fingers with workspace-swipe-fingers $1"
+    cstate ".focused == $full_column and .active_workspace == $swipe_ws" "focus back after $2 fingers with $1" ||
+        fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "focus did not return to column $full_column after the overview closed"
+}
+cstate '.workspace_swipe_fingers == 3' "default workspace-swipe-fingers" ||
+    fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "workspaces do not switch with three fingers by default"
+workspace_fingers_set four 4
+workspace_fingers_switch four 4 54000
+workspace_fingers_overview four 3 55600
+workspace_fingers_set disabled null
+workspace_fingers_overview disabled 3 56400
+workspace_fingers_overview disabled 4 57200
+tuna_gsettings_reset org.tuna.shell.strip workspace-swipe-fingers
+cstate '.workspace_swipe_fingers == 3' "workspace-swipe-fingers reset" 10 ||
+    fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "the compositor did not follow the workspace-swipe-fingers reset"
+workspace_fingers_switch three 3 58000
+pass G-SCROLL-WORKSPACE-SWIPE-FINGERS "workspace-swipe-fingers four switches workspaces with four fingers and leaves three to the overview, disabled leaves both to it, live; the default is three"
 # niri's Mod+F maximize-column and Mod+C center-column (#1648). Closing
 # the overview gives focus back asynchronously ("overview focus
 # restored"), so wait for the column the swipe snapped to before reading
@@ -3009,14 +3058,16 @@ pass G-SWIPE-DIRECTIONS "nested three-finger left/right switch and restore the e
 # The strip follows the fingers while they are down (1 workspace per
 # 400px), and a slow release short of half way goes back.
 slide_settled "$gesture_home" "swipe start" || fail G-SWIPE-FOLLOW "the restore swipe did not settle"
-swipe_at() {
+# swipe_event PHASE DX DY TIME [PAUSE]; swipe_at is the sideways one.
+swipe_event() {
     swipe_sequence=$((swipe_sequence + 1))
-    printf '{"phase":"%s","dx":%s,"dy":0,"time":%s,"sequence":%s}\n' \
-        "$1" "$2" "$3" "$swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+    printf '{"phase":"%s","dx":%s,"dy":%s,"time":%s,"sequence":%s}\n' \
+        "$1" "$2" "$3" "$4" "$swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
     mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
     swipe_consumed "$swipe_sequence"
-    sleep "${4:-0.2}"
+    sleep "${5:-0.2}"
 }
+swipe_at() { swipe_event "$1" "$2" 0 "$3" "${4:-0.2}"; }
 held_at() {
     cstate "(.workspace_slide.in_flight | .following and ((.position - (.strip | index($gesture_home)) - $1) | . < 0.001 and . > -0.001)) and .active_workspace == $gesture_home" "$2"
 }
@@ -3102,6 +3153,73 @@ if ! jq -e '.gesture and .velocity >= 0.6 and .duration_ms >= 100 and .duration_
     fail G-SWIPE-VELOCITY "release durations ignore velocity (flick ${flick_ms}ms, drag ${drag_ms}ms)"
 fi
 pass G-SWIPE-VELOCITY "a fast flick lands in ${flick_ms}ms, a slow drag in ${drag_ms}ms"
+
+# The swipes GNOME 51's own trackers were handed (swipe-motion.js), event
+# for event: the overview and the strip are held where GNOME drew them,
+# and the release goes to the same place in the same time (P-IN-02). The
+# strip's pixels are not compared: this output is not the capture's width.
+swipe_gnome="$ROOT/tests/gnome-reference/swipe-motion-reference.json"
+swipe_gnome_get() {
+    jq -r --arg name "$swipe_case" ".cases[] | select(.name == \$name) | $1" "$swipe_gnome"
+}
+# swipe_gnome_case NAME BASE: replay the case with its times offset by BASE.
+swipe_gnome_case() {
+    swipe_case=$1
+    swipe_axis="$(swipe_gnome_get .axis)"
+    swipe_end="$(swipe_gnome_get .release.end_progress)"
+    swipe_ms="$(swipe_gnome_get .release.duration_ms)"
+    swipe_visible="$(swipe_gnome_get .settled.overview_visible)"
+    swipe_landed=$((gesture_home + $(swipe_gnome_get .settled.active_workspace)))
+    swipe_history="$(jq -c '.workspace_slide.history' "$CSTATE")"
+    swipe_holds=0
+    swipe_from=null
+    # One word per event: phase, dx, dy, time and the progress held then.
+    for swipe_word in $(swipe_gnome_get '. as $case | .events[] | . as $e |
+        "\(.phase | ascii_downcase),\(.dx),\(.dy),\(.t_ms),\([$case.held[] | select(.t_ms == $e.t_ms) | .progress][0] // "-")"'); do
+        IFS=, read -r swipe_kind swipe_dx swipe_dy swipe_t swipe_held <<EOF
+$swipe_word
+EOF
+        swipe_event "$swipe_kind" "$swipe_dx" "$swipe_dy" $(($2 + swipe_t))
+        [ "$swipe_held" = - ] && continue
+        if [ "$swipe_axis" = vertical ]; then
+            cstate "(.overview_state - $swipe_held | fabs < 0.001) and .overview_motion.drive.held and (.overview_open | not)" "$1 held at $swipe_t ms" ||
+                fail G-SWIPE-GNOME51 "$1: the overview was not held at $swipe_held at $swipe_t ms, where GNOME 51 drew it"
+        else
+            held_at "$swipe_held" "$1 held at $swipe_t ms" ||
+                fail G-SWIPE-GNOME51 "$1: the strip was not held $swipe_held over at $swipe_t ms, where GNOME 51 drew it"
+        fi
+        swipe_from=$swipe_held
+        swipe_holds=$((swipe_holds + 1))
+    done
+    [ "$swipe_holds" = "$(swipe_gnome_get '.held | length')" ] ||
+        fail G-SWIPE-GNOME51 "$1: compared $swipe_holds held positions, not every one captured"
+    cstate ".active_workspace == $swipe_landed and .workspace_slide.in_flight == null and .overview_open == $swipe_visible and .overview_progress == (if $swipe_visible then 1 else 0 end)" "$1 settled" ||
+        fail G-SWIPE-GNOME51 "$1: the swipe did not settle where GNOME 51's did"
+    if [ "$swipe_axis" = vertical ]; then
+        cstate ".overview_state == $swipe_end and (.overview_motion.release | .target == $swipe_end and (.duration_ms - $swipe_ms | fabs <= 1) and ($swipe_from == null or (.from - ($swipe_from // 0) | fabs < 0.001)))" "$1 release" 5 ||
+            fail G-SWIPE-GNOME51 "$1: the release was not GNOME 51's ($swipe_end in $swipe_ms ms): $(jq -c '.overview_motion.release' "$CSTATE")"
+    else
+        cstate ".workspace_slide.history != $swipe_history and (.workspace_slide.history[-1] | .gesture and .to == $gesture_home + $swipe_end and (.duration_ms - $swipe_ms | fabs <= 1))" "$1 release" 5 ||
+            fail G-SWIPE-GNOME51 "$1: the release was not GNOME 51's ($swipe_end in $swipe_ms ms): $(slide_last)"
+    fi
+    snapshot_state "$CSTATE" "$ARTIFACTS/swipe-gnome51-$1.json"
+}
+swipe_names="$(jq -r '[.cases[].name] | join(" ")' "$swipe_gnome")"
+[ "$swipe_names" = "overview-return overview-flick workspace-return workspace-flick" ] ||
+    fail G-SWIPE-GNOME51 "the GNOME 51 capture does not have its four swipes: $swipe_names"
+swipe_gnome_case overview-return 110000
+swipe_gnome_case overview-flick 120000
+xdotool key Escape
+cstate '(.overview_open | not) and .overview_progress == 0' "captured flick closed" ||
+    fail G-SWIPE-GNOME51 "the overview did not close after the captured flick"
+swipe_gnome_case workspace-return 130000
+swipe_gnome_case workspace-flick 140000
+# Home again with a slow drag, which shows no switcher popup.
+swipe_at begin 0 150000
+swipe_at update 240 150010
+swipe_at end 0 150500
+slide_settled "$gesture_home" "captured swipes home" || fail G-SWIPE-GNOME51 "could not return to the first workspace"
+pass G-SWIPE-GNOME51 "GNOME 51's four captured swipes hold within 0.001 of its progress and release to its target within 1 ms of its duration"
 
 # The Activities dots follow a held three-finger swipe and settle on its
 # release (#596): GNOME binds the primary monitor's swipe progress to the
@@ -4384,6 +4502,32 @@ fi
 pass G-POWER-SAVE-MODE "gsd idle sequence: Shell.Brightness dim, DisplayConfig PowerSaveMode 3 stops scanout (-1 ignored), 0 repaints, live idle restore and undim restore baseline; nested, no CRTC off"
 rm -rf "$ARTIFACTS/backlight/aaa-other"
 pass G-MONITOR-BRIGHTNESS-KEYS "bound monitor up/down/cycle change only the connector under the pointer; cycle wraps"
+# The power-off-monitors key (#2031, niri's action, unbound by default)
+# blanks through the same mode. gsd relights only what it blanked, so the
+# next input ends this blank; letting go of the shortcut does not. Quick
+# settings, left open above, pauses the desktop's chords: close it first.
+xdotool key Escape
+sleep 1
+tuna_gsettings_set org.tuna.shell.keybindings power-off-monitors "['<Shift><Super>p']"
+sleep 1.5
+# Hold the modifiers until the displays are off, so their releases are what
+# the blank has to outlast ("p" is keysym 70, tapped by keycode).
+xdo_mods keydown "Super_L Shift_L"
+sleep 0.3
+"$PY" "$ROOT/scripts/lib/xkeycode-tap.py" "$DISPLAY" 70 >&2 ||
+    { xdo_mods keyup "Shift_L Super_L"; fail G-POWER-OFF-KEY "could not press Super+Shift+P"; }
+cstate '.power_save_mode == 3' "power off key" 5 ||
+    { xdo_mods keyup "Shift_L Super_L"; fail G-POWER-OFF-KEY "Super+Shift+P did not turn the displays off"; }
+xdo_mods keyup "Shift_L Super_L"
+sleep 1
+jq -e '.power_save_mode == 3' "$CSTATE" >/dev/null ||
+    fail G-POWER-OFF-KEY "releasing the shortcut turned the displays back on"
+power_frames="$(jq .rendered_frames "$CSTATE")"
+xdotool mousemove_relative -- 7 5
+cstate ".power_save_mode == 0 and .rendered_frames > $power_frames" "wake after the power off key" 5 ||
+    fail G-POWER-OFF-KEY "moving the pointer did not turn the displays back on"
+tuna_gsettings_reset org.tuna.shell.keybindings power-off-monitors
+pass G-POWER-OFF-KEY "bound live, the key turns the displays off, they stay off when it is released and pointer motion repaints them; nested, no CRTC off"
 # A rebound notification key focuses the active banner itself, as GNOME's
 # FocusGrabber navigates into the focusable message before its buttons.
 # The earlier DND proof intentionally leaves banners disabled. Restore
