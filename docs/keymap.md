@@ -57,7 +57,7 @@ bridge yet.
 | Super+= / Super+- | Strip mode: widen / narrow the focused column (plus Shift: make the focused window taller / shorter) |
 | Super+Left / Super+Right | Strip mode: select the column left / right (plus Shift: move the column). Releasing Super focuses the selected window, Escape goes back to the one you started on (PaperWM) |
 | Super+Up / Super+Down | Strip mode, in a shared column: focus the window above / below (plus Shift: move it); a lone window keeps the gnome meaning above |
-| Super+[ / Super+] | Strip mode: slide the view without moving focus (PaperWM drift) |
+| Super+[ / Super+] | Strip mode: slide the view without moving focus (PaperWM drift); hold to keep sliding |
 | Super+Shift+[ / Super+Shift+] | Strip mode: a lone window joins the bottom of the column on that side; a window sharing a column leaves it for a new column on that side (niri `consume-or-expel-window-left/right`) |
 | Super+, / Super+. | Strip mode: select the column left / right (plus Shift or Ctrl: move the column) |
 | Super+I / Super+O | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`); Super+Shift+O sends the focused window out |
