@@ -32,6 +32,8 @@ FAILED = ("failure", "timed_out", "startup_failure")
 RUNNERS = ("hosted", "self-hosted", "unknown")
 DEFAULT_UPLOAD_NAME = re.compile(r"Run actions/upload-artifact@")
 SLOWEST = 10
+JOB_SCOPES = ("push", "pull_request")  # The scopes report.md lists job by job.
+JOB_ROWS = 40
 
 
 # --- Time ---
@@ -281,6 +283,28 @@ def upload_spread(per_run):
             "untimed_steps": sum(step["seconds"] is None for steps in uploading for step in steps)}
 
 
+def job_durations(groups):
+    """Per job name: how long it took when it succeeded, one sample a run (the
+    latest successful attempt), and how many of its executions failed.
+    `groups` holds one list of jobs per run."""
+    samples, failed, decided = {}, {}, {}
+    for jobs in groups:
+        latest = {}
+        for job in jobs:
+            name, succeeded = job["name"], job.get("conclusion") == "success"
+            if not succeeded and job.get("conclusion") not in FAILED:
+                continue
+            decided[name] = decided.get(name, 0) + 1
+            failed[name] = failed.get(name, 0) + (not succeeded)
+            if succeeded and seconds(job) is not None:
+                attempt = (job.get("run_attempt") or 1, parse_time(job["started_at"]))
+                latest[name] = max(latest.get(name, (attempt, seconds(job))), (attempt, seconds(job)))
+        for name, (_, duration) in latest.items():
+            samples.setdefault(name, []).append(duration)
+    return {name: {"seconds": spread(samples.get(name, [])), "failed": failed[name], "decided": decided[name]}
+            for name in sorted(decided)}
+
+
 def measure(runs, jobs_by_run, hours, patterns):
     """The figures of one scope. `runs` are all its listed runs; `jobs_by_run`
     holds the jobs of those that were sampled and could be read."""
@@ -314,6 +338,7 @@ def measure(runs, jobs_by_run, hours, patterns):
         "peak_concurrent_jobs": peak_concurrency(jobs),
         "peak_is_lower_bound": len(read) < len(runs) or untimed > 0,
         "wall_seconds": spread(walls), "untimed_jobs": untimed,
+        "job_durations": job_durations(ran.values()),
         "failure": {"rate": failed / decided if decided else None, "failed": failed, "decided": decided,
                     "cancelled": conclusions.count("cancelled"),
                     "other": len(completed) - decided - conclusions.count("cancelled")},
@@ -440,6 +465,36 @@ def metric_rows(before, after):
                change(values[0]["median"], values[1]["median"]))
 
 
+def job_rows(before, after):
+    """The 'Job durations' rows of one scope, slowest first."""
+    rows = []
+    for name in before.keys() | after.keys():
+        both = [jobs.get(name) for jobs in (before, after)]
+        medians = [job["seconds"]["median"] if job else None for job in both]
+        slowest = max((median for median in medians if median is not None), default=-1)
+        times = [f"{pair(job['seconds'], 60)} ({job['seconds']['n']})" if job and job["seconds"]["n"] else "n/a"
+                 for job in both]
+        failures = [f"{job['failed']}/{job['decided']}" if job else "n/a" for job in both]
+        rows.append((-slowest, name, [code(name), *times, change(*medians), *failures]))
+    return [cells for _, _, cells in sorted(rows)]
+
+
+def job_section(before, after):
+    lines = ["", "## Job durations"]
+    for scope in JOB_SCOPES:
+        sides = [window["scopes"][scope] for window in (before, after)]
+        rows = job_rows(*(side["job_durations"] for side in sides))
+        read = ", ".join("{} {}/{}".format(label, side["runs"]["sampled"], side["runs"]["total"])
+                         for label, side in zip(("before", "after"), sides))
+        lines += ["", f"### Event: {scope}", "", f"Runs read: {read}.", ""]
+        lines += table(["Job", "Before median / p90 min (n)", "After median / p90 min (n)", "Change of the median",
+                        "Before failed/decided", "After failed/decided"], rows[:JOB_ROWS]) if rows else [
+            "No job succeeded or failed in the runs read."]
+        if len(rows) > JOB_ROWS:
+            lines += ["", f"{len(rows) - JOB_ROWS} more jobs are left out; report.json has them all."]
+    return lines
+
+
 DEFINITIONS = """\
 - **(a/b runs)**: a runs supplied the figure's data, of b completed runs created in the window. Unfinished runs are not measured.
 - **Job-minutes per day**: job durations summed over every attempt, divided by the days the window covers. `est.` means scaled up from the sample.
@@ -449,6 +504,7 @@ DEFINITIONS = """\
 - **Job queue wait**: from a job's creation to its start, over the jobs of all runs read; p50 is the median. It is not the whole delay of a run: jobs wait in parallel, and time before a job is created is not in it. A job that a partial rerun lists again counts once, from its earliest creation. A job with a missing time or a negative wait is left out, not counted as zero.
 - **Wall critical path**: first job start to last job end of a run, over every attempt. It is elapsed run time, not a dependency-graph calculation, and includes the wait before a rerun.
 - **Failure rate**: failed, timed-out and startup-failed runs over those plus successful runs, by latest attempt. Cancelled runs are counted separately and never as failures.
+- **Job durations**: only successful jobs are timed, from start to end, and n is the number of runs that gave a time: a run counts once per job name, with its latest successful attempt. A matrix lane's wall is bounded by its slowest leg, so compare the slowest leg, not one leg. Failed/decided counts the job's executions over every attempt: failed, timed-out and startup-failed ones over those plus successful ones.
 - **Upload wall time per run**: the durations of a run's executed `actions/upload-artifact` steps, summed; median and p90 are over the runs that uploaded something. Uploads of parallel jobs overlap, so this is not a delay to the run.
 - **p90** is the nearest-rank value. **Change** compares medians where there are two values.
 - **n/a** means there was nothing to measure. It is not zero."""
@@ -486,6 +542,7 @@ def markdown(report):
         lines += ["", f"## {'Overall' if scope == 'overall' else f'Event: {scope}'}", ""]
         lines += table(["Measure", "Before", "After", "Change"],
                        metric_rows(before["scopes"][scope], after["scopes"][scope]))
+    lines += job_section(before, after)
     for window in (before, after):
         runs = window["scopes"]["overall"]["runs"]
         lines += ["", f"## {SLOWEST} slowest upload steps, {window['label']} ({runs['sampled']}/{runs['total']} runs)",

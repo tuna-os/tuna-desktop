@@ -190,6 +190,7 @@ gtk-shell	assertions.txt	G-NOTIFY-DND
 gtk-shell	assertions.txt	G-NOTIFY-EXPANDED
 gtk-shell	assertions.txt	G-NOTIFY-EXPIRE
 gtk-shell	assertions.txt	G-NOTIFY-GROUP
+gtk-shell	assertions.txt	G-NOTIFY-IMAGE
 gtk-shell	assertions.txt	G-NOTIFY-LIST
 gtk-shell	assertions.txt	G-NOTIFY-LOCK
 gtk-shell	assertions.txt	G-NOTIFY-LOCK-LIVE
@@ -285,6 +286,7 @@ gtk-shell	assertions.txt	G-SCREENSHOT-WINDOWS-DENY
 gtk-shell	assertions.txt	G-SCROLL
 gtk-shell	assertions.txt	G-SCROLL-COLUMNS
 gtk-shell	assertions.txt	G-SCROLL-DIALOG
+gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING
 gtk-shell	assertions.txt	G-SCROLL-FULL-CENTER
 gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
@@ -354,6 +356,8 @@ gtk-shell	assertions.txt	G-TRAY-X11
 gtk-shell	assertions.txt	G-UNLOCK
 gtk-shell	assertions.txt	G-VALENT-QS
 gtk-shell	assertions.txt	G-VISUAL-BELL
+gtk-shell	assertions.txt	G-WALLPAPER-COLORS
+gtk-shell	assertions.txt	G-WALLPAPER-COLORS-RESTART
 gtk-shell	assertions.txt	G-WALLPAPER-CROSSFADE
 gtk-shell	assertions.txt	G-WALLPAPER-GNOME-XML
 gtk-shell	assertions.txt	G-WALLPAPER-URI
@@ -1019,6 +1023,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-DND
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-EXPANDED
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-EXPIRE
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-GROUP
+tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-IMAGE
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LIST
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK-LIVE
@@ -1113,6 +1118,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-WINDOWS-DENY
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-COLUMNS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-DIALOG
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FULL-CENTER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
@@ -1181,6 +1187,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-TRAY-X11
 tuna-deb-installed-proof	controls/assertions.txt	G-UNLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-VALENT-QS
 tuna-deb-installed-proof	controls/assertions.txt	G-VISUAL-BELL
+tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-COLORS
 tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-CROSSFADE
 tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-GNOME-XML
 tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-URI

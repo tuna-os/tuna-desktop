@@ -619,7 +619,8 @@ pub struct Incoming {
     pub sound: Sound,
     /// `x-gnome-privacy-scope` is `system`.
     pub system_scope: bool,
-    /// The notification's own icon (`org.gtk.Notifications` only).
+    /// The notification's own picture, apart from the app icon: an
+    /// `org.gtk.Notifications` `icon` or a freedesktop image hint.
     pub image: String,
     /// Filed through `org.gtk.Notifications`.
     pub gtk: Option<GtkOrigin>,

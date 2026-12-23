@@ -478,6 +478,7 @@ jobs:
       - run: python3 scripts/tests/test_tuna_agent.py
       # `sh` scripts that only bash can parse stop a lane midway (dash is /bin/sh here).
       - run: python3 scripts/tests/test_sh_syntax.py
+      - run: python3 scripts/tests/test_proof_shard_helpers.py
       # gtk-shell lints each of these just before its proof, which merges do not wait for.
       - run: shellcheck -x scripts/tuna-lock-auth-proof scripts/tuna-magnifier-proof scripts/tuna-osk-proof scripts/tuna-greeter-proof
       # The locked wayland-protocols XML stager's integrity checks (#1744).
@@ -536,6 +537,7 @@ jobs:
       # package database (#1498); the pacman controls skip without root.
       - run: python3 scripts/tests/test_geoclue_agent_policy.py
       - run: python3 scripts/tests/test_vm_unlock_wake.py
+      - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_colour_registry_retry.py
@@ -1435,6 +1437,7 @@ jobs:
           bash scripts/lib/tuna-gnome-reference-tests.sh
           node --input-type=module --check < tests/gnome-reference/workspace-motion.js
           node --input-type=module --check < tests/gnome-reference/workspace-swipe.js
+          node --input-type=module --check < tests/gnome-reference/swipe-motion.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
       - uses: dtolnay/rust-toolchain@v1
@@ -1529,6 +1532,29 @@ jobs:
           name: agent-proof
           path: ${{ runner.temp }}/agent-proof/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # A sandboxed app against the Accounts portal (P-EX-ACCOUNTS, #1548),
+      # on a private bus without a display. bubblewrap makes the sandbox;
+      # flatpak brings the AppArmor profile that may create user namespaces,
+      # and apparmor brings aa-exec.
+      - name: Install the Accounts portal proof's sandbox
+        id: accounts-deps
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal
+      - name: Accounts portal with a sandboxed app
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 10
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          cargo build --locked -p tuna-portal-accounts
+          /usr/bin/python3 scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
+            --artifacts "$RUNNER_TEMP/accounts-portal"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: accounts-portal
+          path: ${{ runner.temp }}/accounts-portal/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify live scroll layout settings
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -1613,6 +1639,34 @@ jobs:
         with:
           name: mosaic-outputs
           path: ${{ runner.temp }}/mosaic-outputs/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # The cloud drive contract (#1977, ADR 0017): org.tuna.CloudDrive1 on a
+      # private dbus-daemon, over a mock remote. No real engine exists yet.
+      - name: Verify the cloud drive D-Bus contract
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test contract -- --exact \
+            a_placeholder_is_online_only_over_the_bus \
+            pin_keeps_content_offline_and_free_up_space_drops_it_over_the_bus \
+            a_two_sided_change_keeps_both_files_and_signals_over_the_bus \
+            an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
+            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            cat "$RUNNER_TEMP/clouddrive/test.log"
+            printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-CONFLICT pass A two-sided change keeps both files and signals the conflict' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/test.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: clouddrive
+          path: ${{ runner.temp }}/clouddrive/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify scroll-mode client drag-and-drop
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
@@ -4612,12 +4666,20 @@ jobs:
           path: ledger-in/mosaic-outputs
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: clouddrive
+          path: ledger-in/clouddrive
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: scroll-client-dnd
           path: ledger-in/scroll-client-dnd
       - uses: actions/download-artifact@v8.0.2
         with:
           name: agent-proof
           path: ledger-in/agent-proof
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: accounts-portal
+          path: ledger-in/accounts-portal
       - name: Require the successful GTK job's proof artifact
         env:
           GTK_PROOF_ARTIFACT_ID: ${{ needs.gtk-shell.outputs.proof_artifact_id }}
@@ -4698,8 +4760,10 @@ jobs:
             --assertions ledger-in/scroll-layout-settings/assertions.txt \
             --assertions ledger-in/corner-tiling/assertions.txt \
             --assertions ledger-in/mosaic-outputs/assertions.txt \
+            --assertions ledger-in/clouddrive/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
+            --assertions ledger-in/accounts-portal/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \
             --assertions ledger-in/gtk-shell/a11y/assertions.txt \
             --assertions ledger-in/gtk-shell/scale/assertions.txt \

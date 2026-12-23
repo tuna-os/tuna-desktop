@@ -1444,6 +1444,25 @@ cstate '.focus_indicator == "ring"' "ring indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'ring' was not applied live"
 sleep 0.5
 scrot "$ARTIFACTS/24j-scroll-ring.png" >/dev/null
+# The ring's own keys (#2027): 8px of red reaches 6px out, where the
+# default 4px ring draws nothing.
+tuna_gsettings_set org.tuna.shell.strip focus-ring-width 8
+tuna_gsettings_set org.tuna.shell.strip focus-ring-active-color '#ff0000'
+cstate '.focus_ring == {"width": 8, "color": [255, 0, 0]}' "ring width and colour" ||
+    fail G-SCROLL-FOCUS-RING "the focus-ring keys were not applied live: $(jq -c .focus_ring "$CSTATE")"
+sleep 0.5
+scrot "$ARTIFACTS/24j-scroll-ring-red.png" >/dev/null
+ring_px="$(px "$ARTIFACTS/24j-scroll-ring-red.png" $((fx - 6)) $((fy + 200)))"
+read -r ring_r ring_g ring_b <<PIXEL
+$ring_px
+PIXEL
+{ [ "${ring_r:-0}" -ge 200 ] && [ "${ring_g:-255}" -le 60 ] && [ "${ring_b:-255}" -le 60 ]; } ||
+    fail G-SCROLL-FOCUS-RING "the 8px red ring does not show 6px left of the column (pixel $ring_px)"
+tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
+tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-color
+cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]}' "default ring" ||
+    fail G-SCROLL-FOCUS-RING "niri's default ring did not come back: $(jq -c .focus_ring "$CSTATE")"
+pass G-SCROLL-FOCUS-RING "focus-ring-width and focus-ring-active-color restyle the ring live"
 tuna_gsettings_set org.tuna.shell.strip focus-indicator paperwm
 cstate '.focus_indicator == "paperwm"' "paperwm indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'paperwm' was not restored"
@@ -1904,7 +1923,7 @@ xdotool key super+ctrl+c
 sizes_are "((\$a[0] - $(((WIDTH - 2 * sizes_third - 16) / 2))) | fabs) <= 1 and \$b[0] == \$a[0] + $((sizes_third + 16))" "group centered" \
     "Super+Ctrl+C did not center the two whole columns together"
 scrot "$ARTIFACTS/24k-scroll-centered-group.png" >/dev/null
-# Heights need a shared column: P1 takes P2 in, then sends it out again.
+# Heights in a shared column: P1 takes P2 in, then sends it out again.
 xdotool key super+i
 sizes_are "\$a[0] == \$b[0] and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "shared column" "Super+I did not make an evenly shared column"
 xdotool key super+shift+equal
@@ -1943,6 +1962,12 @@ xdotool key super+ctrl+r
 sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset" "Super+Ctrl+R did not reset the window's height"
 xdotool key super+o
 sizes_are "\$b[0] == \$a[0] + \$a[2] + 16 and \$a[3] == $((HEIGHT - 64)) and \$b[3] == $((HEIGHT - 64))" "column split" "Super+O did not send P2 out again"
+# Alone in its column P1 shortens too, and the reset fills the column again.
+cstate ".focused == $sizes_p1" "P1 focused alone" || fail G-SCROLL-SIZES "Super+O did not leave the focus on P1"
+xdotool key super+shift+minus
+sizes_are "\$a[3] == $((HEIGHT - 64 - (HEIGHT - 32) / 10)) and \$b[3] == $((HEIGHT - 64))" "lone window shorter" "Super+Shift+- did not shorten the lone window by a tenth"
+xdotool key super+ctrl+r
+sizes_are "\$a[3] == $((HEIGHT - 64)) and \$b[3] == $((HEIGHT - 64))" "lone window full height" "Super+Ctrl+R did not give the lone window its full height back"
 # Close them and leave the strip as the gate found it.
 for sizes_pid in $SIZES_PIDS; do kill "$sizes_pid" 2>/dev/null || true; done
 SIZES_PIDS=""
@@ -1951,7 +1976,7 @@ cstate "(.windows | length) == $sizes_count and .focused == $full_column" "sizes
 xdotool key super+c
 strip_whole "focused column whole after the sizes gate" || fail G-SCROLL-SIZES "the focused column is not whole after the gate"
 cstate ".focused_rect[2] == $full_before" "width kept" || fail G-SCROLL-SIZES "the gate changed another column's width"
-pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets, Super+Ctrl+R resets the height, and a Super+middle double click toggles the full width on a side and resets the height on the bottom"
+pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets, Super+Ctrl+R resets the height, a window alone in its column shortens and resets too, and a Super+middle double click toggles the full width on a side and resets the height on the bottom"
 # niri's Mod+W tabbed display (#1667): the focused window stays the shown
 # tab, and the display survives a Super+Shift+T round trip.
 xdotool key super+w
