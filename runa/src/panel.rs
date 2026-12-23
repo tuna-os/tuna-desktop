@@ -19,6 +19,8 @@ pub struct Panel {
     pub session: Arc<Session>,
     pub cmds: Cmds,
     pub host: PopupHost,
+    /// The bar itself, to ask for the keyboard. `None` in tests.
+    pub bar: Option<OverlayHandle<Panel>>,
     open: Option<(Menu, PopupId)>,
     /// Where the clock and the system button are, `[x, y, w, h]`.
     clock_at: [f32; 4],
@@ -31,6 +33,7 @@ impl Panel {
             session: Arc::default(),
             cmds,
             host: PopupHost::default(),
+            bar: None,
             open: None,
             clock_at: [0.0; 4],
             system_at: [0.0; 4],
@@ -53,16 +56,30 @@ impl Panel {
     fn close(&mut self) -> Option<Menu> {
         let (menu, id) = self.open.take()?;
         self.host.dismiss(id, PopupDismissReason::Programmatic);
+        self.release_keys();
         Some(menu)
     }
 
-    fn toggle(&mut self, menu: Menu) {
+    /// Ends what [`Self::toggle`] may have begun for a menu without a grab.
+    fn release_keys(&self) {
+        if let Some(bar) = &self.bar {
+            bar.release_keys();
+        }
+    }
+
+    fn toggle(&mut self, menu: Menu, tx: &mut Tx) {
         if self.close() == Some(menu) {
             return;
         }
-        let (at, size, view): (_, _, fn(&MenuState, &mut Cx<MenuState>) -> El) = match menu {
-            Menu::Date => (self.clock_at, DATE_SIZE, date_menu),
-            Menu::System => (self.system_at, system_size(&self.session), system_menu),
+        type View = fn(&MenuState, &mut Cx<MenuState>) -> El;
+        let (label, at, size, view): (_, _, _, View) = match menu {
+            Menu::Date => ("Date and Time", self.clock_at, DATE_SIZE, date_menu),
+            Menu::System => (
+                "Quick Settings",
+                self.system_at,
+                system_size(&self.session),
+                system_menu,
+            ),
         };
         // Under the middle of its button, unless that is too near an edge.
         let room = (self.session.screen.0 - size.0).max(0.0);
@@ -70,6 +87,7 @@ impl Panel {
         let anchor = PopupAnchorRect::new(x, 0.0, size.0, PANEL_HEIGHT);
         // The menu leaves the gap to the panel itself, for its shadow.
         let spec = PopupSpec::new(PopupPlacement::below(anchor, size, 0.0))
+            .label(label)
             .grab(PopupGrabPolicy::PreferGrab);
         let (session, cmds) = (self.session.clone(), self.cmds.clone());
         let make = |sender| MenuState {
@@ -79,7 +97,17 @@ impl Panel {
             sender: Some(sender),
         };
         match self.host.open_stateful(&spec, make, view) {
-            PopupOutcome::Native(handle) => self.open = Some((menu, handle.id())),
+            PopupOutcome::Native(handle) => {
+                self.open = Some((menu, handle.id()));
+                // Only a click gives a menu the keyboard. When a screen reader opened it, the
+                // bar takes the keys and passes them on.
+                if !handle.grab_attached()
+                    && let Some(bar) = &self.bar
+                {
+                    bar.request_keys();
+                    tx.focus("bar", false);
+                }
+            }
             PopupOutcome::FallbackInWindow(why) => eprintln!("runa-tuna: no menu: {why:?}"),
         }
     }
@@ -107,13 +135,15 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
             && panel.open.is_some_and(|(_, open)| open == id)
         {
             panel.open = None;
+            panel.release_keys();
             changed = true;
         }
     }
     changed
 }
 
-pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
+pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
+    shell::focus_ring(cx);
     let s = &*p.session;
     if s.locked {
         return el();
@@ -131,7 +161,7 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
     let clock = shell::panel_button("clock", &s.clock, 12.0, open)
         .expanded(open)
         .on_layout(|p: &mut Panel, at| p.clock_at = at)
-        .on_press(|p: &mut Panel| p.toggle(Menu::Date))
+        .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::Date, tx))
         .child(shell::panel_text(s.clock.clone()));
     let clock = match s.toggles.do_not_disturb {
         Some(true) => clock.child(shell::panel_icon("notifications-disabled-symbolic")),
@@ -142,7 +172,7 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
     let mut system = shell::panel_button("system", "System", 9.0, open)
         .expanded(open)
         .on_layout(|p: &mut Panel, at| p.system_at = at)
-        .on_press(|p: &mut Panel| p.toggle(Menu::System));
+        .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::System, tx));
     if s.toggles.night_light == Some(true) {
         system = system.child(shell::panel_icon("night-light-symbolic"));
     }
@@ -158,6 +188,13 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
     } else {
         shell::panel().fill(Color::BLACK)
     };
+    let bar = bar
+        .key("bar")
+        .focusable(true)
+        .on_key(|p: &mut Panel, key, _| match p.open {
+            Some((_, id)) => p.host.forward_key(id, key),
+            None => false,
+        });
     bar.child(shell::panel_side().child(activities))
         .child(clock)
         .child(shell::panel_side().justify_end().child(system))
@@ -243,7 +280,8 @@ fn system_size(s: &Session) -> (f32, f32) {
     shell::menu_size(content, shell::QUICK_PADDING)
 }
 
-pub fn system_menu(m: &MenuState, _: &mut Cx<MenuState>) -> El {
+pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
+    shell::focus_ring(cx);
     let s = &*m.session;
     let mut content = col().gap(shell::QUICK_GAP);
     if has_first_row(s) {
@@ -278,7 +316,8 @@ const DATE_SIZE: (f32, f32) = (766.0, 489.0);
 const CLOCKS: &str = "org.gnome.clocks";
 
 /// The notifications that came in, and a calendar.
-pub fn date_menu(m: &MenuState, _: &mut Cx<MenuState>) -> El {
+pub fn date_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
+    shell::focus_ring(cx);
     let line = el().w(1.0).h_full().ml(6.0).mr(10.0).fill(shell::tint(0.1));
     let content = row()
         .grow(1.0)

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Works Runa the way a screen reader and a keyboard do, in a headless session.
+#
+# Usage: runa/accessible GTK_BIN_DIR RUNA_BINARY
+#
+# Everything is found by its role and name on the accessibility bus and pressed
+# through it, or reached with the keyboard. The pointer is only used to check that
+# a click leaves the keyboard with the window that had it. Takes half a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+bins=$(mktemp -d)
+ln -s "$(realpath "$1")/tuna-compositor" "$bins/tuna-compositor"
+ln -s "$(realpath "$2")" "$bins/tuna-shell-gtk"
+name=runa-a11y-$$
+# The first Python that has the GObject introspection the agent needs.
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+trap 'agent stop >/dev/null 2>&1 || true; rm -r "$bins"' EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within three seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 15); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+scheme() { [ "$(agent run gsettings get org.gnome.desktop.interface color-scheme)" = "'$1'" ]; }
+
+agent start --bin-dir "$bins" >/dev/null
+check "the bar has its buttons" shows 'button "Activities"'
+
+agent click button:System >/dev/null
+check "quick settings are listed when open" shows 'frame "Quick Settings"'
+agent click "Dark Style" >/dev/null
+check "a switch can be pressed" scheme prefer-dark
+check "it says that it is on" shows 'toggle button "Dark Style"'
+agent key Tab >/dev/null; agent key space >/dev/null
+check "Tab and Space press it too" scheme default
+agent key Escape >/dev/null
+check "Escape closes the menu" hides 'frame "Quick Settings"'
+
+agent click 640,16 >/dev/null
+check "the calendar is listed when open" shows 'button "Next month"'
+agent key Escape >/dev/null
+check "Escape closes the calendar" hides 'button "Next month"'
+
+agent click button:Activities >/dev/null
+check "the overview has a search field" shows 'text box "Search"'
+agent type calc >/dev/null
+check "results are listed" shows 'button "Calculator"'
+agent key Escape >/dev/null; agent key Escape >/dev/null
+check "Escape leaves the overview" hides 'text box "Search"'
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+echo "ok: nothing crashed"

@@ -86,11 +86,18 @@ pub fn run() {
         )
         .exclusive_zone(ExclusiveZone::Reserve(PANEL as u32))
         .span_edge(true)
+        .options(OverlayOptions {
+            keys: KeyPolicy::Exclusive,
+            ..Default::default()
+        })
         .poll(panel::poll),
         Panel::new(cmds.clone()),
     );
     let parent = bar.clone();
-    bar.update(move |p: &mut Panel, _| p.host.bind_overlay(&parent));
+    bar.update(move |p: &mut Panel, _| {
+        p.host.bind_overlay(&parent);
+        p.bar = Some(parent);
+    });
     bar.show();
 
     let keys = OverlayOptions {

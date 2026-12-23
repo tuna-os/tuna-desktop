@@ -43,7 +43,8 @@ pub fn switcher_rect(s: &Session) -> [f32; 4] {
     [middle(s.screen.0, w), middle(s.screen.1, h), w, h]
 }
 
-pub fn switcher(p: &Popup, _: &mut Cx<Popup>) -> El {
+pub fn switcher(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    shell::focus_ring(cx);
     let s = &*p.session;
     let Some((items, chosen)) = &s.switcher else {
         return el();
@@ -70,7 +71,8 @@ pub fn switcher(p: &Popup, _: &mut Cx<Popup>) -> El {
 /// Wide enough for GNOME's banner, and as high as the longest one.
 pub const BANNER_SIZE: (f32, f32) = (521.0, 260.0);
 
-pub fn banner_view(p: &Popup, _: &mut Cx<Popup>) -> El {
+pub fn banner_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    shell::focus_ring(cx);
     let Some(n) = &p.session.banner else {
         return el();
     };
@@ -109,7 +111,8 @@ fn floating(pill: El) -> El {
     row().w_full().h_full().justify_center().child(pill)
 }
 
-pub fn osd_view(p: &Popup, _: &mut Cx<Popup>) -> El {
+pub fn osd_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    shell::focus_ring(cx);
     let Some(o) = &p.session.osd else { return el() };
     let mut pill = shell::osd("osd", &o.label);
     if !o.icon.is_empty() {
@@ -121,7 +124,8 @@ pub fn osd_view(p: &Popup, _: &mut Cx<Popup>) -> El {
     floating(pill)
 }
 
-pub fn workspace_view(p: &Popup, _: &mut Cx<Popup>) -> El {
+pub fn workspace_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    shell::focus_ring(cx);
     let Some((index, count)) = p.session.workspace_popup else {
         return el();
     };

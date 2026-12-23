@@ -115,7 +115,8 @@ fn search_key(s: &mut Search, key: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub fn search(s: &Search, _: &mut Cx<Search>) -> El {
+pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
+    shell::focus_ring(cx);
     let typed = !s.edit.text.trim().is_empty();
     let color = shell::search_color(typed);
     let entry = shell::search_entry(typed)
@@ -175,6 +176,7 @@ const CELL_GAP: f32 = 12.0;
 
 /// The other applications, by name. It scrolls; GNOME's grid has pages.
 pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
+    shell::focus_ring(cx);
     let width = cx.window_size().0;
     let columns = (((width - 2.0 * 48.0 + CELL_GAP) / (CELL + CELL_GAP)) as usize).clamp(1, 8);
     // As in GNOME, what is pinned to the dash is only there.
@@ -198,6 +200,7 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
 /// What the shell adds to the previews that the compositor draws: each window's app, and the
 /// title and close button of the one under the pointer.
 pub fn previews(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    shell::focus_ring(cx);
     let s = &*p.session;
     let width = cx.window_size().0;
     let mut page = el().w_full().h_full();
@@ -250,7 +253,8 @@ fn first_unpinned(items: &[DashItem]) -> Option<usize> {
     items.iter().position(|i| !i.favorite).filter(|at| *at > 0)
 }
 
-pub fn dash_view(d: &Dash, _: &mut Cx<Dash>) -> El {
+pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
+    shell::focus_ring(cx);
     let s = &*d.session;
     let items = s.dash();
     let line = first_unpinned(&items);
