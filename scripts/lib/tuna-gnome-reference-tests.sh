@@ -39,6 +39,9 @@ case "$1" in
                     exit 0
                 fi
                 if [ "$TUNA_GREF_TEST_MODE" = swipe-error ]; then
+                    printf 'GREF overview showing stage=drag-next stack=show@overview.js:501 <- fake_caller@fake.js:7\n'
+                    # Only the failure summary can still show the line above.
+                    for _ in $(seq 200); do printf 'fake D-Bus noise\n'; done
                     for arg in "$@"; do
                         case "$arg" in
                             *:/out:Z) printf '{"stage":"drag-next","error":"fake swipe boom"}\n' >"${arg%:/out:Z}/workspace-swipe.json" ;;
@@ -172,8 +175,219 @@ check_failure_log success 'GREF workspace motion done' --workspace-swipe
 grep -Fq "capture incomplete (no 'GREF workspace swipe done')" "$TMP/success.stderr"
 check_failure_log swipe-error 'workspace-swipe.json: stage=drag-next error=fake swipe boom' --workspace-swipe
 check_annotation swipe-error 'workspace-swipe.js stage=drag-next: fake swipe boom'
+# What opened the overview reaches the summary, on the line that says it opened.
+grep -Fxq 'GREF overview showing stage=drag-next stack=show@overview.js:501 <- fake_caller@fake.js:7' \
+    "$TMP/swipe-error.stderr"
 # The container plays motion only for scripts run.sh lists.
 [ "$(grep -c 'workspace-swipe\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+
+# workspace-swipe.js itself, run against a fake GNOME: its imports become
+# arguments and sleeping advances the fake overview. Only the swipe is stubbed.
+cat >"$TMP/workspace-swipe-tests.mjs" <<'NODE'
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const source = readFileSync(process.argv[2], 'utf8')
+    .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
+
+// overview: the state GNOME starts in, and how many hide() calls it ignores.
+// stubs: functions of the script to replace.
+function load({overview: initial = {}, stubs = {}} = {}) {
+    const events = [], stderr = [], windows = [], handlers = new Map();
+    let active = 1, saved = null, stepsLeft = 0, nextHandler = 1;
+    const emit = name => [...handlers.values()].filter(h => h.name === name).forEach(h => h.callback());
+    const overview = {
+        visible: false, visibleTarget: false, animationInProgress: false, ignoredHides: 0, ...initial,
+        hide() {
+            events.push(this.animationInProgress ? 'hide-while-animating' : 'hide');
+            if (this.ignoredHides-- > 0 || !this.visibleTarget || this.animationInProgress)
+                return;
+            this.visibleTarget = false;
+            this.animationInProgress = true;
+            stepsLeft = 3;
+        },
+        show() {
+            this.visible = this.visibleTarget = this.animationInProgress = true;
+            stepsLeft = 3;
+            emit('showing');
+        },
+        connect(name, callback) {
+            handlers.set(nextHandler, {name, callback});
+            return nextHandler++;
+        },
+        disconnect: id => assert(handlers.delete(id), `handler ${id} is not connected`),
+    };
+    if (overview.animationInProgress)
+        stepsLeft = 3;
+    const sleep = async () => {
+        if (stepsLeft > 0 && --stepsLeft === 0) {
+            overview.animationInProgress = false;
+            if (!overview.visibleTarget) {
+                overview.visible = false;
+                emit('hidden');
+            }
+        }
+    };
+    const workspace = index => ({index: () => index, activate: () => (active = index)});
+    const device = type => {
+        events.push(type);
+        return {notify_absolute_motion: (_time, x, y) => events.push(`pointer ${x},${y}`)};
+    };
+    const fakes = {
+        Clutter: {
+            AnimationMode: {},
+            InputDeviceType: {KEYBOARD_DEVICE: 'keyboard', POINTER_DEVICE: 'pointer'},
+        },
+        Gio: {
+            _promisify() {},
+            SubprocessFlags: {NONE: 0},
+            SubprocessLauncher: class {
+                setenv() {}
+                spawnv() {
+                    events.push('client');
+                    const window = {
+                        workspace: 0,
+                        get_title: () => 'Lifecycle',
+                        get_workspace: () => workspace(window.workspace),
+                        change_workspace_by_index: index => (window.workspace = index),
+                    };
+                    windows.push(window);
+                    return {get_if_exited: () => false, force_exit: () => events.push('client-exit')};
+                }
+            },
+            Settings: class {
+                set_boolean(key, value) { events.push(`${key}=${value}`); }
+                get_boolean() { return true; }
+            },
+        },
+        GLib: {
+            getenv: () => null,
+            get_tmp_dir: () => '/fake',
+            get_monotonic_time: () => 0,
+            file_set_contents: (path, text) => {
+                if (path.endsWith('/workspace-swipe.json'))
+                    saved = JSON.parse(text);
+            },
+        },
+        Shell: {Screenshot: class {}},
+        Config: {PACKAGE_VERSION: 'fake'},
+        Main: {overview},
+        Scripting: {sleep, disableHelperAutoExit: async () => {}},
+        global: {
+            get_current_time: () => 0,
+            get_window_actors: () => windows.map(w => ({meta_window: w})),
+            workspace_manager: {
+                n_workspaces: 3,
+                get_active_workspace_index: () => active,
+                get_workspace_by_index: workspace,
+            },
+            stage: {context: {get_backend: () => ({get_default_seat: () => ({create_virtual_device: device})})}},
+        },
+        print: line => events.push(line),
+        printerr: line => stderr.push(line),
+        stubs,
+    };
+    const replaced = Object.keys(stubs).map(name => `${name} = stubs.${name};`).join('\n');
+    const script = new Function(...Object.keys(fakes),
+        `"use strict";\n${source}\n${replaced}\nreturn {run, closeOverview, startOnFirstWorkspace};`)(...Object.values(fakes));
+    return {script, overview, events, stderr, handlers, active: () => active, saved: () => saved,
+        hides: () => events.filter(e => e.startsWith('hide'))};
+}
+
+const OPEN = {visible: true, visibleTarget: true};
+const tests = {
+    async 'a closed overview is left alone'() {
+        const fake = load();
+        await fake.script.closeOverview('here');
+        assert.deepEqual(fake.hides(), []);
+    },
+    async 'hide() waits for a running animation, and for its own'() {
+        const fake = load({overview: {...OPEN, animationInProgress: true}});
+        await fake.script.closeOverview('here');
+        assert.deepEqual(fake.hides(), ['hide']);
+        assert.equal(fake.overview.visible, false);
+        assert.equal(fake.overview.animationInProgress, false);
+    },
+    async 'hide() is retried until the overview closes'() {
+        const fake = load({overview: {...OPEN, ignoredHides: 2}});
+        await fake.script.closeOverview('here');
+        assert.deepEqual(fake.hides(), ['hide', 'hide', 'hide']);
+        assert.equal(fake.overview.visible, false);
+    },
+    async 'an overview that stays open fails after three tries'() {
+        const fake = load({overview: {...OPEN, ignoredHides: Infinity}});
+        await assert.rejects(fake.script.closeOverview('here'), {message: 'here: the overview did not close ' +
+            '(overview_visible=true visibleTarget=true animationInProgress=false)'});
+        assert.equal(fake.hides().length, 3);
+    },
+    async 'no swipe starts over an open overview, whatever closeOverview says'() {
+        const fake = load({stubs: {closeOverview: async () => {}}});
+        await fake.script.run().catch(() => {});
+        fake.overview.show();
+        await assert.rejects(fake.script.startOnFirstWorkspace('here'), /the overview is open/);
+    },
+    async 'run() closes the overview at startup and again before each swipe'() {
+        const swipes = [];
+        const fake = load({overview: OPEN, stubs: {
+            recordSwipe: async ({name}) => {
+                assert.equal(fake.overview.visible, false, `${name}: overview open`);
+                assert.equal(fake.active(), 0, `${name}: not on the first workspace`);
+                swipes.push(name);
+                if (name === 'drag-next')
+                    (function fakeOpener() { fake.overview.show(); })();
+                return {name};
+            },
+        }});
+        await fake.script.run();
+        assert.deepEqual(swipes, ['drag-next', 'drag-back', 'flick-next']);
+        assert.deepEqual(fake.saved().swipes.map(s => s.name), swipes);
+        assert.equal(fake.saved().error, undefined);
+        assert.equal(fake.hides().length, 2);
+        assert(fake.events.includes('GREF workspace swipe done'));
+
+        // Anything the settings and devices set off precedes the first close.
+        assert.deepEqual(fake.events.filter(e => !e.startsWith('GREF')).slice(0, 5),
+            ['enable-hot-corners=false', 'keyboard', 'pointer', 'pointer 640,400', 'hide']);
+        assert(fake.events.indexOf('hide') < fake.events.indexOf('client'));
+
+        const showing = fake.stderr.filter(l => l.startsWith('GREF overview showing '));
+        assert.equal(showing.length, 1);
+        assert.match(showing[0], /^GREF overview showing stage=drag-next stack=.* <- .*fakeOpener/);
+        assert(!showing[0].includes('\n'));
+        assert.deepEqual(fake.stderr.filter(l => l.startsWith('GREF overview hidden ')),
+            ['GREF overview hidden stage=fixture', 'GREF overview hidden stage=drag-back']);
+        const fixtures = fake.stderr.filter(l => l.startsWith('GREF workspace swipe fixture: '));
+        assert.deepEqual(fixtures.map(l => l.match(/ at=(\S+)/)[1]),
+            ['first-close', 'client-0', 'client-1', 'second-moved', ...swipes]);
+        assert(fixtures[3].endsWith(' active=1 n_workspaces=3 window_workspaces=0,1 ' +
+            'overview_visible=false visibleTarget=false animationInProgress=false'), fixtures[3]);
+        // The line is printed before the overview is closed again.
+        assert.match(fixtures[5], / overview_visible=true /);
+        assert.equal(fake.handlers.size, 0);
+    },
+    async 'run() records the failure when the overview does not close'() {
+        const fake = load({overview: {...OPEN, ignoredHides: Infinity}, stubs: {
+            recordSwipe: () => assert.fail('swiped over an open overview'),
+        }});
+        await assert.rejects(fake.script.run(), /^Error: fixture: the overview did not close /);
+        assert.equal(fake.saved().stage, 'fixture');
+        assert.match(fake.saved().error, /^fixture: the overview did not close /);
+        assert(!fake.events.includes('GREF workspace swipe done'));
+        assert.equal(fake.handlers.size, 0);
+    },
+};
+let failed = 0;
+for (const [name, test] of Object.entries(tests)) {
+    try {
+        await test();
+    } catch (error) {
+        failed++;
+        console.error(`FAIL workspace-swipe.js: ${name}\n${error.stack}`);
+    }
+}
+process.exitCode = failed ? 1 : 0;
+NODE
+node "$TMP/workspace-swipe-tests.mjs" "$ROOT/tests/gnome-reference/workspace-swipe.js"
 
 # --swipe-motion likewise.
 mkdir -p "$TMP/swipe-motion"
