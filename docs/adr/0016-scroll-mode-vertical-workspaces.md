@@ -131,6 +131,9 @@ renumbers the rest:
   | `niri` | `disabled` | none | three or more sideways | three up or down |
   | `gnome` | no effect | none | three or more sideways | none (up and down is the overview) |
 
+  The vertical column assumes `workspace-swipe-fingers` (#2028) at its
+  default, `three`.
+
   Key and wheel switches slide vertically in every row.
 - **Touchscreen.** Its three-finger gestures stay GNOME's: sideways switches
   workspaces with a sideways slide, up and down moves the overview.
