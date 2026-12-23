@@ -319,7 +319,12 @@ impl Host {
             child = c.next_sibling();
             children.push(c);
         }
-        let after = insert_after(children.len(), placement.position).map(|i| &children[i]);
+        let labels: Vec<bool> = children
+            .iter()
+            .map(|c| c.has_css_class(crate::workspace_names::LABEL_CLASS))
+            .collect();
+        let items = panel_items(&labels);
+        let after = insert_after(items.len(), placement.position).map(|i| &children[items[i]]);
         target.insert_child_after(widget, after);
     }
 
@@ -1892,6 +1897,15 @@ fn insert_after(children: usize, position: u32) -> Option<usize> {
     position.min(children).checked_sub(1)
 }
 
+/// The panel items a placement counts, each as the index of its last
+/// widget: the workspace name (`labels`) belongs to the item before it, so
+/// positions stay GNOME's.
+fn panel_items(labels: &[bool]) -> Vec<usize> {
+    (0..labels.len())
+        .filter(|&i| labels.get(i + 1) != Some(&true))
+        .collect()
+}
+
 fn panel_content() -> (gtk::Box, gtk::Image, gtk::Label) {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     let image = gtk::Image::new();
@@ -2121,6 +2135,10 @@ mod tests {
         assert_eq!(insert_after(1, u32::MAX), Some(0));
         assert_eq!(insert_after(0, 3), None);
         assert_eq!(insert_after(8, 2), Some(1));
+        // Activities, its workspace name, two menus: three items.
+        assert_eq!(panel_items(&[false, true, false, false]), [1, 2, 3]);
+        // A menu ahead of Activities.
+        assert_eq!(panel_items(&[false, false, true]), [0, 2]);
     }
 
     /// Build an extension session and its connection inside a headless
