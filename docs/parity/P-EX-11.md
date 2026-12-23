@@ -17,5 +17,5 @@
 Nested GTK proof installs a pre-enabled manifest, observes edits and removals through `List` without `Reload`, and replaces one executable without restarting the witness extension or changing the sample's remaining crash budget.
 The sample's Quick Settings menu has a switch row that toggles and reports and a progress row that follows in place (#1971);
 the unit test `extensions::tests::headless_host_renders_updates_and_stays_bounded_under_a_hostile_sequence` draws subtitles, switches and progress in both menu hosts.
-The source proof also runs `tuna-extensions dev` with a manifest, sees raw stderr and the new indicator after a rebuild, and checks that exiting removes the entry and indicator without changing extension settings.
+The source proof also runs `tuna-extensions dev` with a manifest, sees the API version, granted capabilities and features the shell prints (#1968), raw stderr and the new indicator after a rebuild, and checks that exiting removes the entry and indicator without changing extension settings.
 See [extensions](../extensions.md).

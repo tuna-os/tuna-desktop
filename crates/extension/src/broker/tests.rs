@@ -832,12 +832,15 @@ fn a_row_kind_from_a_newer_api_is_an_action_row() {
 }
 
 #[test]
-fn welcome_names_the_menu_item_kinds_feature() {
+fn welcome_names_every_feature() {
     let now = Instant::now();
     let mut s = Session::new(&manifest(&[]), &BTreeSet::new(), now);
     let Ok(Outcome::Welcome(event)) = s.handle_frame(&hello(), now) else {
         panic!("no welcome");
     };
     let json = serde_json::to_value(&event).unwrap();
-    assert_eq!(json["features"], serde_json::json!(["menu-item-kinds"]));
+    assert_eq!(json["features"], serde_json::json!(FEATURES));
+    for feature in ["notification-actions", "menu-item-kinds"] {
+        assert!(FEATURES.contains(&feature), "{feature}");
+    }
 }
