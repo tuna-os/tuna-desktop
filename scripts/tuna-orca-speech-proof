@@ -41,6 +41,13 @@
 #                         by app name, Up returns to the entry
 #   G-ORCA-SPEECH-QS       Super+S opens quick settings on its buttons, and
 #                         Escape returns to the System menu
+#   G-ORCA-SPEECH-CALENDAR Super+V opens the calendar on Previous month; Tab
+#                         reaches Next month and the first day, Down the
+#                         day a week later, each day read by its two-digit
+#                         number and role, as in GNOME 51 ('01 button',
+#                         '08 button'; gnome-shell 51.2, Orca 51.2,
+#                         gnome-orca-reference run 51001108358); Escape
+#                         returns to the clock menu
 #   G-ORCA-SPEECH-SWITCHER Alt+Tab names each newly selected app and window
 #   G-ORCA-SPEECH-NOTIFY   a new banner is announced with its source, title
 #                         and body; Super+N focuses the banner itself
@@ -74,7 +81,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,51p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,57p' "$0"; exit 0 ;;
         *) echo "tuna-orca-speech-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -132,9 +139,16 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 pass() { echo "$1 pass $2" >>"$ASSERTIONS"; echo "tuna-orca-speech-proof: $1 pass: $2"; }
+# annotate GATE MESSAGE: one GitHub error annotation, on GitHub only.
+annotate() {
+    [ "${GITHUB_ACTIONS:-}" = true ] || return 0
+    printf '%s' "$2" | "$PY" "$LIB" annotation "$1" >&2 || true
+}
 fail() {
-    echo "$1 fail $2" >>"$ASSERTIONS"
+    # The ledger reads one result per line; a message may hold several.
+    echo "$1 fail $(printf '%s' "$2" | tr '\r\n' '  ')" >>"$ASSERTIONS"
     echo "tuna-orca-speech-proof: $1 FAIL: $2" >&2
+    annotate "$1" "$2"
     snapshot_state "$CSTATE" "$ARTIFACTS/fail-state.json" 2>/dev/null || true
     tail -20 "$LOG" >&2 || true
     exit 1
@@ -354,7 +368,10 @@ pass G-ORCA-SPEECH-PANEL "Ctrl+Alt+Tab: 'Top Bar', 'Activities', 'toggle button 
 
 # ---- G-ORCA-SPEECH-CTRL-ALT-TAB: GNOME's CtrlAltTabPopup (ctrlAltTab.js).
 # Held, it names each selected group; releasing Alt moves the keyboard
-# into the group, which Orca then reads.
+# into the group, which Orca then reads. A recorded GNOME 51 session
+# (gnome-orca-reference run 51001108358) names the same groups in the same
+# order, each with its role: 'Top Bar button', 'Windows button'; in the
+# overview 'Dash button', 'Apps button'.
 mark cat
 xdotool keydown ctrl keydown alt key Tab
 said G-ORCA-SPEECH-CTRL-ALT-TAB cat "Top Bar"
@@ -503,6 +520,58 @@ said G-ORCA-SPEECH-QS qs-close "System" "menu."
 pass G-ORCA-SPEECH-QS "Super+S: 'Take Screenshot', 'button.'; Tab: 'Settings', 'button.'; Tab: 'Lock Screen', 'button.'; Escape: 'System', 'menu.'"
 "$PY" "$LIB" expect "$SPOKEN" qs-close 30 "Alpha button" >/dev/null 2>"$ARTIFACTS/said.err" ||
     fail G-ORCA-SPEECH-QS "the keyboard never returned to Alpha: $(tr '\n' ' ' <"$ARTIFACTS/said.err")"
+sleep 1
+
+# ---- G-ORCA-SPEECH-CALENDAR: compared with a recorded GNOME 51 Orca
+# session (gnome-orca-reference run 51001108358). GNOME also stops on Clear
+# and the today button ('grayed'), the month and the weekday headings. GTK
+# skips insensitive widgets, and here nothing can be cleared and today is
+# selected; the month and the headings are plain labels. A day is read by
+# its two-digit number and role, as GNOME reads it ('01 button').
+# The whole walk is recorded before it is judged, so a failure shows what
+# Orca said at all five steps.
+# calendar_step NAME KEY LINE: press KEY and wait for LINE, 10 s at most;
+# silence is judged below.
+calendar_step() {
+    step "$1" "$2"
+    "$PY" "$LIB" expect "$SPOKEN" "$1" 10 "$3" >/dev/null 2>&1 || true
+    # As said: late speech stays in its own step.
+    sleep 1
+}
+# calendar_fail REASON: fail with the recording of every step.
+calendar_fail() {
+    fail G-ORCA-SPEECH-CALENDAR "$1
+$("$PY" "$LIB" report "$SPOKEN" calendar calendar-next calendar-day calendar-week calendar-close 2>/dev/null || true)"
+}
+# The failed assertion alone: the recording follows it.
+calendar_reason() { sed 's/; it said:$//;q' "$ARTIFACTS/said.err"; }
+# calendar_said NAME LINE...: as said, on the finished recording.
+calendar_said() {
+    name="$1"
+    shift
+    "$PY" "$LIB" expect "$SPOKEN" "$name" 2 "$@" >/dev/null 2>"$ARTIFACTS/said.err" ||
+        calendar_fail "$(calendar_reason)"
+}
+# The month shown, which week-later needs to tell the days of the grid.
+calendar_today="$(date +%Y-%m-%d)"
+calendar_step calendar super+v "button."
+calendar_step calendar-next Tab "button."
+calendar_step calendar-day Tab "button."
+calendar_step calendar-week Down "button."
+calendar_step calendar-close Escape "Alpha button"
+calendar_said calendar "Previous month" "button."
+calendar_said calendar-next "Next month" "button."
+calendar_days="$("$PY" "$LIB" week-later "$SPOKEN" calendar-day calendar-week "$calendar_today" 2>"$ARTIFACTS/said.err")" ||
+    calendar_fail "$(calendar_reason)"
+calendar_day="$(echo "$calendar_days" | head -1)"
+calendar_week="$(echo "$calendar_days" | tail -1)"
+# The number comes before its role, as for every other button.
+calendar_said calendar-day "$calendar_day" "button."
+calendar_said calendar-week "$calendar_week" "button."
+calendar_said calendar-close "Date and Time" "menu." "Alpha button"
+cstate '.focused_app_id == "org.tuna.ProbeAlpha"' "Alpha focused again" 2 ||
+    calendar_fail "closing the calendar did not return the keyboard to Alpha"
+pass G-ORCA-SPEECH-CALENDAR "Super+V: 'Previous month', 'button.'; Tab: 'Next month', 'button.'; Tab: '$calendar_day', 'button.'; Down, a week later: '$calendar_week', 'button.' (two-digit day and role, as GNOME 51's '01 button', '08 button'); Escape: 'Date and Time', 'menu.', back to 'Alpha button'"
 sleep 1
 
 # ---- G-ORCA-SPEECH-SWITCHER: Alpha was activated last, so Alt+Tab

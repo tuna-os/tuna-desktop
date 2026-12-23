@@ -2,10 +2,11 @@
 """Every `sh` script parses in dash, CI's /bin/sh.
 
 Fedora's sh is bash, so `read x < <(…)` in a proof runs there and stops a CI
-lane at that line, with every later gate unrun. The libraries it sources often
-have no shebang of their own, and CI lints the proof without following them, so
-they are shellchecked as sh here. The proof's `fail()` also names the failed gate in a
-GitHub error annotation.
+lane at that line, with every later gate unrun. Sourced files, the proof's
+parts among them, mostly have no shebang of their own, so they are found by
+following the scripts that source them. CI lints the proof without following
+them, so the libraries are also shellchecked as sh here. The proof's `fail()`
+also names the failed gate in a GitHub error annotation.
 """
 import os
 import re
@@ -18,35 +19,81 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def is_sh_library(name, first):
-    """Whether a script is a scripts/lib/*.sh that sh sources: all but bash's own."""
-    return Path(name).match("scripts/lib/*.sh") and not (first.startswith(b"#!") and b"bash" in first)
+# `. "$ROOT/scripts/lib/x.sh"`, the one form the scripts source each other in.
+SOURCED = re.compile(r'^\s*\.\s+"?\$\{?\w+\}?/(scripts/[^"\s$]+)', re.M)
 
 
-def sh_scripts(libraries_only=False):
-    tracked = subprocess.run(["git", "ls-files", "-z", "scripts"], cwd=ROOT, check=True,
+def sh_scripts(root=ROOT):
+    """The tracked `sh` scripts and, transitively, every file they source."""
+    tracked = subprocess.run(["git", "ls-files", "-z", "scripts"], cwd=root, check=True,
+                             capture_output=True, text=True).stdout.split("\0")
+    pending = []
+    for name in filter(None, tracked):
+        path = root / name
+        if not path.is_file():
+            continue
+        with path.open("rb") as script:
+            if script.readline().strip() in (b"#!/bin/sh", b"#!/usr/bin/env sh"):
+                pending.append(name)
+    found = set()
+    while pending:
+        name = pending.pop()
+        if name not in found:
+            found.add(name)
+            pending += SOURCED.findall((root / name).read_text())
+    return sorted(found)
+
+
+def sh_libraries():
+    """The tracked scripts/lib/*.sh that sh sources: all but those with a bash shebang."""
+    tracked = subprocess.run(["git", "ls-files", "-z", "scripts/lib/*.sh"], cwd=ROOT, check=True,
                              capture_output=True, text=True).stdout.split("\0")
     for name in filter(None, tracked):
         path = ROOT / name
         if not path.is_file():
             continue
         with path.open("rb") as script:
-            first = script.readline().strip()
-        if is_sh_library(name, first) or \
-                not libraries_only and first in (b"#!/bin/sh", b"#!/usr/bin/env sh"):
+            first = script.readline()
+        if not (first.startswith(b"#!") and b"bash" in first):
             yield name
 
 
-@unittest.skipUnless(shutil.which("dash"), "dash is not installed")
+def dash_parse(name, root=ROOT):
+    return subprocess.run(["dash", "-n", name], cwd=root, capture_output=True, text=True)
+
+
+# CI must not pass by skipping: there a missing dash is an error.
+@unittest.skipUnless(shutil.which("dash") or os.environ.get("GITHUB_ACTIONS") == "true", "dash is not installed")
 class ShSyntax(unittest.TestCase):
     def test_sh_scripts_parse_in_dash(self):
-        scripts = list(sh_scripts())
+        scripts = sh_scripts()
         self.assertIn("scripts/tuna-gtk-shell-proof", scripts)
         self.assertIn("scripts/lib/tuna-gtk-shell-proof-part-3.sh", scripts)
         for name in scripts:
             with self.subTest(name):
-                parsed = subprocess.run(["dash", "-n", name], cwd=ROOT, capture_output=True, text=True)
+                parsed = dash_parse(name)
                 self.assertEqual(parsed.returncode, 0, parsed.stderr)
+
+    def test_sourced_files_are_checked_and_bash_scripts_are_not(self):
+        bashism = "read -r x < <(echo 1)\n"
+        files = {
+            "scripts/proof": '#!/bin/sh\nif true; then\n    . "$ROOT/scripts/lib/outer.sh"\nfi\n',
+            "scripts/lib/outer.sh": '# Sourced by proof.\n. "$ROOT/scripts/lib/inner.sh"\n',
+            "scripts/lib/inner.sh": bashism,
+            "scripts/bash-proof": '#!/usr/bin/env bash\n. "$ROOT/scripts/lib/bash-only.sh"\n' + bashism,
+            "scripts/lib/bash-only.sh": bashism,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts/lib").mkdir(parents=True)
+            for name, text in files.items():
+                (root / name).write_text(text)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "add", "scripts"], cwd=root, check=True)
+            self.assertEqual(sorted(sh_scripts(root)),
+                             ["scripts/lib/inner.sh", "scripts/lib/outer.sh", "scripts/proof"])
+            self.assertEqual(dash_parse("scripts/proof", root).returncode, 0)
+            self.assertNotEqual(dash_parse("scripts/lib/inner.sh", root).returncode, 0)
 
 
 @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck is not installed")
@@ -63,7 +110,7 @@ class ShLibraryLint(unittest.TestCase):
                               cwd=ROOT, capture_output=True, text=True)
 
     def test_sourced_libraries_lint_as_sh(self):
-        libraries = list(sh_scripts(libraries_only=True))
+        libraries = list(sh_libraries())
         for name in ("tuna-gtk-shell-proof-part-3.sh", "tuna-dock-proof.sh", "tuna-night-light-proof.sh"):
             self.assertIn(f"scripts/lib/{name}", libraries)
         self.assertNotIn("scripts/lib/tuna-gnome-reference-tests.sh", libraries)
