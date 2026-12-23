@@ -510,6 +510,7 @@ gtk-shell	dnd-overview/assertions.txt	G-SHELL-STABLE
 gtk-shell	dock/assertions.txt	G-DOCK-ANIMATION
 gtk-shell	dock/assertions.txt	G-DOCK-BADGE
 gtk-shell	dock/assertions.txt	G-DOCK-CLICK
+gtk-shell	dock/assertions.txt	G-DOCK-GROUP
 gtk-shell	dock/assertions.txt	G-DOCK-ICON-SIZE
 gtk-shell	dock/assertions.txt	G-DOCK-INDICATOR
 gtk-shell	dock/assertions.txt	G-DOCK-INTELLIHIDE

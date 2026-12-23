@@ -33,6 +33,10 @@
 #   G-DOCK-SCROLL     scroll-action switch-workspace: scrolling over the
 #                     dock moves one workspace down and back up
 #   G-DOCK-INDICATOR  running-indicator-style DOTS draws one mark per window
+#   G-DOCK-GROUP      two windows of an app whose desktop file only names
+#                     them in StartupWMClass, in other letter case (Rio's
+#                     Flatpak), share its icon, as do two windows with one
+#                     app id that no desktop file claims
 #   G-DOCK-BADGE      an app's Unity LauncherEntry Update badges its dock
 #                     icon with its count and progress, named to screen
 #                     readers; the app leaving the bus clears them
@@ -64,6 +68,8 @@ dock_has() { tail -c +"$(($1 + 1))" "$LOG" | grep -q -- "$2"; }
 dock_setup() {
     printf '[Desktop Entry]\nName=Tuna Dock Delta\nExec=%s %s/scripts/lib/tuna-test-window.py Delta\nType=Application\n' \
         "$PY" "$ROOT" >"$XDG_DATA_HOME/applications/tuna-test-delta.desktop"
+    printf '[Desktop Entry]\nName=Tuna Dock Grouped\nExec=true\nType=Application\nStartupWMClass=Tuna-Test-Grouped\n' \
+        >"$XDG_DATA_HOME/applications/org.tuna.test.Grouped.desktop"
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
     glib-compile-schemas --strict "$ARTIFACTS/schemas" ||
@@ -394,6 +400,41 @@ PY
     dock_frame dots
     tuna_gsettings_reset org.tuna.shell.dock running-indicator-style
     pass G-DOCK-INDICATOR "running-indicator-style DOTS draws two marks under the app with two windows"
+
+    # Windows the desktop file's name does not claim, two of each app.
+    dock_mark="$(dock_mark)"
+    tuna_gsettings_set org.tuna.shell.dock running-indicator-style DOTS
+    dock_group_pids=""
+    for dock_name in Grouped Grouped Orphan Orphan; do
+        WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "$dock_name" '#26a269' \
+            >>"$ARTIFACTS/window-dock-group.log" 2>&1 &
+        dock_group_pids="$dock_group_pids $!"
+    done
+    dock_group_fail() {
+        # shellcheck disable=SC2086
+        kill $dock_group_pids 2>/dev/null || true
+        fail G-DOCK-GROUP "$1"
+    }
+    cstate '[.windows[] | select(.app_id == "tuna-test-grouped" or .app_id == "tuna-test-orphan")] | length == 4' "two windows of each app" ||
+        dock_group_fail "the four test windows never mapped"
+    dock_wait "$dock_mark" "dock indicator app:org.tuna.test.Grouped style=Dots marks=2" ||
+        dock_group_fail "two windows named by StartupWMClass did not share their app's icon"
+    dock_wait "$dock_mark" "dock indicator windows:tuna-test-orphan style=Dots marks=2" ||
+        dock_group_fail "two windows of an app without a desktop file did not share an icon"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dock-group.json" 20 ||
+        dock_group_fail "accessibility dump failed"
+    for dock_name in "Tuna Dock Grouped" tuna-test-orphan; do
+        [ "$(jq --arg name "$dock_name" '[.[] | select(.showing and .role == "push button" and .name == $name)] | length' \
+            "$ARTIFACTS/a11y-dock-group.json")" = 1 ] ||
+            dock_group_fail "the dock does not have exactly one $dock_name item"
+    done
+    dock_frame group
+    # shellcheck disable=SC2086
+    kill $dock_group_pids 2>/dev/null || true
+    cstate '[.windows[] | select(.app_id == "tuna-test-grouped" or .app_id == "tuna-test-orphan")] | length == 0' "group windows gone" ||
+        fail G-DOCK-GROUP "the group test windows did not close"
+    tuna_gsettings_reset org.tuna.shell.dock running-indicator-style
+    pass G-DOCK-GROUP "two windows named only by StartupWMClass, in other letter case, share their app's icon with two marks, as do two windows of an app without a desktop file"
 
     # Unity LauncherEntry (launcher_entry.rs): an app on the bus sends a
     # count and a progress; the dock badges its icon and names the count

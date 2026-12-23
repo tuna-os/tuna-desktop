@@ -2231,7 +2231,7 @@ dash_window() {
     cstate "(.windows | length) == $((dash_windows + 1))" "$1 mapped" ||
         fail G-DASH-MOTION "$1 never mapped"
     dash_app="tuna-test-$(echo "$1" | tr '[:upper:]' '[:lower:]')"
-    dash_key="window:$(jq -r --arg a "$dash_app" '[.windows[] | select(.app_id == $a) | .id] | max' "$CSTATE")"
+    dash_key="windows:$dash_app"
     cstate '.overview_open' "overview kept" || fail G-DASH-MOTION "mapping $1 closed the overview"
 }
 dash_close() {

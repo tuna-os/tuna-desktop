@@ -267,6 +267,10 @@ before decoding.
   the active workspace's columns, left to right, with their windows, width and
   which one is focused, on every change; `None` outside scroll mode and while
   locked. `StripLayout::is_valid` bounds it (`MAX_STRIP_WINDOWS`) (#2014).
+- Sandboxed windows (0.100): `Message::WindowSandboxes { windows }` (peers
+  >=100) names the Flatpak or Snap app id of every window from one, whole on
+  every change, and none while locked. The shell matches windows to desktop
+  files with it. At most `MAX_SANDBOXED_WINDOWS`.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

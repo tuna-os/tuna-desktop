@@ -18,6 +18,7 @@
 - proof:G-DOCK-PREVIEWS
 - proof:G-DOCK-SCROLL
 - proof:G-DOCK-INDICATOR
+- proof:G-DOCK-GROUP
 - proof:G-DOCK-BADGE
 - proof:G-DOCK-PLACES
 - proof:G-DOCK-ANIMATION
@@ -54,6 +55,11 @@
 - cargo:a_query_reply_fills_only_what_updates_have_not_set
 - cargo:counts_read_as_dash_to_dock_writes_them
 - cargo:a_live_app_updates_queries_and_leaves
+- cargo:a_window_belongs_to_the_app_its_id_or_startup_class_names
+- cargo:a_sandboxed_window_belongs_only_to_its_sandboxs_apps
+- cargo:a_window_is_its_entrys_app_else_its_sandboxs_else_its_own
+- cargo:windows_without_an_app_share_an_item_by_app_id
+- cargo:window_sandboxes_are_sent_on_change_and_to_newcomers_from_minor_100
 
 **Evidence:**
 
@@ -62,6 +68,7 @@ the compositor reports which windows overlap the dock (`DockOverlap`, control 0.
 Nested proof frames `gtk-shell-artifacts/dock/dock-*.png`.
 Click, shift and middle-click actions, scroll actions, running-indicator styles, Show Apps at top, the trash and mounts follow Dash to Dock's keys (the app spread is the overview); the previews actions open a window-preview menu (`crates/shell-gtk/src/dock_previews.rs`).
 Unity LauncherEntry count badges, progress bars and urgent marks on the dock's and the dash's app icons (`crates/shell-gtk/src/launcher_entry.rs`, Dash to Dock's `launcherAPI.js`; no quicklists).
+An app's windows share one icon: they are matched to its desktop file by name, `StartupWMClass` or the Flatpak or Snap they come from (`AppProvider::window_app`, `WindowSandboxes`, control 0.100), and windows no desktop file claims share one by app id, where GNOME gives each its own.
 Multi-monitor and preferred-monitor docks and the pressure barrier are proven on vkms (`scripts/tuna-dock-monitors-proof`);
 `scripts/tuna-dock-hardware-check` repeats them on a laptop with an external monitor.
 `disable-overview-on-startup` starts the session on the desktop while the dock is on (`crates/compositor/src/dock_startup.rs`).
