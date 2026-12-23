@@ -877,6 +877,9 @@
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
+#   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
+#                    last workspace-names entry, plus an empty one, live
+#                    in scroll mode (#2006)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still

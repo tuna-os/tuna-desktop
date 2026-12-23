@@ -8841,6 +8841,10 @@ impl Runtime {
                 {
                     self.active_at = now;
                 }
+                // The next tick reconciles the workspaces.
+                if self.manager.set_kept_workspaces(raw.kept_workspaces()) {
+                    self.active_at = now;
+                }
                 let keys = strip.animations.clone().unwrap_or_default();
                 if self.animation_keys.as_ref() != Some(&keys) {
                     let (settings, invalid) =

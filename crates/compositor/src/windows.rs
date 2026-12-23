@@ -1124,6 +1124,9 @@ pub struct WindowManager {
     /// Whether a strip move shows where it would drop
     /// (`org.tuna.shell.strip insert-hint`).
     insert_hint: bool,
+    /// How many leading workspaces dynamic compaction keeps in scroll mode
+    /// (`org.tuna.shell.strip keep-named-workspaces`).
+    kept_workspaces: u32,
     /// Width of columns opened from now on; 0 lets the window choose.
     strip_default_width: f64,
     /// Farthest pointer focus may scroll the view, as a fraction of the
@@ -1551,6 +1554,7 @@ impl WindowManager {
             strip_struts: StripStruts::default(),
             strip_presets: Self::STRIP_PRESETS.to_vec(),
             insert_hint: true,
+            kept_workspaces: 0,
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
             strip_hover_max_scroll: 0.0,
             center_focused_column: CenterFocusedColumn::default(),
@@ -2549,7 +2553,12 @@ impl WindowManager {
         motion: tuna_shell_control::motion::MotionPolicy,
     ) {
         let now = std::time::Instant::now();
-        let keep_alive = self.workspace_tracker.occupying_workspaces(now);
+        let mut keep_alive = self.workspace_tracker.occupying_workspaces(now);
+        // Kept named workspaces count as occupied, like a startup lease; a
+        // fixed count ignores them.
+        if self.session_mode() == SessionMode::Scroll {
+            keep_alive.extend(0..self.kept_workspaces);
+        }
         let retained = self.workspace_tracker.retained_workspaces(now);
         if self.grab.is_some() || overview_dragging {
             return;
@@ -9804,6 +9813,14 @@ impl WindowManager {
     /// `off`). Returns whether it changed.
     pub fn set_insert_hint(&mut self, on: bool) -> bool {
         std::mem::replace(&mut self.insert_hint, on) != on
+    }
+
+    /// Keep the first `count` workspaces while in scroll mode with dynamic
+    /// workspaces (`org.tuna.shell.strip keep-named-workspaces`), from the
+    /// next [`Self::reconcile_dynamic_workspaces`]. Returns whether it
+    /// changed.
+    pub fn set_kept_workspaces(&mut self, count: u32) -> bool {
+        std::mem::replace(&mut self.kept_workspaces, count) != count
     }
 
     /// Apply `org.tuna.shell.strip default-column-width`: the work-area
