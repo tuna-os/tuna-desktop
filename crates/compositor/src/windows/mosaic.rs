@@ -433,7 +433,7 @@ impl WindowManager {
     /// the slot moves with its workspace while a switch slides.
     pub fn mosaic_drawn_stash(&self, id: u64) -> Option<(Rectangle<i32, Logical>, f64)> {
         let (mut slot, scale) = self.mosaic_stash(id)?;
-        slot.loc.x += self.slide_dx(id);
+        slot.loc += self.slide_offset(id);
         Some((slot, scale))
     }
 

@@ -307,7 +307,7 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0015](adr/0015-off-main-loop-hardware-cursor.md) — hardware cursor off
   the compositor's main loop. Accepted.
 - [0016](adr/0016-scroll-mode-vertical-workspaces.md) — scroll mode stacks
-  workspaces vertically, as niri does. Proposed.
+  workspaces vertically, as niri does. Accepted.
 
 Design proposals, not yet decisions:
 

@@ -224,6 +224,9 @@ class Selection(unittest.TestCase):
             self.assertIn("desktop-proofs", pr(path), path)
         # Its nested proof (G-MOSAIC-FLOAT and the other gates) runs there.
         self.assertIn("gtk-shell", pr("crates/compositor/src/windows/mosaic.rs"))
+        # The slide's axis is proven by gtk-shell's G-SCROLL-VERTICAL-SLIDE:
+        # its own mapping, whatever CORE holds.
+        self.assertIn("gtk-shell", dict(m.CODE_OWNED)["crates/compositor/src/workspace_slide.rs"])
         # The vkms gates (D-*) live in the DRM smoke; its qualification
         # closure adds the native colour consumer (NEEDS: marlin-vm, which
         # needs arch-package).

@@ -17,7 +17,7 @@ The register distinguishes decided choices from remaining release gates. Record 
 | Out-of-process panel applet contract (first slice of spek 005) | 005 extensions | Proposed (#1364); owner decision pending ([0012](0012-out-of-process-panel-applet-contract.md)). Post-1.0 |
 | Coding-agent access to desktop settings (skill and allowlisted MCP server) | #1914 | Proposed; owner decision pending ([0013](0013-coding-agent-tools.md)) |
 | Extension broker outside the shell, so extensions survive shell restarts | 005 extensions | Proposed (#1902); owner decision pending; standalone `tuna-extension-broker` exists in `tuna-extension`, initial link inherited on broker stdin and fresh shell connections accepted on the session reconnect socket, not wired into the shell ([0014](0014-extension-broker-process.md)) |
-| Workspace arrangement in scroll mode | #1669 | Proposed (#1669); owner decision pending ([0016](0016-scroll-mode-vertical-workspaces.md)): stacked vertically as in niri, in scroll mode only |
+| Workspace arrangement in scroll mode | #1669 | Accepted; revisable ([0016](0016-scroll-mode-vertical-workspaces.md)): stacked vertically as in niri, in scroll mode only; the vertical slide is implemented, the 300-unit swipe, the move binds and per-output strips are open |
 | Settings compatibility map and notification/service ownership | 002/004 | Open; blocks truthful integration behavior |
 | Tiling requirement for 1.0 | Release scope review | Proposed later; promote only by evidence-backed scope change |
 | Package/session upgrade rollback per distro | 006 release | Open; blocks daily-driver release |

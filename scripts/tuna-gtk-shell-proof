@@ -853,6 +853,9 @@
 #                    open the overview (#1648)
 #   G-SCROLL-SWIPE-FINGERS strip-swipe-fingers gives the strip four-finger
 #                    sideways swipes, or none, live (#2028)
+#   G-SCROLL-VERTICAL-SLIDE a workspace switch slides vertically in scroll
+#                    mode, and sideways in windowed and mosaic, sampled
+#                    on the frozen clock (#1669, ADR 0016)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused

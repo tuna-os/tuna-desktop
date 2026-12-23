@@ -1181,7 +1181,7 @@ impl WindowManager {
         match self.slide_output(id) {
             Some(output) => self
                 .workspace_slide
-                .frame_placement_on(workspace, output.width),
+                .frame_placement_on(workspace, (output.width, output.height)),
             None => self.workspace_slide.frame_placement(workspace),
         }
     }
@@ -2409,7 +2409,8 @@ impl WindowManager {
                 let mut geometry = self.shifted(*id, window.geometry);
                 if !self.on_all_workspaces(*id) {
                     let workspace = self.model.window(*id)?.workspace;
-                    geometry.loc.x += self.frame_slide_placement(*id, workspace)?.dx;
+                    let slide = self.frame_slide_placement(*id, workspace)?;
+                    geometry.loc += (slide.dx, slide.dy).into();
                 }
                 Some((*id, window.surface.clone(), geometry))
             })
@@ -2436,7 +2437,7 @@ impl WindowManager {
         &mut self,
         overview_dragging: bool,
         animation_now: std::time::Duration,
-        output_width: i32,
+        output: (i32, i32),
         motion: tuna_shell_control::motion::MotionPolicy,
     ) {
         let now = std::time::Instant::now();
@@ -2456,11 +2457,13 @@ impl WindowManager {
             self.workspace_tracker.remap(&indices);
             let active = self.model.active_workspace();
             if active != previous_active {
+                let axis = self.slide_axis();
                 // This is the same workspace after renumbering, not a user switch.
                 self.workspace_slide.observe(
                     active,
                     self.model.workspaces(),
-                    output_width,
+                    output,
+                    axis,
                     motion,
                     true,
                     animation_now,
@@ -2554,11 +2557,21 @@ impl WindowManager {
         &self.workspace_slide
     }
 
+    /// The axis a key, wheel or other model switch slides on: scroll mode
+    /// stacks its workspaces vertically, as niri does (ADR 0016). A swipe
+    /// brings its own.
+    pub fn slide_axis(&self) -> crate::workspace_slide::Axis {
+        match self.mode {
+            SessionMode::Scroll => crate::workspace_slide::Axis::Vertical,
+            SessionMode::Gnome => crate::workspace_slide::Axis::Horizontal,
+        }
+    }
+
     /// Follow the active workspace once a frame
     /// ([`WorkspaceSlide::observe`](crate::workspace_slide::WorkspaceSlide::observe)).
     pub fn observe_workspace_slide(
         &mut self,
-        output_width: i32,
+        output: (i32, i32),
         policy: tuna_shell_control::MotionPolicy,
         suspended: bool,
         now: std::time::Duration,
@@ -2568,12 +2581,14 @@ impl WindowManager {
         } else {
             Default::default()
         };
+        let axis = self.slide_axis();
         self.workspace_slide
             .set_switch_animation(settings.workspace_switch, settings.time);
         self.workspace_slide.observe(
             self.model.active_workspace(),
             self.model.workspaces(),
-            output_width,
+            output,
+            axis,
             policy,
             suspended,
             now,
@@ -2586,14 +2601,14 @@ impl WindowManager {
 
     /// How far the workspace switch shifts `id` this frame (0 when no
     /// switch is drawn or the window is on every workspace).
-    pub fn slide_dx(&self, id: u64) -> i32 {
+    pub fn slide_offset(&self, id: u64) -> Point<i32, Logical> {
         if !self.workspace_slide.running() || self.on_all_workspaces(id) {
-            return 0;
+            return Point::default();
         }
         self.model
             .window(id)
             .and_then(|entry| self.frame_slide_placement(id, entry.workspace))
-            .map_or(0, |placement| placement.dx)
+            .map_or_else(Point::default, |slide| (slide.dx, slide.dy).into())
     }
 
     /// Where `id` is drawn this frame (see

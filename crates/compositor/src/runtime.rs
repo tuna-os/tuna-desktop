@@ -4157,27 +4157,36 @@ impl Runtime {
             .manager
             .workspace_slide()
             .snapshot(self.animation_clock.now());
-        // Each output's own slide distance: its width plus the spacing
-        // when workspaces are on every output, or 0 for secondary outputs
-        // when workspaces are only on the primary.
+        // Each output's own slide distance along the motion's axis: its
+        // width plus the spacing, or its height plus a tenth, when
+        // workspaces are on every output; 0 for secondary outputs when
+        // workspaces are only on the primary.
         if let Some(flight) = doc["workspace_slide"]["in_flight"].as_object_mut() {
-            let widths = self.state.output_logical_widths();
+            let sizes = self.state.output_logical_sizes();
             let primary = self.state.primary_output_name();
             let per_output = per_output_slide_distances(
-                &widths,
+                &sizes,
+                self.manager.workspace_slide().axis(),
                 primary.as_deref(),
                 self.input_settings.workspace_policy.only_on_primary,
             );
             flight.insert("per_output".into(), per_output.into());
             // How far each window drawn this frame is shifted by the
             // strip (0 for a window on every workspace).
-            let window_dx: serde_json::Map<_, _> = self
+            let (window_dx, window_dy): (serde_json::Map<_, _>, serde_json::Map<_, _>) = self
                 .manager
                 .render_entries()
                 .into_iter()
-                .map(|(id, ..)| (id.to_string(), self.manager.slide_dx(id).into()))
-                .collect();
+                .map(|(id, ..)| {
+                    let offset = self.manager.slide_offset(id);
+                    (
+                        (id.to_string(), offset.x.into()),
+                        (id.to_string(), offset.y.into()),
+                    )
+                })
+                .unzip();
             flight.insert("window_dx".into(), window_dx.into());
+            flight.insert("window_dy".into(), window_dy.into());
         }
         doc["transitions"] = self.transitions_diagnostics();
         native_keyboard_observer::publish(&self.manager, &self.state, &mut doc);
@@ -4507,22 +4516,25 @@ impl Runtime {
         let suspended = self.overview_motion.progress() > 0.0
             || self.control.overview_open()
             || self.is_locked();
-        let width = self.state.primary_size().w;
+        let size = self.state.primary_size();
+        let output = (size.w, size.h);
         let model = self.manager.model();
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
         self.manager
-            .observe_workspace_slide(width, policy, suspended, now);
+            .observe_workspace_slide(output, policy, suspended, now);
         // A key that ran into the first or last workspace: with
         // `edge-feedback` on, the strip bumps. Not under the overview or
         // the lock (they settle the strip), and a switch drawn this
         // frame takes precedence.
         if let Some(direction) = self.manager.take_edge_bump() {
             if !suspended {
+                let axis = self.manager.slide_axis();
                 self.manager.workspace_slide_mut().bump(
                     active,
                     &workspaces,
-                    width,
+                    output,
+                    axis,
                     policy,
                     direction,
                     now,
@@ -4944,7 +4956,7 @@ impl Runtime {
                 self.swipe_target = if self.swipe_over_secondary() {
                     SwipeTarget::None
                 } else {
-                    self.workspace_swipe_begin(time);
+                    self.workspace_swipe_begin(orientation, time);
                     SwipeTarget::Workspaces
                 };
                 return;
@@ -4975,7 +4987,7 @@ impl Runtime {
                 SwipeTarget::OverviewWorkspaces
             }
             Orientation::Horizontal => {
-                self.workspace_swipe_begin(time);
+                self.workspace_swipe_begin(orientation, time);
                 SwipeTarget::Workspaces
             }
         };
@@ -5125,21 +5137,31 @@ impl Runtime {
         )
     }
 
-    /// A horizontal swipe on the desktop holds the workspace strip
-    /// where it is drawn.
-    fn workspace_swipe_begin(&mut self, time: u32) {
+    /// A workspace swipe on the desktop holds the strip where it is
+    /// drawn. The slide follows the fingers' axis, not the layout mode's.
+    fn workspace_swipe_begin(
+        &mut self,
+        orientation: crate::touchpad_swipe::Orientation,
+        time: u32,
+    ) {
+        use crate::{touchpad_swipe::Orientation, workspace_slide::Axis};
+        let axis = match orientation {
+            Orientation::Horizontal => Axis::Horizontal,
+            Orientation::Vertical => Axis::Vertical,
+        };
         let policy = self.input_settings.motion;
         let now = self.animation_clock.now();
-        let width = self.state.primary_size().w;
+        let size = self.state.primary_size();
+        let output = (size.w, size.h);
         let model = self.manager.model();
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
-        slide.begin_swipe(active, &workspaces, width, policy, time, now);
+        slide.begin_swipe(active, &workspaces, output, axis, policy, time, now);
     }
 
-    /// The strip follows the fingers' `dx` (negative towards the next
-    /// workspace, natural scrolling applied).
+    /// The strip follows the fingers' travel `dx` along its axis (negative
+    /// towards the next workspace, natural scrolling applied).
     fn workspace_swipe_update(&mut self, dx: f64, time: u32) {
         self.manager.workspace_slide_mut().update_swipe(dx, time);
     }
@@ -8287,10 +8309,11 @@ impl Runtime {
                 index += 1;
             }
         }
+        let primary = self.state.primary_size();
         self.manager.reconcile_dynamic_workspaces(
             self.overview_drag.is_some(),
             now,
-            self.state.primary_size().w,
+            (primary.w, primary.h),
             self.input_settings.motion,
         );
         crate::grid_trace::stage(&self.state, "dynamic_workspaces");
@@ -11506,17 +11529,18 @@ impl Ghosts {
 
 /// Per-output workspace slide distance for `workspace_slide.in_flight.per_output`.
 fn per_output_slide_distances(
-    widths: &[(String, i32)],
+    sizes: &[(String, (i32, i32))],
+    axis: crate::workspace_slide::Axis,
     primary: Option<&str>,
     only_on_primary: bool,
 ) -> serde_json::Map<String, serde_json::Value> {
-    widths
+    sizes
         .iter()
-        .map(|(name, width)| {
+        .map(|(name, size)| {
             let distance = if only_on_primary && primary != Some(name.as_str()) {
                 0
             } else {
-                width + crate::workspace_slide::WORKSPACE_SPACING
+                axis.distance(*size)
             };
             (name.clone(), serde_json::json!(distance))
         })
@@ -11759,9 +11783,9 @@ fn scene_elements(
             if let Some((mut frame, snapshot)) = manager.size_changes().frame(id) {
                 // A workspace switch carries the transition along with its
                 // window: the live frame and the snapshot above it.
-                let dx = f64::from(manager.slide_dx(id));
-                frame.live.loc.x += dx;
-                frame.snapshot.loc.x += dx;
+                let slide = manager.slide_offset(id).to_f64();
+                frame.live.loc += slide;
+                frame.snapshot.loc += slide;
                 let alpha = manager.render_alpha(&window);
                 frame.snapshot_alpha *= alpha;
                 // GNOME's size-change transition (#496): the live window
@@ -13429,14 +13453,25 @@ mod tests {
         let gone = Rectangle::new((1280, 640).into(), (256, 140).into());
         assert_eq!(super::stash_clip(gone, output_a, view_a), None);
 
-        let widths = vec![("A".to_string(), 1280), ("B".to_string(), 800)];
-        let primary_only = per_output_slide_distances(&widths, Some("A"), true);
+        use crate::workspace_slide::Axis;
+        let sizes = vec![
+            ("A".to_string(), (1280, 800)),
+            ("B".to_string(), (800, 600)),
+        ];
+        let primary_only = per_output_slide_distances(&sizes, Axis::Horizontal, Some("A"), true);
         assert_eq!(primary_only.get("A").and_then(|v| v.as_i64()), Some(1380));
         assert_eq!(primary_only.get("B").and_then(|v| v.as_i64()), Some(0));
 
-        let every = per_output_slide_distances(&widths, Some("A"), false);
+        let every = per_output_slide_distances(&sizes, Axis::Horizontal, Some("A"), false);
         assert_eq!(every.get("A").and_then(|v| v.as_i64()), Some(1380));
         assert_eq!(every.get("B").and_then(|v| v.as_i64()), Some(900));
+
+        // A vertical slide reports heights plus a tenth.
+        let stacked = per_output_slide_distances(&sizes, Axis::Vertical, Some("A"), false);
+        assert_eq!(stacked.get("A").and_then(|v| v.as_i64()), Some(880));
+        assert_eq!(stacked.get("B").and_then(|v| v.as_i64()), Some(660));
+        let stacked = per_output_slide_distances(&sizes, Axis::Vertical, Some("A"), true);
+        assert_eq!(stacked.get("B").and_then(|v| v.as_i64()), Some(0));
     }
 }
 

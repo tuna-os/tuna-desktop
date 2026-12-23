@@ -1145,7 +1145,7 @@ fn a_saved_workspace_past_the_last_one_lands_after_the_last_non_empty_one() {
         run.manager.reconcile_dynamic_workspaces(
             false,
             std::time::Duration::ZERO,
-            WIDTH,
+            (WIDTH, HEIGHT),
             tuna_shell_control::motion::MotionPolicy::default(),
         );
     }

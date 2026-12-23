@@ -1923,10 +1923,10 @@ impl State {
     }
 
     /// Each output's name and logical width.
-    pub fn output_logical_widths(&self) -> Vec<(String, i32)> {
+    pub fn output_logical_sizes(&self) -> Vec<(String, (i32, i32))> {
         self.outputs
             .iter()
-            .map(|entry| (entry.name.clone(), entry.size.w))
+            .map(|entry| (entry.name.clone(), (entry.size.w, entry.size.h)))
             .collect()
     }
 

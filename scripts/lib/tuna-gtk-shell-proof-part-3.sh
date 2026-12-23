@@ -2404,6 +2404,61 @@ cstate '(.animation_clock_manual | not)' "slide clock resumed" || fail G-WORKSPA
 pass G-WORKSPACE-SLIDE "Super+Page_Down slides 250 ms (87.5% at 125 ms), a second press retargets from the drawn offset, fade-only crossfades and animations off switches instantly"
 sleep 1
 
+# Scroll mode stacks workspaces vertically, as niri does (ADR 0016, #1669):
+# the same switch moves the leaving window up there, and sideways in the
+# floating and Mosaic layouts. A window of its own is on the starting
+# workspace, so there is always one to see leave.
+real_clock || fail G-SCROLL-VERTICAL-SLIDE "the animation clock was not real before the vertical slide"
+vslide_layout="$(gsettings get org.tuna.shell.wm layout-mode)"
+vslide_home="$(jq -r '.active_workspace' "$CSTATE")"
+vslide_count="$(jq '.windows | length' "$CSTATE")"
+WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Vertical Slide" '#1a5fb4' >"$ARTIFACTS/vertical-slide-probe.log" 2>&1 &
+SCROLL_PROBE_PID=$!
+cstate ".focused != null and (.windows | length) == $((vslide_count + 1)) and .active_workspace == $vslide_home" "vertical slide window" ||
+    fail G-SCROLL-VERTICAL-SLIDE "the window for the slide did not open"
+vslide_window="$(jq -r '.focused' "$CSTATE")"
+# vslide_switch LAYOUT READY CLOCK DRAWN: enter LAYOUT, wait for READY,
+# freeze the clock at CLOCK, press Super+Page_Down and check DRAWN half way.
+vslide_switch() {
+    tuna_gsettings_set org.tuna.shell.wm layout-mode "$1"
+    cstate "$2 and .active_workspace == $vslide_home and .focused == $vslide_window" "$1 layout" ||
+        fail G-SCROLL-VERTICAL-SLIDE "layout-mode $1 did not take effect"
+    sleep 1
+    anim_clock "$3"
+    cstate '.animation_clock_manual and .motion_policy == "full"' "$1 slide clock frozen" ||
+        fail G-SCROLL-VERTICAL-SLIDE "the animation clock did not freeze in $1"
+    xdotool key super+Page_Down
+    slide_began $((vslide_home + 1)) "$1 slide started" ||
+        fail G-SCROLL-VERTICAL-SLIDE "Super+Page_Down did not start a slide in $1"
+    anim_clock $(($3 + 125))
+    cstate ".workspace_slide.in_flight | .window_dx[\"$vslide_window\"] as \$dx | .window_dy[\"$vslide_window\"] as \$dy | $4" "$1 slide half way" ||
+        fail G-SCROLL-VERTICAL-SLIDE "the $1 slide ran on the wrong axis: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+    snapshot_state "$CSTATE" "$ARTIFACTS/vertical-slide-$1.json"
+    scrot -o "$ARTIFACTS/24g-vertical-slide-$1.png" >/dev/null 2>&1 || true
+    anim_clock $(($3 + 400))
+    slide_settled $((vslide_home + 1)) "$1 slide settled" ||
+        fail G-SCROLL-VERTICAL-SLIDE "the $1 slide did not settle"
+    xdotool key super+Page_Up
+    slide_began "$vslide_home" "$1 slide back" ||
+        fail G-SCROLL-VERTICAL-SLIDE "Super+Page_Up did not start a slide back in $1"
+    anim_clock $(($3 + 800))
+    slide_settled "$vslide_home" "$1 slid back" ||
+        fail G-SCROLL-VERTICAL-SLIDE "the $1 slide back did not settle"
+    real_clock || fail G-SCROLL-VERTICAL-SLIDE "the animation clock did not resume after $1"
+}
+vslide_sideways='.axis == "horizontal" and .target_dx != 0 and .target_dy == 0 and $dx < 0 and $dy == 0'
+vslide_switch scrolling '.session_mode == "scroll"' 16000 \
+    '.axis == "vertical" and .target_dx == 0 and .target_dy != 0 and $dx == 0 and $dy < 0'
+vslide_switch windowed '.session_mode == "gnome" and (.mosaic.active | not)' 17000 "$vslide_sideways"
+vslide_switch mosaic '.session_mode == "gnome" and .mosaic.active' 18000 "$vslide_sideways"
+tuna_gsettings_set org.tuna.shell.wm layout-mode "$vslide_layout"
+kill "$SCROLL_PROBE_PID" 2>/dev/null || true
+SCROLL_PROBE_PID=""
+cstate ".session_mode == \"gnome\" and (.mosaic.active | not) and (.windows | length) == $vslide_count and .active_workspace == $vslide_home" "layout restored after the vertical slide" ||
+    fail G-SCROLL-VERTICAL-SLIDE "could not restore the layout, windows and workspace"
+pass G-SCROLL-VERTICAL-SLIDE "Super+Page_Down slides the leaving window straight up in scroll mode, and sideways in the windowed and mosaic layouts"
+sleep 1
+
 # Bump at the first workspace (#1726, gnome-shell!2537; ahead of GNOME, off
 # by default): Super+Page_Up where there is nothing before moves the strip
 # a short way past the edge and springs it back. The animation clock
