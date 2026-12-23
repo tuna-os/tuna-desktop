@@ -799,6 +799,9 @@ USBGUARD_UNITS = ("usbguard.service", "usbguard-dbus.service")
 USBGUARD_STATE = pathlib.Path("/run/tuna-vm-usbguard.json")
 USBGUARD_RULES = pathlib.Path("/etc/usbguard/rules.conf")
 USBGUARD_KEYS = ("usb-protection", "usb-protection-level")
+# usbguard-diagnose keeps this much of each unit's journal.
+USBGUARD_JOURNAL_LINES = 80
+USBGUARD_JOURNAL_CHARS = 6000
 # USBGuard's polkit defaults ask for an administrator's password on every
 # write, and gsd's calls do not allow interaction, so an unconfigured
 # USBGuard refuses gsd. An administrator who wants GNOME to drive it grants
@@ -1287,6 +1290,33 @@ def usbguard_protection(value):
     return {"stored": value}
 
 
+def usbguard_restart_plugin():
+    """The gate's one setup retry: gsd asks USBGuard for its rules again."""
+    restart_usb_protection()
+    await_fixture(usb_protection_available, 15, "gsd-usb-protection to report USBGuard available")
+    return {"available": True}
+
+
+def usbguard_diagnose(seconds):
+    """The last journal lines, over the past `seconds`, of every service
+    between gsd's plugin and USBGuard's policy. A unit whose journal cannot be
+    read reports that instead."""
+    plugin, uid = USB_PROTECTION + ".service", f"_UID={OWNER.pw_uid}"
+    units = {unit: [f"--unit={unit}"] for unit in (*USBGUARD_UNITS, "polkit.service")}
+    # journalctl --user-unit would match root's own units here: name the
+    # session user's, with what their service manager says about the unit.
+    units[plugin] = [f"_SYSTEMD_USER_UNIT={plugin}", uid, "+", f"USER_UNIT={plugin}", uid]
+    tails = {}
+    for unit, match in units.items():
+        try:
+            tails[unit] = call("journalctl", "--boot", "--quiet", "--no-pager", "--output=short-precise",
+                               f"--since=-{int(seconds)}s", f"--lines={USBGUARD_JOURNAL_LINES}",
+                               *match)[-USBGUARD_JOURNAL_CHARS:]
+        except (OSError, subprocess.SubprocessError) as error:
+            tails[unit] = f"{type(error).__name__}: {error}"[:300]
+    return tails
+
+
 def usbguard_stop():
     """Undo usbguard-start, whatever point it reached."""
     if not USBGUARD_STATE.exists():
@@ -1400,7 +1430,7 @@ def retention_start(age, old_days, recent_days):
 
 def retention_plugin(timer, purge):
     """Restart gsd-housekeeping, which reads the privacy keys only when it
-    starts, with its hourly timer `shortened` by the shim or `stock`."""
+    starts, with its hourly purge timer `shortened` by the shim or `stock`."""
     if timer not in ("shortened", "stock") or purge not in ("true", "false"):
         raise ValueError("retention-plugin takes shortened or stock, then true or false")
     privacy_set("remove-old-trash-files", purge)
@@ -1646,6 +1676,7 @@ def fixture_action(action, *arguments):
 
 FIXTURE_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguard_observe,
                    "usbguard-protection": usbguard_protection, "usbguard-stop": usbguard_stop,
+                   "usbguard-restart-plugin": usbguard_restart_plugin, "usbguard-diagnose": usbguard_diagnose,
                    "retention-start": retention_start, "retention-plugin": retention_plugin,
                    "retention-observe": retention_observe, "retention-empty": retention_empty,
                    "retention-stop": retention_stop,

@@ -48,9 +48,9 @@
 #   - usbguard, installed but never enabled: the image does not ship it, and
 #     only V-USB-PROTECTION (scripts/lib/vm_usb_protection.py) starts it, then
 #     stops it, to prove gsd's usb-protection plugin for users who install it;
-#   - tuna-vm-retention-tick.so, a preload that shortens one hourly timer; only
-#     V-RETENTION (scripts/lib/vm_retention.py) loads it, through a runtime
-#     drop-in on gsd-housekeeping's unit that it removes again;
+#   - tuna-vm-retention-tick.so, a preload that shortens gsd's trash purge
+#     timer; only V-RETENTION (scripts/lib/vm_retention.py) loads it, through
+#     a runtime drop-in on gsd-housekeeping's unit that it removes again;
 #   - the image's updaters masked: uupd's daily 04:00 timer ran a failing
 #     update in the guest and its critical banner broke the gates
 #     (marlin-vm run 46218930518). The lane tests Tuna Desktop, not the

@@ -39,9 +39,10 @@ class Housekeeping:
                     self.items["old"] = {"file": False, "info": self.fault == "info-survives"}
                 if self.fault == "recent-deleted":
                     self.items["recent"] = dict(gate.GONE)
+        intercepted = {"not-intercepted": 0, "two-intercepted": 2}.get(self.fault, 1) if self.shim else 0
         return {"pid": self.pid, "genuine": True, "shim": self.shim,
                 "settings": {"old-files-age": f"uint32 {gate.AGE}", "remove-old-trash-files": self.purge},
-                "intercepted": ["/usr/lib/gsd-housekeeping"] if self.shim and self.fault != "not-intercepted" else [],
+                "intercepted": ["/usr/lib/gsd-housekeeping"] * intercepted,
                 "ticks": self.ticks, "items": copy.deepcopy(self.items)}
 
     def run(self, action, *arguments, timeout=30):
@@ -98,6 +99,7 @@ class Retention(unittest.TestCase):
                                ("recent-deleted", "purge deleted the 1 day old file"),
                                ("no-tick", "control observed 0 purge calls"),
                                ("not-intercepted", "did not intercept"),
+                               ("two-intercepted", "did not intercept"),
                                ("purges-when-off", "with remove-old-trash-files off, a trashed file was deleted"),
                                ("shim-stays", "stock ran with the timer shim"),
                                ("empty-does-nothing", "EmptyTrash left the recent file"),
@@ -219,6 +221,8 @@ int main(void) {
     GMainLoop *loop = g_main_loop_new(NULL, FALSE);
     start = g_get_monotonic_time();
     g_timeout_add_seconds(3600, purge, NULL);
+    /* As gsd's donation reminder: hourly too, but with its own data. */
+    g_timeout_add_seconds(3600, other, "reminder");
     g_timeout_add_seconds(3599, other, "3599");
     g_timeout_add_seconds(1, other, "1");
     g_timeout_add(9500, (GSourceFunc)g_main_loop_quit, loop);
@@ -229,7 +233,7 @@ int main(void) {
 
 
 class TimerShim(unittest.TestCase):
-    def test_only_the_hourly_timer_is_shortened_and_its_calls_are_logged(self):
+    def test_only_the_hourly_purge_timer_is_shortened_and_its_calls_are_logged(self):
         """Compiled by the image build's own command line."""
         script = re.sub(r"\\\n\s*", " ", (LANE / "tuna-vm-constraints-build").read_text())
         line = next(line for line in script.splitlines()
@@ -249,6 +253,7 @@ class TimerShim(unittest.TestCase):
                 "TUNA_VM_RETENTION_LOG": str(root / "log")})
             output = process.communicate(timeout=30)[0].splitlines()
             log = guest("retention_ticks")["retention_ticks"]((root / "log").read_text(), process.pid)
+        self.assertNotIn("other reminder", output, "the other hourly timer keeps its hour")
         self.assertEqual(output[0], "other 1")
         self.assertEqual([row.split()[0] for row in output[1:]], ["purge", "purge"])
         self.assertIn(int(output[1].split()[1]), (4, 5))

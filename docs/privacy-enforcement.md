@@ -308,9 +308,10 @@ Two marlin-vm lifecycle gates cover this on the source-built image
 - `V-RETENTION` proves the purge age, with a control where the purge runs and
   spares everything, and the plugin's `EmptyTrash` D-Bus call. To avoid an
   hour's wait, a preload that exists only in the test layer
-  (`packaging/marlin/vm-lane/tuna-vm-retention-tick.c`) shortens that one
-  3600 s timer to 4 s for the age steps; the gsd binary and its purge code are
-  the packaged ones. EmptyTrash runs in the plugin without the preload. The
+  (`packaging/marlin/vm-lane/tuna-vm-retention-tick.c`) shortens that purge
+  timer to 4 s for the age steps and leaves the plugin's other hourly timer,
+  the donation reminder's, alone; the gsd binary and its purge code are the
+  packaged ones. EmptyTrash runs in the plugin without the preload. The
   gate calls the service; it does not click Settings' button.
 - `V-PRIVACY-PERSIST` proves that `disable-camera`, `disable-microphone`,
   `old-files-age` and `remove-old-trash-files` keep their values over a real

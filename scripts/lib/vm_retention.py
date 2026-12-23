@@ -6,9 +6,10 @@ EmptyTrash call behind Settings' button. In gsd 51.1
 (plugins/housekeeping/gsd-disk-space.c) the purge runs only from an hourly
 timer, and the privacy keys are read only when the plugin starts. So the gate
 restarts the plugin after each change, and a preload in the test layer
-(packaging/marlin/vm-lane/tuna-vm-retention-tick.c) shortens that one timer to
-4 s and logs each purge call. The gsd binary and its purge code are the
-image's own. With one trashed file older than the age and one newer:
+(packaging/marlin/vm-lane/tuna-vm-retention-tick.c) shortens that purge timer
+to 4 s and logs each purge call; the plugin's other hourly timer, the donation
+reminder's, is left alone. The gsd binary and its purge code are the image's
+own. With one trashed file older than the age and one newer:
 
 - remove-old-trash-files off: both survive two purge calls (the control);
 - on: the old file and its .trashinfo go, the recent one survives a further
@@ -81,7 +82,7 @@ def problems(report):
             found.append(f"{step} ran {'without' if shortened else 'with'} the timer shim")
         holders = values[-1]["intercepted"]
         if shortened and (len(holders) != 1 or os.path.basename(holders[0]) != "gsd-housekeeping"):
-            found.append(f"{step}: the shim did not intercept gsd-housekeeping's one 3600 s timer: {holders}")
+            found.append(f"{step}: the shim did not intercept exactly gsd-housekeeping's purge timer: {holders}")
 
     control, purge, stock, emptied = (steps[step] for step in STEPS)
     if control:

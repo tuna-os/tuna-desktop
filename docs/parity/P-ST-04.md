@@ -37,7 +37,7 @@ it acts only through a running USBGuard daemon.
 **Disposition (owner decision on #356, 2026-12-02):** USBGuard is deliberately not shipped by default in v1: the Marlin GNOME baseline image does not ship it, GNOME Settings hides the row when USBGuard is absent, and a default-on USB policy daemon would be new security behaviour on every variant, so shipped behaviour matches the baseline.
 For users who install it, V-USB-PROTECTION runs usbguard sideloaded in the marlin-vm lane: a USB disk hotplugged on the locked session stays unauthorized in the kernel at level `lockscreen`, with admitted controls (setting off while locked; plugged in again after the unlock).
 Tuna's session manager does not serve `SessionIsLocked`, so unlike GNOME 51 the plugin does not admit a keyboard or mouse plugged in while locked.
-Retention is gnome-settings-daemon's housekeeping plugin, in the same lane: V-RETENTION shows trash older than `old-files-age` purged only while `remove-old-trash-files` is on (the plugin's hourly timer shortened to 4 s by a test-layer preload) and its `EmptyTrash` D-Bus call, the one behind Settings' button, emptying the trash;
+Retention is gnome-settings-daemon's housekeeping plugin, in the same lane: V-RETENTION shows trash older than `old-files-age` purged only while `remove-old-trash-files` is on (the plugin's hourly purge timer shortened to 4 s by a test-layer preload) and its `EmptyTrash` D-Bus call, the one behind Settings' button, emptying the trash;
 V-PRIVACY-PERSIST shows the camera, microphone and trash keys, and the Lockdown backend's answers, kept over a real restart.
 `remove-old-temp-files` deletes nothing under systemd, by gsd's own design.
 The published-image rerun (beta.4 or later) is not yet run.

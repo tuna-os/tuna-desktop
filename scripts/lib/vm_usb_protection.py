@@ -17,6 +17,11 @@ QEMU hotplugs a real USB storage device three times:
   `apply-policy` and does not admit that device;
 - plugged in again, unlocked: admitted.
 
+gsd appends its allow rule asynchronously and does not retry a failed call, so
+if the policy does not open in the first setup step, before any lock or
+hotplug, the plugin is restarted once and that step tried again; the gate's
+detail says so. No later step is retried.
+
 Everything is read from USBGuard and the kernel's sysfs, never from the
 settings alone. USBGuard is stopped, and the guest restored, on every path.
 """
@@ -39,6 +44,8 @@ RECOVER_TIMEOUT = 20
 RECOVER_ATTEMPTS = 2
 POLL = 0.3
 # generate-policy, two services, polkitd's reload and a plugin restart.
+# usbguard-diagnose's four 15 s journal reads fit too: an operation that times
+# out in the guest agent would block the cleanup after it.
 START_TIMEOUT = 90
 ALLOW_RULE = 'allow id *:* label "GNOME_SETTINGS_DAEMON_RULE"'
 STEPS = ("off-locked-plugged", "on-unlocked", "on-locked", "on-locked-plugged",
@@ -76,12 +83,22 @@ def refused(value):
             and value["decision"] == "block")
 
 
+def opened(value):
+    """gsd let USBGuard's own rules decide, with usb-protection off."""
+    return not value["protection"] and value["allow_rule"] and value["parameter"] == "apply-policy"
+
+
 def describe(value):
     if value is None:
         return "never observed"
     stick = value["stick"]
     return (f"InsertedDevicePolicy {value['parameter']}, USBGuard decision {value['decision']}, device "
             + (f"authorized={stick['authorized']} with {len(stick['interfaces'])} interfaces" if stick else "absent"))
+
+
+def setup_state(value):
+    return ", ".join(f"{key}={value[key]}" for key in ("protection", "allow_rule", "parameter", "locked", "unlocked",
+                                                       "power_save_mode"))
 
 
 def problems(report):
@@ -146,7 +163,7 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
     `usb_bus` names the guest's USB bus from `info qtree` text.
     """
     report = {"start": None, "samples": [], "stop": None, "error": None,
-              "recovery": {"note": None, "samples": []}}
+              "setup_retry": None, "diagnostics": {}, "recovery": {"note": None, "samples": []}}
     begun, plugged, nodes = time.monotonic(), [], []
 
     def guest(action, *arguments, timeout=30):
@@ -159,6 +176,15 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
         value = sample(guest("usbguard-observe"), step, serial, time.monotonic() - begun)
         report["samples"].append(value)
         return value
+
+    def diagnose(when):
+        """Keep the guest's journal tails since the gate began. This never
+        raises: it must not change the verdict or skip the cleanup."""
+        try:
+            seconds = int(time.monotonic() - begun) + 1
+            report["diagnostics"][when] = guest("usbguard-diagnose", str(seconds), timeout=START_TIMEOUT)
+        except Exception as caught:
+            report["diagnostics"][when] = {"error": f"{type(caught).__name__}: {caught}"[:600]}
 
     def save():
         with open(os.path.join(evidence, "usb-protection.json"), "w") as stream:
@@ -226,9 +252,14 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
     def drive():
         # The control: the same daemon, lock and device with the setting off.
         guest("usbguard-protection", "false")
-        if not until("off-unlocked", lambda value: (not value["protection"] and value["allow_rule"]
-                                                    and value["parameter"] == "apply-policy"), POLICY_TIMEOUT):
-            raise RuntimeError("gsd never opened USBGuard's policy with usb-protection off")
+        if not until("off-unlocked", opened, POLICY_TIMEOUT):
+            report["setup_retry"] = {"last": report["samples"][-1], "opened": False}
+            diagnose("off-unlocked")
+            guest("usbguard-restart-plugin", timeout=START_TIMEOUT)
+            if not until("off-unlocked-retry", opened, POLICY_TIMEOUT):
+                raise RuntimeError("gsd never opened USBGuard's policy with usb-protection off: "
+                                   + setup_state(report["samples"][-1]))
+            report["setup_retry"]["opened"] = True
         lock("off-locked")
         serial = plug()
         until("off-locked-plugged", admitted, DEVICE_TIMEOUT, serial)
@@ -259,10 +290,13 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
         until("on-unlocked-plugged", admitted, DEVICE_TIMEOUT, serial)
         unplug(serial)
 
+    failing = True
     try:
         bus = usb_bus(qmp.cmd("human-monitor-command", **{"command-line": "info qtree"}))
         report["start"] = guest("usbguard-start", timeout=START_TIMEOUT)
         drive()
+        # The cleanup's own verdict is not known yet.
+        failing = bool(problems(report | {"stop": {"restored": True, "errors": []}}))
     except (OSError, RuntimeError, ValueError, KeyError) as caught:
         report["error"] = f"{type(caught).__name__}: {caught}"
     finally:
@@ -277,6 +311,8 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
                 qmp.cmd("blockdev-del", **{"node-name": node})
             except RuntimeError:
                 pass
+        if failing:
+            diagnose("failed")
         try:
             report["stop"] = guest("usbguard-stop", timeout=START_TIMEOUT)
         except (OSError, RuntimeError, ValueError) as caught:
@@ -295,7 +331,11 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
     except (OSError, RuntimeError, ValueError, KeyError) as caught:
         report["recovery"]["note"] = ("the session's state before recovery input is unknown: "
                                       f"{type(caught).__name__}: {caught}")[:300]
-    note = f"; note: {report['recovery']['note']}" if report["recovery"]["note"] else ""
+    notes = [report["recovery"]["note"]] if report["recovery"]["note"] else []
+    if report["setup_retry"]:
+        notes.insert(0, "setup retried once, gsd-usb-protection restarted after its policy did not open "
+                        f"({setup_state(report['setup_retry']['last'])})")
+    note = "".join(f"; note: {text}" for text in notes)
     found = ([report["error"]] if report["error"] else []) + problems(report)
     if found:
         record(GATE, False, "; ".join(found)[:900 - len(note)] + note)
