@@ -76,7 +76,7 @@ selects all five. The selection:
   `scripts/tuna-crate-boundaries`, which `check` runs): no
   proof lanes. The selector-owned documentation exceptions are
   `docs/nested-session.md` (`arch-package`), `docs/walkthrough*`
-  (`gtk-shell`) and `docs/parity-ledger.md` (`parity-ledger`), each plus the
+  (`gtk-shell`) and `docs/parity/*` (`parity-ledger`), each plus the
   lanes whose artifacts it needs. `scripts/ci-select-lanes` (`OWNED` and
   `NO_LANE`) is the authoritative, ordered mapping.
 - a lane's own proof script, reference fixtures or packaging: that lane
@@ -985,7 +985,10 @@ Each proof job builds the workspace, runs the nested compositor on a
 private Xvfb (unless `DISPLAY` already works), drives it with real X input,
 and writes frames, logs, and usually an `assertions.txt` into the
 artifacts directory. A nonzero exit is a failure; the frames are for human
-review. CI shellchecks each script before running it.
+review. CI shellchecks each script before running it. The `scripts/lib/*.sh`
+libraries they source run in dash, so `scripts/tests/test_sh_syntax.py`
+(`check-scripts`) shellchecks each one as `sh` unless it has a bash shebang;
+`.shellcheckrc` allows `local`.
 
 Every nested proof that starts a private bus, AT-SPI bus, IBus, PipeWire,
 Xvfb or other helper daemons runs as one owned session in
@@ -2542,16 +2545,16 @@ scripts/tuna-ledger check --tests test-list.txt \
   --assertions vm-lane-artifacts/assertions.txt
 ```
 
-`scripts/tuna-ledger summary` prints status counts only.
+`scripts/tuna-ledger summary` prints status counts only, and
+`scripts/tuna-ledger table` prints every row as one table.
 
 The rule, from [the parity ledger](parity-ledger.md): a row is `pass` only
 when a test or recorded review compares Tuna Desktop against GNOME 51 baseline
 evidence, and `untested` is not a pass. The check fails when a row whose
 status starts with `pass` cites no test, when a cited `cargo:` test does
 not exist in the test list, when a cited `journey:` or `proof:` assertion
-is not recorded as passing, or when the table is malformed or repeats an
-ID. If your change renames or removes a test, update every ledger row that
-cites it in the same PR.
+is not recorded as passing, or when a row file is malformed. If your change
+renames or removes a test, update every ledger row that cites it in the same PR.
 
 ## Release screenshots
 

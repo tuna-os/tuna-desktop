@@ -743,6 +743,21 @@ class Workflow(unittest.TestCase):
                         if evidence is not None:
                             self.assertIn(evidence, ran.stdout)
 
+    def test_accounts_portal_activation_cannot_hold_the_arch_package_step_open(self):
+        # A portal left behind by activation inherits the caller's stdout: read
+        # through a pipe, it hung arch-package and so skipped marlin-vm (#1734).
+        run, = (step['run'] for step in self.jobs['arch-package']['steps']
+                if '--dest org.tunaos.portal.Accounts' in step.get('run', ''))
+        script = '\n'.join(line for line in run.replace('\\\n', ' ').splitlines()
+                           if not line.lstrip().startswith('#'))
+        call, = (line.strip() for line in script.splitlines() if 'dbus-run-session' in line)
+        # The whole line: bounded, not captured, and both streams sent to
+        # files. "[^|`]" leaves no room for a pipe before the final "||".
+        self.assertRegex(call, r'^timeout --kill-after=\d+ \d+ dbus-run-session -- gdbus introspect '
+                               r'[^|`]*>"\$[\w/]+" 2>(?:"\$[\w/]+"|&1)(?: \|\|.*)?$')
+        self.assertRegex(script, r'for method in GetIdentity ResolveCollaborators SignIn; do\n'
+                                 r'(?:(?!\ndone\b)[\s\S])*\$method\((?:(?!\ndone\b)[\s\S])*exit 1\n')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,34 @@
+# P-EX-CLOUDDRIVE
+
+**Behavior:** Cloud drives with files on demand (Tuna addition beyond GNOME 51, whose GVFS cloud locations work online only): list placeholders, keep a file on this device, free up its space, and keep both versions of a conflict
+
+**Status:** partial
+
+**Owner:** Deliberate addition; GNOME 51 behavior is unchanged. Owner: services; tracked in [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977)
+
+**Tests:**
+
+- proof:G-CLOUDDRIVE-PLACEHOLDER
+- proof:G-CLOUDDRIVE-PIN
+- proof:G-CLOUDDRIVE-CONFLICT
+- cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
+- cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
+- cargo:free_up_space_drops_only_synced_content
+- cargo:free_up_space_refuses_unsynced_changes
+- cargo:free_up_space_refuses_when_the_remote_copy_is_not_confirmed
+- cargo:a_two_sided_change_keeps_both_versions
+- cargo:a_conflict_copy_never_takes_an_existing_name
+- cargo:a_save_during_a_download_becomes_a_conflict_copy
+- cargo:an_untracked_local_file_is_never_overwritten
+- cargo:saves_during_free_up_space_are_both_kept_signalled_and_uploaded
+- cargo:saves_during_a_remote_deletion_are_both_kept_signalled_and_uploaded
+- cargo:a_remote_update_keeps_the_permissions_of_the_local_file
+- cargo:hostile_remote_names_are_rejected
+- cargo:nothing_is_written_through_a_symlink
+- cargo:an_engine_error_text_never_reaches_the_bus
+
+**Evidence:**
+
+Only the `org.tuna.CloudDrive1` D-Bus contract and the sync core exist (`crates/clouddrive`, a library), tested against a mock remote on a private bus.
+Nothing is installed or user-visible yet: no real engine, GOA accounts, FUSE placeholders, Files menu or emblems, notifications or Flatpak portal journey.
+Contract, data-safety rules and open questions: [ADR 0017](../adr/0017-cloud-drive-service.md).

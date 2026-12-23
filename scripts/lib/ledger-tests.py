@@ -1,22 +1,39 @@
 #!/usr/bin/env python3
 """Ledger validation cannot declare an empty or partially qualified v1."""
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "tuna-ledger"
-HEADER = "| ID | GNOME 51 behavior | Tuna Desktop status | Tests | Evidence / notes | Deviation and owner |\n|---|---|---|---|---|---|\n"
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts/tuna-ledger"
+MOVE = ROOT / "scripts/tuna-ledger-move"
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import parity_ledger  # noqa: E402
+
+HEADER = ("| ID | GNOME 51 behavior | Tuna Desktop status | Tests | Evidence / notes | Deviation and owner |\n"
+          "|---|---|---|---|---|---|\n")
+
+
+def row_text(status="pass", refs="proof:G-TEST", ident="P-TEST", behavior="A real behavior",
+             evidence="evidence", owner="—"):
+    tests = "".join(f"- {ref.strip()}\n" for ref in refs.split(",") if ref.strip())
+    return (f"# {ident}\n\n**Behavior:** {behavior}\n\n**Status:** {status}\n\n**Owner:** {owner}\n\n"
+            f"**Tests:**\n\n{tests}\n**Evidence:**\n\n{evidence}\n")
+
 
 class LedgerQualification(unittest.TestCase):
-    def check(self, rows, *, complete=False, assertions="G-TEST pass test\n", header=HEADER, extra=()):
+    def check(self, *rows, complete=False, assertions="G-TEST pass test\n", extra=(), name="P-TEST"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "ledger").write_text(header + rows)
+            (root / "parity").mkdir()
+            for text in rows:
+                (root / "parity" / f"{name}.md").write_text(text)
             (root / "tests").write_text("module::exists: test\n")
             (root / "assertions").write_text(assertions)
-            argv = [sys.executable, str(SCRIPT), "check", "--ledger", str(root / "ledger"),
+            argv = [sys.executable, str(SCRIPT), "check", "--ledger", str(root / "parity"),
                     "--tests", str(root / "tests"), "--assertions", str(root / "assertions")]
             for index, text in enumerate(extra):
                 (root / f"extra-{index}").write_text(text)
@@ -25,20 +42,36 @@ class LedgerQualification(unittest.TestCase):
                 argv.append("--require-complete")
             return subprocess.run(argv, capture_output=True, text=True, timeout=60)
 
-    def row(self, status="pass", refs="proof:G-TEST", ident="P-TEST", behavior="A real behavior"):
-        return f"| {ident} | {behavior} | {status} | {refs} | evidence | — |\n"
+    def row(self, *args, **fields):
+        return row_text(*args, **fields)
 
-    def test_renamed_or_missing_header_reports_schema_error_without_traceback(self):
-        for header in (HEADER.replace("GNOME 51 behavior", "Behavior"), ""):
-            for complete in (False, True):
-                result = self.check(self.row(), complete=complete, header=header)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn("ledger header must be", result.stderr)
-                self.assertNotIn("Traceback", result.stderr)
+    def assert_rejected(self, text, message, **options):
+        for complete in (False, True):
+            result = self.check(text, complete=complete, **options)
+            self.assertEqual(result.returncode, 1, text)
+            self.assertIn(message, result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_a_malformed_row_file_reports_the_line_without_traceback(self):
+        good = self.row()
+        self.assert_rejected(good.replace("**Behavior:**", "**Behaviour:**"), "P-TEST.md:3: ")
+        self.assert_rejected(good.replace("**Owner:** —\n", ""), "P-TEST.md: no Owner field")
+        # What a badly resolved merge leaves behind.
+        self.assert_rejected(good.replace("**Status:** pass\n", "**Status:** pass\n**Status:** partial\n"),
+                             "P-TEST.md:6: repeats the Status field")
+        self.assert_rejected(good + "<<<<<<< HEAD\nmore\n", "P-TEST.md:16: merge conflict marker")
+        self.assert_rejected(good.replace("- proof:G-TEST", "- proof:G-TEST, cargo:exists"), "one test per line")
+        self.assert_rejected(good, "the file must be named after its ID", name="P-OTHER")
+
+    def test_a_missing_ledger_directory_is_never_success(self):
+        result = subprocess.run([sys.executable, str(SCRIPT), "check", "--ledger", "/nonexistent/parity",
+                                 "--tests", "/dev/null"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no capability rows", result.stderr)
 
     def test_empty_ledger_is_never_success(self):
         for complete in (False, True):
-            result = self.check("", complete=complete)
+            result = self.check(complete=complete)
             self.assertEqual(result.returncode, 1)
             self.assertIn("no capability rows", result.stderr)
 
@@ -80,6 +113,163 @@ class LedgerQualification(unittest.TestCase):
         # A failure in any input wins over a pass in another.
         self.assertEqual(self.check(row, extra=["V-ORCA-NATIVE-KEYBOARD pass a\n",
                                                 "V-ORCA-NATIVE-KEYBOARD fail b\n"]).returncode, 1)
+
+
+def git(root, *argv, check=True):
+    return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                           "-c", "commit.gpgsign=false", *argv], check=check, capture_output=True, text=True)
+
+
+class Repository(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / "docs").mkdir()
+        git(self.root, "init", "-q", "-b", "main")
+
+    def commit(self, **files):
+        for name, text in files.items():
+            path = self.root / "docs" / {"page": "parity-ledger.md"}.get(name, f"parity/{name.replace('_', '-')}.md")
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "edit")
+
+    def move(self, *argv):
+        return subprocess.run([sys.executable, str(MOVE), "--root", str(self.root), *argv],
+                              capture_output=True, text=True, timeout=60)
+
+    def row_file(self, ident="P-A-01"):
+        return self.root / f"docs/parity/{ident}.md"
+
+
+class ParallelEdits(Repository):
+    def test_two_branches_add_evidence_to_one_row_without_a_conflict(self):
+        # The point of one file per row (#2292): each branch adds its own
+        # citation and sentence to a different part of the same row.
+        base = row_text(ident="P-A-01", refs="proof:G-ONE, proof:G-TWO, proof:G-THREE",
+                        evidence="First.\nSecond.\nThird.")
+        self.commit(P_A_01=base)
+        for branch, ref, sentence in (("left", "- proof:G-ONE\n", "First.\n"),
+                                      ("right", "- proof:G-THREE\n", "Third.\n")):
+            git(self.root, "checkout", "-qb", branch, "main")
+            self.commit(P_A_01=base.replace(ref, f"{ref}- cargo:{branch}\n")
+                        .replace(sentence, f"{sentence}Added by {branch}.\n"))
+        merged = git(self.root, "merge", "--no-edit", "left", check=False)
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+        (row,), errors = parity_ledger.load(self.root / "docs/parity")
+        self.assertEqual(errors, [])
+        self.assertEqual(row["tests"], ["proof:G-ONE", "cargo:left", "proof:G-TWO", "proof:G-THREE", "cargo:right"])
+        self.assertEqual(row["evidence"], "First. Added by left. Second. Third. Added by right.")
+
+
+OLD_ROW = ("| P-A-01 | Does `a` | partial | proof:G-ONE, cargo:two | One thing (x; y), e.g. This; see "
+           "[notes](notes.md#a) and `a; b`. Two. [Three](../tests/t.md) | Owner; #1 |\n")
+OTHER_ROW = "| P-A-02 | Does b | pass | proof:G-B | B. | — |\n"
+
+
+def page(*rows):
+    # Blank lines between rows, as the old table had.
+    return "# Parity ledger\n\n" + HEADER + "\n".join(rows) + "\n## How to update\n"
+
+
+class Move(Repository):
+    def moved_main(self):
+        """main: a table, a `work` branch cut from it, then the move."""
+        self.commit(page=page(OLD_ROW, OTHER_ROW))
+        git(self.root, "branch", "work")
+        result = self.move("split")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.commit(page="# Parity ledger\n\nRows are files.\n")
+
+    def test_split_puts_a_clause_on_each_line_and_rebuilds_the_same_table(self):
+        self.moved_main()
+        text = self.row_file().read_text()
+        self.assertIn("**Status:** partial\n", text)
+        self.assertIn("**Owner:** Owner; #1\n", text)
+        self.assertIn("- proof:G-ONE\n- cargo:two\n", text)
+        # Links resolve from docs/parity/, and code and parentheses stay whole.
+        self.assertTrue(text.endswith("**Evidence:**\n\nOne thing (x; y), e.g. This;\n"
+                                      "see [notes](../notes.md#a) and `a; b`.\nTwo.\n[Three](../../tests/t.md)\n"), text)
+        self.assertEqual(self.move("verify", "work").returncode, 0)
+        table = subprocess.run([sys.executable, str(SCRIPT), "table", "--ledger", str(self.root / "docs/parity")],
+                               capture_output=True, text=True, timeout=60, check=True).stdout
+        self.assertEqual(table, HEADER + OLD_ROW + OTHER_ROW)
+
+    def test_verify_names_a_row_that_differs(self):
+        self.moved_main()
+        self.row_file().write_text(self.row_file().read_text().replace("Two.", "2."))
+        result = self.move("verify", "work")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("P-A-01: Evidence / notes differs", result.stderr)
+
+    def test_a_row_the_parser_cannot_place_fails_the_move(self):
+        self.commit(page=page(OLD_ROW).replace("How to update", "Later\n\n| P-A-09 | short | row |"))
+        result = self.move("split")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("3 cells", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_branch_carries_table_edits_into_the_row_files(self):
+        self.moved_main()
+        # main has moved on in the same row since.
+        self.commit(P_A_01=self.row_file().read_text().replace("Two.\n", "Two.\nFrom main.\n"))
+        git(self.root, "checkout", "-q", "work")
+        self.commit(page=page(OLD_ROW.replace("cargo:two", "cargo:two, cargo:mine").replace("One thing", "Mine. One thing"),
+                              OTHER_ROW, "| P-A-03 | New | untested |  | — | #3 |\n"))
+        self.assertNotEqual(git(self.root, "merge", "main", check=False).returncode, 0)
+        result = self.move("branch", "--onto", "main")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows, errors = parity_ledger.load(self.root / "docs/parity")
+        self.assertEqual(errors, [])
+        self.assertEqual([r["id"] for r in rows], ["P-A-01", "P-A-02", "P-A-03"])
+        self.assertEqual(rows[0]["tests"], ["proof:G-ONE", "cargo:two", "cargo:mine"])
+        self.assertTrue(rows[0]["evidence"].startswith("Mine. One thing"))
+        self.assertIn("Two. From main.", rows[0]["evidence"])
+        self.assertEqual((self.root / "docs/parity-ledger.md").read_text(), "# Parity ledger\n\nRows are files.\n")
+        self.assertEqual(git(self.root, "diff", "--name-only", "--diff-filter=U").stdout, "")
+
+    def test_branch_reports_a_real_conflict(self):
+        self.moved_main()
+        self.commit(P_A_01=self.row_file().read_text().replace("Two.", "Two, by main."))
+        git(self.root, "checkout", "-q", "work")
+        self.commit(page=page(OLD_ROW.replace("Two.", "Two, by work."), OTHER_ROW))
+        git(self.root, "merge", "main", check=False)
+        result = self.move("branch", "--onto", "main")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("docs/parity/P-A-01.md: conflict", result.stderr)
+        self.assertIn("<<<<<<<", self.row_file().read_text())
+
+
+class CommittedLedger(unittest.TestCase):
+    def test_every_row_file_is_valid_and_no_table_is_committed(self):
+        rows, errors = parity_ledger.load(ROOT / "docs/parity")
+        self.assertEqual(errors, [])
+        self.assertGreater(len(rows), 100)
+        self.assertEqual(parity_ledger.parse_table((ROOT / "docs/parity-ledger.md").read_text()), [])
+
+    def test_living_docs_link_row_files_not_the_page(self):
+        """A reference that names a row must lead to its file: the page holds no row."""
+        listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.md", "*.rs"],
+                                check=True, capture_output=True, text=True).stdout
+        history = (".spektacular/", "docs/releases/", "docs/reviews/", "docs/parity-ledger.md")
+        # "P-ST-05 in [the ledger](parity-ledger.md)", "`docs/parity-ledger.md`: row P-DS-01",
+        # "[ledger P-SY-05](parity-ledger.md)": the row and the page a few words apart.
+        ident = r"\bP-[A-Z]+-[A-Z0-9]+"
+        page = r"(?:\[[^\]]*\]\([^)\s]*parity-ledger\.md\)|parity-ledger\.md)"
+        words = r"[^.;|]{0,40}?"
+        named = re.compile(rf"{ident}{words}{page}|{page}\W{{0,4}}(?:rows?\s+)?`?{ident}")
+        stale = []
+        for name in filter(None, listed.split("\0")):
+            path = ROOT / name
+            if name.startswith(history) or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            stale += [f"{name}:{text.count(chr(10), 0, match.start()) + 1}: {' '.join(match[0].split())}"
+                      for match in named.finditer(text)]
+        self.assertEqual(stale, [], "link docs/parity/<ID>.md instead")
+
 
 if __name__ == "__main__":
     unittest.main()
