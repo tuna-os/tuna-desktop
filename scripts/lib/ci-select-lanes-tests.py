@@ -146,8 +146,24 @@ class Selection(unittest.TestCase):
     def test_the_copr_spec_runs_the_fedora_package_lane(self):
         # #1365: the spec is built into an RPM only by fedora-package.
         for run in range(len(m.ROTATION)):
-            self.assertEqual(pr("packaging/copr/tuna-desktop.spec", run=run), ["fedora-package"])
+            for path in ("packaging/copr/tuna-desktop.spec", ".copr/Makefile", "scripts/tuna-copr-srpm"):
+                self.assertEqual(pr(path, run=run), ["fedora-package"], path)
         self.assertNotIn("fedora-package", m.ROTATION)
+
+    def test_the_fedora_package_job_builds_as_copr_does(self):
+        # COPR runs .copr/Makefile's srpm target, then rebuilds the SRPM with
+        # no define: the version must be in the spec the SRPM carries.
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("\n  fedora-package:\n", 1)[1].split("\n  aur-package:\n", 1)[0]
+        self.assertIn("make -f .copr/Makefile srpm ", job)
+        self.assertIn("rpmbuild --rebuild ", job)
+        for bypass in ("rpmbuild -b", "--define", "tuna_semver"):
+            self.assertNotIn(bypass, job)
+        # A stamp equal to the spec's fallback would not show a lost one.
+        stamp = re.search(r"^ +semver=(\S+)$", job, re.MULTILINE)[1]
+        self.assertNotIn(stamp, (ROOT / "packaging/copr/tuna-desktop.spec").read_text())
+        # The source RPM lies beside the package: dnf must not install it.
+        self.assertIn("dnf -y install fedora-rpms/tuna-desktop-[0-9]*.x86_64.rpm", job)
 
     def test_the_fedora_package_job_proves_the_installed_rpm(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -334,6 +350,7 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
         self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
         self.assertIn("blur-parity", pr("crates/compositor/src/runtime.rs"))
+        self.assertIn("blur-parity", pr("crates/shell-gtk/src/blur_my_shell.rs"))
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
@@ -1184,6 +1201,79 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn('test -f /usr/lib/systemd/user/tuna-greeter.service', smoke)
         self.assertIn('test -f /usr/share/tuna-desktop/greeter/gnome-login.session.conf', smoke)
         self.assertIn('test ! -e /etc/systemd/user/gnome-session@gnome-login.target.d', smoke)
+
+    def arch_portal_check(self):
+        """The arch-package install step and its Accounts portal fragment."""
+        step = next(step for step in self.jobs['arch-package']['steps']
+                    if 'pacman -U' in step.get('run', ''))
+        run = step['run']
+        return step, run[run.index('# The first call starts the Accounts portal'):
+                         run.index('# The login screen ships inactive')]
+
+    def test_arch_package_portal_introspection_is_bounded(self):
+        # #2140: the activated portal outlived its private bus, and a command
+        # substitution waiting on its stdout would hang the job.
+        step, fragment = self.arch_portal_check()
+        self.assertLessEqual(step.get('timeout-minutes', 360), 10)
+        code = re.sub(r'^\s*#.*\n', '', fragment, flags=re.MULTILINE).replace('\\\n', ' ')
+        calls = [line.strip() for line in code.splitlines() if 'gdbus introspect' in line]
+        self.assertEqual(len(calls), 1)
+        # `\s`, not a space: test_proof_session.py refuses the literal command
+        # in scripts/lib, where proofs must use tuna-proof-session.
+        self.assertRegex(calls[0], r'^timeout --kill-after=5 60 dbus-run-session\s-- gdbus introspect ')
+        self.assertNotRegex(code, r'(\$\(|`)[^)`]*gdbus introspect')
+        self.assertRegex(calls[0], r' </dev/null >"\$portal_logs/stdout" 2>"\$portal_logs/stderr" ')
+        self.assertIn('for method in GetIdentity ResolveCollaborators SignIn; do', code)
+
+    def run_arch_portal_check(self, session):
+        """Run the fragment as the container does, with `session` as the body
+        of dbus-run-session. pkill is a stub too: the real one would stop the
+        portal of the desktop running this test."""
+        _, fragment = self.arch_portal_check()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            stubs = tmp / 'bin'
+            stubs.mkdir()
+            for name, body in (('dbus-run-session', session),
+                               ('pkill', 'echo "$*" >>"$STUB_DIR/pkill"; exit 1')):
+                (stubs / name).write_text(f'#!/bin/sh\n{body}\n')
+                (stubs / name).chmod(0o755)
+            env = {**os.environ, 'PATH': f"{stubs}:{os.environ['PATH']}",
+                   'STUB_DIR': str(tmp), 'TMPDIR': str(tmp)}
+            # A file, not a pipe: a survivor must not make this test hang.
+            with (tmp / 'output').open('w') as output:
+                try:
+                    status = subprocess.run(['sh', '-e', '-c', fragment], env=env, stdout=output,
+                                            stderr=subprocess.STDOUT, timeout=10, check=False).returncode
+                except subprocess.TimeoutExpired:
+                    self.fail('the portal check hangs on a process that outlives the bus')
+                finally:
+                    if (tmp / 'survivor').exists():
+                        subprocess.run(['kill', (tmp / 'survivor').read_text().strip()], check=False)
+            stopped = (tmp / 'pkill').read_text() if (tmp / 'pkill').exists() else ''
+            return status, (tmp / 'output').read_text(), stopped
+
+    def test_arch_package_portal_check_survives_a_lingering_portal(self):
+        methods = 'printf "%s(\\n" GetIdentity ResolveCollaborators SignIn'
+        status, output, stopped = self.run_arch_portal_check(
+            f'sleep 60 &\necho $! >"$STUB_DIR/survivor"\n{methods}')
+        self.assertEqual(status, 0, output)
+        self.assertEqual(stopped, '-x -f /usr/bin/tuna-portal-accounts\n')
+
+    def test_arch_package_portal_check_fails_with_diagnostics(self):
+        stop = '-x -f /usr/bin/tuna-portal-accounts\n'
+        status, output, stopped = self.run_arch_portal_check('echo "node /"')
+        self.assertEqual((status, stopped), (1, stop), output)
+        self.assertIn('Accounts portal lacks GetIdentity', output)
+        self.assertIn('node /', output)
+        for code in (1, 124):
+            with self.subTest(code=code):
+                status, output, stopped = self.run_arch_portal_check(
+                    f'echo partial; echo "no such name" >&2; exit {code}')
+                self.assertEqual((status, stopped), (1, stop), output)
+                self.assertIn('Accounts portal did not answer introspection within 60 s', output)
+                self.assertIn('partial', output)
+                self.assertIn('no such name', output)
 
     def test_nix_package_runs_the_smoke_on_the_flakes_own_app(self):
         # #1365: a package that does not start must not ship, so the lane

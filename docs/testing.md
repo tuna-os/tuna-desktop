@@ -329,15 +329,16 @@ This matches Mutter 51's initial-focus path:
 and [drag focus sends the destination its offer while restricting source-less drags to the origin client](https://github.com/GNOME/mutter/blob/51.0/src/wayland/meta-wayland-data-device.c#L337-L397).
 
 `scripts/tuna-gtk-shell-proof --app-menu-only --artifacts DIR` runs
-G-FAVORITES-IMPORT, G-APP-MENU, G-APP-MENU-FLATPAK, G-UPDATES, G-DASH-PIN-DND
-and G-FAVORITES-LIVE (#1182, #1183, #1708, #1713): the old `tuna-shell/favorites.json` pins, seeded before the shell
+G-FAVORITES-IMPORT, G-APP-MENU, G-SCROLL-NEW-WINDOW, G-APP-MENU-FLATPAK,
+G-UPDATES, G-DASH-PIN-DND and G-FAVORITES-LIVE (#1182, #1183, #1708, #1713, #2019): the old `tuna-shell/favorites.json` pins, seeded before the shell
 starts with `favorite-apps` unset, imported once into the key and shown in the
 dash; the app-icon
 menu from a right click, a long press and Shift+F10 or Menu (rows pressed
 through AT-SPI, GPU rows from a switcheroo-control stub on the private system
 bus, App Details from a GNOME Software stub), pinning by dragging from the
-grid, reordering and unpinning on Show Apps with real pointer drags, and
-`gsettings set favorite-apps` reaching the dash without a restart.
+grid, reordering and unpinning on Show Apps with real pointer drags,
+`gsettings set favorite-apps` reaching the dash without a restart, and
+Super+Return opening one window of the focused app in scroll mode only.
 
 The GTK proof's focused slices (`--*-only`) run one at a time. A new slice
 adds its usage line above `# end of --help` in the script's header (`--help`
@@ -580,7 +581,11 @@ sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
 `sigma` 30 blurs with radius 60). G-BLUR-APPS-PIPELINE gives the
 applications part a half-red pipeline of its own, live: red leads green by
 more than 60 behind the window, and by under 10 before it and with a
-pipeline that does not exist.
+pipeline that does not exist. G-BLUR-APPS-REFRACTION gives it a pipeline of
+refraction alone and raises its strength from 0 to 1, live: the 12 pixels
+inside the window's left edge at mid-height change by more than 40 grey
+levels on average, its centre (60 px or more from every edge) by under 4,
+and the stripes stay sharp.
 
 `scripts/tuna-gtk-shell-proof --color-filter-only --artifacts DIR` maps a
 window of three bands (red, green, blue) and reads them back from the
@@ -1166,7 +1171,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
 | `gtk-shell-smoke` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts gtk-shell-smoke-artifacts` | as for `gtk-shell` | The merge queue's battery: bar, app windows, overview, lock and unlock through PAM; writes `assertions.txt` |
-| `fedora-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts fedora-package-artifacts`, after `dnf builddep` + `rpmbuild -ba packaging/copr/tuna-desktop.spec` and `dnf install` of the RPM (see the job) | as for `gtk-shell`, on Fedora 45 | The `gtk-shell-smoke` gates on the installed RPM; writes `assertions.txt` |
+| `fedora-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts fedora-package-artifacts`, after `make -f .copr/Makefile srpm outdir="$PWD/fedora-rpms" VERSION=1.0.0-beta.999`, `dnf builddep` + `rpmbuild --rebuild` of the source RPM and `dnf install` of the RPM (see the job) | as for `gtk-shell`, on Fedora 45 | The `gtk-shell-smoke` gates on the installed RPM; writes `assertions.txt` |
 | `aur-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts aur-package-artifacts`, after `scripts/tuna-aur-recipe --source-url "file://$PWD#commit=$(git rev-parse HEAD)" DIR`, `makepkg --syncdeps` in `DIR` and `pacman -U` of the package (see the job) | as for `gtk-shell`, on Arch Linux | The `gtk-shell-smoke` gates on the installed `tuna-desktop-git` package; writes `assertions.txt` |
 | `nix-package` | `TUNA_PROOF_BIN_DIR="$PWD/nix-proof-bin" TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts nix-package-artifacts`, after `nix build .#nested` (see the job for `nix-proof-bin`) | as for `gtk-shell`, plus Nix with flakes | The `gtk-shell-smoke` gates on the session `nix run .#nested` starts; writes `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-drm-smoke --artifacts drm-smoke-artifacts` | `seatd jq ffmpeg kmod python3-evdev python3-gi gir1.2-gtk-4.0 gsettings-desktop-schemas acl`; run `scripts/ci-install-vkms` after `apt-get update` to ensure vkms for the running kernel | Hardware backend on the vkms virtual KMS device; needs `sudo` for `modprobe`, seatd, uinput and the card's seat ACL (`setfacl`, which a logind seat session would grant; the DRM lease device opens its own non-master fd) |
@@ -2421,11 +2426,11 @@ after the lane merges what they wrote:
 - `gtk-shell-shard` 1 to 4 each start their own nested session and run one
   part of `scripts/tuna-gtk-shell-proof` (`--shard N` sources
   `scripts/lib/tuna-gtk-shell-proof-part-1.sh` to `-part-4.sh` alone);
-  shard 5 runs no part. The
-  job's other steps (the slices, the native and standalone proofs, the
-  Python suites) are spread over the five so each takes about the same
-  time. The `gtk-shell` job downloads the five `gtk-shell-shard-N`
-  artifacts, merges them into one `gtk-shell` artifact laid out as the
+  shard 5 runs no part. A failed gate is also reported as a GitHub error
+  annotation titled with the gate id. The job's other steps (the slices, the
+  native and standalone proofs, the Python suites) are spread over the five
+  so each takes about the same time. The `gtk-shell` job downloads the five
+  `gtk-shell-shard-N` artifacts, merges them into one `gtk-shell` artifact laid out as the
   single job's was, seals the walkthrough and exposes the same
   `proof_artifact_id`, so `parity-ledger` and `docs-shots` read it
   unchanged. It also builds the admitted GTK test executable

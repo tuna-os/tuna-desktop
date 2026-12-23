@@ -194,11 +194,11 @@ each key and label and 4096 for the prompt, with no key twice; decoding refuses
 anything else. A shell older than 0.88 is not sent one: its conversation is
 cancelled.
 
-Protocol 0.91 appends the service `WebLogin` and the step `WebLogin {
+Protocol 0.92 appends the service `WebLogin` and the step `WebLogin {
 sequence, button, message, url, code }`, answered by `AnswerQuery` with an
 empty answer. `web_login_valid` bounds it to 256 bytes for the button and the
 code, 2048 for an http or https URL and 4096 for the message; decoding refuses
-anything else. A shell older than 0.91 cannot begin it and is sent neither.
+anything else. A shell older than 0.92 cannot begin it and is sent neither.
 
 ## Password conversation
 

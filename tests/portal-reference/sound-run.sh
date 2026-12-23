@@ -92,6 +92,11 @@ start_audio() { # PHASE
     create_node tuna-sound-first-source 'Tuna First Microphone' Audio/Source
     create_node tuna-sound-second-source 'Tuna Second Microphone' Audio/Source
 }
+# An ordinary PulseAudio client playing a tone, as Settings lists it.
+start_app() { # NAME DESCRIPTION
+    gst-launch-1.0 -q audiotestsrc is-live=true ! audio/x-raw,channels=2 ! pulsesink client-name="$2" stream-properties="props,node.name=$1" > "/out/$1.log" 2>&1 & app_pids+=("$!")
+    until_ok "the stream $1 never appeared" 15 node_id "$1"
+}
 start_session() { # PHASE
     env -u WAYLAND_DISPLAY /candidate/usr/bin/tuna-compositor --backend winit --socket sound-proof --width 1280 --height 800 --shell-bin /candidate/usr/bin/tuna-shell-gtk > "/out/compositor-$1.log" 2>&1 & compositor_pid=$!
     until_ok "$1: the compositor did not start" 30 session_ready
@@ -110,13 +115,18 @@ until_ok 'the first source kept no baseline' 15 baseline_level tuna-sound-first-
 until_ok 'the second source kept no baseline' 15 baseline_level tuna-sound-second-source 0.80
 wpctl set-default "$(node_id tuna-sound-first-sink)"
 wpctl set-default "$(node_id tuna-sound-first-source)"
+app_pids=()
+start_app tuna-sound-first-app 'Tuna First Player'
+start_app tuna-sound-second-app 'Tuna Second Player'
+until_ok 'the first stream kept no baseline' 15 baseline_level tuna-sound-first-app 0.50
+until_ok 'the second stream kept no baseline' 15 baseline_level tuna-sound-second-app 0.90
 start_session initial
 python3 /repo/scripts/lib/tuna-stock-sound-proof.py initial > /out/journey-initial.log 2>&1 || { cat /out/journey-initial.log >&2; exit 1; }
 
-# Stop the desktop, then the audio daemons: retirement is in reverse order.
-python3 /repo/scripts/lib/tuna-portal-artifact-retire.py "$$" "$pipewire_pid" "$wireplumber_pid" "$pulse_pid" "$compositor_pid" > /out/initial-process-retirement.json
+# Stop the desktop, then the applications and the audio daemons: retirement is in reverse order.
+python3 /repo/scripts/lib/tuna-portal-artifact-retire.py "$$" "$pipewire_pid" "$wireplumber_pid" "$pulse_pid" "${app_pids[@]}" "$compositor_pid" > /out/initial-process-retirement.json
 wait "$compositor_pid"
-for pid in "$pulse_pid" "$wireplumber_pid" "$pipewire_pid"; do wait "$pid" || true; done
+for pid in "${app_pids[@]}" "$pulse_pid" "$wireplumber_pid" "$pipewire_pid"; do wait "$pid" || true; done
 until_ok 'the first shell kept its bus name' 15 shell_gone
 # Once their actual owners are gone, remove their private stale sockets.
 rm -rf "$XDG_RUNTIME_DIR"/sound-proof{,.lock} "$XDG_RUNTIME_DIR"/pipewire-0{,-manager}{,.lock} "$XDG_RUNTIME_DIR/pulse" "$TUNA_COMPOSITOR_STATE"
@@ -125,4 +135,5 @@ rm -rf "$XDG_RUNTIME_DIR"/sound-proof{,.lock} "$XDG_RUNTIME_DIR"/pipewire-0{,-ma
 start_audio restarted
 start_session restarted
 python3 /repo/scripts/lib/tuna-stock-sound-proof.py restarted > /out/journey-restarted.log 2>&1 || { cat /out/journey-restarted.log >&2; exit 1; }
-printf '%s\n' 'V-STOCK-SOUND-MIXER pass the unmodified GNOME 51 Settings Sound panel chooses the default output and input and sets the balance of null PipeWire devices, the shell slider follows, an untouched panel changes nothing, the choices and channel volumes survive a restart of the desktop and audio daemons, and a vanished output falls back in both' > /out/assertions.txt
+printf '%s\n' 'V-STOCK-SOUND-MIXER pass the unmodified GNOME 51 Settings Sound panel chooses the default output and input and sets the balance of null PipeWire devices, the shell slider follows, a playing application'\''s level on its Volume Levels page changes only that stream and neither a sink nor a second playing stream, an untouched panel changes nothing, the choices and channel volumes survive a restart of the desktop and audio daemons, and a vanished output falls back in both' \
+    'V-STOCK-SOUND-BALANCE pass real arrow keys on the quick-settings volume slider scale both channels of a null output whose balance was set in stock Settings, so its loudest channel follows the slider and the balance stays, no other device or default changes, and the level and balance survive a restart of the desktop and audio daemons' > /out/assertions.txt
