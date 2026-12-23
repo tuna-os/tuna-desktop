@@ -48,6 +48,9 @@ and plans under `.spektacular/` are historical records, not current state
 - [architecture.md](architecture.md) — process and authority boundaries
   between compositor, shell host and extensions. Read before a structural
   change.
+- [shell-architecture.md](shell-architecture.md) — inside `tuna-shell-gtk`:
+  start-up, main loop, every surface, the module map and where it depends on
+  GTK. Read before adding a surface or moving shell code.
 - [../CONTRIBUTING.md](../CONTRIBUTING.md) — how to contribute, the test
   rule for features, and DCO sign-off.
 
