@@ -38,9 +38,12 @@
 //! fs-read = ["~/.config/syncthing"]
 //! fs-write = []
 //! net-connect = ["127.0.0.1:8384"]
+//! dbus-talk = ["org.freedesktop.UPower"]
 //! ```
 //!
-//! `dbus-talk` is not accepted yet.
+//! `dbus-talk` filters the session and system buses down to the names it
+//! lists; an empty list allows none. Leaving the key out leaves the buses
+//! unfiltered.
 //!
 //! Screenshots describe the extension in a listing, as an app's do in a
 //! software store. The first is the primary one. `file` is relative to
@@ -147,6 +150,11 @@ pub struct SandboxSpec {
     /// documents intent.
     #[serde(default)]
     pub net_connect: Vec<String>,
+    /// The bus names it may talk to, on the session and system buses
+    /// ([`crate::bus_proxy`]). `None` leaves the buses unfiltered; an
+    /// empty list allows no name.
+    #[serde(default)]
+    pub dbus_talk: Option<Vec<String>>,
 }
 
 impl SandboxSpec {
@@ -164,10 +172,12 @@ impl SandboxSpec {
     }
 
     fn validate(&self) -> Result<(), String> {
+        let dbus_talk = self.dbus_talk.as_deref().unwrap_or_default();
         for (key, list) in [
-            ("fs-read", &self.fs_read),
+            ("fs-read", self.fs_read.as_slice()),
             ("fs-write", &self.fs_write),
             ("net-connect", &self.net_connect),
+            ("dbus-talk", dbus_talk),
         ] {
             if list.len() > MAX_SANDBOX_ENTRIES {
                 return Err(format!(
@@ -198,8 +208,36 @@ impl SandboxSpec {
                 return Err(format!("sandbox net-connect `{entry}` is not host:port"));
             }
         }
+        for name in dbus_talk {
+            if !valid_bus_name(name) {
+                return Err(format!(
+                    "sandbox dbus-talk `{name}` is not a well-known bus name"
+                ));
+            }
+            if DBUS_TALK_REFUSED.contains(&name.as_str()) {
+                return Err(format!(
+                    "sandbox dbus-talk `{name}` can start unconfined programs"
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+/// Services that start programs outside the sandbox for any caller.
+const DBUS_TALK_REFUSED: &[&str] = &["org.freedesktop.systemd1", "org.freedesktop.Flatpak"];
+
+/// Whether `name` is a well-known D-Bus name: no unique name (`:1.5`)
+/// and no wildcard.
+fn valid_bus_name(name: &str) -> bool {
+    name.len() <= 255
+        && name.contains('.')
+        && name.split('.').all(|element| {
+            element.starts_with(|c: char| !c.is_ascii_digit())
+                && element
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
 }
 
 /// Split `host:port` (`[::1]:80` for IPv6); the port is 1-65535.
@@ -555,13 +593,45 @@ process = "tailscale"
             .unwrap()
             .sandbox
             .is_some_and(|s| s.is_empty()));
+        // Undeclared leaves the buses alone; an empty list allows no name.
+        let talk = |line: &str| {
+            Manifest::parse(&format!("{base}[sandbox]\n{line}\n"), &p, true)
+                .map(|m| m.sandbox.unwrap().dbus_talk)
+        };
+        assert_eq!(talk("").unwrap(), None);
+        assert_eq!(talk("dbus-talk = []").unwrap(), Some(Vec::new()));
+        assert_eq!(
+            talk("dbus-talk = [\"org.freedesktop.UPower\", \"ca.desrt.dconf\", \"a-b._c9\"]")
+                .unwrap(),
+            Some(vec![
+                "org.freedesktop.UPower".to_owned(),
+                "ca.desrt.dconf".to_owned(),
+                "a-b._c9".to_owned()
+            ])
+        );
+        let entries = |n: usize| format!("dbus-talk = [{}]", "\"a.b\", ".repeat(n));
+        assert!(talk(&entries(MAX_SANDBOX_ENTRIES)).is_ok());
+        assert!(talk(&entries(MAX_SANDBOX_ENTRIES + 1)).is_err());
+        let long = |n: usize| format!("dbus-talk = [\"a.{}\"]", "b".repeat(n - 2));
+        assert!(talk(&long(255)).is_ok());
+        assert!(talk(&long(256)).is_err());
         for bad in [
             "fs-read = [\"relative\"]",
             "fs-read = [\"/a/../b\"]",
             "fs-write = [\"/\"]",
             "net-connect = [\"host\"]",
             "net-connect = [\"h:0\"]",
-            "dbus-talk = [\"org.freedesktop.UPower\"]",
+            "dbus-talk = [\"\"]",
+            "dbus-talk = [\"UPower\"]",
+            "dbus-talk = [\"org..UPower\"]",
+            "dbus-talk = [\"org.freedesktop.UPower.\"]",
+            "dbus-talk = [\"org.freedesktop.*\"]",
+            "dbus-talk = [\"org.1password\"]",
+            "dbus-talk = [\":1.5\"]",
+            "dbus-talk = [\"org.a.B=c\"]",
+            "dbus-talk = [\"org.freedesktop.systemd1\"]",
+            "dbus-talk = [\"org.freedesktop.Flatpak\"]",
+            "dbus-talk = \"org.freedesktop.UPower\"",
             "typo = []",
         ] {
             assert!(

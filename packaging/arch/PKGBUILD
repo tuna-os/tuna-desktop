@@ -62,6 +62,7 @@ optdepends=(
     'orca: GNOME Screen Reader activation and speech'
     'gnome-keyring: user network secret storage'
     'xdg-desktop-portal-gnome: screenshots and screen sharing for apps'
+    'xdg-dbus-proxy: extensions that declare dbus-talk (they do not start without it)'
     'xorg-xwayland: X11 application support (tuna-x11-frames draws their title bars)'
     'ibus: input methods (tuna-ibus-bridge, as GNOME uses IBus)'
     'gst-plugin-pipewire: screen recording from the screenshot UI'

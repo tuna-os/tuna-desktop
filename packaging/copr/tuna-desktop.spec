@@ -1,8 +1,11 @@
-# Fedora COPR spec for Tuna Desktop (#1365). Build from a release tag:
-#   git archive --prefix=tuna-desktop-1.0.0-beta.3/ -o ~/rpmbuild/SOURCES/tuna-desktop-1.0.0-beta.3.tar.gz HEAD
-#   rpmbuild -ba packaging/copr/tuna-desktop.spec --define 'tuna_semver 1.0.0-beta.3'
-# Needs the GNOME 51 libraries (Fedora 45 updates). The version is stamped
-# from the tag like packaging/arch/PKGBUILD, so every `--version` matches.
+# Fedora COPR spec for Tuna Desktop (#1365). On a release tag, build the
+# source RPM as COPR does, then rebuild it:
+#   make -f .copr/Makefile srpm outdir="$PWD/srpm"
+#   sudo dnf builddep srpm/*.src.rpm && rpmbuild --rebuild srpm/*.src.rpm
+# Needs the GNOME 51 libraries (Fedora 45 updates). scripts/tuna-copr-srpm
+# replaces the semver line below with the tag's version in the source RPM's
+# copy, so every `--version` matches; a define would not reach the rebuild.
+# The fallback version is only for building this file directly.
 %global semver %{?tuna_semver}%{!?tuna_semver:1.0.0-beta.3}
 %global rpmver %(echo %{semver} | sed 's/-/~/')
 %global debug_package %{nil}
@@ -61,6 +64,9 @@ Recommends:     geoclue2
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xdg-desktop-portal-gnome
 Recommends:     gnome-keyring
+# The D-Bus filter of extensions that declare dbus-talk; without it they
+# do not start.
+Recommends:     xdg-dbus-proxy
 Suggests:       orca
 # pw-record for the opt-in Dictation input source (#1915).
 Suggests:       pipewire-utils

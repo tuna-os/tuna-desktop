@@ -93,7 +93,9 @@
 #   --app-menu-only runs panel readiness, G-APP-MENU, G-DASH-PIN-DND,
 #   G-FAVORITES-LIVE, G-FAVORITES-IMPORT (the app-icon menu, dash
 #   drag-to-pin, live favorite-apps and the one-time import of the old
-#   favorites.json, #1182, #1183) and G-SHELL-STABLE only.
+#   favorites.json, #1182, #1183), G-SCROLL-NEW-WINDOW (Super+Return
+#   opens a window of the focused app in scroll mode only, #2019) and
+#   G-SHELL-STABLE only.
 #   --smoke-only runs the merge queue's core desktop path only: panel
 #   readiness, G-PANEL, three app windows (G-WINDOWS), the overview
 #   (G-OV-OPEN, G-OV-PICK), locking over the open date menu and quick
@@ -120,7 +122,8 @@
 #   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
 #   and G-SHELL-STABLE only.
 #   --blur-apps-only runs panel readiness, Blur my Shell's applications
-#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE, G-BLUR-STYLE;
+#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE,
+#   G-BLUR-APPS-REFRACTION, G-BLUR-STYLE;
 #   scripts/lib/tuna-blur-apps-proof.sh) and G-SHELL-STABLE only.
 #   --color-filter-only runs panel readiness, Tuna's colour-vision filter
 #   gates (G-COLOR-FILTER-OFF, G-COLOR-FILTER-MENU, G-COLOR-FILTER-PIXELS,
@@ -454,7 +457,9 @@
 #                  60 s warns, the deadline reaches the non-authenticating
 #                  hard-lock state, losing timerd or a failed call keeps it,
 #                  and an extension, a policy edit with limits still on or
-#                  the retry after a failed call clears it (#1637)
+#                  the retry after a failed call clears it. Active time is
+#                  recorded with timerd only while limits are on, also with
+#                  the screen-time history off, and never in a loop (#1637)
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
 #                  10 min warning, reaching (Time for bed + grayscale),
 #                  leaving at 03:00 rollover, and earliest-wins with a
@@ -842,7 +847,8 @@
 #   G-EXTENSIONS the shell notices live manifest and executable changes,
 #                shows and removes an extension's Quick Settings toggle,
 #               restarting only the affected extension without resetting
-#               its crash budget. Its indicator reacts to a press and
+#               its crash budget. The toggle menu's switch row reports and
+#               its progress row follows in place. Its indicator reacts to a press and
 #               supersedes a tray item only while it runs. The dev CLI
 #               streams stderr across rebuilds and removes its extension
 #               on exit (docs/extensions.md).
@@ -861,12 +867,18 @@
 #   G-SCROLL         niri's scrollable tiling: gaps, view follows focus, mark
 #   G-SCROLL-SELECTION PaperWM's accent selection frames the focused
 #                    column 10px out, behind it; 'ring' and 'none' live
+#   G-SCROLL-SELECTION-STYLE selection-border-size and
+#                    selection-border-radius restyle the selection live
+#                    (#2027)
 #   G-SCROLL-FOCUS-RING focus-ring-width and focus-ring-active-color restyle
 #                    the 'ring' indicator live (#2027)
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
-#                    Super+Shift+T and the Scrolling toggle write it
+#                    Super+Shift+T and the Window Layout tile write it
+#   G-QS-WINDOW-LAYOUT the Window Layout tile's menu picks Mosaic, and
+#                    pressing the tile switches between Windowed and the
+#                    last other layout (#2016)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
@@ -876,6 +888,8 @@
 #                    open the overview (#1648)
 #   G-SCROLL-SWIPE-FINGERS strip-swipe-fingers gives the strip four-finger
 #                    sideways swipes, or none, live (#2028)
+#   G-SCROLL-SWIPE-TUNING strip-swipe-sensitivity scales a held swipe and
+#                    strip-swipe-friction its coast, live (#2028)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
@@ -1441,17 +1455,30 @@ px() {
         od -An -tu1 | tr -s ' ' | sed 's/^ //; s/ $//'
 }
 pass() { echo "$1 pass $2" >>"$ASSERTIONS"; echo "tuna-gtk-shell-proof: $1 pass: $2"; }
+# $1, at most 2000 characters of it, escaped as a GitHub annotation's message.
+annotation_escape() {
+    printf '%.2000s\n' "$1" | LC_ALL=C awk '
+        { gsub(/%/, "%25"); gsub(/\r/, "%0D"); printf "%s%s", (NR > 1 ? "%0A" : ""), $0 }'
+}
+# Name the failed gate where the job page and the checks API show it. The log
+# tail before it may end mid-line, hence the leading newline.
+annotation_error() {
+    [ "${GITHUB_ACTIONS:-}" = true ] || return 0
+    printf '\n::error title=%s::%s\n' \
+        "$(annotation_escape "$1" | sed 's/:/%3A/g; s/,/%2C/g')" "$(annotation_escape "$2")" >&2
+}
 fail() {
     echo "$1 fail $2" >>"$ASSERTIONS"
     echo "tuna-gtk-shell-proof: $1 FAIL: $2" >&2
     tail -30 "$LOG" >&2 || true
+    annotation_error "$1" "$2" || true
     exit 1
 }
 
 extension_broker_gate() {
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --lib --bin tuna-extension-broker --test broker -- --test-threads=1 ||
         fail G-EXTENSION-BROKER "the standalone broker's lifecycle, notification-link or resource-scope tests failed"
-    pass G-EXTENSION-BROKER "the standalone broker withholds revoked capabilities, restarts pre-Hello extensions, routes notifications and their actions, and asks for a resource-limited scope on every launch"
+    pass G-EXTENSION-BROKER "the standalone broker follows whole-set extension changes without disturbing the others, refuses a non-private socket directory, withholds revoked capabilities, restarts pre-Hello extensions, routes notifications and their actions, and asks for a resource-limited scope on every launch"
 }
 
 showing() {
@@ -1481,6 +1508,18 @@ cstate() {
     echo "tuna-gtk-shell-proof: compositor state was:" >&2
     cat "$CSTATE" >&2 2>/dev/null || true
     return 1
+}
+
+# Dump the shell's accessibility tree into $1 until the jq filter $2 holds;
+# give up after ${3:-10} s. Here and not in part 1: part 3 uses it too, and
+# --shard runs a part without the ones before it.
+a11y_until() {
+    a11y_end=$(($(date +%s) + ${3:-10}))
+    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$1" 20 >/dev/null &&
+        jq -e "$2" "$1" >/dev/null 2>&1; do
+        [ "$(date +%s)" -lt "$a11y_end" ] || return 1
+        sleep 0.1
+    done
 }
 
 # Select the rendered icon through actual accessibility bounds, including
@@ -4070,7 +4109,30 @@ EXT
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     ext_retry ext_qs_toggle_visible "Hello" ||
         ext_fail "the extension's Quick Settings toggle did not appear"
+    # Its menu's switch row toggles and reports, and the progress row
+    # follows on the same accessible objects while the menu stays open.
+    ext_dump --press "Hello Menu" || ext_fail "could not open the toggle's menu"
+    ext_menu_rows() {
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-menu-rows.py" tuna-shell-gtk "$@" >"$ARTIFACTS/ext-menu-rows.json"
+    }
+    ext_retry ext_menu_rows "Loudly=off" "Loudness=0.25" ||
+        ext_fail "the menu does not show its switch off and its progress at a quarter"
+    cp "$ARTIFACTS/ext-menu-rows.json" "$ARTIFACTS/ext-menu-rows-before.json"
+    ext_dump --press "Loudly" || ext_fail "could not press the switch row"
+    ext_retry ext_menu_rows "Loudly=on" "Loudness=1" ||
+        ext_fail "the switch row did not toggle and move the progress row"
+    cmp -s "$ARTIFACTS/ext-menu-rows-before.json" "$ARTIFACTS/ext-menu-rows.json" ||
+        ext_fail "the switch and progress rows were replaced, not updated in place"
+    ext_dump && jq -e 'any(.[]; .showing and .name == "Everyone hears")' "$ARTIFACTS/a11y-ext.json" >/dev/null ||
+        ext_fail "the switch row's subtitle did not follow"
+    scrot "$ARTIFACTS/03c-extension-menu-rows.png" >/dev/null
     xdotool key Escape
+    # The first Escape may only close the toggle's menu.
+    sleep 0.5
+    if ext_qs_toggle_visible "Hello"; then
+        xdotool key Escape
+    fi
+    ext_retry ext_qs_toggle_absent "Hello" || ext_fail "Escape did not close Quick Settings"
     ext_retry ext_shows hidden "Tuna Desktop Tray Probe" ||
         ext_fail "the superseded tray item stayed while the extension ran"
     ext_dump --press "Hello" || ext_fail "could not press the indicator"
@@ -4192,7 +4254,7 @@ EXT
             ext_fail "dev changed extension settings"
         EXT_DEV_EVIDENCE="; dev streamed raw stderr across a rebuild and removed its extension on exit"
     fi
-    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
+    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
 }
 
 # Shell crash recovery (#1900, docs/extensions.md "Shell crash recovery and

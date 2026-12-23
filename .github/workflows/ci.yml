@@ -476,8 +476,10 @@ jobs:
       # The agent-driven session's targets, geometry and MCP server; the
       # desktop-proofs job drives a live one.
       - run: python3 scripts/tests/test_tuna_agent.py
-      # `sh` scripts that only bash can parse stop a lane midway (dash is /bin/sh here).
+      # `dash -n` on every `sh` script and every file one sources: one that only
+      # bash can parse stops a lane midway (dash is /bin/sh here).
       - run: python3 scripts/tests/test_sh_syntax.py
+      - run: python3 scripts/tests/test_proof_shard_helpers.py
       # gtk-shell lints each of these just before its proof, which merges do not wait for.
       - run: shellcheck -x scripts/tuna-lock-auth-proof scripts/tuna-magnifier-proof scripts/tuna-osk-proof scripts/tuna-greeter-proof
       # The locked wayland-protocols XML stager's integrity checks (#1744).
@@ -536,6 +538,7 @@ jobs:
       # package database (#1498); the pacman controls skip without root.
       - run: python3 scripts/tests/test_geoclue_agent_policy.py
       - run: python3 scripts/tests/test_vm_unlock_wake.py
+      - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_colour_registry_retry.py
@@ -591,6 +594,7 @@ jobs:
       - run: python3 scripts/lib/ci-select-lanes-tests.py
       - run: python3 scripts/lib/ci-select-workflows-tests.py
       - run: python3 scripts/lib/tuna-aur-recipe-tests.py
+      - run: python3 scripts/lib/tuna-copr-srpm-tests.py
       - run: python3 scripts/lib/tuna-orca-speech-tests.py
       - run: python3 scripts/lib/marlin-kernel-tests.py
       - run: python3 scripts/lib/gnome-drained-tests.py
@@ -1564,6 +1568,7 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_zero_lets_the_window_choose -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows scroll_view_offset_is_restored_per_workspace -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_insert_hint >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_touch_mod_drag >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_struts >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_never_focuses_in_click_mode -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_at_zero_focuses_only_whole_columns -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
@@ -1581,6 +1586,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-INSERT-HINT pass A strip move shows niri'\''s 300px insert hint, unless it is off' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-TOUCH-VIEW pass A horizontal touchscreen Mod+drag scrolls the strip view and a vertical one moves the window' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-ANIMATIONS pass Scroll-mode animation settings time workspace switches, view and window motion under Reduced Motion' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1637,6 +1643,34 @@ jobs:
         with:
           name: mosaic-outputs
           path: ${{ runner.temp }}/mosaic-outputs/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # The cloud drive contract (#1977, ADR 0017): org.tuna.CloudDrive1 on a
+      # private dbus-daemon, over a mock remote. No real engine exists yet.
+      - name: Verify the cloud drive D-Bus contract
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test contract -- --exact \
+            a_placeholder_is_online_only_over_the_bus \
+            pin_keeps_content_offline_and_free_up_space_drops_it_over_the_bus \
+            a_two_sided_change_keeps_both_files_and_signals_over_the_bus \
+            an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
+            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            cat "$RUNNER_TEMP/clouddrive/test.log"
+            printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-CONFLICT pass A two-sided change keeps both files and signals the conflict' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/test.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: clouddrive
+          path: ${{ runner.temp }}/clouddrive/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify scroll-mode client drag-and-drop
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
@@ -1837,9 +1871,11 @@ jobs:
       # gettext (msgfmt) and locales (localedef's sources) for the greeter
       # proof's G-GREETER-I18N catalog and de_DE.UTF-8 locale; bubblewrap
       # and flatpak (whose AppArmor profile may create user namespaces) for
-      # the sandboxed app of G-GTK-NOTIFY-PORTAL.
+      # the sandboxed app of G-GTK-NOTIFY-PORTAL. dbus-daemon and
+      # xdg-dbus-proxy (with libglib2.0-bin's gdbus) for the extension
+      # sandbox's dbus-talk step.
       - &gtk-shell-apt
-        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak fonts-noto-cjk ibus-libpinyin gettext locales
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak dbus-daemon xdg-dbus-proxy fonts-noto-cjk ibus-libpinyin gettext locales
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with: *ci-tool-checkout
@@ -2079,6 +2115,12 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk extensions::tests::headless_host -- --include-ignored --test-threads=1 --nocapture
+      # Extension sandbox (#1903): an extension that declares `dbus-talk`
+      # reaches only the names it lists, through a real xdg-dbus-proxy on
+      # a private bus, and the proxy ends with it.
+      - name: Prove dbus-talk reaches only declared services
+        if: matrix.shard == 1
+        run: TUNA_REQUIRE_DBUS_PROXY=1 cargo test --locked -p tuna-extension --test dbus_proxy -- --test-threads=1 --nocapture
       # Shell text sizes (#1481): every surface's computed font against
       # GNOME Shell 51's em sizes, at the default font and at a larger
       # font with a 1.25 text scale, on real GTK widgets.
@@ -3205,17 +3247,35 @@ jobs:
             colour_out="$GITHUB_WORKSPACE/native-colour-overlay"
           fi
           su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' RUSTUP_TOOLCHAIN=stable TUNA_LOCAL_SRC='$GITHUB_WORKSPACE' TUNA_NATIVE_COLOUR_OUT='$colour_out' makepkg -f --noconfirm"
-      - run: |
+      - name: Install and smoke the Arch package
+        timeout-minutes: 10
+        run: |
           pkg=$(ls packaging/arch/tuna-desktop-[0-9]*.pkg.tar.zst)
           namcap "$pkg" || true
           pacman -U --noconfirm "$pkg"
           for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "$bin" --version; done
           test -f /usr/share/wayland-sessions/tuna.desktop
           # The first call starts the Accounts portal from its packaged
-          # activation file (#1548).
-          portal=$(dbus-run-session -- gdbus introspect --session --dest org.tunaos.portal.Accounts --object-path /org/tunaos/portal/Accounts)
+          # activation file (#1548). A process that activation leaves
+          # behind inherits these descriptors, and would hold a pipe or the
+          # step's output open until the job limit (#1881, #2140): write to
+          # files, bound the call, and stop any portal left behind.
+          portal_logs=$(mktemp -d)
+          portal_status=0
+          timeout --kill-after=5 60 dbus-run-session -- gdbus introspect --session --dest org.tunaos.portal.Accounts --object-path /org/tunaos/portal/Accounts \
+            </dev/null >"$portal_logs/stdout" 2>"$portal_logs/stderr" || portal_status=$?
+          pkill -x -f /usr/bin/tuna-portal-accounts || true
+          if [ "$portal_status" -ne 0 ]; then
+            echo "Accounts portal did not answer introspection within 60 s (exit status $portal_status; 124 or 137 is a timeout)" >&2
+            cat "$portal_logs/stdout" "$portal_logs/stderr" >&2
+            exit 1
+          fi
           for method in GetIdentity ResolveCollaborators SignIn; do
-            case "$portal" in *"$method("*) ;; *) echo "Accounts portal lacks $method" >&2; exit 1 ;; esac
+            if ! grep -qF "$method(" "$portal_logs/stdout"; then
+              echo "Accounts portal lacks $method" >&2
+              cat "$portal_logs/stdout" "$portal_logs/stderr" >&2
+              exit 1
+            fi
           done
           # The login screen ships inactive: its unit and the drop-in an
           # image copies over GDM's, never a file at GDM's own path.
@@ -3321,10 +3381,12 @@ jobs:
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   fedora-package:
-    # The Fedora COPR spec (#1365): build the RPM from a git-archive tarball
-    # on Fedora 45 (GNOME 51), install it with dnf and drive the installed
-    # package with the nested smoke proof. `dnf builddep` surfaces missing
-    # BuildRequires; nothing is skipped or forced.
+    # The Fedora COPR package (#1365), built as COPR builds a release tag, on
+    # Fedora 45 (GNOME 51): .copr/Makefile writes the source RPM, and
+    # rebuilding that with no define gives the RPM. Install it with dnf and
+    # drive the installed package with the nested smoke proof. `dnf builddep`
+    # surfaces missing BuildRequires; nothing is skipped or forced. It
+    # publishes nothing.
     runs-on: ubuntu-latest
     needs: [select-lanes]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'fedora-package') }}
@@ -3333,28 +3395,28 @@ jobs:
       image: quay.io/fedora/fedora:45 # zizmor: ignore[unpinned-images] lane tests the current Fedora 45 updates on purpose
       options: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
     steps:
-      - run: dnf -y install git rpm-build rpmdevtools dnf5-plugins tar gzip
+      # Not rpm-build: .copr/Makefile installs what COPR's chroot lacks.
+      - run: dnf -y install git make dnf5-plugins tar gzip
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Build the RPM from the spec
+      - name: Build the source RPM as COPR does, then the RPM from it
         shell: bash
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          spec=packaging/copr/tuna-desktop.spec
-          semver=$(sed -n 's/^%global semver .*:\(.*\)}$/\1/p' "$spec")
-          test -n "$semver"
+          # Not the spec's fallback version, so a lost stamp fails below.
+          semver=1.0.0-beta.999
           echo "SEMVER=$semver" >> "$GITHUB_ENV"
-          rpmdev-setuptree
-          git archive --prefix="tuna-desktop-$semver/" -o "$HOME/rpmbuild/SOURCES/tuna-desktop-$semver.tar.gz" HEAD
-          dnf -y builddep "$spec"
-          rpmbuild -ba "$spec"
-          mkdir -p fedora-rpms
+          make -f .copr/Makefile srpm outdir="$PWD/fedora-rpms" spec=packaging/copr/tuna-desktop.spec VERSION="$semver"
+          # The Makefile trusts the checkout only for itself; the proof reads it too.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          dnf -y builddep fedora-rpms/tuna-desktop-[0-9]*.src.rpm
+          rpmbuild --rebuild fedora-rpms/tuna-desktop-[0-9]*.src.rpm
           cp "$HOME"/rpmbuild/RPMS/*/tuna-desktop-[0-9]*.rpm fedora-rpms/
       - name: Install the RPM and check its version
         shell: bash
         run: |
-          dnf -y install fedora-rpms/tuna-desktop-[0-9]*.rpm
+          # The source RPM is in there too.
+          dnf -y install fedora-rpms/tuna-desktop-[0-9]*.x86_64.rpm
           for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
             test "$("/usr/bin/$bin" --version | awk '{print $NF}')" = "$SEMVER"
           done
@@ -4636,6 +4698,10 @@ jobs:
           path: ledger-in/mosaic-outputs
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: clouddrive
+          path: ledger-in/clouddrive
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: scroll-client-dnd
           path: ledger-in/scroll-client-dnd
       - uses: actions/download-artifact@v8.0.2
@@ -4726,6 +4792,7 @@ jobs:
             --assertions ledger-in/scroll-layout-settings/assertions.txt \
             --assertions ledger-in/corner-tiling/assertions.txt \
             --assertions ledger-in/mosaic-outputs/assertions.txt \
+            --assertions ledger-in/clouddrive/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \

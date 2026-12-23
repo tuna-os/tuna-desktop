@@ -1505,6 +1505,109 @@ fn app_launch_startup_sequences_reach_the_hub_outcome() {
     }
 }
 
+/// A 0.90 shell's blur commands reach the runtime without a refraction. The
+/// refracted ones are new in 0.91: a 0.90 peer gets `UnknownCommand`.
+#[test]
+fn a_0_90_shell_sets_blur_and_refraction_requires_minor91() {
+    use tuna_shell_control::{BlurEffects, BlurPart, BlurPartStyle, BlurRefraction};
+    let refracted = BlurEffects {
+        noise_milli: 100,
+        refraction: BlurRefraction {
+            strength_milli: 1000,
+            edge_size: 32,
+            tint_rgba_milli: [714, 714, 714, 100],
+        },
+        ..BlurEffects::NEUTRAL
+    };
+    let plain = BlurEffects {
+        refraction: BlurRefraction::NEUTRAL,
+        ..refracted
+    };
+    let style = |effects| BlurPartStyle {
+        part: BlurPart::Applications,
+        sigma: 15,
+        brightness_milli: 600,
+        effects,
+    };
+    for minor in [90, 91] {
+        let dir = private_tempdir();
+        let path = dir.path().join("control.sock");
+        let mut hub =
+            ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+        let mut model = StateModel::new();
+        let mut client = hub_client(&path);
+        client_write(
+            &mut client,
+            &Message::Hello {
+                version: ProtocolVersion::new(0, minor),
+            },
+        );
+        for _ in 0..3 {
+            hub.poll(&mut model);
+        }
+        while !matches!(client_read(&mut client), Message::Snapshot { .. }) {}
+
+        let mut send = |id, kind| {
+            client_write(&mut client, &Message::Command { id, kind });
+            let outcome = hub.poll(&mut model);
+            let reply = loop {
+                let reply = client_read(&mut client);
+                if matches!(reply, Message::CommandResult { .. } | Message::Error { .. }) {
+                    break reply;
+                }
+            };
+            (outcome.blur_effects, outcome.blur_part_styles, reply)
+        };
+        let applied = |id| Message::CommandResult {
+            id,
+            status: CommandStatus::Applied,
+        };
+        assert_eq!(
+            send(
+                1,
+                CommandKind::SetBlurEffects {
+                    effects: refracted.without_refraction(),
+                }
+            ),
+            (Some(plain), vec![], applied(1))
+        );
+        assert_eq!(
+            send(
+                2,
+                CommandKind::SetBlurPartStyle {
+                    style: style(refracted).without_refraction(),
+                }
+            ),
+            (None, vec![style(plain)], applied(2))
+        );
+        let effects = send(
+            3,
+            CommandKind::SetRefractedBlurEffects { effects: refracted },
+        );
+        let part = send(
+            4,
+            CommandKind::SetRefractedBlurPartStyle {
+                style: style(refracted),
+            },
+        );
+        if minor >= 91 {
+            assert_eq!(effects, (Some(refracted), vec![], applied(3)));
+            assert_eq!(part, (None, vec![style(refracted)], applied(4)));
+        } else {
+            for (effects, styles, reply) in [effects, part] {
+                assert_eq!((effects, styles), (None, vec![]));
+                assert!(matches!(
+                    reply,
+                    Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+}
+
 /// `BeginStartupSequence` is new in 0.53: a 0.52 peer gets
 /// `UnknownCommand`, a 0.53 peer's launch is applied.
 #[test]
