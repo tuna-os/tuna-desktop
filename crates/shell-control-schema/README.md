@@ -270,6 +270,16 @@ before decoding.
 - Hide from Screen Sharing (0.100): appends `WorkspacePolicy::capture_exclusion`,
   `WindowAction::ToggleCaptureExclusion` and `Message::WindowMenu`'s
   `capture_excluded`, `None` while the setting is off (peers >=100, #1725).
+- Lock-screen SSSD smart card (0.101): `AuthService::SssdSmartcard` and
+  `AuthEvent::SssdSmartcard { certificates }` (both appended, peers >=101)
+  offer SSSD's smart card on the conversation `WebLogin` begins;
+  `BeginVerification` of `SssdSmartcard` is refused. Each
+  `SmartcardCertificate { sequence, title, subtitle, pin_prompt, uses_keypad }`
+  has a sequence of its own, and `AnswerQuery` of `SssdSmartcard` names one:
+  with the PIN, or empty only when it `uses_keypad`. No certificate means no
+  card. One answer uses up every offer of the request. `sssd_smartcard_valid`
+  bounds the list (`MAX_AUTH_CHOICES`) and its texts. SSSD's token, module,
+  key id, label and mechanism id stay in the compositor (#366).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

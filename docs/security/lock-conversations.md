@@ -93,11 +93,11 @@ helper for it, and nothing in `share/pam.d` changes.
   result and backend, as fingerprint has, and shares the winner and grant path.
 - **What is relayed.** An `auth-mechanisms` request of at most 64 KiB with an
   `eidp` mechanism that has a link prompt and an http or https URI, and its
-  `passkey` mechanism (below). SSSD's smart card and password mechanisms are
-  not offered here. The parser is the greeter's
-  (`crates/gdm/src/sssd.rs`).
+  `passkey` and `smartcard` mechanisms (below). SSSD's password mechanism is
+  not relayed: the lock's password runs on `gdm-password`. The parser and the
+  replies are the greeter's (`crates/gdm/src/sssd.rs`).
 - **Unavailable is quiet.** A missing service, a plain PAM prompt, malformed
-  JSON or neither mechanism ends the begin as `Unavailable`. GDM's `Cancel` stops every
+  JSON or none of the three mechanisms ends the begin as `Unavailable`. GDM's `Cancel` stops every
   conversation of the channel, so the backend does not call it: it stops reading
   the service, and does not begin it again on that channel until a `Reset`.
   Only a cancel of the lock's own (`CancelVerification`, a new lock epoch, a
@@ -128,7 +128,9 @@ the one web login begins; there is no second begin, Slot or backend, and
 web login, a passkey or both, as `authServicesSSSDSwitchable.js` reads it.
 
 - **One request, one answer.** Both offers carry the same sequence, and an
-  answer to one uses up both. The runtime takes a PIN only for the live
+  answer to one uses up every offer of the request. The runtime tells the
+  backend which mechanism was answered (`pam_conversation::Offered`); neither
+  infers it from the answer's text. The runtime takes a PIN only for the live
   connection, epoch and sequence, only when SSSD said the key is connected, and
   never an empty one; the backend checks the last two again.
 - **The PIN.** It goes back once as `{"pin", "kerberos", "cryptoChallenge"}`
@@ -146,6 +148,42 @@ web login, a passkey or both, as `authServicesSSSDSwitchable.js` reads it.
 - **The touch.** After the PIN the prompt shows SSSD's touch instruction and
   waits. Back then starts verification over. Only `VerificationComplete` for the
   service unlocks; a failure shows GDM's generic message and stays locked.
+
+### SSSD's smart card
+
+SSSD's `smartcard` mechanism comes with the same request and runs on the same
+conversation: no second begin, Slot or backend, and `BeginVerification` of
+`AuthService::SssdSmartcard` is refused. It is not GDM's own `gdm-smartcard`
+(`AuthService::Smartcard`), which works as before without the offer.
+
+- **The setting.** With `enable-smartcard-authentication` off the compositor
+  drops the mechanism from the request itself; the shell is not asked. The
+  request is declined only when no web login or passkey is left either.
+- **What stays.** Each certificate goes to the shell as a title, a subtitle, its
+  PIN prompt and whether its reader has a keypad, under a wire sequence of its
+  own that no later offer of the conversation uses again. SSSD's token name,
+  module name, key id, label and mechanism id stay in the compositor: not on
+  the wire, in `Debug`, in a trace or in a log. As on the login screen, the
+  title is the subject's common name, or the label when it has none. A request
+  with more than 64 certificates, or one without a PIN prompt, does not offer
+  the smart card.
+- **The PIN.** It goes back once as `{"pin", "tokenName", "moduleName",
+  "keyId", "label"}` of the certificate the answer named. An empty PIN is
+  accepted only for a certificate whose reader takes it (`usesKeypad`), and a
+  typed one only for the others; the runtime and the backend each check. Only
+  `VerificationComplete` unlocks.
+- **One smart card in Login Options.** While it is offered, SSSD's takes the
+  place of GDM's own, unless that one is in use: then nothing switches and
+  nothing restarts. It never takes the prompt by itself, and going to it or
+  back from it empties the entry.
+- **A keypad answers once.** Its instruction shows alone and the empty PIN goes
+  out at once. Back returns to the password, and so does a prompt that starts
+  over after a failure, a refused password or a suspend when it was the only
+  certificate: the reader is asked again only when the user chooses the smart
+  card, or puts one in while it is chosen.
+- **A card in or out** starts verification over while this mechanism is chosen,
+  except an insertion while its PIN is checked. Only offered, it leaves the
+  password alone, and choosing it then asks SSSD anew.
 
 A JSON request on any other service has no handler: that conversation is
 cancelled and fails, locked.
@@ -237,6 +275,15 @@ when the request has none. `passkey_valid` bounds each text to 4096 bytes and
 wants the one shown first (the PIN's prompt, or the instruction to insert the
 key) not empty; decoding refuses anything else. A shell older than 0.98 is sent
 nothing of it and still gets web login.
+
+Protocol 0.101 appends the service `SssdSmartcard` and the step `SssdSmartcard {
+certificates }`, each a `SmartcardCertificate { sequence, title, subtitle,
+pin_prompt, uses_keypad }`, on web login's request and before its `Passkey`.
+`AnswerQuery` of `SssdSmartcard` names one certificate's sequence and carries
+the PIN, or nothing when it `uses_keypad`. `sssd_smartcard_valid` bounds it to
+64 certificates, 1024 bytes for a title or subtitle and 4096 for a prompt, which
+is not empty, with no sequence twice; decoding refuses anything else. A shell
+older than 0.101 is sent nothing of it and still gets the others.
 
 ## Password conversation
 
@@ -496,8 +543,25 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   `scripts/tuna-lock-auth-proof` G-LOCK-AUTH-PASSKEY (emulated GDM, SSSD and
   key, ADR 0008): the instruction without the key, Back, the PIN sent once, the
   touch instruction still locked, the touch unlocks.
+- SSSD's smart card: `crates/compositor/tests/gdm_reauth.rs`
+  `an_sssd_smart_card_unlocks_only_with_the_right_pin`,
+  `a_cancelled_empty_stale_or_wrong_certificate_answer_stays_locked`,
+  `a_smart_card_shares_one_request_and_one_answer_with_the_others` and
+  `the_smart_card_setting_drops_only_the_smart_card`; the runtime's own check
+  `an_answer_is_only_for_the_mechanism_and_certificate_it_names`;
+  `sssd_smartcard_requires_minor101_and_is_never_begun` in `control.rs`; the
+  prompt's tests in `crates/auth-prompt/src/lib.rs`, among them
+  `a_smart_card_pin_and_the_typed_password_never_mix` and
+  `a_keypad_answers_once_and_does_not_loop`; on real GTK widgets
+  `actual_gtk_sssd_smart_card_lists_its_certificates_and_asks_the_pin`; and
+  `scripts/tuna-lock-auth-proof` G-LOCK-AUTH-SSSD-SMARTCARD (emulated GDM, SSSD
+  and card, ADR 0008): one Smartcard in Login Options, the list, Back, a wrong
+  PIN stays locked, the second certificate's PIN unlocks. A keypad, a card put
+  in or pulled and the setting off are not driven there.
 
 Not covered: real readers and the installed `pam_fprintd`, real smart cards,
 sssd and PIN pads, a choice list from a real GDM, web login through a real
 GDM, sssd or identity provider, a passkey through a real GDM and sssd or with a
-real FIDO2 key, SSSD's smart card and password mechanisms on the lock, and installed PAM stacks on the published image.
+real FIDO2 key, SSSD's smart card through a real GDM and sssd or with a real
+card or keypad, SSSD's password mechanism (not relayed on the lock), and
+installed PAM stacks on the published image.
