@@ -50,8 +50,8 @@ pub use layer_namespaces::{
     MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE,
     OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
     POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE,
-    SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE,
-    WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    STRIP_MINIMAP_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
+    SWITCHER_THUMBNAILS_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
 /// Panel height in pixels (compositor ↔ shell contract).
@@ -421,9 +421,13 @@ impl ProtocolVersion {
     /// `0.98` appends `AuthService::Passkey` and `AuthEvent::Passkey`: SSSD's
     /// passkey on the lock screen through GDM, on web login's conversation
     /// (#366). Positional postcard peers must ship together.
+    /// `0.99` appends compositor-to-shell `StripMinimap`: the columns and
+    /// windows of the active workspace's strip while Super is held in a
+    /// strip navigation (#2010). Positional postcard peers must ship
+    /// together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 98,
+        minor: 99,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -2370,6 +2374,13 @@ pub enum Message {
     /// One read before the result of a later `SetInputSource` is overtaken
     /// by that command.
     InputSourceChanged { index: u32 },
+    /// Since 0.99: the active workspace's strip while a strip navigation is
+    /// under way with Super held (#2010, PaperWM's minimap), `None`
+    /// otherwise: also for fewer than two columns, in the overview, while
+    /// the session is locked and for a strip over the bounds of
+    /// [`StripMinimap`]. Sent on change and in each handshake while set,
+    /// only to peers advertising minor >= 99.
+    StripMinimap { map: Option<StripMinimap> },
 }
 
 /// [`StripView`] positions are fractions of the strip times this.
@@ -2398,6 +2409,51 @@ impl StripView {
             && self.focused.is_none_or(|focused| focused < self.columns)
             && self.start < self.end
             && self.end <= STRIP_VIEW_SCALE
+    }
+}
+
+/// The most columns a [`StripMinimap`] carries.
+pub const MAX_STRIP_MINIMAP_COLUMNS: usize = 256;
+/// The most windows one [`StripMinimapColumn`] carries.
+pub const MAX_STRIP_MINIMAP_WINDOWS: usize = 64;
+
+/// A workspace's strip in small ([`Message::StripMinimap`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripMinimap {
+    /// The part in view, and the selected column as the focused one.
+    pub view: StripView,
+    /// Every column, from the left; `view.columns` of them, at most
+    /// [`MAX_STRIP_MINIMAP_COLUMNS`].
+    pub columns: Vec<StripMinimapColumn>,
+}
+
+/// One column of a [`StripMinimap`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripMinimapColumn {
+    /// The column's left edge, in [`STRIP_VIEW_SCALE`] parts of the strip.
+    pub start: u32,
+    /// Its right edge, past `start`.
+    pub end: u32,
+    /// Its windows from the top, or its tabs in order; at least one and at
+    /// most [`MAX_STRIP_MINIMAP_WINDOWS`].
+    pub windows: Vec<WindowId>,
+}
+
+impl StripMinimap {
+    /// Whether the view is valid, its columns are the ones listed, they run
+    /// left to right inside the strip, and none is empty or over a bound.
+    pub fn is_valid(&self) -> bool {
+        let mut edge = 0;
+        self.view.is_valid()
+            && self.columns.len() <= MAX_STRIP_MINIMAP_COLUMNS
+            && self.columns.len() == self.view.columns as usize
+            && self.columns.iter().all(|column| {
+                let ordered = edge <= column.start && column.start < column.end;
+                edge = column.end;
+                ordered
+                    && column.end <= STRIP_VIEW_SCALE
+                    && (1..=MAX_STRIP_MINIMAP_WINDOWS).contains(&column.windows.len())
+            })
     }
 }
 
@@ -3974,6 +4030,13 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             }
         }
         Message::InputSourceChanged { .. } => {}
+        Message::StripMinimap { map } => {
+            if map.as_ref().is_some_and(|map| !map.is_valid()) {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -4276,11 +4339,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_98() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 98));
-        // A 0.97 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 99).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_99() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 99));
+        // A 0.98 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 100).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -7328,6 +7391,105 @@ mod strip_view_wire_tests {
         ] {
             let frame = encode_frame(&Message::StripView { view: Some(view) });
             assert!(decode_frame(&frame).is_err(), "{view:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod strip_minimap_wire_tests {
+    use super::*;
+
+    fn column(start: u32, end: u32, windows: &[WindowId]) -> StripMinimapColumn {
+        StripMinimapColumn {
+            start,
+            end,
+            windows: windows.to_vec(),
+        }
+    }
+
+    /// Two columns, the second shared and selected.
+    fn map() -> StripMinimap {
+        StripMinimap {
+            view: StripView {
+                columns: 2,
+                focused: Some(1),
+                start: 100,
+                end: STRIP_VIEW_SCALE,
+            },
+            columns: vec![column(8, 500, &[7]), column(508, 992, &[9, 4])],
+        }
+    }
+
+    #[test]
+    fn strip_minimap_follows_input_source_changed_and_round_trips() {
+        let previous = encode_frame(&Message::InputSourceChanged { index: 0 })[4];
+        for (map, body) in [
+            (
+                Some(map()),
+                &[
+                    1, 2, 1, 1, 100, 0xe8, 0x07, 2, 8, 0xf4, 0x03, 1, 7, 0xfc, 0x03, 0xe0, 0x07, 2,
+                    9, 4,
+                ][..],
+            ),
+            (None, &[0]),
+        ] {
+            let message = Message::StripMinimap { map };
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], previous + 1);
+            assert_eq!(&frame[5..], body);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn strip_minimap_at_its_bounds_round_trips() {
+        let windows = vec![WindowId::MAX; MAX_STRIP_MINIMAP_WINDOWS];
+        let count = MAX_STRIP_MINIMAP_COLUMNS as u32;
+        let map = StripMinimap {
+            view: StripView {
+                columns: count,
+                ..map().view
+            },
+            columns: (0..count).map(|i| column(i, i + 1, &windows)).collect(),
+        };
+        let message = Message::StripMinimap { map: Some(map) };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn malformed_strip_minimaps_are_rejected() {
+        let with = |edit: fn(&mut StripMinimap)| {
+            let mut map = map();
+            edit(&mut map);
+            map
+        };
+        for (what, map) in [
+            ("an invalid view", with(|m| m.view.focused = Some(2))),
+            ("a column missing", with(|m| m.view.columns = 3)),
+            ("a column too many", with(|m| m.view.columns = 1)),
+            ("columns that overlap", with(|m| m.columns[1].start = 499)),
+            ("columns out of order", with(|m| m.columns.reverse())),
+            ("a column of no width", with(|m| m.columns[0].end = 8)),
+            (
+                "a column past the strip",
+                with(|m| m.columns[1].end = STRIP_VIEW_SCALE + 1),
+            ),
+            ("an empty column", with(|m| m.columns[0].windows.clear())),
+            (
+                "too many windows",
+                with(|m| m.columns[0].windows = vec![1; MAX_STRIP_MINIMAP_WINDOWS + 1]),
+            ),
+            (
+                "too many columns",
+                with(|m| {
+                    let count = MAX_STRIP_MINIMAP_COLUMNS as u32 + 1;
+                    m.view.columns = count;
+                    m.columns = (0..count).map(|i| column(i, i + 1, &[1])).collect();
+                }),
+            ),
+        ] {
+            let frame = encode_frame(&Message::StripMinimap { map: Some(map) });
+            assert!(decode_frame(&frame).is_err(), "{what}");
         }
     }
 }

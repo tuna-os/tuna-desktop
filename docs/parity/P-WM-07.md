@@ -35,6 +35,19 @@
 - cargo:focus_strip_column_follows_set_input_source_and_round_trips
 - cargo:strip_column_steps_are_not_sent_to_a_compositor_without_them
 - cargo:strip_column_step_is_dropped_when_it_finds_the_compositor_gone
+- proof:G-SCROLL-MINIMAP
+- cargo:strip_minimap_shows_only_during_a_strip_navigation
+- cargo:strip_minimap_lists_a_shared_columns_windows_from_two_columns_on
+- cargo:strip_minimap_columns_keep_their_widths_and_gaps
+- cargo:strip_minimap_keeps_a_sliver_of_a_column_apart_from_its_neighbours
+- cargo:strip_minimap_is_none_over_its_bounds
+- cargo:strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_99
+- cargo:strip_minimap_follows_input_source_changed_and_round_trips
+- cargo:malformed_strip_minimaps_are_rejected
+- cargo:strip_minimap_draws_columns_and_the_view_in_proportion
+- cargo:strip_minimap_scales_a_long_strip_to_the_monitor
+- cargo:strip_minimap_fits_every_icon_of_a_stacked_column
+- cargo:strip_minimap_name_differs_from_the_position_bars
 - proof:G-SCROLL-WS-NAME
 - cargo:workspace_name_shows_in_scroll_mode_only
 - cargo:workspace_name_follows_the_names_the_layout_and_the_switch
@@ -227,6 +240,7 @@ a Tuna Desktop extra with niri 26.04 as its reference (`docs/niri-parity.md`): 1
 the view glides to its target on niri's default view-movement spring (critically damped, stiffness 800, epsilon 0.0001; `crates/compositor/src/spring.rs`), settling in about 0.4 s, while clients are configured once at the target and only drawn positions animate, windows moving and changing height inside a column on the same spring;
 columns hold several windows: Super+Shift+[ / Super+Shift+] consume a lone window into the bottom of the neighboring column or expel a shared one into a new column on that side keeping the column's width, Super+I / Super+O take the next column's top window and send the bottom one out (niri's actions; niri binds them to Mod+[ / Mod+] / Mod+, / Mod+., which PaperWM's keys took in #1989; GNOME 51 binds none of these chords), Super+Up/Down move focus inside a shared column and Shift moves the window;
 while Super is held these focus keys only select (PaperWM's navigation): Super's release focuses the selected window and Escape goes back to the first;
+meanwhile a minimap under the top bar shows the strip's columns with their app icons, the selected column highlighted and the part in view framed (#2010; G-SCROLL-MINIMAP, which no cited run has passed yet);
 windows share the column height by weight, minimums are met and one resized window keeps a fixed height (niri `update_tile_sizes`), and column widths clamp to the clients' min/max sizes, re-sizing when a client changes them;
 pointer move (Super+drag, or a client title drag through xdg move) carries the window as a drawn actor and drops it at the boundary nearest the pointer (niri `insert_position`): a column edge makes a new column, a window's top or bottom edge inside the column under the pointer joins that column, shown by niri's 300px insert hint (`insert_hint_area`; P-WM-22);
 Escape, a VT switch, a shortcut-inhibitor lock and output, workspace or mode changes cancel back to the exact order and view;

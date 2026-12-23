@@ -259,6 +259,15 @@ before decoding.
   an answer to the passkey or to the web login of the same request uses up
   both. `passkey_valid` bounds its texts. SSSD's challenge, kerberos value and
   mechanism id stay in the compositor (#366).
+- Strip minimap (0.99): `Message::StripMinimap { map: Option<StripMinimap> }`
+  (compositor to shell, peers >=99) carries, while a strip navigation is under
+  way with Super held, the `StripView` with the selected column as the focused
+  one, and each column's range in `STRIP_VIEW_SCALE` parts of the strip with
+  its window ids. `StripMinimap::is_valid` bounds it
+  (`MAX_STRIP_MINIMAP_COLUMNS`, `MAX_STRIP_MINIMAP_WINDOWS` in a column);
+  decoding refuses anything else, and the compositor sends `None` for a strip
+  over the bounds. `None` also with fewer than two columns, in the overview
+  and while locked (#2010).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

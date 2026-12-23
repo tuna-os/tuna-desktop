@@ -215,6 +215,7 @@ mod shortcuts_overlay;
 mod sound_feedback;
 mod startup_animation;
 mod strip_focus_mode;
+mod strip_minimap;
 mod strip_position;
 mod strip_view;
 mod switcher;
@@ -341,6 +342,8 @@ struct Drained {
     /// Where scroll mode's view is in the strip, when it changed (wire
     /// 0.93): the top bar's position bar.
     strip_view: Option<Option<tuna_shell_control::StripView>>,
+    /// The strip in small, when it changed (wire 0.99).
+    strip_minimap: Option<Option<tuna_shell_control::StripMinimap>>,
     /// An overview window drag started or ended (wire 0.67).
     overview_window_drag: Option<bool>,
     /// Windows' attention flags `(window, demands_attention, urgent)`, in
@@ -535,6 +538,7 @@ fn drain(
             Handled::SeatTouchMode(touch_mode) => out.touch_mode = Some(touch_mode),
             Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
             Handled::StripView(view) => out.strip_view = Some(view),
+            Handled::StripMinimap(map) => out.strip_minimap = Some(map),
             Handled::DockPressure { output } => out.dock_pressures.push(output),
             Handled::ClipboardHistory { current, items } => out.clipboard = Some((current, items)),
             Handled::ClipboardRevealed { id, text } => out.clipboard_reveals.push((id, text)),
@@ -4665,6 +4669,8 @@ fn build(app: &adw::Application) {
 
     // GNOME's workspace switcher popup.
     let workspace_popup = ws_popup::WorkspacePopup::new(app.upcast_ref(), layout_mode::settings());
+    // Scroll mode's minimap while Super is held (#2010).
+    let strip_minimap_ui = strip_minimap::Minimap::new(app.upcast_ref(), apps.clone());
     // GNOME's Run a Command dialog (Alt+F2, #357 lockdown gate inside).
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref());
     // Tuna's Super+? keyboard shortcuts overlay.
@@ -5811,6 +5817,7 @@ fn build(app: &adw::Application) {
                     touch_mode,
                     window_near_panel,
                     strip_view,
+                    strip_minimap,
                     overview_window_drag,
                     window_attention: attention_updates,
                     dock_overlaps,
@@ -5843,6 +5850,11 @@ fn build(app: &adw::Application) {
                 if let Some(view) = strip_view {
                     strip_view_bar.set(view);
                 }
+                strip_minimap_ui.sync(
+                    strip_minimap,
+                    auth_generation,
+                    shell.control.as_ref().map(|c| c.model()),
+                );
                 // After the model: a swipe's release retimes the switch
                 // the model just reported.
                 if let Some((position, duration_us)) = workspace_progress {

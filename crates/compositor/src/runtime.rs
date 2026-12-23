@@ -3875,6 +3875,8 @@ impl Runtime {
             "strip_offset": self.manager.strip_offset(),
             // What the top bar's position bar is told (#2010).
             "strip_view_position": self.manager.strip_view_position(&self.state),
+            // And the minimap shown while Super is held (#2010).
+            "strip_minimap": self.manager.strip_minimap(&self.state),
             // Tabbed columns (`Super+W`): whether the focused column shows
             // tabs, and the windows hidden behind its active tab.
             "focused_column_tabbed": self.manager.focused_column_tabbed(),
@@ -7236,6 +7238,13 @@ impl Runtime {
         self.control.set_strip_view(view);
     }
 
+    /// The strip in small while Super is held in a strip navigation
+    /// (`StripMinimap`); `None` when locked or in the overview.
+    fn publish_strip_minimap(&mut self) {
+        self.control
+            .set_strip_minimap(self.manager.strip_minimap(&self.state));
+    }
+
     /// Which windows reach each GTK dash surface (`DockOverlap`), for
     /// Dash to Dock's intellihide; and when what layer surfaces reserve
     /// on the primary output changed (a fixed dock), maximized and tiled
@@ -8517,6 +8526,7 @@ impl Runtime {
         self.publish_overview_previews();
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
         self.publish_strip_view();
+        self.publish_strip_minimap();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_dock_overlap();

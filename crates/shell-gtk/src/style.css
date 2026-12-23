@@ -2329,6 +2329,31 @@ window.tuna-workspace-popup .workspace-switcher.vertical {
   padding: 18px 12px;
 }
 
+/* Scroll mode's minimap (#2010, PaperWM's): the strip's columns in an OSD
+   pill, the selected one in the accent colour, and a frame around the part
+   in view. src/strip_minimap.rs counts the pill's padding and border. */
+window.tuna-strip-minimap {
+  background: none;
+}
+window.tuna-strip-minimap .strip-minimap {
+  background-color: #2e2e33;
+  border: 1px solid rgba(255, 255, 255, 0.02);
+  border-radius: 24px;
+  padding: 12px;
+}
+window.tuna-strip-minimap .strip-minimap-column {
+  background-color: rgba(255, 255, 255, 0.15);
+  border-radius: 6px;
+  color: #ffffff;
+}
+window.tuna-strip-minimap .strip-minimap-column.selected {
+  background-color: @accent_bg_color;
+}
+window.tuna-strip-minimap .strip-minimap-view {
+  border: 2px solid rgba(255, 255, 255, 0.8);
+  border-radius: 10px;
+}
+
 /* GNOME 51's app folder dialog: the overview dimmed to 20% under a
    720px #38383b dialog with 64px corners and a 1px light edge, the name
    in 26.7px extra bold, the rename button a 40px circle, and the apps
