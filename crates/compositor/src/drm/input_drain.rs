@@ -10,13 +10,16 @@
 //! [`Draining`] source carries a ping that drains the queue on the next
 //! loop dispatch: once when it is created, and whenever the backend pings
 //! it after a session resume. The drain dispatches the shared libinput
-//! context itself and hands each event, converted exactly as Smithay's
-//! readiness path converts it, to the same loop callback.
+//! context itself and hands each event to the same loop callback. Both
+//! paths go through one [`Converter`], so libinput's events leave here as
+//! [`SourceEvent`]s.
 use calloop::ping::{make_ping, Ping, PingSource};
 use calloop::{EventSource, Poll, PostAction, Readiness, Token, TokenFactory};
 use smithay::backend::input::InputEvent;
 use smithay::backend::libinput::{LibinputInputBackend, PointerScrollAxis};
 use smithay::reexports::input::{self as libinput, event, Libinput};
+
+use super::input_event::{Converter, SourceEvent};
 
 /// An event source whose queued events can be taken without fd readiness.
 pub trait Drain: EventSource {
@@ -31,6 +34,7 @@ pub trait Drain: EventSource {
 pub struct LibinputSource {
     backend: LibinputInputBackend,
     context: Libinput,
+    converter: Converter,
 }
 
 impl LibinputSource {
@@ -38,12 +42,13 @@ impl LibinputSource {
         Self {
             backend: LibinputInputBackend::new(context.clone()),
             context,
+            converter: Converter::default(),
         }
     }
 }
 
 impl EventSource for LibinputSource {
-    type Event = InputEvent<LibinputInputBackend>;
+    type Event = SourceEvent;
     type Metadata = ();
     type Ret = ();
     type Error = std::io::Error;
@@ -52,12 +57,16 @@ impl EventSource for LibinputSource {
         &mut self,
         readiness: Readiness,
         token: Token,
-        callback: F,
+        mut callback: F,
     ) -> std::io::Result<PostAction>
     where
         F: FnMut(Self::Event, &mut ()),
     {
-        self.backend.process_events(readiness, token, callback)
+        let converter = &mut self.converter;
+        self.backend
+            .process_events(readiness, token, |event, &mut ()| {
+                converter.emit(event, |event| callback(event, &mut ()));
+            })
     }
 
     fn register(&mut self, poll: &mut Poll, factory: &mut TokenFactory) -> calloop::Result<()> {
@@ -76,12 +85,12 @@ impl EventSource for LibinputSource {
 impl Drain for LibinputSource {
     fn drain<F>(&mut self, mut callback: F) -> std::io::Result<()>
     where
-        F: FnMut(InputEvent<LibinputInputBackend>, &mut ()),
+        F: FnMut(SourceEvent, &mut ()),
     {
         self.context.dispatch()?;
         for event in &mut self.context {
             if let Some(event) = smithay_event(event) {
-                callback(event, &mut ());
+                self.converter.emit(event, |event| callback(event, &mut ()));
             }
         }
         Ok(())
@@ -91,7 +100,7 @@ impl Drain for LibinputSource {
 /// A libinput event as Smithay 0.7's `LibinputInputBackend::process_events`
 /// hands it over (`third-party/smithay/src/backend/libinput/mod.rs`), or
 /// `None` where Smithay drops it. Kept in step with that match so drained
-/// events reach the loop callback exactly as readiness-dispatched ones do.
+/// events reach the converter exactly as readiness-dispatched ones do.
 fn smithay_event(event: libinput::Event) -> Option<InputEvent<LibinputInputBackend>> {
     use event::gesture::{GestureHoldEvent, GesturePinchEvent, GestureSwipeEvent};
     use event::{

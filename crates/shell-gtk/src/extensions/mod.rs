@@ -156,6 +156,8 @@ struct Conn {
     /// What containment the process launched with; the Extensions window
     /// will list it. Until then it is named in fault logs.
     sandbox: tuna_extension::sandbox::Status,
+    /// Its D-Bus filter; it must live as long as the process.
+    proxy: Option<tuna_extension::bus_proxy::BusProxy>,
     out: mpsc::SyncSender<Vec<u8>>,
     drawn: BTreeMap<String, Drawn>,
     /// Its system indicators, GNOME's one `SystemIndicator` per
@@ -785,6 +787,7 @@ impl Host {
                 session: Session::new(manifest, &revoked, Instant::now()),
                 child: Some(launched.child),
                 sandbox: launched.sandbox,
+                proxy: launched.proxy,
                 out: out_tx,
                 drawn: BTreeMap::new(),
                 status: None,
@@ -832,7 +835,10 @@ impl Host {
         let _ = conn.out.try_send(encode(&Event::Shutdown));
         drop(conn.out);
         if let Some(mut child) = conn.child.take() {
+            let proxy = conn.proxy.take();
             std::thread::spawn(move || {
+                // Its buses stay up until it has ended.
+                let _proxy = proxy;
                 // A grace period to exit on Shutdown, then SIGKILL.
                 for _ in 0..20 {
                     if matches!(child.try_wait(), Ok(Some(_))) {
@@ -1511,6 +1517,7 @@ impl Host {
                         "fs_read": sandbox.fs_read,
                         "fs_write": sandbox.fs_write,
                         "net_connect": sandbox.net_connect,
+                        "dbus_talk": sandbox.dbus_talk,
                     })),
                     "sandbox_status": sandbox_status,
                     // Who owns each decoratable anchor, for extensions
@@ -2187,6 +2194,7 @@ mod tests {
                 session,
                 child: None,
                 sandbox: tuna_extension::sandbox::Status::default(),
+                proxy: None,
                 out: tx,
                 drawn: BTreeMap::new(),
                 status: None,
@@ -2230,7 +2238,10 @@ mod tests {
         let plain_id = "org.tuna.extensions.PlainList";
         let sandboxed = sandbox_manifest(
             sandboxed_id,
-            Some("fs-read = [\"~/Documents\"]\nnet-connect = [\"127.0.0.1:8384\"]"),
+            Some(
+                "fs-read = [\"~/Documents\"]\nnet-connect = [\"127.0.0.1:8384\"]\n\
+                 dbus-talk = [\"org.freedesktop.UPower\"]",
+            ),
         );
         let stopped = sandbox_manifest(
             stopped_id,
@@ -2268,6 +2279,7 @@ mod tests {
             .sandbox = tuna_extension::sandbox::Status {
             filesystem: true,
             network: true,
+            dbus: tuna_extension::sandbox::Dbus::Filtered,
         };
 
         let listed: serde_json::Value =
@@ -2284,11 +2296,12 @@ mod tests {
                 "fs_read": ["~/Documents"],
                 "fs_write": [],
                 "net_connect": ["127.0.0.1:8384"],
+                "dbus_talk": ["org.freedesktop.UPower"],
             })
         );
         assert_eq!(
             sandboxed["sandbox_status"],
-            "filesystem confined, network denied"
+            "filesystem confined, network denied, D-Bus filtered"
         );
         let stopped = listed
             .as_array()
@@ -2302,6 +2315,7 @@ mod tests {
                 "fs_read": ["~/Documents"],
                 "fs_write": [],
                 "net_connect": ["127.0.0.1:8384"],
+                "dbus_talk": null,
             })
         );
         assert_eq!(stopped["sandbox_status"], "not sandboxed");
