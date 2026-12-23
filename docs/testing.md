@@ -1434,7 +1434,13 @@ compiled in when the host lacks it), a sideways swipe scrolls the
 workspaces under the fingers and a fast flick settles two or more on;
 four fingers are the shell's too; scrolling, and no swipe, reaches a GTK
 4 client; turning natural-scroll off reverses the gestures; and the
-swipe follows under reduced motion and with animations off.
+swipe follows under reduced motion and with animations off. At the end of
+the session it interrupts held swipes. Unplugging the clickpad under a
+vertical and then a sideways swipe held short of half way settles the
+overview and the workspaces back where they began, and the replugged
+clickpad opens and closes the overview again. Locking under a held swipe
+closes the overview, and the same fingers moving on and lifting start
+nothing.
 `D-TOUCHPAD-PINCH-HOLD` uses the same session: two resting fingers reach
 the GTK 4 client as a hold, and two- and three-finger pinches reach it
 with their finger count and a growing scale. The shell takes neither, as

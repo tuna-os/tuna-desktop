@@ -1135,7 +1135,7 @@ fn hub_carries_the_switch_monitor_state_and_choices() {
 }
 
 /// What the resize popup shows (#1946): broadcast when it changes, replayed
-/// to a newcomer only while it shows, never sent to a peer older than 0.102.
+/// to a newcomer only while it shows, never sent to a peer older than 0.103.
 #[test]
 fn hub_carries_the_resize_popup_and_replays_it() {
     let popup = tuna_shell_control::ResizePopup {
@@ -1178,7 +1178,7 @@ fn hub_carries_the_resize_popup_and_replays_it() {
     client_write(
         &mut old,
         &Message::Hello {
-            version: ProtocolVersion::new(CURRENT_VERSION.major, 101),
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 102),
         },
     );
     let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
@@ -1996,6 +1996,63 @@ fn hub_carries_strip_actions_and_layout_and_gates_lock_and_minor() {
         Message::Snapshot { locked: false, .. }
     ));
     assert_eq!(client_read(&mut client), shown);
+}
+
+/// The sandboxed windows' apps: sent on change, to a shell joining
+/// mid-state, none while locked, and never to a peer older than 0.102.
+#[test]
+fn window_sandboxes_are_sent_on_change_and_to_newcomers_from_minor_102() {
+    let rio = || std::collections::BTreeMap::from([(7, "com.rioterm.Rio".to_owned())]);
+    for minor in [101, 102] {
+        let dir = private_tempdir();
+        let path = dir.path().join("control.sock");
+        let mut hub =
+            ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+        let mut model = StateModel::new();
+        hub.set_window_sandboxes(rio());
+        let mut client = hub_client(&path);
+        client_write(
+            &mut client,
+            &Message::Hello {
+                version: ProtocolVersion::new(0, minor),
+            },
+        );
+        for _ in 0..3 {
+            hub.poll(&mut model);
+        }
+        hub.set_locked(true);
+        hub.poll(&mut model);
+        hub.set_locked(false);
+        hub.poll(&mut model);
+        hub.set_window_sandboxes(Default::default());
+        hub.poll(&mut model);
+        // Unchanged: nothing more is sent.
+        hub.poll(&mut model);
+        // The answer to a command marks the end of what was sent.
+        client_write(
+            &mut client,
+            &Message::Command {
+                id: 1,
+                kind: CommandKind::WakeUpScreen,
+            },
+        );
+        hub.poll(&mut model);
+        let mut lists = Vec::new();
+        loop {
+            match client_read(&mut client) {
+                Message::WindowSandboxes { windows } => lists.push(windows),
+                Message::CommandResult { .. } | Message::Error { .. } => break,
+                _ => {}
+            }
+        }
+        let expected = if minor < 102 {
+            Vec::new()
+        } else {
+            let rio: Vec<_> = rio().into_iter().collect();
+            vec![rio.clone(), Vec::new(), rio, Vec::new()]
+        };
+        assert_eq!(lists, expected, "0.{minor}");
+    }
 }
 
 /// The position bar's view (#2010): sent on change, to a shell joining

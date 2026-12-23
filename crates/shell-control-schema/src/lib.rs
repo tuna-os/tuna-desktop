@@ -433,13 +433,17 @@ impl ProtocolVersion {
     /// `0.101` appends `ToggleStripFloat` to `WindowAction` and
     /// `strip_floated` to `WindowMenu` (scroll mode's floating layer,
     /// #1668). Positional postcard peers must ship together.
-    /// `0.102` appends the compositor-to-shell `ResizePopup` message: the
+    /// `0.102` appends compositor-to-shell `WindowSandboxes`: the Flatpak or
+    /// Snap each sandboxed window comes from, so the shell can tell which
+    /// app a window belongs to. Positional postcard peers must ship
+    /// together.
+    /// `0.103` appends the compositor-to-shell `ResizePopup` message: the
     /// size gnome-shell's resize popup shows while an X11 window with
     /// resize increments is resized (#1946). Positional postcard peers
     /// must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 102,
+        minor: 103,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -2463,13 +2467,22 @@ pub enum Message {
     /// scroll mode, while locked, and past [`MAX_STRIP_WINDOWS`]. Sent only
     /// to peers advertising minor >= 99.
     StripLayout { layout: Option<StripLayout> },
-    /// Since 0.102: what gnome-shell's resize popup (`resizePopup.js`) shows
+    /// Since 0.102: every window whose client runs in a Flatpak or Snap, with
+    /// the sandbox's app id: the start of its desktop files' names, whatever
+    /// app id the client claims. Replaces the previous list. Sent on change
+    /// and in each handshake while not empty, only to peers advertising
+    /// minor >= 102.
+    WindowSandboxes { windows: Vec<(WindowId, String)> },
+    /// Since 0.103: what gnome-shell's resize popup (`resizePopup.js`) shows
     /// while an interactive resize runs on an X11 window with resize
     /// increments, `None` once none does (mutter's `show-resize-popup`
     /// signal). Sent whenever it changes and to a newcomer while it shows,
-    /// only to peers advertising minor >= 102.
+    /// only to peers advertising minor >= 103.
     ResizePopup { popup: Option<ResizePopup> },
 }
+
+/// Windows one [`Message::WindowSandboxes`] names at most.
+pub const MAX_SANDBOXED_WINDOWS: usize = 1024;
 
 /// [`StripView`] positions are fractions of the strip times this.
 pub const STRIP_VIEW_SCALE: u32 = 1000;
@@ -4109,6 +4122,17 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             }
         }
         Message::InputSourceChanged { .. } => {}
+        Message::WindowSandboxes { windows } => {
+            if windows.len() > MAX_SANDBOXED_WINDOWS {
+                return Err(DecodeError::CollectionTooLong {
+                    len: windows.len(),
+                    max: MAX_SANDBOXED_WINDOWS,
+                });
+            }
+            for (_, app_id) in windows {
+                check_title(app_id)?;
+            }
+        }
         Message::ResizePopup { popup: Some(popup) } => {
             if let Some(connector) = &popup.connector {
                 check_title(connector)?;
@@ -4425,11 +4449,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_102() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 102));
-        // A 0.101 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 101).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 103).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_103() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 103));
+        // A 0.102 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 102).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 104).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -6946,16 +6970,18 @@ mod resize_popup_wire_tests {
     }
 
     #[test]
-    fn resize_popup_follows_strip_layout_and_bounds_the_window() {
+    fn resize_popup_follows_window_sandboxes_and_bounds_the_window() {
         let tag = |message: &Message| {
             let mut buffer = [0_u8; 64];
             postcard::to_slice(message, &mut buffer).unwrap()[0]
         };
-        // 0.102 appends after 0.99's StripLayout; 0.100 and 0.101 added no message.
-        let strip_layout = tag(&Message::StripLayout { layout: None });
+        // 0.103 appends after 0.102's WindowSandboxes.
+        let sandboxes = tag(&Message::WindowSandboxes {
+            windows: Vec::new(),
+        });
         for popup in [Some(popup()), None] {
             let message = Message::ResizePopup { popup };
-            assert_eq!(tag(&message), strip_layout + 1);
+            assert_eq!(tag(&message), sandboxes + 1);
             assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
         }
         let mut bad = vec![popup(); 5];
@@ -7614,6 +7640,33 @@ mod strip_view_wire_tests {
         ] {
             let frame = encode_frame(&Message::StripView { view: Some(view) });
             assert!(decode_frame(&frame).is_err(), "{view:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod window_sandboxes_wire_tests {
+    use super::*;
+
+    #[test]
+    fn window_sandboxes_follow_strip_layout_and_round_trip() {
+        let previous = encode_frame(&Message::StripLayout { layout: None })[4];
+        for windows in [Vec::new(), vec![(7, "com.rioterm.Rio".to_owned())]] {
+            let message = Message::WindowSandboxes { windows };
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], previous + 1);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn oversized_window_sandboxes_are_rejected() {
+        for windows in [
+            vec![(1, "a".to_owned()); MAX_SANDBOXED_WINDOWS + 1],
+            vec![(1, "a".repeat(MAX_TITLE_LEN + 1))],
+        ] {
+            let frame = encode_frame(&Message::WindowSandboxes { windows });
+            assert!(decode_frame(&frame).is_err());
         }
     }
 }
