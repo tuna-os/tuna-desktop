@@ -645,10 +645,22 @@ struct ReplyField {
 }
 
 /// Whether an action's button opens a reply field instead of invoking the
-/// action: the freedesktop `inline-reply` key, which has no meaning in
-/// `org.gtk.Notifications`, and never while the session is locked.
+/// action: the freedesktop `inline-reply` key, or an
+/// `org.gtk.Notifications` button whose purpose is a typed reply. Never
+/// while the session is locked.
 fn takes_reply(n: &Notification, action: &str, locked: bool) -> bool {
-    !locked && action == INLINE_REPLY && n.gtk().is_none()
+    !locked
+        && match n.gtk() {
+            Some(origin) => origin.takes_reply(action),
+            None => action == INLINE_REPLY,
+        }
+}
+
+/// Whether an action gets no button at all: an `org.gtk.Notifications`
+/// reply button while locked, which as a plain button would activate the
+/// app without the text it expects.
+fn hides_reply(n: &Notification, action: &str, locked: bool) -> bool {
+    locked && n.gtk().is_some_and(|origin| origin.takes_reply(action))
 }
 
 /// Told when Do Not Disturb turns on or off.
@@ -1406,23 +1418,30 @@ impl NotifyUi {
         self.update();
     }
 
-    /// Send the reply typed into the banner `id`, which then goes. A blank
-    /// one is not sent.
-    fn send_reply(self: &Rc<Self>, id: u64, text: &str) {
+    /// Send the reply typed into the banner `id` for its action `key`; the
+    /// banner then goes. A blank one is not sent.
+    fn send_reply(self: &Rc<Self>, id: u64, key: &str, text: &str) {
         if self.locked.get() || text.trim().is_empty() {
             return;
         }
-        let sent = self.bus.borrow().reply(id as u32, text);
-        if sent.is_ok() {
-            self.dispatch_local_action(id, INLINE_REPLY);
+        let sent = self.bus.borrow().reply(id as u32, key, text);
+        if let Ok(invoked) = sent {
+            self.dispatch_local_action(id, key);
+            self.gtk_followup(&invoked);
         }
         self.refresh();
     }
 
-    /// The reply field of the banner `id`, collapsed: a one-line entry
-    /// (Enter sends, Escape collapses) and a Send button. An update of the
-    /// banner being replied to keeps what was typed.
-    fn reply_field(self: &Rc<Self>, id: u64, label: &str, buttons: &gtk::Box) -> ReplyField {
+    /// The reply field for the action `key` of the banner `id`, collapsed: a
+    /// one-line entry (Enter sends, Escape collapses) and a Send button. An
+    /// update of the banner being replied to keeps what was typed.
+    fn reply_field(
+        self: &Rc<Self>,
+        id: u64,
+        key: &str,
+        label: &str,
+        buttons: &gtk::Box,
+    ) -> ReplyField {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         row.set_visible(false);
         let entry = gtk::Entry::builder()
@@ -1447,18 +1466,18 @@ impl NotifyUi {
             }
         }
         {
-            let me = Rc::downgrade(self);
+            let (me, key) = (Rc::downgrade(self), key.to_owned());
             entry.connect_activate(move |entry| {
                 if let Some(me) = me.upgrade() {
-                    me.send_reply(id, &entry.text());
+                    me.send_reply(id, &key, &entry.text());
                 }
             });
         }
         {
-            let (me, entry) = (Rc::downgrade(self), entry.downgrade());
+            let (me, entry, key) = (Rc::downgrade(self), entry.downgrade(), key.to_owned());
             send.connect_clicked(move |_| {
                 if let (Some(me), Some(entry)) = (me.upgrade(), entry.upgrade()) {
-                    me.send_reply(id, &entry.text());
+                    me.send_reply(id, &key, &entry.text());
                 }
             });
         }
@@ -2023,10 +2042,13 @@ impl NotifyUi {
                             }
                         });
                         row.append(&button);
-                        let field = self.reply_field(n.id, label, &row);
+                        let field = self.reply_field(n.id, &action.id, label, &row);
                         area.append(&field.row);
                         reply = Some(field);
                     }
+                    continue;
+                }
+                if hides_reply(n, &action.id, self.locked.get()) {
                     continue;
                 }
                 let button = gtk::Button::with_label(&action.label);
@@ -2992,6 +3014,29 @@ mod group_tests {
         assert!(!takes_reply(chat, "inline-reply", true), "locked");
         assert!(!takes_reply(chat, "reply", false));
         assert!(!takes_reply(gtk, "inline-reply", false));
+    }
+
+    /// An `org.gtk.Notifications` reply button opens a reply field too, and
+    /// while locked it is left out rather than drawn as a plain button.
+    #[test]
+    fn a_gtk_reply_button_takes_a_reply_and_is_left_out_while_locked() {
+        let mut sent = gtk_sent("org.example.Chat", "room-7:1");
+        sent.gtk.as_mut().unwrap().buttons = [true, false]
+            .map(|reply| tuna_shell_host::notifications::GtkButton {
+                action: "app.reply".to_owned(),
+                target: None,
+                reply,
+            })
+            .to_vec();
+        let mut center = NotificationCenter::new();
+        center.deliver(sent);
+        let n = &center.history()[0];
+        assert!(takes_reply(n, "button-0", false));
+        assert!(!takes_reply(n, "button-0", true), "locked");
+        assert!(!takes_reply(n, "button-1", false), "a plain button");
+        assert!(!hides_reply(n, "button-0", false));
+        assert!(hides_reply(n, "button-0", true));
+        assert!(!hides_reply(n, "button-1", true), "a plain button");
     }
 
     #[test]
@@ -4097,6 +4142,52 @@ mod gtk_action_lifecycle_tests {
         ui.set_locked(false);
         settle(ui);
         assert!(ui.reply.borrow().is_some(), "offered again once unlocked");
+        ui.clear.emit_clicked();
+        settle(ui);
+
+        // An org.gtk.Notifications reply button, unlabelled, opens the same
+        // field; sending spends that button's own key and is followed up as
+        // any of the app's buttons is.
+        let followed = Rc::new(RefCell::new(Vec::new()));
+        let log = followed.clone();
+        ui.on_gtk_activated(Rc::new(move |app, _| log.borrow_mut().push(app.to_owned())));
+        let button_of = |reply| tuna_shell_host::notifications::GtkButton {
+            action: "reply".into(),
+            target: None,
+            reply,
+        };
+        let action = |id: &str, label: &str| tuna_shell_host::notifications::NotificationAction {
+            id: id.into(),
+            label: label.into(),
+        };
+        let id = center
+            .lock()
+            .unwrap()
+            .deliver(tuna_shell_host::notifications::Incoming {
+                app: "Chat fixture".into(),
+                title: "Tea?".into(),
+                actions: vec![action("button-0", "Mute"), action("button-1", "")],
+                gtk: Some(tuna_shell_host::notifications::GtkOrigin {
+                    app_id: "org.example.Chat".into(),
+                    id: "n1".into(),
+                    buttons: vec![button_of(false), button_of(true)],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+        ui.update();
+        settle(ui);
+        assert_eq!(ui.showing.get(), Some(id));
+        button(&ui.banner_box, "Reply").emit_clicked();
+        entry().set_text("Yes");
+        entry().emit_activate();
+        settle(ui);
+        assert_eq!(ui.showing.get(), None);
+        assert_eq!(*followed.borrow(), ["org.example.Chat"]);
+        assert_eq!(
+            center.lock().unwrap().history()[0].pending_actions(),
+            ["button-0"]
+        );
         ui.clear.emit_clicked();
         settle(ui);
     }

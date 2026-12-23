@@ -100,8 +100,11 @@ class LogicTests(unittest.TestCase):
             "sessions": {
                 "sid-1": {
                     "toplevels": {
+                        # As the compositor writes them: a maximized window keeps
+                        # the floating rectangle it returns to.
                         "main": {"state": 1, "floating-rect": [120, 140, 560, 400]},
-                        "aux": {"state": 2, "floating-rect": [0, 32, 1280, 768]},
+                        "aux": {"state": 2, "floating-rect": [480, 316, 420, 300],
+                                "tiled-rect": [0, 32, 1280, 768]},
                     }
                 }
             }
@@ -109,6 +112,7 @@ class LogicTests(unittest.TestCase):
         self.assertEqual(sr.verify_store_session(store, "sid-1", [120, 140, 560, 400], [0, 32, 1280, 768]), [])
         self.assertTrue(sr.verify_store_session(store, "missing", [120, 140, 560, 400]))
         self.assertTrue(sr.verify_store_session(store, "sid-1", [10, 10, 420, 300]))
+        self.assertTrue(sr.verify_store_session(store, "sid-1", [120, 140, 560, 400], [480, 316, 420, 300]))
 
         good_report = {
             "events": [
@@ -136,28 +140,50 @@ class LogicTests(unittest.TestCase):
         self.assertEqual(sr.verify_negative_control(plain_report, plain_wins, [120, 140, 560, 400]), [])
         self.assertTrue(sr.verify_negative_control({"events": ["session created"]}, plain_wins, [120, 140, 560, 400]))
 
-    def test_shutdown_ordering_parser(self):
-        raw = (
-            "@@journal-shutdown\n"
-            "1700000100.100000 arch systemd[900]: Stopping tuna-sr-session-2.scope...\n"
-            "1700000100.250000 arch systemd[900]: Deactivated successfully: tuna-sr-session-2.scope\n"
-            "1700000100.800000 arch tuna-compositor[910]: tuna-compositor: ending the session\n"
-        )
-        parsed = sr.parse_shutdown_ordering(
-            raw,
-            before_store_stat={"mtime_ns": 1700000050_000000000},
-            after_store_stat={"mtime_ns": 1700000100_900000000},
-            scope_unit="tuna-sr-session-2",
-        )
-        self.assertEqual(parsed["order"], "scope_before_compositor")
-        self.assertTrue(parsed["store_updated"])
+    LOGOUT = (
+        "1700000010.100000 arch tuna-session[700]: tuna-compositor: session manager: ending the session\n"
+        "1700000010.200000 arch tuna-session[700]: tuna-compositor: window sessions saved at exit: 2 open windows\n"
+        "1700000010.300000 arch systemd[600]: Stopped tuna-session-2-700.scope - Tuna Desktop session.\n"
+    )
+    REBOOT = "1700000100.000000 arch tuna-session[910]: tuna-compositor: session manager: logind Reboot sent\n"
+    SCOPE = "1700000100.250000 arch systemd[900]: tuna-sr-session-2.scope: Deactivated successfully.\n"
 
-        raw_comp_first = (
-            "1700000100.200000 arch tuna-compositor[910]: tuna-compositor: ending the session\n"
-            "1700000100.900000 arch systemd[900]: Deactivated successfully: tuna-sr-session-2.scope\n"
-        )
-        parsed2 = sr.parse_shutdown_ordering(raw_comp_first, scope_unit="tuna-sr-session-2")
-        self.assertEqual(parsed2["order"], "compositor_before_scope")
+    def order(self, *lines):
+        return sr.parse_shutdown_ordering("@@journal-shutdown\n" + "".join(lines), scope_unit="tuna-sr-session-2")
+
+    def test_shutdown_ordering_from_the_compositors_own_lines(self):
+        saved = "1700000100.200000 arch tuna-session[910]: tuna-compositor: window sessions saved at exit: {} open windows\n"
+        # The apps lose their display when the compositor exits, so their
+        # scopes can go before the compositor's own does: that is not a loss.
+        compositor_first = self.order(self.LOGOUT, self.REBOOT, saved.format(2), self.SCOPE)
+        self.assertEqual(compositor_first["order"], "compositor_before_scope")
+        self.assertEqual(compositor_first["recorded_at_exit"], 2)
+        self.assertEqual(compositor_first["left_unrecorded"], 0)
+
+        left = ("1700000100.100000 arch tuna-session[910]: tuna-compositor: a client left its window session: "
+                "2 open windows not recorded\n")
+        apps_first = self.order(self.LOGOUT, self.REBOOT, left, saved.format(0), self.SCOPE)
+        self.assertEqual(apps_first["order"], "scope_before_compositor")
+        self.assertEqual(apps_first["left_unrecorded"], 2)
+        # An app killed long before the reboot says nothing about it.
+        earlier = left.replace("1700000100.1", "1700000050.1")
+        self.assertEqual(self.order(earlier, self.REBOOT, saved.format(2))["order"], "compositor_before_scope")
+
+    def test_shutdown_ordering_ignores_the_earlier_logout_of_the_same_boot(self):
+        # The compositor never reported its exit: the logout's lines must not
+        # stand in for it.
+        self.assertEqual(self.order(self.LOGOUT, self.REBOOT, self.SCOPE)["order"], "unknown")
+        self.assertEqual(self.order(self.LOGOUT, self.SCOPE)["order"], "unknown")
+
+    def test_shutdown_ordering_of_an_image_without_the_exit_lines(self):
+        stopped = "1700000100.{} arch systemd[900]: Stopped tuna-session-3-910.scope - Tuna Desktop session.\n"
+        self.assertEqual(self.order(self.REBOOT, stopped.format("100000"), self.SCOPE)["order"],
+                         "compositor_before_scope")
+        # Only a lower bound: the apps may have gone because the compositor did.
+        self.assertEqual(self.order(self.REBOOT, self.SCOPE, stopped.format("900000"))["order"], "unknown")
+
+    def test_resize_edge_is_the_protocols_bottom_right(self):
+        self.assertEqual(client.XDG_TOPLEVEL_RESIZE_BOTTOM_RIGHT, 10)
 
 
 class MockWaylandServer:
@@ -357,6 +383,10 @@ class WireClientTests(unittest.TestCase):
 
 
 class JourneyFlowTests(unittest.TestCase):
+    REBOOT_JOURNAL = LogicTests.LOGOUT + LogicTests.REBOOT + (
+        "1700000100.200000 arch tuna-session[910]: tuna-compositor: window sessions saved at exit: 2 open windows\n"
+    ) + LogicTests.SCOPE
+
     def test_session_restore_journey_passes_all_ten_steps_under_mocks(self):
         journey = load_journey()
         initial = [
@@ -371,9 +401,10 @@ class JourneyFlowTests(unittest.TestCase):
             {"id": 1, "app_id": sr.APP_ID, "rect": [260, 180, 540, 390]},
             {"id": 2, "app_id": sr.APP_ID, "rect": [0, 32, 1280, 768]},
         ]
+        unmaximized = [arranged[0], {"id": 2, "app_id": sr.APP_ID, "rect": [150, 150, 420, 300]}]
         reboot_arranged = [
             {"id": 1, "app_id": sr.APP_ID, "rect": [120, 110, 540, 390]},
-            {"id": 2, "app_id": sr.APP_ID, "rect": [0, 32, 1280, 768]},
+            {"id": 2, "app_id": sr.APP_ID, "rect": [150, 150, 420, 300]},
         ]
         plain = [
             {"id": 3, "app_id": sr.APP_ID, "rect": [60, 60, 420, 300]},
@@ -406,8 +437,7 @@ class JourneyFlowTests(unittest.TestCase):
                 return 0, "@@qt6-pkg\n@@qt6-apps\n", ""
             if "journal-shutdown" in cmd:
                 return 0, (
-                    "1700000100.10 systemd[900]: Deactivated successfully: tuna-sr-session-2.scope\n"
-                    "1700000100.50 tuna-compositor[910]: tuna-compositor: ending the session\n"
+                    self.REBOOT_JOURNAL
                 ), ""
             if "cat " in cmd and "tuna-session-restore-state.json" in cmd:
                 table = {
@@ -416,6 +446,7 @@ class JourneyFlowTests(unittest.TestCase):
                     "resized": resized,
                     "arranged": arranged,
                     "after_logout": arranged,
+                    "unmaximized": unmaximized,
                     "reboot_arranged": reboot_arranged,
                     "after_reboot": reboot_arranged,
                     "plain": reboot_arranged + plain,
@@ -475,6 +506,8 @@ class JourneyFlowTests(unittest.TestCase):
                 phase["logged_in"] = True
             elif chord == "Meta+Up":
                 phase["stage"] = "arranged"
+            elif chord == "Meta+Down":
+                phase["stage"] = "unmaximized"
         console.key.side_effect = key
 
         def click(name):
@@ -484,7 +517,7 @@ class JourneyFlowTests(unittest.TestCase):
                     "exists": True, "mtime_ns": 1700000050_000000000, "size": 120,
                     "doc": {"sessions": {"sid-1": {"toplevels": {
                         "main": {"state": 1, "floating-rect": arranged[0]["rect"]},
-                        "aux": {"state": 2, "floating-rect": arranged[1]["rect"]},
+                        "aux": {"state": 2, "floating-rect": resized[1]["rect"], "tiled-rect": arranged[1]["rect"]},
                     }}}},
                 })
             elif name == "dialog-restart":
@@ -494,7 +527,7 @@ class JourneyFlowTests(unittest.TestCase):
                     "exists": True, "mtime_ns": 1700000100_900000000, "size": 120,
                     "doc": {"sessions": {"sid-1": {"toplevels": {
                         "main": {"state": 1, "floating-rect": reboot_arranged[0]["rect"]},
-                        "aux": {"state": 2, "floating-rect": reboot_arranged[1]["rect"]},
+                        "aux": {"state": 1, "floating-rect": reboot_arranged[1]["rect"]},
                     }}}},
                 })
         console.click.side_effect = click
@@ -505,6 +538,8 @@ class JourneyFlowTests(unittest.TestCase):
             elif phase["stage"] == "moved":
                 phase["stage"] = "resized"
             elif phase["stage"] == "after_logout":
+                self.fail("the maximized window still covers main")
+            elif phase["stage"] == "unmaximized":
                 phase["stage"] = "reboot_arranged"
         console.drag.side_effect = drag
 
@@ -522,7 +557,7 @@ class JourneyFlowTests(unittest.TestCase):
             runner.run()
 
         self.assertEqual([s["result"] for s in receipt["steps"]], ["pass"] * 10)
-        self.assertEqual(receipt["session_restore"]["shutdown_ordering"]["order"], "scope_before_compositor")
+        self.assertEqual(receipt["session_restore"]["shutdown_ordering"]["order"], "compositor_before_scope")
         self.assertEqual(receipt["session_restore"]["package_version"], "tuna-desktop 1.0.0-1")
 
 

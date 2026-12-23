@@ -17,7 +17,7 @@ use url::Url;
 
 use crate::engine::{Engine, EngineError, ItemKind, Revision};
 use crate::store::{Base, Entries, Entry, Store};
-use crate::tree::{Digest, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
+use crate::tree::{Digest, Exactly, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
 
 /// How often one sync starts over because the remote changed under it.
 const ATTEMPTS: usize = 4;
@@ -943,11 +943,13 @@ impl Drive {
         self.transferring(path, sink);
         let file = self.tree.read(path)?.ok_or(DriveError::NotFound)?;
         // The digest is of the bytes sent: a save during the upload differs
-        // from it and so is still an unsynced change.
-        let mut content = Hashing::new(&file);
+        // from it and so is still an unsynced change. The size is settled now,
+        // so a file that grows is sent as it was and one that shrinks fails.
+        let size = file.metadata()?.len();
+        let mut content = Hashing::new(Exactly::new(&file, size));
         let uploaded = self
             .engine
-            .upload(path.as_str(), &mut content, replaces.as_ref());
+            .upload(path.as_str(), &mut content, size, replaces.as_ref());
         let revision = self.contact(uploaded)?;
         let digest = content.digest();
         // As for a download: the app that saved the file may not have synced.

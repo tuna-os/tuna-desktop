@@ -251,8 +251,16 @@ before decoding.
   >=97) focuses the column to the right (positive `step`) or left (negative) of
   the focused one in scroll mode, for a wheel over the top bar. Only the sign
   is read; 0 is denied, and so is any step while locked (#2010).
-- Resize popup (0.98): `Message::ResizePopup { popup: Option<ResizePopup> }`
-  (appended, peers >=98) carries the client area of an X11 window with resize
+- Lock-screen passkey (0.98): `AuthService::Passkey` and `AuthEvent::Passkey
+  { sequence, key_connected, init_instruction, pin_prompt, pin_attempts,
+  touch_instruction }` (both appended, peers >=98) offer SSSD's passkey on the
+  conversation `WebLogin` begins; `BeginVerification` of `Passkey` is refused.
+  `AnswerQuery` of `Passkey` carries the PIN once, only when `key_connected`;
+  an answer to the passkey or to the web login of the same request uses up
+  both. `passkey_valid` bounds its texts. SSSD's challenge, kerberos value and
+  mechanism id stay in the compositor (#366).
+- Resize popup (0.99): `Message::ResizePopup { popup: Option<ResizePopup> }`
+  (appended, peers >=99) carries the client area of an X11 window with resize
   increments while it is resized, and its size in them (a terminal's columns
   and rows); `None` once the resize ends. Decoding bounds the rectangle as
   `ShowCloseDialog`'s and refuses a negative count (#1946).

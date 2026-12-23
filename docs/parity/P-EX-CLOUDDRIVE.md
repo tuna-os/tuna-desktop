@@ -15,6 +15,7 @@
 - proof:G-CLOUDDRIVE-NEWFILE
 - proof:G-CLOUDDRIVE-WEB-URL
 - proof:G-CLOUDDRIVE-WEB-ONLY
+- proof:G-CLOUDDRIVE-WEBDAV
 - proof:G-CLOUDDRIVE-STATUS
 - cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
 - cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
@@ -73,6 +74,35 @@
 - cargo:a_new_file_below_a_web_only_item_is_not_uploaded
 - cargo:a_held_file_in_the_place_of_a_web_only_item_is_left_alone
 - cargo:a_deleted_conflict_copy_that_became_web_only_is_not_stored
+- cargo:a_webdav_drive_lists_downloads_and_uploads
+- cargo:a_large_file_survives_the_round_trip
+- cargo:a_stale_webdav_upload_is_refused_and_both_versions_are_kept
+- cargo:a_file_created_on_the_webdav_server_meanwhile_is_not_overwritten
+- cargo:names_with_special_characters_survive_webdav
+- cargo:a_hostile_webdav_href_writes_nothing_outside_the_drive
+- cargo:a_webdav_href_may_be_a_whole_address
+- cargo:a_malformed_webdav_listing_fails
+- cargo:a_webdav_redirect_is_not_followed
+- cargo:a_truncated_webdav_download_leaves_the_local_file_unchanged
+- cargo:a_webdav_upload_without_an_etag_in_the_answer_is_settled_by_the_next_sync
+- cargo:a_weak_webdav_etag_is_refused
+- cargo:a_webdav_error_status_removes_no_local_file
+- cargo:an_unreachable_webdav_server_is_offline_and_a_tls_failure_is_not
+- cargo:a_webdav_folder_is_not_a_file
+- cargo:a_webdav_upload_sends_exactly_the_given_size
+- cargo:an_unsafe_webdav_account_is_refused
+- cargo:a_webdav_web_address_needs_a_nextcloud_file_id
+- cargo:exactly_the_given_size_is_read
+- cargo:a_file_that_grows_during_its_upload_is_sent_as_it_was_and_stays_unsynced
+- cargo:a_file_that_shrinks_during_its_upload_fails_and_is_kept
+- cargo:a_local_failure_is_not_blamed_on_the_webdav_server
+- cargo:an_encoded_webdav_download_is_refused
+- cargo:the_folders_of_a_new_webdav_file_are_created_safely
+- cargo:a_webdav_file_that_is_deleted_or_changed_meanwhile_is_told_apart
+- cargo:a_webdav_answer_about_another_item_is_refused
+- cargo:a_path_outside_the_webdav_collection_is_never_requested
+- cargo:a_proxy_never_sees_a_loopback_webdav_account
+- cargo:a_webdav_server_that_stalls_is_given_up_as_offline
 - cargo:a_paused_sync_transfers_nothing_and_the_next_one_catches_up
 - cargo:a_pause_during_a_sync_stops_before_the_next_file
 - cargo:explicit_requests_work_while_paused
@@ -83,9 +113,10 @@
 
 **Evidence:**
 
-Only the `org.tuna.CloudDrive1` D-Bus contract and the sync core exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart and uploads new local files when asked to sync), tested against a mock remote on a private bus.
+Only the `org.tuna.CloudDrive1` D-Bus contract, the sync core and a WebDAV engine for Nextcloud exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart and uploads new local files when asked to sync), tested on a private bus against a mock remote and a small WebDAV test server.
+The WebDAV engine has not been tested against a real Nextcloud.
 The contract can give a file's web address, the base for Open in browser and Copy link ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)); nothing calls it yet.
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs the Files integration.
 The contract also gives the overall status and can pause syncing, the base for a Quick Settings row ([#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)); nothing in the shell calls this yet.
-Nothing is installed or user-visible yet: no real engine, GOA accounts, FUSE placeholders, Files menu or emblems, notifications or Flatpak portal journey.
+Nothing is installed or user-visible yet: no GOA accounts, OneDrive or Google Drive engine, FUSE placeholders, Files menu or emblems, notifications or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

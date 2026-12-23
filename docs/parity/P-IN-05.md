@@ -39,8 +39,12 @@
 - cargo:absolute_tablet_positions_scale_to_the_truncated_stage
 - cargo:relative_tablet_motion_accumulates_and_stays_on_the_monitors
 - cargo:only_a_tablet_tool_that_moves_or_touches_changes_the_last_device
+- cargo:drm::tablet::tests::a_pad_pairs_with_the_tablet_of_its_group_in_either_order
+- cargo:drm::tablet::tests::tablet_settings_become_commands_only_when_they_change
+- cargo:drm::tablet::tests::a_tool_takes_its_settings_as_it_comes_into_proximity
 
 **Evidence:**
 
 Emulated (ADR 0008 item 5): `zwp_tablet_manager_v2` with tools and pads, libinput tablet routing, libwacom identification, Mutter 51's `org.gnome.desktop.peripherals.tablet`/`stylus` settings (mapping, output, area, keep-aspect, pressure curve, stylus and pad button actions, keybindings, switch-monitor) and gnome-shell's pad OSD (`org.gnome.Shell.Wacom.PadOsd`) pass D-TABLET on vkms with a uinput Wacom Cintiq 22HD and a GTK stylus client, including relative mapping, hotplug and the locked session.
+Tablet, pad and tool settings reach libinput as owned commands, resolved on the main loop and carried out by the device table (`crates/compositor/src/drm/devices.rs`).
 Owner decision 2026-11-20 ([#344](https://github.com/tuna-os/tuna-desktop/issues/344#issuecomment-7044258979)): passes for v1 on this emulated tablet input

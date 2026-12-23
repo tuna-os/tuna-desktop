@@ -58,6 +58,8 @@ prove('lock::auth_transport_ui_tests::actual_gtk_two_question_conversation_and_b
 prove('lock::auth_transport_ui_tests::actual_gtk_choice_list_sends_the_chosen_key_once','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-choice-list','real GTK choice list callbacks; compositor relay and nested session proven separately')
 # Web login on the prompt (#366).
 prove('lock::auth_transport_ui_tests::actual_gtk_web_login_replaces_the_entry_and_done_answers_once','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-web-login','real GTK web login callbacks; compositor relay and nested session proven separately')
+# The passkey on the prompt (#366).
+prove('lock::auth_transport_ui_tests::actual_gtk_passkey_asks_for_the_key_the_pin_and_the_touch','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-passkey','real GTK passkey callbacks; compositor relay and nested session proven separately')
 # Web login's dialog on small outputs: the lock surface never outgrows them
 # (#2468). GTK clamps windows to the screen, and xvfb-run's default is smaller.
 prove('lock::auth_transport_ui_tests::actual_gtk_web_login_dialog_fits_small_outputs','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-web-login-fit','real GTK lock window size and focus under private X11; the session-lock surface is proven by W-WEB-LOGIN',('-s','-screen 0 1920x1080x24'))

@@ -12,11 +12,14 @@
 //! (`meta-input-settings.c` `apply_mappable_device_settings`,
 //! `apply_stylus_settings`).
 //!
-//! libinput configuration newer than the pinned bindings (pressure range,
-//! 1.26; eraser button, 1.29) is resolved from the running libinput at
-//! run time. Mutter 51 requires libinput 1.31, so on GNOME's own systems
-//! both exist; an older libinput leaves those two settings unapplied and
-//! says so once per tool.
+//! Nothing here holds a libinput handle (#1931, ADR 0015): devices and tools
+//! arrive as owned data, and their settings leave as [`DeviceCommand`]s
+//! ([`Tablets::take_commands`]) for the device table (`drm/devices.rs`).
+//!
+//! The pressure range needs libinput 1.26 and the eraser button 1.29.
+//! Mutter 51 requires libinput 1.31, so on GNOME's own systems both exist;
+//! an older libinput leaves those two settings unapplied and this says so
+//! once per tool.
 //!
 //! Stylus and pad buttons, rings and strips that settings give an action
 //! are taken here as Mutter's tablet action mappers take them
@@ -28,27 +31,22 @@
 use std::collections::BTreeSet;
 
 use smithay::backend::input::{TabletToolDescriptor, TabletToolType};
-use smithay::reexports::input as li;
-use smithay::reexports::input::event::tablet_tool::TabletTool;
-use smithay::reexports::input::AsRaw;
 use smithay::utils::{Logical, Point, Rectangle};
-use smithay::wayland::tablet_manager::{
-    TabletDescriptor, TabletPadDescriptor, TabletPadGroupDescriptor,
-};
+use smithay::wayland::tablet_manager::{TabletDescriptor, TabletPadDescriptor};
 use tuna_shell_control::{
     PadOsd, PadOsdButton, PadOsdEvent, PadOsdLabels, PadOsdPad, PadOsdTarget,
 };
 
+use super::devices::{DeviceCommand, DeviceInfo, GroupId, TabletInfo, ToolConfig};
 use super::input_event::{
     DeviceId, PadRecord, PadRecordEvent, RawToolAxes, ToolRecord, ToolRecordEvent, ToolSample,
 };
-use super::libinput::libinput_symbol;
 use super::libwacom::{Libwacom, WacomInfo};
 use crate::input_mapper::{stage_size, InputIdentity, Monitor};
 use crate::tablet::{
     map_tool_button, stylus_pressure, stylus_settings_path, tablet_settings_path, ButtonAction,
-    DeviceMapping, EraserButtonMode, Mapping, PressureCurve, StylusSettings, TabletEvent,
-    TabletSettings, ToolAxes, ToolButton, BTN_STYLUS3,
+    DeviceMapping, Mapping, PressureCurve, StylusSettings, TabletEvent, TabletSettings, ToolAxes,
+    ToolButton, BTN_STYLUS3,
 };
 use crate::tablet_actions::{
     cycle_monitor, feature_directions, feature_label, group_switch_osd, mode_switch_label,
@@ -62,10 +60,8 @@ const TABLET_OSD_ICON: &str = "input-tablet-symbolic";
 
 /// The tool in proximity of one tablet.
 struct CurrentTool {
-    /// Only to apply settings to.
-    tool: TabletTool,
-    /// [`has_eraser_button`] as the tool came into proximity.
-    eraser_button: Option<bool>,
+    /// Its id for commands, and what libinput can configure of it.
+    config: ToolConfig,
     desc: TabletToolDescriptor,
     path: String,
     eraser: bool,
@@ -78,8 +74,13 @@ struct CurrentTool {
 
 struct TabletDevice {
     id: DeviceId,
-    device: li::Device,
+    group: GroupId,
     desc: TabletDescriptor,
+    /// Whether libinput takes a calibration matrix for it, and its default.
+    calibration: bool,
+    default_calibration: Option<[f32; 6]>,
+    /// Whether libinput takes left-handed for it.
+    can_left_handed: bool,
     identity: InputIdentity,
     vendor: u32,
     product: u32,
@@ -96,7 +97,9 @@ struct TabletDevice {
 struct PadDevice {
     /// The id its events name it by.
     source: DeviceId,
-    device: li::Device,
+    group: GroupId,
+    /// Whether libinput takes left-handed for it.
+    can_left_handed: bool,
     desc: TabletPadDescriptor,
     /// Stable id the shell's pad OSD names it by.
     id: u32,
@@ -110,6 +113,20 @@ struct PadDevice {
 }
 
 impl PadDevice {
+    /// Left-handed turns pads too (`update_tablet_left_handed`), once their
+    /// settings have been read.
+    fn left_handed_command(&self, settings: &Snapshot) -> Option<DeviceCommand> {
+        let settings = settings
+            .tablets
+            .get(&tablet_settings_path(self.vendor, self.product))?;
+        self.can_left_handed
+            .then_some(DeviceCommand::ConfigureTablet {
+                id: self.source,
+                calibration: None,
+                left_handed: Some(settings.left_handed),
+            })
+    }
+
     /// `clutter_input_device_get_mode_switch_button_group`.
     fn mode_switch_group(&self, button: u32) -> Option<usize> {
         self.desc
@@ -175,6 +192,8 @@ pub struct Tablets {
     settings: Snapshot,
     monitors: Vec<Monitor>,
     events: Vec<TabletEvent>,
+    /// Settings for the device table to apply, in order.
+    commands: Vec<DeviceCommand>,
     next_pad: u32,
     /// The pad action mapper's `last_pad_action_info`.
     directions: DirectionTracker,
@@ -184,116 +203,36 @@ pub struct Tablets {
     libwacom: Option<Option<Libwacom>>,
 }
 
-fn vendor_product(device: &li::Device) -> (u32, u32) {
-    (device.id_vendor(), device.id_product())
-}
-
-fn pad_descriptor(device: &li::Device) -> TabletPadDescriptor {
-    let buttons = device.tablet_pad_number_of_buttons().max(0) as u32;
-    let rings = device.tablet_pad_number_of_rings().max(0) as u32;
-    let strips = device.tablet_pad_number_of_strips().max(0) as u32;
-    let groups = (0..device.tablet_pad_number_of_mode_groups().max(0) as u32)
-        .filter_map(|index| device.tablet_pad_mode_group(index))
-        .map(|group| TabletPadGroupDescriptor {
-            buttons: (0..buttons).filter(|b| group.has_button(*b)).collect(),
-            mode_switch_buttons: (0..buttons)
-                .filter(|b| group.has_button(*b) && group.button_is_toggle(*b))
-                .collect(),
-            rings: (0..rings).filter(|r| group.has_ring(*r)).collect(),
-            strips: (0..strips).filter(|s| group.has_strip(*s)).collect(),
-            modes: group.number_of_modes(),
-        })
-        .collect();
-    TabletPadDescriptor {
-        name: device.name().to_owned(),
-        syspath: smithay::backend::input::Device::syspath(device),
-        buttons,
-        groups,
-    }
-}
-
 /// The evdev node libwacom and GNOME Settings name a device by.
-fn devnode(device: &li::Device) -> String {
-    format!("/dev/input/{}", device.sysname())
-}
-
-type PressureRangeSet = unsafe extern "C" fn(*mut li::ffi::libinput_tablet_tool, f64, f64) -> u32;
-type PressureRangeAvailable = unsafe extern "C" fn(*mut li::ffi::libinput_tablet_tool) -> i32;
-type EraserGetModes = unsafe extern "C" fn(*mut li::ffi::libinput_tablet_tool) -> u32;
-type EraserSetMode = unsafe extern "C" fn(*mut li::ffi::libinput_tablet_tool, u32) -> u32;
-type EraserSetButton = unsafe extern "C" fn(*mut li::ffi::libinput_tablet_tool, u32) -> u32;
-
-/// `libinput_tablet_tool_config_pressure_range_set` (libinput 1.26);
-/// `None` when this libinput has no such call.
-fn set_pressure_range(tool: &TabletTool, range: [f64; 2]) -> Option<bool> {
-    let available = libinput_symbol(c"libinput_tablet_tool_config_pressure_range_is_available")?;
-    let set = libinput_symbol(c"libinput_tablet_tool_config_pressure_range_set")?;
-    // SAFETY: the symbols are libinput's own, with these C signatures
-    // (libinput.h since 1.26); the tool pointer is live for the call.
-    unsafe {
-        let available: PressureRangeAvailable = std::mem::transmute(available);
-        let set: PressureRangeSet = std::mem::transmute(set);
-        let raw = tool.as_raw_mut();
-        if available(raw) == 0 {
-            return Some(false);
-        }
-        Some(set(raw, range[0], range[1]) == 0)
-    }
-}
-
-/// Whether a tool has a firmware eraser button libinput can turn into a
-/// button (`meta_input_device_tool_native_new`); `None` without the call.
-fn has_eraser_button(tool: &TabletTool) -> Option<bool> {
-    let get_modes = libinput_symbol(c"libinput_tablet_tool_config_eraser_button_get_modes")?;
-    // SAFETY: libinput.h since 1.29; the tool pointer is live for the call.
-    unsafe {
-        let get_modes: EraserGetModes = std::mem::transmute(get_modes);
-        // LIBINPUT_CONFIG_ERASER_BUTTON_BUTTON
-        Some(get_modes(tool.as_raw_mut()) & 1 != 0)
-    }
-}
-
-/// `meta_input_device_tool_native_set_eraser_button_action_in_impl`.
-fn set_eraser_button(tool: &TabletTool, mode: EraserButtonMode) -> Option<()> {
-    let set_mode = libinput_symbol(c"libinput_tablet_tool_config_eraser_button_set_mode")?;
-    let set_button = libinput_symbol(c"libinput_tablet_tool_config_eraser_button_set_button")?;
-    // SAFETY: libinput.h since 1.29; the tool pointer is live for the call.
-    unsafe {
-        let set_mode: EraserSetMode = std::mem::transmute(set_mode);
-        let set_button: EraserSetButton = std::mem::transmute(set_button);
-        let raw = tool.as_raw_mut();
-        set_mode(
-            raw,
-            match mode {
-                EraserButtonMode::Default => 0,
-                EraserButtonMode::Button => 1,
-            },
-        );
-        set_button(raw, BTN_STYLUS3);
-    }
-    Some(())
+fn devnode(info: &DeviceInfo) -> String {
+    format!("/dev/input/{}", info.sysname)
 }
 
 impl CurrentTool {
     /// `apply_stylus_settings`: the pressure curve and range for the
-    /// tool's kind, and its eraser button.
-    fn apply(&mut self, settings: &StylusSettings, device_name: &str) {
+    /// tool's kind, and its eraser button. Returns what libinput is to
+    /// apply, if anything changed.
+    #[must_use]
+    fn apply(&mut self, settings: &StylusSettings, device_name: &str) -> Option<DeviceCommand> {
         if self.applied.as_ref() == Some(settings) {
-            return;
+            return None;
         }
+        let mut command = None;
         if let Some((curve, range)) = stylus_pressure(settings, self.eraser) {
             self.curve = PressureCurve::new(curve);
-            let ranged = set_pressure_range(&self.tool, range);
-            let eraser = match self.eraser_button {
-                Some(true) => set_eraser_button(&self.tool, settings.eraser_button_mode),
-                Some(false) => Some(()),
-                None => None,
-            };
-            if (ranged.is_none() || eraser.is_none()) && !self.unsupported_reported {
+            command = Some(DeviceCommand::ConfigureTool {
+                id: self.config.id,
+                pressure_range: range,
+                eraser_button: (self.config.eraser_button == Some(true))
+                    .then_some(settings.eraser_button_mode),
+            });
+            let no_range = !self.config.pressure_range;
+            let no_eraser = self.config.eraser_button.is_none();
+            if (no_range || no_eraser) && !self.unsupported_reported {
                 self.unsupported_reported = true;
                 eprintln!(
                     "tuna-compositor: tablet: {device_name}: this libinput has no {}; left at the device default",
-                    match (ranged.is_none(), eraser.is_none()) {
+                    match (no_range, no_eraser) {
                         (true, true) => "pressure range or eraser button configuration",
                         (true, false) => "pressure range configuration",
                         _ => "eraser button configuration",
@@ -312,6 +251,7 @@ impl CurrentTool {
             settings.tertiary_button_action,
         );
         self.applied = Some(settings.clone());
+        command
     }
 }
 
@@ -348,74 +288,76 @@ fn relative_position(
 
 impl Tablets {
     /// libwacom's entry for a device node, opening libwacom once.
-    fn wacom(&mut self, device: &li::Device) -> Option<WacomInfo> {
+    fn wacom(&mut self, info: &DeviceInfo) -> Option<WacomInfo> {
         self.libwacom
             .get_or_insert_with(Libwacom::open)
             .as_ref()?
-            .lookup(&devnode(device))
+            .lookup(&devnode(info))
     }
 
-    /// A libinput device arrived: tablets and pads join, and their
-    /// settings apply.
-    pub fn device_added(&mut self, id: DeviceId, device: &li::Device) {
-        if device.has_capability(li::DeviceCapability::TabletTool) {
-            let (vendor, product) = vendor_product(device);
-            let desc = TabletDescriptor::from(device);
+    /// A tablet or pad arrived: it joins, and its settings apply.
+    pub fn device_added(&mut self, id: DeviceId, info: &DeviceInfo, tablet: TabletInfo) {
+        let TabletInfo {
+            group,
+            tablet,
+            pad,
+            calibration,
+            default_calibration,
+            left_handed: can_left_handed,
+        } = tablet;
+        let (vendor, product) = (info.vendor, info.product);
+        if let Some(desc) = tablet {
+            let identity = InputIdentity {
+                name: info.name.clone(),
+                size_mm: info.size_mm,
+            };
             let mut tablet = TabletDevice {
                 id,
-                device: device.clone(),
-                identity: InputIdentity {
-                    name: device.name().to_owned(),
-                    size_mm: device.size(),
-                },
+                group,
+                calibration,
+                default_calibration,
+                can_left_handed,
                 path: tablet_settings_path(vendor, product),
                 vendor,
                 product,
-                mapping: DeviceMapping::new(
-                    &InputIdentity {
-                        name: device.name().to_owned(),
-                        size_mm: device.size(),
-                    },
-                    &TabletSettings::default(),
-                    &self.monitors,
-                )
-                .0,
+                mapping: DeviceMapping::new(&identity, &TabletSettings::default(), &self.monitors)
+                    .0,
+                identity,
                 mapped_to: None,
                 applied: None,
                 tool: None,
                 pos: (0.0, 0.0).into(),
                 desc: desc.clone(),
-                wacom: self.wacom(device),
+                wacom: self.wacom(info),
             };
             eprintln!(
                 "tuna-compositor: tablet: added {} ({vendor:04x}:{product:04x}) size={:?} libwacom={:?}",
                 tablet.identity.name, tablet.identity.size_mm, tablet.wacom
             );
-            Self::apply_tablet(&mut tablet, &self.settings, &self.monitors);
+            self.commands.extend(Self::apply_tablet(
+                &mut tablet,
+                &self.settings,
+                &self.monitors,
+            ));
             self.tablets.push(tablet);
             self.events.push(TabletEvent::TabletAdded(desc.clone()));
             // A pad in the same device group pairs with it now.
-            let group = device.device_group();
-            for pad in &self.pads {
-                if pad.device.device_group() == group {
-                    eprintln!(
-                        "tuna-compositor: tablet: pad {} paired={}",
-                        pad.desc.name, desc.name
-                    );
-                    self.events.push(TabletEvent::PadAdded {
-                        pad: pad.desc.clone(),
-                        tablet: Some(desc.clone()),
-                    });
-                }
+            for pad in self.pads.iter().filter(|pad| pad.group == group) {
+                eprintln!(
+                    "tuna-compositor: tablet: pad {} paired={}",
+                    pad.desc.name, desc.name
+                );
+                self.events.push(TabletEvent::PadAdded {
+                    pad: pad.desc.clone(),
+                    tablet: Some(desc.clone()),
+                });
             }
         }
-        if device.has_capability(li::DeviceCapability::TabletPad) {
-            let desc = pad_descriptor(device);
-            let group = device.device_group();
+        if let Some(desc) = pad {
             let tablet = self
                 .tablets
                 .iter()
-                .find(|t| t.device.device_group() == group)
+                .find(|t| t.group == group)
                 .map(|t| t.desc.clone());
             eprintln!(
                 "tuna-compositor: tablet: pad {} buttons={} groups={} paired={}",
@@ -424,27 +366,23 @@ impl Tablets {
                 desc.groups.len(),
                 tablet.as_ref().map_or("none", |t| t.name.as_str())
             );
-            // Left-handed turns pads too (update_tablet_left_handed).
-            if let Some(settings) = self.settings.tablets.get(&tablet_settings_path(
-                device.id_vendor(),
-                device.id_product(),
-            )) {
-                let _ = device.clone().config_left_handed_set(settings.left_handed);
-            }
-            let (vendor, product) = vendor_product(device);
-            let wacom = self.wacom(device);
+            let wacom = self.wacom(info);
             self.next_pad += 1;
-            self.pads.push(PadDevice {
+            let pad = PadDevice {
                 source: id,
-                device: device.clone(),
+                group,
+                can_left_handed,
                 desc: desc.clone(),
                 id: self.next_pad,
                 vendor,
                 product,
-                devnode: devnode(device),
+                devnode: devnode(info),
                 wacom,
                 group_modes: vec![0; desc.groups.len()],
-            });
+            };
+            self.commands
+                .extend(pad.left_handed_command(&self.settings));
+            self.pads.push(pad);
             self.events
                 .push(TabletEvent::PadAdded { pad: desc, tablet });
         }
@@ -497,8 +435,14 @@ impl Tablets {
     }
 
     /// `apply_mappable_device_settings` for one tablet: mapping, area,
-    /// keep-aspect, left-handed.
-    fn apply_tablet(tablet: &mut TabletDevice, snapshot: &Snapshot, monitors: &[Monitor]) {
+    /// keep-aspect, left-handed. Returns what libinput is to apply, if
+    /// anything changed.
+    #[must_use]
+    fn apply_tablet(
+        tablet: &mut TabletDevice,
+        snapshot: &Snapshot,
+        monitors: &[Monitor],
+    ) -> Option<DeviceCommand> {
         let settings = snapshot
             .tablets
             .get(&tablet.path)
@@ -512,22 +456,16 @@ impl Tablets {
         tablet.mapping = mapping;
         tablet.mapped_to = mapped_to;
         if !changed {
-            return;
+            return None;
         }
-        let device = &mut tablet.device;
-        if let Some(area) = settings.area() {
-            if device.config_calibration_has_matrix() {
-                // libinput reports no default matrix when it is the
-                // identity; restoring the default then means the identity.
-                let matrix = crate::tablet::area_matrix(area)
-                    .or_else(|| device.config_calibration_default_matrix())
-                    .unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
-                let _ = device.config_calibration_set_matrix(matrix);
-            }
-        }
-        if device.config_left_handed_is_available() {
-            let _ = device.config_left_handed_set(settings.left_handed);
-        }
+        let calibration = settings.area().filter(|_| tablet.calibration).map(|area| {
+            // libinput reports no default matrix when it is the identity;
+            // restoring the default then means the identity.
+            crate::tablet::area_matrix(area)
+                .or(tablet.default_calibration)
+                .unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+        });
+        let left_handed = tablet.can_left_handed.then_some(settings.left_handed);
         eprintln!(
             "tuna-compositor: tablet: {} settings {} mapping={:?} output={} keep_aspect={} area={:?} left_handed={}",
             tablet.identity.name,
@@ -539,6 +477,11 @@ impl Tablets {
             settings.left_handed,
         );
         tablet.applied = Some(settings);
+        (calibration.is_some() || left_handed.is_some()).then_some(DeviceCommand::ConfigureTablet {
+            id: tablet.id,
+            calibration,
+            left_handed,
+        })
     }
 
     /// A completed settings read: apply what changed.
@@ -558,8 +501,8 @@ impl Tablets {
 
     fn reapply(&mut self) {
         for tablet in &mut self.tablets {
-            Self::apply_tablet(tablet, &self.settings, &self.monitors);
-            let name = tablet.identity.name.clone();
+            self.commands
+                .extend(Self::apply_tablet(tablet, &self.settings, &self.monitors));
             if let Some(tool) = &mut tablet.tool {
                 let settings = self
                     .settings
@@ -567,20 +510,21 @@ impl Tablets {
                     .get(&tool.path)
                     .cloned()
                     .unwrap_or_default();
-                tool.apply(&settings, &name);
+                self.commands
+                    .extend(tool.apply(&settings, &tablet.identity.name));
             }
         }
         for pad in &self.pads {
-            let path = tablet_settings_path(pad.device.id_vendor(), pad.device.id_product());
-            if let Some(settings) = self.settings.tablets.get(&path) {
-                if pad.device.config_left_handed_is_available() {
-                    let _ = pad
-                        .device
-                        .clone()
-                        .config_left_handed_set(settings.left_handed);
-                }
-            }
+            self.commands
+                .extend(pad.left_handed_command(&self.settings));
         }
+    }
+
+    /// The settings to apply since the last call, in order. Take them after
+    /// every call that may change a setting, a mapping or what is present.
+    #[must_use]
+    pub fn take_commands(&mut self) -> Vec<DeviceCommand> {
+        std::mem::take(&mut self.commands)
     }
 
     pub fn take_events(&mut self) -> Vec<TabletEvent> {
@@ -611,9 +555,9 @@ impl Tablets {
         pos
     }
 
-    /// One tablet tool event. `handle` is the tool of a proximity in, to
-    /// apply its settings to.
-    pub fn tool_event(&mut self, record: ToolRecord, handle: Option<TabletTool>) {
+    /// One tablet tool event. A tool's settings apply as it comes into
+    /// proximity.
+    pub fn tool_event(&mut self, record: ToolRecord) {
         let Some(tablet) = self.tablets.iter_mut().find(|t| t.id == record.device.id) else {
             return;
         };
@@ -630,19 +574,18 @@ impl Tablets {
                     });
                 }
             }
-            ToolRecordEvent::ProximityIn { tool: desc, sample } => {
-                // The input source sends every proximity in with its tool.
-                let Some(tool) = handle else {
-                    return;
-                };
+            ToolRecordEvent::ProximityIn {
+                tool: desc,
+                config,
+                sample,
+            } => {
                 let eraser = desc.tool_type == TabletToolType::Eraser;
                 let mouse_or_lens =
                     matches!(desc.tool_type, TabletToolType::Mouse | TabletToolType::Lens);
                 let path =
                     stylus_settings_path(desc.hardware_serial, tablet.vendor, tablet.product);
                 let mut current = CurrentTool {
-                    eraser_button: has_eraser_button(&tool),
-                    tool,
+                    config,
                     desc: desc.clone(),
                     path,
                     eraser,
@@ -659,7 +602,8 @@ impl Tablets {
                     .get(&current.path)
                     .cloned()
                     .unwrap_or_default();
-                current.apply(&settings, &tablet.identity.name);
+                self.commands
+                    .extend(current.apply(&settings, &tablet.identity.name));
                 eprintln!(
                     "tuna-compositor: tablet: {} tool {:?} serial={:x} in proximity",
                     tablet.identity.name, desc.tool_type, desc.hardware_serial
@@ -741,6 +685,7 @@ impl Tablets {
                 };
                 let settings = current.applied.clone().unwrap_or_default();
                 let eraser_button = current
+                    .config
                     .eraser_button
                     .unwrap_or(false)
                     .then_some(BTN_STYLUS3);
@@ -847,10 +792,10 @@ impl Tablets {
 
     /// The monitor a pad's tablet is mapped to (`lookup_tablet_monitor`).
     fn pad_connector(&self, index: usize) -> Option<String> {
-        let group = self.pads[index].device.device_group();
+        let group = self.pads[index].group;
         self.tablets
             .iter()
-            .find(|t| t.device.device_group() == group)
+            .find(|t| t.group == group)
             .and_then(|t| t.mapped_to.clone())
     }
 
@@ -1111,11 +1056,10 @@ impl Tablets {
             .tablets
             .get(&settings_path)
             .is_some_and(|s| s.left_handed);
-        let group = device.device.device_group();
         let group_pads = self
             .pads
             .iter()
-            .filter(|p| p.id == pad || p.device.device_group() == group)
+            .filter(|p| p.id == pad || p.group == device.group)
             .map(|p| PadOsdPad {
                 pad: p.id,
                 name: p.desc.name.clone(),
@@ -1206,8 +1150,13 @@ impl Tablets {
     }
 
     /// What the compositor state file reports: each tablet's mapping and
-    /// tool, each pad, and the pad OSD.
-    pub fn introspect(&self) -> serde_json::Value {
+    /// tool, each pad, and the pad OSD. `calibration` reads a tablet's
+    /// matrix live from libinput, so the file shows what really arrived and
+    /// not what was asked for.
+    pub fn introspect(
+        &self,
+        calibration: impl Fn(DeviceId) -> Option<[f32; 6]>,
+    ) -> serde_json::Value {
         serde_json::json!({
             "tablets": self.tablets.iter().map(|t| serde_json::json!({
                 "name": t.identity.name,
@@ -1220,7 +1169,7 @@ impl Tablets {
                 "keep_aspect_ratio": t.mapping.absolute.output_ratio,
                 "area": t.applied.as_ref().map(|s| s.area.clone()),
                 "left_handed": t.applied.as_ref().map(|s| s.left_handed),
-                "calibration": t.device.config_calibration_matrix(),
+                "calibration": calibration(t.id),
                 "tool": t.tool.as_ref().map(|tool| serde_json::json!({
                     "type": format!("{:?}", tool.desc.tool_type).to_lowercase(),
                     "serial": format!("{:x}", tool.desc.hardware_serial),
@@ -1255,7 +1204,295 @@ impl Tablets {
 
 #[cfg(test)]
 mod tests {
+    use super::super::devices::ToolId;
+    use super::super::input_event::{test_ids, RecordDevice};
     use super::*;
+    use crate::tablet::EraserButtonMode;
+    use smithay::backend::input::TabletToolCapabilities;
+
+    const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    const TABLET_PATH: &str = "/org/gnome/desktop/peripherals/tablets/056a:0357/";
+
+    /// Tablets that never consult the host's libwacom.
+    fn tablets() -> Tablets {
+        Tablets {
+            libwacom: Some(None),
+            ..Tablets::default()
+        }
+    }
+
+    fn info(name: &str) -> DeviceInfo {
+        DeviceInfo {
+            name: name.into(),
+            sysname: "event-none".into(),
+            vendor: 0x056a,
+            product: 0x0357,
+            ..DeviceInfo::default()
+        }
+    }
+
+    fn pen(group: u64) -> TabletInfo {
+        TabletInfo {
+            group: GroupId(group),
+            tablet: Some(TabletDescriptor {
+                name: format!("pen {group}"),
+                usb_id: None,
+                syspath: None,
+            }),
+            pad: None,
+            calibration: true,
+            default_calibration: None,
+            left_handed: true,
+        }
+    }
+
+    fn pad(group: u64) -> TabletInfo {
+        TabletInfo {
+            tablet: None,
+            pad: Some(TabletPadDescriptor {
+                name: format!("pad {group}"),
+                syspath: None,
+                buttons: 0,
+                groups: Vec::new(),
+            }),
+            calibration: false,
+            ..pen(group)
+        }
+    }
+
+    fn snapshot(area: [f64; 4], left_handed: bool) -> Snapshot {
+        let settings = TabletSettings {
+            area: area.to_vec(),
+            left_handed,
+            ..TabletSettings::default()
+        };
+        Snapshot {
+            tablets: [(TABLET_PATH.to_owned(), settings)].into(),
+            ..Snapshot::default()
+        }
+    }
+
+    fn proximity_in(device: DeviceId, tool_type: TabletToolType, config: ToolConfig) -> ToolRecord {
+        ToolRecord {
+            device: RecordDevice {
+                id: device,
+                touch: false,
+            },
+            time: 1,
+            event: ToolRecordEvent::ProximityIn {
+                tool: TabletToolDescriptor {
+                    tool_type,
+                    hardware_serial: 0,
+                    hardware_id_wacom: 0,
+                    capabilities: TabletToolCapabilities::empty(),
+                },
+                config,
+                sample: ToolSample {
+                    norm: (0.5, 0.5),
+                    delta: (0.0, 0.0),
+                    axes: RawToolAxes::default(),
+                },
+            },
+        }
+    }
+
+    /// Each pad arrival's pad and the tablet it paired with.
+    fn pairs(tablets: &mut Tablets) -> Vec<(String, Option<String>)> {
+        tablets
+            .take_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                TabletEvent::PadAdded { pad, tablet } => Some((pad.name, tablet.map(|t| t.name))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_pad_pairs_with_the_tablet_of_its_group_in_either_order() {
+        let paired = |pad: &str, tablet: Option<&str>| (pad.to_owned(), tablet.map(str::to_owned));
+        let mut ids = test_ids();
+        let mut id = || ids.next().unwrap();
+        let mut tablets = tablets();
+        // The tablet first, and beside it a pad of another group.
+        tablets.device_added(id(), &info("pen"), pen(1));
+        tablets.device_added(id(), &info("pad"), pad(2));
+        tablets.device_added(id(), &info("pad"), pad(1));
+        assert_eq!(
+            pairs(&mut tablets),
+            [paired("pad 2", None), paired("pad 1", Some("pen 1"))]
+        );
+        // The pad was first: only it pairs with the newcomer.
+        tablets.device_added(id(), &info("pen"), pen(2));
+        assert_eq!(pairs(&mut tablets), [paired("pad 2", Some("pen 2"))]);
+
+        // The pad OSD's monitor is its own tablet's.
+        tablets.tablets[0].mapped_to = Some("DP-1".into());
+        tablets.tablets[1].mapped_to = Some("DP-2".into());
+        assert_eq!(tablets.pad_connector(0).as_deref(), Some("DP-2"));
+        assert_eq!(tablets.pad_connector(1).as_deref(), Some("DP-1"));
+    }
+
+    #[test]
+    fn tablet_settings_become_commands_only_when_they_change() {
+        let id = test_ids().next().unwrap();
+        let command = |calibration, left_handed| {
+            vec![DeviceCommand::ConfigureTablet {
+                id,
+                calibration,
+                left_handed,
+            }]
+        };
+        let none: Vec<DeviceCommand> = Vec::new();
+        let left_half = [0.0, 0.5, 0.0, 0.0];
+        let doubled = [2.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+        let mut tablets = tablets();
+        tablets.device_added(id, &info("pen"), pen(1));
+        // The defaults: the whole tablet, which is the identity.
+        assert_eq!(
+            tablets.take_commands(),
+            command(Some(IDENTITY), Some(false))
+        );
+        tablets.set_settings(snapshot(left_half, true));
+        assert_eq!(tablets.take_commands(), command(Some(doubled), Some(true)));
+        tablets.set_settings(snapshot(left_half, true));
+        assert_eq!(tablets.take_commands(), none, "unchanged");
+        tablets.set_settings(snapshot([0.0; 4], false));
+        assert_eq!(
+            tablets.take_commands(),
+            command(Some(IDENTITY), Some(false))
+        );
+
+        // A cleared area goes back to libinput's default where it has one.
+        tablets.tablets[0].default_calibration = Some([0.5; 6]);
+        tablets.set_settings(snapshot([0.0; 4], true));
+        assert_eq!(tablets.take_commands(), command(Some([0.5; 6]), Some(true)));
+
+        // What libinput cannot set is not asked for.
+        tablets.tablets[0].can_left_handed = false;
+        tablets.set_settings(snapshot(left_half, false));
+        assert_eq!(tablets.take_commands(), command(Some(doubled), None));
+        tablets.tablets[0].calibration = false;
+        tablets.set_settings(snapshot([0.0; 4], false));
+        assert_eq!(tablets.take_commands(), none);
+    }
+
+    #[test]
+    fn pads_take_left_handed_on_arrival_and_on_every_reapply() {
+        let id = test_ids().next().unwrap();
+        let left_handed = |left_handed| {
+            [DeviceCommand::ConfigureTablet {
+                id,
+                calibration: None,
+                left_handed: Some(left_handed),
+            }]
+        };
+        let mut unread = tablets();
+        unread.device_added(id, &info("pad"), pad(1));
+        assert_eq!(unread.take_commands(), [], "no settings read yet");
+        for on in [true, true, false] {
+            unread.set_settings(snapshot([0.0; 4], on));
+            assert_eq!(unread.take_commands(), left_handed(on));
+        }
+
+        let mut read = tablets();
+        read.set_settings(snapshot([0.0; 4], true));
+        read.device_added(id, &info("pad"), pad(1));
+        assert_eq!(read.take_commands(), left_handed(true));
+
+        let mut fixed = tablets();
+        fixed.set_settings(snapshot([0.0; 4], true));
+        let no_left_handed = TabletInfo {
+            left_handed: false,
+            ..pad(1)
+        };
+        fixed.device_added(id, &info("pad"), no_left_handed);
+        assert_eq!(fixed.take_commands(), []);
+    }
+
+    #[test]
+    fn a_tool_takes_its_settings_as_it_comes_into_proximity() {
+        let id = test_ids().next().unwrap();
+        let mut settings = snapshot([0.0; 4], false);
+        let stylus = StylusSettings {
+            pressure_range: vec![10, 90],
+            eraser_pressure_range: vec![20, 80],
+            eraser_button_mode: EraserButtonMode::Button,
+            ..StylusSettings::default()
+        };
+        let path = stylus_settings_path(0, 0x056a, 0x0357);
+        settings.styluses.insert(path.clone(), stylus);
+        let mut tablets = tablets();
+        tablets.set_settings(settings.clone());
+        tablets.device_added(id, &info("pen"), pen(1));
+        let _ = tablets.take_commands();
+
+        let config = |tool, eraser_button| ToolConfig {
+            id: ToolId(tool),
+            eraser_button,
+            pressure_range: true,
+        };
+        let command = |tool, pressure_range, eraser_button| {
+            [DeviceCommand::ConfigureTool {
+                id: ToolId(tool),
+                pressure_range,
+                eraser_button,
+            }]
+        };
+        // The stylus range, and the eraser button of a pen that has one.
+        let button = Some(EraserButtonMode::Button);
+        tablets.tool_event(proximity_in(id, TabletToolType::Pen, config(5, Some(true))));
+        assert_eq!(tablets.take_commands(), command(5, [0.1, 0.9], button));
+        // The eraser end reads the eraser's keys; it has no such button.
+        let eraser = proximity_in(id, TabletToolType::Eraser, config(6, Some(false)));
+        tablets.tool_event(eraser);
+        assert_eq!(tablets.take_commands(), command(6, [0.2, 0.8], None));
+
+        // Unchanged settings are not written again; changed ones are.
+        tablets.set_settings(settings.clone());
+        assert_eq!(tablets.take_commands(), []);
+        let stylus = settings.styluses.get_mut(&path).unwrap();
+        stylus.eraser_pressure_range = vec![30, 70];
+        tablets.set_settings(settings);
+        assert_eq!(tablets.take_commands(), command(6, [0.3, 0.7], None));
+    }
+
+    #[test]
+    fn a_libinput_without_the_tool_calls_is_reported_once_per_tool() {
+        let id = test_ids().next().unwrap();
+        let mut tablets = tablets();
+        tablets.device_added(id, &info("pen"), pen(1));
+        for (eraser_button, pressure_range, reported) in [
+            (Some(false), true, false),
+            (None, true, true),
+            (Some(true), false, true),
+        ] {
+            let config = ToolConfig {
+                id: ToolId(0),
+                eraser_button,
+                pressure_range,
+            };
+            tablets.tool_event(proximity_in(id, TabletToolType::Pen, config));
+            let tool = tablets.tablets[0].tool.as_ref().unwrap();
+            assert_eq!(tool.unsupported_reported, reported, "{config:?}");
+        }
+    }
+
+    #[test]
+    fn the_state_file_reports_the_calibration_it_reads_live() {
+        let id = test_ids().next().unwrap();
+        let mut tablets = tablets();
+        tablets.device_added(id, &info("pen"), pen(1));
+        // Not the identity just asked for.
+        let state = tablets.introspect(|asked| (asked == id).then_some([0.5; 6]));
+        assert_eq!(
+            state["tablets"][0]["calibration"],
+            serde_json::json!([0.5, 0.5, 0.5, 0.5, 0.5, 0.5])
+        );
+        let state = tablets.introspect(|_| None);
+        assert!(state["tablets"][0]["calibration"].is_null());
+    }
 
     #[test]
     fn raw_tool_axes_take_the_pressure_curve_and_absent_axes_stay_absent() {

@@ -117,8 +117,13 @@ it stages the test-payload Wayland client (`scripts/lib/corral_session_restore_c
 not shipped in `tuna-desktop`) inside systemd user scopes, moves and resizes
 windows via real noVNC input, logs out and reboots from the power menu,
 verifies window geometry restoration, checks a `--no-session` negative control
-and records reboot shutdown-ordering timestamps under `session_restore` with
-`scope: session-restore`.
+and records reboot shutdown ordering under `session_restore` with
+`scope: session-restore`. The order comes from the compositor's own journal lines
+after `logind Reboot sent`: `window sessions saved at exit: N open windows` means
+it went first and recorded them; `a client left its window session: N open windows
+not recorded` before that means the apps went first and their latest layout is
+lost. An image from before those lines yields `unknown`, which fails the step,
+unless its journal shows the session's scope stopping first.
 The native Screenshot requester remains connected until the actual portal
 Response and retains a returned PNG, without app-ID or consent bypass. Its
 request-time console frame requires visual review; a successful PNG response

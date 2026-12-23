@@ -73,7 +73,7 @@ WORKFLOWS = {
         "scripts/tuna-corral-visual-capture", "scripts/tuna-corral-journey", "scripts/tuna-corral-guest-cpu",
         "scripts/tuna-vm-perf", "scripts/tuna-corral-perf-pairs", "scripts/tuna-corral-benchmark-import",
         "scripts/tuna-corral-accounts-journey", "scripts/lib/goa_matrix_guest.py",
-        "scripts/lib/corral_*.py", "scripts/tests/test_corral_*.py", ".github/workflows/corral-visual-tools.yml",
+        "scripts/lib/corral_*.py", "scripts/lib/session_restore_evidence.py", "scripts/tests/test_corral_*.py", ".github/workflows/corral-visual-tools.yml",
     ],
 }
 

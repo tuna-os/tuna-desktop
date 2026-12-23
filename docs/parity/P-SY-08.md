@@ -11,6 +11,7 @@
 - proof:G-SESSION-RESTORE
 - proof:G-SESSION-RESTORE-STATE
 - proof:G-SESSION-RESTORE-OPTIN
+- proof:G-SESSION-RESTORE-ORDER
 - proof:G-SESSION-RESTORE-GTK
 - proof:G-SESSION-RESTORE-GTK-EXIT
 - proof:G-SESSION-RESTORE-GTK-PRISTINE
@@ -59,4 +60,5 @@ G-SESSION-RESTORE-GTK* (`scripts/tuna-session-restore-gtk-proof`, session-restor
 that app's moved, resized, workspace-2 window and its maximized window come back after SIGTERM and a new compositor through GTK's own session id, a window closed with Ctrl+W comes back when the app is launched again (moved and resized, then maximized), `GTK_OVERRIDE_RESTORE_REASON=pristine` places it as usual, and the same source built against Fedora's GTK 4.24 never asks for a session and is placed as usual, the GNOME 51 baseline.
 A window closed just before its client exits (GTK's quit) is recorded, as Mutter records it on unmanage.
 The unwired gnome-session relaunch facade (`session_restore.rs`, #654) was removed.
-Not yet proven: logout and reboot of the installed Marlin session (tuna-session stopping the compositor), multi-output restore on hardware, and a stock GTK 4.26 app once GTK ships the API again ([#338](https://github.com/tuna-os/tuna-desktop/issues/338))
+The compositor logs how many session windows it recorded at exit, and how many a client left open and unrecorded, so a shutdown's journal shows which went first (G-SESSION-RESTORE-ORDER; `scripts/tuna-corral-journey --session-restore` reads it at reboot, #1632).
+Not yet proven: logout and reboot of the installed Marlin session (tuna-session stopping the compositor): no passing run of that journey is recorded yet, so there is no image digest or package version to cite; multi-output restore on hardware, and a stock GTK 4.26 app once GTK ships the API again ([#338](https://github.com/tuna-os/tuna-desktop/issues/338))

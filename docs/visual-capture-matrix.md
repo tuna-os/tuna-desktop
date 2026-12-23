@@ -157,6 +157,7 @@ state records its state observation next to its stills and clips.
 | P-EX-CLOUDDRIVE | Cloud drives with files on demand | `unproven` | No adequate capture | the clouddrive proof's assertions reach the ledger; no visual-capture stage state shows a cloud drive |
 | P-EX-DEFAULT-AGENT | Default coding agent, open-agent shortcut, crash-to-agent | `unproven` | No adequate capture | the registry, launch plans and crash limiter are unit-tested (`crates/agent`, `crates/crash-agent`); no visual-capture stage state shows the shortcut's launch or the crash notification |
 | P-EX-DICTATION | Dictation (Tuna) IBus input method | `unproven` | No adequate capture | G-DICTATION-* drive the engine through IBus in the nested proof; no visual-capture stage state shows the input source or its recording indicator |
+| P-EX-IDENTITY | Signed binding of a p2panda key to the Matrix ID | `nonvisual` | No adequate capture | a session service with no pixels of its own; the identity proof's assertions reach the ledger |
 | P-EX-LAUNCHER | Launcher placement rule (Compass slice T1, opt-in) | `unproven` | No adequate capture | `scripts/tuna-launcher-proof` checks default off, centred floating, exclusion, host-spoofing refusal and focus return against a real `wp_security_context_v1` client; no visual-capture stage collects it yet ([#1686](https://github.com/tuna-os/tuna-desktop/issues/1686)) |
 | P-LK-02 | Fingerprint, smartcard, multi-step login | `missing-product` | No adequate capture | one password entry only; distinct challenges need product work plus Corral hardware |
 | P-LK-03 | Tuna Desktop's own greeter on GDM's daemon | `missing-product` | No adequate capture | the greeter is not shipped yet ([#1164](https://github.com/tuna-os/tuna-desktop/issues/1164)); its screens need product work plus a Corral boot to GDM |
@@ -233,8 +234,9 @@ state records its state observation next to its stills and clips.
 | P-EX-15 | Editable Quick Settings (opt-in) | `unproven` | No adequate capture | the editor and its restart persistence are proof-gated in the nested session (G-QS-EDIT, G-QS-EDIT-RESTART); no visual-capture stage collects it yet |
 | P-EX-16 | Key to turn off the displays (opt-in) | `nonvisual` | No adequate capture | a blank display has nothing to capture; the key, the release and the wake are proof-gated in the nested session (G-POWER-OFF-KEY) |
 | P-EX-17 | Extension API `read-system-status`: restart pending and uptime | `nonvisual` | No adequate capture | the topics are protocol events with no pixels of their own; G-SYSTEM-STATUS shows them through a sample extension in the nested GTK proof |
-| P-EX-18 | Inline reply in notification banners | `unproven` | No adequate capture | the typed reply is proof-gated in the nested session (G-NOTIFY-REPLY); no visual-capture stage collects the open field yet |
+| P-EX-18 | Inline reply in notification banners | `unproven` | No adequate capture | the typed reply is proof-gated in the nested session (G-NOTIFY-REPLY, and G-GTK-NOTIFY-REPLY for an `org.gtk.Notifications` reply button); no visual-capture stage collects the open field yet |
 | P-EX-19 | Extension API `add-search-provider`: results behind a declared prefix | `unproven` | No adequate capture | what is sent, the listed row and its removal are proof-gated in the nested session (G-EXTENSION-SEARCH); no visual-capture stage collects them yet |
+| P-EX-20 | Extension API `tone`: accent, warning and error icons | `unproven` | No adequate capture | the warning and error tones are proof-gated in the nested session (G-EXTENSIONS); no visual-capture stage collects a toned icon yet |
 
 ## Walkthrough states
 

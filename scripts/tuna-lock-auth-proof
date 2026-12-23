@@ -98,6 +98,12 @@
 #                   button opens the dialog (message, URL, code), Cancel
 #                   goes back; Done before the login was approved stays
 #                   locked, Done after it unlocks
+#   G-LOCK-AUTH-PASSKEY
+#     K-PASSKEY     (the same session, emulated GDM, SSSD and key) Login
+#                   Options offers Passkey; without the key its instruction
+#                   shows, nothing is answered and Back returns to the
+#                   password; with it the PIN is asked and sent once, the
+#                   touch instruction stays locked, the touch unlocks
 #   G-LOCK-AUTH-HYGIENE
 #     Z-HYGIENE     no secret in any log, nor web login's URL and code in the
 #                   session's; no panic; the compositor's `lock
@@ -176,10 +182,13 @@ WRONG_CODE="${CODE}0"
 PIN="pin$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"
 GDM_PASSWORD="gdm-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 GDM_PIN="gpin$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"
+PASSKEY_PIN="kpin$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"
 # Web login's address and code: on screen and in the mock's own log, never
 # in the session's.
 WEB_ADDRESS="idp-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n').example.org/device"
 WEB_CODE="web$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+# SSSD's challenge for the passkey: likewise.
+PASSKEY_CHALLENGE="chal$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 WRONG_PASSWORD="nope-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
 XVFB_PID=""
@@ -207,6 +216,7 @@ ledger_id() {
         H-*) echo G-LOCK-AUTH-SMARTCARD-HINT ;;
         L-*) echo G-LOCK-AUTH-CHOICE-LIST ;;
         W-*) echo G-LOCK-AUTH-WEB-LOGIN ;;
+        K-*) echo G-LOCK-AUTH-PASSKEY ;;
         M-*) echo G-LOCK-AUTH-METHOD ;;
         U-*) echo G-LOCK-OTHER-USER ;;
         Z-*) echo G-LOCK-AUTH-HYGIENE ;;
@@ -318,7 +328,7 @@ receipt = {
     'pam_smartcard_so_sha256': ((out / 'pam-smartcard-sha256.txt').read_text().strip()
                                 if (out / 'pam-smartcard-sha256.txt').exists() else None),
     'emulated': ['pam_sss and the smart card (tuna-pam-smartcard)', 'gsd-smartcard', 'fprintd', 'pam_fprintd',
-                 'GDM, its choice list and card, SSSD\'s web login (tuna-gdm-mock)'],
+                 'GDM, its choice list and card, SSSD\'s web login and passkey (tuna-gdm-mock)'],
     'fixtures': {name: sha(root / name) for name in (
         'scripts/tuna-lock-auth-proof', 'scripts/lib/tuna-fprintd-mock.py',
         'scripts/lib/tuna-seat-mock.py',
@@ -333,7 +343,7 @@ receipt = {
     'scope': 'nested winit session on Xvfb; PAM via pam_wrapper (tuna-lock: pam_matrix + '
              'tuna-pam-otp; tuna-lock-fingerprint: tuna-pam-fprint + an expirable account '
              'stack; tuna-lock-smartcard: tuna-pam-smartcard, an emulated pam_sss; '
-             'the choice list and web login: further sessions on an emulated GDM), fprintd, '
+             'the choice list, web login and the passkey: further sessions on an emulated GDM), fprintd, '
              'logind\'s seat and AccountsService via D-Bus mocks on a private bus; real '
              'compositor, private '
              'PAM helpers, shell, GTK widgets, X11 input and AT-SPI',
@@ -342,6 +352,7 @@ receipt = {
                     'installed PAM stacks (pam_unix, pam_fprintd itself, OTP modules)',
                     'real pam_sss, sssd, smart cards and readers; the real GDM (gdm-smartcard)',
                     'web login through a real GDM, sssd or identity provider',
+                    'a passkey through a real GDM and sssd, and a real FIDO2 key',
                     'a real seat switch to GDM (ActivateSessionOnSeat is recorded, not run)'],
 }
 (out / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
@@ -1288,13 +1299,19 @@ fp SetEnrolled false >/dev/null
 LOCK_USER="$(id -un)"
 jq -n --arg n "$LOCK_USER" --argjson uid "$(id -u)" \
     --arg uri "https://$WEB_ADDRESS/" --arg code "$WEB_CODE" \
+    --arg challenge "$PASSKEY_CHALLENGE" \
     '[{name: $n, real_name: "Ada", uid: $uid, logged_in: {id: "c7"},
        switchable: {authSelection: {mechanisms: {
            password: {name: "Password", role: "password", selectable: true, prompt: "Password"},
            eidp: {name: "Web Login", role: "eidp", selectable: true, initPrompt: "Log In",
-                  linkPrompt: "Log in online with another device", uri: $uri, code: $code, timeout: 300}},
+                  linkPrompt: "Log in online with another device", uri: $uri, code: $code, timeout: 300},
+           passkey: {name: "Passkey", role: "passkey", selectable: true,
+                     initInstruction: "Insert your passkey device, then press ENTER.",
+                     keyConnected: false, pinRequest: true, pinPrompt: "Security key PIN",
+                     pinAttempts: 2, touchInstruction: "Touch security key",
+                     kerberos: false, cryptoChallenge: $challenge}},
            priority: ["eidp", "password"]}}}]' >"$RUN_PRIV/gdm-users.json"
-printf '%s:%s\nsmartcard@pin:%s\n' "$LOCK_USER" "$GDM_PASSWORD" "$GDM_PIN" >"$RUN_PRIV/gdm-secrets"
+printf '%s:%s\nsmartcard@pin:%s\npasskey@pin:%s\n' "$LOCK_USER" "$GDM_PASSWORD" "$GDM_PIN" "$PASSKEY_PIN" >"$RUN_PRIV/gdm-secrets"
 chmod 600 "$RUN_PRIV/gdm-secrets"
 mkdir -p "$RUN_PRIV/gdm"
 "$PY" "$ROOT/scripts/lib/tuna-gdm-mock.py" --address "$SYS_ADDR" --server-dir "$RUN_PRIV/gdm" \
@@ -1304,10 +1321,10 @@ mkdir -p "$RUN_PRIV/gdm"
 GDM_PID=$!
 for _ in $(seq 1 50); do grep -q '^tuna-gdm-mock: ready ' "$ARTIFACTS/gdm-mock.out" && break; sleep 0.1; done
 grep -q '^tuna-gdm-mock: ready ' "$ARTIFACTS/gdm-mock.out" || fail L-CHOICE-LIST "the GDM mock did not start"
-# gdm METHOD ARG: the mock's test interface.
+# gdm METHOD [ARG]: the mock's test interface.
 gdm() {
     gdbus call --address "$SYS_ADDR" --dest org.gnome.DisplayManager --object-path /org/tuna/Proof/GdmMock \
-        --method "org.tuna.Proof.GdmMock.$1" "$2" >/dev/null
+        --method "org.tuna.Proof.GdmMock.$1" ${2+"$2"} >/dev/null
 }
 gdm SetSmartcard true ||
     fail L-CHOICE-LIST "the emulated card was not inserted"
@@ -1467,14 +1484,92 @@ if tail -n "+$((m + 1))" "$LOG" | grep -q '^tuna-compositor: lock verification b
 fi
 pass W-WEB-LOGIN "emulated GDM and SSSD: with enable-switchable-authentication on the channel enabled CustomJSON; Login Options offered Web Login beside the pending password; 'Log In' opened the dialog with its message, URL and code; Cancel went back without restarting a conversation; Done before the approval showed '$WEB_FAILURE' and stayed locked; after it Done unlocked"
 
+# --- K: SSSD's passkey (emulated GDM, SSSD and key) -------------------------
+# authServicesSSSDSwitchable.js's `passkey` on the lock, in the same session:
+# the one gdm-switchable-auth conversation offers it with web login.
+CURRENT_CASE=K-PASSKEY
+gdm SetPasskey false || fail K-PASSKEY "the emulated key was not removed"
+passkey_replies() { gdm_calls ".member == \"Reply\" and .args[0] == \"gdm-switchable-auth\" and .detail.mechanism == \"passkey\" $1"; }
+# Choose Passkey in Login Options (dump $1-options).
+select_passkey() {
+    click_node "$2" "Login Options" || fail K-PASSKEY "Login Options is not on screen"
+    sleep 0.5
+    dump "$1-options"
+    shot "$1-options"
+    showing "$1-options" "Passkey" || fail K-PASSKEY "Login Options does not offer Passkey"
+    mk="$(mark)"
+    click_node "$1-options" "Passkey" || fail K-PASSKEY "Passkey has no on-screen bounds"
+    twait "$mk" "select service=passkey" 10 >/dev/null || fail K-PASSKEY "Passkey was not chosen"
+    sleep 0.5
+}
+m="$(mark)"
+lock_session
+lift
+await_step1 20 || fail K-PASSKEY "the prompt is not asking for the Password"
+twait "$m" "offer service=passkey" 20 >/dev/null || fail K-PASSKEY "SSSD's passkey did not reach the lock prompt"
+xdotool type --delay 40 "$WRONG_PASSWORD"
+sleep 0.5
+dump K-1-prompt
+showing K-1-prompt "Password" || fail K-PASSKEY "the offer took the Password entry's place by itself"
+hidden K-1-prompt "Insert your passkey device, then press ENTER." || fail K-PASSKEY "the passkey shows before it was chosen"
+c="$(gdm_calls '.member == "Cancel"')"
+select_passkey K-2 K-1-prompt
+dump K-3-insert
+shot K-3-insert
+showing K-3-insert "Insert your passkey device, then press ENTER." || fail K-PASSKEY "the insert-key instruction is not on screen"
+hidden K-3-insert "Password" || fail K-PASSKEY "the Password entry shows with the instruction"
+hidden K-3-insert "Security key PIN" || fail K-PASSKEY "the PIN is asked without the key"
+if [ "$(gdm_calls '.member == "Cancel"')" != "$c" ] || ! tnone_re "$mk" "begin service="; then
+    fail K-PASSKEY "choosing the passkey restarted a conversation"
+fi
+# Back: a fresh request, with the password in the prompt again.
+gdm SetPasskey true || fail K-PASSKEY "the emulated key was not inserted"
+mb="$(mark)"
+xdotool key Escape
+twait "$mb" "offer service=passkey" 25 >/dev/null || fail K-PASSKEY "Back did not bring a fresh request"
+await_step1 20 || fail K-PASSKEY "Back did not return to the Password"
+still_locked 0.5 || fail K-PASSKEY "Back unlocked the session"
+[ "$(passkey_replies "")" = 0 ] || fail K-PASSKEY "a reply went out without the key"
+sleep 0.5
+dump K-4-back
+showing K-4-back "Password" || fail K-PASSKEY "the Password entry is not on screen after Back"
+hidden K-4-back "Insert your passkey device, then press ENTER." || fail K-PASSKEY "the instruction outlived Back"
+select_passkey K-5 K-4-back
+dump K-6-pin
+shot K-6-pin
+showing K-6-pin "Security key PIN" || fail K-PASSKEY "the PIN entry is not on screen"
+showing K-6-pin "You have 2 attempts left. If the passkey gets locked, you may not able to access your account." ||
+    fail K-PASSKEY "the attempts warning is not on screen"
+mt="$(mark)"
+answer "$PASSKEY_PIN"
+twait "$mt" "answer service=passkey" 10 >/dev/null || fail K-PASSKEY "the PIN was not sent"
+sleep 0.7
+dump K-7-touch
+shot K-7-touch
+showing K-7-touch "Touch security key" || fail K-PASSKEY "the touch instruction is not on screen"
+hidden K-7-touch "Security key PIN" || fail K-PASSKEY "the PIN entry outlived its answer"
+still_locked 1 || fail K-PASSKEY "the PIN alone unlocked the session"
+if [ "$(passkey_replies "")" != 1 ] ||
+    [ "$(passkey_replies 'and .detail.status == "Ok" and .detail.matches == true')" != 1 ]; then
+    fail K-PASSKEY "GDM did not get the PIN, kerberos and cryptoChallenge exactly once"
+fi
+gdm TouchPasskey || fail K-PASSKEY "GDM does not wait for the touch"
+twaitre "$mt" "result service=web-login request=[0-9]+ applied=true$" 20 >/dev/null ||
+    fail K-PASSKEY "the touched passkey did not verify"
+cstate '.locked == false' 20 || fail K-PASSKEY "the session did not unlock"
+if tail -n "+$((m + 1))" "$LOG" | grep -q '^tuna-compositor: lock verification backend .*"helper"'; then
+    fail K-PASSKEY "the private helper ran in a session GDM started"
+fi
+pass K-PASSKEY "emulated GDM, SSSD and key: Login Options offered Passkey beside the pending password; without the key 'Insert your passkey device, then press ENTER.' showed and nothing was answered; Back returned to the password with a fresh request; with the key the PIN entry warned of 2 attempts, the PIN went back once with kerberos and cryptoChallenge echoed, 'Touch security key' stayed locked, and the touch unlocked"
+
 # --- Z: hygiene ---------------------------------------------------------
 CURRENT_CASE=Z-HYGIENE
 if grep -rlF -e "$PASSWORD" -e "$CODE" -e "$PIN" \
-    -e "$GDM_PASSWORD" -e "$GDM_PIN" "$ARTIFACTS" >"$ARTIFACTS/secret-hits.txt" 2>/dev/null; then
+    -e "$GDM_PASSWORD" -e "$GDM_PIN" -e "$PASSKEY_PIN" "$ARTIFACTS" >"$ARTIFACTS/secret-hits.txt" 2>/dev/null; then
     fail Z-HYGIENE "a secret reached the artifacts: $(tr '\n' ' ' <"$ARTIFACTS/secret-hits.txt")"
 fi
-if grep -qF -e "$WEB_ADDRESS" -e "$WEB_CODE" "$LOG"; then
-    fail Z-HYGIENE "web login's URL or code reached the session's log"
+if grep -qF -e "$WEB_ADDRESS" -e "$WEB_CODE" -e "$PASSKEY_CHALLENGE" "$LOG"; then
+    fail Z-HYGIENE "web login's URL or code, or the passkey's challenge, reached the session's log"
 fi
 grep -qi panicked "$LOG" && fail Z-HYGIENE "panic in the nested log"
 # The prompt's stall watchdog only catches a conversation that went
@@ -1492,15 +1587,16 @@ for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
         continue
     doc = json.loads(line[len(prefix):])
     assert doc.get('event') in events, doc
-    assert doc.get('service') in ('password', 'fingerprint', 'smartcard', 'web-login'), doc
+    assert doc.get('service') in ('password', 'fingerprint', 'smartcard', 'web-login', 'passkey'), doc
     key = f"{doc['service']}:{doc['event']}"
     seen[key] = seen.get(key, 0) + 1
 assert seen.get('fingerprint:granted', 0) >= 1 and seen.get('password:granted', 0) >= 3 \
     and seen.get('smartcard:granted', 0) == 2 \
     and seen.get('smartcard:choices', 0) == 2 \
-    and seen.get('web-login:granted', 0) == 1 and seen.get('web-login:offer', 0) >= 2, seen
+    and seen.get('web-login:granted', 0) == 2 and seen.get('web-login:offer', 0) >= 2 \
+    and seen.get('passkey:offer', 0) >= 2 and seen.get('passkey:answer', 0) == 1, seen
 print(' '.join(f'{k}={v}' for k, v in sorted(seen.items())))
 TRACE
 )" || fail Z-HYGIENE "the compositor's lock conversation trace broke its contract"
 echo "$trace_summary" >"$ARTIFACTS/compositor-trace-summary.txt"
-pass Z-HYGIENE "no password, code or PIN in any artifact; no web login URL or code in the session log; no panic; no prompt stall reset; compositor trace events: $trace_summary"
+pass Z-HYGIENE "no password, code or PIN in any artifact; no web login URL or code nor passkey challenge in the session log; no panic; no prompt stall reset; compositor trace events: $trace_summary"

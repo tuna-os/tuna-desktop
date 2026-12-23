@@ -219,6 +219,7 @@ fn toggle_request(config: &Config, phase: Phase) -> Request {
         active: phase.active(),
         menu_title: "Sync Folder".into(),
         items: vec![MenuItem::action("settings", "Sharing Settings…")],
+        tone: Default::default(),
     }
 }
 

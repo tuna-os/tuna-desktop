@@ -6,11 +6,18 @@ license.workspace = true
 description = "org.tuna.CloudDrive: the cloud drive contract and sync core, with the engine behind a trait (ADR 0020, #1977)"
 
 [dependencies]
+base64 = "0.23"
 blocking = "1"
+percent-encoding = "2"
+roxmltree = "0.21"
 rustix.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.11"
+# The WebDAV engine's transfers, run on a blocking thread. TLS as in
+# tuna-identityd: rustls with aws-lc-rs and the system trust store.
+rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 url = "2.5"
 zbus.workspace = true
 

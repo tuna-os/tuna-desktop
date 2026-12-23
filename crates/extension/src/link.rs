@@ -431,6 +431,7 @@ mod tests {
                 label: "one".into(),
                 tooltip: String::new(),
                 area: crate::protocol::IndicatorArea::default(),
+                tone: Default::default(),
             },
         }
     }

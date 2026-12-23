@@ -171,6 +171,7 @@ pub fn request(status: Status) -> Option<Request> {
                 .with_subtitle(&subtitle(waiting)),
         ],
         placement: None,
+        tone: Default::default(),
     })
 }
 

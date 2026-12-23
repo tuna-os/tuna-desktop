@@ -1,9 +1,9 @@
 # ADR 0020: One cloud drive service, with a replaceable engine
 
-- Status: Accepted for the contract, mock, record store and new local files
-  slices, as directed on
+- Status: Accepted for the contract, mock, record store, new local files and
+  WebDAV engine slices, as directed on
   [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977). The mechanism is
-  revisable, and the D-Bus contract is unstable until a real engine ships.
+  revisable, and the D-Bus contract is unstable until a service ships.
 - Date: 2026-12-23. First numbered 0017, which the Google Drive ADR keeps.
 - Owner: project
 - Related: [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977),
@@ -161,6 +161,51 @@ and remote that is not a secret.
 - Limit: with an out-of-date store, a local file set back to exactly the
   content of the old base counts as unchanged.
 
+**WebDAV engine.** The first real engine is WebDAV, for Nextcloud
+(`WebDav` in `crates/clouddrive/src/webdav.rs`). It goes before rclone because
+WebDAV itself has what the sync core needs: an ETag names each version, and
+`If-Match` and `If-None-Match` make the server refuse a stale upload. It needs no
+external program. It has been tested only against the small server in
+`crates/clouddrive/tests/support/webdav.rs`, **not against a real Nextcloud**.
+
+- *Account.* It takes the address of a collection, a user name and an app
+  password, sent with Basic authentication. The address must be `https`, without
+  a user name, query or fragment; `http` is only for a loopback IP address. A
+  redirect is an error and is never followed, so the credential goes to no other
+  address. The engine logs nothing, and its `Debug` output names no account. The
+  `ureq` library can log server names, and paths at the trace level, so a program
+  that installs a logger must leave it out.
+- *Revisions.* A revision is a strong ETag, kept as it is. A file with a weak,
+  empty or missing one is an error.
+- *Listings.* `PROPFIND` with depth 1. An answer that is malformed or over
+  64 MiB, lacks the folder itself, or has an item from anywhere else, a name that
+  is not UTF-8 or a file without a revision fails as a whole. A name is decoded
+  after the path is split, so an encoded slash stays in it and the core rejects
+  the name. The scheme and port of an address in a listing are ignored, because
+  they are often wrong behind a reverse proxy; no request is sent to one.
+- *Downloads.* Nothing is written before an answer with a strong ETag. One that
+  ends early is an error, and so is one that announces no length and is not
+  chunked, since a lost connection would look like its end.
+- *Uploads.* `PUT` with the exact size and always a condition. A file that grows
+  meanwhile is sent as it was and stays unsynced; one that shrinks fails. The
+  folders of a new file are looked up and created first, as its content can be
+  read only once. If the answer has no strong ETag, the upload counts as failed.
+  The engine does not ask for the ETag afterwards: it could be another writer's
+  version, which a later upload would replace. The next sync finds the same
+  content on both sides and records it.
+- *Errors.* Only a 404 for the item means that it does not exist, as the core
+  then removes an unchanged local copy. Connection, name lookup and timeout
+  failures and 502, 503 and 504 are offline. TLS failures and all other statuses
+  are errors.
+- *Web address.* On Nextcloud, `<server>/index.php/f/<id>` with the file's
+  `fileid`. Other WebDAV servers have none.
+- *Limits.* A name lookup and a connection may each take 30 seconds. A silent
+  server is given up after 5 minutes, which includes its work after an upload, and
+  a transfer after 6 hours. Until then the drive's other operations wait. A file
+  that needs longer cannot be synced: there are no chunked or resumed uploads. A
+  server that ignores the conditional headers is not safe, and the engine cannot
+  tell. An empty folder made for an upload that then fails stays.
+
 **File actions (#1979).** `GetWebUrl` is the base for Open in browser and Copy
 link.
 
@@ -250,21 +295,20 @@ in order:
    whose Files switch is off in GOA.
 
 **So far.** `crates/clouddrive` is a library with the contract, the `Engine`
-trait, the sync core with its store and its scan for new local files, tested
-against an in-memory remote.
+trait, the sync core with its store and its scan for new local files, and the
+WebDAV engine, tested against an in-memory remote and a WebDAV test server.
 Nothing is installed or started. A placeholder is a record and an explicit
 open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. An rclone engine behind the `Engine` trait, tested against a local remote
-   served by rclone. First answer how it gives revisions and refuses stale
-   uploads.
-2. When to sync: noticing local changes by a watch or a timer.
-3. GOA accounts, what happens to unsynced changes when one is disabled, and
-   asking about held local files.
-4. Placeholders on disk, and the document portal.
-5. The Files menu, emblems and conflict notifications.
+1. When to sync: noticing local changes by a watch or a timer.
+2. GOA accounts, starting with Nextcloud: what happens to unsynced changes when
+   one is disabled, and asking about held local files.
+3. Placeholders on disk, and the document portal.
+4. The Files menu, emblems and conflict notifications.
+5. OneDrive and Google Drive. rclone is still the candidate, and its open
+   questions below come first.
 
 ## Alternatives
 
@@ -276,11 +320,14 @@ open call, not a file on disk.
 | Cost | None | A runtime dependency to package and supervise | The largest by far |
 
 - **GVFS as it is.** Rejected: it does not meet the need.
-- **rclone.** The intended first real engine, in a later pull request. The
+- **rclone.** The candidate for OneDrive and Google Drive, in a later slice. The
   table gives its general shape; the open questions below decide whether and
-  how it fits the trait.
-- **A native engine.** Still possible behind the same trait. Not first: three
-  service APIs before anyone can use one.
+  how it fits the trait. First intended as the first engine, also for Nextcloud:
+  how it gives revisions and refuses stale uploads is still not known, and
+  WebDAV answers both.
+- **A native engine.** Chosen for WebDAV only, where one small engine is enough.
+  For OneDrive and Google Drive it is still possible behind the same trait, at the
+  cost of two more service APIs.
 - **Choosing the engine before the contract.** Rejected: its model would leak
   into the interface the shell and apps depend on.
 
@@ -298,6 +345,12 @@ None of these has been verified. For the rclone slice:
 - How does the document portal see a FUSE mount, so that Flatpak apps can open
   and save these files?
 
+For the WebDAV engine:
+
+- Does it work with a real Nextcloud? Not tried: its ETags, folder answers,
+  brute-force protection, and names that it changes, for example to another
+  Unicode form.
+
 For the service itself:
 
 - When does a sync run: on a watch, a timer, or both? Each sync scans for local
@@ -308,7 +361,7 @@ For the service itself:
 ## Consequences
 
 - The shell, Files and apps can be built against `org.tuna.CloudDrive1` while
-  the engine is still open.
+  the engines for some services are still open.
 - An engine must provide a revision for each file and refuse a stale upload.
   A service without conditional uploads needs a check in its engine, and has a
   race that the engine must document.
@@ -333,8 +386,10 @@ For the service itself:
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
-  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-WEB-ONLY` and `G-CLOUDDRIVE-STATUS` for
-  ledger row
+  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-WEB-ONLY`, `G-CLOUDDRIVE-WEBDAV` and
+  `G-CLOUDDRIVE-STATUS` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
-- Open: a real engine, accounts, Files integration, notifications and the
-  Flatpak portal journey.
+- `crates/clouddrive/tests/webdav.rs`: the WebDAV engine under a drive, against
+  the test server.
+- Open: a real Nextcloud, OneDrive and Google Drive, accounts, Files
+  integration, notifications and the Flatpak portal journey.

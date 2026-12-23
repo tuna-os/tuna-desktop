@@ -129,6 +129,7 @@ impl Icons {
                 // among Quick Settings' indicators, as GNOME shows none.
                 tooltip: name.into(),
                 area: IndicatorArea::QuickSettings,
+                tone: Default::default(),
             })
         };
         [
@@ -703,6 +704,7 @@ fn build(
             active,
             menu_title: "Tailscale".into(),
             items,
+            tone: Default::default(),
         },
         needs_setup,
         exit_node: exit.to_owned(),

@@ -8,12 +8,8 @@
 //! the [`DeviceTable`], described by the [`DeviceInfo`] their arrival
 //! carries, and changed by commands (`drm/devices.rs`).
 //!
-//! Left of (b1): [`SourceEvent`] itself is not `Send` yet, because two
-//! variants still hold a tablet's libinput handles. `DeviceAdded` carries
-//! the device if it is a tablet or a pad. `TabletTool` carries, on proximity
-//! in only, the tool's handle beside its record: the pressure range and
-//! eraser button settings are applied to it. Both go when the tablets'
-//! settings become commands.
+//! Tablet tools are named by a `ToolId` in the same way, and tablets and pads
+//! carry a [`TabletInfo`]. No [`SourceEvent`] holds anything of libinput's.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -31,14 +27,16 @@ use smithay::reexports::input::event::tablet_pad::{
     RingAxisSource, StripAxisSource, TabletPadEvent, TabletPadEventTrait,
 };
 use smithay::reexports::input::event::tablet_tool::{
-    ProximityState, TabletTool, TabletToolEventTrait, TipState,
+    ProximityState, TabletToolEventTrait, TipState,
 };
 use smithay::reexports::input::event::touch::TouchEventSlot;
 use smithay::reexports::input::event::{self, pointer};
 use smithay::reexports::input::{Device, DeviceCapability};
 use smithay::utils::{Logical, Point};
 
-use super::devices::{DeviceCommand, DeviceInfo, DeviceTable, SharedDeviceTable};
+use super::devices::{
+    DeviceCommand, DeviceInfo, DeviceTable, SharedDeviceTable, TabletInfo, ToolConfig,
+};
 use crate::windows::{AxisReading, ManagerInput};
 
 /// One libinput device from its arrival to its removal. Never reused within
@@ -197,6 +195,7 @@ pub enum ToolRecordEvent {
     /// The descriptor has the tool's type (eraser, mouse, lens) and serial.
     ProximityIn {
         tool: TabletToolDescriptor,
+        config: ToolConfig,
         sample: ToolSample,
     },
     ProximityOut,
@@ -258,15 +257,12 @@ pub enum PadRecordEvent {
     },
 }
 
-/// Records, device descriptions and commands are what may cross to another
-/// thread.
+/// Events (with their records and device descriptions) and commands are what
+/// may cross to another thread.
 const _: () = {
     const fn crosses_threads<T: Send + 'static>() {}
-    crosses_threads::<InputRecord>();
-    crosses_threads::<ToolRecord>();
-    crosses_threads::<PadRecord>();
-    crosses_threads::<DeviceInfo>();
     crosses_threads::<DeviceCommand>();
+    crosses_threads::<SourceEvent>();
 };
 
 impl InputRecord {
@@ -422,39 +418,45 @@ pub enum SourceEvent {
     DeviceAdded {
         id: DeviceId,
         info: DeviceInfo,
-        /// The device to apply tablet settings to, for tablets and pads only.
-        tablet: Option<Device>,
+        /// For tablets and pads only.
+        tablet: Option<TabletInfo>,
     },
     DeviceRemoved {
         id: DeviceId,
     },
-    TabletTool {
-        record: ToolRecord,
-        /// The tool to apply settings to, on proximity in only.
-        handle: Option<TabletTool>,
-    },
+    TabletTool(ToolRecord),
     TabletPad(PadRecord),
 }
 
 /// Hand `event` to `callback`, which may use `devices` itself. A removed
-/// device keeps its id until the callback has returned.
-fn deliver<D>(
-    devices: &RefCell<DeviceTable<D>>,
+/// device and a tool that leaves proximity stay in the table until the
+/// callback has returned.
+fn deliver<D, T>(
+    devices: &RefCell<DeviceTable<D, T>>,
     event: SourceEvent,
     callback: impl FnOnce(SourceEvent),
 ) {
-    let removed = match &event {
-        SourceEvent::DeviceRemoved { id } => Some(*id),
-        _ => None,
-    };
+    let (mut removed, mut tool_out) = (None, None);
+    match &event {
+        SourceEvent::DeviceRemoved { id } => removed = Some(*id),
+        SourceEvent::TabletTool(ToolRecord {
+            device,
+            event: ToolRecordEvent::ProximityOut,
+            ..
+        }) => tool_out = Some(device.id),
+        _ => {}
+    }
     callback(event);
     if let Some(id) = removed {
         devices.borrow_mut().forget(id);
     }
+    if let Some(tablet) = tool_out {
+        devices.borrow_mut().forget_tool(tablet);
+    }
 }
 
 /// Turns libinput's events into [`SourceEvent`]s and keeps the table from
-/// [`DeviceId`] to libinput device.
+/// ids to libinput devices and tools.
 #[derive(Debug, Default)]
 pub struct Converter {
     devices: SharedDeviceTable,
@@ -540,7 +542,10 @@ impl Converter {
             InputEvent::DeviceAdded { device } => {
                 let id = self.device_id(&device);
                 let info = DeviceInfo::of(&device);
-                let tablet = (info.tablet_tool || info.tablet_pad).then_some(device);
+                let tablet = (info.tablet_tool || info.tablet_pad).then(|| {
+                    let group = self.devices.borrow_mut().group(&device);
+                    TabletInfo::of(&device, group)
+                });
                 return Some(SourceEvent::DeviceAdded { id, info, tablet });
             }
             InputEvent::DeviceRemoved { device } => {
@@ -549,46 +554,37 @@ impl Converter {
             }
             InputEvent::TabletToolAxis { event } => {
                 let kind = ToolRecordEvent::Axis(tool_sample(&event));
-                return Some(SourceEvent::TabletTool {
-                    record: self.tool_record(&event, kind),
-                    handle: None,
-                });
+                return Some(SourceEvent::TabletTool(self.tool_record(&event, kind)));
             }
             InputEvent::TabletToolProximity { event } => {
-                let (kind, handle) = match event.proximity_state() {
-                    ProximityState::In => (
+                let kind = match event.proximity_state() {
+                    ProximityState::In => {
+                        let tablet = self.device_of(&event).id;
+                        let tool = TabletToolEventTrait::tool(&event);
+                        let id = self.devices.borrow_mut().tool_in(tablet, tool.clone());
                         ToolRecordEvent::ProximityIn {
                             tool: TabletToolEvent::tool(&event),
+                            config: ToolConfig::of(id, &tool),
                             sample: tool_sample(&event),
-                        },
-                        Some(TabletToolEventTrait::tool(&event)),
-                    ),
-                    ProximityState::Out => (ToolRecordEvent::ProximityOut, None),
+                        }
+                    }
+                    ProximityState::Out => ToolRecordEvent::ProximityOut,
                 };
-                return Some(SourceEvent::TabletTool {
-                    record: self.tool_record(&event, kind),
-                    handle,
-                });
+                return Some(SourceEvent::TabletTool(self.tool_record(&event, kind)));
             }
             InputEvent::TabletToolTip { event } => {
                 let kind = ToolRecordEvent::Tip {
                     down: event.tip_state() == TipState::Down,
                     sample: tool_sample(&event),
                 };
-                return Some(SourceEvent::TabletTool {
-                    record: self.tool_record(&event, kind),
-                    handle: None,
-                });
+                return Some(SourceEvent::TabletTool(self.tool_record(&event, kind)));
             }
             InputEvent::TabletToolButton { event } => {
                 let kind = ToolRecordEvent::Button {
                     button: event.button(),
                     pressed: event.button_state() == pointer::ButtonState::Pressed,
                 };
-                return Some(SourceEvent::TabletTool {
-                    record: self.tool_record(&event, kind),
-                    handle: None,
-                });
+                return Some(SourceEvent::TabletTool(self.tool_record(&event, kind)));
             }
             InputEvent::Special(event) => {
                 return self.pad_record(&event).map(SourceEvent::TabletPad);
@@ -720,6 +716,7 @@ pub(super) fn test_ids() -> impl Iterator<Item = DeviceId> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::devices::ToolId;
     use super::*;
     use crate::windows::{AxisAmount, AxisStop, ScrollSource};
     use smithay::backend::input::{
@@ -899,7 +896,16 @@ mod tests {
             hardware_id_wacom: 2,
             capabilities: TabletToolCapabilities::empty(),
         };
-        assert_eq!(used(ToolRecordEvent::ProximityIn { tool, sample }), None);
+        let proximity_in = ToolRecordEvent::ProximityIn {
+            tool,
+            config: ToolConfig {
+                id: ToolId(0),
+                eraser_button: None,
+                pressure_range: false,
+            },
+            sample,
+        };
+        assert_eq!(used(proximity_in), None);
         assert_eq!(used(ToolRecordEvent::ProximityOut), None);
         let button = ToolRecordEvent::Button {
             button: 0x14b,
@@ -910,7 +916,7 @@ mod tests {
 
     #[test]
     fn a_callback_may_use_the_table_and_a_removed_device_outlives_it() {
-        let table = RefCell::new(DeviceTable::default());
+        let table: RefCell<DeviceTable<&str>> = RefCell::default();
         let (mouse, keyboard) = {
             let mut table = table.borrow_mut();
             (table.id(&"mouse"), table.id(&"keyboard"))
@@ -925,5 +931,37 @@ mod tests {
         assert!(called);
         assert_eq!(table.borrow().get(mouse), None);
         assert_eq!(table.borrow().get(keyboard), Some(&"keyboard"));
+    }
+
+    #[test]
+    fn a_tool_outlives_the_callback_of_its_proximity_out() {
+        /// Counts what the table still holds.
+        type Tools = RefCell<DeviceTable<&'static str, Rc<()>>>;
+        let table = Tools::default();
+        let tablet = table.borrow_mut().id(&"tablet");
+        let tool = Rc::new(());
+        table.borrow_mut().tool_in(tablet, Rc::clone(&tool));
+        let record = |event| {
+            SourceEvent::TabletTool(ToolRecord {
+                device: RecordDevice {
+                    id: tablet,
+                    touch: false,
+                },
+                time: 0,
+                event,
+            })
+        };
+        let button = ToolRecordEvent::Button {
+            button: 0x14b,
+            pressed: true,
+        };
+        deliver(&table, record(button), |_| {});
+        assert_eq!(Rc::strong_count(&tool), 2, "still in proximity");
+        deliver(&table, record(ToolRecordEvent::ProximityOut), |_| {
+            // As a command would: a second borrow panics.
+            let _table = table.borrow_mut();
+            assert_eq!(Rc::strong_count(&tool), 2);
+        });
+        assert_eq!(Rc::strong_count(&tool), 1);
     }
 }
