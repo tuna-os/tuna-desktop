@@ -1478,6 +1478,33 @@ window.tuna-lock .unlock-screen-panel .system-status-icon {
   margin: 0 16px 0 0;
 }
 
+/* Restart…/Power Off… rows and the end-session card, drawn inside the
+   lock surface (it cannot show popups or the overlay dialog). */
+window.tuna-lock .unlock-power-rows {
+  background-color: rgba(0, 0, 0, 0.75);
+  border-radius: 12px;
+  padding: 6px;
+  margin-right: 16px;
+}
+window.tuna-lock .unlock-power-rows button {
+  color: #fafafb;
+  min-height: 32px;
+}
+window.tuna-lock .unlock-power-shade {
+  background-color: rgba(0, 0, 0, 0.5);
+}
+window.tuna-lock .unlock-power-card {
+  background-color: rgba(30, 30, 30, 0.95);
+  color: #fafafb;
+  border-radius: 18px;
+  padding: 24px;
+  min-width: 24em;
+}
+window.tuna-lock .unlock-power-card .message-dialog-title {
+  font-size: 1.36em;
+  font-weight: 800;
+}
+
 /* .unlock-dialog-clock: spacing 2em between time and date. */
 window.tuna-lock .unlock-dialog-clock-time {
   font-size: 6.546em;

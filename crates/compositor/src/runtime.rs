@@ -11436,8 +11436,7 @@ fn niri_ring_elements(
     use smithay::backend::renderer::element::Id;
     const WIDTH: i32 = 4;
     let Some(rect) = manager
-        .model()
-        .focused()
+        .strip_selected()
         .and_then(|id| manager.render_geometry(id))
     else {
         return Vec::new();
