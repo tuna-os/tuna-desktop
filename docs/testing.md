@@ -2540,8 +2540,8 @@ covers the merge and the check.
 The `parity-ledger` job runs `scripts/tuna-ledger` against the test list
 from `check` and the `assertions.txt` files from the proofs. Those include
 the installed-package journey's (`tuna-deb-installed-proof`,
-`controls/assertions.txt`), the only run of `G-LOCK-POWER-MENU`: the
-`gtk-shell` host's GNOME schema has no `restart-enabled`. They also include all
+`controls/assertions.txt`). Both it and `gtk-shell` run `G-LOCK-POWER-MENU`: a
+schema overlay supplies `restart-enabled` on older hosts. They also include all
 five marlin-vm legs it cites: `marlin-vm` (its lifecycle carries the
 V-ORCA-* gates on the image's own Arch Orca 51), `marlin-vm-integration`
 (`app-integration/assertions.txt`, the app-integration gates),
