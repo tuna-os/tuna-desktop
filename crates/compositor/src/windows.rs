@@ -209,6 +209,17 @@ enum OpenRule {
     Done,
 }
 
+/// A window whose `window-rules` are not settled yet (#2007).
+#[derive(Debug, Clone, Copy, Default)]
+struct Opening {
+    /// Its first commit is made: its app id and title are final.
+    committed: bool,
+    /// Its rule, as it was named so far, gave its column the full width.
+    rule_full: bool,
+    /// Its client or the user asked for the full width, which no rule undoes.
+    asked_full: bool,
+}
+
 /// How long after a window was sent to its named workspace the activations
 /// it asks for still belong to its launch: an app that is already running
 /// makes the token for its new window once it has opened it.
@@ -1329,9 +1340,10 @@ pub struct WindowManager {
     strip_default_width: f64,
     /// Per-app rules for columns opened from now on (#2007).
     window_rules: WindowRules,
-    /// Windows mapped before their first commit, whose app id and title
-    /// may still be on their way ([`Self::settle_window_rule`]).
-    uncommitted: HashSet<u64>,
+    /// Windows whose rule is not settled yet: a window may be mapped before
+    /// its first commit, with its app id and title still on their way
+    /// ([`Self::settle_window_rule`]).
+    opening: HashMap<u64, Opening>,
     /// Farthest pointer focus may scroll the view, as a fraction of the
     /// work-area width.
     strip_hover_max_scroll: f64,
@@ -1802,7 +1814,7 @@ impl WindowManager {
             workspace_names: Vec::new(),
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
             window_rules: WindowRules::default(),
-            uncommitted: HashSet::new(),
+            opening: HashMap::new(),
             strip_hover_max_scroll: 0.0,
             strip_drift_speed: Self::STRIP_DRIFT_SPEED,
             center_focused_column: CenterFocusedColumn::default(),
@@ -3423,15 +3435,14 @@ impl WindowManager {
                 Some(id) => {
                     seen.push(id);
                     self.sync_title(state, id, surface);
-                    if self.uncommitted.contains(&id) && crate::xdg_session::has_committed(&wl) {
-                        self.uncommitted.remove(&id);
-                        self.settle_window_rule(state, id);
+                    if let Some(opening) = self.opening.get_mut(&id) {
+                        opening.committed = crate::xdg_session::has_committed(&wl);
                     }
                 }
                 None => {
                     let id = self.map(state, surface);
-                    if !crate::xdg_session::has_committed(&wl) {
-                        self.uncommitted.insert(id);
+                    if let Some(opening) = self.opening.get_mut(&id) {
+                        opening.committed = crate::xdg_session::has_committed(&wl);
                     }
                     seen.push(id);
                 }
@@ -3510,6 +3521,7 @@ impl WindowManager {
         // arrived with a surface's first commits (e.g. initial
         // maximized) applies after the surface is mapped.
         self.drain_window_requests(state);
+        self.settle_window_rules(state);
         self.drain_pointer_warps(state);
         #[cfg(feature = "xwayland")]
         self.sync_seat_focus(state);
@@ -3712,6 +3724,7 @@ impl WindowManager {
                 open_rule: OpenRule::Pending,
             },
         );
+        self.opening.insert(id, Opening::default());
         self.place_transient(surface, id);
         // A window its session restores (xdg-session-management): the
         // client hears `restored` before the configure carrying it.
@@ -4465,6 +4478,14 @@ impl WindowManager {
                 open_rule: OpenRule::Pending,
             },
         );
+        // Named before it is mapped, so there is no commit to wait for.
+        self.opening.insert(
+            id,
+            Opening {
+                committed: true,
+                ..Opening::default()
+            },
+        );
         if let Some(parent) = surface
             .is_transient_for()
             .and_then(|parent| self.x11.id_of(parent))
@@ -4961,7 +4982,7 @@ impl WindowManager {
     /// to the topmost remaining window, if any. In scroll mode the
     /// remaining columns close ranks behind it.
     fn unmap(&mut self, state: &mut State, id: u64) {
-        self.uncommitted.remove(&id);
+        self.opening.remove(&id);
         // Its window session keeps the window's last state (Mutter
         // records it when the window is unmanaged).
         if let Some(surface) = self
@@ -9706,15 +9727,20 @@ impl WindowManager {
     }
 
     /// The width a column opening now for `id` starts with: its window
-    /// rule's, else the default.
+    /// rule's, else the default, under the full width if it opens maximized.
     fn new_column_width_for(&self, id: u64) -> ColumnWidth {
-        self.model
+        let width = self
+            .model
             .window(id)
             .and_then(|entry| {
                 self.window_rules
                     .default_column_width(entry.app_id.as_deref(), &entry.title)
             })
-            .map_or_else(|| self.new_column_width(), Self::opening_width)
+            .map_or_else(|| self.new_column_width(), Self::opening_width);
+        ColumnWidth {
+            full: self.opens_maximized(id),
+            ..width
+        }
     }
 
     /// `width` as `default-column-width` is written: a work-area fraction,
@@ -9750,11 +9776,11 @@ impl WindowManager {
         }
         let column = window.strip_column;
         let own = (!window.unplaced).then(|| floating_rect(window).size.w);
-        let mut width = self
-            .strip_widths
-            .get(&column)
-            .copied()
-            .unwrap_or_else(|| self.new_column_width_for(id));
+        let recorded = self.strip_widths.get(&column).copied();
+        let mut width = recorded.unwrap_or_else(|| self.new_column_width_for(id));
+        if let Some(opening) = self.opening.get_mut(&id) {
+            opening.rule_full |= recorded.is_none() && width.full;
+        }
         if let Some(own) = own.filter(|_| width.awaits_client) {
             width.fixed = Some(self.fit_client_width(state, own));
             width.awaits_client = false;
@@ -9762,30 +9788,85 @@ impl WindowManager {
         self.strip_widths.insert(column, width);
     }
 
-    /// `id` was mapped before its first commit, which it has now made: its
-    /// app id and title are the ones it opens with, so its window rule is
-    /// looked up again. A column it shares, or one already given another
-    /// width, keeps its width.
+    /// Whether `id` is opening and its window rule opens it as a full-width
+    /// column. Never a window that is already open, and only in the strip.
+    fn opens_maximized(&self, id: u64) -> bool {
+        self.opening.contains_key(&id)
+            && self.follows_open_rules(id)
+            && self.model.window(id).is_some_and(|entry| {
+                self.window_rules
+                    .open_maximized(entry.app_id.as_deref(), &entry.title)
+            })
+    }
+
+    /// Whether a window rule may open `id` maximized or fullscreen: scroll
+    /// mode's columns only, not launchers or dialogs above the strip.
+    fn follows_open_rules(&self, id: u64) -> bool {
+        self.mode == SessionMode::Scroll && !self.is_launcher(id) && !self.scroll_attached(id)
+    }
+
+    /// Settle the window rules of the windows that have made their first
+    /// commit: their app ids and titles are the ones they open with.
+    fn settle_window_rules(&mut self, state: &mut State) {
+        let mut committed: Vec<u64> = self
+            .opening
+            .iter()
+            .filter(|(_, opening)| opening.committed)
+            .map(|(id, _)| *id)
+            .collect();
+        committed.sort_unstable();
+        for id in committed {
+            self.settle_window_rule(state, id);
+        }
+    }
+
+    /// `id` has opened: look its window rule up for the last time. Its
+    /// client's requests so far are applied already. It made them before it
+    /// was told of the rule, so they add to the rule and undo none of it.
     fn settle_window_rule(&mut self, state: &mut State, id: u64) {
-        let Some(column) = self.windows.get(&id).map(|window| window.strip_column) else {
+        self.settle_column_width(state, id);
+        self.opening.remove(&id);
+        let fullscreen = self.follows_open_rules(id)
+            && self.window_layout(id) != Some(WindowLayout::StripFullscreen)
+            && self.model.window(id).is_some_and(|entry| {
+                self.window_rules
+                    .open_fullscreen(entry.app_id.as_deref(), &entry.title)
+            });
+        if fullscreen {
+            self.set_fullscreen(state, id, true);
+        }
+    }
+
+    /// Give `id`'s column the width its window rule sets now. A column it
+    /// shares keeps its width, except for a full width that only a rule
+    /// `id` no longer matches gave it, and so does one already resized,
+    /// under the full width.
+    fn settle_column_width(&mut self, state: &mut State, id: u64) {
+        let (Some(opening), Some(column)) = (
+            self.opening.get(&id).copied(),
+            self.windows.get(&id).map(|window| window.strip_column),
+        ) else {
             return;
         };
         let shared = self
             .windows
             .iter()
             .any(|(other, window)| *other != id && window.strip_column == column);
-        let width = self.new_column_width_for(id);
-        match self.strip_widths.get_mut(&column) {
-            Some(current)
-                if !shared
-                    && *current != width
-                    && current.preset.is_none()
-                    && current.fixed.is_none()
-                    && !current.full =>
-            {
-                *current = width;
-            }
-            _ => return,
+        let mut width = self.new_column_width_for(id);
+        width.full |= opening.asked_full;
+        let Some(current) = self.strip_widths.get_mut(&column) else {
+            return;
+        };
+        let before = *current;
+        if shared {
+            current.full &= width.full || !opening.rule_full;
+        } else if current.preset.is_none() && current.fixed.is_none() {
+            *current = width;
+        } else {
+            current.full = width.full;
+        }
+        if *current == before {
+            return;
         }
         // First shown at this width, not springing to it.
         self.column_animations.remove(&id);
@@ -11528,6 +11609,11 @@ impl WindowManager {
         let Some(column) = self.windows.get(&id).map(|window| window.strip_column) else {
             return false;
         };
+        for (id, opening) in &mut self.opening {
+            if self.windows.get(id).map(|window| window.strip_column) == Some(column) {
+                opening.asked_full = full;
+            }
+        }
         let mut width = self.strip_column_width(id);
         if width.full == full {
             return false;
