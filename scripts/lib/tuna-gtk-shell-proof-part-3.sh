@@ -2301,14 +2301,36 @@ cstate ".focused_rect[2] == $((WIDTH - 32))" "Super+F full width again" ||
 xdotool key super+f
 cstate ".focused_rect[2] == $full_before" "Super+F width back again" ||
     fail G-SCROLL-KEYBINDINGS "Super+F did not give the column its width back after the reset"
-# The full width moved the view: center the column again, as
+# An action without a default chord works once it has one: PaperWM's
+# switch-second, pressed on the first column. Then back to the gate's own.
+tuna_gsettings_set org.tuna.shell.strip.keybindings focus-column-second "['<Super>y']"
+cstate '.strip_keybindings_changed == {"focus-column-second": ["<Super>y"]}' "bound focus-column-second" 10 ||
+    fail G-SCROLL-KEYBINDINGS "the compositor did not follow focus-column-second"
+xdotool key super+Home
+cstate "($COLUMN_ORDER | length) >= 2 and .focused == ${COLUMN_ORDER}[0]" "first column focused before Super+Y" ||
+    fail G-SCROLL-KEYBINDINGS "Super+Home did not focus the first of two or more columns: $(column_order)"
+xdotool key super+y
+cstate ".focused == ${COLUMN_ORDER}[1]" "Super+Y second column" ||
+    fail G-SCROLL-KEYBINDINGS "Super+Y did not focus the second column of $(column_order)"
+tuna_gsettings_reset org.tuna.shell.strip.keybindings focus-column-second
+cstate '.strip_keybindings_changed == {}' "focus-column-second reset" 10 ||
+    fail G-SCROLL-KEYBINDINGS "the compositor did not follow the reset of focus-column-second"
+for _ in 1 2 3 4 5 6 7 8; do
+    keys_focus="$(jq .focused "$CSTATE")"
+    [ "$keys_focus" != "$full_column" ] || break
+    xdotool key super+Right
+    cstate ".focused != $keys_focus" "focus one column right" 5 || break
+done
+cstate ".focused == $full_column" "focus back after focus-column-second" ||
+    fail G-SCROLL-KEYBINDINGS "focus did not return to column $full_column after focus-column-second"
+# The full width and the focus moved the view: center the column again, as
 # G-SCROLL-FULL-CENTER left it for the gates below.
 xdotool key super+c
 strip_whole "column whole after the shortcuts gate" ||
     fail G-SCROLL-KEYBINDINGS "the column is not whole after the gate"
 cstate ".strip_animating == false and .focused == $full_column and .strip_offset == $full_offset" "strip back after the shortcuts gate" 10 ||
     fail G-SCROLL-KEYBINDINGS "the strip is not back where G-SCROLL-FULL-CENTER left it"
-pass G-SCROLL-KEYBINDINGS "org.tuna.shell.strip.keybindings toggle-full-width moves from Super+F to Super+Y live, does nothing cleared, and a reset brings Super+F back"
+pass G-SCROLL-KEYBINDINGS "org.tuna.shell.strip.keybindings toggle-full-width moves from Super+F to Super+Y live, does nothing cleared, and a reset brings Super+F back; focus-column-second, unbound by default, focuses the second column once bound to Super+Y"
 # niri's remaining width and height binds (#1666), on three columns of the
 # gate's own right of the focused one: P1 and P2 at the 1/3 preset, P3 at
 # the default half, too wide to be whole beside them. The height preset

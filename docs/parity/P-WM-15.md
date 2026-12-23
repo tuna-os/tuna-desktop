@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** niri's negative struts are not accepted; PaperWM's `drift-speed` and niri's `cubic-bezier` curves remain in #2025.
+**Owner:** niri's negative struts are not accepted.
 
 **Tests:**
 
@@ -90,12 +90,24 @@
 - cargo:a_new_size_or_position_does_not_restart_the_other_axes
 - cargo:animation_settings_override_each_action_and_the_shared_time
 - proof:G-SCROLL-ANIMATIONS
+- cargo:strip_animation_settings_drift_tap_moves_one_eighth
+- cargo:strip_animation_settings_drift_hold_slides_at_the_set_speed_until_release
+- cargo:strip_animation_settings_drift_stops_at_the_strips_ends
+- cargo:strip_animation_settings_drift_is_one_step_at_speed_zero_or_without_motion
+- cargo:strip_animation_settings_drift_speed_applies_live
+- cargo:strip_animation_settings_drift_ends_with_whatever_takes_over
+- cargo:a_schema_without_drift_speed_keeps_the_strip_keys
+- proof:G-SCROLL-DRIFT
 - cargo:strip_window_animation_keys_default_to_gnomes_effect_and_parse_like_the_others
 - cargo:strip_window_animation_settings_drive_open_and_close_in_scroll_mode_only
 - cargo:strip_window_animation_default_is_gnomes_effect
 - cargo:strip_window_animation_easing_replaces_only_the_timing
 - cargo:strip_window_animation_spring_ends_when_it_settles
 - cargo:strip_window_animation_overshoot_keeps_opacity_and_scale_in_range
+- cargo:strip_window_animation_cubic_bezier_follows_css
+- cargo:strip_window_animation_cubic_bezier_ends_are_exact
+- cargo:strip_window_animation_cubic_bezier_keeps_opacity_and_scale_in_range
+- cargo:strip_window_animation_cubic_bezier_rejects_malformed_values
 - cargo:strip_window_animation_off_is_instant
 - cargo:strip_window_animation_reduced_motion_only_fades
 - cargo:strip_window_animation_slowdown_stretches_easings_and_springs
@@ -115,4 +127,7 @@ a decision, not an open gap ([ruling on #2027](https://github.com/tuna-os/tuna-d
 The nested proof verifies a live layout change;
 the struts and the scroll limit are proven by compositor tests.
 `animation-time` and an off, easing or spring setting each for workspace switches, view movement, window movement, window resize, window open and window close are read live and proven by compositor tests;
+an easing takes niri's named curves or `cubic-bezier(x1,y1,x2,y2)`;
 open and close keep GNOME's effects by default, and Reduced Motion wins over them all.
+Super+[ and Super+] slide the view by an eighth of the work area, and held they keep sliding it at the live `drift-speed` (PaperWM's, 2 px/ms by default) until released or at the strip's end;
+`drift-speed` 0 and Reduced Motion leave the single step.
