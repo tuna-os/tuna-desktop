@@ -1,10 +1,9 @@
 name: Runa on a GPU
-# Runs Runa Tuna and the GTK shell on graphics devices (#2564). The script, runa/gpu, is on the proof
-# of concept's branch and not on main.
+# Runs Runa Tuna and the GTK shell on graphics devices (#2564). The scripts, runa/card and
+# runa/gpu, are on the proof of concept's branch and not on main.
 #
-# Every pull request: vgem, a device of the kernel's with no hardware, on an ordinary runner. Mesa
-# draws on it with the CPU, which finds faults in how frames are handed over and says nothing about
-# speed.
+# Every pull request with Runa in it: runa/card, on vkms, the kernel's virtual card with a display, on
+# an ordinary runner. Mesa draws with the CPU, so this finds faults and says nothing about speed.
 #
 # By hand: speed, on the GPU of karnataka in tuna-os/cluster. Its runner refuses everything but a
 # dispatch of this file, so a pull request's code never gets there. GitHub needs this file on main
@@ -69,12 +68,12 @@ jobs:
           path: bin
           retention-days: 3
 
-  vgem:
+  card:
     needs: build
     if: github.event_name != 'workflow_dispatch'
-    # For its Mesa, which is newer than 24.04's.
+    # As drm-smoke in ci.yml, whose way to vkms this is.
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -84,33 +83,21 @@ jobs:
           pattern: runa-gpu-bin-*
           merge-multiple: true
           path: bin
-      - &packages
-        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends sway xwayland vulkan-tools mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas gnome-settings-daemon-common fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
-      - name: Load vgem
-        run: |
-          modinfo vgem >/dev/null 2>&1 || scripts/ci-apt-get install -y "linux-modules-extra-$(uname -r)"
-          sudo modprobe vgem
-          sudo udevadm settle
-          for node in /sys/class/drm/renderD*; do
-            readlink -f "$node/device"
-            sudo chmod a+rw "/dev/dri/${node##*/}"
-          done
-          ls -l /dev/dri
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends kmod seatd ffmpeg python3-evdev dbus dbus-daemon python3-pil mesa-vulkan-drivers libgl1-mesa-dri adwaita-icon-theme gsettings-desktop-schemas gnome-settings-daemon-common fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
+      - run: scripts/ci-install-vkms
+      # The package starts one of its own.
+      - run: sudo systemctl stop seatd
       - name: Check
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/bin
         run: |
           chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/runa-tuna
-          /usr/bin/python3 runa/gpu bin bin/runa-tuna --scales 1 --check --out gpu-report
-      - &summary
-        if: always()
-        run: if [ -f gpu-report/report.md ]; then cat gpu-report/report.md >>"$GITHUB_STEP_SUMMARY"; fi
-      - &report
-        if: always()
+          runa/card bin bin/runa-tuna --out card-report
+      - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: runa-gpu-report
-          path: gpu-report
+          name: runa-card-report
+          path: card-report
           if-no-files-found: ignore
 
   gpu:
@@ -127,7 +114,7 @@ jobs:
           pattern: runa-gpu-bin-*
           merge-multiple: true
           path: bin
-      - *packages
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends sway xwayland vulkan-tools mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas gnome-settings-daemon-common fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
       - name: Measure
         env:
           SCALES: ${{ inputs.scales }}
@@ -136,5 +123,11 @@ jobs:
           chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/runa-tuna
           vulkaninfo --summary
           /usr/bin/python3 runa/gpu bin bin/runa-tuna --scales "$SCALES" --out gpu-report
-      - *summary
-      - *report
+      - if: always()
+        run: if [ -f gpu-report/report.md ]; then cat gpu-report/report.md >>"$GITHUB_STEP_SUMMARY"; fi
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: runa-gpu-report
+          path: gpu-report
+          if-no-files-found: ignore

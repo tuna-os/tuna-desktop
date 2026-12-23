@@ -48,6 +48,7 @@ runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past th
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/monitors runa/target/debug/runa-tuna                 # unplugs a monitor, under sway
 runa/gpu target/release runa/target/release/runa-tuna     # costs on a real GPU
+runa/card target/release runa/target/release/runa-tuna    # on a virtual card (CI: loads a kernel module)
 ```
 
 `prompts` also needs `cargo build -p tuna-compositor --example shortcut-inhibit-client`.

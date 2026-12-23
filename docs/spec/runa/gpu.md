@@ -20,10 +20,15 @@ It doesn't cover frame times on a display, more than one monitor, blur, or AMD a
 [`runa-gpu.yml`](../../../.github/workflows/runa-gpu.yml) builds both shells and then does one of two
 things.
 
-**On pushes here and pull requests that contain Runa: vgem.** vgem is a graphics device in the kernel with no
-hardware behind it, so an ordinary runner can have one. Mesa draws on it with the CPU. `runa/gpu
---check` fails if the compositor didn't use the device, or if more than 2% of a screenshot is
-clearly unlike the GTK shell's. It says nothing about speed.
+**On pushes here and pull requests that contain Runa: a virtual card.** `runa/card` runs the
+compositor on vkms, a graphics card with a display that exists only in the kernel, so an ordinary
+runner can have one. It opens the overview and the quick settings, reads the pictures back from the
+card and fails if more than 2% of one is clearly unlike the GTK shell's, or if Runa redraws while
+nothing happens.
+
+It can't test how Runa hands frames over on a GPU. Mesa's Vulkan driver for the CPU always gives
+windows to the compositor in ordinary memory (`sw_device` in its `lvp_wsi.c`), on vgem as well: that
+was tried first. Only a run on a real GPU covers it.
 
 **By hand: speed on a real GPU,** the one in karnataka, through `tuna-os/cluster`'s runner
 `tuna-iso-gpu`:
