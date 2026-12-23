@@ -1997,6 +1997,106 @@ fn tick_compaction(manager: &mut WindowManager) {
     );
 }
 
+/// Scroll mode keeping `kept` workspaces (`keep-named-workspaces`, #2006),
+/// both windows on the first one.
+fn keeping_workspaces(kept: u32) -> Fixture {
+    let mut f = layout_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1]);
+    assert!(f.manager.set_kept_workspaces(kept));
+    assert!(!f.manager.set_kept_workspaces(kept), "unchanged");
+    tick_compaction(&mut f.manager);
+    f
+}
+
+/// Kept workspaces exist while empty, with one empty workspace after them
+/// and whichever is active; compacting again changes nothing.
+#[test]
+fn kept_workspaces_stay_while_empty_with_one_empty_tail() {
+    let mut comp = TestCompositor::new();
+    let mut empty = comp.window_manager();
+    empty.set_scroll(&mut comp.state, true);
+    empty.set_kept_workspaces(2);
+    tick_compaction(&mut empty);
+    assert_eq!(empty.model().workspaces(), &[0, 1, 2]);
+
+    // Three kept: a name, a blank entry and a name.
+    let mut f = keeping_workspaces(3);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3]);
+    for active in [1, 2, 3, 0] {
+        assert!(f.manager.switch_workspace(&mut f.comp.state, active));
+        for _ in 0..2 {
+            tick_compaction(&mut f.manager);
+            assert_eq!(f.manager.model().active_workspace(), active);
+            assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3]);
+        }
+    }
+    assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, f.id_b)), (0, 0));
+}
+
+/// Past the kept workspaces, windows still compact and get their own tail.
+#[test]
+fn windows_past_the_kept_workspaces_still_compact() {
+    let mut f = keeping_workspaces(2);
+    let beta = f.id_b;
+    for to in [2, 3] {
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, beta, to));
+        tick_compaction(&mut f.manager);
+        assert_eq!(workspace_of(&f, beta), 2, "moved to {to}");
+        assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3]);
+    }
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, beta, 1));
+    tick_compaction(&mut f.manager);
+    assert_eq!(workspace_of(&f, beta), 1, "a kept position does not move");
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2]);
+}
+
+/// Only scroll mode with dynamic workspaces keeps any, and turning it off
+/// compacts again without losing a window.
+#[test]
+fn workspaces_are_kept_in_scroll_mode_with_dynamic_workspaces_only() {
+    let mut f = keeping_workspaces(3);
+    let beta = f.id_b;
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, beta, 2));
+    tick_compaction(&mut f.manager);
+    assert_eq!(workspace_of(&f, beta), 2);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3]);
+
+    // The key off, or no names left.
+    assert!(f.manager.set_kept_workspaces(0));
+    tick_compaction(&mut f.manager);
+    assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, beta)), (0, 1));
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2]);
+
+    // The windowed layout, and back.
+    assert!(f.manager.set_kept_workspaces(4));
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3, 4]);
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2]);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3, 4]);
+
+    // A fixed count.
+    let mut policy = tuna_shell_control::WorkspacePolicy {
+        dynamic: false,
+        fixed_count: 2,
+        ..Default::default()
+    };
+    f.manager.apply_workspace_policy(&mut f.comp.state, policy);
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1]);
+    policy.dynamic = true;
+    f.manager.apply_workspace_policy(&mut f.comp.state, policy);
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3, 4]);
+    assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, beta)), (0, 1));
+}
+
 #[test]
 fn super_page_down_sticks_after_the_tick_compaction_on_empty_workspaces() {
     // J-WS-NEXT headless mirror: with both workspaces empty (the CI
