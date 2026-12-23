@@ -746,10 +746,11 @@ def background_state():
     return {"raw": text[:2000], "apps": {k: int(v) for k, v in apps.items()}}
 
 
-def service_boundary():
+def service_boundary(*mode):
     """V-SERVICE-BOUNDARY: the session user's ordinary app (not the compositor,
-    not a portal) tries typed bootstrap, capture and forged provider names."""
-    done = as_user(BOUNDARY, timeout=90)
+    not a portal) tries typed bootstrap, capture, remote input, the connection
+    bounds and forged provider names; in `locked` mode only the denied calls."""
+    done = as_user(BOUNDARY, *mode, timeout=90)
     return json.loads(done.stdout)
 
 
@@ -952,6 +953,8 @@ def main():
         result = shortcuts(action.removeprefix("app-shortcuts-"), *sys.argv[2:])
     elif action == "app-service-boundary":
         result = service_boundary()
+    elif action == "app-service-boundary-locked":
+        result = service_boundary("locked")
     elif action == "app-background":
         result = background_state()
     elif action == "app-display":

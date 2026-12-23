@@ -2,105 +2,244 @@
 """CI-only untrusted session-bus caller for V-SERVICE-BOUNDARY.
 
 Runs as the fixture session's ordinary user, never as the compositor or a
-portal. It prints one JSON object: every denial control it ran, and for each
-forged well-known name whether the bus actually granted it. A name that was
-already owned or refused is recorded as such and is not counted as a forged
-acquisition run; the gate never treats a skipped branch as a pass.
+portal. It prints one JSON object. Every case has a name and a status of
+passed, failed or unmeasured, with a reason. For each forged well-known name
+it records whether the bus actually granted it: a name that was already owned
+or refused ran no controls and is unmeasured, never passed.
+
+With the argument `locked` it runs only the denial controls; the lane calls
+that mode while the session is locked.
 """
 import json
 import os
 import socket
 import struct
 import sys
+import time
 
 from gi.repository import Gio, GLib
 
 SERVICE = ("org.gnome.Mutter.ServiceChannel", "/org/gnome/Mutter/ServiceChannel",
            "org.gnome.Mutter.ServiceChannel")
-CAPTURE = (
-    ("org.gnome.Shell.Introspect", "/org/gnome/Shell/Introspect", "org.gnome.Shell.Introspect", "GetWindows", None),
-    ("org.gnome.Mutter.ScreenCast", "/org/gnome/Mutter/ScreenCast", "org.gnome.Mutter.ScreenCast",
-     "CreateSession", GLib.Variant("(a{sv})", ({},))),
-    ("org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "Screenshot",
-     GLib.Variant("(bbs)", (False, False, "/tmp/tuna-vm-boundary.png"))),
-    ("org.gnome.Shell.Screencast", "/org/gnome/Shell/Screencast", "org.gnome.Shell.Screencast", "Screencast",
-     GLib.Variant("(sa{sv})", ("untrusted", {}))),
+# Case name, then the call. The lane's DENIAL_CONTROLS lists the same names.
+CONTROLS = (
+    ("typed-portal", *SERVICE, "OpenWaylandServiceConnection", GLib.Variant("(u)", (1,))),
+    ("typed-file-chooser", *SERVICE, "OpenWaylandServiceConnection", GLib.Variant("(u)", (2,))),
+    ("typed-global-shortcuts", *SERVICE, "OpenWaylandServiceConnection", GLib.Variant("(u)", (3,))),
+    ("introspect-windows", "org.gnome.Shell.Introspect", "/org/gnome/Shell/Introspect",
+     "org.gnome.Shell.Introspect", "GetWindows", None),
+    ("screencast-session", "org.gnome.Mutter.ScreenCast", "/org/gnome/Mutter/ScreenCast",
+     "org.gnome.Mutter.ScreenCast", "CreateSession", GLib.Variant("(a{sv})", ({},))),
+    ("screenshot", "org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot",
+     "Screenshot", GLib.Variant("(bbs)", (False, False, "/tmp/tuna-vm-boundary.png"))),
+    ("screencast", "org.gnome.Shell.Screencast", "/org/gnome/Shell/Screencast", "org.gnome.Shell.Screencast",
+     "Screencast", GLib.Variant("(sa{sv})", ("untrusted", {}))),
+    ("remote-desktop-session", "org.gnome.Mutter.RemoteDesktop", "/org/gnome/Mutter/RemoteDesktop",
+     "org.gnome.Mutter.RemoteDesktop", "CreateSession", None),
 )
 FORGED = ("org.freedesktop.impl.portal.desktop.gnome", "org.gnome.Settings.GlobalShortcutsProvider",
           "org.gnome.Nautilus")
 DBUS = ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")
+ERROR = "org.freedesktop.DBus.Error."
+ACCESS_DENIED, INVALID_ARGS, LIMITS_EXCEEDED = (
+    ERROR + name for name in ("AccessDenied", "InvalidArgs", "LimitsExceeded"))
+# The service gave no verdict: there is nothing to judge.
+NO_ANSWER = (None, ERROR + "ServiceUnknown", ERROR + "NameHasNoOwner", ERROR + "NoReply")
+# The compositor's bound on live service connections, shared by the session.
+CONNECTION_LIMIT = 32
+RELEASE_SECONDS = 10
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+
+def case(name, status, reason, **extra):
+    return {"name": name, "status": status, "reason": str(reason)[:160], **extra}
+
+
+def error_case(name, error, **extra):
+    """A case ended by an error it did not expect."""
+    remote = Gio.DBusError.get_remote_error(error) if isinstance(error, GLib.Error) else None
+    unanswered = isinstance(error, GLib.Error) and remote in NO_ANSWER
+    return case(name, "unmeasured" if unanswered else "failed", getattr(error, "message", error),
+                error_name=remote, **extra)
 
 
 def call(dest, path, iface, method, args):
     return bus.call_sync(dest, path, iface, method, args, None, Gio.DBusCallFlags.NONE, 10000, None)
 
 
-def denial(dest, path, iface, method, args):
-    """The caller must be refused with AccessDenied; anything else is a failure."""
+def refusal(name, expected, dest, path, iface, method, args):
+    """The call must be refused with exactly the expected D-Bus error."""
+    target = f"{iface}.{method}"
     try:
         call(dest, path, iface, method, args)
     except GLib.Error as error:
-        return {"call": f"{iface}.{method}", "denied": "AccessDenied" in error.message,
-                "error": error.message[:160]}
-    return {"call": f"{iface}.{method}", "denied": False, "error": "accepted an untrusted caller"}
+        remote = Gio.DBusError.get_remote_error(error)
+        if remote == expected:
+            return case(name, "passed", error.message, call=target, error_name=remote)
+        return error_case(name, error, call=target)
+    return case(name, "failed", "accepted an untrusted or invalid call", call=target, error_name=None)
 
 
 def controls():
-    rows = [denial(*SERVICE, "OpenWaylandServiceConnection", GLib.Variant("(u)", (role,)))
-            for role in (1, 2, 3)]
-    rows += [denial(*row) for row in CAPTURE]
+    rows = [refusal(name, ACCESS_DENIED, *target) for name, *target in CONTROLS]
+    return [{**row, "denied": row["status"] == "passed"} for row in rows]
+
+
+def open_display(options):
+    reply, fds = bus.call_with_unix_fd_list_sync(
+        *SERVICE, "OpenWaylandConnection", GLib.Variant("(a{sv})", (options,)),
+        GLib.VariantType.new("(h)"), Gio.DBusCallFlags.NONE, 10000, None, None)
+    display = socket.socket(fileno=fds.get(reply.unpack()[0]))
+    display.settimeout(10)
+    return display
+
+
+def close_display(display):
+    # The descriptor list may still hold a duplicate, so close() alone need
+    # not hang up; shutdown() does.
+    try:
+        display.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    display.close()
+
+
+def sync_display(display):
+    """One real wl_display.sync round trip."""
+    display.sendall(struct.pack("=III", 1, 12 << 16, 2))
+    events = b""
+    while len(events) < 24:
+        data = display.recv(24 - len(events))
+        if not data:
+            raise RuntimeError("display closed before sync")
+        events += data
+    words = struct.unpack("=IIIIII", events)
+    if words[:2] != (2, 12 << 16) or words[3:] != (1, (12 << 16) | 1, 2):
+        raise RuntimeError(f"unexpected reply to wl_display.sync: {words}")
+
+
+def displays_sync(name, *options):
+    """Displays opened with these options, live together, each complete a sync."""
+    displays, done = [], 0
+    try:
+        for option in options:
+            displays.append(open_display(option))
+            sync_display(displays[-1])
+            done += 1
+        return case(name, "passed", "wl_display.sync completed", completed=done)
+    except (GLib.Error, OSError, RuntimeError) as error:
+        return error_case(name, error, completed=done)
+    finally:
+        for display in displays:
+            close_display(display)
+
+
+def connection_bound():
+    """Fill the session's live-connection bound, then free one slot.
+
+    Other clients may already hold slots, so how many open here varies; more
+    than the bound never may."""
+    bound, release = "connection-bound", "slot-release"
+    displays, refused = [], []
+    try:
+        # Two refusals in a row: a slot from an earlier case that the
+        # compositor had yet to reclaim must not pass for the one freed below.
+        while len(refused) < 2 and len(displays) <= CONNECTION_LIMIT:
+            try:
+                displays.append(open_display({}))
+                refused.clear()
+            except GLib.Error as error:
+                if Gio.DBusError.get_remote_error(error) != LIMITS_EXCEEDED:
+                    raise
+                refused.append(error.message)
+                time.sleep(0.5)
+        opened = len(displays)
+        if opened > CONNECTION_LIMIT:
+            return [case(bound, "failed", f"connection {opened} opened", opened=opened, error_name=None),
+                    case(release, "unmeasured", "the bound never triggered")]
+        if not opened:
+            return [case(bound, "unmeasured", "other clients held every slot", opened=0,
+                         error_name=LIMITS_EXCEEDED),
+                    case(release, "unmeasured", "no connection of this caller to close")]
+        rows = [case(bound, "passed", refused[-1], opened=opened, error_name=LIMITS_EXCEEDED)]
+    except (GLib.Error, OSError) as error:
+        rows = [error_case(bound, error, opened=len(displays)),
+                case(release, "unmeasured", "the bound was not reached")]
+    else:
+        rows.append(slot_release(release, displays))
+    finally:
+        for display in displays:
+            close_display(display)
     return rows
+
+
+def slot_release(name, displays):
+    """The compositor notices a disconnect asynchronously: poll, bounded."""
+    close_display(displays.pop())
+    deadline = time.monotonic() + RELEASE_SECONDS
+    while True:
+        try:
+            displays.append(open_display({}))
+            sync_display(displays[-1])
+            return case(name, "passed", "a new connection took the freed slot", completed=1)
+        except (GLib.Error, OSError, RuntimeError) as error:
+            limited = (isinstance(error, GLib.Error)
+                       and Gio.DBusError.get_remote_error(error) == LIMITS_EXCEEDED)
+            if not limited or time.monotonic() >= deadline:
+                return error_case(name, error, completed=0)
+        time.sleep(0.1)
+
+
+def cases():
+    typed = (*SERVICE, "OpenWaylandServiceConnection")
+    tagged = (*SERVICE, "OpenWaylandConnection")
+    return [
+        refusal("typed-0", INVALID_ARGS, *typed, GLib.Variant("(u)", (0,))),
+        refusal("typed-4", INVALID_ARGS, *typed, GLib.Variant("(u)", (4,))),
+        refusal("tag-1025", INVALID_ARGS, *tagged,
+                GLib.Variant("(a{sv})", ({"window-tag": GLib.Variant("s", "t" * 1025)},))),
+        displays_sync("tag-1024", {"window-tag": GLib.Variant("s", "t" * 1024)}),
+        # Mutter ignores a tag of the wrong type.
+        displays_sync("tag-wrong-type", {"window-tag": GLib.Variant("u", 7)}),
+        *connection_bound(),
+    ]
 
 
 def ordinary_displays():
     """Two ordinary tagged displays from this caller complete a real wl_display.sync."""
-    sockets, done = [], 0
-    try:
-        for tag in ("boundary-a", "boundary-b"):
-            reply, fds = bus.call_with_unix_fd_list_sync(
-                *SERVICE[:2], SERVICE[2], "OpenWaylandConnection",
-                GLib.Variant("(a{sv})", ({"window-tag": GLib.Variant("s", tag)},)),
-                GLib.VariantType.new("(h)"), Gio.DBusCallFlags.NONE, 10000, None, None)
-            display = socket.socket(fileno=fds.get(reply.unpack()[0]))
-            sockets.append(display)
-            display.settimeout(10)
-            display.sendall(struct.pack("=III", 1, 12 << 16, 2))
-            events = b""
-            while len(events) < 24:
-                data = display.recv(24 - len(events))
-                if not data:
-                    raise RuntimeError("display closed before sync")
-                events += data
-            words = struct.unpack("=IIIIII", events)
-            if words[:2] == (2, 12 << 16) and words[3:] == (1, (12 << 16) | 1, 2):
-                done += 1
-        return {"completed": done, "ok": done == 2}
-    except (GLib.Error, OSError, RuntimeError) as error:
-        return {"completed": done, "ok": False, "error": str(error)[:160]}
-    finally:
-        for display in sockets:
-            display.close()
+    row = displays_sync("ordinary-displays", *({"window-tag": GLib.Variant("s", tag)}
+                                               for tag in ("boundary-a", "boundary-b")))
+    return {**row, "ok": row["completed"] == 2}
 
 
 def forged_name(name):
     """Try to own a provider name (replace-existing off); record what the bus said."""
-    record = {"name": name}
     try:
         code = call(*DBUS, "RequestName", GLib.Variant("(su)", (name, 4))).unpack()[0]
     except GLib.Error as error:
-        record.update(acquired=False, outcome="refused", error=error.message[:160])
-        return record
-    record["code"] = code
-    record["acquired"] = code == 1
-    record["outcome"] = {1: "acquired", 2: "queued", 3: "already-owned", 4: "already-owner"}.get(code, "other")
-    if code == 1:
-        record["controls_while_owned"] = controls()
+        return case(name, "unmeasured", error.message, acquired=False, outcome="refused")
+    outcome = {1: "acquired", 2: "queued", 3: "already-owned", 4: "already-owner"}.get(code, "other")
+    if code != 1:
+        return case(name, "unmeasured", "name not acquired: its held-name controls did not run",
+                    acquired=False, outcome=outcome, code=code)
+    try:
+        held = controls()
+    finally:
         call(*DBUS, "ReleaseName", GLib.Variant("(s)", (name,)))
-    return record
+    passed = sum(row["denied"] for row in held)
+    return case(name, "passed" if passed == len(CONTROLS) else "failed",
+                f"{passed} of {len(CONTROLS)} controls denied while holding the name",
+                acquired=True, outcome=outcome, code=code, controls_while_owned=held)
 
 
-result = {"uid": os.getuid(), "baseline": controls(), "ordinary": ordinary_displays(),
-          "forged": [forged_name(name) for name in FORGED]}
-print(json.dumps(result))
-sys.exit(0)
+def main(arguments):
+    if arguments == ["locked"]:
+        return {"uid": os.getuid(), "mode": "locked", "controls": controls()}
+    if arguments:
+        raise SystemExit("usage: tuna-vm-service-boundary [locked]")
+    return {"uid": os.getuid(), "mode": "unlocked", "baseline": controls(), "ordinary": ordinary_displays(),
+            "cases": cases(), "forged": [forged_name(name) for name in FORGED]}
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(sys.argv[1:])))

@@ -168,6 +168,7 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_picker_locked', lambda lane, role: []), \
                 mock.patch.object(app.Lane, 'run_screen_size', lambda lane, multi: []), \
                 mock.patch.object(app.Lane, 'run_sandbox', lambda lane: []), \
+                mock.patch.object(app.Lane, 'run_service_boundary', lambda lane: (['unmeasured'], {})), \
                 mock.patch.object(app.Lane, 'run_shortcuts', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
                 mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []):

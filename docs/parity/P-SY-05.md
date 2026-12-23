@@ -51,6 +51,7 @@
 - proof:V-PORTAL-SCREENSHOT
 - proof:V-PORTAL-SCREENCAST
 - proof:V-PORTAL52-SCREENCAST
+- proof:V-SERVICE-BOUNDARY
 - cargo:a_stream_announces_its_node_serial_then_the_deprecated_node_id
 - proof:G-INTROSPECT-SIZE
 - proof:G-INTROSPECT-TYPES
@@ -70,4 +71,5 @@ screen recording from the UI's video switch through org.gnome.Shell.Screencast (
 every active ScreenCast, RemoteDesktop and capturing InputCapture grant shows GNOME 51's remote access indicators (`status/remoteAccess.js`: the orange "Stop Screen Sharing" panel button, kept five seconds, and the record privacy icon for recordings other than the shell's own), and Stop revokes the grant permanently (#1162 F2, [capture-security.md](../capture-security.md));
 on the Marlin image built in CI run 38878636595 (and the published image, nightly 38844351544) the portal frontend, the GNOME backend and the Screenshot/ScreenCast interfaces routed by `tuna-portals.conf` answer on the user bus on 5/5 boots (V-PORTAL*; availability only, not a consent flow), and that run's portal-security and remote-security jobs repeat the genuine GNOME 51 Screenshot/ScreenCast/RemoteDesktop consent, lock and revoke flows;
 ScreenCast is API version 5 (GNOME 52, mutter !5467): a stream announces its node with `PipeWireStreamAddedV2` (`node-id` and the never-reused `node-serial`), which is all xdg-desktop-portal-gnome 52 listens to, then with the deprecated `PipeWireStreamAdded` for 51 (V-PORTAL52-SCREENCAST runs that backend from its pinned main commit, #1636);
-ScreenCast stream/close signals and Introspect change signals leave the event loop through an ordered queue, as GDBus emission does, so a bus that stops reading cannot stall frames or input, and a bus that stops answering revokes capture owners within 5 s (fail closed) instead of stalling the revocation scan (#657)
+ScreenCast stream/close signals and Introspect change signals leave the event loop through an ordered queue, as GDBus emission does, so a bus that stops reading cannot stall frames or input, and a bus that stops answering revokes capture owners within 5 s (fail closed) instead of stalling the revocation scan (#657);
+on the source-built Marlin image only, V-SERVICE-BOUNDARY checks that an untrusted app is refused capture, remote input and typed portal bootstrap, unlocked, locked and while holding any forged provider name it acquired (#776)

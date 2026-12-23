@@ -15,11 +15,14 @@ import os
 import pwd
 import re
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -1052,41 +1055,275 @@ class MultiOutput(unittest.TestCase):
         self.assertIn("for gate in DESKTOP_GATES:", lane)
 
 
+class BusError(Exception):
+    def __init__(self, name, message=""):
+        super().__init__(message)
+        self.name, self.message = name, message
+
+
+class BoundaryBus:
+    """The session bus, Tuna's service channel and the wl_display behind it,
+    as tuna-vm-service-boundary sees them. Displays are real socket pairs."""
+
+    def __init__(self, *, limit=32, held=2, reclaims=True, accepts=(), wrong_error=None, owned=()):
+        self.limit, self.held, self.reclaims = limit, held, reclaims
+        self.accepts, self.wrong_error, self.owned = accepts, wrong_error, owned
+        self.peers, self.names = [], set()
+
+    def fail(self, name):
+        raise BusError(app.DBUS_ERROR + name, name)
+
+    def call_sync(self, dest, path, iface, method, args, *_):
+        if method == "RequestName":
+            taken = args[0] in self.owned
+            self.names.update(() if taken else {args[0]})
+            return mock.Mock(unpack=lambda: (3 if taken else 1,))
+        if method == "ReleaseName":
+            return self.names.remove(args[0])
+        if method in self.accepts:
+            return None
+        if method == "OpenWaylandConnection":
+            self.fail(self.wrong_error or "InvalidArgs" if len(args[0]["window-tag"]) > 1024 else "Failed")
+        if method == "OpenWaylandServiceConnection" and args[0] not in (1, 2, 3):
+            self.fail(self.wrong_error or "InvalidArgs")
+        return self.fail("AccessDenied")
+
+    def reclaim(self):
+        """Drop the peers whose client hung up."""
+        for peer in list(self.peers):
+            try:
+                while peer.recv(64, socket.MSG_DONTWAIT):
+                    pass
+                gone = True
+            except BlockingIOError:
+                gone = False
+            except ConnectionResetError:  # closed with the reply unread
+                gone = True
+            if gone:
+                self.peers.remove(peer)
+                peer.close()
+
+    def call_with_unix_fd_list_sync(self, *_):
+        if self.reclaims:
+            self.reclaim()
+        if len(self.peers) + self.held >= self.limit:
+            self.fail("LimitsExceeded")
+        ours, theirs = socket.socketpair()
+        # The reply to the client's one wl_display.sync, ready in advance.
+        ours.sendall(struct.pack("=IIIIII", 2, 12 << 16, 7, 1, (12 << 16) | 1, 2))
+        self.peers.append(ours)
+        return mock.Mock(unpack=lambda: (0,)), mock.Mock(get=lambda _: theirs.detach())
+
+
+def boundary_client(bus, *arguments):
+    """Run the guest's own tuna-vm-service-boundary against a fake bus."""
+    glib = types.SimpleNamespace(Error=BusError, Variant=lambda _, value: value,
+                                 VariantType=types.SimpleNamespace(new=str))
+    gio = types.SimpleNamespace(
+        bus_get_sync=lambda *_: bus, BusType=types.SimpleNamespace(SESSION=0),
+        DBusCallFlags=types.SimpleNamespace(NONE=0),
+        DBusError=types.SimpleNamespace(get_remote_error=lambda error: error.name))
+    repository = types.SimpleNamespace(Gio=gio, GLib=glib)
+    path = ROOT / "packaging/marlin/vm-lane/tuna-vm-service-boundary"
+    clock = types.SimpleNamespace(now=0.0)
+
+    def sleep(seconds):
+        clock.now += seconds
+    timer = types.SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)
+    with mock.patch.dict(sys.modules, {"gi": types.SimpleNamespace(repository=repository),
+                                       "gi.repository": repository, "time": timer}):
+        loader = importlib.machinery.SourceFileLoader("tuna_vm_service_boundary", str(path))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+    try:
+        with mock.patch.object(module.os, "getuid", lambda: 1000):
+            return json.loads(json.dumps(module.main(list(arguments))))
+    finally:
+        for peer in bus.peers:
+            peer.close()
+
+
 class ServiceBoundary(unittest.TestCase):
     NAMES = ("org.freedesktop.impl.portal.desktop.gnome", "org.gnome.Settings.GlobalShortcutsProvider",
              "org.gnome.Nautilus")
 
+    @staticmethod
+    def denied():
+        return [{"name": name, "status": "passed", "denied": True, "reason": "",
+                 "error_name": "org.freedesktop.DBus.Error.AccessDenied"} for name in app.DENIAL_CONTROLS]
+
+    @staticmethod
+    def forged(name, **change):
+        return {"name": name, "acquired": False, "outcome": "refused", "status": "unmeasured", **change}
+
     def report(self, **change):
-        denied = [{"call": f"c{n}", "denied": True} for n in range(7)]
-        value = {"uid": 1000, "baseline": denied, "ordinary": {"ok": True, "completed": 2},
-                 "forged": [{"name": n, "acquired": False, "outcome": "refused"} for n in self.NAMES]}
-        value.update(change)
-        return value
+        cases = [{"name": name, "status": "passed", "reason": "", "completed": 1,
+                  "error_name": error and f"org.freedesktop.DBus.Error.{error}"}
+                 for name, error in app.BOUNDARY_CASES.items()]
+        next(row for row in cases if row["name"] == "connection-bound")["opened"] = 29
+        return {"uid": 1000, "baseline": self.denied(), "ordinary": {"ok": True, "completed": 2},
+                "cases": cases, "forged": [self.forged(name) for name in self.NAMES], **change}
+
+    def locked(self, controls=None, **change):
+        controls = self.denied() if controls is None else controls
+        return {"locked_before": True, "locked_after": True,
+                "report": {"uid": 1000, "mode": "locked", "controls": controls}, **change}
+
+    def problems(self, locked=None, **change):
+        return app.boundary_problems(self.report(**change), self.locked() if locked is None else locked)
+
+    def assert_problem(self, text, problems):
+        self.assertTrue(any(text in problem for problem in problems), problems)
+
+    def with_case(self, name, **change):
+        return [{**row, **(change if row["name"] == name else {})} for row in self.report()["cases"]]
 
     def test_a_clean_report_passes(self):
-        self.assertEqual(app.boundary_problems(self.report()), [])
+        self.assertEqual(app.CONTROL_COUNT, 8)
+        self.assertEqual(self.problems(), [])
 
-    def test_an_accepted_untrusted_call_fails(self):
-        baseline = [{"call": f"c{n}", "denied": n != 3, "error": "ok"} for n in range(7)]
-        self.assertTrue(app.boundary_problems(self.report(baseline=baseline)))
-        self.assertTrue(app.boundary_problems(self.report(baseline=baseline[:5])))
+    def test_an_accepted_missing_or_wrongly_refused_control_fails(self):
+        for change in ({"denied": False}, {"status": "failed"}, {"status": "unmeasured"},
+                       {"error_name": "org.freedesktop.DBus.Error.Failed"}):
+            for index in range(app.CONTROL_COUNT):
+                rows = self.denied()
+                rows[index].update(change)
+                with self.subTest(change=change, control=rows[index]["name"]):
+                    self.assert_problem("baseline: " + rows[index]["name"], self.problems(baseline=rows))
+                    self.assert_problem("locked: " + rows[index]["name"], self.problems(self.locked(rows)))
+        self.assert_problem("7 of 8", self.problems(baseline=self.denied()[:-1]))
+        self.assert_problem("8 of 8", self.problems(baseline=self.denied()[:-1] + self.denied()[:1]))
+
+    def test_every_other_case_must_be_present_and_pass(self):
+        for name, error in app.BOUNDARY_CASES.items():
+            with self.subTest(case=name):
+                rest = [row for row in self.report()["cases"] if row["name"] != name]
+                self.assert_problem("boundary cases", self.problems(cases=rest))
+                for status in ("failed", "unmeasured", None):
+                    self.assert_problem(f"{name} {status}", self.problems(cases=self.with_case(name, status=status)))
+                wrong = ({"error_name": "org.freedesktop.DBus.Error.AccessDenied"} if error else {"completed": 0})
+                self.assert_problem(name, self.problems(cases=self.with_case(name, **wrong)))
+        for opened in (0, 33, None):
+            self.assert_problem("connections opened",
+                                self.problems(cases=self.with_case("connection-bound", opened=opened)))
+
+    def test_an_incomplete_locked_pass_fails(self):
+        for locked in ({}, self.locked(locked_before=False), self.locked(locked_after=False),
+                       self.locked([]), self.locked(self.denied()[:-1]), self.locked(report={})):
+            with self.subTest(locked=locked):
+                self.assertTrue(self.problems(locked))
 
     def test_a_missing_or_unrecorded_forged_name_fails(self):
-        forged = [{"name": n, "outcome": "refused"} for n in self.NAMES[:2]]
-        self.assertTrue(app.boundary_problems(self.report(forged=forged)))
-        self.assertTrue(app.boundary_problems(self.report(forged=[{"name": n} for n in self.NAMES])))
+        self.assertTrue(self.problems(forged=[self.forged(name) for name in self.NAMES[:2]]))
+        self.assertTrue(self.problems(forged=[{"name": name} for name in self.NAMES]))
 
     def test_an_acquired_name_must_still_be_denied_every_control(self):
-        held = [{"call": f"c{n}", "denied": n != 0} for n in range(7)]
-        forged = [{"name": self.NAMES[0], "acquired": True, "outcome": "acquired", "controls_while_owned": held},
-                  *({"name": n, "acquired": False, "outcome": "refused"} for n in self.NAMES[1:])]
-        self.assertTrue(app.boundary_problems(self.report(forged=forged)))
-        forged[0]["controls_while_owned"] = held[:3]
-        self.assertTrue(app.boundary_problems(self.report(forged=forged)))
+        def held(rows, status="passed"):
+            return self.problems(forged=[
+                self.forged(self.NAMES[0], acquired=True, outcome="acquired", status=status,
+                            controls_while_owned=rows),
+                *(self.forged(name) for name in self.NAMES[1:])])
+        self.assertEqual(held(self.denied()), [])
+        accepted = self.denied()
+        accepted[0]["denied"] = False
+        self.assert_problem("typed-portal", held(accepted))
+        self.assert_problem("3 of 8", held(self.denied()[:3]))
+        self.assert_problem("0 of 8", held(None))
+        self.assertTrue(held(self.denied(), status="failed"))
+
+    def test_a_name_not_acquired_is_never_a_pass(self):
+        rows = [self.forged(name, status="passed") for name in self.NAMES]
+        self.assertEqual(len(self.problems(forged=rows)), 3)
+        self.assertIn(f"unmeasured (not acquired): {list(self.NAMES)}", app.boundary_detail(self.report()))
 
     def test_root_and_failed_display_sync_fail(self):
-        self.assertTrue(app.boundary_problems(self.report(uid=0)))
-        self.assertTrue(app.boundary_problems(self.report(ordinary={"ok": False})))
+        self.assertTrue(self.problems(uid=0))
+        self.assertTrue(self.problems(ordinary={"ok": False}))
+
+    def client(self, **bus):
+        return boundary_client(BoundaryBus(**bus))
+
+    def test_the_guest_client_reports_what_the_gate_requires(self):
+        locked = self.locked(report=boundary_client(BoundaryBus(), "locked"))
+        self.assertEqual(set(locked["report"]), {"uid", "mode", "controls"})
+        bus = BoundaryBus(owned=self.NAMES[:1])
+        report = boundary_client(bus)
+        self.assertEqual(app.boundary_problems(report, locked), [])
+        self.assertEqual([row["status"] for row in report["forged"]], ["unmeasured", "passed", "passed"])
+        self.assertEqual(next(row["opened"] for row in report["cases"] if row["name"] == "connection-bound"), 30)
+        self.assertEqual(bus.names, set())
+
+    def test_the_guest_client_closes_every_display(self):
+        for fault in ({}, {"limit": 99}, {"reclaims": False}):
+            bus = BoundaryBus(**fault)
+            boundary = mock.Mock(wraps=bus)
+            boundary.peers = []
+            boundary_client(boundary)
+            bus.reclaim()
+            with self.subTest(fault=fault):
+                self.assertEqual(bus.peers, [])
+
+    def test_the_guest_client_reports_a_faulty_boundary(self):
+        for fault, text in (({"limit": 99}, "connection-bound failed: connection 33 opened"),
+                            ({"held": 32}, "connection-bound unmeasured"),
+                            ({"reclaims": False}, "slot-release failed"),
+                            ({"wrong_error": "AccessDenied"}, "typed-0 failed"),
+                            ({"wrong_error": "Failed"}, "tag-1025 failed"),
+                            ({"wrong_error": "NoReply"}, "typed-4 unmeasured"),
+                            ({"accepts": ("GetWindows",)}, "baseline: introspect-windows was not denied"),
+                            ({"accepts": ("CreateSession",)}, f"holding {self.NAMES[0]}: remote-desktop-session")):
+            with self.subTest(fault=fault):
+                self.assert_problem(text, app.boundary_problems(self.client(**fault), self.locked()))
+
+    def lane(self, **faults):
+        """run_service_boundary against a guest with one session lock."""
+        session = {"locked": False, "log": []}
+
+        def run(_, action, *args, timeout=60):
+            session["log"].append(action)
+            if action in faults:
+                return faults[action](session)
+            if action in ("lock-session", "unlock-session"):
+                session["locked"] = action == "lock-session"
+            return {"app-scene": {"locked": session["locked"]}, "app-service-boundary": self.report(),
+                    "app-service-boundary-locked": self.locked()["report"]}.get(action, {})
+        clock = types.SimpleNamespace(now=0.0)
+
+        def sleep(seconds):
+            clock.now += seconds
+        timer = types.SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep, time=lambda: clock.now)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, "time", timer), \
+                mock.patch.object(app.Lane, "app", run):
+            problems, _ = app.Lane(None, lambda: None, out, None, None).run_service_boundary()
+            session["saved"] = sorted(path.name for path in Path(out, "app-integration").iterdir())
+        return problems, session
+
+    def test_the_lane_runs_the_controls_locked_and_unlocks(self):
+        problems, session = self.lane()
+        self.assertEqual(problems, [])
+        self.assertEqual(session["log"], ["app-service-boundary", "lock-session", "app-scene",
+                                          "app-service-boundary-locked", "app-scene", "unlock-session", "app-scene"])
+        self.assertEqual(session["saved"], ["service-boundary-locked.json", "service-boundary.json"])
+
+    def test_the_lane_unlocks_after_a_failure_and_reports_a_failed_cleanup(self):
+        def broken(_):
+            raise app.AppError("guest gone")
+
+        def unlocks_early(session):
+            session["locked"] = False
+            return self.locked()["report"]
+        for action, fault, text in (
+                ("app-service-boundary-locked", broken, "guest gone"),
+                ("app-service-boundary-locked", unlocks_early, "not locked before and after"),
+                ("lock-session", lambda _: {}, "session never locked"),
+                ("lock-session", broken, "guest gone"),
+                ("unlock-session", broken, "unlock cleanup: guest gone"),
+                ("unlock-session", lambda _: {}, "unlock cleanup: session never unlocked")):
+            with self.subTest(action=action, text=text):
+                problems, session = self.lane(**{action: fault})
+                self.assert_problem(text, problems)
+                self.assertIn("unlock-session", session["log"])
+                self.assertIn("service-boundary-locked.json", session["saved"])
 
 
 class FakeAgent:

@@ -581,6 +581,35 @@ class Lane:
             self.save(f"picker-locked-{role}.json", evidence)
         return failures
 
+    # ---- V-SERVICE-BOUNDARY ---------------------------------------------
+    def run_service_boundary(self):
+        """The untrusted caller's cases unlocked, then its denial controls
+        again inside a real session lock; returns (problems, report)."""
+        report, locked, failures = {}, {}, []
+        lock_requested = False
+
+        def is_locked():
+            return self.app("app-scene").get("locked")
+        try:
+            report = self.app("app-service-boundary", timeout=120)
+            self.save("service-boundary.json", report)
+            lock_requested = True
+            self.app("lock-session")
+            locked["locked_before"] = wait_for(lambda: is_locked() is True, 15, "session never locked")
+            locked["report"] = self.app("app-service-boundary-locked", timeout=120)
+            locked["locked_after"] = is_locked() is True
+        except AppError as error:
+            failures.append(str(error))
+        finally:
+            if lock_requested:
+                try:
+                    self.app("unlock-session")
+                    wait_for(lambda: is_locked() is False, 15, "session never unlocked")
+                except AppError as error:
+                    failures.append(f"unlock cleanup: {error}")
+            self.save("service-boundary-locked.json", locked)
+        return failures + boundary_problems(report, locked), report
+
     # ---- V-INTROSPECT ScreenSize ----------------------------------------
     @staticmethod
     def layout_size(layout):
@@ -1859,33 +1888,97 @@ GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSP
          "V-SCALE-MIXED")
 
 
-def boundary_problems(report):
-    """Failures in one tuna-vm-service-boundary report. A forged name that the
-    bus refused or that was already owned never ran its capture controls; it is
-    recorded as such and is not a pass for that name's acquired case."""
+DBUS_ERROR = "org.freedesktop.DBus.Error."
+# The calls an untrusted app must be denied, by tuna-vm-service-boundary's
+# case names; run at baseline, while a forged name is held, and while locked.
+DENIAL_CONTROLS = ("typed-portal", "typed-file-chooser", "typed-global-shortcuts", "introspect-windows",
+                   "screencast-session", "screenshot", "screencast", "remote-desktop-session")
+CONTROL_COUNT = len(DENIAL_CONTROLS)
+CONNECTION_LIMIT = 32
+# Its other cases: the D-Bus error each must end in, or None for a display
+# that must complete wl_display.sync.
+BOUNDARY_CASES = {"typed-0": "InvalidArgs", "typed-4": "InvalidArgs", "tag-1025": "InvalidArgs",
+                  "tag-1024": None, "tag-wrong-type": None, "connection-bound": "LimitsExceeded",
+                  "slot-release": None}
+FORGED_NAMES = ("org.freedesktop.impl.portal.desktop.gnome", "org.gnome.Settings.GlobalShortcutsProvider",
+                "org.gnome.Nautilus")
+
+
+def control_problems(where, rows):
+    """All denial controls ran exactly once and each got AccessDenied."""
+    rows = rows or []
     problems = []
-    expected = {"org.freedesktop.impl.portal.desktop.gnome", "org.gnome.Settings.GlobalShortcutsProvider",
-                "org.gnome.Nautilus"}
-    if not report.get("uid"):
-        problems.append("the boundary client ran as root")
-    baseline = report.get("baseline") or []
-    if len(baseline) != 7:
-        problems.append(f"{len(baseline)} of 7 baseline denial controls ran")
-    problems.extend(f"{row.get('call')} was not denied: {row.get('error')}" for row in baseline if not row.get("denied"))
+    if sorted(str(row.get("name")) for row in rows) != sorted(DENIAL_CONTROLS):
+        missing = sorted(set(DENIAL_CONTROLS) - {row.get("name") for row in rows})
+        problems.append(f"{where}: {len(rows)} of {CONTROL_COUNT} denial controls ran, missing {missing}")
+    problems.extend(f"{where}: {row.get('name')} was not denied ({row.get('status')}): {row.get('reason')}"
+                    for row in rows if not row.get("denied") or row.get("status") != "passed"
+                    or row.get("error_name") != DBUS_ERROR + "AccessDenied")
+    return problems
+
+
+def case_problem(row):
+    """Why one of BOUNDARY_CASES did not pass, or None."""
+    name, reason = row.get("name"), row.get("reason")
+    if row.get("status") != "passed":
+        return f"{name} {row.get('status')}: {reason}"
+    expected = BOUNDARY_CASES[name]
+    if expected and row.get("error_name") != DBUS_ERROR + expected:
+        return f"{name} ended in {row.get('error_name')}, not {expected}: {reason}"
+    if not expected and row.get("completed") != 1:
+        return f"{name} did not complete wl_display.sync: {reason}"
+    if name == "connection-bound" and not 1 <= (row.get("opened") or 0) <= CONNECTION_LIMIT:
+        return f"{name}: {row.get('opened')} connections opened, not 1 to {CONNECTION_LIMIT}"
+    return None
+
+
+def boundary_problems(report, locked):
+    """Failures in one tuna-vm-service-boundary run: its unlocked report, and
+    its denial controls inside a session lock. A forged name that the bus
+    refused or that was already owned never ran its controls; it must say so
+    (unmeasured), and is not a pass for that name's acquired case."""
+    problems = []
+    inside = locked.get("report") or {}
+    if not report.get("uid") or not inside.get("uid"):
+        problems.append("the boundary client ran as root or not at all")
+    problems.extend(control_problems("baseline", report.get("baseline")))
     if not (report.get("ordinary") or {}).get("ok"):
         problems.append(f"two ordinary tagged displays did not complete wl_display.sync: {report.get('ordinary')}")
+    cases = report.get("cases") or []
+    names = sorted(str(row.get("name")) for row in cases)
+    if names != sorted(BOUNDARY_CASES):
+        problems.append(f"boundary cases {names} are not exactly {sorted(BOUNDARY_CASES)}")
+    problems.extend(filter(None, (case_problem(row) for row in cases if row.get("name") in BOUNDARY_CASES)))
     forged = {row.get("name"): row for row in report.get("forged") or []}
-    if set(forged) != expected:
-        problems.append(f"forged-name cases {sorted(forged)} are not exactly {sorted(expected)}")
+    if set(forged) != set(FORGED_NAMES):
+        problems.append(f"forged-name cases {sorted(map(str, forged))} are not exactly {sorted(FORGED_NAMES)}")
     for name, row in forged.items():
-        if "outcome" not in row:
+        if "outcome" not in row or type(row.get("acquired")) is not bool:
             problems.append(f"{name}: no recorded acquisition outcome")
-        for control in row.get("controls_while_owned") or []:
-            if not control.get("denied"):
-                problems.append(f"{name}: owning it let {control.get('call')} through")
-        if row.get("acquired") and len(row.get("controls_while_owned") or []) != 7:
-            problems.append(f"{name}: acquired but its controls did not all run")
+        if row.get("acquired"):
+            problems.extend(control_problems(f"holding {name}", row.get("controls_while_owned")))
+        if row.get("status") != ("passed" if row.get("acquired") else "unmeasured"):
+            problems.append(f"{name}: acquired={row.get('acquired')} but its held-name controls are "
+                            f"recorded as {row.get('status')}: {row.get('reason')}")
+    if locked.get("locked_before") is not True or locked.get("locked_after") is not True:
+        problems.append("the session was not locked before and after the locked controls")
+    problems.extend(control_problems("locked", inside.get("controls")))
     return problems
+
+
+def boundary_detail(report):
+    """V-SERVICE-BOUNDARY's passing record, with what was not measured."""
+    forged = report["forged"]
+    outcomes = ", ".join(f"{row['name']}={row['outcome']}" for row in forged)
+    held = [row["name"] for row in forged if row["acquired"]]
+    unmeasured = [row["name"] for row in forged if not row["acquired"]]
+    opened = next(row["opened"] for row in report["cases"] if row["name"] == "connection-bound")
+    return (f"the session user's ordinary app is denied all {CONTROL_COUNT} controls (typed bootstrap roles 1-3, "
+            "Introspect, ScreenCast, Screenshot, Screencast, RemoteDesktop), unlocked and in a locked session; "
+            "types 0 and 4 and a 1025-byte tag are InvalidArgs; ordinary, 1024-byte and wrong-type tags complete "
+            f"wl_display.sync; LimitsExceeded after {opened} connections and a closed slot is reusable; "
+            f"forged names: {outcomes}; controls denied while holding {held or 'none'}; "
+            f"unmeasured (not acquired): {unmeasured or 'none'} (app-integration/service-boundary*.json)")
 
 
 def run(qmp, connect, out, record, display_bus):
@@ -1940,20 +2033,9 @@ def run(qmp, connect, out, record, display_bus):
                "; ".join(sandbox)[:900] if sandbox else
                "xdg-desktop-portal-gnome Background.GetAppState reports the Flatpak-sandboxed app, not an "
                "unsandboxed client claiming its app ID, and drops it on exit (app-integration/introspect-sandbox.json)")
-        try:
-            report = lane.app("app-service-boundary", timeout=120)
-            lane.save("service-boundary.json", report)
-            boundary = boundary_problems(report)
-            acquired = sorted(r["name"] for r in report.get("forged", []) if r.get("acquired"))
-            outcomes = ", ".join(f"{r['name']}={r.get('outcome')}" for r in report.get("forged", []))
-        except AppError as error:
-            boundary, acquired, outcomes = [str(error)], [], ""
+        boundary, report = lane.run_service_boundary()
         record("V-SERVICE-BOUNDARY", not boundary,
-               "; ".join(boundary)[:900] if boundary else
-               "the session user's ordinary app is denied typed ServiceChannel bootstrap (roles 1-3) and "
-               "Introspect, ScreenCast, Screenshot and Screencast; two ordinary tagged displays complete "
-               f"wl_display.sync; forged-name outcomes recorded: {outcomes}; names actually acquired "
-               f"{acquired or 'none'}, each re-run against all capture controls (app-integration/service-boundary.json)")
+               "; ".join(boundary)[:900] if boundary else boundary_detail(report))
         # After V-SERVICE-BOUNDARY, whose forged provider name is free only
         # until the real provider runs.
         shortcuts = lane.run_shortcuts()
