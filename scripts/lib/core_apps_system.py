@@ -213,9 +213,34 @@ def _entry_with_text(desktop, actor, value):
     return entries[0]
 
 
+def _clear_entry(desktop, actor, node):
+    # Window focus, which _click_entry accepts, does not prove that the
+    # entry takes Ctrl+A. System Monitor's search bar captures keys typed
+    # anywhere in its window, so with the select-all lost the text would
+    # append to the query already held; run 49951040899 read
+    # "tcsel5467e424tcsel5467e424". That cause is inferred, so the entry
+    # must read empty before anything is typed.
+    def empty(tree):
+        entries = [n for n in _visible(tree) if n.get("editable")
+                   and n.get("role") != "password text"]
+        return len(entries) == 1 and entries[0].get("text") == ""
+
+    for attempt in range(2):
+        if attempt:
+            desktop.click_path(actor, node["path"])
+        desktop.keys("ctrl", "a")
+        desktop.keys("backspace")
+        try:
+            desktop.await_state("write-entry-cleared", lambda: desktop.tree(actor), empty, timeout=10)
+            return
+        except TimeoutError:
+            continue
+    raise RuntimeError("native entry could not be cleared before typing")
+
+
 def _write_entry(desktop, actor, node, value):
     _click_entry(desktop, actor, node)
-    desktop.keys("ctrl", "a")
+    _clear_entry(desktop, actor, node)
     desktop.type_ascii(value)
     return _entry_with_text(desktop, actor, value)
 

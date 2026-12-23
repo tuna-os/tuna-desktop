@@ -40,8 +40,12 @@ pointer, so the wrapper keys a dict reliably. The compositor reuses touch
 ids for later touches, so a raw touch-begin always allocates the next id
 for its pointer; the mapping stays until the pointer begins again, so
 gesture signals emitted after the raw end or cancel still resolve.
+
+With "--windows N" it opens N ordinary windows instead of the fullscreen
+one: the columns D-TOUCH-STRIP scrolls (#2013).
 """
 
+import argparse
 import json
 import sys
 
@@ -154,7 +158,7 @@ def zoom_record(gesture, kind, sequence, scale):
           "x": round(x, 2) if found else None, "y": round(y, 2) if found else None})
 
 
-def activate(app):
+def open_window(app, fullscreen):
     window = Gtk.ApplicationWindow(application=app, title="tuna-touch-client")
     area = Gtk.DrawingArea(hexpand=True, vexpand=True)
 
@@ -204,11 +208,20 @@ def activate(app):
 
     area.connect("resize", resized)
     window.connect("map", mapped)
-    window.fullscreen()
+    if fullscreen:
+        window.fullscreen()
     window.present()
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--windows", type=int, default=0, metavar="N")
+    windows = parser.parse_args().windows
+
+    def activate(app):
+        for _ in range(windows or 1):
+            open_window(app, fullscreen=not windows)
+
     app = Gtk.Application(application_id="org.tuna.TouchProof")
     app.connect("activate", activate)
     return app.run([sys.argv[0]])

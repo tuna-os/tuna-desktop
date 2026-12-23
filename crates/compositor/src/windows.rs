@@ -674,6 +674,24 @@ pub enum CenterFocusedColumn {
 }
 
 impl CenterFocusedColumn {
+    /// The `org.tuna.shell.strip center-focused-column` nick.
+    pub fn nick(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Always => "always",
+            Self::OnOverflow => "on-overflow",
+        }
+    }
+
+    /// The next value in the Super+Shift+C cycle.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Never => Self::Always,
+            Self::Always => Self::OnOverflow,
+            Self::OnOverflow => Self::Never,
+        }
+    }
+
     /// The key's enum nick; unknown values retain niri's default.
     pub fn from_nick(nick: &str) -> Self {
         match nick {
@@ -1244,6 +1262,8 @@ pub struct WindowManager {
     mode_writes: Vec<LayoutMode>,
     /// Super+Shift+W cycles not yet written to `open-window-position`.
     position_writes: Vec<OpenWindowPosition>,
+    /// Super+Shift+C cycles not yet written to `center-focused-column`.
+    centering_writes: Vec<CenterFocusedColumn>,
     /// Super+Ctrl+B's choice, kept for the session; it applies in scroll
     /// mode only ([`Self::top_bar_hidden`]).
     top_bar_off: bool,
@@ -1656,6 +1676,7 @@ impl WindowManager {
             selection: None,
             mode_writes: Vec::new(),
             position_writes: Vec::new(),
+            centering_writes: Vec::new(),
             top_bar_off: false,
             next_strip_column: 0,
             strip_resize_heights: Vec::new(),
@@ -5704,11 +5725,15 @@ impl WindowManager {
         };
         touch.scroll_x = Some(pos.x);
         self.strip_touch = Some(touch);
-        // The gesture counts touchpad units; undo its scale so the view
-        // stays under the finger.
-        let work_w = f64::from(self.strip_work_area(state).size.w.max(1));
-        let units = crate::strip_swipe::VIEW_GESTURE_WORKING_AREA_MOVEMENT / work_w;
+        let units = self.strip_touch_units(state);
         self.strip_swipe_update(state, (last_x - pos.x) * units, time);
+    }
+
+    /// The touchpad units a strip swipe counts per logical pixel of a
+    /// finger's travel, so that the view stays under the finger.
+    pub fn strip_touch_units(&self, state: &State) -> f64 {
+        let work_w = f64::from(self.strip_work_area(state).size.w.max(1));
+        crate::strip_swipe::VIEW_GESTURE_WORKING_AREA_MOVEMENT / work_w
     }
 
     /// Start moving `id` with the pointer (header-bar drag or Super+drag).
@@ -7750,6 +7775,13 @@ impl WindowManager {
     /// Whether a touch at `pos` would reach a client surface.
     pub fn touch_lands_on_client(&self, state: &State, pos: Point<f64, Logical>) -> bool {
         self.touch_target(state, pos).is_some()
+    }
+
+    /// Whether a touch at `pos` would reach a top bar: not one of its
+    /// menus, nor where the bar is hidden or a fullscreen window covers it.
+    pub fn touch_lands_on_top_bar(&self, state: &State, pos: Point<f64, Logical>) -> bool {
+        self.touch_target(state, pos)
+            .is_some_and(|(surface, _)| crate::layer::is_top_bar_surface(state, &surface))
     }
 
     /// The seat's touch state for the compositor state file.
@@ -9897,6 +9929,11 @@ impl WindowManager {
         self.open_position = position;
     }
 
+    /// How scroll mode positions the focused column.
+    pub fn centering_mode(&self) -> CenterFocusedColumn {
+        self.center_focused_column
+    }
+
     /// Windows currently picked up in take mode, in the order taken.
     pub fn taken_windows(&self) -> &[u64] {
         &self.taken
@@ -10070,6 +10107,12 @@ impl WindowManager {
     /// call.
     pub fn take_position_writes(&mut self) -> Vec<OpenWindowPosition> {
         std::mem::take(&mut self.position_writes)
+    }
+
+    /// Center-focused-column cycles made from the keyboard since the last
+    /// call.
+    pub fn take_centering_writes(&mut self) -> Vec<CenterFocusedColumn> {
+        std::mem::take(&mut self.centering_writes)
     }
 
     /// The focused strip window and its column's motion; `None` when
@@ -14049,7 +14092,7 @@ impl WindowManager {
         );
         let step = match keycode {
             MINUS_KEYCODE | LEFT_BRACE_KEYCODE | COMMA_KEYCODE | ARROW_LEFT_KEYCODE
-            | ARROW_UP_KEYCODE | HOME_KEYCODE => -1,
+            | ARROW_UP_KEYCODE | HOME_KEYCODE | PAGE_UP_KEYCODE => -1,
             _ => 1,
         };
         match keycode {
@@ -14129,6 +14172,17 @@ impl WindowManager {
                     self.center_focused_column(state);
                 }
             }
+            // PaperWM's `switch-focus-mode`, over niri's centering modes.
+            C_KEYCODE if shift && !ctrl && !alt => {
+                self.center_focused_column = self.center_focused_column.next();
+                self.centering_writes.push(self.center_focused_column);
+                self.apply_strip_setting(state);
+                // Greppable end-to-end signal for the CI proof.
+                eprintln!(
+                    "tuna-compositor: center-focused-column now {:?}",
+                    self.center_focused_column
+                );
+            }
             BACKSPACE_KEYCODE if !shift && !ctrl && !alt => {
                 self.close_focused();
             }
@@ -14139,6 +14193,10 @@ impl WindowManager {
             // niri `move-column-to-first` / `move-column-to-last`.
             HOME_KEYCODE | END_KEYCODE if ctrl && !shift && !alt => {
                 self.move_focused_in_strip(state, step * i32::from(u16::MAX));
+            }
+            // niri `move-column-to-workspace-up` / `-down`.
+            PAGE_UP_KEYCODE | PAGE_DOWN_KEYCODE if ctrl && !shift && !alt => {
+                self.move_column_to_workspace(state, step);
             }
             I_KEYCODE if !shift && !ctrl && !alt => {
                 self.consume_into_column(state);
