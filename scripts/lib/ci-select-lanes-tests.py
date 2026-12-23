@@ -737,7 +737,8 @@ class Selection(unittest.TestCase):
                     lanes = pr(path, run=run)
                     self.assertIn('arch-package', lanes)
                     self.assertIn('desktop-proofs', lanes)
-        self.assertEqual(pr("scripts/tuna-accounts-portal-proof"), ["desktop-proofs"])
+        for proof in ("scripts/tuna-accounts-portal-proof", "scripts/tuna-accounts-flatpak-proof"):
+            self.assertEqual(pr(proof), ["desktop-proofs"])
 
     def test_package_suites_the_journey_job_runs_select_journey(self):
         for path in ("scripts/lib/installed-deb-proof-tests.py",
@@ -1756,6 +1757,18 @@ class WorkflowSync(unittest.TestCase):
         ledger = self.jobs["parity-ledger"]["steps"]
         self.assertIn("accounts-portal", [s.get("with", {}).get("name") for s in ledger])
         self.assertTrue(any("--assertions ledger-in/accounts-portal/assertions.txt" in str(s.get("run", ""))
+                            for s in ledger))
+
+    def test_the_installed_flatpak_proof_reaches_the_ledger(self):
+        # #2457: the Accounts portal with a real Flatpak, dialog and browser.
+        job = self.jobs["desktop-proofs"]
+        step = next(s for s in job["steps"] if "tuna-accounts-flatpak-proof" in str(s.get("run", "")))
+        self.assertIn("-p tuna-portal-accounts", step["run"])
+        self.assertIn("--browser", step["run"])
+        self.assertIn("accounts-flatpak", m._upload_names(job))
+        ledger = self.jobs["parity-ledger"]["steps"]
+        self.assertIn("accounts-flatpak", [s.get("with", {}).get("name") for s in ledger])
+        self.assertTrue(any("--assertions ledger-in/accounts-flatpak/assertions.txt" in str(s.get("run", ""))
                             for s in ledger))
 
     def test_the_grid_cancel_comparison_starts_after_check(self):

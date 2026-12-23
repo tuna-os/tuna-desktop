@@ -582,9 +582,10 @@ OWNED = [
     ("crates/clouddrive/*", ["desktop-proofs"]),
     # The Accounts portal (#1548): arch-package starts it from its packaged
     # activation file, and desktop-proofs calls it as a sandboxed app
-    # (G-ACCOUNTS-*).
+    # (G-ACCOUNTS-*) and as an installed Flatpak (G-ACCOUNTS-FLATPAK-*, #2457).
     ("crates/portal-accounts/*", ["arch-package", "desktop-proofs"]),
     ("scripts/tuna-accounts-portal-proof", ["desktop-proofs"]),
+    ("scripts/tuna-accounts-flatpak-proof", ["desktop-proofs"]),
     ("share/dbus-1/services/org.tunaos.portal.Accounts.service", ["arch-package"]),
     ("share/systemd/user/tuna-portal-accounts.service", ["arch-package"]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),

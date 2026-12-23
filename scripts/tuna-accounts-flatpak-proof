@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""tuna-accounts-flatpak-proof — an installed Flatpak against the Accounts portal.
+
+Usage: scripts/tuna-accounts-flatpak-proof --bin-dir DIR --artifacts DIR --browser CHROMIUM
+
+Runs the built tuna-portal-accounts (org.tunaos.portal.Accounts, #2457) in a
+nested Tuna session (scripts/lib/tuna_agent) with what a person would meet:
+
+  - two test apps, built here on a minimal runtime of gdbus and its
+    libraries, installed from a local repository, run by `flatpak run`;
+  - xdg-desktop-portal-gtk's Access dialog, answered with the pointer;
+  - the real xdg-permission-store and xdg-desktop-portal (OpenURI);
+  - Chromium as the default browser, on a sign-in page served here.
+
+Only org.tunaos.Identity1 is a stand-in; no real account or outside service
+is used. scripts/tuna-accounts-portal-proof covers the same portal without a
+display. Needs tuna-compositor, tuna-shell-gtk and tuna-portal-accounts in
+--bin-dir, and flatpak, openssl, xdg-desktop-portal-gtk and what
+scripts/tuna-agent needs. Writes assertions.txt ("<ID> pass|fail
+<description>"), calls.json, screenshots and logs:
+
+  G-ACCOUNTS-FLATPAK-CONSENT   the dialog names the app; Allow answers it
+  G-ACCOUNTS-FLATPAK-DENY      Deny gives AccessDenied
+  G-ACCOUNTS-FLATPAK-SIGNIN    the browser shows the app's own request with
+                               login_hint filled in
+  G-ACCOUNTS-FLATPAK-REVOKE    a revoked app gets nothing
+  G-ACCOUNTS-FLATPAK-NO-TOKEN  no reply, error or URL holds a token or key
+
+Exits 1 when any of them fails, a failed setup included.
+"""
+import argparse
+import base64
+import hashlib
+import http.server
+import html
+import json
+import os
+import re
+import shutil
+import signal
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from gi.repository import Gio, GLib
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+sys.dont_write_bytecode = True
+from tuna_agent import AgentError, Desktop, Session  # noqa: E402
+from tuna_agent.session import wait_for  # noqa: E402
+
+# The identity, its sentinel secrets and the bus names are the other proof's.
+_loader = SourceFileLoader("accounts_portal_proof", str(ROOT / "scripts/tuna-accounts-portal-proof"))
+shared = module_from_spec(spec_from_loader(_loader.name, _loader))
+_loader.exec_module(shared)
+require = shared.require
+
+APP = "org.tuna.AccountsFlatpak"
+REFUSED_APP = "org.tuna.AccountsFlatpakRefused"
+RUNTIME = "org.tuna.AccountsFlatpak.Platform"
+DIALOG = "xdg-desktop-portal-gtk"
+BROWSER = "org.tuna.AccountsProofBrowser.desktop"
+HINT = "mxid:@ada:example.org"
+SIGN_IN = ("/authorize?response_type=code&client_id=flatpak-proof"
+           "&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcb&state=s1"
+           "&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+           "&code_challenge_method=S256")
+SIGN_IN_OPENED = SIGN_IN + "&login_hint=mxid%3A%40ada%3Aexample.org"
+
+
+def serve_identity(log):
+    """The stand-in org.tunaos.Identity1: a process of its own, which appends
+    each call it gets to `log` and offers the sentinel secrets every time."""
+    name, path, xml = shared.FAKES[0]
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def answer(_bus, _sender, _path, _interface, method, _parameters, invocation):
+        with open(log, "a") as out:
+            out.write(method + "\n")
+        if method != "WhoAmI":
+            invocation.return_dbus_error("org.tunaos.Identity1.Error.Failed", "not in this proof")
+            return
+        fields = {**shared.IDENTITY, "access-token": shared.ACCESS_TOKEN,
+                  "private-key": shared.PRIVATE_KEY}
+        invocation.return_value(GLib.Variant(
+            "(a{sv})", ({k: GLib.Variant("s", v) for k, v in fields.items()},)))
+
+    bus.register_object(path, Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], answer, None, None)
+    Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.DO_NOT_QUEUE, None, None)
+    GLib.MainLoop().run()
+
+
+class SignInPage(http.server.BaseHTTPRequestHandler):
+    """The test sign-in page: shows the login_hint it was opened with."""
+
+    def do_GET(self):  # noqa: N802 - http.server's name
+        url = urlsplit(self.path)
+        found = url.path == "/authorize"
+        if found:
+            self.server.requests.append({"path": self.path,
+                                         "agent": self.headers.get("User-Agent", "")})
+        hint = html.escape(parse_qs(url.query).get("login_hint", [""])[0], quote=True)
+        body = ("<!doctype html><title>Tuna test sign-in</title><h1>Tuna test sign-in</h1>"
+                f'<label>Matrix ID <input size=40 value="{hint}"></label>').encode()
+        self.send_response(200 if found else 404)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+class Proof:
+    def __init__(self, args, work):
+        self.args, self.artifacts, self.work = args, args.artifacts, work
+        self.desktop = self.server = None
+        self.calls, self.dialogs, self.children, self.logs = [], [], [], []
+        self.identity_log = self.artifacts / "identity-calls.log"
+        self.identity_log.write_text("")
+
+    # -- setup ----------------------------------------------------------------
+
+    def start(self):
+        pin = self.serve_page()
+        self.prepare_home(pin)
+        self.desktop = Desktop(Session.start("accounts", bin_dir=self.args.bin_dir))
+        self.env = self.desktop.session.env
+        self.bus = shared.connect(self.env["DBUS_SESSION_BUS_ADDRESS"])
+        self.install_apps()
+        self.spawn("identity", [sys.executable, str(Path(__file__).resolve()),
+                                "--serve-identity", str(self.identity_log)])
+        self.spawn("portal", [str(self.args.bin_dir / "tuna-portal-accounts")])
+        for name in (shared.FAKES[0][0], shared.PORTAL):
+            require(wait_for(lambda name=name: self.owned(name), 15), f"{name} never appeared")
+
+    def serve_page(self):
+        """Serve the page over TLS, as SignIn takes only https; returns the
+        key's pin, by which the browser accepts this certificate alone."""
+        key, cert = self.work / "key.pem", self.work / "cert.pem"
+        self.tool(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                   "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+                   "-keyout", key, "-out", cert])
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SignInPage)
+        self.server.requests = []
+        # The browser drops connections it opened early: no news. Each
+        # handshake runs in its connection's thread, not in the accept loop.
+        self.server.handle_error = lambda *_: None
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True,
+                                                 do_handshake_on_connect=False)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.origin = f"https://127.0.0.1:{self.server.server_port}"
+        public = self.work / "key.der"
+        self.tool(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER", "-out", public])
+        return base64.b64encode(hashlib.sha256(public.read_bytes()).digest()).decode()
+
+    def prepare_home(self, pin):
+        """The session's home, before anything in it starts: its default
+        browser, and portal backends that need no GNOME Shell."""
+        home = Session.directory("accounts") / "home"
+        config, applications = home / ".config", home / ".local/share/applications"
+        (config / "xdg-desktop-portal").mkdir(parents=True)
+        applications.mkdir(parents=True)
+        (config / "xdg-desktop-portal/portals.conf").write_text("[preferred]\ndefault=gtk\n")
+        schemes = ("text/html", "x-scheme-handler/http", "x-scheme-handler/https")
+        (config / "mimeapps.list").write_text(
+            "[Default Applications]\n" + "".join(f"{s}={BROWSER}\n" for s in schemes))
+        # No sandbox of its own: Ubuntu lets only listed programs have one,
+        # and the page is ours. The accessibility tree is how it is read.
+        command = [self.args.browser, "--no-sandbox", "--no-first-run",
+                   "--no-default-browser-check", "--password-store=basic", "--disable-gpu",
+                   "--disable-background-networking", "--force-renderer-accessibility",
+                   "--ozone-platform=wayland", f"--user-data-dir={self.work / 'browser'}",
+                   f"--ignore-certificate-errors-spki-list={pin}"]
+        (applications / BROWSER).write_text(
+            "[Desktop Entry]\nType=Application\nName=Proof Browser\n"
+            f"Exec={' '.join(f'\"{part}\"' for part in map(str, command))} %U\n"
+            f"MimeType={';'.join(schemes)};\n")
+
+    def install_apps(self):
+        """Build the runtime and both apps, and install them for the session's user."""
+        flatpak = shutil.which("flatpak") or "flatpak"
+        arch = self.tool([flatpak, "--default-arch"]).strip()
+        gdbus = shutil.which("gdbus")
+        require(gdbus, "gdbus is not installed")
+        runtime, repo = self.work / "runtime", self.work / "repo"
+        for name in ("lib", "bin", "etc"):
+            (runtime / "files" / name).mkdir(parents=True)
+        # The loader's path is /lib64/ld-linux-x86-64.so.2.
+        (runtime / "files/lib64").symlink_to("lib")
+        for library in sorted(set(re.findall(r"\s(/\S+)", self.tool(["ldd", gdbus])))):
+            shutil.copy(library, runtime / "files/lib")
+        # flatpak runs it in the sandbox; Ubuntu's ldconfig is a shell script
+        # around ldconfig.real.
+        path = f"{os.environ.get('PATH', '')}:/usr/sbin:/sbin"
+        ldconfig = shutil.which("ldconfig.real", path=path) or shutil.which("ldconfig", path=path)
+        shutil.copy(ldconfig, runtime / "files/bin/ldconfig")
+        (runtime / "files/etc/ld.so.conf").touch()
+        platform = f"{RUNTIME}/{arch}/1"
+        (runtime / "metadata").write_text(
+            f"[Runtime]\nname={RUNTIME}\nruntime={platform}\nsdk={platform}\n")
+        self.tool([flatpak, "build-export", "--disable-fsync", "--runtime",
+                   "--files=files", f"--arch={arch}",
+                   repo, runtime, "1"])
+        for app in (APP, REFUSED_APP):
+            tree = self.work / app
+            (tree / "files/bin").mkdir(parents=True)
+            (tree / "export").mkdir()
+            shutil.copy(gdbus, tree / "files/bin/gdbus")
+            # The policy is what `--talk-name=org.tunaos.portal.Accounts` writes.
+            (tree / "metadata").write_text(
+                f"[Application]\nname={app}\nruntime={platform}\ncommand=gdbus\n\n"
+                f"[Session Bus Policy]\n{shared.PORTAL}=talk\n")
+            self.tool([flatpak, "build-export", "--disable-fsync", f"--arch={arch}",
+                       repo, tree, "1"])
+        self.tool([flatpak, "build-update-repo", repo])
+        self.tool([flatpak, "remote-add", "--user", "--no-gpg-verify", "proof", f"file://{repo}"],
+                  self.env)
+        self.tool([flatpak, "install", "--user", "-y", "--noninteractive", "proof",
+                   APP, REFUSED_APP], self.env, 120)
+        for app in (APP, REFUSED_APP):
+            granted = self.tool([flatpak, "info", "--user", "--show-permissions", app], self.env)
+            require(granted.split() == f"[Session Bus Policy] {shared.PORTAL}=talk".split(),
+                    f"{app} is installed with other permissions: {granted}")
+
+    @staticmethod
+    def tool(argv, env=None, timeout=60):
+        done = subprocess.run(list(map(str, argv)), env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=timeout)
+        require(done.returncode == 0, f"{argv[0]} {argv[1]} failed: {done.stdout}{done.stderr}")
+        return done.stdout
+
+    def spawn(self, name, argv):
+        log = open(self.artifacts / f"{name}.log", "wb")
+        self.logs.append(log)
+        self.children.append(subprocess.Popen(argv, env=self.env, stdin=subprocess.DEVNULL,
+                                              stdout=log, stderr=subprocess.STDOUT))
+
+    def owned(self, name):
+        return self.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                  "org.freedesktop.DBus", "NameHasOwner",
+                                  GLib.Variant("(s)", (name,)), None, Gio.DBusCallFlags.NONE,
+                                  5000, None).unpack()[0]
+
+    def stop(self):
+        for child in reversed(self.children):
+            child.terminate()
+            try:
+                child.wait(5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        for log in self.logs:
+            log.close()
+        # A session that failed to start keeps its logs in the same place.
+        directory = Session.directory("accounts")
+        for name in ("session.log", "keeper.log", "state.json", "actions.jsonl"):
+            if (directory / name).exists():
+                shutil.copy(directory / name, self.artifacts)
+        if self.desktop and self.desktop.session.alive():
+            self.desktop.close()
+        if self.server:
+            self.server.shutdown()
+
+    # -- the app and what it meets --------------------------------------------
+
+    def call(self, app, method, *arguments, press=None):
+        """`method` called by the installed `app`. With `press`, a consent
+        dialog must appear and that button is clicked; without, none may."""
+        # What the person is asked must not depend on the app's own timeout.
+        argv = ["flatpak", "run", "--user", app, "call", "--session", "--timeout", "60",
+                "--dest", shared.PORTAL, "--object-path", shared.PORTAL_PATH,
+                "--method", f"{shared.PORTAL}.{method}", *arguments]
+        process = subprocess.Popen(argv, env=self.env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        texts = None
+        try:
+            end = time.monotonic() + 45
+            while process.poll() is None:
+                require(time.monotonic() < end, f"{app}'s {method} never finished")
+                if texts is None and (texts := self.dialog()):
+                    self.dialogs.append({"app": app, "texts": texts})
+                    self.desktop.settle()  # it fades in
+                    self.desktop.screenshot(self.artifacts / f"dialog-{len(self.dialogs)}.png")
+                    require(press, f"{method} asked {app} again: {texts}")
+                    self.press(press)
+                time.sleep(0.1)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            out, err = process.communicate()
+        result = {"app": app, "method": method, "arguments": arguments, "raw": out, "message": err}
+        self.calls.append(result)
+        require(not press or texts, f"{method} showed no dialog: {result}")
+        if process.returncode == 0:
+            result["reply"] = list(GLib.Variant.parse(None, out.strip(), None, None).unpack())
+        else:
+            # gdbus's own line; flatpak may warn about other services first.
+            found = re.search(r"^Error: GDBus\.Error:([\w.]+?):", err, re.MULTILINE)
+            result["error"] = found[1] if found else "local"
+        return result
+
+    def dialog(self):
+        """The texts of the consent dialog on screen, once it can be answered."""
+        nodes = self.desktop.find(app=DIALOG)
+        names = {n.name for n in nodes if "button" in n.role}
+        if not {"Allow", "Deny"} <= names or \
+                not any(w["app_id"] == DIALOG for w in self.desktop.windows()):
+            return None
+        return [n.name for n in nodes if n.role == "label" and n.name]
+
+    def press(self, name):
+        """Click the dialog's button `name` with the pointer. GTK 3 counts a
+        window's shadow in its extents, so the button is placed by the
+        content's corner, which is where the compositor puts the window."""
+        button = self.desktop.resolve(f"button:{name}", app=DIALOG)
+        boxes = [c.extents for c in button.toplevel.children if c.extents and c.extents[2] > 1]
+        window = next(w for w in self.desktop.windows() if w["app_id"] == DIALOG)
+        point = [window["rect"][axis] - min(box[axis] for box in boxes)
+                 + button.extents[axis] + button.extents[axis + 2] // 2 for axis in (0, 1)]
+        self.desktop.click(f"{point[0]},{point[1]}")
+
+    def hint_on_page(self):
+        """Whether a text field on screen holds the hint."""
+        for node in self.desktop.find("text box"):
+            try:
+                if self.desktop.tree.text(node) == HINT:
+                    return True
+            except AgentError:
+                continue  # it went away, or holds no text
+        return False
+
+    def refused(self, app, method, *arguments, press=None):
+        result = self.call(app, method, *arguments, press=press)
+        require(result.get("error") == shared.DENIED and not result["raw"],
+                f"{method} was not refused with AccessDenied: {result}")
+
+    def identity_calls(self):
+        return self.identity_log.read_text().split()
+
+    def store(self, method, signature, *arguments):
+        return self.bus.call_sync(shared.STORE, shared.STORE_PATH, shared.STORE, method,
+                                  GLib.Variant(signature, arguments), None,
+                                  Gio.DBusCallFlags.NONE, 5000, None).unpack()
+
+    def verdict(self, app):
+        return self.store("Lookup", "(ss)", "accounts", "identity")[0].get(app)
+
+    # -- the gates ------------------------------------------------------------
+
+    def consent(self):
+        first = self.call(APP, "GetIdentity", press="Allow")
+        require(first.get("reply") == [shared.IDENTITY], f"GetIdentity answered {first}")
+        texts = self.dialogs[-1]["texts"]
+        require(any(APP in text for text in texts), f"the dialog does not name {APP}: {texts}")
+        require(self.verdict(APP) == ["yes"], f"the store holds {self.verdict(APP)}")
+        second = self.call(APP, "GetIdentity")
+        require(second.get("reply") == [shared.IDENTITY], f"the second GetIdentity: {second}")
+
+    def deny(self):
+        before = self.identity_calls()
+        self.refused(REFUSED_APP, "GetIdentity", press="Deny")
+        texts = self.dialogs[-1]["texts"]
+        require(any(REFUSED_APP in text for text in texts),
+                f"the dialog does not name {REFUSED_APP}: {texts}")
+        require(self.verdict(REFUSED_APP) == ["no"], f"the store holds {self.verdict(REFUSED_APP)}")
+        require(self.identity_calls() == before, "the identity was read for a refused app")
+
+    def sign_in(self):
+        result = self.call(APP, "SignIn", self.origin + SIGN_IN, "")
+        require(result.get("reply") == [], f"SignIn answered {result}")
+
+        filled = wait_for(self.hint_on_page, 40, 0.3)
+        self.desktop.screenshot(self.artifacts / "sign-in.png")
+        opened = self.server.requests
+        require(opened, "no browser requested the sign-in page")
+        require({r["path"] for r in opened} == {SIGN_IN_OPENED}, f"the browser opened {opened}")
+        require("Chrome/" in opened[0]["agent"], f"not the browser: {opened[0]['agent']!r}")
+        require(filled, f"no field of the page on screen holds {HINT}")
+
+    def revoke(self):
+        # Control: until now the grant stands.
+        require(self.verdict(APP) == ["yes"], f"the store holds {self.verdict(APP)}")
+        self.store("SetPermission", "(sbssas)", "accounts", False, "identity", APP, ["no"])
+        before = self.identity_calls(), len(self.server.requests)
+        self.refused(APP, "GetIdentity")
+        self.refused(APP, "SignIn", self.origin + SIGN_IN, "")
+        time.sleep(1)  # a page opened in error would be requested by now
+        after = self.identity_calls(), len(self.server.requests)
+        require(after == before, f"(identity reads, pages) went from {before} to {after}")
+
+    def no_token(self):
+        # Nothing collected would prove nothing.
+        replies = [c for c in self.calls if "reply" in c]
+        require({c["method"] for c in replies} == {"GetIdentity", "SignIn"},
+                "not every method replied")
+        require(any("error" in c for c in self.calls) and self.server.requests,
+                "no error or URL collected")
+        require("WhoAmI" in self.identity_calls(), "the sentinels were never offered")
+        for call in replies:
+            if call["method"] == "GetIdentity":
+                require(set(call["reply"][0]) == set(shared.IDENTITY),
+                        f"GetIdentity's fields are {sorted(call['reply'][0])}")
+        for text in [c["raw"] + c["message"] for c in self.calls] + \
+                [r["path"] for r in self.server.requests]:
+            require(shared.ACCESS_TOKEN not in text and shared.PRIVATE_KEY not in text,
+                    f"a sentinel secret left the portal: {text}")
+
+
+STEPS = (
+    ("G-ACCOUNTS-FLATPAK-CONSENT", Proof.consent, "An installed Flatpak's GetIdentity shows the "
+     "real Access dialog naming the app; Allow returns the identity and is remembered"),
+    ("G-ACCOUNTS-FLATPAK-DENY", Proof.deny, "Deny in the real dialog gives the installed Flatpak "
+     "AccessDenied, and the identity is not read"),
+    ("G-ACCOUNTS-FLATPAK-SIGNIN", Proof.sign_in, "SignIn opens Chromium at the app's own "
+     "authorization request, and the page shows the login_hint filled in"),
+    ("G-ACCOUNTS-FLATPAK-REVOKE", Proof.revoke, "Once the permission store says no, the installed "
+     "Flatpak gets no identity and SignIn opens nothing"),
+    ("G-ACCOUNTS-FLATPAK-NO-TOKEN", Proof.no_token, "No reply, error or opened URL holds the "
+     "access token or private key the identity service offered"),
+)
+
+
+def main():
+    if sys.argv[1:2] == ["--serve-identity"]:
+        serve_identity(sys.argv[2])
+        return 0
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--bin-dir", type=Path, required=True)
+    parser.add_argument("--artifacts", type=Path, required=True)
+    parser.add_argument("--browser", type=Path, required=True)
+    args = parser.parse_args()
+    args.bin_dir, args.artifacts = args.bin_dir.resolve(), args.artifacts.resolve()
+    args.artifacts.mkdir(parents=True, exist_ok=True)
+    report = args.artifacts / "assertions.txt"
+    report.unlink(missing_ok=True)
+    # A stopped run still ends the processes it started.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    lines = []
+    # The browser may still be writing its profile while the session stops.
+    with tempfile.TemporaryDirectory(prefix="tuna-accounts-", ignore_cleanup_errors=True) as work:
+        os.environ["TUNA_AGENT_HOME"] = str(Path(work) / "agent")
+        proof = Proof(args, Path(work))
+        try:
+            started = True
+            try:
+                proof.start()
+            except Exception:  # noqa: BLE001 - a setup failure fails every gate
+                traceback.print_exc()
+                started = False
+            for ident, step, words in STEPS:
+                verdict = "fail"
+                if started:
+                    try:
+                        step(proof)
+                        verdict = "pass"
+                    except Exception:  # noqa: BLE001 - every gate reports its own verdict
+                        traceback.print_exc()
+                lines.append(f"{ident} {verdict} {words}")
+                print(lines[-1], flush=True)
+        finally:
+            report.write_text("".join(line + "\n" for line in lines))
+            (args.artifacts / "calls.json").write_text(json.dumps(
+                {"calls": proof.calls, "dialogs": proof.dialogs,
+                 "opened": proof.server.requests if proof.server else []}, indent=2))
+            proof.stop()
+    return int(any(" fail " in line for line in lines))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
