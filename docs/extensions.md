@@ -274,11 +274,13 @@ is also a field of each:
 ```rust
 use tuna_extension::protocol::IconTone;
 
+// `indicator()` builds the extension's `Request::SetIndicator`.
 ext.send(&indicator().with_tone(IconTone::Warning))?;
 ```
 
-`ext.has_feature(FEATURE_TONE)` says whether the shell draws tones, for an
-extension that would otherwise show its state another way.
+`ext.supports(FEATURE_TONE)` (from `tuna_extension::protocol`) says whether
+the shell draws tones, for an extension that would otherwise show its state
+another way.
 
 #### Notification actions
 
@@ -844,13 +846,13 @@ Each page lists only keys the port reads.
   indicator, which reacts to a press. The switch row in its toggle's menu
   is pressed: it turns on, and the progress row below it follows on the
   same accessible objects. It hides a tray item while it runs.
-  A second sample's panel icon goes from `normal` to `warning`, `error` and
-  back, in its pixels and its accessible description.
   The sample is then killed (SIGKILL) and made to fail on every relaunch.
   The item comes back at once and stays while the restart budget runs
   out and the extension is turned off. After Restart from
   `org.tuna.Shell.Extensions` it hides again, and it comes back when the
-  sample is disabled. `--extensions-only` runs this gate alone.
+  sample is disabled. Then a `Tone` sample's panel icon goes from `normal`
+  to `warning`, `error` and back, in its pixels and its accessible
+  description. `--extensions-only` runs this gate alone.
 - `cargo test -p tuna-shell-gtk --bin tuna-extensions` (the schema-to-widget
   mapping, range parsing, command slot packing, sound output listing, and
   every built-in row naming a key of `org.tuna.shell.gschema.xml`) and

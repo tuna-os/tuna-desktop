@@ -220,6 +220,37 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
+    /// Every method the guides call on `ext` or name as `Extension::…` is
+    /// a public one here.
+    #[test]
+    fn the_guides_only_call_methods_the_sdk_has() {
+        let sdk = include_str!("sdk.rs").split("mod tests {").next().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for guide in [
+            "docs/extensions.md",
+            ".agents/skills/tuna-extension/SKILL.md",
+        ] {
+            let text = std::fs::read_to_string(root.join(guide)).unwrap();
+            let called: BTreeSet<&str> = ["ext.", "Extension::"]
+                .into_iter()
+                .flat_map(|before| text.split(before).skip(1).map(move |rest| (before, rest)))
+                .filter_map(|(before, rest)| {
+                    let end = rest.find(|c: char| !c.is_ascii_lowercase() && c != '_')?;
+                    // `ext.` also ends sentences and starts file names.
+                    let call = before == "Extension::" || rest[end..].starts_with('(');
+                    (end > 0 && call).then(|| &rest[..end])
+                })
+                .collect();
+            assert!(called.contains("supports"), "{guide}: {called:?}");
+            for method in called {
+                assert!(
+                    sdk.contains(&format!("pub fn {method}(")),
+                    "{guide} calls Extension::{method}, which does not exist"
+                );
+            }
+        }
+    }
+
     /// The SDK against a real broker session over a socket pair.
     #[test]
     fn sdk_handshake_ping_and_events_against_the_broker() {
