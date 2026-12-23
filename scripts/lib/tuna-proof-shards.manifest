@@ -172,6 +172,7 @@ gtk-shell	assertions.txt	G-LOCK-FOCUS
 gtk-shell	assertions.txt	G-LOCK-KEY
 gtk-shell	assertions.txt	G-LOCK-MANUAL-FADE
 gtk-shell	assertions.txt	G-LOCK-POINTER
+gtk-shell	assertions.txt	G-LOCK-POWER-MENU
 gtk-shell	assertions.txt	G-LOCK-POWER-UNLOCK
 gtk-shell	assertions.txt	G-LOCK-SLIDE
 gtk-shell	assertions.txt	G-LOCK-SWIPE-SECURITY
@@ -203,6 +204,7 @@ gtk-shell	assertions.txt	G-NOTIFY-EXPANDED
 gtk-shell	assertions.txt	G-NOTIFY-EXPIRE
 gtk-shell	assertions.txt	G-NOTIFY-GROUP
 gtk-shell	assertions.txt	G-NOTIFY-IMAGE
+gtk-shell	assertions.txt	G-NOTIFY-LINK-A11Y
 gtk-shell	assertions.txt	G-NOTIFY-LIST
 gtk-shell	assertions.txt	G-NOTIFY-LOCK
 gtk-shell	assertions.txt	G-NOTIFY-LOCK-LIVE
@@ -678,6 +680,7 @@ gtk-shell	motion-pairing/assertions.txt	MP-INSTANT
 gtk-shell	motion-pairing/assertions.txt	MP-MINIMIZE
 gtk-shell	motion-pairing/assertions.txt	MP-OPEN-CLOSE
 gtk-shell	motion-pairing/assertions.txt	MP-SIZE-CHANGE
+gtk-shell	notify-link/assertions.txt	NOTIFY-LINK-A11Y
 gtk-shell	notify-stack/assertions.txt	NOTIFY-STACK
 gtk-shell	osd-fade/assertions.txt	OSD-FADE-OUT
 gtk-shell	osk/assertions.txt	G-OSK-AUTOCAP
@@ -1076,6 +1079,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-EXPANDED
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-EXPIRE
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-GROUP
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-IMAGE
+tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LINK-A11Y
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LIST
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK-LIVE

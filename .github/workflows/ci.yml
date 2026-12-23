@@ -2234,6 +2234,25 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk extensions::tests::headless_host -- --include-ignored --test-threads=1 --nocapture
+      # A notification link's accessible (#2385): GTK's AT-SPI backend must
+      # not abort once a card with a link is gone and the next assistive
+      # tool connects. In a shard, not the gtk-shell job, so another
+      # shard's failure cannot keep it from running; the parity ledger reads
+      # its assertions.txt from the merged artifacts. G-NOTIFY-LINK-A11Y
+      # proves the running shell.
+      - name: Prove a notification link leaves no accessible behind
+        if: matrix.shard == 1
+        timeout-minutes: 5
+        run: |
+          out=gtk-shell-artifacts/notify-link
+          mkdir -p "$out"
+          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk --no-run
+          status=0
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_NOTIFY_LINK=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk notify::gtk_link_accessible_tests::actual_gtk_link_card_leaves_the_accessibility_cache -- --exact --include-ignored --test-threads=1 --nocapture >"$out/output.txt" 2>&1 || status=$?
+          cat "$out/output.txt"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          grep -qF '1 passed; 0 failed' "$out/output.txt"
+          grep -o -m1 'NOTIFY-LINK-A11Y pass .*' "$out/output.txt" >"$out/assertions.txt"
       # The brightness row without a system bus (#2247): hidden without a
       # backlight, shown and following one with it, on real GTK widgets.
       - name: Prove the brightness row without a system bus
@@ -4911,8 +4930,8 @@ jobs:
         with:
           name: journey-shots
           path: ledger-in/journey
-      # The installed-package journey's gates: G-LOCK-POWER-MENU passes only
-      # there, as the gtk-shell host's GNOME schema has no restart-enabled.
+      # The installed-package journey's gates. G-LOCK-POWER-MENU passes here and
+      # in gtk-shell: a schema overlay supplies restart-enabled on older hosts.
       - uses: actions/download-artifact@v8.0.2
         with:
           name: tuna-deb-installed-proof
@@ -5087,6 +5106,7 @@ jobs:
             --assertions ledger-in/gtk-shell/lock-power-card/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
+            --assertions ledger-in/gtk-shell/notify-link/assertions.txt \
             --assertions ledger-in/journey/greeter/assertions.txt \
             --assertions ledger-in/gtk-shell/welcome/assertions.txt \
             --assertions ledger-in/orca-speech/assertions.txt \

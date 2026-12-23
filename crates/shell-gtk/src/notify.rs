@@ -750,6 +750,17 @@ fn card(n: &Notification) -> Card {
     let body = (!text.is_empty()).then(|| {
         let body = gtk::Label::new(None);
         body.set_markup(&n.body_pango());
+        // Make the links' accessibles as the card enters a window. Left to
+        // GTK (4.22.5), they are made while an assistive tool's first read
+        // registers the label, and register it a second time; that entry
+        // outlives the card, and the next tool to connect aborts the shell
+        // (#2385). Before the label has a root it is too early: GTK sets
+        // the label's accessible role then, which must not be in use yet.
+        body.connect_root_notify(|body| {
+            if body.root().is_some() {
+                let _ = body.first_accessible_child();
+            }
+        });
         body.add_css_class("message-body");
         body.set_xalign(0.0);
         body.set_wrap(true);
@@ -3646,6 +3657,178 @@ mod gtk_list_layout_tests {
         window.close();
         ui.banner_window.close();
         println!("NOTIFY-STACK pass 18 notifications (5 collapsed groups, 4 singles) overflowing the calendar list each keep their natural height, stacked without overlap; actual GTK layout under Xvfb");
+    }
+}
+
+/// Notification cards on a real accessibility bus (#2385): GTK's AT-SPI
+/// backend, a `dbus-daemon`, and this test as both the registry and the
+/// assistive tools.
+#[cfg(test)]
+mod gtk_link_accessible_tests {
+    use super::*;
+    use crate::launcher_entry::tests::{connect, private_bus, spin_until};
+
+    const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+    const REGISTRY: &str = "org.a11y.atspi.Registry";
+    const ROOT: &str = "/org/a11y/atspi/accessible/root";
+    const REGISTRY_XML: &str = r#"<node><interface name="org.a11y.atspi.Socket">
+        <method name="Embed"><arg type="(so)" direction="in"/><arg type="(so)" direction="out"/></method>
+      </interface><interface name="org.a11y.atspi.Registry">
+        <method name="GetRegisteredEvents"><arg type="a(ss)" direction="out"/></method>
+      </interface></node>"#;
+
+    /// One call to the application under test. It answers from this
+    /// thread's main loop, so the reply is awaited there.
+    fn ask(
+        tool: &gio::DBusConnection,
+        app: &str,
+        path: &str,
+        interface: &str,
+        method: &str,
+    ) -> glib::Variant {
+        let reply = Rc::new(RefCell::new(None));
+        let slot = reply.clone();
+        tool.call(
+            Some(app),
+            path,
+            interface,
+            method,
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            gio::Cancellable::NONE,
+            move |result| *slot.borrow_mut() = Some(result),
+        );
+        spin_until(method, || reply.borrow().is_some());
+        let result = reply.borrow_mut().take().unwrap();
+        result.unwrap_or_else(|error| panic!("{method} on {path}: {error}"))
+    }
+
+    /// Every object path under `path`, read as a tool reads the tree.
+    fn read_tree(tool: &gio::DBusConnection, app: &str, path: &str, found: &mut Vec<String>) {
+        found.push(path.to_owned());
+        let children = ask(tool, app, path, ACCESSIBLE, "GetChildren").child_value(0);
+        for child in children.iter() {
+            let child = child.child_value(1);
+            read_tree(tool, app, child.str().unwrap(), found);
+        }
+    }
+
+    /// The object paths `Cache.GetItems` lists: every tool's first call.
+    fn cached(tool: &gio::DBusConnection, app: &str) -> Vec<String> {
+        ask(
+            tool,
+            app,
+            "/org/a11y/atspi/cache",
+            "org.a11y.atspi.Cache",
+            "GetItems",
+        )
+        .child_value(0)
+        .iter()
+        .map(|item| {
+            let path = item.child_value(0).child_value(1);
+            path.str().unwrap().to_owned()
+        })
+        .collect()
+    }
+
+    /// The gtk-shell-shard job (shard 1) runs this under a private Xvfb/D-Bus
+    /// with `TUNA_REQUIRE_NOTIFY_LINK=1` and requires its pass marker;
+    /// anywhere else it skips. Without `card`'s link accessibles GTK aborts this
+    /// process in the last `GetItems`, as it did the shell.
+    #[test]
+    fn actual_gtk_link_card_leaves_the_accessibility_cache() {
+        if std::env::var("TUNA_REQUIRE_NOTIFY_LINK").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_link_card_leaves_the_accessibility_cache: needs TUNA_REQUIRE_NOTIFY_LINK=1");
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        let bus = private_bus().expect("the admitted test needs dbus-daemon");
+        // Read when GTK makes its first accessible, below.
+        std::env::set_var("AT_SPI_BUS_ADDRESS", &bus.1);
+        std::env::remove_var("GTK_A11Y");
+        let tool = connect(&bus.1);
+        let app = Rc::new(RefCell::new(None));
+        let embedded = app.clone();
+        let registry = gio::DBusNodeInfo::for_xml(REGISTRY_XML).unwrap();
+        let interface = |name| registry.lookup_interface(name).unwrap();
+        tool.register_object(ROOT, &interface("org.a11y.atspi.Socket"))
+            .method_call(move |_, sender, _, _, _, _, invocation| {
+                *embedded.borrow_mut() = sender.map(str::to_owned);
+                let root = glib::variant::ObjectPath::try_from(ROOT.to_owned()).unwrap();
+                invocation.return_value(Some(&((REGISTRY, root),).to_variant()));
+            })
+            .build()
+            .unwrap();
+        tool.register_object("/org/a11y/atspi/registry", &interface(REGISTRY))
+            .method_call(|_, _, _, _, _, _, invocation| {
+                // No tool has asked for events.
+                let none: Vec<(String, String)> = Vec::new();
+                invocation.return_value(Some(&(none,).to_variant()));
+            })
+            .build()
+            .unwrap();
+        let owned = Rc::new(Cell::new(false));
+        let owns = owned.clone();
+        let _name = gio::bus_own_name_on_connection(
+            &tool,
+            REGISTRY,
+            gio::BusNameOwnerFlags::NONE,
+            move |_, _| owns.set(true),
+            |_, _| {},
+        );
+        spin_until("the registry's name", || owned.get());
+
+        gtk::init().expect("actual GTK display required");
+        // Making the link's accessible at the wrong moment is a critical.
+        glib::log_set_fatal_mask(
+            Some("Gtk"),
+            glib::LogLevels::LEVEL_CRITICAL | glib::LogLevels::LEVEL_ERROR,
+        );
+        let mut center = NotificationCenter::new();
+        let id = center.deliver(tuna_shell_host::notifications::Incoming {
+            app: "Link fixture".to_owned(),
+            title: "Link".to_owned(),
+            body: "Sent with <a href=\"https://a.example\">a link</a>".to_owned(),
+            markup: true,
+            ..Default::default()
+        });
+        let shown = card(center.history().iter().find(|n| n.id == id).unwrap());
+        assert!(shown.body.as_ref().unwrap().label().contains("<a "));
+        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let window = gtk::Window::builder().child(&holder).build();
+        window.present();
+        spin_until("the application on the accessibility bus", || {
+            app.borrow().is_some()
+        });
+        let app = app.borrow().clone().unwrap();
+        // The window alone, then a banner arriving while a tool is there.
+        let mut before = Vec::new();
+        read_tree(&tool, &app, ROOT, &mut before);
+        holder.append(&shown.widget);
+        let mut with_card = Vec::new();
+        read_tree(&tool, &app, ROOT, &mut with_card);
+        // The card, its header's and its own labels, and the link itself.
+        assert!(
+            with_card.len() >= before.len() + 5,
+            "the tool read the card: {with_card:?}"
+        );
+        let mut listed = cached(&tool, &app);
+        let count = listed.len();
+        listed.sort();
+        listed.dedup();
+        assert_eq!(listed.len(), count, "nothing is listed twice");
+        // The banner goes; the next tool to connect asks for everything.
+        holder.remove(&shown.widget);
+        drop(shown);
+        let left = cached(&tool, &app);
+        for path in with_card.iter().filter(|path| !before.contains(path)) {
+            assert!(!left.contains(path), "{path} outlived its card");
+        }
+        assert!(!left.is_empty(), "the window is still listed");
+        window.close();
+        println!("NOTIFY-LINK-A11Y pass a notification card with a link, read over AT-SPI and then removed, leaves no accessible behind for the next assistive tool; actual GTK and dbus-daemon under Xvfb");
     }
 }
 
