@@ -231,7 +231,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(source.count("chord('meta_l', 'shift', 't')"), 2)
         self.assertNotIn("chord('meta_l', 't')", source)
         self.assertIn("held = ready('scroll', extra=before_beta)", source)
-        self.assertIn("bar[0] == found['beta']['rect'][0] - 4", source)
+        self.assertIn("bar[2] == INSERT_HINT and bar[0] == hint", source)
         self.assertIn("cancel control did not start after Beta", source)
         self.assertIn("with Image.open(png) as frame:", source)
         self.assertIn("colored_frame((png_image.width, png_image.height, png_image.tobytes())", source)
@@ -315,6 +315,37 @@ class Tests(unittest.TestCase):
         self.assertEqual(proof.strip_insert(column(16) + column(1280), 700, 400), ('column', 1))
         self.assertEqual(proof.strip_insert(column(16) + column(1280), 1200, 400), ('column', 1))
         self.assertEqual(proof.strip_insert([], 600, 400), ('column', 0))
+
+    def test_insert_hint_mirrors_the_compositor_geometry(self):
+        column = lambda x: [[x, 48, 616, 736]]
+        columns = [column(648), column(1280)]
+        self.assertEqual(proof.insert_hint_x(columns, 0), 332)
+        self.assertEqual(proof.insert_hint_x(columns, 1), 1122)
+        # Half of the hint stays on the output past either end.
+        self.assertEqual(proof.insert_hint_x(columns, 2), 1130)
+        self.assertEqual(proof.insert_hint_x([column(16)], 0), -150)
+
+    def test_frame_check_samples_the_window_beside_the_insert_hint(self):
+        # marlin-vm run 51175949666: the held edge drag's hint covers Delta's
+        # right end, tinting the last sampled column of its own color.
+        delta, hint = [648, 48, 616, 736], {'window': 1, 'rect': [1130, 48, 300, 736]}
+        own, tint = bytes(proof.COLORS['delta']), bytes((100, 115, 205))
+        row = own * 1130 + tint * 150
+        frame = (1280, 800, row * 800)
+        with self.assertRaises(proof.NotReady):
+            proof.colored_frame(frame, delta, proof.COLORS['delta'])
+        body = proof.clear_of_hint(delta, hint)
+        self.assertEqual(body, [648, 48, 482, 736])
+        self.assertTrue(proof.colored_frame(frame, body, proof.COLORS['delta']))
+        # A wrong color beside the hint is still refused.
+        with self.assertRaises(proof.NotReady):
+            proof.colored_frame((1280, 800, tint * 1280 * 800), body, proof.COLORS['delta'])
+        self.assertEqual(proof.clear_of_hint(delta, None), delta)
+        self.assertEqual(proof.clear_of_hint([16, 48, 616, 736], hint), [16, 48, 616, 736])
+        self.assertEqual(proof.clear_of_hint(delta, {'rect': [498, 48, 300, 736]}), [798, 48, 466, 736])
+        # Covered from end to end leaves nothing that could pass.
+        with self.assertRaises(proof.NotReady):
+            proof.colored_frame(frame, proof.clear_of_hint([1140, 48, 200, 736], hint), proof.COLORS['delta'])
 
     def test_actual_drag_targets_choose_the_intended_gaps(self):
         # Geometry of the installed proof after its grip step widened (+53)

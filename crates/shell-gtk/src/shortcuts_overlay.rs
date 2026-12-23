@@ -402,6 +402,7 @@ fn describe_window(action: tuna_shell_control::WindowAction) -> (Category, Strin
         W::ToggleTiledTopRight => s("Tile window to top right"),
         W::ToggleTiledBottomLeft => s("Tile window to bottom left"),
         W::ToggleTiledBottomRight => s("Tile window to bottom right"),
+        W::ToggleMosaicFloat => s("Float window above the mosaic"),
         W::ToggleFullscreen => s("Toggle fullscreen"),
         W::Raise => s("Raise window above other windows"),
         W::Lower => s("Lower window below other windows"),
@@ -455,7 +456,7 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
 /// (`crates/compositor/src/windows.rs` `on_workspace_key`): fixed keys,
 /// active only once Super+Shift+T switched the session to scroll mode,
 /// except that toggle itself.
-const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
+const SCROLL_CHORDS: [(&str, &str, bool); 16] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
@@ -491,6 +492,7 @@ const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
         true,
     ),
     ("Move the column's bottom window out", "<Super>period", true),
+    ("Hide or show the top bar", "<Super><Control>b", true),
 ];
 
 /// The touch gestures GNOME 51 has (swipeTracker.js, keyboard.js), as
@@ -718,22 +720,24 @@ pub fn visible<'a>(all: &'a [Entry], category: Category, query: &str) -> Vec<&'a
 /// by default.
 pub const OPEN_AGENT_KEY: &str = "open-agent";
 
-/// [`SCHEMA`]'s keys that tile the focused window to a quarter, or untile
-/// it (#1644); unbound by default. `org.tuna.shell.wm corner-tiling`
-/// governs dragging only, so these work without it.
-const QUARTER_TILING_KEYS: [(&str, tuna_shell_control::WindowAction); 4] = {
+/// [`SCHEMA`]'s toggles on the focused window, unbound by default: tile it
+/// to a quarter, or untile it (#1644; `org.tuna.shell.wm corner-tiling`
+/// governs dragging only, so these work without it), and float it above
+/// the Mosaic layout, or tile it again (#2038).
+const WINDOW_TOGGLE_KEYS: [(&str, tuna_shell_control::WindowAction); 5] = {
     use tuna_shell_control::WindowAction as W;
     [
         ("toggle-tiled-top-left", W::ToggleTiledTopLeft),
         ("toggle-tiled-top-right", W::ToggleTiledTopRight),
         ("toggle-tiled-bottom-left", W::ToggleTiledBottomLeft),
         ("toggle-tiled-bottom-right", W::ToggleTiledBottomRight),
+        ("toggle-mosaic-float", W::ToggleMosaicFloat),
     ]
 };
 
 /// Tuna's own bindings from [`SCHEMA`]: the overlay's [`KEY`] (else
 /// [`DEFAULT_ACCELERATOR`]), [`OPEN_AGENT_KEY`] and
-/// [`QUARTER_TILING_KEYS`] (else none) when installed.
+/// [`WINDOW_TOGGLE_KEYS`] (else none) when installed.
 pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
     let read = |key: &str, default: &[&str]| -> Vec<String> {
         match settings.filter(|s| {
@@ -752,7 +756,7 @@ pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
         (Action::OpenAgent, read(OPEN_AGENT_KEY, &[])),
     ]
     .into_iter()
-    .chain(QUARTER_TILING_KEYS.map(|(key, action)| (Action::Window(action), read(key, &[]))))
+    .chain(WINDOW_TOGGLE_KEYS.map(|(key, action)| (Action::Window(action), read(key, &[]))))
     .flat_map(|(action, accels)| {
         accels
             .into_iter()
@@ -954,6 +958,271 @@ fn chord_widget(accel: &str) -> Option<gtk::Box> {
     Some(chord)
 }
 
+/// The card's size where the output has room for it; a smaller output, or
+/// Large Text, shrinks it down to its content's minimum.
+const CARD_SIZE: (i32, i32) = (860, 580);
+/// Kept free between the card and the output's edges.
+const CARD_MARGIN: i32 = 24;
+/// Between a row's title and its chords (libadwaita's `border-spacing`),
+/// between the chords, and between their lines when they wrap.
+const KEYS_SPACING: i32 = 6;
+
+mod closure_layout {
+    use super::*;
+    use gtk::subclass::prelude::*;
+    use std::cell::OnceCell;
+
+    type Measure = dyn Fn(&gtk::Widget, gtk::Orientation, i32) -> (i32, i32);
+    type Allocate = dyn Fn(&gtk::Widget, i32, i32);
+
+    #[derive(Default)]
+    pub struct ClosureLayoutImp {
+        pub measure: OnceCell<Box<Measure>>,
+        pub allocate: OnceCell<Box<Allocate>>,
+    }
+
+    #[gtk::glib::object_subclass]
+    impl ObjectSubclass for ClosureLayoutImp {
+        const NAME: &'static str = "TunaShortcutsLayout";
+        type Type = super::ClosureLayout;
+        type ParentType = gtk::LayoutManager;
+    }
+
+    impl ObjectImpl for ClosureLayoutImp {}
+
+    impl LayoutManagerImpl for ClosureLayoutImp {
+        fn request_mode(&self, _: &gtk::Widget) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(
+            &self,
+            widget: &gtk::Widget,
+            orientation: gtk::Orientation,
+            for_size: i32,
+        ) -> (i32, i32, i32, i32) {
+            let (min, nat) = self
+                .measure
+                .get()
+                .map_or((0, 0), |measure| measure(widget, orientation, for_size));
+            (min, nat, -1, -1)
+        }
+
+        fn allocate(&self, widget: &gtk::Widget, width: i32, height: i32, _: i32) {
+            if let Some(allocate) = self.allocate.get() {
+                allocate(widget, width, height);
+            }
+        }
+    }
+}
+
+gtk::glib::wrapper! {
+    /// `GtkCustomLayout`, which gtk-rs does not bind, height for width.
+    pub struct ClosureLayout(ObjectSubclass<closure_layout::ClosureLayoutImp>)
+        @extends gtk::LayoutManager;
+}
+
+impl ClosureLayout {
+    /// `measure` returns the minimum and natural size.
+    fn new(
+        measure: impl Fn(&gtk::Widget, gtk::Orientation, i32) -> (i32, i32) + 'static,
+        allocate: impl Fn(&gtk::Widget, i32, i32) + 'static,
+    ) -> Self {
+        use gtk::subclass::prelude::ObjectSubclassIsExt;
+        let layout: Self = gtk::glib::Object::new();
+        let _ = layout.imp().measure.set(Box::new(measure));
+        let _ = layout.imp().allocate.set(Box::new(allocate));
+        layout
+    }
+}
+
+/// Lay out one child, asking for `natural(orientation, measured)` where
+/// there is room and never for more than the child's own minimum.
+fn fit_layout(natural: impl Fn(gtk::Orientation, i32) -> i32 + 'static) -> ClosureLayout {
+    ClosureLayout::new(
+        move |widget, orientation, for_size| {
+            let Some(child) = widget.first_child() else {
+                return (0, 0);
+            };
+            let (min, nat, _, _) = child.measure(orientation, for_size);
+            (min, natural(orientation, nat).max(min))
+        },
+        allocate_child,
+    )
+}
+
+/// The widths of a row's title and keys, each a `(minimum, natural)`, in
+/// `width`: both natural sizes where they fit (the title takes the rest),
+/// else the title keeps its natural width up to half the spare room and the
+/// keys wrap in what is left.
+fn split_row(title: (i32, i32), keys: (i32, i32), width: i32) -> (i32, i32) {
+    let spare = (width - title.0 - keys.0).max(0);
+    let title_width = title
+        .1
+        .min(title.0 + spare / 2)
+        .max(width - keys.1)
+        .max(title.0);
+    (title_width, (width - title_width).max(keys.0))
+}
+
+/// Lay out an `AdwActionRow`'s header: its title, then its keys. `GtkBox`
+/// measures wrapping children at other widths than it then gives them, and
+/// underestimates their minimum height, which is all `GtkListBox` gives a
+/// row: wrapped keys would overlap the next row.
+fn row_layout(spacing: i32) -> ClosureLayout {
+    fn title_and_keys(header: &gtk::Widget) -> Option<(gtk::Widget, gtk::Widget)> {
+        let mut shown = std::iter::successors(header.first_child(), |w| w.next_sibling())
+            .filter(|w| w.should_layout());
+        Some((shown.next()?, shown.last()?))
+    }
+    fn width_of(widget: &gtk::Widget) -> (i32, i32) {
+        let (min, nat, _, _) = widget.measure(gtk::Orientation::Horizontal, -1);
+        (min, nat)
+    }
+    ClosureLayout::new(
+        move |header, orientation, for_size| {
+            let Some((title, keys)) = title_and_keys(header) else {
+                return (0, 0);
+            };
+            let (t, k) = (width_of(&title), width_of(&keys));
+            if orientation == gtk::Orientation::Horizontal {
+                return (t.0 + spacing + k.0, t.1 + spacing + k.1);
+            }
+            let width = if for_size < 0 {
+                t.1 + k.1
+            } else {
+                for_size - spacing
+            };
+            let (title_width, keys_width) = split_row(t, k, width);
+            let height = title
+                .measure(orientation, title_width)
+                .1
+                .max(keys.measure(orientation, keys_width).1);
+            (height, height)
+        },
+        move |header, width, height| {
+            let Some((title, keys)) = title_and_keys(header) else {
+                return;
+            };
+            let (title_width, keys_width) =
+                split_row(width_of(&title), width_of(&keys), width - spacing);
+            let (title_x, keys_x) = if header.direction() == gtk::TextDirection::Rtl {
+                (keys_width + spacing, 0)
+            } else {
+                (0, title_width + spacing)
+            };
+            title.size_allocate(&gtk::Allocation::new(title_x, 0, title_width, height), -1);
+            keys.size_allocate(&gtk::Allocation::new(keys_x, 0, keys_width, height), -1);
+        },
+    )
+}
+
+fn allocate_child(widget: &gtk::Widget, width: i32, height: i32) {
+    if let Some(child) = widget.first_child() {
+        child.allocate(width, height, -1, None);
+    }
+}
+
+/// Split items of these widths into lines no wider than `width` (an item
+/// wider than that has its own line).
+fn wrap_lines(widths: &[i32], spacing: i32, width: i32) -> Vec<std::ops::Range<usize>> {
+    let mut lines = Vec::new();
+    let (mut start, mut used) = (0, 0);
+    for (i, item) in widths.iter().enumerate() {
+        if i > start && used + spacing + item > width {
+            lines.push(start..i);
+            start = i;
+        }
+        used = if i == start {
+            *item
+        } else {
+            used + spacing + item
+        };
+    }
+    if start < widths.len() {
+        lines.push(start..widths.len());
+    }
+    lines
+}
+
+/// A row's chords, gestures and tags: one line where it fits, else
+/// wrapped, each line at the row's end. (`AdwWrapBox` needs libadwaita 1.7.)
+fn keys_box() -> gtk::Box {
+    fn children(widget: &gtk::Widget) -> Vec<gtk::Widget> {
+        std::iter::successors(widget.first_child(), |w| w.next_sibling())
+            .filter(|w| w.should_layout())
+            .collect()
+    }
+    fn widths(items: &[gtk::Widget]) -> Vec<i32> {
+        items
+            .iter()
+            .map(|w| w.measure(gtk::Orientation::Horizontal, -1).1)
+            .collect()
+    }
+    fn line_height(line: &[gtk::Widget]) -> i32 {
+        line.iter()
+            .map(|w| w.measure(gtk::Orientation::Vertical, -1).1)
+            .max()
+            .unwrap_or(0)
+    }
+    let keys = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    keys.set_valign(gtk::Align::Center);
+    keys.set_margin_top(KEYS_SPACING);
+    keys.set_margin_bottom(KEYS_SPACING);
+    keys.set_layout_manager(Some(ClosureLayout::new(
+        |widget, orientation, for_size| {
+            let items = children(widget);
+            let widths = widths(&items);
+            let gaps = |n: usize| KEYS_SPACING * n.saturating_sub(1) as i32;
+            if orientation == gtk::Orientation::Horizontal {
+                let min = widths.iter().copied().max().unwrap_or(0);
+                return (min, widths.iter().sum::<i32>() + gaps(items.len()));
+            }
+            let width = if for_size < 0 { i32::MAX } else { for_size };
+            let lines = wrap_lines(&widths, KEYS_SPACING, width);
+            let height = lines
+                .iter()
+                .map(|line| line_height(&items[line.clone()]))
+                .sum::<i32>()
+                + gaps(lines.len());
+            (height, height)
+        },
+        |widget, width, _| {
+            let items = children(widget);
+            let widths = widths(&items);
+            let rtl = widget.direction() == gtk::TextDirection::Rtl;
+            let mut y = 0;
+            for line in wrap_lines(&widths, KEYS_SPACING, width) {
+                let height = line_height(&items[line.clone()]);
+                let used = widths[line.clone()].iter().sum::<i32>()
+                    + KEYS_SPACING * (line.len() as i32 - 1);
+                let mut x = width - used;
+                for i in line {
+                    let at = if rtl { width - x - widths[i] } else { x };
+                    items[i].size_allocate(&gtk::Allocation::new(at, y, widths[i], height), -1);
+                    x += widths[i] + KEYS_SPACING;
+                }
+                y += height + KEYS_SPACING;
+            }
+        },
+    )));
+    keys
+}
+
+/// How much wider than its minimum the result list is with every row's
+/// keys on one line: the width the card asks for.
+fn unwrapped_extra(rows: &[(adw::ActionRow, gtk::Box)]) -> i32 {
+    let mut wrapped = 0;
+    let mut unwrapped = 0;
+    for (row, keys) in rows {
+        let row_min = row.measure(gtk::Orientation::Horizontal, -1).0;
+        let (min, nat, _, _) = keys.measure(gtk::Orientation::Horizontal, -1);
+        wrapped = wrapped.max(row_min);
+        unwrapped = unwrapped.max(row_min - min + nat);
+    }
+    unwrapped - wrapped
+}
+
 const MODIFIERS: [(u32, &str); 4] = [
     (MOD_LOGO, "Super"),
     (MOD_CTRL, "Ctrl"),
@@ -990,6 +1259,8 @@ pub struct ShortcutsOverlay {
     watched: Watched,
     entries: RefCell<Vec<Entry>>,
     rows: RefCell<Vec<(adw::ActionRow, Entry)>>,
+    /// Each row with its keys, for the result list's preferred width.
+    row_keys: Rc<RefCell<Vec<(adw::ActionRow, gtk::Box)>>>,
     category: Cell<Category>,
     /// Modifiers physically held in the overlay.
     held: Cell<u32>,
@@ -1023,9 +1294,6 @@ impl ShortcutsOverlay {
 
         let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card.add_css_class("tuna-shortcuts");
-        card.set_halign(gtk::Align::Center);
-        card.set_valign(gtk::Align::Center);
-        card.set_size_request(860, 580);
         card.set_overflow(gtk::Overflow::Hidden);
         card.set_accessible_role(gtk::AccessibleRole::Dialog);
         card.update_property(&[gtk::accessible::Property::Label(TITLE)]);
@@ -1036,9 +1304,11 @@ impl ShortcutsOverlay {
         title.add_css_class("title-2");
         title.set_hexpand(true);
         title.set_xalign(0.0);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Search shortcuts"));
-        search.set_width_chars(28);
+        search.set_width_chars(12);
+        search.set_max_width_chars(28);
         search.update_property(&[gtk::accessible::Property::Label("Search shortcuts")]);
         let close = gtk::Button::from_icon_name("window-close-symbolic");
         close.add_css_class("circular");
@@ -1059,6 +1329,7 @@ impl ShortcutsOverlay {
         hint.add_css_class("dimmed");
         hint.set_xalign(0.0);
         hint.set_hexpand(true);
+        hint.set_wrap(true);
         modifiers.append(&hint);
         let mut modifier_caps = Vec::new();
         for (bit, name) in MODIFIERS {
@@ -1110,10 +1381,42 @@ impl ShortcutsOverlay {
         let results_scroll = gtk::ScrolledWindow::new();
         results_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         results_scroll.set_hexpand(true);
-        results_scroll.set_child(Some(&results));
+        // The card is as wide as unwrapped keys need, where that fits.
+        let row_keys = Rc::new(RefCell::new(Vec::new()));
+        let results_fit = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        {
+            let row_keys = row_keys.clone();
+            let results = results.downgrade();
+            results_fit.set_layout_manager(Some(fit_layout(move |orientation, nat| match results
+                .upgrade()
+            {
+                Some(results) if orientation == gtk::Orientation::Horizontal => {
+                    results.measure(orientation, -1).0 + unwrapped_extra(&row_keys.borrow())
+                }
+                _ => nat,
+            })));
+        }
+        results_fit.append(&results);
+        results_scroll.set_propagate_natural_width(true);
+        results_scroll.set_child(Some(&results_fit));
         body.append(&results_scroll);
         card.append(&body);
-        window.set_child(Some(&card));
+        let fit = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        fit.set_halign(gtk::Align::Center);
+        fit.set_valign(gtk::Align::Center);
+        fit.set_margin_top(CARD_MARGIN);
+        fit.set_margin_bottom(CARD_MARGIN);
+        fit.set_margin_start(CARD_MARGIN);
+        fit.set_margin_end(CARD_MARGIN);
+        fit.set_layout_manager(Some(fit_layout(|orientation, nat| {
+            nat.max(if orientation == gtk::Orientation::Horizontal {
+                CARD_SIZE.0
+            } else {
+                CARD_SIZE.1
+            })
+        })));
+        fit.append(&card);
+        window.set_child(Some(&fit));
 
         let ui = Rc::new(Self {
             fade: crate::transient::ModalFade::new(&window),
@@ -1125,6 +1428,7 @@ impl ShortcutsOverlay {
             watched: Watched::new(),
             entries: RefCell::new(Vec::new()),
             rows: RefCell::new(Vec::new()),
+            row_keys,
             category: Cell::new(Category::Popular),
             held: Cell::new(0),
         });
@@ -1170,6 +1474,7 @@ impl ShortcutsOverlay {
         if let Some(close) = self
             .window
             .child()
+            .and_then(|fit| fit.first_child())
             .and_then(|card| card.first_child())
             .and_then(|header| header.last_child())
             .and_downcast::<gtk::Button>()
@@ -1294,6 +1599,7 @@ impl ShortcutsOverlay {
         let entries = self.entries.borrow();
         let shown = visible(&entries, self.category.get(), &query);
         let mut rows = Vec::new();
+        let mut row_keys = Vec::new();
         if shown.is_empty() {
             let empty = adw::StatusPage::builder()
                 .icon_name("edit-find-symbolic")
@@ -1349,11 +1655,12 @@ impl ShortcutsOverlay {
                 .title(gtk::glib::markup_escape_text(&entry.title).as_str())
                 .build();
             row.add_css_class("tuna-shortcut-row");
+            let keys = keys_box();
             if entry.scroll_mode {
                 let tag = gtk::Label::new(Some("Scroll mode"));
                 tag.add_css_class("tuna-scroll-tag");
                 tag.set_valign(gtk::Align::Center);
-                row.add_suffix(&tag);
+                keys.append(&tag);
             }
             for gesture in &entry.gestures {
                 let chip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -1361,17 +1668,25 @@ impl ShortcutsOverlay {
                 chip.set_valign(gtk::Align::Center);
                 chip.append(&gtk::Image::from_icon_name("input-touchpad-symbolic"));
                 chip.append(&gtk::Label::new(Some(gesture)));
-                row.add_suffix(&chip);
+                keys.append(&chip);
             }
-            for (i, accel) in entry.accels.iter().enumerate() {
+            let chords = entry.accels.iter().filter_map(|a| chord_widget(a));
+            for (i, chord) in chords.enumerate() {
                 if i > 0 {
+                    // "or" stays with its chord when the chords wrap.
                     let or = gtk::Label::new(Some("or"));
                     or.add_css_class("dimmed");
-                    row.add_suffix(&or);
+                    let alternative = gtk::Box::new(gtk::Orientation::Horizontal, KEYS_SPACING);
+                    alternative.append(&or);
+                    alternative.append(&chord);
+                    keys.append(&alternative);
+                } else {
+                    keys.append(&chord);
                 }
-                if let Some(chord) = chord_widget(accel) {
-                    row.add_suffix(&chord);
-                }
+            }
+            row.add_suffix(&keys);
+            if let Some(header) = row.first_child().and_downcast::<gtk::Box>() {
+                header.set_layout_manager(Some(row_layout(KEYS_SPACING)));
             }
             // AdwActionRow is described by its (empty) subtitle label, and
             // GTK prefers that relation over the description property.
@@ -1382,9 +1697,11 @@ impl ShortcutsOverlay {
                 gtk::accessible::Property::Description(&entry.spoken()),
             ]);
             list.append(&row);
+            row_keys.push((row.clone(), keys));
             rows.push((row, entry.clone()));
         }
         *self.rows.borrow_mut() = rows;
+        *self.row_keys.borrow_mut() = row_keys;
         self.highlight();
     }
 
@@ -1428,6 +1745,33 @@ mod tests {
             modes: MODE_NORMAL,
             flags: 0,
         }
+    }
+
+    #[test]
+    fn a_rows_keys_wrap_only_when_they_do_not_fit() {
+        let widths = [100, 50, 80];
+        // One line where all fit, exactly included.
+        assert_eq!(wrap_lines(&widths, 6, 242).len(), 1);
+        assert_eq!(wrap_lines(&widths, 6, 241), [0..2, 2..3]);
+        assert_eq!(wrap_lines(&widths, 6, 100), [0..1, 1..2, 2..3]);
+        // Too narrow for any: still one item a line, none dropped.
+        assert_eq!(wrap_lines(&widths, 6, 10), [0..1, 1..2, 2..3]);
+        assert_eq!(wrap_lines(&widths, 6, i32::MAX).len(), 1);
+        assert!(wrap_lines(&[], 6, 100).is_empty());
+    }
+
+    #[test]
+    fn a_rows_title_is_not_squeezed_by_its_keys() {
+        let (title, keys) = ((20, 200), (190, 735));
+        // Room for both: the title takes the rest.
+        assert_eq!(split_row(title, keys, 1000), (265, 735));
+        // Tight: the keys wrap, the title stays on one line.
+        assert_eq!(split_row(title, keys, 700), (200, 500));
+        // Tighter: they share the spare room above their minimums.
+        assert_eq!(split_row(title, keys, 410), (120, 290));
+        assert_eq!(split_row(title, keys, 210), (20, 190));
+        // Keys that need little leave the title the rest.
+        assert_eq!(split_row((20, 600), (50, 60), 400), (340, 60));
     }
 
     #[test]
@@ -1511,6 +1855,11 @@ mod tests {
                 W::ToggleTiledBottomRight,
                 "Tile window to bottom right",
             ),
+            (
+                "toggle-mosaic-float",
+                W::ToggleMosaicFloat,
+                "Float window above the mosaic",
+            ),
         ];
         let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
         let own_schema = xml
@@ -1558,6 +1907,7 @@ mod tests {
             ("toggle-tiled-top-right", W::ToggleTiledTopRight),
             ("toggle-tiled-bottom-left", W::ToggleTiledBottomLeft),
             ("toggle-tiled-bottom-right", W::ToggleTiledBottomRight),
+            ("toggle-mosaic-float", W::ToggleMosaicFloat),
         ] {
             let quarter = |b: &Binding| b.action == Action::Window(action);
             assert!(!own_bindings(Some(&own)).iter().any(quarter));
@@ -1645,6 +1995,7 @@ mod tests {
         assert_eq!(find("Terminal").category, Category::Custom);
         assert!(!all.iter().any(|e| e.title == "Unbound"));
         assert!(find("Cycle the column width").scroll_mode);
+        assert!(find("Hide or show the top bar").scroll_mode);
         assert!(!find("Switch between floating and scroll mode").scroll_mode);
         assert_eq!(find("Switch applications").category, Category::Windows);
         // Category order: Popular's rows come from every category.
@@ -1743,5 +2094,210 @@ mod tests {
             let (_, title, _) = describe(b.action);
             assert_ne!(title, format!("{:?}", b.action), "no description");
         }
+    }
+}
+
+#[cfg(test)]
+mod gtk_layout_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn pump_until(done: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            while gtk::glib::MainContext::default().iteration(false) {}
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    fn descendants(root: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            out.push(widget.clone());
+            descendants(&widget, out);
+            child = widget.next_sibling();
+        }
+    }
+
+    /// The card's bounds, and each result row's title and chord bounds, on
+    /// a `width`x`height` output at a text scale. X11 has no layer shell, so
+    /// an undecorated window of the output's size stands in for the surface.
+    /// Returns the height of the card's heading, which follows the text scale.
+    fn check(
+        ui: &ShortcutsOverlay,
+        content: &gtk::Widget,
+        (width, height): (i32, i32),
+        scale: f64,
+        failures: &mut Vec<String>,
+    ) -> i32 {
+        let context = format!("{width}x{height} text {scale}");
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_xft_dpi((96.0 * 1024.0 * scale) as i32);
+        let card = content.first_child().unwrap();
+        let output = gtk::Window::new();
+        output.set_decorated(false);
+        output.set_default_size(width, height);
+        output.set_child(Some(content));
+        output.present();
+        for category in Category::ALL {
+            ui.category.set(category);
+            ui.render();
+            // One turn for the new rows to be laid out.
+            let settled = Instant::now() + Duration::from_millis(150);
+            assert!(pump_until(|| Instant::now() > settled && card.width() > 0));
+            // GTK clamps a window to its screen, which would check the card
+            // at another size than the one named here.
+            assert_eq!(
+                (output.width(), output.height()),
+                (width, height),
+                "{context}: the X screen must be at least 1920x1080 (xvfb-run -s '-screen 0 1920x1080x24')"
+            );
+            let at = card.compute_bounds(&output).unwrap();
+            eprintln!(
+                "shortcuts layout {context} {category:?}: card {},{} {}x{} window {}x{}",
+                at.x(),
+                at.y(),
+                at.width(),
+                at.height(),
+                output.width(),
+                output.height()
+            );
+            if at.x() < 0.0
+                || at.y() < 0.0
+                || at.x() + at.width() > width as f32
+                || at.y() + at.height() > height as f32
+            {
+                failures.push(format!(
+                    "{context} {category:?}: the card leaves the output"
+                ));
+            }
+            if width == 1920 {
+                // The card's size from before it could shrink: 860x580, or
+                // as wide as its widest row with the keys on one line.
+                let rows = ui.row_keys.borrow();
+                let spare = rows
+                    .iter()
+                    .map(|(row, keys)| {
+                        let (min, nat, _, _) = keys.measure(gtk::Orientation::Horizontal, -1);
+                        let unwrapped = row.measure(gtk::Orientation::Horizontal, -1).0 - min + nat;
+                        // The list's content width, as `measure` counts the
+                        // row's CSS margins and `width` does not.
+                        row.parent().unwrap().width() - unwrapped
+                    })
+                    .min();
+                // An empty category (Custom without shortcuts) needs 860.
+                let full_width = if at.width() == 860.0 {
+                    spare.is_none_or(|spare| spare >= 0)
+                } else {
+                    spare == Some(0)
+                };
+                if at.height() != 580.0 || !full_width {
+                    failures.push(format!(
+                        "{context} {category:?}: the card is {}x{}, its rows {spare:?} px wider than their unwrapped keys need",
+                        at.width(),
+                        at.height()
+                    ));
+                }
+            }
+            for (row, keys) in ui.row_keys.borrow().iter() {
+                let header = keys.parent().and_then(|s| s.parent()).unwrap();
+                let natural = header.measure(gtk::Orientation::Horizontal, -1).1;
+                let one_line = keys.measure(gtk::Orientation::Horizontal, -1).1;
+                if row.width() >= natural && keys.width() < one_line {
+                    failures.push(format!(
+                        "{context}: the keys of {:?} wrap although they fit",
+                        row.title()
+                    ));
+                }
+            }
+            let mut widgets = Vec::new();
+            descendants(&card, &mut widgets);
+            for widget in widgets.iter().filter(|w| w.is_mapped()) {
+                let is_control = widget.is::<gtk::Button>() || widget.has_css_class("tuna-keycap");
+                if !is_control {
+                    continue;
+                }
+                let bounds = widget.compute_bounds(&card).unwrap();
+                if bounds.x() < 0.0 || bounds.x() + bounds.width() > at.width() {
+                    failures.push(format!(
+                        "{context} {category:?}: a control is cut off at {bounds:?}"
+                    ));
+                }
+            }
+            for (row, entry) in ui.rows.borrow().iter() {
+                let mut parts = Vec::new();
+                descendants(row.upcast_ref(), &mut parts);
+                let title = parts
+                    .iter()
+                    .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                    .find(|l| l.has_css_class("title"))
+                    .expect("a row title");
+                for cap in parts.iter().filter(|w| w.has_css_class("tuna-keycap")) {
+                    let bounds = cap.compute_bounds(row).unwrap();
+                    if bounds.y() < 0.0 || bounds.y() + bounds.height() > row.height() as f32 {
+                        failures.push(format!(
+                            "{context}: a key of {:?} leaves its row",
+                            entry.title
+                        ));
+                    }
+                }
+                let lines = title.layout().line_count();
+                if lines > 3 {
+                    failures.push(format!(
+                        "{context}: {:?} is squeezed into {lines} lines",
+                        entry.title
+                    ));
+                }
+            }
+        }
+        let heading = card.first_child().and_then(|h| h.first_child()).unwrap();
+        let text_height = heading.measure(gtk::Orientation::Vertical, -1).1;
+        output.set_child(None::<&gtk::Widget>);
+        output.destroy();
+        text_height
+    }
+
+    /// The card stays on screen on small outputs and with Large Text, its
+    /// accelerators wrap before they squeeze a label (#2245), and a large
+    /// output keeps its layout. The gtk-shell job runs this under a private
+    /// 1920x1080 Xvfb with `TUNA_REQUIRE_SHORTCUTS_LAYOUT=1` and requires its
+    /// pass marker; anywhere else it skips.
+    #[test]
+    fn actual_gtk_card_fits_small_outputs_and_large_text() {
+        if std::env::var("TUNA_REQUIRE_SHORTCUTS_LAYOUT").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_card_fits_small_outputs_and_large_text: needs TUNA_REQUIRE_SHORTCUTS_LAYOUT=1");
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        adw::init().expect("actual GTK display required");
+        let app = gtk::Application::builder()
+            .application_id("org.tuna.ShortcutsLayoutProof")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let ui = ShortcutsOverlay::new(&app);
+        ui.reload();
+        let content = ui.window.child().unwrap();
+        ui.window.set_child(None::<&gtk::Widget>);
+        let mut failures = Vec::new();
+        check(&ui, &content, (1920, 1080), 1.0, &mut failures);
+        check(&ui, &content, (1280, 800), 1.0, &mut failures);
+        let default_text = check(&ui, &content, (1024, 768), 1.0, &mut failures);
+        for size in [(1280, 800), (1024, 768)] {
+            let large_text = check(&ui, &content, size, 1.5, &mut failures);
+            assert!(
+                large_text > default_text,
+                "text scale 1.5 did not apply: heading {default_text} then {large_text} px"
+            );
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        println!(
+            "SHORTCUTS-LAYOUT pass the shortcuts card, its controls and chords fit 1024x768 and 1280x800 at text scale 1.5 without squeezing a label, and at 1920x1080 the card keeps its full width"
+        );
     }
 }

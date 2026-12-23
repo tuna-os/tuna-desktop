@@ -86,9 +86,9 @@ run by itself, so labelling never cancels a run in progress.
 | Runner (when opted in) | Lanes |
 | --- | --- |
 | `tuna-ci-24.04` | check, desktop-proofs, grid-cancel-comparison, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
-| `tuna-ci-24.04`, whatever `CI_RUNNERS` | select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
+| `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
-| GitHub-hosted, always | arch-package, nix-package, fedora-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
+| GitHub-hosted, always | arch-package, nix-package, fedora-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, the integration leg with the fresh-account and app-integration boots, and the automatic-timezone, native colour and explicit-sync legs; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
 Why the always-hosted lanes stay hosted:
 
@@ -411,7 +411,8 @@ token in PR jobs. Keep those groups separate between workflows; a called
 workflow names its group with a literal prefix, since `github.workflow` is
 the caller's name there. The `ci` and measured-coverage workflows deliberately do
 not cancel an in-progress `main` run: successful main CI supplies the
-performance baseline. Native concurrency keeps at most one running and one
+performance baseline. Scheduled runs are on `main`, so they are never
+cancelled either (#2105). Native concurrency keeps at most one running and one
 pending run per group; it replaces older pending runs, not every main run
 finishing in order. Each scheduled or dispatched `ci` run has its own group:
 a push neither replaces it nor is cancelled by it. Pushes to `main` still
@@ -518,12 +519,18 @@ GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
   python3 scripts/tuna-ci-rerun
 ```
 
+To see what past reruns recovered, run the workflow with its `report` input
+(or the script with `--report`) set to a range of UTC dates, such as
+`2026-12-13..2026-12-20`. That run only reads and reruns nothing; see
+[Why ci-gate looked flaky](testing.md#why-ci-gate-looked-flaky).
+
 ## Measuring evidence uploads
 
 [`scripts/ci-evidence-measure`](../scripts/ci-evidence-measure) compares `ci`
-before and after a change: job-minutes per day, jobs per run, peak concurrent
-job slots, wall critical path, failure rate and upload wall time, overall and
-by event, plus the slowest upload steps. It only reads the API. By default it
+before and after a change: job-minutes per day and per run, jobs per run, peak
+concurrent job slots, job queue wait (p50 and p90, from a job's creation to its
+start), wall critical path, failure rate and upload wall time, overall and by
+event, plus the slowest upload steps. It only reads the API. By default it
 compares the 7 days on each side of 2026-12-22T05:22:51Z, when uploads of
 already-compressed files stopped being compressed again
 ([#2103](https://github.com/tuna-os/tuna-desktop/issues/2103)). Until the
@@ -531,15 +538,23 @@ second window ends (2026-12-29T05:22:51Z) the report is labelled `PARTIAL`.
 
 [`ci-evidence-measure.yml`](../.github/workflows/ci-evidence-measure.yml) runs
 it on demand, from the default branch only. The report goes to the run summary
-and the `ci-evidence-measure` artifact; `post=true` also comments it on #2103.
+and the `ci-evidence-measure` artifact; `post=true` also comments it on #2103,
+or on [#2144](https://github.com/tuna-os/tuna-desktop/issues/2144) with
+`issue=2144`.
 
 ```sh
 gh workflow run ci-evidence-measure.yml --ref main
 gh workflow run ci-evidence-measure.yml --ref main -f post=true
+# The job folding of #2144:
+gh workflow run ci-evidence-measure.yml --ref main -f split=2026-12-22T06:22:24Z -f issue=2144 -f post=true
 # Or locally:
 GH_TOKEN=$(gh auth token) python3 scripts/ci-evidence-measure \
   --repo tuna-os/tuna-desktop --out /tmp/ci-evidence
 ```
+
+The #2144 split is the merge of PR
+[#2236](https://github.com/tuna-os/tuna-desktop/pull/2236). Its 7-day window
+ends 2026-12-29T06:22:24Z; a report from before then is `PARTIAL`.
 
 `GITHUB_TOKEN` has a limited hourly request budget, shared by every workflow
 here, so the jobs of at most 200 runs per window are read (`--max-job-runs`).
@@ -1147,6 +1162,10 @@ on every push. The repository variable `CI_PROOF_LANES_AT` moves them:
 |---|---|---|---|
 | unset or `pull_request` | `check` + selected proof lanes | `check` + `gtk-shell-smoke` | every lane |
 | `merge_group` | `check` + `gtk-shell-smoke` | `check` + the lanes the group's diff against `main` selects | every lane |
+| `main` | `check` + `gtk-shell-smoke` | `check` + `gtk-shell-smoke` | every lane |
+
+A push to `main` runs every lane at most once in 3 hours; the nightly covers the
+rest.
 
 Drafts and lower pull requests in a stack run `check` alone in both modes.
 
@@ -1166,5 +1185,12 @@ hours for `journey` with `marlin-vm`), so keep the queue's check timeout
 (5 h) and build concurrency (4). Set the variable back to `pull_request` to
 return to per-push proof lanes; no workflow change is needed.
 
-Turn it on with `gh variable set CI_PROOF_LANES_AT --body merge_group`.
+`main` is in use since 2026-12-22. No ruleset requires `proof-lanes`, so in the
+merge group a red lane did not stop a merge, but each group held about 30 jobs
+on the shared runners. What it costs: a broken lane shows on `main` up to 3
+hours later, and the run covers several merges. If `proof-lanes` becomes a
+required check, set the variable back to `merge_group` first.
+
+Turn it on with `gh variable set CI_PROOF_LANES_AT --body main` (or
+`merge_group`).
 Off: `gh variable delete CI_PROOF_LANES_AT`.

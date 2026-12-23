@@ -182,6 +182,19 @@ pub fn placed_popups(
         .collect()
 }
 
+/// The popups the state report lists: [`placed_popups`] that cover
+/// something. An input method's candidate popup stays tracked on the
+/// focused surface while it shows nothing, and never has a rectangle.
+pub fn reported_popups(
+    parent: &WlSurface,
+    parent_origin: Point<i32, Logical>,
+    geometry_relative: bool,
+) -> Vec<PlacedPopup> {
+    let mut placed = placed_popups(parent, parent_origin, geometry_relative);
+    placed.retain(|popup| !popup.rect.is_empty());
+    placed
+}
+
 /// Topmost popup containing `pos` among `placed` (bottom-to-top order).
 pub fn popup_at(placed: &[PlacedPopup], pos: Point<f64, Logical>) -> Option<&PlacedPopup> {
     placed.iter().rev().find(|p| p.rect.to_f64().contains(pos))

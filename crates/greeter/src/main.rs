@@ -1153,7 +1153,7 @@ impl Greeter {
         let channel = self.attach(connection);
         // libgdm: the extensions when it makes the UserVerifier proxy,
         // the timed login details when it makes the Greeter proxy.
-        let (interface, method, args) = Call::EnableExtensions.wire();
+        let (interface, method, args) = Call::EnableExtensions(&gdm::EXTENSIONS).wire();
         if let Err(error) = channel
             .connection
             .call_future(

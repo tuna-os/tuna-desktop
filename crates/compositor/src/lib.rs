@@ -332,6 +332,9 @@ pub struct State {
     /// Outputs a fullscreen window covers: their top bar is not drawn or
     /// hit (#1894, [`State::set_fullscreen_outputs`]).
     pub(crate) fullscreen_outputs: Vec<String>,
+    /// The top bar is to be hidden on every output while not in use
+    /// ([`State::set_top_bar_hidden`], [`State::top_bar_out_of_view`]).
+    pub(crate) top_bar_hidden: bool,
     /// Ids of `wl_surface`s whose layer-shell role was destroyed.
     /// Smithay 0.7 keeps validating them on commit against reset
     /// (unanchored, zero size) state and kills the client; see
@@ -1313,11 +1316,8 @@ impl State {
             // Positioners are relative to the parent's window geometry,
             // which is exactly the window rect the manager tracks.
             *window_loc
-        } else if let Some((_, (x, y), _)) = crate::layer::layer_layout(self)
-            .into_iter()
-            .find(|(s, _, _)| *s == parent)
-        {
-            (x, y).into()
+        } else if let Some(origin) = crate::layer::layer_origin(self, &parent) {
+            origin.into()
         } else {
             return;
         };
@@ -1618,6 +1618,7 @@ impl State {
             clipboard_history: Default::default(),
             panel_surfaces: Vec::new(),
             fullscreen_outputs: Vec::new(),
+            top_bar_hidden: false,
             dead_layer_surfaces: std::collections::HashSet::new(),
             committed: Default::default(),
             popups: smithay::desktop::PopupManager::default(),
@@ -1978,7 +1979,7 @@ impl State {
                 _ => true,
             };
         triggers.set_client_drag(client_drag);
-        triggers.feed_on_outputs(
+        let action = triggers.feed_on_outputs(
             input,
             overview_open,
             pointer,
@@ -1988,24 +1989,36 @@ impl State {
                     entry.primary,
                 )
             }),
-        )
+        );
+        // A press acts on the Activities button, which a hidden bar lacks.
+        let press = matches!(
+            input,
+            crate::windows::ManagerInput::Button { .. }
+                | crate::windows::ManagerInput::TouchDown { .. }
+        );
+        if press && self.top_bar_out_of_view() {
+            return crate::windows::TriggerAction::None;
+        }
+        action
     }
 
-    /// Whether `pointer` is on the primary output's Activities control.
+    /// Whether `pointer` is on the primary output's Activities control;
+    /// never while the top bar is hidden.
     pub fn overview_activities_at(
         &self,
         triggers: &crate::windows::TriggerState,
         pointer: smithay::utils::Point<f64, smithay::utils::Logical>,
     ) -> bool {
-        triggers.activities_at(
-            pointer,
-            self.outputs.iter().map(|entry| {
-                (
-                    smithay::utils::Rectangle::new(entry.loc.into(), entry.size),
-                    entry.primary,
-                )
-            }),
-        )
+        !self.top_bar_out_of_view()
+            && triggers.activities_at(
+                pointer,
+                self.outputs.iter().map(|entry| {
+                    (
+                        smithay::utils::Rectangle::new(entry.loc.into(), entry.size),
+                        entry.primary,
+                    )
+                }),
+            )
     }
 
     /// Bounding logical desktop dimensions, independent of the primary output.
@@ -2078,6 +2091,11 @@ impl State {
 }
 
 impl TestCompositor {
+    /// How many live surfaces colour management tracks.
+    pub fn tracked_color_surfaces(&self) -> usize {
+        self.state.protocols.color.tracked_surfaces().count()
+    }
+
     /// Create the display and advertise compositor, shm, xdg-shell,
     /// layer-shell, and the data-device manager.
     pub fn new() -> Self {

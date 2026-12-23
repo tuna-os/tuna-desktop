@@ -29,6 +29,8 @@
 use std::collections::VecDeque;
 
 #[cfg(feature = "gtk")]
+pub mod choice_list;
+#[cfg(feature = "gtk")]
 pub mod entry;
 #[cfg(feature = "gtk")]
 pub mod smartcard;
@@ -635,7 +637,9 @@ impl AuthMachine {
         if self.password != Some(request) || self.status == Status::Succeeded {
             return;
         }
-        if self.queried {
+        // `clear()`, as before a next question; and nothing typed for an
+        // entry stays behind a list, even a first one.
+        if self.queried || matches!(ask, Ask::Choices { .. }) {
             self.clear_entry();
         }
         self.queried = true;
@@ -644,7 +648,8 @@ impl AuthMachine {
         self.preemptive_answer = None;
         self.preemptive_input = false;
         self.effects.push(Effect::Trace(format!(
-            "lock auth ask service=password step={} kind={}",
+            "lock auth ask service={} step={} kind={}",
+            service_name(self.selected),
             self.step,
             ask.kind()
         )));
@@ -749,6 +754,26 @@ impl AuthMachine {
                     secret,
                 },
             ) => self.ask_question(host, *sequence, question, *secret),
+            (
+                AuthService::Password | AuthService::Smartcard,
+                AuthEvent::ChoiceQuery {
+                    sequence,
+                    prompt,
+                    choices,
+                },
+            ) => {
+                // authServicesLegacy.js `_handleOnChoiceListQuery`.
+                let choices = choices
+                    .iter()
+                    .map(|(key, label)| Choice {
+                        key: key.clone(),
+                        title: label.clone(),
+                        subtitle: None,
+                    })
+                    .collect();
+                let prompt = prompt.clone();
+                self.ask(host, request, *sequence, Ask::Choices { prompt, choices });
+            }
             (AuthService::Password, AuthEvent::Unavailable) => self.fall_back(host),
             // Its Denied, sent once the conversation retired, goes back to
             // the password.
@@ -1839,6 +1864,60 @@ mod tests {
         assert!(m.succeeded());
     }
 
+    /// GDM's choice list before the PIN: what was typed before it answers
+    /// neither the list nor the PIN, and the choice answers only the list.
+    #[test]
+    fn a_certificate_choice_never_answers_the_pin_nor_typed_text_the_list() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let card = started_smartcard(&mut m, &host);
+        host.take();
+        m.take_effects();
+        m.text_changed(true);
+        let list = AuthEvent::ChoiceQuery {
+            sequence: 1,
+            prompt: "Select a certificate".into(),
+            choices: vec![
+                ("cert-1".into(), "Login".into()),
+                ("cert-2".into(), "Signing".into()),
+            ],
+        };
+        // Another service's list, or an old request's, is not shown.
+        m.event(&host, card, AuthService::Password, &list);
+        m.event(&host, card + 100, AuthService::Smartcard, &list);
+        assert_eq!(m.view().ask, None);
+        m.event(&host, card, AuthService::Smartcard, &list);
+        let effects = m.take_effects();
+        assert!(effects.contains(&Effect::ClearEntry));
+        assert_eq!(
+            traces(&effects),
+            ["lock auth ask service=smartcard step=1 kind=choices"]
+        );
+        let Some(Ask::Choices { prompt, choices }) = m.view().ask else {
+            panic!("no list");
+        };
+        assert_eq!(prompt, "Select a certificate");
+        let shown: Vec<_> = choices.iter().map(|c| (&*c.key, &*c.title)).collect();
+        assert_eq!(shown, [("cert-1", "Login"), ("cert-2", "Signing")]);
+        m.submit(&host, "typed".into());
+        assert!(host.take().is_empty(), "the entry does not answer a list");
+        m.choose(&host, "cert-2".into());
+        m.choose(&host, "cert-1".into());
+        m.submit(&host, "early".into());
+        assert_eq!(host.take(), [Call::Answer(1, "cert-2".into())]);
+        m.event(
+            &host,
+            card,
+            AuthService::Smartcard,
+            &query(2, "PIN for Card:", true),
+        );
+        assert!(host.take().is_empty(), "nothing held answers the PIN");
+        let v = m.view();
+        assert_eq!((v.ask, v.secret, v.sensitive), (None, true, true));
+        m.submit(&host, "4711".into());
+        assert_eq!(host.take(), [Call::Answer(2, "4711".into())]);
+    }
+
     #[test]
     fn a_wrong_pin_asks_for_a_pin_again_and_never_for_early_input() {
         let host = Fake::new();
@@ -2126,6 +2205,37 @@ mod tests {
         assert!(m.view().sensitive);
         m.submit(&host, "wake-and-rest".into());
         assert_eq!(host.take(), vec![Call::Answer(1, "wake-and-rest".into())]);
+    }
+
+    /// Text typed after the wake key, not submitted, outlives the start of
+    /// the conversation: the first question keeps it, a list never does.
+    #[test]
+    fn typed_text_stays_for_a_first_question_and_goes_for_a_first_list() {
+        let list = AuthEvent::ChoiceQuery {
+            sequence: 1,
+            prompt: "Select a certificate".into(),
+            choices: vec![("cert-1".into(), "Login".into())],
+        };
+        for (first, cleared) in [(query(1, "Password:", true), false), (list, true)] {
+            let host = Fake::new();
+            let mut m = AuthMachine::new(1.0);
+            m.show_prompt(&host, true);
+            let pw = host.begins()[0].1;
+            m.text_changed(true); // the wake character
+            m.text_changed(true); // and more, before PAM asks
+            m.take_effects();
+            host.take();
+            m.event(&host, pw, PW, &first);
+            assert_eq!(
+                m.take_effects().contains(&Effect::ClearEntry),
+                cleared,
+                "{first:?}"
+            );
+            assert!(host.take().is_empty(), "nothing typed is sent");
+            // The question after it starts empty either way.
+            m.event(&host, pw, PW, &query(2, "PIN:", true));
+            assert!(m.take_effects().contains(&Effect::ClearEntry));
+        }
     }
 
     #[test]
@@ -3010,6 +3120,32 @@ mod ask_tests {
         );
         let v = m.view();
         assert_eq!((v.ask, v.hint.as_str(), v.back), (None, "PIN", true));
+    }
+
+    /// Only a list clears what was typed before the first step; the login
+    /// screen's other steps clear from the second step on.
+    #[test]
+    fn a_first_button_or_web_login_keeps_the_entry_and_a_first_list_clears_it() {
+        let button = || Ask::Button {
+            label: "Log In".into(),
+        };
+        let web = Ask::WebLogin {
+            message: "m".into(),
+            url: "u".into(),
+            code: None,
+        };
+        for (first, cleared) in [(button(), false), (web, false), (list(), true)] {
+            let (host, mut m) = started();
+            m.take_effects();
+            m.ask(&host, 1, 1, first.clone());
+            assert_eq!(
+                m.take_effects().contains(&Effect::ClearEntry),
+                cleared,
+                "{first:?}"
+            );
+            m.ask(&host, 1, 2, button());
+            assert!(m.take_effects().contains(&Effect::ClearEntry));
+        }
     }
 
     #[test]

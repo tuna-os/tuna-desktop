@@ -6,9 +6,13 @@ in .github/flaky-jobs.yml. One unexplained red job leaves the whole run
 alone: a deterministic failure needs a new commit, not a rerun. A commit gets
 at most one automatic rerun. Read-only unless --apply is supplied.
 
+--report FIRST..LAST instead lists what past reruns, automatic or not,
+recovered. It never reruns anything.
+
 Policy: tuna-os/ci docs/rerun-policy.md; docs/ci-runners.md describes this sweep.
 """
 import argparse
+import collections
 import datetime
 import os
 from pathlib import Path
@@ -27,6 +31,7 @@ RUNS = "actions/workflows/ci.yml/runs"
 EVENTS = ("pull_request", "push", "schedule")
 # Longer than the schedule's usual delay, short enough to list few runs.
 WINDOW = datetime.timedelta(hours=3)
+REPORT_DAYS = 14
 BAD = ("failure", "timed_out", "cancelled")
 # Steps that run before any code of this repository does.
 INFRA_STEP = re.compile(r"Set up job$|Set up runner$|Initialize containers$|Run actions/checkout@"
@@ -105,21 +110,27 @@ def bad_step(job):
     return next((step["name"] for step in steps if step.get("conclusion") in BAD), None)
 
 
+def consequence(job, bad):
+    """Whether another of an attempt's bad jobs explains this one."""
+    name, step = job["name"], bad_step(job)
+    broken = {base(other["name"]) for other in bad}
+    if name in GATES:
+        return bool(broken - set(GATES))
+    if step and JOIN_STEP.match(step) and broken.intersection(JOINS.get(name, ())):
+        return True
+    # fail-fast stopped this leg
+    return job["conclusion"] == "cancelled" and "(" in name and any(
+        base(other["name"]) == base(name) and other["conclusion"] != "cancelled" for other in bad)
+
+
 def classify(jobs, flaky):
     """(rerun?, reason) for the jobs of a completed failed run."""
     bad = [job for job in jobs if job.get("conclusion") in BAD]
-    failed = {base(job["name"]) for job in bad if job["conclusion"] != "cancelled"}
-    broken = {base(job["name"]) for job in bad}
     causes = []
     for job in bad:
         name, step = job["name"], bad_step(job)
-        # Consequences of another job's failure; that job is judged itself.
-        if name in GATES and broken - set(GATES):
-            continue
-        if step and JOIN_STEP.match(step) and broken.intersection(JOINS.get(name, ())):
-            continue
-        if job["conclusion"] == "cancelled" and "(" in name and base(name) in failed:
-            continue  # fail-fast stopped this leg
+        if consequence(job, bad):
+            continue  # the job that caused it is judged itself
         # A failure with no failed step: the runner died, or never started the
         # job. A timeout or cancellation without one does not prove that.
         infra = INFRA_STEP.match(step) if step else job["conclusion"] == "failure"
@@ -211,6 +222,102 @@ def sweep(get, post, flaky, now, repo, apply=False):
             post(run_id)
 
 
+def date_range(text):
+    """(first, last) of `YYYY-MM-DD..YYYY-MM-DD`, both days included."""
+    found = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2})\.\.([0-9]{4}-[0-9]{2}-[0-9]{2})", text)
+    try:
+        first, last = map(datetime.date.fromisoformat, found.groups() if found else ())
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected YYYY-MM-DD..YYYY-MM-DD") from None
+    if first > last:
+        raise argparse.ArgumentTypeError("the range ends before it starts")
+    if (last - first).days >= REPORT_DAYS:
+        raise argparse.ArgumentTypeError(f"the range is longer than {REPORT_DAYS} days")
+    return first, last
+
+
+def outcome(bad, jobs):
+    """What became of a bad job in the next attempt; None: jobs not readable."""
+    if jobs is None:
+        return "other (unreadable)"
+    job = next((job for job in jobs if job["name"] == bad["name"]), None)
+    if job is None:
+        return "other (absent)"
+    result = job.get("conclusion") or job["status"]
+    # Being cancelled, before or after, proves nothing about the job.
+    if bad["conclusion"] == "cancelled":
+        return f"other ({result})"
+    return {"success": "recovered", "failure": "failed again",
+            "timed_out": "failed again"}.get(result, f"other ({result})")
+
+
+def upstream(bad):
+    """The jobs behind a red gate, among an attempt's bad jobs."""
+    causes = [job for job in bad if job["name"] not in GATES and not consequence(job, bad)]
+    failed = [f"{job['name']!r} {job['conclusion']}" for job in causes if job["conclusion"] != "cancelled"]
+    # Named apart: cancelled does not prove that the job itself was at fault.
+    cancelled = [repr(job["name"]) for job in causes if job["conclusion"] == "cancelled"]
+    if not cancelled:
+        return ", ".join(failed) or "none red"
+    return f"{', '.join(failed) or 'none failed'}; cancelled: {', '.join(cancelled)}"
+
+
+def report(get, first, last):
+    """Print every rerun of the `ci` runs created from first to last (UTC
+    dates), and return the totals."""
+    runs = {}
+    # A day at a time: GitHub returns at most 1000 runs of a filtered listing.
+    for offset in range((last - first).days + 1):
+        day = first + datetime.timedelta(days=offset)
+        for run in listing(get, f"{RUNS}?created={day}T00:00:00Z..{day}T23:59:59Z", "workflow_runs"):
+            runs[run["id"]] = run
+    reran = [run for _, run in sorted(runs.items()) if run["run_attempt"] > 1]
+    counts, caused = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
+    cancelled, gates, unreadable = collections.Counter(), [], 0
+    for run in reran:
+        print(f"Run {run['id']}: {run['event']} {run['head_sha']}, {run['run_attempt']} attempts, "
+              f"{run['conclusion'] or run['status']}", flush=True)
+        attempts = []
+        for number in range(1, run["run_attempt"] + 1):
+            try:
+                attempts.append(listing(get, f"actions/runs/{run['id']}/attempts/{number}/jobs", "jobs"))
+            except (OSError, ValueError) as error:
+                attempts.append(None)
+                unreadable += 1
+                print(f"  attempt {number}: unreadable ({error})")
+        for number, (jobs, following) in enumerate(zip(attempts, attempts[1:]), 1):
+            bad = [job for job in jobs or [] if job.get("conclusion") in BAD]
+            for job in bad:
+                name, step = job["name"], bad_step(job)
+                result, follows = outcome(job, following), consequence(job, bad)
+                print(f"  attempt {number}: {name!r} {job['conclusion']} in "
+                      f"{repr(step) if step else 'no failed step'}: {result}{' (consequence)' if follows else ''}")
+                if job["conclusion"] == "cancelled":
+                    cancelled[name] += 1
+                    continue
+                kind = result.split(" (")[0]
+                counts[name][kind] += 1
+                caused[name][kind] += follows
+                if name == "ci-gate" and result == "recovered":
+                    gates.append(f"  run {run['id']} attempt {number}: {upstream(bad)}")
+
+    def tally(name, kind):
+        note = f" ({caused[name][kind]} as a consequence)" if caused[name][kind] else ""
+        return f"{kind} {counts[name][kind]}{note}"
+    totals = [f"ci runs created {first}..{last}: {len(runs)} runs, {len(reran)} rerun, "
+              f"{sum(run['run_attempt'] - 1 for run in reran)} additional attempts, "
+              f"{unreadable} unreadable attempts",
+              "Failed jobs by outcome in the next attempt:"]
+    # Most recoveries of a job's own first.
+    for name in sorted(counts, key=lambda name: (caused[name]["recovered"] - counts[name]["recovered"], name)):
+        kinds = ["recovered", "failed again", *(["other"] if counts[name]["other"] else [])]
+        totals.append(f"  {name!r}: {', '.join(tally(name, kind) for kind in kinds)}")
+    if cancelled:
+        totals.append("Cancelled, not counted above: "
+                      + ", ".join(f"{name!r} {count}" for name, count in sorted(cancelled.items())))
+    return "\n".join([*totals, f"Recovered ci-gate: {len(gates)}", *gates]) + "\n"
+
+
 def rerun_failed_jobs(repo, run_id):
     headers = github_api.headers()
     request = urllib.request.Request(
@@ -226,11 +333,21 @@ def rerun_failed_jobs(repo, run_id):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--apply", action="store_true", help="rerun eligible runs (default: dry run)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="rerun eligible runs (default: dry run)")
+    mode.add_argument("--report", type=date_range, metavar="YYYY-MM-DD..YYYY-MM-DD",
+                      help="only report the reruns of the runs created on these UTC dates")
     args = parser.parse_args()
     repo = os.environ["GITHUB_REPOSITORY"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError("Invalid GITHUB_REPOSITORY")
+    if args.report:
+        totals = report(lambda path: github_api.repo_json(repo, path, tries=3), *args.report)
+        print(totals, end="", flush=True)
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a", encoding="utf-8") as file:
+                file.write(f"```text\n{totals}```\n")
+        return 0
     now = datetime.datetime.now(datetime.timezone.utc)
     entries = parse(FLAKY_JOBS.read_text(encoding="utf-8"))
     flaky = active(entries, now.date())

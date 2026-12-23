@@ -293,7 +293,9 @@ gtk-shell	assertions.txt	G-SCROLL-SWIPE
 gtk-shell	assertions.txt	G-SCROLL-SWIPE-FINGERS
 gtk-shell	assertions.txt	G-SCROLL-SWITCHER
 gtk-shell	assertions.txt	G-SCROLL-TABS
+gtk-shell	assertions.txt	G-SCROLL-TOP-BAR
 gtk-shell	assertions.txt	G-SCROLL-WHEEL
+gtk-shell	assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACES
 gtk-shell	assertions.txt	G-SCROLL-X11
 gtk-shell	assertions.txt	G-SEARCH-ACTIVATE
@@ -414,6 +416,7 @@ gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-LIST
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFF
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFFLOAD
+gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-PIPELINE
 gtk-shell	blur-apps/assertions.txt	G-BLUR-OVERVIEW
 gtk-shell	blur-apps/assertions.txt	G-BLUR-PIPELINE
 gtk-shell	blur-apps/assertions.txt	G-BLUR-STYLE
@@ -547,6 +550,7 @@ gtk-shell	launcher/assertions.txt	G-LAUNCHER-FOCUS-RETURN
 gtk-shell	launcher/assertions.txt	G-LAUNCHER-HOST-REFUSED
 gtk-shell	launcher/assertions.txt	G-LAUNCHER-OFF
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-CANCEL
+gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-CHOICE-LIST
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-FPRINT
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-FPRINT-EXPIRED
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-FPRINT-MAXTRIES
@@ -599,15 +603,20 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-ANIMATE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ARRANGE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-COVER-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-FREEZE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-MIGRATE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-MOTION-OFF
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-NEW-WORKSPACE
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-FLOAT
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-OFF
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ORDER
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-OVERFLOW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-RELAYOUT
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-REORDER
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SETTING
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SHRINK
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-STASH
 gtk-shell	motion-pairing-slow/assertions.txt	MP-SLOWDOWN
 gtk-shell	motion-pairing/assertions.txt	MP-CLEANUP
 gtk-shell	motion-pairing/assertions.txt	MP-DIALOG-DIM
@@ -721,6 +730,7 @@ gtk-shell	shake/assertions.txt	G-SHAKE-OFF
 gtk-shell	shake/assertions.txt	G-SHAKE-REDUCED
 gtk-shell	shake/assertions.txt	G-SHELL-CAIRO
 gtk-shell	shake/assertions.txt	G-SHELL-STABLE
+gtk-shell	shortcuts-layout/assertions.txt	SHORTCUTS-LAYOUT
 gtk-shell	shortcuts-overlay/assertions.txt	G-SHELL-CAIRO
 gtk-shell	shortcuts-overlay/assertions.txt	G-SHORTCUTS-OVERLAY
 gtk-shell	slow-portal/assertions.txt	P-NO-PORTAL
@@ -1105,7 +1115,9 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE-FINGERS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWITCHER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TABS
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TOP-BAR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WHEEL
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACES
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-X11
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-ACTIVATE

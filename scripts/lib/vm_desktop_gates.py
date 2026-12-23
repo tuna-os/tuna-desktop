@@ -517,9 +517,10 @@ def close_dialog_problems(nodes, scene, app_id):
 
 
 def close_dialog_point(nodes, scene, app_id, button):
-    """A button's centre on screen. GTK's extents leave out the card's padding,
-    so, as G-CLOSE-DIALOG does, place the button by its size against the card's
-    edges and not by its reported origin."""
+    """A button's centre on screen. GTK's origins depend on its version
+    (4.14 reports a widget's content box, 4.22 leaves out its ancestors'
+    padding), so, as G-CLOSE-DIALOG does, place the button by its size against
+    the edges of the card, which is centered in its layer."""
     problems = close_dialog_problems(nodes, scene, app_id)
     if problems:
         raise GateError("; ".join(problems))
@@ -528,8 +529,8 @@ def close_dialog_point(nodes, scene, app_id, button):
     row = (found[FORCE_QUIT], found[WAIT])
     left, right = min(b[0] for b in row), max(b[0] + b[2] for b in row)
     padding = (card[2] - (right - left)) / 2
-    point = (int(layer[0] + card[0] + padding + target[0] - left + target[2] / 2),
-             int(layer[1] + card[1] + card[3] - padding - target[3] / 2))
+    point = (int(layer[0] + (layer[2] - card[2]) / 2 + padding + target[0] - left + target[2] / 2),
+             int(layer[1] + (layer[3] + card[3]) / 2 - padding - target[3] / 2))
     if not inside(point, layer) or not inside(point, (0, 0, WIDTH, HEIGHT)):
         raise GateError(f"{button} at {point} is outside the dialog {layer} or the output")
     return point

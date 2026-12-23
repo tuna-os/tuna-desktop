@@ -64,6 +64,8 @@ struct Client {
     events: Vec<Seen>,
     /// Where on its surface the last touch went down or moved to.
     touch_at: Option<(f64, f64)>,
+    /// Where each down landed, surface-local.
+    down_points: Vec<(f64, f64)>,
     pointer_buttons: u32,
     drag_enters: Vec<u32>,
 }
@@ -181,6 +183,7 @@ impl Dispatch<WlTouch, ()> for Client {
                 ..
             } => {
                 state.touch_at = Some((x, y));
+                state.down_points.push((x, y));
                 let surface = surface.id().protocol_id();
                 state.sequences.insert(id, surface);
                 Seen::Down {
@@ -794,5 +797,43 @@ fn a_touch_move_of_a_springing_mosaic_window_keeps_it_under_the_finger() {
     assert_eq!(
         f.manager.render_geometry(alpha).unwrap().loc,
         touched + Point::from((9, 5))
+    );
+}
+
+/// Mosaic (#1722): a touch on a stashed window's miniature reaches the
+/// client at the matching point of its full-size surface.
+#[test]
+fn a_touch_on_a_mosaic_miniature_lands_at_the_matching_client_point() {
+    let mut f = fixture();
+    f.comp.state.set_output_size(1280, 800);
+    for index in 0..2 {
+        f.toplevels[index].set_min_size(1300, 700);
+        f.toplevels[index].set_max_size(1300, 700);
+        f.surfaces[index].commit();
+        assert!(f.manager.resize_window(f.ids[index], 1300, 700));
+    }
+    sync(&mut f);
+    f.manager.set_mosaic(true);
+    sync(&mut f);
+    let summary = f.manager.mosaic_summary();
+    let stashed = summary["stash"][0]["id"]
+        .as_u64()
+        .expect("a stashed window");
+    let index = f.ids.iter().position(|id| *id == stashed).unwrap();
+    let (slot, _) = f.manager.mosaic_stash(stashed).unwrap();
+    let center = (
+        f64::from(slot.loc.x) + f64::from(slot.size.w) / 2.0,
+        f64::from(slot.loc.y) + f64::from(slot.size.h) / 2.0,
+    );
+    f.down(0, center.into());
+    f.frame();
+    sync(&mut f);
+    let downs = f.client.downs();
+    assert_eq!(downs.len(), 1, "{downs:?}");
+    assert_eq!(downs[0].0, f.surface_id(index));
+    let (x, y) = f.client.down_points[0];
+    assert!(
+        (x - 650.0).abs() < 6.0 && (y - 350.0).abs() < 6.0,
+        "the touch landed at {x},{y}"
     );
 }

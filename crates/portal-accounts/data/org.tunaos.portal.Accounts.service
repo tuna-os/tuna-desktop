@@ -1,3 +1,0 @@
-[D-BUS Service]
-Name=org.tunaos.portal.Accounts
-Exec=/usr/libexec/tuna-portal-accounts

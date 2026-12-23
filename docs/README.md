@@ -304,6 +304,8 @@ format. Architecture decisions are recorded there, not in other documents.
   panel applet contract. Proposed.
 - [0015](adr/0015-off-main-loop-hardware-cursor.md) — hardware cursor off
   the compositor's main loop. Accepted.
+- [0016](adr/0016-scroll-mode-vertical-workspaces.md) — scroll mode stacks
+  workspaces vertically, as niri does. Proposed.
 
 Design proposals, not yet decisions:
 
@@ -345,6 +347,11 @@ Design proposals, not yet decisions:
   attended help over p2panda: invitations, verified identity, consent on
   the existing portal path, and the relay and unattended-access decisions
   it leaves open (#1825). Proposed.
+- [design/extensions-marketplace.md](design/extensions-marketplace.md) —
+  finding, installing and updating Tuna extensions from a signed
+  catalogue: verification, permission prompts, revocation and the
+  untrusted-code threat model (#1574). Proposed; waits for spek 005
+  (its other prerequisite, #1573, is met).
 
 ## Releases
 

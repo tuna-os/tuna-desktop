@@ -36,7 +36,7 @@ x11 = ["x11", "x11-*", "x11rb", "x11rb-*", "xcb", "xcb-*", "as-raw-xcb-connectio
 workspace = ["tuna-*"]
 # Binaries other crates must not link: they run as their own processes.
 processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg",
-             "tuna-identityd", "tuna-mcp", "tuna-crash-agent"]
+             "tuna-identityd", "tuna-mcp", "tuna-crash-agent", "tuna-portal-accounts"]
 
 # --- Domain records --------------------------------------------------------
 
@@ -273,7 +273,8 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-ibus", "tuna-wallpaper",
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
-          "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent"]
+          "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent",
+          "tuna-portal-accounts"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""

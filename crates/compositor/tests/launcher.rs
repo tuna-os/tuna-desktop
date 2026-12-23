@@ -19,11 +19,16 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::Duration;
 
+use smithay::utils::Point;
 use tuna_compositor::control::{ControlConn, Session};
-use tuna_compositor::windows::{SessionMode, TileSide, WindowLayout, WindowManager};
+use tuna_compositor::windows::{
+    ManagerInput, SessionMode, TileSide, WindowLayout, WindowManager, CTRL_LEFT_KEYCODE,
+    END_KEYCODE, SUPER_LEFT_KEYCODE,
+};
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::{decode_frame, encode_frame, Message, WindowAction, CURRENT_VERSION};
 
+const BTN_LEFT: u32 = 0x110;
 const PANEL_HEIGHT: i32 = tuna_shell_control::PANEL_HEIGHT as i32;
 use wayland_client::{
     protocol::{
@@ -645,6 +650,124 @@ fn verified_launcher_stacks_above_normal_and_always_on_top_windows() {
         .collect();
     assert_eq!(order, vec![normal_id, launcher_id]);
     assert_eq!(manager.window_at((640.0, 400.0).into()), Some(launcher_id));
+}
+
+/// Mosaic (experiment, #2033): a launcher is never tiled, so dropping one
+/// on a slot leaves the order alone, even when the window became a launcher
+/// while it was dragged out of a slot of its own.
+#[test]
+fn verified_launcher_dropped_on_a_mosaic_slot_keeps_the_order() {
+    let mut comp = TestCompositor::new();
+    comp.state.add_output("DP-1", None, 1280, 800);
+    let mut manager = comp.window_manager();
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("mosaic-order.json");
+    manager.set_mosaic_order_store(store.clone());
+    manager.set_mosaic(true);
+
+    let mut host = connect_host(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut host]);
+    let mut compass = connect_sandboxed(
+        &mut comp,
+        &mut manager,
+        &mut host,
+        dir.path(),
+        Some("org.tunaos.compass"),
+    );
+    let _launcher = create_window(
+        &mut compass,
+        "Compass",
+        Some("org.tunaos.compass"),
+        Some((400, 300)),
+    );
+    pump(&mut comp, &mut manager, &mut [&mut host, &mut compass]);
+    let _normal = create_window(
+        &mut host,
+        "Normal",
+        Some("org.example.Normal"),
+        Some((500, 400)),
+    );
+    pump(&mut comp, &mut manager, &mut [&mut host, &mut compass]);
+    let normal = window_id_by_title(&manager, "Normal");
+    let launcher = window_id_by_title(&manager, "Compass");
+    assert_eq!(
+        manager.mosaic_summary()["tiled"],
+        serde_json::json!([launcher, normal])
+    );
+
+    let centre = |manager: &WindowManager, id: u64| {
+        let g = manager.geometry(id).unwrap();
+        (g.loc + Point::from((g.size.w / 2, g.size.h / 2))).to_f64()
+    };
+    let (from, to) = (centre(&manager, launcher), centre(&manager, normal));
+    manager.pointer_motion(&mut comp.state, from, 1);
+    let super_key = |pressed| ManagerInput::Key {
+        keycode: SUPER_LEFT_KEYCODE,
+        pressed,
+        time: 1,
+    };
+    manager.on_input(&mut comp.state, super_key(true));
+    manager.pointer_button(&mut comp.state, BTN_LEFT, true, 1);
+    assert!(manager.grab_active());
+    manager.pointer_motion(&mut comp.state, to, 2);
+    manager.set_launcher_app_ids(&mut comp.state, ["org.tunaos.compass"]);
+    assert!(manager.is_launcher(launcher));
+    manager.pointer_button(&mut comp.state, BTN_LEFT, false, 3);
+    manager.on_input(&mut comp.state, super_key(false));
+    assert!(!manager.grab_active());
+    pump(&mut comp, &mut manager, &mut [&mut host, &mut compass]);
+    assert_eq!(
+        manager.mosaic_summary()["tiled"],
+        serde_json::json!([normal])
+    );
+    drop(manager);
+    assert!(!store.exists(), "an order was saved");
+}
+
+/// An open launcher takes no column, and must not block column moves.
+#[test]
+fn strip_columns_move_while_a_launcher_is_open() {
+    let mut comp = TestCompositor::new();
+    comp.state.add_output("DP-1", None, 1280, 800);
+    let mut manager = comp.window_manager();
+    manager.set_launcher_app_ids(&mut comp.state, ["org.tunaos.compass"]);
+    assert!(manager.set_scroll(&mut comp.state, true));
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = connect_host(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut host]);
+    let mut compass = connect_sandboxed(
+        &mut comp,
+        &mut manager,
+        &mut host,
+        dir.path(),
+        Some("org.tunaos.compass"),
+    );
+    let size = Some((400, 300));
+    let _first = create_window(&mut host, "First", Some("org.example.First"), size);
+    pump(&mut comp, &mut manager, &mut [&mut host, &mut compass]);
+    let _second = create_window(&mut host, "Second", Some("org.example.Second"), size);
+    pump(&mut comp, &mut manager, &mut [&mut host, &mut compass]);
+    let _launcher = create_window(&mut compass, "Compass", Some("org.tunaos.compass"), size);
+    pump(&mut comp, &mut manager, &mut [&mut host, &mut compass]);
+    let [first, second, launcher] =
+        ["First", "Second", "Compass"].map(|title| window_id_by_title(&manager, title));
+    assert!(manager.is_launcher(launcher));
+    assert!(manager.focus(&mut comp.state, Some(first)));
+    let x = |manager: &WindowManager, id| manager.geometry(id).unwrap().loc.x;
+    assert!(x(&manager, first) < x(&manager, second));
+
+    let keys = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, END_KEYCODE];
+    let presses = keys.iter().map(|key| (*key, true));
+    let releases = keys.iter().rev().map(|key| (*key, false));
+    for (keycode, pressed) in presses.chain(releases) {
+        let input = ManagerInput::Key {
+            keycode,
+            pressed,
+            time: 1,
+        };
+        manager.on_input(&mut comp.state, input);
+    }
+    assert!(x(&manager, first) > x(&manager, second));
 }
 
 #[test]

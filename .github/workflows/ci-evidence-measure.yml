@@ -1,6 +1,6 @@
 name: Measure CI evidence uploads
 
-# Read-only comparison of ci before and after a change (#2103). Run by hand:
+# Read-only comparison of ci before and after a change (#2103, #2144). Run by hand:
 # docs/ci-runners.md, "Measuring evidence uploads".
 on:
   workflow_dispatch:
@@ -14,9 +14,16 @@ on:
         type: string
         default: '7'
       post:
-        description: Comment the report on issue 2103
+        description: Comment the report on the chosen issue
         type: boolean
         default: false
+      issue:
+        description: Issue that post comments on
+        type: choice
+        default: '2103'
+        options:
+          - '2103'
+          - '2144'
 
 # Two passes at once would share one hourly API request budget.
 concurrency:
@@ -67,7 +74,8 @@ jobs:
         with:
           name: ci-evidence-measure
           path: ${{ runner.temp }}/ci-evidence-measure
-      - name: Comment the report on issue 2103
+      - name: Comment the report on the chosen issue
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh issue comment 2103 --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/ci-evidence-measure/report.md"
+          ISSUE: ${{ inputs.issue }}
+        run: gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/ci-evidence-measure/report.md"

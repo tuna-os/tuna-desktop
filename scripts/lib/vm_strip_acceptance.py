@@ -248,6 +248,8 @@ def gap_after_move(gap, step):
 
 
 STRIP_GAP = 16
+INSERT_HINT = 300
+OUTPUT_WIDTH = 1280
 
 
 def column_stack(found, top, bottom, *, width, full, y):
@@ -315,6 +317,32 @@ def strip_insert(columns, x, y, *, gap=STRIP_GAP):
         if inside is not None and nearest[0] > inside[0]:
             return ('tile', over, inside[1])
     return ('column', nearest[1])
+
+
+def insert_hint_x(columns, slot, *, gap=STRIP_GAP):
+    """niri 26.04 `insert_hint_area` for a new column at `slot`: beside the
+    first or last column, else over the gap, at least half on the output."""
+    if slot == 0:
+        x = columns[0][0][0] - gap - INSERT_HINT
+    elif slot == len(columns):
+        x = columns[-1][0][0] + columns[-1][0][2] + gap
+    else:
+        x = columns[slot][0][0] - gap // 2 - INSERT_HINT // 2
+    return max(-INSERT_HINT // 2, min(x, OUTPUT_WIDTH - INSERT_HINT // 2))
+
+
+def clear_of_hint(rect, preview):
+    """The part of a window beside the insert hint. The translucent 300px hint
+    is drawn over the window it ends at, so the window's own color shows only beside it."""
+    x, y, w, h = rect
+    if not preview:
+        return rect
+    left, _, width, _ = preview['rect']
+    right = left + width
+    if right <= x or left >= x + w:
+        return rect
+    before, after = left - x, x + w - right
+    return [x, y, max(before, 0), h] if before >= after else [right, y, after, h]
 
 
 def colored_frame(image, rect, color):
@@ -854,7 +882,8 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
                     raise RuntimeError('actual framebuffer dimensions differ from admitted viewport')
                 try:
                     diagnostic['ppm_rgb_verified'] = False
-                    colored_frame(actual_image, found[role]['rect'], COLORS[role])
+                    body = clear_of_hint(found[role]['rect'], sample['inventory']['state'].get('tile_preview'))
+                    colored_frame(actual_image, body, COLORS[role])
                     diagnostic['ppm_rgb_verified'] = True
                     # QMP PNG and PPM are separate acquisitions. Validate both actual
                     # images; an earlier unvalidated PNG is not a qualified walkthrough.
@@ -866,7 +895,7 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
                         png_image = frame.convert('RGB')
                         diagnostic['png_rgb_verified'] = False
                         colored_frame((png_image.width, png_image.height, png_image.tobytes()),
-                                      found[role]['rect'], COLORS[role])
+                                      body, COLORS[role])
                         diagnostic['png_rgb_verified'] = True
                     if time.monotonic() >= capture_deadline:
                         raise TimeoutError('installed framebuffer capture exceeded deadline')
@@ -1018,9 +1047,10 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
         def after_beta(sample, found):
             preview = sample['inventory']['state']['tile_preview'] or {}
             bar = preview.get('rect', [])
-            beta_now = found['beta']['rect']
+            hint = insert_hint_x(remaining_columns(sample, found, 'alpha'),
+                                 drop_slot(sample, found, 'alpha', 'beta') + 1)
             return (preview.get('window') == found['alpha']['id'] and len(bar) == 4
-                    and bar[2] == 8 and bar[0] == beta_now[0] + beta_now[2] + STRIP_GAP - 4)
+                    and bar[2] == INSERT_HINT and bar[0] == hint)
         ready('scroll', extra=after_beta)
         # A real second button must not replace the initiating owner.
         button(True, 'right')
@@ -1052,8 +1082,10 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
         def before_beta(sample, found):
             preview = sample['inventory']['state']['tile_preview'] or {}
             bar = preview.get('rect', [])
+            hint = insert_hint_x(remaining_columns(sample, found, 'alpha'),
+                                 drop_slot(sample, found, 'alpha', 'beta'))
             return (preview.get('window') == found['alpha']['id'] and len(bar) == 4
-                    and bar[2] == 8 and bar[0] == found['beta']['rect'][0] - 4)
+                    and bar[2] == INSERT_HINT and bar[0] == hint)
         held = ready('scroll', extra=before_beta)
         # This observed insertion would change [Beta, A, ...] on release.
         # Cancellation must instead preserve every original canonical rectangle.
@@ -1253,8 +1285,9 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
             capture(label, terminal, 'delta')
             final = windows(terminal, original, edge=True)
             bar = terminal['inventory']['state']['tile_preview']['rect']
-            delta_rect = final['delta']['rect']
-            if bar[0] != delta_rect[0] + delta_rect[2] + 16 - 4:
+            columns = remaining_columns(terminal, final, 'alpha')
+            after = drop_slot(terminal, final, 'alpha', 'delta') + 1
+            if after != len(columns) or bar[0] != insert_hint_x(columns, after):
                 raise RuntimeError('actual stationary insertion is not after Delta')
             button(False)
             returned = ready('scroll', terminal, extra=lambda sample, found:
