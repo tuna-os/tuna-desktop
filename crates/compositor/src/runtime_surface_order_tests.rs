@@ -10,7 +10,7 @@
 //! test renderer, so no GL is needed.
 
 use super::*;
-use smithay::backend::renderer::element::{Element, Id};
+use smithay::backend::renderer::element::{solid, Element, Id};
 use smithay::backend::renderer::test::DummyRenderer;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
@@ -1129,6 +1129,63 @@ fn a_nested_modal_stack_dims_every_parent_and_closing_the_top_restores_one() {
     s.roundtrip();
     assert!(!s.manager.window_ids().any(|id| id == top));
     assert_eq!(brightness(&mut s), [dim, 1.0, 1.0]);
+}
+
+/// #2027: the border is just outside the window; the ring and PaperWM's
+/// selection, which are beneath it, reach their own width past it.
+#[test]
+fn strip_border_is_drawn_inside_the_focus_indicator() {
+    use crate::windows::{FocusIndicator, FocusRing};
+    let mut s = Session::new();
+    s.comp.state.set_output_size(1280, 800);
+    s.manager.set_motion_allowed(false);
+    let _window = s.window();
+    s.manager.set_scroll(&mut s.comp.state, true);
+    let id = s.manager.model().focused().unwrap();
+    let extents = |elements: &[solid::SolidColorRenderElement]| {
+        elements
+            .iter()
+            .map(|element| element.geometry(1.0.into()))
+            .reduce(|all, geo| all.merge(geo))
+    };
+    let view = View {
+        offset: (0, 0),
+        scale: 1.0,
+    };
+    for width in [0, 8] {
+        let border = FocusRing::border_default().with_keys(width, "#ff0000", "", "");
+        s.manager.set_strip_border(&mut s.comp.state, border);
+        s.manager.step_strip_view(0.0);
+        let window = s.manager.render_geometry(id).unwrap();
+        let around = |by: i32| {
+            Some(Rectangle::<i32, smithay::utils::Physical>::new(
+                (window.loc.x - by, window.loc.y - by).into(),
+                (window.size.w + 2 * by, window.size.h + 2 * by).into(),
+            ))
+        };
+        // A border is four solids, drawn over the mark.
+        let solids = if width > 0 { 4 } else { 0 };
+        for (indicator, reach) in [
+            (FocusIndicator::None, None),
+            (FocusIndicator::Ring, Some(4)),
+            (FocusIndicator::PaperWm, Some(10)),
+        ] {
+            s.manager.set_focus_indicator(indicator);
+            s.manager.step_strip_view(0.0);
+            let drawn = focus_ring_elements(&s.manager, &s.comp.state, view, [0.0, 0.0, 1.0]);
+            let (border, mark) = drawn.split_at(solids);
+            let expected = if width > 0 { around(width) } else { None };
+            assert_eq!(extents(border), expected, "{indicator:?}, border {width}");
+            assert!(border
+                .iter()
+                .all(|solid| solid.color() == Color32F::new(1.0, 0.0, 0.0, 1.0)));
+            assert_eq!(
+                extents(mark),
+                reach.and_then(|reach| around(width + reach)),
+                "{indicator:?}, border {width}"
+            );
+        }
+    }
 }
 
 /// #2025: the open and close keys drive the drawn effects, in scroll mode
