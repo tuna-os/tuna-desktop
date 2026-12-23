@@ -2821,12 +2821,31 @@ needs, with no checkout, network or timing. The same results always give the
 same verdict, so it can recover only when a job it needs recovers, or when
 its runner is lost. For nearly all of that week (until #2110 on 2026-12-19)
 the check named `ci-gate` on a pull request needed every proof lane, so each
-lane's flake was also counted against it. The audit's other candidates,
-`colour-native` (3), `journey` (2) and `gtk-shell-shard (3)` (2), account for
-at most 7 of the 10. This follows from the workflow's definition and history.
+lane's flake was also counted against it.
 
-Still open in #2112: which job failed in each of the 10 runs. At least 3 of
-them are unexplained. The report mode of
+The [report of 2026-12-22](https://github.com/tuna-os/tuna-desktop/actions/runs/51197235103)
+agrees. It found 11 recovered `ci-gate` attempts (the audit counted 10), and
+each had another red or cancelled job in the same attempt:
+
+| Run | Attempt | Other jobs in the attempt |
+| --- | --- | --- |
+| 49053672419 | 1 | `coverage / coverage` failed |
+| 49835691196 | 1 | `check` failed |
+| 50168988702 | 1 | `marlin-vm` failed |
+| 50179591369 | 1 | `journey` and `gtk-shell` failed |
+| 50211527310 | 1 | `colour-native` failed |
+| 50295284234 | 1 | `colour-native` failed |
+| 50310821490 | 1 | `gtk-shell-shard (3)` failed |
+| 50345069301 | 2 | `journey-shard (3)` failed |
+| 50413931112 | 1 | `journey-package` failed |
+| 50423486775 | 1 | `ratchet / Ratchet` failed |
+| 50430590448 | 1 | none failed; `marlin-vm` was cancelled |
+
+So no recovery shows a flake of `ci-gate` itself. Being red in the same
+attempt does not by itself prove that a job caused the gate's failure: which
+jobs the gate needs changed in #2110.
+
+The report mode of
 [`scripts/tuna-ci-rerun`](../scripts/tuna-ci-rerun) lists, for every rerun of
 the `ci` runs created on the given UTC dates (both included, at most 14 days),
 each job that failed or was cancelled, the first step that did, and its
@@ -2857,7 +2876,8 @@ GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
 Since then a pull request's `ci-gate` needs only `select-lanes` and the three
 `check` jobs, and the lanes report as `proof-lanes`, so a lane's flake no
 longer reaches the required check. When `ci-gate` is red, look for the red job
-it lists. Its quarantine entry counts only when none is red.
+it lists. The gate is not in the quarantine list: a flake belongs to the job
+that failed.
 
 If the compositor cannot start the shell at all, for example because
 `--shell-bin` or `TUNA_PROOF_BIN_DIR` names a missing binary, `nested.log`
