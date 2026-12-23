@@ -30,6 +30,10 @@
 #                     a half-red tint shows behind the Blueshell window
 #                     while the bar keeps pipeline_default; a pipeline
 #                     that does not exist is pipeline_default again
+#   G-BLUR-APPS-REFRACTION  a pipeline of refraction alone behind the
+#                     window: raising its strength from 0 to 1 live bends
+#                     the stripes along the window's edge, while its centre
+#                     stays as it was, sharp
 #   G-BLUR-OVERVIEW   the overview's backdrop is the wallpaper blurred
 #                     with the overview's pipeline (sigma 15, brightness
 #                     0.6); Blur my Shell's overview switch or Tuna's
@@ -100,6 +104,60 @@ blur_apps_tint() {
             fail G-BLUR-APPS-PIPELINE "could not sample the $1 frame's colour"
         "$PY" -c 'import sys; red = float(sys.argv[1]); sys.exit(0 if (red > 60 if sys.argv[2] == "red" else abs(red) < 10) else 1)' \
             "$blur_apps_red" "$2" && return 0
+    done
+    return 1
+}
+
+# blur_apps_glass STRENGTH: BLUR_PIPELINES and one of refraction alone,
+# unblurred and untinted, whose lens is 32 px wide.
+blur_apps_glass() {
+    printf '%s' "${BLUR_PIPELINES%\}}, 'pipeline_apps_glass': {'name': <'Glass'>, 'effects': <[<{'type': <'refraction'>, 'id': <'effect_apps_glass'>, 'params': <{'strength': <$1>, 'edge_size': <32>, 'blur_radius': <0>, 'tint': <0>}>}>]>}}"
+}
+
+# blur_apps_bend FROM TO: the mean absolute grey difference between the
+# frames blur_apps_steps saved for FROM and TO, first in the 12 pixels
+# inside the translucent window's left edge at mid-height, then in its
+# centre, 60 pixels or more from every edge. The lens (background_blur.rs)
+# moves one-pixel stripes by 12 to 31 pixels at the edge, which differs by
+# about 128 through the window's 15% white, and by nothing past 32 pixels.
+blur_apps_bend() {
+    "$PY" - "$ARTIFACTS/blur-apps-$1.png" "$ARTIFACTS/blur-apps-$2.png" \
+        "$(jq -c "[$BLUR_APP | .rect] | first" "$ARTIFACTS/blur-apps-$2.json")" <<'PY'
+import json, sys
+from PIL import Image
+before, after = (Image.open(path).convert("L") for path in sys.argv[1:3])
+x, y, w, h = json.loads(sys.argv[3])
+def difference(xs, ys):
+    values = [abs(before.getpixel((px, py)) - after.getpixel((px, py))) for py in ys for px in xs]
+    return sum(values) / len(values)
+middle = y + h // 2
+edge = difference(range(x, x + 12), range(middle - 10, middle + 10))
+centre = difference(range(x + 60, x + w - 60), range(y + 60, y + h - 60, 4))
+print(f"{edge:.1f} {centre:.1f}")
+PY
+}
+
+# blur_apps_glass_frame STEP [FROM]: a new frame STEP whose stripes are
+# sharp inside the window and, with FROM, bent along its edge alone since
+# that frame. Taken again for a few seconds while the live change lands,
+# as blur_apps_tint does.
+blur_apps_glass_frame() {
+    blur_apps_edge=0 blur_apps_centre=0
+    for _ in 1 2 3 4 5; do
+        sleep 1
+        blur_apps_seen="$(blur_apps_steps "$1")" ||
+            fail G-BLUR-APPS-REFRACTION "could not sample the $1 frame"
+        blur_apps_inside=${blur_apps_seen%% *}
+        if [ -n "${2:-}" ]; then
+            blur_apps_seen="$(blur_apps_bend "$2" "$1")" ||
+                fail G-BLUR-APPS-REFRACTION "could not compare the $2 and $1 frames"
+            blur_apps_edge=${blur_apps_seen%% *}
+            blur_apps_centre=${blur_apps_seen##* }
+        fi
+        "$PY" -c 'import sys
+inside, edge, centre = map(float, sys.argv[1:4])
+sys.exit(0 if inside > 128 and (not sys.argv[4] or edge > 40 and centre < 4) else 1)' \
+            "$blur_apps_inside" "$blur_apps_edge" "$blur_apps_centre" "${2:-}" && return 0
     done
     return 1
 }
@@ -261,6 +319,21 @@ blur_apps_gates() {
         tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications "$key"
     done
     pass G-BLUR-APPS-PIPELINE "the applications part's own pipeline, set live, tints the backdrop behind the Blueshell window (red $blur_apps_red_seen over green, still blurred) with the bar on pipeline_default; a pipeline that does not exist draws pipeline_default's grey ($blur_apps_red)"
+
+    # Refraction alone, its strength raised live.
+    tuna_gsettings_set org.tuna.shell.blur-my-shell pipelines "$(blur_apps_glass 0.0)"
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline-auto-mode false
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline pipeline_apps_glass
+    blur_apps_glass_frame glass-flat ||
+        fail G-BLUR-APPS-REFRACTION "mean step $blur_apps_inside inside the window with refraction of strength 0 and no blur (want > 128, sharp)"
+    tuna_gsettings_set org.tuna.shell.blur-my-shell pipelines "$(blur_apps_glass 1.0)"
+    blur_apps_glass_frame glass-bent glass-flat ||
+        fail G-BLUR-APPS-REFRACTION "strength 1 changed the window's left edge by $blur_apps_edge (want > 40) and its centre by $blur_apps_centre (want < 4), with mean step $blur_apps_inside inside (want > 128, sharp)"
+    for key in pipeline pipeline-auto-mode; do
+        tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications "$key"
+    done
+    tuna_gsettings_set org.tuna.shell.blur-my-shell pipelines "$BLUR_PIPELINES"
+    pass G-BLUR-APPS-REFRACTION "raising an applications pipeline's refraction from strength 0 to 1 live bends the stripes along the Blueshell window's left edge (mean difference $blur_apps_edge) and leaves its centre as it was ($blur_apps_centre), sharp (step $blur_apps_inside)"
 
     cstate '.overview_blur.sigma == 15 and (.overview_blur.brightness * 1000 | round) == 600' "overview blur from its pipeline" ||
         fail G-BLUR-OVERVIEW "the overview's backdrop did not take the overview pipeline's sigma 15 and brightness 0.6"

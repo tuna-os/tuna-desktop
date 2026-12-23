@@ -192,13 +192,13 @@ class Fetch(unittest.TestCase):
                 self.assertEqual(run and run["id"], holder)
 
     def test_a_missing_artifact_does_not_spend_the_requests_of_a_newer_one(self):
-        # Every run of the retained history takes a request: more than
-        # GITHUB_TOKEN allows in an hour. What newer runs hold is fetched first.
+        # Other workflows share GITHUB_TOKEN's quota, so it can run out before
+        # the search is capped. What newer runs hold is fetched first.
         runs = self.history(12)
         get, calls = self.fake_api(runs, {len(runs) - 200: [{"id": 10, "name": "overview-demo", "expired": False}]})
 
         def spend():
-            if len(calls) >= 1000:
+            if len(calls) >= 500:
                 raise urllib.error.URLError("rate limit exceeded")
 
         def limited(path):
@@ -214,20 +214,78 @@ class Fetch(unittest.TestCase):
         self.assertEqual(set(sources), set(S.ARTIFACTS))
         self.assertIn("rate limit", sources["gtk-shell"]["missing"])
 
+    def fetch_history(self, artifacts):
+        """fetch() over 12 successful runs a day; ARTIFACTS maps a run to the names it still holds."""
+        runs = self.history(12)
+        get, calls = self.fake_api(runs, {
+            run_id: [{"id": run_id * 10 + n, "name": name, "expired": False} for n, name in enumerate(names)]
+            for run_id, names in artifacts.items()})
+        with tempfile.TemporaryDirectory() as tmp:
+            sources = S.fetch(Path(tmp), "o/r", None, get=get, today=self.TODAY,
+                              fetch_zip=lambda _artifact, path: write_zip(path, {"assertions.txt": "x"}))
+            self.assertEqual(json.loads((Path(tmp) / "sources.json").read_text()), sources)
+        self.assertEqual(set(sources), set(S.ARTIFACTS))
+        return sources, calls
+
+    NEWEST = 121 * 12
+
+    def test_a_missing_artifact_spends_a_bounded_number_of_requests(self):
+        # Listing the whole history would take a request per run: more than the
+        # 1000 an hour GITHUB_TOKEN allows, so the search is capped.
+        names = {name for _, name, _ in S.ARTIFACTS.values()}
+        sources, calls = self.fetch_history({self.NEWEST: sorted(names - {"overview-demo"})})
+        self.assertLess(len(calls), 400)
+        self.assertEqual({key for key, record in sources.items() if "missing" in record}, {"overview-demo"})
+        record = sources["overview-demo"]
+        self.assertIs(record["capped"], True)
+        self.assertIn(f"stopped after {S.MAX_SEARCH_REQUESTS} API requests", record["missing"])
+        self.assertIsNone(S.source_of(sources, "overview-demo"))
+
+    def test_every_artifact_missing_stays_under_the_rate_limit(self):
+        sources, calls = self.fetch_history({})
+        self.assertLess(len(calls), 700)
+        self.assertTrue(all(record["capped"] for record in sources.values()))
+
+    def test_an_artifact_behind_many_light_runs_is_found_beside_a_missing_one(self):
+        # Three weeks of light pushes and skipped nightlies, with gtk-shell
+        # missing everywhere and listed first.
+        holder = self.NEWEST - 250
+        sources, _ = self.fetch_history({holder: ["overview-demo"]})
+        self.assertEqual(sources["overview-demo"].get("run_id"), holder)
+        self.assertNotIn("capped", sources["overview-demo"])
+        self.assertIs(sources["gtk-shell"]["capped"], True)
+
+    def test_one_workflows_missing_artifact_does_not_spend_anothers_requests(self):
+        # ci.yml's runs exhaust its search in the first week; the performance
+        # artifact, searched last, is still found.
+        get, _ = self.fake_api([main_run(n) for n in range(500, 0, -1)],
+                               {400: [{"id": 1, "name": "marlin-performance", "expired": False}]})
+        with tempfile.TemporaryDirectory() as tmp:
+            sources = S.fetch(Path(tmp), "o/r", None, get=get,
+                              fetch_zip=lambda _artifact, path: write_zip(path, {"perf-gate.json": "{}"}))
+        self.assertIs(sources["gtk-shell"]["capped"], True)
+        self.assertEqual(sources["marlin-performance"].get("run_id"), 400)
+
+    def test_a_search_of_the_whole_history_is_not_recorded_as_capped(self):
+        get, _ = self.fake_api([main_run(1)], {})
+        with tempfile.TemporaryDirectory() as tmp:
+            sources = S.fetch(Path(tmp), "o/r", None, get=get)
+        self.assertEqual(sources["gtk-shell"]["missing"], "no successful main run still holds it")
+        self.assertNotIn("capped", sources["gtk-shell"])
+
     def test_an_artifact_behind_a_page_of_the_runs_others_is_found(self):
         listed = [{"id": n, "name": f"other-{n}", "expired": False} for n in range(100)]
         get, _ = self.fake_api([main_run(1)], {1: listed + [{"id": 200, "name": "gtk-shell", "expired": False}]})
         self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")[1]["id"], 200)
 
     def test_missing_artifacts_do_not_list_the_same_runs_again(self):
-        # GITHUB_TOKEN allows 1000 requests an hour; a search for a missing
-        # artifact reads every retained run.
+        # Within the cap, a search for a missing artifact reads every
+        # retained run, once per workflow.
         get, calls = self.fake_api([main_run(n) for n in range(150, 0, -1)], {})
         with tempfile.TemporaryDirectory() as tmp:
             S.fetch(Path(tmp), "o/r", None, get=get)
-        self.assertEqual(len(calls), len(set(calls)))
         workflows = {workflow for workflow, _, _ in S.ARTIFACTS.values()}
-        self.assertEqual(len(calls), 150 + (2 + self.OLDER_WINDOWS) * len(workflows))
+        self.assertEqual(len(calls), (150 + 2 + self.OLDER_WINDOWS) * len(workflows))
 
     def test_no_run_holds_it(self):
         get, _ = self.fake_api([main_run(1)], {1: [{"id": 5, "name": "other", "expired": False}]})

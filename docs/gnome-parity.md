@@ -106,10 +106,13 @@ scripts/tuna-gnome-reference --pointer-a11y
 scripts/tuna-pointer-a11y-reference
 ```
 
+When GNOME Shell exits non-zero after the capture's done marker, the first
+command keeps a complete record and prints a warning with the exit status.
 The second command rejects a partial or unanimated capture, writes
 `pointer-a11y-reference.json` to `tests/gnome-reference/` and prints it. The
-`gnome-reference-capture` workflow runs both with mode `pointer-a11y` and
-uploads the frames and the reference as `gnome51-pointer-a11y`. No capture has
+`gnome-reference-capture` workflow runs both with mode `pointer-a11y`,
+prints the reference as notices and in the step summary, and uploads it with
+the frames as `gnome51-pointer-a11y`. No capture has
 been committed or compared with Tuna Desktop yet.
 
 ### Shared capture conditions
