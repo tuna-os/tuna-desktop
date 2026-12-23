@@ -26,7 +26,7 @@ export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=keyf
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
 chmod 700 "$XDG_RUNTIME_DIR"
 id > /out/session-identity.txt
-rpm -q gnome-control-center pipewire pipewire-pulseaudio pipewire-utils wireplumber gtk4 libadwaita at-spi2-core > /out/runtime-versions.txt
+rpm -q gnome-control-center pipewire pipewire-pulseaudio pipewire-utils wireplumber libcanberra-gtk3 libcanberra-backend-pulse gtk4 libadwaita at-spi2-core > /out/runtime-versions.txt
 [ "$(rpm -q --qf '%{VERSION}' gnome-control-center | cut -d. -f1)" = 51 ]
 rpm -V gnome-control-center > /out/settings-package-verify.txt
 cleanup() {
@@ -136,4 +136,5 @@ start_audio restarted
 start_session restarted
 python3 /repo/scripts/lib/tuna-stock-sound-proof.py restarted > /out/journey-restarted.log 2>&1 || { cat /out/journey-restarted.log >&2; exit 1; }
 printf '%s\n' 'V-STOCK-SOUND-MIXER pass the unmodified GNOME 51 Settings Sound panel chooses the default output and input and sets the balance of null PipeWire devices, the shell slider follows, a playing application'\''s level on its Volume Levels page changes only that stream and neither a sink nor a second playing stream, an untouched panel changes nothing, the choices and channel volumes survive a restart of the desktop and audio daemons, and a vanished output falls back in both' \
-    'V-STOCK-SOUND-BALANCE pass real arrow keys on the quick-settings volume slider scale both channels of a null output whose balance was set in stock Settings, so its loudest channel follows the slider and the balance stays, no other device or default changes, and the level and balance survive a restart of the desktop and audio daemons' > /out/assertions.txt
+    'V-STOCK-SOUND-BALANCE pass real arrow keys on the quick-settings volume slider scale both channels of a null output whose balance was set in stock Settings, so its loudest channel follows the slider and the balance stays, no other device or default changes, and the level and balance survive a restart of the desktop and audio daemons' \
+    'V-STOCK-SOUND-ALERT-VOLUME pass real arrow keys on the System Sounds slider of the unmodified GNOME 51 Settings Volume Levels page set the level of the next compositor bell and the next shell notification sound, no device and no playing application stream changes, an untouched page changes nothing, and the level survives a restart of the desktop and audio daemons' > /out/assertions.txt
