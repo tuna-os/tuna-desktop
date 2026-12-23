@@ -2066,9 +2066,10 @@ jobs:
       # and flatpak (whose AppArmor profile may create user namespaces) for
       # the sandboxed app of G-GTK-NOTIFY-PORTAL. dbus-daemon and
       # xdg-dbus-proxy (with libglib2.0-bin's gdbus) for the extension
-      # sandbox's dbus-talk step.
+      # sandbox's dbus-talk step. gcr4 (gcr-ssh-agent) and pinentry-gnome3
+      # for the keyring prompter's real clients (#2572).
       - &gtk-shell-apt
-        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak dbus-daemon xdg-dbus-proxy fonts-noto-cjk ibus-libpinyin gettext locales
+        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gcr4 pinentry-gnome3 gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak dbus-daemon xdg-dbus-proxy fonts-noto-cjk ibus-libpinyin gettext locales
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with: *ci-tool-checkout
@@ -2536,6 +2537,8 @@ jobs:
         run: scripts/tuna-gtk-shell-proof --window-attention-only --artifacts gtk-shell-artifacts/window-attention
       # GNOME 51's keyring system prompter (#1188): a gcr client's password,
       # new-password and confirm prompts, and isolation between clients.
+      # Then the real gnome-keyring, gcr-ssh-agent and pinentry-gnome3
+      # through the same dialog (#2572).
       - name: Keyring system prompter
         if: ${{ matrix.shard == 4 && !cancelled() && steps.proof-binaries.outcome == 'success' }}
         timeout-minutes: 8

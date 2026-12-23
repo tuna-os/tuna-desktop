@@ -10,6 +10,10 @@
 
 - proof:G-KEYRING-PROMPTER
 - proof:G-KEYRING-ISOLATION
+- proof:G-KEYRING-GNOME-KEYRING
+- proof:G-KEYRING-SSH-AGENT
+- proof:G-KEYRING-PINENTRY
+- cargo:replies_put_each_property_in_two_variants_as_gcr_does
 - cargo:a_password_prompt_over_the_bus
 - cargo:a_confirm_prompt_over_the_bus
 - cargo:one_client_cannot_touch_another_clients_prompt
@@ -34,10 +38,11 @@
 `keyring_exchange.rs` is gcr's `sx-aes-1` secret exchange (RFC 3526 group 5, HKDF-SHA256, AES-128-CBC), with known answers from an independent Python implementation (`scripts/lib/keyring_sx_aes.py`) that its tests also run against libgcr where it is installed.
 The trust model is in [security-model.md](../security-model.md#keyring-system-prompter-orggnomekeyringsystemprompter).
 The nested proof drives a fixture that speaks the protocol (`scripts/lib/tuna-keyring-prompter-probe.py`) through the real dialog, then has a second client try to perform, stop and take over the first's prompt while `dbus-monitor` watches.
+It then runs the real clients against the dialog: gnome-keyring-daemon unlocks a locked login keyring for `secret-tool` (after a wrong password) and creates and reopens a new keyring, gcr-ssh-agent unlocks a protected SSH key to sign with, and pinentry-gnome3 returns a passphrase.
 Differences from GNOME: the request for the bus name never queues, so an owned name is left alone;
 there is no Caps Lock warning under the entries;
 GNOME's `GNOME_KEYRING_PARANOID` test refuses every new password, here only a blank one;
 the next waiting client goes ahead when the active one leaves the bus (gcr waits for the next call);
 peers' public keys of 1 or p − 1 are refused.
-Not done: gnome-keyring, gcr-ssh-agent and pinentry-gnome3 are not run against the dialog, and there is no paired capture against GNOME 51.
-([#1188](https://github.com/tuna-os/tuna-desktop/issues/1188))
+Not done: there is no paired capture against GNOME 51.
+([#2572](https://github.com/tuna-os/tuna-desktop/issues/2572))
