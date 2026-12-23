@@ -303,12 +303,14 @@ class Failures(unittest.TestCase):
                     line for name, lines in spoken.items()
                     for line in (f"=== {name}", *(lines or ["(silent)"]))])
 
+    def function(self, name):
+        """The proof's shell function `name`."""
+        start = self.PROOF.index(f"\n{name}() {{")
+        return self.PROOF[start:self.PROOF.index("\n}\n", start) + 3]
+
     def new_reader(self, learn=1, panel=1, drop=None):
         """reader_speaks when Orca answers Insert+H on try `learn` and
         Ctrl+Alt+Tab in full on try `panel`; the line `drop` is never spoken."""
-        def function(name):
-            start = self.PROOF.index(f"\n{name}() {{")
-            return self.PROOF[start:self.PROOF.index("\n}\n", start) + 3]
         # A cut-off window title, as Orca interrupting itself leaves it.
         spoken = {f"x-panel-{n}": ["Activities", "toggle button not pressed."] for n in range(1, panel)}
         spoken |= {
@@ -321,7 +323,7 @@ class Failures(unittest.TestCase):
                         ((name, [line for line in lines if line != drop]) for name, lines in spoken.items()) if lines)
         step = f'step() {{ {{ echo "=== $1"; case "$1" in {cases}esac; }} >>"$SPOKEN"; echo "key $2" >&2; }}\n'
         status, err, assertions = self.shell(
-            f"{function('said')}{step}{function('ask')}{function('reader_speaks')}\n"
+            f"{self.function('said')}{step}{self.function('ask')}{self.function('reader_speaks')}\n"
             'reader_speaks G-X x; pass G-X "learn $learn_try panel $panel_try"')
         return status, err, assertions, [line[4:] for line in err.splitlines() if line.startswith("key ")]
 
@@ -350,6 +352,18 @@ class Failures(unittest.TestCase):
                 status, _, assertions, _ = self.new_reader(drop=line)
                 self.assertEqual(status, 1)
                 self.assertTrue(assertions.startswith("G-X fail "), assertions)
+    def test_an_exited_child_is_gone_before_it_is_waited_for(self):
+        # The restart gate: a zombie would answer kill -0 until `wait`, so the
+        # shell must reap it meanwhile and still hand `wait` its status.
+        wait = "sleep() { command sleep 0.01; }\n" + self.function("gone")
+        status, err, assertions = self.shell(
+            f'{wait}(command sleep 0.1; exit 7) & pid=$!\n'
+            'gone "$pid" || fail G-X "still there"\nwait "$pid" || pass G-X "status $?"')
+        self.assertEqual((status, assertions), (0, "G-X pass status 7\n"), err)
+        status, err, assertions = self.shell(
+            f'{wait}command sleep 60 >/dev/null 2>&1 & pid=$!\n'
+            'if gone "$pid"; then found=gone; else found=alive; fi\nkill "$pid"; pass G-X "$found"')
+        self.assertEqual((status, assertions), (0, "G-X pass alive\n"), err)
 
 
 class GnomeReferenceRecorder(unittest.TestCase):

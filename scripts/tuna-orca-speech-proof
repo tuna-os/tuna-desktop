@@ -245,21 +245,22 @@ ask() {
     ask_step="$2"
     ask_keys="$3"
     shift 3
-    asked=""
     for try in 1 2 3 4 5 6 7 8; do
-        asked="$asked $ask_step-$try"
         step "$ask_step-$try" "$ask_keys"
         if "$PY" "$LIB" expect "$SPOKEN" "$ask_step-$try" 8 "$@" >/dev/null 2>"$ARTIFACTS/said.err"; then
             sleep 1
             return 0
         fi
-        asked="$asked $ask_step-reset-$try"
         step "$ask_step-reset-$try" Escape
         sleep 1
     done
-    # shellcheck disable=SC2086
+    # Every try failed: report all of their steps.
+    set --
+    for asked in 1 2 3 4 5 6 7 8; do
+        set -- "$@" "$ask_step-$asked" "$ask_step-reset-$asked"
+    done
     fail "$ask_gate" "$(sed 's/; it said:$//;q' "$ARTIFACTS/said.err") (nor in $((try - 1)) tries before)
-$("$PY" "$LIB" report "$SPOKEN" $asked 2>/dev/null || true)"
+$("$PY" "$LIB" report "$SPOKEN" "$@" 2>/dev/null || true)"
 }
 # reader_speaks GATE STEP: a new Orca reads learn mode and the top bar, as
 # in G-ORCA-SPEECH-LEARN and G-ORCA-SPEECH-PANEL. Two steps are asked again
