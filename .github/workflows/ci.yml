@@ -3213,8 +3213,18 @@ jobs:
           for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "$bin" --version; done
           test -f /usr/share/wayland-sessions/tuna.desktop
           # The first call starts the Accounts portal from its packaged
-          # activation file (#1548).
-          portal=$(dbus-run-session -- gdbus introspect --session --dest org.tunaos.portal.Accounts --object-path /org/tunaos/portal/Accounts)
+          # activation file (#1548). The portal inherits the bus's output, so
+          # that goes to files: a pipe would stay open as long as the portal
+          # runs, and the step with it (#1015).
+          introspection=$(mktemp -d "$RUNNER_TEMP/accounts-portal.XXXXXX")
+          status=0
+          timeout --kill-after=10 60 dbus-run-session -- gdbus introspect --session --dest org.tunaos.portal.Accounts --object-path /org/tunaos/portal/Accounts </dev/null >"$introspection/out" 2>"$introspection/err" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "Accounts portal introspection failed or timed out (exit $status); captured output:" >&2
+            cat "$introspection/out" "$introspection/err" >&2
+            exit 1
+          fi
+          portal=$(cat "$introspection/out")
           for method in GetIdentity ResolveCollaborators SignIn; do
             case "$portal" in *"$method("*) ;; *) echo "Accounts portal lacks $method" >&2; exit 1 ;; esac
           done
