@@ -418,13 +418,13 @@
       </description>
     </key>
     <key name="move-leaves-layout" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Take a moved window out of the scrolling layout</summary>
       <description>
         During a scroll-mode window move the window leaves the strip and
-        the other columns close up, as in niri. When off, the window keeps
-        its place in the strip until it is dropped. A change applies from
-        the next move.
+        the other columns close up, as in niri. Turn this off to keep the
+        window's place in the strip until it is dropped. A change applies
+        from the next move.
       </description>
     </key>
     <key name="edge-preview-enable" type="b">
@@ -496,6 +496,17 @@
         scrolling layout.
       </description>
     </key>
+    <key name="workspace-colors" type="a{ss}">
+      <default>{}</default>
+      <summary>Colours of named workspaces in the scrolling layout</summary>
+      <description>
+        Maps a workspace name from org.gnome.desktop.wm.preferences
+        workspace-names to a colour as "#rrggbb", for example
+        {'Mail': '#3584e4'}. The top bar shows a mark in that colour before
+        the name of the active workspace. Any other value shows no mark.
+        Applies only to the scrolling layout.
+      </description>
+    </key>
     <key name="default-column-width" type="d">
       <range min="0.0" max="1.0"/>
       <default>0.5</default>
@@ -512,11 +523,13 @@
       <description>
         A list of rules, as niri's window-rule and PaperWM's winprops. A
         rule names the windows it is for with "app-id", "title" or both,
-        and sets "default-column-width" for their new columns, written as
-        in the key of that name. A name is matched exactly, or as a
-        regular expression when put between slashes. The last matching
-        rule wins; a rule that is not valid is skipped. Columns already
-        open keep their widths when this changes. For example:
+        and sets at least one of: "default-column-width" for their new
+        columns, written as in the key of that name; "open-maximized" and
+        "open-fullscreen", true or false. A name is matched exactly, or
+        as a regular expression when put between slashes. Each setting
+        comes from the last matching rule that sets it; a rule that is
+        not valid is skipped. Windows already open stay as they are when
+        this changes. For example:
         [{'app-id': &lt;'org.gnome.Nautilus'&gt;, 'default-column-width': &lt;0.33&gt;}]
       </description>
     </key>
@@ -1013,6 +1026,50 @@
     <key name="focus-column-eleventh" type="as">
       <default>[]</default>
       <summary>Focus the eleventh column</summary>
+    </key>
+    <key name="focus-workspace-previous" type="as">
+      <default>[]</default>
+      <summary>Focus the workspace used before this one</summary>
+    </key>
+    <key name="move-column-to-workspace-previous" type="as">
+      <default>[]</default>
+      <summary>Move the column to the workspace used before this one</summary>
+    </key>
+    <key name="move-column-to-workspace-1" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 1</summary>
+    </key>
+    <key name="move-column-to-workspace-2" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 2</summary>
+    </key>
+    <key name="move-column-to-workspace-3" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 3</summary>
+    </key>
+    <key name="move-column-to-workspace-4" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 4</summary>
+    </key>
+    <key name="move-column-to-workspace-5" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 5</summary>
+    </key>
+    <key name="move-column-to-workspace-6" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 6</summary>
+    </key>
+    <key name="move-column-to-workspace-7" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 7</summary>
+    </key>
+    <key name="move-column-to-workspace-8" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 8</summary>
+    </key>
+    <key name="move-column-to-workspace-9" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 9</summary>
     </key>
   </schema>
   <!-- The keys org.tuna.shell.wm layout-mode replaced, at their old

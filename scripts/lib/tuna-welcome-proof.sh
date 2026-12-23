@@ -8,7 +8,9 @@
 #
 #   G-WELCOME-DIALOG   a fresh session with gnome-tour installed shows
 #                      "Welcome to <OS>" with Skip and Take Tour, records
-#                      the shell's version, and Escape is Skip
+#                      the shell's version, holds the keyboard over the
+#                      overview a login opens (Take Tour focused), and Escape
+#                      is Skip: the overview stays open (#2530)
 #   G-WELCOME-ONCE     a recorded version is never shown again; a version
 #                      before 40.beta is, and 40.0 is not
 #   G-WELCOME-TOUR     Take Tour launches gnome-tour and closes the dialog
@@ -59,7 +61,10 @@ welcome_proof() {
     # The fresh session: the key's default is the oldest version, gnome-tour
     # is installed (tour-share), and the dialog is already up.
     welcome_layer_is true 20 || fail G-WELCOME-DIALOG "a fresh session did not open the welcome dialog"
-    welcome_dump fresh || fail G-WELCOME-DIALOG "accessibility dump failed"
+    cstate '.overview_open' "startup overview" || fail G-WELCOME-DIALOG "the session did not start in the overview"
+    a11y_until "$ARTIFACTS/a11y-welcome-fresh.json" \
+        'any(.[]; .name == "Take Tour" and .showing and .focused)' 20 ||
+        fail G-WELCOME-DIALOG "Take Tour does not have the focus at session startup"
     os_title="Welcome to $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | head -1 | tr -d "\"'")"
     showing "$ARTIFACTS/a11y-welcome-fresh.json" "$os_title" ||
         fail G-WELCOME-DIALOG "no '$os_title' title"
@@ -73,8 +78,14 @@ welcome_proof() {
     # Escape is the Skip button (addButton key: Clutter.KEY_Escape).
     xdotool key Escape
     welcome_layer_is false || fail G-WELCOME-DIALOG "Escape did not close the dialog"
+    cstate '.overview_open' "overview after the dialog" 2 ||
+        fail G-WELCOME-DIALOG "Escape closed the overview under the dialog"
     [ ! -e "$tour_marker" ] || fail G-WELCOME-DIALOG "Escape launched the tour"
-    pass G-WELCOME-DIALOG "a fresh session with gnome-tour installed shows the welcome dialog with the OS name, the tour description, Skip and Take Tour, records version 51.0, and Escape skips it"
+    pass G-WELCOME-DIALOG "a fresh session with gnome-tour installed shows the welcome dialog with the OS name, the tour description, Skip and Take Tour, records version 51.0, focuses Take Tour over the startup overview, and Escape skips it and leaves the overview open"
+    # The keyboard is the overview's again; the other cases use the desktop.
+    xdotool key Escape
+    cstate '.overview_open | not' "desktop after the overview" 10 ||
+        fail G-WELCOME-DIALOG "Escape did not close the overview once the dialog was gone"
 
     # The recorded version keeps it away across a restart.
     welcome_restart G-WELCOME-ONCE

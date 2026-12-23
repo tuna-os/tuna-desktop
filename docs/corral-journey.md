@@ -124,6 +124,46 @@ it went first and recorded them; `a client left its window session: N open windo
 not recorded` before that means the apps went first and their latest layout is
 lost. An image from before those lines yields `unknown`, which fails the step,
 unless its journal shows the session's scope stopping first.
+
+### Session restore on a hosted runner
+
+`--backend qemu` runs the `--session-restore` journey in a VM on this host
+instead of KubeVirt; no other mode accepts it. The
+[session-restore-journey](../.github/workflows/session-restore-journey.yml)
+workflow runs it on a GitHub-hosted runner with KVM. Dispatch it by hand:
+
+```sh
+gh workflow run session-restore-journey.yml                        # newest marlin:tuna
+gh workflow run session-restore-journey.yml -f digest=sha256:<64 hex digits>
+```
+
+The steps, the checks and the noVNC input are the same. What differs is in
+`scripts/lib/corral_qemu.py`:
+
+- Corral is the signed release that module pins, and `--corral-source` names a
+  checkout of the same commit. Corral's own `LocalBuilder` installs the image
+  from its digest, unchanged. The installed system gets a throwaway root SSH
+  key, the `tuna-test` account and a serial console, all before the first boot
+  and all recorded under `provision`. The private key stays outside the
+  evidence directory and is deleted with the run.
+- The VM has 4 vCPUs, 6 GiB, UEFI, virtio video at 1280x800 and a USB tablet.
+  Corral gives an amd64 VM no tablet, so the module adds one to the launch
+  command Corral recorded. Another console size stops the run.
+- `corral ssh` needs a Tailscale address, so guest commands use plain ssh to
+  the loopback port Corral forwards. `corral wait`, `console` and
+  `screenshot` work as on KubeVirt.
+- `identity.json` holds the VM directory's inode, the process behind its QMP
+  socket and the name QMP reports. A change in any of them stops the run, and
+  cleanup deletes only that VM. `--node` and `--keep` are refused.
+
+The artifact `session-restore-journey` holds `manifest.json`, the frames, the
+serial log and the disk build log, also after a failure. The job summary lists
+the restore steps and the shutdown order in separate sections: an image from
+before the compositor logged its exit fails the order as `unknown`, and that
+is not a lost layout.
+
+### Portal requesters
+
 The native Screenshot requester remains connected until the actual portal
 Response and retains a returned PNG, without app-ID or consent bypass. Its
 request-time console frame requires visual review; a successful PNG response

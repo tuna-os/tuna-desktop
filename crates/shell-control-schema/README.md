@@ -259,8 +259,16 @@ before decoding.
   an answer to the passkey or to the web login of the same request uses up
   both. `passkey_valid` bounds its texts. SSSD's challenge, kerberos value and
   mechanism id stay in the compositor (#366).
-- Scroll-mode floating layer (0.99): appends `WindowAction::ToggleStripFloat`
-  and `Message::WindowMenu`'s `strip_floated` (peers >=99, #1668).
+- Scroll-mode strip (0.99): `CommandKind::StripAction { action: StripAction }`
+  focuses or moves the focused column left or right, or sets its width in
+  logical pixels (`FocusColumnLeft`, `FocusColumnRight`, `MoveColumnLeft`,
+  `MoveColumnRight`, `SetColumnWidth { width }`); it is denied while locked and
+  with no focused column. `Message::StripLayout { layout }` (peers >=99) sends
+  the active workspace's columns, left to right, with their windows, width and
+  which one is focused, on every change; `None` outside scroll mode and while
+  locked. `StripLayout::is_valid` bounds it (`MAX_STRIP_WINDOWS`) (#2014).
+- Scroll-mode floating layer (0.100): appends `WindowAction::ToggleStripFloat`
+  and `Message::WindowMenu`'s `strip_floated` (peers >=100, #1668).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

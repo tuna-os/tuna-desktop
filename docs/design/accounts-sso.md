@@ -1,6 +1,9 @@
 # Accounts: single sign-on for mail, Matrix and files
 
-Status: **proposed**, 2026-12-09; **two decisions recorded 2026-12-10**:
+Status: **proposed**, 2026-12-09; **two decisions recorded 2026-12-10**
+and **three on 2026-12-23**.
+
+The owner's, 2026-12-10:
 
 - **The identity provider for the owner's own services is Stalwart**
   ("My stuff can be stalwart"). The reference self-hosted stack is
@@ -15,10 +18,23 @@ Status: **proposed**, 2026-12-09; **two decisions recorded 2026-12-10**:
   generic OpenID Connect plus the Matrix device grant, so it works with
   Stalwart and with any other standard provider.
 
-The remaining choices are listed under [Open questions](#open-questions),
-with the evidence so far. Only the portal's
-[address hint](#additions-to-phase-3-the-accounts-portal) is built yet.
-It extends [accounts-collab-office.md](accounts-collab-office.md) and
+Decided under the maintainer's delegated authority on 2026-12-23,
+reversible:
+
+- **No "Sign in with Google or GitHub" for every family service** in
+  phase 1b. Google stays a GOA account of its own; GitHub is out of scope.
+- **The static `/.well-known/tunaos/accounts` file names a Nextcloud**
+  ([below](#the-tuna-accounts-document)). When it does not, the flow offers
+  an optional field for the Nextcloud URL.
+- **A documented "disable in both places" is enough** for phase 1b
+  ([checklist](#disabling-a-family-member)). Disabling a person at the
+  identity provider does not end their existing Matrix sessions.
+
+The reasons and the evidence are under
+[Decisions and open questions](#decisions-and-open-questions). What is
+built and what remains is listed under
+[phase 1b](#phase-1b-one-sign-in-for-a-server-new-3-to-4-weeks).
+This design extends [accounts-collab-office.md](accounts-collab-office.md) and
 replaces none of it: GOA stays, the Matrix provider in the
 tuna-os/gnome-online-accounts fork stays, and the accounts portal of
 phase 3 stays the only way a Flatpak app learns about accounts.
@@ -93,7 +109,8 @@ cost, and the IdP's session makes each page a pass-through.
 2. Settings shows what discovery found, each with a switch:
    - Chat: `@alice:example.org` on `matrix.example.org`
    - Mail, calendar and contacts: `mail.example.org`
-   - Files: `cloud.example.org` (Nextcloud)
+   - Files: `cloud.example.org` (Nextcloud). When discovery names no
+     Nextcloud, an optional field takes its URL instead.
 3. **Continue** opens the first service's sign-in in the browser. This is
    the one page with a password (or passkey), at the IdP. The other
    services' pages open in turn and close on their own, because the IdP
@@ -115,12 +132,16 @@ login page straight to the provider when it is the only one
 v2 therefore needs no change: the browser page it opens is Nextcloud's
 login page, and that page goes to the IdP.
 
-Spindle's sign-in page shows a "Sign in with …" button per upstream
-provider ([delegated-auth.md](https://github.com/tuna-os/spindle/blob/main/docs/delegated-auth.md#upstream-identity-providers-610)),
-so today the Matrix step is one click, not zero. MAS redirects without
-the click when one upstream provider is configured and passwords are off
+While Spindle's own passwords are on, its sign-in page shows a "Sign in
+with …" button per upstream provider, so the Matrix step is one click, not
+zero. With `password_login = false` in `[auth]` and exactly one upstream
+provider configured, Spindle skips that page and sends the browser straight
+to the provider
+([delegated-auth.md](https://github.com/tuna-os/spindle/blob/main/docs/delegated-auth.md#upstream-identity-providers-610)),
+as MAS does
 ([MAS docs](https://element-hq.github.io/matrix-authentication-service/setup/sso.html)).
-Spindle should do the same; this is a Spindle follow-up (phase 1b).
+This is on Spindle's main branch. Still to do there: `login_hint` on
+Spindle's authorization request (phase 1b).
 
 ## Discovery from one address
 
@@ -141,7 +162,7 @@ For `alice@example.org`:
 | Matrix | `https://example.org/.well-known/matrix/client` → `m.homeserver.base_url` → `GET /_matrix/client/v1/auth_metadata` → issuer. Proposed user ID `@alice:example.org`; the server's answer is authoritative. | [Matrix spec v1.19](https://spec.matrix.org/v1.19/client-server-api/#oauth-20-api); already in the phase 1 provider |
 | Mail, calendar, contacts | 1. PACC: `https://ua-auto-config.example.org/.well-known/user-agent-configuration.json`, checked against the `_ua-auto-config.example.org` TXT digest. It lists IMAP, submission, JMAP, CalDAV, CardDAV and WebDAV, and an `oauth-public.issuer`. 2. Autoconfig: `https://autoconfig.example.org/mail/config-v1.1.xml`, then `https://example.org/.well-known/autoconfig/mail/config-v1.1.xml`, then Thunderbird's ISPDB. Its `<oAuth2>` element carries `issuer` and `scope`. 3. SRV records: `_imaps._tcp`, `_submission._tcp` ([RFC 6186](https://www.rfc-editor.org/rfc/rfc6186)), and `_caldavs._tcp`, `_carddavs._tcp` with `/.well-known/caldav` and `/.well-known/carddav` ([RFC 6764](https://www.rfc-editor.org/rfc/rfc6764)). | [draft-ietf-mailmaint-pacc-05](https://datatracker.ietf.org/doc/html/draft-ietf-mailmaint-pacc) (2026-12-02), [draft-ietf-mailmaint-autoconfig-06](https://www.ietf.org/archive/id/draft-ietf-mailmaint-autoconfig-06.html) |
 | OAuth for mail and DAV, when no document named an issuer | IMAP: a failed `AUTHENTICATE OAUTHBEARER` returns an `openid-configuration` location. CalDAV and CardDAV: an unauthenticated request gets a 401 whose `WWW-Authenticate` names the RFC 9728 protected-resource metadata, which names the authorization server. | [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728); draft-ietf-mailmaint-oauth-public |
-| Nextcloud | No standard names a Nextcloud. PACC's `webdav` URL says there are files, not that GOA's Nextcloud provider and Login Flow v2 apply. We propose `https://example.org/.well-known/tunaos/accounts` (below). | Ours |
+| Nextcloud | No standard names a Nextcloud. PACC's `webdav` URL says there are files, not that GOA's Nextcloud provider and Login Flow v2 apply. 1. `https://example.org/.well-known/tunaos/accounts` ([below](#the-tuna-accounts-document)). 2. When it is missing, invalid or names no Nextcloud: an optional field where the person types the URL. | Ours (decided 2026-12-23) |
 
 Thunderbird's autoconfig gives no OAuth details yet. Thunderbird hard-codes
 its OAuth providers and reads only `<authentication>OAuth2</authentication>`
@@ -155,7 +176,9 @@ provider does today.
 
 ### The Tuna accounts document
 
-A static file, so that a family server can publish it with no code:
+Decided 2026-12-23: a static file at
+`https://example.org/.well-known/tunaos/accounts` names the Nextcloud, so
+that a family server can publish it with no code:
 
 ```json
 {
@@ -172,9 +195,15 @@ A static file, so that a family server can publish it with no code:
 - `issuer` is a hint for the consent screen ("these services share one
   sign-in at mail.example.org"). The client never trusts it over a
   service's own metadata.
-- Every URL in it must be https and under the address's domain.
-- If PACC gains a way to say "Nextcloud" (for example an extension member
-  on its `webdav` entry), we read that too and propose it in mailmaint.
+- `version` is 1. A file with any other version is invalid.
+- The file is fetched over https, and a redirect to another host is not
+  followed. Every URL in it must be https and under the address's domain.
+- **A missing file is never an error.** When the file is missing, invalid
+  or names no Nextcloud, the flow offers an optional field for typing the
+  Nextcloud URL. Left empty, the group has no Nextcloud.
+- If PACC gains a standard way to name a Nextcloud (for example an
+  extension member on its `webdav` entry), we read that first and keep this
+  file as a fallback.
 
 OpenID Connect's WebFinger issuer discovery
 ([OIDC Discovery §2](https://openid.net/specs/openid-connect-discovery-1_0.html#IssuerDiscovery))
@@ -218,8 +247,8 @@ What that gives the suite now:
 - **Mandelbrot** gets nothing: Google has no Matrix.
 
 So "log in with Google" for the suite already means adding Google in
-Online Accounts. The phase 1b group flow should recognise `gmail.com` and
-Google Workspace domains (an MX record at `google.com`) and hand the
+Online Accounts. The phase 1b group flow recognises `gmail.com` and
+Google Workspace domains (an MX record at `google.com`) and hands the
 address straight to the Google provider, rather than doing PACC discovery.
 
 ### GitHub
@@ -232,7 +261,8 @@ OpenID Connect, but it does support OAuth 2.0") and configures it with
 `discovery_mode: disabled` and a `userinfo_endpoint`
 ([MAS upstream providers](https://element-hq.github.io/matrix-authentication-service/setup/sso.html)).
 
-GitHub therefore only makes sense in two places:
+GitHub is therefore out of scope for phase 1b (decided 2026-12-23). It
+would only make sense in two places:
 
 1. **As an upstream identity at a self-hosted provider**, so that "Sign in
    with GitHub" creates or opens the family-server account. Each candidate
@@ -265,8 +295,10 @@ Spindle's `[[auth.upstream_oidc]]` can use it as it stands. Two caveats:
 
 Nextcloud `user_oidc` accepts Google too. Stalwart, as the reference IdP,
 does not federate to Google. A family that wants "Sign in with Google" for
-every service needs Authentik (or MAS for Matrix alone) in front. That is
-an open question, below.
+every service would need Authentik (or MAS for Matrix alone) in front. The
+reference stack gets neither (decided 2026-12-23): Google stays a GOA
+account of its own. See
+[Decisions and open questions](#decisions-and-open-questions).
 
 ### Microsoft 365
 
@@ -351,6 +383,9 @@ outside IdP implements the profile.
   ```toml
   [auth]
   builtin_oidc = true
+  # Zero clicks: skips Spindle's sign-in page when there is one upstream.
+  # Set it only after existing accounts are linked.
+  # password_login = false
 
   [[auth.upstream_oidc]]
   id = "stalwart"
@@ -368,6 +403,19 @@ outside IdP implements the profile.
 - **DNS.** The `_ua-auto-config` TXT digest; the Matrix and Tuna
   `.well-known` files on `example.org`.
 
+### Disabling a family member
+
+There is no single switch. Disabling a person at the identity provider
+stops new sign-ins, but **it does not end their existing Matrix sessions**,
+and a Nextcloud app password does not depend on the identity provider. Do
+all three:
+
+1. **Stalwart:** disable the account. This stops mail, calendar and
+   contacts, and every new sign-in through the identity provider.
+2. **Spindle:** disable the account and end its sessions.
+3. **Nextcloud** (if there is one): disable the user and revoke their app
+   passwords.
+
 The phase 1b exit runs this stack in throwaway containers, as #1691 ran
 Spindle and Synapse+MAS.
 
@@ -377,6 +425,23 @@ Spindle and Synapse+MAS.
 
 It depends on phase 1 only. It does not need `tuna-identityd` or p2panda,
 and it can run beside phase 2.
+
+**Status, 2026-12-23.**
+
+| Item | State | Repository |
+|---|---|---|
+| Matrix provider in GOA (phase 1) | done | tuna-os/ohio (GOA patch queue) |
+| Matrix account journey (phase 1) | done: `scripts/tuna-corral-accounts-journey` | this repository |
+| Address hint in the accounts portal | done: `crates/portal-accounts` | this repository |
+| Straight to the only upstream when passwords are off | done, on main | tuna-os/spindle |
+| Discovery | remains | tuna-os/ohio (GOA patch queue) |
+| OAuth mail provider | remains | tuna-os/ohio (GOA patch queue) |
+| Nextcloud app-password deletion | remains | tuna-os/ohio (GOA patch queue) |
+| Group provider and group removal | remains | tuna-os/ohio (GOA patch queue) |
+| goa-daemon caller filter ([phase 3 addition](#additions-to-phase-3-the-accounts-portal)) | remains | tuna-os/ohio (GOA patch queue) |
+| Settings patch | remains | tuna-os/ohio (Settings patch queue) |
+| `login_hint` on the authorization request | remains | tuna-os/spindle |
+| Exit journey | remains; needs an Ohio `:testing` image that carries the changes above | this repository |
 
 **GOA fork** (tuna-os/gnome-online-accounts `tuna/3.58`, carried by Ohio as
 numbered patches with `Upstream-Status`):
@@ -402,7 +467,8 @@ numbered patches with `Upstream-Status`):
    before an account's data is deleted").
 3. **Group provider** ("Add an account by address"). Its add flow:
    - runs discovery;
-   - shows the consent list;
+   - shows the consent list, with an optional Nextcloud URL field when
+     discovery named none;
    - runs each member provider's own add flow in turn, prefilled (the Matrix
      provider already takes a `login_hint`);
    - writes the shared `Group` key.
@@ -435,11 +501,12 @@ numbered patches with `Upstream-Status`):
   pass-through, because the IdP session exists.
 - Letters, Tables and Decks reach Nextcloud files through gvfs, as today.
 
-**Spindle follow-ups** (filed in tuna-os/spindle when phase 1b starts):
+**Spindle** (tuna-os/spindle):
 
-- go straight to the upstream when it is the only one and passwords are
-  off, as MAS does;
-- accept `login_hint` (MSC4198), so the IdP page is prefilled.
+- done: go straight to the upstream when it is the only one and passwords
+  are off (`password_login = false`), as MAS does;
+- remains: `login_hint` (MSC4198) on the authorization request, so the IdP
+  page is prefilled.
 
 **To verify early in the phase:** that evolution-data-server's GOA module
 sets up CalDAV and CardDAV with a bearer token for an OAuth2 provider type
@@ -506,10 +573,13 @@ could not be told, with a link to its device or app-password page.
 
 The other direction: when the IdP disables Alice, each service keeps its
 own session until it expires or is revoked. Spindle's upstream sign-in
-mints an ordinary Spindle session. We found no back-channel logout from
-the upstream in Spindle's documentation, so disabling a family member
-means disabling them at Spindle too. This is noted for the reference
-stack's admin guide.
+mints an ordinary Spindle session, and we found no back-channel logout from
+the upstream in Spindle's documentation. **Disabling a person at the
+identity provider therefore does not end their existing Matrix sessions.**
+For phase 1b that limit is accepted (decided 2026-12-23), with a
+[checklist](#disabling-a-family-member) for the family server's
+administrator. Back-channel logout in Spindle is a possible later
+improvement and does not block phase 1b.
 
 ### When the provider is down
 
@@ -539,10 +609,12 @@ As in the parent document: any host process running as the person can
 talk to goa-daemon. The caller filter is a boundary only for sandboxed
 apps ([ADR 0010](../adr/0010-same-uid-trusted-identity.md)).
 
-## Open questions
+## Decisions and open questions
 
-Question 1 was decided on 2026-12-10. The others are open; each lists
-the evidence so far.
+The owner decided question 1 on 2026-12-10. Questions 2 to 4 were decided
+on 2026-12-23 under the maintainer's delegated authority, and are
+reversible; the evidence behind each is kept as background. What is still
+open is what the phase 1b exit has to prove.
 
 1. **Which identity provider should the reference stack use?**
    **Decided 2026-12-10: Stalwart.** Spindle stays the Matrix issuer and
@@ -555,21 +627,39 @@ the evidence so far.
    exit), and Stalwart's device grant and ID tokens from the login screen
    (tuna-os/tuna-auth's tests).
 2. **Is "Sign in with Google or GitHub" needed for every family service?**
-   - If yes: Authentik in front of everything, or MAS for Matrix alone, or
-     a new OAuth-2.0-plus-userinfo upstream mode in Spindle for GitHub.
-     Google already fits Spindle's `[[auth.upstream_oidc]]` (untested).
-   - If no: Google stays a GOA account of its own, which already covers
-     mail, calendar and contacts, and GitHub stays out of scope.
-   - Not researched yet: what family members actually use, and whether
+   **Decided 2026-12-23: no, not for phase 1b.** Google stays a GOA account
+   of its own (mail, calendar and contacts), and the group flow hands
+   Google addresses to the Google provider. GitHub is out of scope. The
+   reference stack gets no Authentik or MAS. Revisit if Stalwart gains
+   upstream login, or if a household asks for it.
+
+   Background:
+   - A yes would have meant Authentik in front of everything, or MAS for
+     Matrix alone, or a new OAuth-2.0-plus-userinfo upstream mode in
+     Spindle for GitHub. Google already fits Spindle's
+     `[[auth.upstream_oidc]]` (untested).
+   - Not researched: what family members actually use, and whether
      Stalwart could gain upstream login.
-3. **The `/.well-known/tunaos/accounts` file.**
-   - For: a static file, and nothing else names a Nextcloud.
-   - Against: a Tuna-only convention.
-   - Alternatives:
-     - ask mailmaint for a way to say "Nextcloud" in PACC;
-     - WebFinger with a Tuna `rel`;
-     - ask the person for the Nextcloud URL by hand when nothing names it.
-4. **Social-login and account lifecycle at the family server.** Spindle has
-   no back-channel logout from an upstream, so disabling a person at the
-   IdP does not end their Matrix sessions. Is a documented "disable in both
-   places" acceptable, or should Spindle gain back-channel logout?
+3. **How does discovery name a Nextcloud?**
+   **Decided 2026-12-23: the static `/.well-known/tunaos/accounts` file**,
+   as [specified above](#the-tuna-accounts-document), with an optional
+   field for typing the Nextcloud URL when the file is missing, invalid or
+   names no Nextcloud. A missing file is never an error. WebFinger is not
+   used. If PACC gains a standard way to name a Nextcloud, that is read
+   first and the Tuna file stays as a fallback.
+
+   Background:
+   - For the file: it is static, and nothing else names a Nextcloud.
+   - Against: it is a Tuna-only convention.
+   - The alternatives were a way to say "Nextcloud" in PACC (through
+     mailmaint), WebFinger with a Tuna `rel`, and manual entry alone.
+4. **Account lifecycle at the family server.**
+   **Decided 2026-12-23: a documented "disable in both places" is accepted
+   for phase 1b**: Stalwart and Spindle, plus revoking the Nextcloud app
+   passwords ([checklist](#disabling-a-family-member)). The limit:
+   disabling a person at the identity provider does not end their existing
+   Matrix sessions.
+
+   Background:
+   - Spindle has no back-channel logout from an upstream. Adding it is a
+     possible later improvement and does not block phase 1b.

@@ -1240,8 +1240,8 @@ def usbguard_bridge_ready():
 
 def usbguard_observe():
     """USBGuard's own policy and decisions, the kernel's devices, and the
-    lock as the screen saver and the compositor report it, with the power
-    save mode of that same compositor snapshot."""
+    lock as the screen saver, the session manager and the compositor report
+    it, with the power save mode of that same compositor snapshot."""
     def compositor():
         state = json.loads(STATE.read_text())
         return {"locked": state["locked"], "power_save_mode": state.get("power_save_mode")}
@@ -1254,6 +1254,9 @@ def usbguard_observe():
                          for key in USBGUARD_KEYS},
             "screensaver_active": call("busctl", "--user", "call", "org.gnome.ScreenSaver", "/org/gnome/ScreenSaver",
                                        "org.gnome.ScreenSaver", "GetActive", user=True) == "b true",
+            "session_is_locked": call("busctl", "--user", "get-property", "org.gnome.SessionManager",
+                                      "/org/gnome/SessionManager", "org.gnome.SessionManager", "SessionIsLocked",
+                                      user=True) == "b true",
             **compositor()}
 
 
@@ -1329,6 +1332,25 @@ def usbguard_diagnose(seconds):
     return tails
 
 
+def usb_protection_notices():
+    """Ids of the notifications gsd-usb-protection has posted and nobody
+    closed, from the shell's saved queue."""
+    queue = pathlib.Path(OWNER.pw_dir, ".local/state/tuna-shell/notifications.json")
+    if not queue.exists():
+        return []
+    return [row["id"] for row in json.loads(queue.read_text())["notifications"]
+            if row["app"] == "USB Protection"]
+
+
+def close_usb_protection_notices():
+    """gsd's notice about a device plugged in while locked is critical: its
+    banner would cover the desktop for the rest of the tour."""
+    for notice in usb_protection_notices():
+        call("busctl", "--user", "call", "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+             "org.freedesktop.Notifications", "CloseNotification", "u", str(notice), user=True)
+    await_fixture(lambda: not usb_protection_notices(), 5, "gsd's USB protection notices to close")
+
+
 def usbguard_stop():
     """Undo usbguard-start, whatever point it reached."""
     if not USBGUARD_STATE.exists():
@@ -1350,6 +1372,7 @@ def usbguard_stop():
     attempt(USBGUARD_RULES.write_text, saved["rules"])
     attempt(USBGUARD_POLKIT.unlink, missing_ok=True)
     attempt(restart_usb_protection)
+    attempt(close_usb_protection_notices)
 
     def authorization():
         return [{key: row.get(key) for key in ("name", "authorized", "authorized_default")} for row in usb_devices()]

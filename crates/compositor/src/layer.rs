@@ -580,7 +580,10 @@ const OVERVIEW_KEYNAV_NAMESPACES: [&str; 3] = [
 /// (SwitcherPopup's modal grab), and its Top Bar group moves the
 /// keyboard into the panel while the overview stays open
 /// (ctrlAltTab.js).
-const OVERVIEW_KEYBOARD_PRIORITY: [&str; 6] = [
+/// The welcome dialog is before them all: a login opens it, modal, over
+/// the overview (#2530).
+const OVERVIEW_KEYBOARD_PRIORITY: [&str; 7] = [
+    tuna_shell_control::WELCOME_NAMESPACE,
     tuna_shell_control::CTRL_ALT_TAB_NAMESPACE,
     tuna_shell_control::GTK_PANEL_NAMESPACE,
     tuna_shell_control::FOLDER_DIALOG_NAMESPACE,
@@ -807,11 +810,24 @@ impl State {
         })
     }
 
-    /// Where the open overview parks the keyboard: the Ctrl+Alt+Tab popup
-    /// or the top bar it focused, the app folder dialog, or the app grid,
-    /// window picker or dash while the shell navigates them by keyboard
-    /// (each asks for exclusive keyboard meanwhile), otherwise the search
-    /// surface. `None` without a mapped search surface.
+    /// Whether GNOME's welcome dialog is on screen. It is modal over the
+    /// overview a login opens, so Escape is its Skip button and not the
+    /// overview's close (#2530).
+    pub fn welcome_dialog_open(&self) -> bool {
+        layer_layout(self).iter().any(|(surface, _, _)| {
+            self.panel_surfaces.iter().any(|record| {
+                &record.surface == surface
+                    && record.namespace == tuna_shell_control::WELCOME_NAMESPACE
+            })
+        })
+    }
+
+    /// Where the open overview parks the keyboard: the welcome dialog over
+    /// it, the Ctrl+Alt+Tab popup or the top bar it focused, the app folder
+    /// dialog, or the app grid, window picker or dash while the shell
+    /// navigates them by keyboard (each asks for exclusive keyboard
+    /// meanwhile), otherwise the search surface. `None` without a mapped
+    /// search surface.
     pub fn overview_keyboard_surface(&self) -> Option<WlSurface> {
         let search = self.overview_surface()?;
         let placed = layer_layout(self);
@@ -1003,9 +1019,11 @@ mod tests {
 
     #[test]
     fn ctrl_alt_tab_and_the_bar_it_focuses_hold_the_overview_keyboard_first() {
+        // Only the modal welcome dialog is ahead of them.
         assert_eq!(
-            OVERVIEW_KEYBOARD_PRIORITY[..2],
+            OVERVIEW_KEYBOARD_PRIORITY[..3],
             [
+                tuna_shell_control::WELCOME_NAMESPACE,
                 tuna_shell_control::CTRL_ALT_TAB_NAMESPACE,
                 tuna_shell_control::GTK_PANEL_NAMESPACE
             ]
