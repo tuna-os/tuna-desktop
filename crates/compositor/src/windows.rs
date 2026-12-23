@@ -71,8 +71,9 @@ use smithay::xwayland::{
 };
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, ButtonState, Event as BackendEvent, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        AbsolutePositionEvent, Axis, AxisRelativeDirection, AxisSource, ButtonState,
+        Event as BackendEvent, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
+        PointerAxisEvent, PointerButtonEvent,
     },
     desktop::{Window, WindowSurface},
     input::{
@@ -14870,16 +14871,93 @@ use smithay::backend::input::TouchEvent as _;
 /// niri forwards; GNOME does not.)
 pub const WHEEL_STEP_PX: f64 = 10.0;
 
+/// What a scroll event reports for one axis; `None` where the event does
+/// not carry it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AxisAmount {
+    /// The backend's scroll value.
+    pub value: Option<f64>,
+    /// Wheel motion in value120.
+    pub v120: Option<f64>,
+}
+
+/// One scroll event as plain data, read alike from every backend.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AxisReading {
+    pub source: AxisSource,
+    pub horizontal: AxisAmount,
+    pub vertical: AxisAmount,
+    /// The vertical axis' direction against the fingers or wheel.
+    pub vertical_direction: AxisRelativeDirection,
+    /// Microseconds.
+    pub time: u64,
+}
+
+impl AxisReading {
+    pub fn of<B: InputBackend>(event: &impl PointerAxisEvent<B>) -> Self {
+        let amount = |axis: Axis| AxisAmount {
+            value: event.amount(axis),
+            v120: event.amount_v120(axis),
+        };
+        Self {
+            source: event.source(),
+            horizontal: amount(Axis::Horizontal),
+            vertical: amount(Axis::Vertical),
+            vertical_direction: event.relative_direction(Axis::Vertical),
+            time: event.time(),
+        }
+    }
+
+    /// `handle_pointer_scroll` (meta-seat-impl.c): a wheel is read in
+    /// value120 (`notify_discrete_axis`), anything else as libinput's
+    /// scroll value (`notify_continuous_axis`). Other backends (nested
+    /// winit) report wheel clicks as value120 with no scroll value.
+    pub fn input(self) -> ManagerInput {
+        let source = match self.source {
+            AxisSource::Finger => ScrollSource::Finger,
+            AxisSource::Continuous => ScrollSource::Continuous,
+            AxisSource::Wheel | AxisSource::WheelTilt => ScrollSource::Wheel,
+        };
+        let amount = |axis: AxisAmount| {
+            let value = if source == ScrollSource::Wheel {
+                axis.v120.or(axis.value)
+            } else {
+                axis.value
+            };
+            value.unwrap_or(0.0)
+        };
+        // `notify_continuous_axis` (meta-seat-impl.c:2254-2277): a
+        // finger or continuous axis reporting zero has finished.
+        let finished = |axis: AxisAmount| {
+            source != ScrollSource::Wheel
+                && axis.value.is_some_and(|value| value.abs() < f64::EPSILON)
+        };
+        ManagerInput::Axis {
+            horizontal: amount(self.horizontal),
+            vertical: amount(self.vertical),
+            source,
+            // `meta_input_device_native_has_scroll_inverted`: the
+            // device's own natural-scroll state.
+            inverted: self.vertical_direction == AxisRelativeDirection::Inverted,
+            stop: AxisStop {
+                horizontal: finished(self.horizontal),
+                vertical: finished(self.vertical),
+            },
+            time: (self.time / 1000) as u32,
+        }
+    }
+}
+
 /// Translate one backend event into manager inputs. Touch contacts stay
 /// touch (`wl_touch`), per slot, as Mutter delivers them to Wayland
 /// clients: no pointer is emulated.
 ///
-/// Generic over the backend (nested winit or hardware libinput): every
-/// backend reports XKB keycodes (evdev + 8) and absolute positions are
-/// scaled into `area`, the logical size the event's device maps onto
-/// (the nested window). The hardware backend maps touch contacts and
-/// absolute pointers itself (`drm::touch`, Mutter's input mapper) and
-/// owns relative pointer motion, which yields nothing here.
+/// Generic over Smithay's backends (the nested winit one): they report XKB
+/// keycodes (evdev + 8) and absolute positions, scaled here into `area`,
+/// the logical size the event's device maps onto (the nested window).
+/// Relative pointer motion yields nothing. The hardware backend does not
+/// come through here: it translates its own owned records
+/// (`drm::input_event`), sharing [`AxisReading`].
 pub fn translate_input<B: InputBackend>(
     event: InputEvent<B>,
     area: Size<i32, Logical>,
@@ -14906,49 +14984,7 @@ pub fn translate_input<B: InputBackend>(
             pressed: event.state() == ButtonState::Pressed,
             time: (event.time() / 1000) as u32,
         }],
-        InputEvent::PointerAxis { event } => {
-            use smithay::backend::input::{AxisRelativeDirection, AxisSource};
-            // `handle_pointer_scroll` (meta-seat-impl.c): a wheel is read
-            // in value120 (`notify_discrete_axis`), anything else as
-            // libinput's scroll value (`notify_continuous_axis`). Other
-            // backends (nested winit) report wheel clicks as value120
-            // with no scroll value.
-            let source = match event.source() {
-                AxisSource::Finger => ScrollSource::Finger,
-                AxisSource::Continuous => ScrollSource::Continuous,
-                AxisSource::Wheel | AxisSource::WheelTilt => ScrollSource::Wheel,
-            };
-            let axis_amount = |axis: Axis| {
-                let value = if source == ScrollSource::Wheel {
-                    event.amount_v120(axis).or_else(|| event.amount(axis))
-                } else {
-                    event.amount(axis)
-                };
-                value.unwrap_or(0.0)
-            };
-            // `notify_continuous_axis` (meta-seat-impl.c:2254-2277): a
-            // finger or continuous axis reporting zero has finished.
-            let finished = |axis: Axis| {
-                source != ScrollSource::Wheel
-                    && event
-                        .amount(axis)
-                        .is_some_and(|value| value.abs() < f64::EPSILON)
-            };
-            vec![ManagerInput::Axis {
-                horizontal: axis_amount(Axis::Horizontal),
-                vertical: axis_amount(Axis::Vertical),
-                source,
-                // `meta_input_device_native_has_scroll_inverted`: the
-                // device's own natural-scroll state.
-                inverted: event.relative_direction(Axis::Vertical)
-                    == AxisRelativeDirection::Inverted,
-                stop: AxisStop {
-                    horizontal: finished(Axis::Horizontal),
-                    vertical: finished(Axis::Vertical),
-                },
-                time: (event.time() / 1000) as u32,
-            }]
-        }
+        InputEvent::PointerAxis { event } => vec![AxisReading::of(&event).input()],
         InputEvent::TouchDown { event } => {
             let pos = event.position_transformed(area);
             vec![ManagerInput::TouchDown {

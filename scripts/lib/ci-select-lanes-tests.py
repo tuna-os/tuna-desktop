@@ -783,6 +783,15 @@ class Selection(unittest.TestCase):
             self.assertIn("drm-smoke", lanes, run)
             self.assertIn("hotplug", lanes, run)
 
+    def test_the_libinput_boundary_always_runs_drm_smoke(self):
+        # #1931: only drm-smoke's uinput devices reach the DRM backend's
+        # event conversion and touch mapping; drm/* alone gives hotplug.
+        for name in ("input_event", "input_drain", "touch"):
+            for run in range(len(m.ROTATION)):
+                lanes = pr(f"crates/compositor/src/drm/{name}.rs", run=run)
+                self.assertIn("drm-smoke", lanes, (name, run))
+                self.assertIn("hotplug", lanes, (name, run))
+
     def test_touchpad_gestures_always_run_drm_smoke(self):
         # P-IN-02: D-TOUCHPAD-SWIPE is the only real-libinput proof of the
         # touchpad gestures. Its GTK client runs that lane alone; the
