@@ -180,7 +180,7 @@ state records its state observation next to its stills and clips.
 | P-PN-06 | Power Mode tile returns to the last profile | `unproven` | No adequate capture | G-QS-POWER-LAST checks the daemon's active profile and `last-selected-power-profile`; no capture state for the toggled tile yet |
 | P-SY-12 | Switch User | `unsupported-in-nested` | No adequate capture | row exists on hardware sessions only; needs GDM and two accounts on an installed image |
 | P-SY-13 | InputCapture portal backend | `nonvisual` | No adequate capture | D-Bus and EIS behaviour; capture is wired on the DRM input path only |
-| P-SY-14 | Thunderbolt authorisation notices | `unsupported-in-nested` | No adequate capture | needs boltd and a Thunderbolt device or an emulated one (ADR 0008) |
+| P-SY-14 | Thunderbolt authorisation notices | `unproven` | No adequate capture | G-THUNDERBOLT-* prove the notices against boltd over an emulated domain (ADR 0008); no visual-capture stage state shows them |
 | P-SY-15 | GNOME 51 Core applications from their native packages | `unproven` | No adequate capture | each app's principal operation is exercised in the native-core-apps lane, not in a visual-capture stage |
 | P-SY-16 | Restart the shell in place (Alt+F2 `r`) | `unproven` | No adequate capture | G-SHELL-RESTART-IN-PLACE checks the in-place respawn in the nested proof; no visual-capture stage state films the restart |
 | P-SY-17 | Responsive under memory and CPU pressure (session.slice) | `nonvisual` | No adequate capture | cgroup placement and oomd preference; evidence is unit tests and the session's unit layout, not frames |
