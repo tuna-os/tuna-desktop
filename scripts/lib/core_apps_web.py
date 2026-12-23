@@ -7,6 +7,7 @@ payloads. External provider failure is fatal, never a canned-content fallback.
 from __future__ import annotations
 
 import base64
+import itertools
 import re
 import time
 
@@ -127,6 +128,54 @@ def alarm_dialog_button(desktop, actor, name):
             + repr([node.get("bounds") for node in nameless]))
     require(cancel[0]["bounds"][0] < add[0]["bounds"][0], "New Alarm dialog Cancel is not left of Add")
     desktop.click_path(actor, (cancel if name == "Cancel" else add)[0]["path"])
+
+
+def _alarm_row_summary(observation):
+    """The alarm row's nodes on one line, its labels first. Nameless and
+    non-showing nodes count: whether the title is one of them is the question."""
+    tree = (observation or {}).get("nodes", [])
+    switches, deletes = ([node["path"] for node in tree if node.get("name") == name]
+                         for name in ("Enable Alarm", "Delete"))
+    shared = [[a for a, b in itertools.takewhile(lambda pair: pair[0] == pair[1], zip(switch, delete))]
+              for switch in switches for delete in deletes]
+    if not shared:
+        return "not found"
+    row = max(shared, key=len)
+    members = sorted((node for node in tree if node["path"][:len(row)] == row),
+                     key=lambda node: node.get("role") != "label")
+    return ", ".join('{} "{}" {} {} {}'.format(
+        node.get("role"), (node.get("name") or "")[:40], "text" if node.get("text") else "no-text",
+        "shown" if node.get("showing") else "hidden",
+        "[" + ",".join(map(str, node["bounds"])) + "]" if node.get("bounds") else "no-bounds")
+        for node in members)
+
+
+def alarm_config_content(desktop, actor, name, hour, minute):
+    """Wait for the new alarm's visible name; a timeout stays a failure and
+    adds whether the alarm was persisted and what its row holds.
+
+    Run 51315164782 last saw the row's Enable Alarm switch and Delete button
+    but no named title or time. The persisted alarm never stands in for the
+    visible name.
+    """
+    label = "clocks-real-alarm-config"
+    try:
+        return content(desktop, actor, label, name)
+    except TimeoutError as expired:
+        observation = getattr(expired, "last_observation", None)
+        try:
+            alarms = desktop.guest("web", "state", app=actor["id"])["values"]["alarms"]
+            persisted = any((alarm.get("name"), alarm.get("hour"), alarm.get("minute")) == (name, hour, minute)
+                            for alarm in alarms)
+            detail = (f"; alarm persisted: {'yes' if persisted else 'no'}; alarm row: "
+                      + _alarm_row_summary(observation))
+        except Exception:
+            detail = None
+        if detail is None:
+            raise
+        failure = TimeoutError(str(expired) + detail)
+        failure.last_observation = observation
+        raise failure from expired
 
 
 def labelled_row(desktop, actor, label):
@@ -1082,7 +1131,7 @@ def _clocks(desktop):
     replace_field(desktop, actor, alarm_name, roles=("text", "entry"))
     _alarm_time(desktop, actor, alarm_hour, alarm_minute, initial_clock["clock_format"])
     alarm_dialog_button(desktop, actor, "Add")
-    content(desktop, actor, "clocks-real-alarm-config", alarm_name)
+    alarm_config_content(desktop, actor, alarm_name, alarm_hour, alarm_minute)
     saved = desktop.guest("web", "state", app=actor["id"])
     alarm = [a for a in saved["values"]["alarms"] if a.get("name") == alarm_name]
     require(len(alarm) == 1 and alarm[0]["hour"] == alarm_hour and alarm[0]["minute"] == alarm_minute, "native alarm exact configuration readback differs")

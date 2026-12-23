@@ -213,18 +213,46 @@ def _entry_with_text(desktop, actor, value):
     return entries[0]
 
 
-def _clear_entry(desktop, actor, node):
+def _editable_entries(tree):
+    return [n for n in _visible(tree) if n.get("editable") and n.get("role") != "password text"]
+
+
+def _entries_seen(expired):
+    """What a timed-out entry wait last saw: text lengths, never the text."""
+    tree = getattr(expired, "last_observation", None)
+    if tree is None:
+        return "no tree was read: " + str(expired)
+    entries = _editable_entries(tree)
+    focused = [f"{n.get('role')} {(n.get('name') or '')[:60]!r}" for n in tree["nodes"] if n.get("focused")]
+    return (f"{len(entries)} visible editable entries, text lengths "
+            f"{[len(n.get('text') or '') for n in entries]}; focused: " + (", ".join(focused) or "nothing"))
+
+
+def _reopen_search(desktop, actor, empty):
+    """Close and reopen System Monitor's search bar: its Ctrl+F toggles the
+    bar, and GTK clears the entry on close and focuses it on open."""
+    desktop.keys("ctrl", "f")
+    desktop.await_state("search-bar-closed", lambda: desktop.tree(actor),
+                        lambda tree: not _editable_entries(tree), timeout=10)
+    desktop.keys("ctrl", "f")
+    desktop.await_state("search-bar-reopened-empty", lambda: desktop.tree(actor), empty, timeout=10)
+
+
+def _clear_entry(desktop, actor, node, reopen_search=False):
     # Window focus, which _click_entry accepts, does not prove that the
     # entry takes Ctrl+A. System Monitor's search bar captures keys typed
     # anywhere in its window, so with the select-all lost the text would
     # append to the query already held; run 49951040899 read
     # "tcsel5467e424tcsel5467e424". That cause is inferred, so the entry
-    # must read empty before anything is typed.
+    # must read empty before anything is typed. In run 51315164782 it never
+    # did, probably because the click gave the entry no keyboard focus.
+    # `reopen_search` then reopens the search bar, once, and the caller types
+    # without another click.
     def empty(tree):
-        entries = [n for n in _visible(tree) if n.get("editable")
-                   and n.get("role") != "password text"]
+        entries = _editable_entries(tree)
         return len(entries) == 1 and entries[0].get("text") == ""
 
+    expired = None
     for attempt in range(2):
         if attempt:
             desktop.click_path(actor, node["path"])
@@ -233,19 +261,30 @@ def _clear_entry(desktop, actor, node):
         try:
             desktop.await_state("write-entry-cleared", lambda: desktop.tree(actor), empty, timeout=10)
             return
-        except TimeoutError:
-            continue
-    raise RuntimeError("native entry could not be cleared before typing")
+        except TimeoutError as error:
+            expired = error
+    message = "native entry could not be cleared before typing: " + _entries_seen(expired)
+    if reopen_search:
+        try:
+            _reopen_search(desktop, actor, empty)
+            return
+        except TimeoutError as error:
+            expired = error
+            message += "; the search bar did not close and reopen empty: " + _entries_seen(error)
+    failure = RuntimeError(message)
+    # The leg's failure report can then say what was on screen.
+    failure.last_observation = getattr(expired, "last_observation", None)
+    raise failure from expired
 
 
-def _write_entry(desktop, actor, node, value):
+def _write_entry(desktop, actor, node, value, reopen_search=False):
     _click_entry(desktop, actor, node)
-    _clear_entry(desktop, actor, node)
+    _clear_entry(desktop, actor, node, reopen_search)
     desktop.type_ascii(value)
     return _entry_with_text(desktop, actor, value)
 
 
-def _search(desktop, actor, query):
+def _search(desktop, actor, query, reopen_search=False):
     # A search entry named only by its placeholder has the empty name, and
     # Ctrl+F toggles search bars closed in System Monitor (interface.cpp
     # on_activate_search) and Logs (gl-window.c win.search): an open bar's
@@ -258,13 +297,13 @@ def _search(desktop, actor, query):
     else:
         desktop.keys("ctrl", "f")
         field = _focused_entry(desktop, actor)
-    return _write_entry(desktop, actor, field, query)
+    return _write_entry(desktop, actor, field, query, reopen_search)
 
 
-def _ime_search(desktop, actor, query):
-    field = _search(desktop, actor, query)
+def _ime_search(desktop, actor, query, reopen_search=False):
+    field = _search(desktop, actor, query, reopen_search)
     result = desktop.ime(actor, field.get("name", ""), field_path=field["path"])
-    restored = _write_entry(desktop, actor, _focused_entry(desktop, actor), query)
+    restored = _write_entry(desktop, actor, _focused_entry(desktop, actor), query, reopen_search)
     return {"composition": result, "restored": restored}
 
 
@@ -1082,7 +1121,7 @@ def _monitor(desktop):
         desktop.keys("alt", "2")
         return desktop.await_state("monitor-processes-page", lambda: desktop.tree(current), table_shown)
     processes_page(actor)
-    evidence = {"processes": fixture, "ime": _ime_search(desktop, actor, selected["comm"])}
+    evidence = {"processes": fixture, "ime": _ime_search(desktop, actor, selected["comm"], reopen_search=True)}
     evidence["search_clipboard"] = _copy_entry(desktop, actor, selected["comm"])
     def select_process(current):
         # Rows have no accessibles (_first_process_row), so the search leaves
@@ -1091,7 +1130,7 @@ def _monitor(desktop):
         # confirmation heading (end_dialog) and the guest effect reads
         # prove that the GUI acted on the selected process alone.
         processes_page(current)
-        _search(desktop, current, selected["comm"])
+        _search(desktop, current, selected["comm"], reopen_search=True)
         view, fx, fy = _first_process_row(desktop.tree(current))
         desktop.click_at(current, view["path"], fx, fy)
         # A selection reveals the End Process action bar (interface.cpp
