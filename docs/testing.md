@@ -1900,7 +1900,8 @@ their receipts before `V-CORE-APPS` is written
 ([Required native Core applications](vm-lifecycle.md#required-native-core-applications)).
 The partition, the per-leg share and the join verdict are covered by
 `scripts/tests/test_core_apps_legs.py`, and selection by
-`scripts/lib/ci-select-lanes-tests.py`; the split itself has not yet run in CI.
+`scripts/lib/ci-select-lanes-tests.py`. The split has run in CI, but only the
+`basic` leg has passed ([#1881](https://github.com/tuna-os/tuna-desktop/issues/1881)).
 
 Connections' clipboard is checked from local to remote only: the URI copied
 from its own entry must reach the VNC server's clipboard, which Connections
