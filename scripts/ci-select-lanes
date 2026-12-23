@@ -717,6 +717,7 @@ OWNED = [
     ("scripts/lib/vm_desktop_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),
+    ("scripts/lib/vm_search_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_lockdown_gates.py", ["marlin-vm"]),
     # The nested AT-SPI goldens are also V-A11Y-TREE's baseline on the installed image.
     ("tests/a11y/*.txt", [*CORE, "marlin-vm"]),

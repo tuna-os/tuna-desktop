@@ -259,6 +259,8 @@
         "always" centers it in the work area where the strip's ends allow.
         "on-overflow" centers it only when the column and its gaps are
         wider than the work area. Gesture snapping uses the same mode.
+        Super+Shift+C cycles the value, and the top panel shows it while
+        the scrolling layout is on.
       </description>
     </key>
     <key name="gaps" type="i">
