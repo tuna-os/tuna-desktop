@@ -835,10 +835,14 @@ fn the_extension_set_changes_without_touching_the_others() {
     press_cell(&mut shell_end, &mut reader, &mut view, ID, 1);
     assert_eq!(wait_for_pid(&first_dir.join("extension.pid")), first_pid);
 
+    // The connected shell learns it is gone, not merely unavailable.
     set_extensions(&mut shell_end, &[&second]);
     read_until(&mut shell_end, &mut reader, &mut view, |_, view| {
-        !view.available(ID) && keys(view, ID).is_empty()
+        !view.knows(ID)
     });
+    assert!(!view.available(ID));
+    assert_eq!(keys(&view, ID), Vec::<&str>::new());
+    assert!(view.knows(other));
     wait_for_end(first_pid);
     press_cell(&mut shell_end, &mut reader, &mut view, other, 1);
     assert_eq!(wait_for_pid(&second_dir.join("extension.pid")), second_pid);
@@ -935,6 +939,43 @@ fn a_changed_manifest_relaunches_only_that_extension() {
         assert_eq!(wait_for_pid(&other_dir.join("extension.pid")), other_pid);
     }
     press_cell(&mut shell_end, &mut reader, &mut view, other, 1);
+}
+
+#[test]
+fn an_unreadable_manifest_leaves_its_extension_running() {
+    let dir = tempdir().unwrap();
+    let manifest = manifest(dir.path());
+    let pid_file = dir.path().join("extension.pid");
+    let (_broker, mut shell_end) = empty_broker(&dir.path().join("broker.sock"));
+    let mut reader = link_reader();
+    let mut view = ShellView::new();
+    revoke_nothing(&mut shell_end);
+    set_extensions(&mut shell_end, &[&manifest]);
+    press_after_launch(&mut shell_end, &mut reader, &mut view);
+    let pid = wait_for_pid(&pid_file);
+
+    // The press count shows the process that answers is still the first.
+    let original = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, &original[..original.len() / 2]).unwrap();
+    set_extensions(&mut shell_end, &[&manifest]);
+    press_cell(&mut shell_end, &mut reader, &mut view, ID, 2);
+
+    std::fs::remove_file(&manifest).unwrap();
+    set_extensions(&mut shell_end, &[&manifest]);
+    press_cell(&mut shell_end, &mut reader, &mut view, ID, 3);
+
+    std::fs::write(&manifest, &original).unwrap();
+    set_extensions(&mut shell_end, &[&manifest]);
+    press_cell(&mut shell_end, &mut reader, &mut view, ID, 4);
+    assert_eq!(wait_for_pid(&pid_file), pid);
+
+    // Left out of the set, it goes, readable or not.
+    std::fs::remove_file(&manifest).unwrap();
+    set_extensions(&mut shell_end, &[]);
+    read_until(&mut shell_end, &mut reader, &mut view, |_, view| {
+        !view.knows(ID)
+    });
+    wait_for_end(pid);
 }
 
 #[test]

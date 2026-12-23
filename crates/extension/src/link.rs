@@ -88,6 +88,11 @@ pub enum ToShell {
     Unavailable {
         extension: String,
     },
+    /// The extension is no longer enabled: the shell drops all it knows
+    /// of it, as if a snapshot had left it out.
+    Forgotten {
+        extension: String,
+    },
 }
 
 /// Shell to broker.
@@ -108,7 +113,8 @@ pub enum FromShell {
     },
     /// The absolute manifest paths of every enabled extension. This is
     /// the whole set, not a delta: an extension left out is stopped and
-    /// forgotten. The shell sends it after [`FromShell::SetRevoked`] on
+    /// forgotten. One whose manifest is listed but cannot be read keeps
+    /// running as it is. The shell sends it after [`FromShell::SetRevoked`] on
     /// every connection and again whenever the set or a manifest changes.
     /// Unchanged extensions keep running.
     SetExtensions { manifests: Vec<PathBuf> },
@@ -165,10 +171,13 @@ impl Hub {
     }
 
     /// The extension is no longer enabled: later snapshots do not
-    /// mention it.
-    pub fn forget(&mut self, id: &str) {
+    /// mention it, and the shell is told to drop it.
+    pub fn forget(&mut self, id: &str) -> ToShell {
         self.sessions.remove(id);
         self.down.remove(id);
+        ToShell::Forgotten {
+            extension: id.to_owned(),
+        }
     }
 
     /// The full state, as the frames to send a newly connected shell.
@@ -331,6 +340,12 @@ impl ShellView {
             ToShell::Unavailable { extension } => {
                 *self.entry(extension) = ExtensionState::default();
             }
+            ToShell::Forgotten { extension } => {
+                self.incoming
+                    .as_mut()
+                    .unwrap_or(&mut self.extensions)
+                    .remove(&extension);
+            }
         }
     }
 
@@ -345,6 +360,12 @@ impl ShellView {
     /// Whether the extension is running, as far as the shell knows.
     pub fn available(&self, id: &str) -> bool {
         self.state == LinkState::Connected && self.extensions.get(id).is_some_and(|e| e.available)
+    }
+
+    /// Whether the extension is enabled, running or not, as far as the
+    /// shell knows.
+    pub fn knows(&self, id: &str) -> bool {
+        self.extensions.contains_key(id)
     }
 
     /// The connection to the broker dropped. Returns what to do about
@@ -567,8 +588,15 @@ mod tests {
         let mut hub = Hub::new();
         welcome(&mut hub, running, Instant::now());
         hub.mark_down(down);
-        hub.forget(running);
-        hub.forget(down);
+        let mut v = ShellView::new();
+        hub.snapshot().into_iter().for_each(|f| v.apply(f));
+        assert!(v.knows(running) && v.knows(down));
+
+        // The deltas and a later snapshot agree.
+        v.apply(hub.forget(running));
+        assert!(!v.knows(running) && v.knows(down));
+        v.apply(hub.forget(down));
+        assert!(!v.knows(down));
         assert_eq!(
             hub.snapshot(),
             [ToShell::SnapshotBegin, ToShell::SnapshotEnd]

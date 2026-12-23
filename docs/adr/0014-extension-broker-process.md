@@ -1,9 +1,8 @@
 # ADR 0014: Run the extension broker outside the shell
 
-- Status: Accepted (#1902) for wiring behind an opt-in switch; replacing
-  the in-shell broker by default is a separate later decision
+- Status: Proposed (#1902); owner decision pending
 - Date: 2026-12-20
-- Owner: project
+- Owner: project (decision pending)
 - Dependent speks: 005 (extension broker and public API)
 - Related: [extensions](../extensions.md),
   [ADR 0002](0002-shell-control-ipc-envelope.md),
@@ -45,8 +44,8 @@ receives a full snapshot before deltas. Frames are the existing length-prefixed
 JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
 
 - Broker to shell: a snapshot first on every connection, then
-  `Available`, `Upsert`, `Removed` and `Unavailable` deltas, and
-  notifications with their action buttons. The snapshot is a run of
+  `Available`, `Upsert`, `Removed`, `Unavailable` and `Forgotten` deltas,
+  and notifications with their action buttons. The snapshot is a run of
   frames: `SnapshotBegin`, each extension's availability and one `Upsert`
   per contribution, `SnapshotEnd`. At its end it replaces the shell's
   state, as the control socket's does
@@ -59,12 +58,13 @@ JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
   frame of its own, up to 128 KiB on this link (`MAX_LINK_FRAME`), which
   covers any contribution that fits a 64 KiB request. A snapshot does not
   count against the 1 MiB queue; at most one is queued at a time, and its
-  size is bounded by what each extension may draw. An unreadable or
-  duplicate manifest is logged and skipped.
+  size is bounded by what each extension may draw.
 - When an extension goes down, the broker drops its session and
   contributions, and `Unavailable` removes them from the shell at once, as
   [extensions](../extensions.md#limits-and-crash-containment) requires.
   Only a lost shell link leaves contributions drawn insensitive.
+  `Forgotten` follows when the extension is no longer enabled, and the
+  shell then drops the extension itself.
 - Shell to broker: `Press`, `MenuItem` and notification-action responses.
   The broker routes them through the same session checks, so the shell can
   only report rows or notification actions the extension sent.
@@ -85,9 +85,11 @@ JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
   starts with a fresh budget if it is added again. A new one is launched
   at once, or with the first `SetRevoked` if none has arrived. A path that
   is not absolute, or a manifest that is unreadable or duplicate, is logged
-  and skipped, so its extension counts as left out. The broker remembers
-  the set across shell links. Manifests on its command line are the
-  initial set, which may be empty.
+  and skipped. An extension the broker already has is left alone while the
+  set still lists it, even if its manifest cannot be read, so replacing
+  the file does not stop it. The broker remembers the set across shell
+  links. Manifests on its command line are the initial set, which may be
+  empty.
 - Extension processes and their sockets stay owned by the broker; they
   see no change.
 
@@ -166,5 +168,6 @@ What remains, each as follow-up work:
 - development extensions
 - broker-reported fault reasons for the Extensions window
 
-Until the wiring lands no session starts the broker and default behaviour
-is unchanged.
+The owner must decide this ADR before the shell or the session is wired to
+the broker. Until then no session starts it and default behaviour is
+unchanged.

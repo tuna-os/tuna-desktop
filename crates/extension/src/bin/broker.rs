@@ -97,22 +97,47 @@ fn check_private_directory(directory: &Path) -> Result<(), String> {
     ))
 }
 
-/// The usable manifests. One extension's bad or duplicate manifest is
-/// logged and skipped; it does not keep the others from starting.
-fn read_manifests(paths: &[PathBuf]) -> Vec<Manifest> {
-    let mut manifests: Vec<Manifest> = Vec::new();
+/// The usable manifests, each with the path it was asked for by. One
+/// extension's bad or duplicate manifest is logged and skipped; it does
+/// not keep the others from starting. A path in `known` that cannot be
+/// read now still stands for its extension, with the manifest it has.
+fn read_manifests(
+    paths: Vec<PathBuf>,
+    known: &[Extension],
+    read: impl Fn(&Path) -> Result<Manifest, String>,
+) -> Vec<(PathBuf, Manifest)> {
+    let mut manifests: Vec<(PathBuf, Manifest)> = Vec::new();
     for path in paths {
-        match read_manifest(path) {
-            Ok(manifest) if manifests.iter().any(|m| m.id == manifest.id) => eprintln!(
+        let manifest = read(&path).or_else(|error| {
+            eprintln!("tuna-extension-broker: {error}");
+            known_at(known, &path)
+                .map(|extension| extension.manifest.clone())
+                .ok_or(())
+        });
+        let Ok(manifest) = manifest else { continue };
+        if manifests.iter().any(|(_, m)| m.id == manifest.id) {
+            eprintln!(
                 "tuna-extension-broker: {}: duplicate extension id `{}`",
                 path.display(),
                 manifest.id
-            ),
-            Ok(manifest) => manifests.push(manifest),
-            Err(error) => eprintln!("tuna-extension-broker: {error}"),
+            );
+        } else {
+            manifests.push((path, manifest));
         }
     }
     manifests
+}
+
+/// The extension `path` names: the one last read from there, or else the
+/// one whose id is the file's name, as every manifest's must be.
+fn known_at<'a>(known: &'a [Extension], path: &Path) -> Option<&'a Extension> {
+    known
+        .iter()
+        .find(|extension| extension.path == path)
+        .or_else(|| {
+            let stem = path.file_stem()?.to_str()?;
+            known.iter().find(|extension| extension.manifest.id == stem)
+        })
 }
 
 struct RunningExtension {
@@ -231,6 +256,8 @@ impl FrameQueue {
 }
 
 struct Extension {
+    /// Where the manifest was asked for, before resolving symlinks.
+    path: PathBuf,
     manifest: Manifest,
     running: Option<RunningExtension>,
     budget: RestartBudget,
@@ -239,8 +266,9 @@ struct Extension {
 }
 
 impl Extension {
-    fn new(manifest: Manifest) -> Self {
+    fn new(path: PathBuf, manifest: Manifest) -> Self {
         Self {
+            path,
             manifest,
             running: None,
             budget: RestartBudget::new(),
@@ -377,7 +405,7 @@ impl Broker {
     fn new(
         link: UnixStream,
         reconnect_listener: ReconnectListener,
-        manifests: Vec<Manifest>,
+        manifests: Vec<(PathBuf, Manifest)>,
     ) -> Self {
         let now = Instant::now();
         let mut broker = Self {
@@ -397,9 +425,9 @@ impl Broker {
             startup_deadline: now + INITIAL_SNAPSHOT_TIMEOUT,
             last_extension_frame: now,
         };
-        for manifest in manifests {
+        for (path, manifest) in manifests {
             broker.hub.mark_down(&manifest.id);
-            broker.extensions.push(Extension::new(manifest));
+            broker.extensions.push(Extension::new(path, manifest));
         }
         broker
     }
@@ -439,35 +467,36 @@ impl Broker {
     /// Take the shell's whole set of enabled extensions. An extension
     /// whose manifest is unchanged is left alone. One whose manifest
     /// changed is relaunched if it is running, which costs no restart
-    /// budget; a pending restart or a disabled state stays. The set
-    /// outlives the link.
-    fn set_extensions(&mut self, mut paths: Vec<PathBuf>) {
-        paths.retain(|path| {
-            let absolute = path.is_absolute();
-            if !absolute {
-                eprintln!(
-                    "tuna-extension-broker: {}: manifest path is not absolute",
-                    path.display()
-                );
+    /// budget; a pending restart or a disabled state stays. One that is
+    /// listed but whose manifest cannot be read, perhaps because it is
+    /// being replaced, is left alone too. The set outlives the link.
+    fn set_extensions(&mut self, paths: Vec<PathBuf>) {
+        let manifests = read_manifests(paths, &self.extensions, |path| {
+            if path.is_absolute() {
+                read_manifest(path)
+            } else {
+                Err(format!("{}: manifest path is not absolute", path.display()))
             }
-            absolute
         });
-        let manifests = read_manifests(&paths);
 
         for index in (0..self.extensions.len()).rev() {
             let id = &self.extensions[index].manifest.id;
-            if !manifests.iter().any(|manifest| manifest.id == *id) {
+            if !manifests.iter().any(|(_, manifest)| manifest.id == *id) {
                 self.stop_extension(index);
                 let gone = self.extensions.remove(index);
-                self.hub.forget(&gone.manifest.id);
+                let forgotten = self.hub.forget(&gone.manifest.id);
+                self.publish(&forgotten);
             }
         }
 
-        for manifest in manifests {
+        for (path, manifest) in manifests {
             let known = self
                 .extensions
                 .iter()
                 .position(|extension| extension.manifest.id == manifest.id);
+            if let Some(index) = known {
+                self.extensions[index].path.clone_from(&path);
+            }
             let (index, launch) = match known {
                 Some(index) if self.extensions[index].manifest == manifest => continue,
                 Some(index) => {
@@ -475,7 +504,7 @@ impl Broker {
                     (index, self.extensions[index].running.is_some())
                 }
                 None => {
-                    self.extensions.push(Extension::new(manifest));
+                    self.extensions.push(Extension::new(path, manifest));
                     // Until the shell says what is revoked, only register it.
                     (self.extensions.len() - 1, self.revoked.is_some())
                 }
@@ -996,7 +1025,7 @@ fn shell_link_from_stdin() -> Result<UnixStream, String> {
 fn run() -> Result<(), String> {
     let args = parse_args(std::env::args_os().skip(1))?;
 
-    let manifests = read_manifests(&args.manifests);
+    let manifests = read_manifests(args.manifests, &[], read_manifest);
 
     let reconnect_listener = ReconnectListener::from_env()?;
     let link = shell_link_from_stdin()?;
@@ -1150,14 +1179,15 @@ mod tests {
     /// places it with `helper`. `cat` runs until its socket closes.
     fn placing_broker(helper: &Path) -> (Broker, UnixStream) {
         let (mut broker, peer) = connected_broker();
+        let path = PathBuf::from("/x/org.example.Scope-Test.toml");
         let manifest = Manifest::parse(
             "id = \"org.example.Scope-Test\"\nname = \"Scope\"\nexec = \"/bin/cat\"\napi = 1\n",
-            Path::new("/x/org.example.Scope-Test.toml"),
+            &path,
             true,
         )
         .unwrap();
         broker.hub.mark_down(&manifest.id);
-        broker.extensions.push(Extension::new(manifest));
+        broker.extensions.push(Extension::new(path, manifest));
         broker.placer = Placer {
             helper: helper.into(),
             enabled: true,
@@ -1286,6 +1316,13 @@ mod tests {
         assert!(broker.extensions[0].disabled);
         assert!(broker.extensions[0].running.is_none());
 
+        // Nor does a manifest that cannot be read reset it.
+        std::fs::write(&path, "id = ").unwrap();
+        broker.set_extensions(vec![path.clone()]);
+        assert!(broker.extensions[0].disabled);
+        assert_eq!(broker.extensions[0].manifest.name, "Three");
+        write("Three");
+
         broker.set_extensions(Vec::new());
         assert!(broker.extensions.is_empty());
         assert_eq!(
@@ -1298,6 +1335,51 @@ mod tests {
         assert!(broker.extensions[0].running.is_some());
         broker.fail_extension(0, "crashed", now);
         assert!(!broker.extensions[0].disabled);
+    }
+
+    #[test]
+    fn a_skipped_path_keeps_the_extension_it_names() {
+        let id = "org.example.Kept";
+        let directory = tempfile::tempdir().unwrap();
+        let write = |path: &Path, name: &str| {
+            std::fs::write(
+                path,
+                format!("id = \"{id}\"\nname = \"{name}\"\nexec = \"/bin/cat\"\napi = 1\n"),
+            )
+            .unwrap();
+        };
+        let file = directory.path().join(format!("{id}.toml"));
+        write(&file, "Kept");
+        // The link's own name says nothing about the id.
+        let link = directory.path().join("link.toml");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let other_directory = directory.path().join("other");
+        std::fs::create_dir(&other_directory).unwrap();
+        let other = other_directory.join(format!("{id}.toml"));
+        write(&other, "Other");
+
+        let (mut broker, _peer) = connected_broker();
+        broker.set_revoked(BTreeMap::new());
+        broker.set_extensions(vec![link.clone()]);
+        let pid = child_pid(&broker);
+
+        std::fs::write(&file, "id = ").unwrap();
+        for paths in [
+            vec![link.clone()],
+            // It still comes before a second manifest with its id.
+            vec![link.clone(), other.clone()],
+            // Known by its file name where the path itself is new.
+            vec![file.clone()],
+            vec![PathBuf::from(format!("{id}.toml"))],
+        ] {
+            broker.set_extensions(paths.clone());
+            assert_eq!(broker.extensions.len(), 1, "{paths:?}");
+            assert_eq!(broker.extensions[0].manifest.name, "Kept", "{paths:?}");
+            assert_eq!(child_pid(&broker), pid, "{paths:?}");
+        }
+
+        broker.set_extensions(vec![directory.path().join("org.example.Unknown.toml")]);
+        assert!(broker.extensions.is_empty());
     }
 
     #[test]
