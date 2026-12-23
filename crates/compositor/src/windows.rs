@@ -5236,7 +5236,7 @@ impl WindowManager {
                 keyboard.set_focus(state, focus, serial);
             }
         } else if let Some(keyboard) = self.keyboard.clone().filter(|_| !locked) {
-            keyboard.set_focus(state, None, serial);
+            clear_keyboard_focus(state, &keyboard, serial);
         }
         if locked {
             return;
@@ -8127,7 +8127,11 @@ impl WindowManager {
         state.lock_focus_surface = surface.cloned();
         if let Some(keyboard) = self.keyboard.clone() {
             if keyboard.current_focus().as_ref() != surface {
-                keyboard.set_focus(state, surface.cloned(), SERIAL_COUNTER.next_serial());
+                let serial = SERIAL_COUNTER.next_serial();
+                match surface {
+                    Some(surface) => keyboard.set_focus(state, Some(surface.clone()), serial),
+                    None => clear_keyboard_focus(state, &keyboard, serial),
+                }
             }
         }
     }
@@ -8180,7 +8184,7 @@ impl WindowManager {
             // Even without a mapped shield the session may retain focus and
             // a pre-lock client-visible hold. A leave balances that client's
             // state before its genuine release becomes quarantined.
-            keyboard.set_focus(state, None, SERIAL_COUNTER.next_serial());
+            clear_keyboard_focus(state, keyboard, SERIAL_COUNTER.next_serial());
         }
         // A popup grab is a logical owner, not a Smithay keyboard grab.
         // Lock input moved actual focus away; restore its deepest surface
@@ -12634,6 +12638,19 @@ impl WindowManager {
     pub fn geometry(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
         self.windows.get(&id).map(|w| w.geometry)
     }
+}
+
+/// Take the keyboard from whoever has it. Smithay reports no
+/// `focus_changed` for this, so the focus trace is written here.
+fn clear_keyboard_focus(
+    state: &mut State,
+    keyboard: &KeyboardHandle<State>,
+    serial: smithay::utils::Serial,
+) {
+    if keyboard.current_focus().is_some() {
+        crate::osk::trace_keyboard_focus(None);
+    }
+    keyboard.set_focus(state, None, serial);
 }
 
 /// Read the client's current title from the toplevel role data.
