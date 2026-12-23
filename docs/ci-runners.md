@@ -418,9 +418,8 @@ push supersedes the older run for that PR without requiring an Actions write
 token in PR jobs. Keep those groups separate between workflows; a called
 workflow names its group with a literal prefix, since `github.workflow` is
 the caller's name there. The `ci` and measured-coverage workflows deliberately do
-not cancel an in-progress `main` run: a completed main push run whose
-`arch-package` job succeeded supplies the performance lane's package, even
-when another lane made the run red. Scheduled runs are on `main`, so they are never
+not cancel an in-progress `main` run: successful main CI supplies the
+performance baseline. Scheduled runs are on `main`, so they are never
 cancelled either (#2105). Native concurrency keeps at most one running and one
 pending run per group; it replaces older pending runs, not every main run
 finishing in order. Each scheduled or dispatched `ci` run has its own group:
@@ -1187,8 +1186,7 @@ on every push. The repository variable `CI_PROOF_LANES_AT` moves them:
 | `main` | `check` + `gtk-shell-smoke` | `check` + `gtk-shell-smoke` | every lane |
 
 A push to `main` runs every lane at most once in 3 hours; the nightly covers the
-rest. A light push does not count as a full battery: only a run that selected
-its `arch-package` job does (neither skipped nor cancelled).
+rest.
 
 Drafts and lower pull requests in a stack run `check` alone in both modes.
 

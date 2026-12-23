@@ -70,35 +70,24 @@ MAX_RUN_CANDIDATES = 60
 MAX_RUNS_PAGE = 4 * 1024 * 1024
 
 
-# A main run is red whenever any lane is, however unrelated to the package.
-MAIN_CONCLUSIONS = ("success", "failure")
+def latest_run(response, repository, skipped=()):
+    """Choose newest creation time from one retained, bounded API page.
 
-
-def latest_run(pages, repository, skipped=()):
-    """Choose newest creation time from the union of retained, bounded API pages.
-
-    A red run is accepted because an unrelated lane may be red. What qualifies
-    its package is main provenance plus a successful `arch-package` job, which
-    `select` checks (require_arch_package). A run that never built a package (a light push battery) may be passed over
+    A run that never built a package (a light push battery) may be passed over
     through `skipped`, and the receipt records it. Do not fall back to an older
     package if a run's package exists and later fails validation: that must
-    fail. Every page is validated whole, skipped runs included, and a run id may
-    appear only once in the union. This selection is provenance only, not merge
-    or release qualification.
+    fail. The whole page is validated, skipped runs included. This selection is
+    provenance only, not merge qualification.
     """
     require(isinstance(repository, str)
             and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository),
             "expected repository identity invalid")
-    require(pages, "no workflow run candidate page")
-    runs = []
-    for response in pages:
-        require(isinstance(response, dict), "workflow run API response must be an object")
-        page = response.get("workflow_runs")
-        count = response.get("total_count")
-        require(isinstance(page, list) and 0 < len(page) <= MAX_RUN_CANDIDATES
-                and type(count) is int and count >= len(page),
-                "workflow run candidate page is empty, malformed or exceeds bound")
-        runs += page
+    require(isinstance(response, dict), "workflow run API response must be an object")
+    runs = response.get("workflow_runs")
+    count = response.get("total_count")
+    require(isinstance(runs, list) and 0 < len(runs) <= MAX_RUN_CANDIDATES
+            and type(count) is int and count >= len(runs),
+            "workflow run candidate page is empty, malformed or exceeds bound")
     candidates = []
     ids = set()
     for run in runs:
@@ -120,49 +109,24 @@ def latest_run(pages, repository, skipped=()):
         except ValueError:
             raise Refusal("workflow run candidate creation time invalid") from None
         require(run.get("head_branch") == "main" and run.get("event") == "push"
-                and run.get("status") == "completed" and run.get("conclusion") in MAIN_CONCLUSIONS
+                and run.get("status") == "completed" and run.get("conclusion") == "success"
                 and run.get("path") == ".github/workflows/ci.yml"
                 and isinstance(repo, dict) and repo.get("full_name") == repository
                 and isinstance(head_repo, dict) and head_repo.get("full_name") == repository,
-                "candidate is not completed original repository MAIN ci push")
+                "candidate is not completed successful original repository MAIN ci push")
         ids.add(run_id)
-        candidates.append({"run_id": run_id, "head_sha": head, "created_at": created,
-                           "run_conclusion": run["conclusion"]})
+        candidates.append({"run_id": run_id, "head_sha": head, "created_at": created})
     skipped = list(skipped)
-    require(ids.issuperset(skipped), "skipped workflow run is not on a candidate page")
+    require(ids.issuperset(skipped), "skipped workflow run is not on the candidate page")
     remaining = [candidate for candidate in candidates if candidate["run_id"] not in skipped]
-    require(remaining, "no workflow run candidate is left to select")
+    require(remaining, "no workflow run candidate on the page is left to select")
     newest = max(remaining, key=lambda candidate: (candidate["created_at"], candidate["run_id"]))
     return {**newest, "candidate_count": len(candidates), "candidates": candidates,
             "skipped_without_package": skipped,
-            "scope": "newest creation time in the union of original bounded workflow API pages"}
-
-
-def require_arch_package(listing):
-    """Require that the run's one `arch-package` job succeeded.
-
-    With main provenance this is what qualifies a package from a red run. It
-    is not release qualification. An incomplete listing proves nothing.
-    """
-    require(isinstance(listing, dict), "workflow jobs API response must be an object")
-    jobs = listing.get("jobs")
-    count = listing.get("total_count")
-    require(isinstance(jobs, list) and all(isinstance(job, dict) for job in jobs)
-            and type(count) is int and count == len(jobs),
-            "workflow jobs listing is malformed or incomplete")
-    packages = [job for job in jobs if job.get("name") == "arch-package"]
-    require(len(packages) == 1 and packages[0].get("status") == "completed"
-            and packages[0].get("conclusion") == "success",
-            "original run does not hold exactly one successful arch-package job")
+            "scope": "newest creation time in original bounded workflow API page"}
 
 
 def metadata(run, artifact, selected_run, expected_repository=None, expected_sha=None):
-    """Bind the artifact to its original run, head and repository.
-
-    A main run may be red, because an unrelated lane may be; the caller also
-    requires its `arch-package` job (require_arch_package). A dispatched
-    candidate must come from a successful run.
-    """
     require(isinstance(run, dict) and isinstance(artifact, dict),
             "run and artifact API metadata must be objects")
     owner = artifact.get("workflow_run", {})
@@ -171,8 +135,8 @@ def metadata(run, artifact, selected_run, expected_repository=None, expected_sha
             "workflow run and repository API metadata must be objects")
     if expected_repository is None and expected_sha is None:
         require(run.get("id") == selected_run and run.get("head_branch") == "main"
-                and run.get("event") == "push" and run.get("conclusion") in MAIN_CONCLUSIONS,
-                "original run is not completed trusted MAIN push")
+                and run.get("event") == "push" and run.get("conclusion") == "success",
+                "original run is not successful trusted MAIN push")
     else:
         require(isinstance(expected_repository, str)
                 and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", expected_repository)
@@ -207,9 +171,7 @@ def metadata(run, artifact, selected_run, expected_repository=None, expected_sha
             and re.fullmatch(r"sha256:[0-9a-f]{64}", digest)), "artifact digest malformed")
     result = {"run_id": selected_run, "head_sha": head, "artifact_id": artifact["id"],
               "artifact_size": artifact["size_in_bytes"], "artifact_digest": digest}
-    if expected_sha is None:
-        result["run_conclusion"] = run["conclusion"]
-    else:
+    if expected_sha is not None:
         require(isinstance(digest, str), "candidate artifact requires API SHA256 digest")
         result.update(acquisition_mode="explicit-dispatched-candidate", release_qualified=False,
                       repository=expected_repository, head_branch=run["head_branch"],
@@ -426,10 +388,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("latest-run", "select", "select-candidate", "archive", "copy", "installed", "runtime"))
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--runs", type=Path, action="append", default=[],
-                        help="latest-run: one page of workflow runs (repeatable; the newest of all pages is chosen)")
-    parser.add_argument("--jobs", type=Path,
-                        help="select: the run's complete jobs listing, whose arch-package job must have succeeded")
+    parser.add_argument("--runs", type=Path)
     parser.add_argument("--skip-run", type=int, action="append", default=[],
                         help="latest-run: pass over a run that built no package (repeatable)")
     parser.add_argument("--repository")
@@ -449,10 +408,8 @@ def main():
     try:
         load = lambda path, limit=1024 * 1024: json.loads(regular(path, limit)[0])
         if args.action == "latest-run":
-            result.update(latest_run([load(path, MAX_RUNS_PAGE) for path in args.runs], args.repository, args.skip_run))
+            result.update(latest_run(load(args.runs, MAX_RUNS_PAGE), args.repository, args.skip_run))
         elif args.action == "select":
-            require(args.jobs is not None, "main package requires its run's jobs listing")
-            require_arch_package(load(args.jobs, MAX_RUNS_PAGE))
             result.update(metadata(load(args.run), load(args.artifact), args.run_id))
         elif args.action == "select-candidate":
             require(args.repository is not None and args.expected_sha is not None, "candidate exact source/repository required")

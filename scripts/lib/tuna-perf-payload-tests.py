@@ -10,8 +10,12 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import textwrap
+import threading
 import unittest
 import zipfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 spec = importlib.util.spec_from_file_location("payload", Path(__file__).with_name("tuna-perf-payload.py"))
 payload = importlib.util.module_from_spec(spec)
@@ -83,20 +87,19 @@ class PayloadTests(unittest.TestCase):
                 self.candidate(375, "2026-10-07T06:13:11Z"),
                 self.candidate(376, "2026-10-06T22:26:47Z")]
         for order in itertools.permutations(runs):
-            selected = payload.latest_run([self.candidates(*order)], "tuna-os/tuna-desktop")
+            selected = payload.latest_run(self.candidates(*order), "tuna-os/tuna-desktop")
             self.assertEqual(selected["run_id"], 375)
             self.assertEqual(selected["candidate_count"], 3)
             self.assertEqual([v["run_id"] for v in selected["candidates"]], [v["id"] for v in order])
 
     def test_same_creation_time_tie_selects_highest_original_id(self):
-        selected = payload.latest_run([self.candidates(self.candidate(12), self.candidate(13))],
+        selected = payload.latest_run(self.candidates(self.candidate(12), self.candidate(13)),
                                       "tuna-os/tuna-desktop")
         self.assertEqual(selected["run_id"], 13)
 
     def test_wrong_candidate_identity_or_trust_refuses_entire_page(self):
         invalid = [{"head_branch": "pull"}, {"event": "pull_request"},
-                   {"status": "in_progress"}, {"conclusion": "cancelled"},
-                   {"conclusion": "timed_out"}, {"conclusion": "skipped"}, {"conclusion": None},
+                   {"status": "in_progress"}, {"conclusion": "failure"},
                    {"path": ".github/workflows/other.yml"}, {"repository": None},
                    {"repository": {"full_name": "other/repo"}},
                    {"head_repository": {"full_name": "fork/repo"}},
@@ -105,7 +108,7 @@ class PayloadTests(unittest.TestCase):
                    {"created_at": "2026-10-07T06:13:11+00:00"}]
         for update in invalid:
             with self.subTest(update=update), self.assertRaises(payload.Refusal):
-                payload.latest_run([self.candidates(self.candidate(11), self.candidate(**update))],
+                payload.latest_run(self.candidates(self.candidate(11), self.candidate(**update)),
                                    "tuna-os/tuna-desktop")
 
     def test_candidate_page_bounds_duplicates_and_repository_refused(self):
@@ -115,10 +118,10 @@ class PayloadTests(unittest.TestCase):
                          self.candidates(self.candidate(), self.candidate()),
                          self.candidates(*(self.candidate(i+1) for i in range(payload.MAX_RUN_CANDIDATES+1)))):
             with self.subTest(response=response), self.assertRaises(payload.Refusal):
-                payload.latest_run([response], "tuna-os/tuna-desktop")
+                payload.latest_run(response, "tuna-os/tuna-desktop")
         for repository in (None, "", "repo", "owner/repo/extra"):
             with self.subTest(repository=repository), self.assertRaises(payload.Refusal):
-                payload.latest_run([self.candidates(self.candidate())], repository)
+                payload.latest_run(self.candidates(self.candidate()), repository)
 
     def test_latest_run_cli_retains_original_candidates_and_failure_receipt(self):
         import sys
@@ -145,24 +148,24 @@ class PayloadTests(unittest.TestCase):
         page = self.candidates(self.candidate(11, "2026-10-03T14:01:27Z"),
                                self.candidate(13, "2026-10-07T06:13:11Z"),
                                self.candidate(12, "2026-10-06T22:26:47Z"))
-        self.assertEqual(payload.latest_run([page], "tuna-os/tuna-desktop")["skipped_without_package"], [])
-        selected = payload.latest_run([page], "tuna-os/tuna-desktop", [13])
+        self.assertEqual(payload.latest_run(page, "tuna-os/tuna-desktop")["skipped_without_package"], [])
+        selected = payload.latest_run(page, "tuna-os/tuna-desktop", [13])
         self.assertEqual(selected["run_id"], 12)
         self.assertEqual(selected["skipped_without_package"], [13])
         self.assertEqual(selected["candidate_count"], 3)
-        self.assertEqual(payload.latest_run([page], "tuna-os/tuna-desktop", [13, 12])["run_id"], 11)
+        self.assertEqual(payload.latest_run(page, "tuna-os/tuna-desktop", [13, 12])["run_id"], 11)
 
     def test_skipping_every_run_or_an_unknown_run_refused(self):
         page = self.candidates(self.candidate(11), self.candidate(12))
-        for skipped, message in (([11, 12], "no workflow run candidate is left"), ([99], "not on a candidate page"),
-                                 ([12, 99], "not on a candidate page")):
+        for skipped, message in (([11, 12], "no workflow run candidate"), ([99], "not on the candidate page"),
+                                 ([12, 99], "not on the candidate page")):
             with self.subTest(skipped=skipped), self.assertRaisesRegex(payload.Refusal, message):
-                payload.latest_run([page], "tuna-os/tuna-desktop", skipped)
+                payload.latest_run(page, "tuna-os/tuna-desktop", skipped)
 
     def test_untrusted_candidate_refuses_the_page_even_when_skipped(self):
         page = self.candidates(self.candidate(11), self.candidate(12, event="pull_request"))
         with self.assertRaisesRegex(payload.Refusal, "MAIN ci push"):
-            payload.latest_run([page], "tuna-os/tuna-desktop", [12])
+            payload.latest_run(page, "tuna-os/tuna-desktop", [12])
 
     def test_latest_run_cli_accepts_repeated_skips_and_a_full_page_over_one_mebibyte(self):
         import sys
@@ -179,55 +182,6 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(result.stdout, "58\n")
         self.assertEqual(json.loads(output.read_text())["skipped_without_package"], [60, 59])
 
-    def test_newest_failed_main_run_is_selected_across_pages(self):
-        green = self.candidates(self.candidate(11, "2026-10-03T14:01:27Z"),
-                                self.candidate(13, "2026-10-06T22:26:47Z"))
-        red = self.candidates(self.candidate(12, "2026-10-07T06:13:11Z", conclusion="failure"),
-                              self.candidate(10, "2026-10-04T06:13:11Z", conclusion="failure"))
-        for pages in ([green, red], [red, green]):
-            selected = payload.latest_run(pages, "tuna-os/tuna-desktop")
-            self.assertEqual((selected["run_id"], selected["run_conclusion"]), (12, "failure"))
-            self.assertEqual(selected["candidate_count"], 4)
-            order = []
-            for _ in range(4):
-                order.append(payload.latest_run(pages, "tuna-os/tuna-desktop", order)["run_id"])
-            self.assertEqual(order, [12, 13, 10, 11])
-        self.assertEqual(payload.latest_run([green, red], "tuna-os/tuna-desktop", [12])["run_conclusion"], "success")
-
-    def test_duplicate_untrusted_or_empty_page_refuses_the_union(self):
-        good = self.candidates(self.candidate(11))
-        for other, message in ((self.candidates(self.candidate(11, conclusion="failure")), "identity"),
-                               (self.candidates(self.candidate(12, event="pull_request")), "MAIN ci push"),
-                               (self.candidates(self.candidate(12, conclusion="cancelled")), "MAIN ci push"),
-                               (self.candidates(), "empty")):
-            for pages in ([good, other], [other, good]):
-                with self.subTest(message=message), self.assertRaisesRegex(payload.Refusal, message):
-                    payload.latest_run(pages, "tuna-os/tuna-desktop")
-        with self.assertRaisesRegex(payload.Refusal, "no workflow run candidate page"):
-            payload.latest_run([], "tuna-os/tuna-desktop")
-
-    def test_the_run_bound_applies_to_each_page(self):
-        pages = [self.candidates(*(self.candidate(start + i) for i in range(payload.MAX_RUN_CANDIDATES)))
-                 for start in (1, 1001)]
-        self.assertEqual(payload.latest_run(pages, "tuna-os/tuna-desktop")["candidate_count"],
-                         2 * payload.MAX_RUN_CANDIDATES)
-
-    def test_latest_run_cli_merges_repeated_runs_files(self):
-        import sys
-        output = self.root / "selection.json"
-        command = [sys.executable, str(Path(payload.__file__)), "latest-run",
-                   "--repository", "tuna-os/tuna-desktop", "--out", str(output)]
-        for name, run in (("green", self.candidate(11, "2026-10-03T14:01:27Z")),
-                          ("red", self.candidate(12, conclusion="failure")),
-                          ("old", self.candidate(9, "2026-10-01T14:01:27Z"))):
-            path = self.root / (name + ".json")
-            path.write_text(json.dumps(self.candidates(run)))
-            command += ["--runs", str(path)]
-        result = subprocess.run(command, text=True, capture_output=True, timeout=60)
-        self.assertEqual((result.returncode, result.stdout), (0, "12\n"), result.stderr)
-        receipt = json.loads(output.read_text())
-        self.assertEqual((receipt["run_conclusion"], receipt["candidate_count"]), ("failure", 3))
-
     def test_original_run_and_artifact_metadata(self):
         self.assertEqual(payload.metadata(self.run, self.artifact, 12)["head_sha"], "a" * 40)
 
@@ -239,76 +193,10 @@ class PayloadTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(payload.Refusal):
                 payload.metadata(self.run, artifact, 12)
         for field, value in (("head_branch", "other"), ("event", "pull_request"),
-                             ("conclusion", "cancelled"), ("conclusion", None), ("head_sha", "invalid")):
+                             ("conclusion", "failure"), ("head_sha", "invalid")):
             run = dict(self.run, **{field: value})
-            with self.subTest(field=field, value=value), self.assertRaises(payload.Refusal):
+            with self.subTest(field=field), self.assertRaises(payload.Refusal):
                 payload.metadata(run, self.artifact, 12)
-
-    def test_red_main_run_is_accepted_and_its_conclusion_recorded(self):
-        for conclusion in ("success", "failure"):
-            with self.subTest(conclusion=conclusion):
-                run = dict(self.run, conclusion=conclusion)
-                self.assertEqual(payload.metadata(run, self.artifact, 12)["run_conclusion"], conclusion)
-
-    def test_candidate_from_a_red_run_still_refused(self):
-        repository = {"id": 3, "full_name": "tuna-os/tuna-desktop"}
-        run = self.candidate(event="workflow_dispatch", repository=repository, head_repository=repository)
-        artifact = dict(self.artifact, digest="sha256:" + "b" * 64)
-        accepted = payload.metadata(run, artifact, 12, "tuna-os/tuna-desktop", "a" * 40)
-        self.assertEqual(accepted["acquisition_mode"], "explicit-dispatched-candidate")
-        with self.assertRaisesRegex(payload.Refusal, "candidate is not successful"):
-            payload.metadata(dict(run, conclusion="failure"), artifact, 12, "tuna-os/tuna-desktop", "a" * 40)
-
-    def jobs(self, *conclusions, **updates):
-        jobs = [{"name": "check", "status": "completed", "conclusion": "failure"}]
-        jobs += [{"name": "arch-package", "status": "completed", "conclusion": value} for value in conclusions]
-        return {"total_count": len(jobs), "jobs": jobs, **updates}
-
-    def refused_job_listings(self):
-        running = self.jobs("success")
-        running["jobs"][1]["status"] = "in_progress"
-        prefixed = self.jobs("success")
-        prefixed["jobs"][1]["name"] = "package / arch-package"
-        return {"missing": self.jobs(), "skipped": self.jobs("skipped"), "failed": self.jobs("failure"),
-                "cancelled": self.jobs("cancelled"), "unfinished": self.jobs(None), "running": running,
-                "duplicated": self.jobs("success", "success"), "one of two failed": self.jobs("success", "failure"),
-                "other name": prefixed, "incomplete": self.jobs("success", total_count=3),
-                "no count": self.jobs("success", total_count=None), "empty": {"total_count": 0, "jobs": []},
-                "malformed job": {"total_count": 1, "jobs": ["arch-package"]},
-                "no list": {"total_count": 1, "jobs": None}, "not an object": []}
-
-    def test_only_a_complete_listing_with_one_successful_arch_package_qualifies(self):
-        payload.require_arch_package(self.jobs("success"))
-        for name, listing in self.refused_job_listings().items():
-            with self.subTest(name), self.assertRaises(payload.Refusal):
-                payload.require_arch_package(listing)
-
-    def test_select_cli_requires_the_jobs_listing(self):
-        import sys
-        paths = {name: self.root / (name + ".json") for name in ("run", "artifact", "jobs", "out")}
-        paths["run"].write_text(json.dumps(dict(self.run, conclusion="failure")))
-        paths["artifact"].write_text(json.dumps(self.artifact))
-        command = [sys.executable, str(Path(payload.__file__)), "select", "--run-id", "12",
-                   "--run", str(paths["run"]), "--artifact", str(paths["artifact"]), "--out", str(paths["out"])]
-
-        def select(*extra):
-            result = subprocess.run(command + list(extra), text=True, capture_output=True, timeout=60)
-            return result, json.loads(paths["out"].read_text())
-
-        paths["jobs"].write_text(json.dumps(self.jobs("success")))
-        result, receipt = select("--jobs", str(paths["jobs"]))
-        self.assertEqual((result.returncode, result.stdout), (0, "14\n"), result.stderr)
-        self.assertTrue(receipt["qualified"])
-        self.assertEqual(receipt["run_conclusion"], "failure")
-        cases = {name: ("--jobs", str(paths["jobs"])) for name in self.refused_job_listings()}
-        for name, extra in {**cases, "absent": ()}.items():
-            with self.subTest(name):
-                paths["jobs"].write_text(json.dumps(self.refused_job_listings().get(name)))
-                result, receipt = select(*extra)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, "")
-                self.assertEqual(result.stderr.strip(), "payload provenance refused")
-                self.assertFalse(receipt["qualified"])
 
     def test_unexpected_api_container_types_refused_without_attribute_errors(self):
         for unexpected in (None, [], "object", 1, False):
@@ -515,6 +403,130 @@ class PayloadTests(unittest.TestCase):
         path.write_bytes(b"not compressed tar")
         with self.assertRaises((payload.Refusal, tarfile.TarError)):
             payload.inspect_package(path)
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq must be installed by CI preflight")
+class SelectionStepTests(unittest.TestCase):
+    """Run performance-baseline.yml's own selection step against a local API."""
+
+    REPO = "tuna-os/tuna-desktop"
+    PREFIX = f"/repos/{REPO}/actions/"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        checkout = Path(__file__).resolve().parents[2]
+        (self.root / "scripts").symlink_to(checkout / "scripts")
+        workflow = (checkout / ".github/workflows/performance-baseline.yml").read_text()
+        step = workflow.split("      - name: Select an explicitly qualified package source\n", 1)[1]
+        self.script = textwrap.dedent(step.split("\n      - name: ", 1)[0].split("        run: |\n", 1)[1])
+        self.runs, self.artifacts, self.listings, self.requests = {}, {}, {}, []
+
+        def respond(handler):
+            self.requests.append(handler.path)
+            body = self.respond(urlsplit(handler.path))
+            handler.send_response(404 if body is None else 200)
+            handler.end_headers()
+            handler.wfile.write(body or b"")
+
+        handler = type("Handler", (BaseHTTPRequestHandler,),
+                       {"do_GET": respond, "log_message": lambda *_: None})
+        server = HTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{server.server_port}"
+
+    def respond(self, url):
+        path = url.path.removeprefix(self.PREFIX)
+        if path == "workflows/ci.yml/runs":
+            status = parse_qs(url.query)["status"][0]
+            runs = [run for run in self.runs.values() if run["conclusion"] == status]
+            return json.dumps({"total_count": len(runs), "workflow_runs": runs}).encode()
+        kind, number, *rest = path.split("/")
+        number = int(number)
+        if kind == "artifacts" and rest == ["zip"]:
+            return b"zip of artifact %d" % number
+        if kind == "artifacts":
+            return json.dumps(next(a for held in self.artifacts.values() for a in held
+                                   if a["id"] == number)).encode()
+        if rest == ["artifacts"]:
+            held = self.artifacts[number]
+            listing = self.listings.get(number, {"total_count": len(held), "artifacts": held})
+            return None if listing is None else json.dumps(listing).encode()
+        return json.dumps(self.runs[number]).encode()
+
+    def add(self, run_id, *expired, conclusion="success"):
+        """Add a main push run holding one tuna-arch artifact per `expired` flag."""
+        repository = {"id": 3, "full_name": self.REPO}
+        self.runs[run_id] = {
+            "id": run_id, "created_at": f"2026-12-{run_id:02}T00:00:00Z", "head_sha": f"{run_id:040x}",
+            "head_branch": "main", "event": "push", "status": "completed", "conclusion": conclusion,
+            "path": ".github/workflows/ci.yml", "repository": repository, "head_repository": repository}
+        self.artifacts[run_id] = [
+            {"id": run_id * 10 + i, "name": "tuna-arch", "expired": gone, "size_in_bytes": 1, "digest": None,
+             "workflow_run": {"id": run_id, "head_sha": f"{run_id:040x}", "head_branch": "main",
+                              "repository_id": 3}} for i, gone in enumerate(expired)]
+
+    def select(self, package_run=""):
+        env = {**os.environ, "GITHUB_API_URL": self.url, "GITHUB_REPOSITORY": self.REPO, "GH_TOKEN": "unused",
+               "PACKAGE_SOURCE": "", "WORKFLOW_EVENT": "schedule", "PACKAGE_RUN": package_run,
+               "CANDIDATE_COMMIT": "", "no_proxy": "127.0.0.1"}
+        return subprocess.run(["bash", "-e", "-c", self.script], cwd=self.root, env=env,
+                              text=True, capture_output=True, timeout=120)
+
+    def receipt(self, name):
+        return json.loads((self.root / "perf-artifacts" / name).read_text())
+
+    def assert_no_package(self, result):
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertFalse((self.root / "perf-artifacts/package-artifact.zip").exists())
+
+    def test_runs_without_a_live_package_are_passed_over_and_recorded(self):
+        self.add(1, False)
+        self.add(2, False)
+        self.add(3, True)
+        self.add(4)
+        result = self.select()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.receipt("package-candidate-selection.json")["skipped_without_package"], [4, 3])
+        self.assertEqual(self.receipt("package-selection.json")["run_id"], 2)
+        self.assertEqual((self.root / "perf-artifacts/package-artifact.zip").read_bytes(), b"zip of artifact 20")
+
+    def test_red_main_run_is_never_a_package_source(self):
+        self.add(1, False)
+        self.add(2, False, conclusion="failure")
+        result = self.select()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.receipt("package-selection.json")["run_id"], 1)
+        shutil.rmtree(self.root / "perf-artifacts")
+        self.assert_no_package(self.select("2"))
+
+    def test_no_package_on_the_page_fails_with_the_reason(self):
+        self.add(1)
+        self.add(2, True)
+        result = self.select()
+        self.assert_no_package(result)
+        self.assertIn("after passing over 2 without a tuna-arch package", result.stderr)
+
+    def test_a_bad_listing_or_ambiguous_package_never_falls_back(self):
+        self.add(1, False)
+        for name, expired, listing in (("api error", (), None), ("malformed", (), {"message": "no"}),
+                                       ("incomplete", (), {"total_count": 1, "artifacts": []}),
+                                       ("two packages", (False, False), ...)):
+            with self.subTest(name):
+                self.add(2, *expired)
+                self.listings = {} if listing is ... else {2: listing}
+                self.requests.clear()
+                self.assert_no_package(self.select())
+                self.assertFalse([path for path in self.requests if "/runs/1" in path])
+
+    def test_explicit_run_without_a_package_fails_without_fallback(self):
+        self.add(1, False)
+        self.add(2)
+        self.assert_no_package(self.select("2"))
+        self.assertFalse([path for path in self.requests if "/runs/1" in path])
 
 
 if __name__ == "__main__":

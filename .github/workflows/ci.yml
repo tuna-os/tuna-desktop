@@ -224,19 +224,16 @@ jobs:
           # If a full push battery already ran in the last 3 hours, this
           # push runs the fast battery (check + gtk-shell-smoke) and the
           # next full battery covers the batch; the nightly still runs if none passed.
-          # A full run is one that selected its arch-package job: neither
-          # skipped nor cancelled (null while it is queued or running). A job
-          # count cannot tell them apart, since it includes skipped jobs. Any
-          # API failure fails open to full.
+          # A full run is recognised by its job count (>20; a light run
+          # has a handful). Any API failure fails open to full.
           PUSH_BATTERY=full
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             SINCE=$(date -u -d '3 hours ago' +%Y-%m-%dT%H:%M:%SZ)
             RECENT=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=push&branch=main&per_page=20&created=>=$SINCE" \
               --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id] | .[]" 2>/dev/null) || RECENT=""
             for run_id in $RECENT; do
-              PACKAGE=$(gh api --paginate "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" \
-                --jq '.jobs[] | select(.name == "arch-package" and .conclusion != "skipped" and .conclusion != "cancelled") | .name' 2>/dev/null) || PACKAGE=""
-              if [ -n "$PACKAGE" ]; then PUSH_BATTERY=light; break; fi
+              JOBS=$(gh api "repos/$REPO/actions/runs/$run_id/jobs?per_page=1" --jq .total_count 2>/dev/null) || JOBS=0
+              if [ "${JOBS:-0}" -gt 20 ]; then PUSH_BATTERY=light; break; fi
             done
             echo "push battery: $PUSH_BATTERY (full battery in last 3h: $([ "$PUSH_BATTERY" = light ] && echo yes || echo no))" | tee -a "$GITHUB_STEP_SUMMARY" >&2
           fi
