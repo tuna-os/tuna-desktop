@@ -3724,6 +3724,7 @@ jobs:
           import json
           import os
           from pathlib import Path
+          import re
           import shutil
           import subprocess
           import tempfile
@@ -3782,8 +3783,6 @@ jobs:
           for directory in ('bin', 'home/.cache/tideforge/sources', 'home/.config', 'tmp', 'cell'):
               (work / directory).mkdir(parents=True, exist_ok=True)
           sha = '7b52bdf34be22bc60fef62b157be64b589b13f6a'
-          # Must equal the factory's Arch pin at the tunaos-packages commit above; move it only together with that commit.
-          image = 'docker.io/library/archlinux@sha256:2fd1ae548076c67bcd41098ddd44e799058010e8d55f085d453dbb890e706860'
           docker = shutil.which('docker')
           if docker is None or os.uname().machine != 'x86_64':
               raise RuntimeError('native x86_64 Docker runner required')
@@ -3792,8 +3791,11 @@ jobs:
               raise RuntimeError('package-source checkout differs from approved commit')
           factory = yaml.safe_load((source / 'manifests/package-factory.yaml').read_text())
           recipe = yaml.safe_load((source / 'packages/gdm/package.yaml').read_text())
-          if factory['targets']['arch']['probe_images']['x86_64'] != image:
-              raise RuntimeError('factory pinned Arch image changed')
+          # The approved commit fixes the image. A second copy of the digest
+          # here was updated on its own and stopped this job (2026-12-23).
+          image = factory['targets']['arch']['probe_images']['x86_64']
+          if not re.fullmatch(r'docker\.io/library/archlinux@sha256:[0-9a-f]{64}', image):
+              raise RuntimeError('factory Arch image is not pinned by digest')
           if recipe.get('architectures') != {'arch': ['x86_64']}:
               raise RuntimeError('GDM native architecture admission changed')
           container = f'tuna-gdm51-{os.environ["GITHUB_RUN_ID"]}-{os.environ["GITHUB_RUN_ATTEMPT"]}'
