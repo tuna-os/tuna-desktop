@@ -17,28 +17,21 @@ It doesn't cover frame times on a display, more than one monitor, blur, or AMD a
 
 ## In CI
 
-[`runa-gpu.yml`](../../../.github/workflows/runa-gpu.yml) builds on an ordinary runner and measures
-on an AWS machine from RunsOn. Before its first run:
+[`runa-gpu.yml`](../../../.github/workflows/runa-gpu.yml) builds both shells and then does one of two
+things.
 
-1. **The workflow has to be on `main`** ([#2624](https://github.com/tuna-os/tuna-desktop/pull/2624)). GitHub starts by hand only workflows that are there.
-   `tuna-os/ci`'s decision 0004 allows no other way for a branch to use AWS. After that,
-   `gh workflow run runa-gpu.yml --ref claude/upbeat-dirac-m6jn8d` tests this branch. Run
-   `gh actions-lock` with it, for `actions.lock`.
-2. **`tuna-os/ci` needs a pool with a GPU,** in `runs-on.yml`
-   ([tuna-os/ci#161](https://github.com/tuna-os/ci/pull/161)):
+**On pushes here and pull requests that contain Runa: vgem.** vgem is a graphics device in the kernel with no
+hardware behind it, so an ordinary runner can have one. Mesa draws on it with the CPU. `runa/gpu
+--check` fails if the compositor didn't use the device, or if more than 2% of a screenshot is
+clearly unlike the GTK shell's. It says nothing about speed.
 
-   ```yaml
-   # One NVIDIA GPU, for desktop tests (tuna-desktop's runa-gpu.yml).
-   gpu-amd64:
-     family: ["g4dn", "g5", "g6"]
-     cpu: [4]
-     image: ubuntu24-gpu-x64
-     volume: 100gb:gp3
-     spot: price-capacity-optimized
-     retry: when-interrupted
-   ```
+**By hand: speed on a real GPU,** the one in karnataka, through `tuna-os/cluster`'s runner
+`tuna-iso-gpu`:
 
-   Its spend guard wants a price for each pool too (`RATES` in `aws-spend-guard.py`).
-3. **RunsOn's GitHub app has to be installed on `tuna-desktop`.**
-4. **The AWS account needs a quota for GPU machines** in us-east-2: at least 4 vCPUs of "All G and
-   VT Spot Instance Requests", which is apart from the one for ordinary machines.
+```sh
+gh workflow run runa-gpu.yml --ref claude/upbeat-dirac-m6jn8d
+```
+
+A script on that machine refuses every job it doesn't know, whatever the workflow says. It has to
+admit this workflow first, for a dispatch from `main` or this branch and nothing else. A pull
+request's code never runs there.
