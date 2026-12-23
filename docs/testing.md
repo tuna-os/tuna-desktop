@@ -1182,6 +1182,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
 | `desktop-proofs` | `scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/agent-proof"` | `python3-gi` | [Agent tools](agent-testing.md) in a live session: controls clicked by role and name, `tuna-mcp` changing the running shell and undoing it, the `tuna-agent` MCP server; writes `assertions.txt`, uploaded as `agent-proof` |
 | `desktop-proofs` | `scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-portal"` | `apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal` | The Accounts portal on a private bus with the real permission store, called by a bubblewrap app with a `/.flatpak-info`: consent asked once, refusal remembered, nothing after revocation, `SignIn`'s prefilled URL, no token in any reply; the dialog, identity service and browser launcher are stand-ins; writes `assertions.txt`, uploaded as `accounts-portal` |
+| `desktop-proofs` | `scripts/tuna-accounts-flatpak-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-flatpak" --browser CHROMIUM` | `apparmor bubblewrap flatpak openssl python3-gi xdg-desktop-portal-gtk`, `python3-venv` for Playwright's Chromium (pinned by hash in `scripts/lib/playwright-requirements.txt`), and what [`scripts/tuna-agent`](agent-testing.md) needs | The Accounts portal in a nested session with an installed Flatpak built on the spot: the real Access dialog names the app and is allowed or denied with the pointer, nothing after revocation, `SignIn` opens Chromium with `login_hint` filled in, no token in any reply; only `org.tunaos.Identity1` is a stand-in; writes `assertions.txt`, uploaded as `accounts-flatpak` |
 | `gtk-shell-shard` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --shard N --artifacts gtk-shell-artifacts`, N = 1 to 4 ([Proof shards](#proof-shards)) | gtk4-layer-shell (`scripts/ci-install-gtk4-layer-shell`), `xwayland pipewire wireplumber at-spi2-core python3-pyatspi fonts-cantarell ffmpeg libpam-wrapper` and the GStreamer PipeWire plugins; see the job for the full list | GTK shell panel, calendar, quick settings, overview, notifications, lock and unlock, AT-SPI trees; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
@@ -1572,7 +1573,9 @@ old behaviour produces:
   workspaces, three fingers moving right hold A's window shifted right
   and switch to the next workspace, and fingers moving left come back;
   the overview's cards and thumbnails run right to left and a held swipe
-  moves them right;
+  moves them right; three fingers up settle on the app grid, whose row of
+  four workspace cards runs right to left, and down come back to the
+  window picker;
 - `D-SCALE-MIXED` (P-SY-03): a GNOME `monitors.xml` gives A a fractional
   scale and B scale 2 in the smallest mode Mutter allows both in; a GTK
   window Alt-dragged to span them gets B's scale over

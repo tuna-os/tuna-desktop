@@ -1564,7 +1564,7 @@ jobs:
       - name: Install the Accounts portal proof's sandbox
         id: accounts-deps
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
-        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal openssl
       - name: Accounts portal with a sandboxed app
         if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
         timeout-minutes: 10
@@ -1579,6 +1579,32 @@ jobs:
         with:
           name: accounts-portal
           path: ${{ runner.temp }}/accounts-portal/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # The same portal in a nested session (#2457): an installed Flatpak built
+      # on the spot, xdg-desktop-portal-gtk's own dialog, and Playwright's
+      # Chromium as the default browser. Only org.tunaos.Identity1 is a
+      # stand-in, and the sign-in page is served by the proof.
+      - name: Accounts portal with an installed Flatpak, dialog and browser
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          cargo build --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host \
+            -p tuna-wallpaper-svg -p tuna-x11-frames -p tuna-portal-accounts
+          python3 -m venv "$RUNNER_TEMP/accounts-pw"
+          "$RUNNER_TEMP/accounts-pw/bin/pip" install --quiet --require-hashes --only-binary=:all: \
+            -r scripts/lib/playwright-requirements.txt
+          "$RUNNER_TEMP/accounts-pw/bin/python" -m playwright install --with-deps chromium
+          browser="$("$RUNNER_TEMP/accounts-pw/bin/python" -c 'from playwright.sync_api import sync_playwright
+          with sync_playwright() as p: print(p.chromium.executable_path)')"
+          /usr/bin/python3 scripts/tuna-accounts-flatpak-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
+            --artifacts "$RUNNER_TEMP/accounts-flatpak" --browser "$browser"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: accounts-flatpak
+          path: ${{ runner.temp }}/accounts-flatpak/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify live scroll layout settings
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
@@ -3698,6 +3724,7 @@ jobs:
           import json
           import os
           from pathlib import Path
+          import re
           import shutil
           import subprocess
           import tempfile
@@ -3756,8 +3783,6 @@ jobs:
           for directory in ('bin', 'home/.cache/tideforge/sources', 'home/.config', 'tmp', 'cell'):
               (work / directory).mkdir(parents=True, exist_ok=True)
           sha = '7b52bdf34be22bc60fef62b157be64b589b13f6a'
-          # Must equal the factory's `probe_images` entry at the source commit above: change the two together.
-          image = 'docker.io/library/archlinux@sha256:2fd1ae548076c67bcd41098ddd44e799058010e8d55f085d453dbb890e706860'
           docker = shutil.which('docker')
           if docker is None or os.uname().machine != 'x86_64':
               raise RuntimeError('native x86_64 Docker runner required')
@@ -3766,8 +3791,11 @@ jobs:
               raise RuntimeError('package-source checkout differs from approved commit')
           factory = yaml.safe_load((source / 'manifests/package-factory.yaml').read_text())
           recipe = yaml.safe_load((source / 'packages/gdm/package.yaml').read_text())
-          if factory['targets']['arch']['probe_images']['x86_64'] != image:
-              raise RuntimeError('factory pinned Arch image changed')
+          # The approved commit fixes the image. A second copy of the digest
+          # here was updated on its own and stopped this job (2026-12-23).
+          image = factory['targets']['arch']['probe_images']['x86_64']
+          if not re.fullmatch(r'docker\.io/library/archlinux@sha256:[0-9a-f]{64}', image):
+              raise RuntimeError('factory Arch image is not pinned by digest')
           if recipe.get('architectures') != {'arch': ['x86_64']}:
               raise RuntimeError('GDM native architecture admission changed')
           container = f'tuna-gdm51-{os.environ["GITHUB_RUN_ID"]}-{os.environ["GITHUB_RUN_ATTEMPT"]}'
@@ -4825,6 +4853,10 @@ jobs:
         with:
           name: accounts-portal
           path: ledger-in/accounts-portal
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: accounts-flatpak
+          path: ledger-in/accounts-flatpak
       - name: Require the successful GTK job's proof artifact
         env:
           GTK_PROOF_ARTIFACT_ID: ${{ needs.gtk-shell.outputs.proof_artifact_id }}
@@ -4910,6 +4942,7 @@ jobs:
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \
+            --assertions ledger-in/accounts-flatpak/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \
             --assertions ledger-in/gtk-shell/a11y/assertions.txt \
             --assertions ledger-in/gtk-shell/scale/assertions.txt \

@@ -381,6 +381,17 @@ fn describe(action: Action) -> (Category, String, bool) {
         Action::BrightnessCycle => s(C::Media, "Cycle screen brightness"),
         Action::BrightnessCycleMonitor => s(C::Media, "Cycle this monitor's brightness"),
         Action::Window(action) => describe_window(action),
+        // The entry says these work in scroll mode only (`entries`).
+        Action::WorkspaceInColumn(target) | Action::MoveToWorkspaceInColumn(target) => {
+            let up = target == Target::Left;
+            let title = match (action, up) {
+                (Action::WorkspaceInColumn(_), true) => "Move to workspace above",
+                (Action::WorkspaceInColumn(_), false) => "Move to workspace below",
+                (_, true) => "Move window one workspace up",
+                (_, false) => "Move window one workspace down",
+            };
+            s(C::Workspaces, title)
+        }
         // GNOME grabs these so the chord does not reach the focused app,
         // even though the layout gives them nothing to do.
         Action::Swallow => s(C::System, "Reserved by the desktop (does nothing)"),
@@ -707,6 +718,10 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         let mut entry = Entry::new(category, title);
         entry.accels.push(binding.accelerator.clone());
         entry.popular = popular;
+        entry.scroll_mode = matches!(
+            binding.action,
+            Action::WorkspaceInColumn(_) | Action::MoveToWorkspaceInColumn(_)
+        );
         add(entry);
     }
     for (accel, kind) in &sources.switcher {
@@ -2226,6 +2241,52 @@ mod tests {
         assert!(popular.iter().any(|e| e.title == "Show keyboard shortcuts"));
         assert!(popular.iter().any(|e| e.title == "Maximize window"));
         assert!(!popular.iter().any(|e| e.title == "Restore window"));
+    }
+
+    #[test]
+    fn up_and_down_workspace_keys_are_listed_for_scroll_mode_only() {
+        let all = entries(&Sources {
+            bindings: keybindings::bindings(None, None, None, None, false, &[]),
+            ..Default::default()
+        });
+        for (title, accel, spoken) in [
+            ("Move to workspace above", "<Control><Alt>Up", "Ctrl+Alt+↑"),
+            (
+                "Move to workspace below",
+                "<Control><Alt>Down",
+                "Ctrl+Alt+↓",
+            ),
+            (
+                "Move window one workspace up",
+                "<Control><Shift><Alt>Up",
+                "Ctrl+Alt+Shift+↑",
+            ),
+            (
+                "Move window one workspace down",
+                "<Control><Shift><Alt>Down",
+                "Ctrl+Alt+Shift+↓",
+            ),
+        ] {
+            let row = all.iter().find(|e| e.title == title).expect(title);
+            assert_eq!(row.category, Category::Workspaces);
+            assert_eq!(row.accels, [accel]);
+            assert!(row.scroll_mode && !row.mosaic);
+            assert_eq!(row.spoken(), format!("{spoken} (scroll mode)"));
+        }
+        // GNOME's own keys work in every layout.
+        let left = all
+            .iter()
+            .find(|e| e.title == "Move to workspace on the left");
+        assert!(!left.unwrap().scroll_mode);
+        // cycle-panels alone is left doing nothing.
+        let reserved = all
+            .iter()
+            .find(|e| e.title == "Reserved by the desktop (does nothing)")
+            .unwrap();
+        assert_eq!(
+            reserved.accels,
+            ["<Control><Alt>Escape", "<Shift><Control><Alt>Escape"]
+        );
     }
 
     #[test]

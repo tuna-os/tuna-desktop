@@ -5,13 +5,18 @@
 //! input source therefore turns every event into an [`InputRecord`],
 //! [`ToolRecord`] or [`PadRecord`]: owned, `Send` data that an input thread
 //! can later hand to the main loop. Devices are named by a [`DeviceId`] from
-//! the [`Converter`]'s table.
+//! the [`DeviceTable`], described by the [`DeviceInfo`] their arrival
+//! carries, and changed by commands (`drm/devices.rs`).
 //!
-//! Left of (b1): [`SourceEvent`] itself is not `Send` yet, because three
-//! variants still hold libinput handles. `DeviceAdded` and `DeviceRemoved`
-//! carry the device. `TabletTool` carries, on proximity in only, the tool's
-//! handle beside its record: the pressure range and eraser button settings
-//! are applied to it. That handle goes when device settings become commands.
+//! Left of (b1): [`SourceEvent`] itself is not `Send` yet, because two
+//! variants still hold a tablet's libinput handles. `DeviceAdded` carries
+//! the device if it is a tablet or a pad. `TabletTool` carries, on proximity
+//! in only, the tool's handle beside its record: the pressure range and
+//! eraser button settings are applied to it. Both go when the tablets'
+//! settings become commands.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use smithay::backend::input::{
     AbsolutePositionEvent, ButtonState, Event, GestureBeginEvent, GestureEndEvent,
@@ -33,12 +38,13 @@ use smithay::reexports::input::event::{self, pointer};
 use smithay::reexports::input::{Device, DeviceCapability};
 use smithay::utils::{Logical, Point};
 
+use super::devices::{DeviceCommand, DeviceInfo, DeviceTable, SharedDeviceTable};
 use crate::windows::{AxisReading, ManagerInput};
 
 /// One libinput device from its arrival to its removal. Never reused within
 /// a session: a device that comes back is a new one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DeviceId(u64);
+pub struct DeviceId(pub(super) u64);
 
 /// The device a record came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,12 +258,15 @@ pub enum PadRecordEvent {
     },
 }
 
-/// Records are what may cross to another thread.
+/// Records, device descriptions and commands are what may cross to another
+/// thread.
 const _: () = {
     const fn crosses_threads<T: Send + 'static>() {}
     crosses_threads::<InputRecord>();
     crosses_threads::<ToolRecord>();
     crosses_threads::<PadRecord>();
+    crosses_threads::<DeviceInfo>();
+    crosses_threads::<DeviceCommand>();
 };
 
 impl InputRecord {
@@ -412,11 +421,12 @@ pub enum SourceEvent {
     Input(InputRecord),
     DeviceAdded {
         id: DeviceId,
-        device: Device,
+        info: DeviceInfo,
+        /// The device to apply tablet settings to, for tablets and pads only.
+        tablet: Option<Device>,
     },
     DeviceRemoved {
         id: DeviceId,
-        device: Device,
     },
     TabletTool {
         record: ToolRecord,
@@ -426,66 +436,44 @@ pub enum SourceEvent {
     TabletPad(PadRecord),
 }
 
-/// The ids of the devices present, by handle.
-#[derive(Debug)]
-struct DeviceIds<D> {
-    next: u64,
-    known: Vec<(DeviceId, D)>,
-}
-
-impl<D: PartialEq + Clone> DeviceIds<D> {
-    /// The id of `device`, assigned on first sight.
-    fn id(&mut self, device: &D) -> DeviceId {
-        if let Some((id, _)) = self.known.iter().find(|(_, known)| known == device) {
-            return *id;
-        }
-        let id = DeviceId(self.next);
-        self.next += 1;
-        self.known.push((id, device.clone()));
-        id
-    }
-
-    fn forget(&mut self, id: DeviceId) {
-        self.known.retain(|(known, _)| *known != id);
+/// Hand `event` to `callback`, which may use `devices` itself. A removed
+/// device keeps its id until the callback has returned.
+fn deliver<D>(
+    devices: &RefCell<DeviceTable<D>>,
+    event: SourceEvent,
+    callback: impl FnOnce(SourceEvent),
+) {
+    let removed = match &event {
+        SourceEvent::DeviceRemoved { id } => Some(*id),
+        _ => None,
+    };
+    callback(event);
+    if let Some(id) = removed {
+        devices.borrow_mut().forget(id);
     }
 }
 
-/// Turns libinput's events into [`SourceEvent`]s and owns the table from
+/// Turns libinput's events into [`SourceEvent`]s and keeps the table from
 /// [`DeviceId`] to libinput device.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Converter {
-    devices: DeviceIds<Device>,
-}
-
-impl Default for Converter {
-    fn default() -> Self {
-        Self {
-            devices: DeviceIds {
-                next: 0,
-                known: Vec::new(),
-            },
-        }
-    }
+    devices: SharedDeviceTable,
 }
 
 impl Converter {
-    /// Hand `event` to `callback`, unless it is one nothing here takes. A
-    /// removed device keeps its id until the callback has returned.
+    /// The table, for the backend's commands.
+    pub(super) fn devices(&self) -> SharedDeviceTable {
+        Rc::clone(&self.devices)
+    }
+
+    /// Hand `event` to `callback`, unless it is one nothing here takes.
     pub(super) fn emit(
         &mut self,
         event: InputEvent<LibinputInputBackend>,
         callback: impl FnOnce(SourceEvent),
     ) {
-        let Some(event) = self.convert(event) else {
-            return;
-        };
-        let removed = match &event {
-            SourceEvent::DeviceRemoved { id, .. } => Some(*id),
-            _ => None,
-        };
-        callback(event);
-        if let Some(id) = removed {
-            self.devices.forget(id);
+        if let Some(event) = self.convert(event) {
+            deliver(&self.devices, event, callback);
         }
     }
 
@@ -493,9 +481,13 @@ impl Converter {
         self.record_device(&event.device())
     }
 
+    fn device_id(&mut self, device: &Device) -> DeviceId {
+        self.devices.borrow_mut().id(device)
+    }
+
     fn record_device(&mut self, device: &Device) -> RecordDevice {
         RecordDevice {
-            id: self.devices.id(device),
+            id: self.device_id(device),
             touch: device.has_capability(DeviceCapability::Touch),
         }
     }
@@ -546,12 +538,14 @@ impl Converter {
     fn convert(&mut self, event: InputEvent<LibinputInputBackend>) -> Option<SourceEvent> {
         Some(SourceEvent::Input(match event {
             InputEvent::DeviceAdded { device } => {
-                let id = self.devices.id(&device);
-                return Some(SourceEvent::DeviceAdded { id, device });
+                let id = self.device_id(&device);
+                let info = DeviceInfo::of(&device);
+                let tablet = (info.tablet_tool || info.tablet_pad).then_some(device);
+                return Some(SourceEvent::DeviceAdded { id, info, tablet });
             }
             InputEvent::DeviceRemoved { device } => {
-                let id = self.devices.id(&device);
-                return Some(SourceEvent::DeviceRemoved { id, device });
+                let id = self.device_id(&device);
+                return Some(SourceEvent::DeviceRemoved { id });
             }
             InputEvent::TabletToolAxis { event } => {
                 let kind = ToolRecordEvent::Axis(tool_sample(&event));
@@ -915,19 +909,21 @@ mod tests {
     }
 
     #[test]
-    fn device_ids_are_stable_and_never_reused() {
-        let mut ids = DeviceIds {
-            next: 0,
-            known: Vec::new(),
+    fn a_callback_may_use_the_table_and_a_removed_device_outlives_it() {
+        let table = RefCell::new(DeviceTable::default());
+        let (mouse, keyboard) = {
+            let mut table = table.borrow_mut();
+            (table.id(&"mouse"), table.id(&"keyboard"))
         };
-        let mouse = ids.id(&"mouse");
-        let keyboard = ids.id(&"keyboard");
-        assert_ne!(mouse, keyboard);
-        assert_eq!(ids.id(&"mouse"), mouse);
-        ids.forget(mouse);
-        assert_eq!(ids.id(&"keyboard"), keyboard);
-        // The same handle again is a new device.
-        let back = ids.id(&"mouse");
-        assert!(back != mouse && back != keyboard);
+        let mut called = false;
+        deliver(&table, SourceEvent::DeviceRemoved { id: mouse }, |event| {
+            assert!(matches!(event, SourceEvent::DeviceRemoved { id } if id == mouse));
+            // As a command would: a second borrow panics.
+            assert_eq!(table.borrow_mut().id(&"mouse"), mouse);
+            called = true;
+        });
+        assert!(called);
+        assert_eq!(table.borrow().get(mouse), None);
+        assert_eq!(table.borrow().get(keyboard), Some(&"keyboard"));
     }
 }

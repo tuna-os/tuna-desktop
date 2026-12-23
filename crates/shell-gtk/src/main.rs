@@ -4620,7 +4620,7 @@ fn build(app: &adw::Application) {
     ibus_panel::start(app.upcast_ref(), ibus_properties.clone());
 
     // GNOME's workspace switcher popup.
-    let workspace_popup = ws_popup::WorkspacePopup::new(app.upcast_ref());
+    let workspace_popup = ws_popup::WorkspacePopup::new(app.upcast_ref(), layout_mode::settings());
     // GNOME's Run a Command dialog (Alt+F2, #357 lockdown gate inside).
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref());
     // Tuna's Super+? keyboard shortcuts overlay.
@@ -4954,7 +4954,10 @@ fn build(app: &adw::Application) {
                             }
                         }
                     }
-                    Action::Swallow => {}
+                    // `resolve_layout_actions` leaves no InColumn action.
+                    Action::Swallow
+                    | Action::WorkspaceInColumn(_)
+                    | Action::MoveToWorkspaceInColumn(_) => {}
                     Action::Window(what) => {
                         let mut shell = shell.borrow_mut();
                         if let Some(control) = shell.control.as_mut() {
@@ -5203,10 +5206,9 @@ fn build(app: &adw::Application) {
                 );
                 let mut list = list;
                 list.extend(shortcuts_overlay::own_bindings(shortcuts_settings.as_ref()));
-                keybindings::add_scroll_bindings(
-                    &mut list,
-                    layout_settings.as_ref().is_some_and(layout_mode::scrolling),
-                );
+                let scrolling = layout_settings.as_ref().is_some_and(layout_mode::scrolling);
+                keybindings::add_scroll_bindings(&mut list, scrolling);
+                keybindings::resolve_layout_actions(&mut list, scrolling);
                 let accels: Vec<(String, u32, u32)> = list
                     .iter()
                     .map(|b| (b.accelerator.clone(), b.modes, b.flags))
@@ -5284,7 +5286,8 @@ fn build(app: &adw::Application) {
             settings.connect_changed(None, move |_, _| apply());
             std::mem::forget(settings);
         }
-        // Scroll mode's own bindings come and go with it.
+        // Scroll mode's own bindings come and go with it, and the up and
+        // down workspace keys act only there.
         if let Some(layout) = layout_settings {
             layout.connect_changed(Some(layout_mode::KEY), move |_, _| apply());
             std::mem::forget(layout);
