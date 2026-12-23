@@ -109,7 +109,10 @@ tests. GTK (`gtk-shell`) and grid-cancel comparison
 require the successful current-run `check`, so those two jobs need it;
 the ledger also consumes its test list, and image publication waits for
 it. Package and screenshot consumers still wait for their producing proof
-jobs.
+jobs. On a pull request, `marlin-vm` and the native Core consumer
+(`core-apps-image` and its legs) start only after the three check jobs
+(`check`, `check-scripts` and `check-lint`) pass; on other events they wait
+for those jobs but run whatever the result.
 
 The `ci-gate` job requires both infrastructure jobs to succeed and fails
 when any selected job fails or is cancelled. Only unselected proof lanes may
@@ -202,6 +205,11 @@ The existing `orca-speech` artifact retains `native-orca-factory.log` and
 `native-orca-package.txt` (factory commit, source epoch, DEB SHA-256, installed
 version and application-script package ownership). This is nested speech-proof
 evidence, not package or image qualification.
+
+`G-ORCA-SPEECH-PANEL-INACTIVE` reads the accessibility bus, not speech: once
+Super+S and Super+V each close on Escape, no frame of the shell may keep the
+AT-SPI active state and the focused window's frame must have it. A new Orca
+starts reading at the active frame.
 
 The proof's last two gates kill Orca (`G-ORCA-SPEECH-CRASH`) and restart the
 session (`G-ORCA-SPEECH-RESTART`). Each needs a new Orca without a key press
@@ -614,6 +622,11 @@ cursor's actual pixels with `scripts/lib/cursor-pixels.py`: G-SHAKE-OFF
 shake-to-find` on: 24 px, 48 px halfway through 200 ms, 72 px, held 2 s,
 back to 24 px), G-SHAKE-DRAG (no shake with a button held) and
 G-SHAKE-REDUCED (animations off: 72 px at once).
+`scripts/tuna-gtk-shell-proof --extension-broker-only --artifacts DIR`
+runs a session with `TUNA_EXTENSION_BROKER=1`
+(`scripts/lib/tuna-extension-broker-proof.sh`) and kills its shell:
+G-EXTENSION-BROKER-SHELL (the broker and the sample extension keep their
+PIDs, and the restarted shell shows and drives the extension again).
 `scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts DIR` proves
 GNOME 51's Airplane Mode and Keyboard tiles (P-PN-05) against emulated
 daemons: `scripts/lib/tuna-gsd-rfkill-kbd-stub.py` stands in for gsd-rfkill

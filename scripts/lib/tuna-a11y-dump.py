@@ -13,11 +13,12 @@ without pressing. The dump is the tree the press acted on.
 With --set, sets the value of the first showing node named NAME that
 has one (a slider), the way assistive technology moves it.
 With --pid, only dumps the tree whose application process matches PID
-(and stamps the root node with that process_id).
+(and stamps the root node with that process_id); APP_NAME may then be "*",
+for a process whose accessible name is its toolkit's choice.
 
 Each node: role, name, description, depth, showing, checked, selected,
-focused, and window-relative bounds (null when the node legitimately
-lacks a Component implementation).
+focused, active (the window that holds the keyboard), and window-relative
+bounds (null when the node legitimately lacks a Component implementation).
 Waits up to TIMEOUT_S for the app
 to register on the accessibility bus. Exit 1 if it never appears.
 
@@ -65,6 +66,7 @@ def walk(acc, depth, out, strict=False):
             or acc.getState().contains(pyatspi.STATE_PRESSED),
             "selected": acc.getState().contains(pyatspi.STATE_SELECTED),
             "focused": acc.getState().contains(pyatspi.STATE_FOCUSED),
+            "active": acc.getState().contains(pyatspi.STATE_ACTIVE),
             "bounds": bounds(acc, strict),
         })
         child_count = acc.childCount
@@ -171,7 +173,7 @@ def main():
         desktop = pyatspi.Registry.getDesktop(0)
         for i in range(desktop.childCount):
             app = desktop.getChildAtIndex(i)
-            if app is not None and app.name == name:
+            if app is not None and (app.name == name or (name == "*" and expected_pid is not None)):
                 if expected_pid is not None and app.get_process_id() != expected_pid:
                     continue
                 if when is not None:

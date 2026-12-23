@@ -347,12 +347,13 @@ shell_stable_gate() {
             fail G-SHELL-STABLE "the deliberate Quick Settings restart logged $qs_shell_exits shell exits, not one"
         shell_allowed=$((shell_allowed + qs_shell_exits))
     fi
-    # G-EXTENSIONS-CRASH-GUARD's deliberate kill (#1900).
+    # G-EXTENSIONS-CRASH-GUARD's deliberate kill (#1900), or
+    # G-EXTENSION-BROKER-SHELL's in its own session (#1902).
     if [ -n "${EXT_GUARD_TO:-}" ]; then
         guard_exits="$(tail -c +"$((EXT_GUARD_FROM + 1))" "$LOG" |
             head -c "$((EXT_GUARD_TO - EXT_GUARD_FROM))" | grep -c ShellExited || true)"
         [ "$guard_exits" = 1 ] ||
-            fail G-SHELL-STABLE "the deliberate crash-guard restart logged $guard_exits shell exits, not one"
+            fail G-SHELL-STABLE "the deliberate extension-gate restart logged $guard_exits shell exits, not one"
         shell_allowed=$((shell_allowed + 1))
     fi
     [ "$shell_exits" = "$shell_allowed" ] ||

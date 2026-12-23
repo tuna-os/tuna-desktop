@@ -1,0 +1,94 @@
+# Sourced by tuna-gtk-shell-proof: the --extension-broker-only slice, a
+# session whose extensions run under tuna-extension-broker instead of the
+# shell (TUNA_EXTENSION_BROKER=1, #1902, docs/adr/0014).
+#   G-EXTENSION-BROKER-SHELL  killing the real shell restarts neither the
+#                             broker nor the extension; the new shell draws
+#                             the extension's contribution again, as it
+#                             was, and a press still reaches the extension
+
+extension_broker_shell_setup() {
+    TUNA_EXTENSION_BROKER=1
+    export TUNA_EXTENSION_BROKER
+}
+
+# The one process whose parent is $1 and whose command is $2.
+ebs_child() {
+    _pid="$(pgrep -P "$1" -f "(^|/)$2\$" || true)"
+    case "$_pid" in ''|*[!0-9]*) return 1 ;; esac
+    echo "$_pid"
+}
+ebs_fail() {
+    scrot "$ARTIFACTS/extension-broker-fail.png" >/dev/null 2>&1 || true
+    fail G-EXTENSION-BROKER-SHELL "$1"
+}
+# ebs_wait LABEL: the panel shows an item of that accessible name.
+ebs_wait() {
+    for _ in $(seq 1 40); do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$EBS_DUMP" 20 >/dev/null 2>&1 &&
+            showing "$EBS_DUMP" "$1" && return 0
+        sleep 0.5
+    done
+    return 1
+}
+ebs_press() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$EBS_DUMP" 20 --press "$1" >/dev/null 2>&1
+}
+
+extension_broker_shell_gate() {
+    EBS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
+    [ -x "$EBS_BIN" ] || ebs_fail "no sample extension at $EBS_BIN"
+    EBS_ID=org.tuna.extensions.BrokerIdle
+    EBS_DUMP="$ARTIFACTS/a11y-extension-broker.json"
+    EBS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/$EBS_ID.toml"
+    mkdir -p "$XDG_DATA_HOME/tuna/extensions"
+    cat >"$EBS_MANIFEST" <<EXT
+id = "$EBS_ID"
+name = "Broker idle"
+description = "Proof sample"
+exec = "$EBS_BIN"
+api = 1
+capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification"]
+EXT
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$EBS_ID']"
+    ext_guard_wait "$EBS_ID" running || ebs_fail "the extension never ran (state $(ext_guard_state "$EBS_ID"))"
+    ebs_wait "Hello" || ebs_fail "the extension's indicator never showed"
+
+    ebs_shell="$(a11y_shell_pid)" || ebs_fail "expected exactly one owned shell"
+    ebs_broker="$(ebs_child "$COMPOSITOR_PID" tuna-extension-broker)" ||
+        ebs_fail "the compositor runs no extension broker"
+    ebs_extension="$(ebs_child "$ebs_broker" tuna-extension-hello)" ||
+        ebs_fail "the extension is not the broker's child"
+    ebs_child "$ebs_shell" tuna-extension-hello >/dev/null &&
+        ebs_fail "the shell runs the extension as well"
+
+    # The count lives in the extension's memory: a new process starts at 0.
+    ebs_press "Hello" || ebs_fail "could not press the indicator"
+    ebs_wait "Hello ×1" || ebs_fail "the press never reached the extension"
+    # Past the crash guard's window (1.5 s), or the restarted shell would
+    # hold the extension back.
+    sleep 3
+    EXT_GUARD_FROM="$(wc -c <"$LOG")"
+    kill -KILL "$ebs_shell"
+    end=$(($(date +%s) + 20))
+    while :; do
+        ebs_new_shell="$(a11y_shell_pid || true)"
+        [ -n "$ebs_new_shell" ] && [ "$ebs_new_shell" != "$ebs_shell" ] && break
+        [ "$(date +%s)" -le "$end" ] || ebs_fail "the supervisor did not restart the shell"
+        sleep 0.2
+    done
+    ext_guard_wait "$EBS_ID" running ||
+        ebs_fail "the restarted shell does not report the extension running (state $(ext_guard_state "$EBS_ID"))"
+    ebs_wait "Hello ×1" || ebs_fail "the contribution did not come back as it was"
+    # Read by shell_stable_gate: the one deliberate exit.
+    EXT_GUARD_TO="$(wc -c <"$LOG")"
+    ebs_press "Hello ×1" || ebs_fail "could not press the indicator after the restart"
+    ebs_wait "Hello ×2" || ebs_fail "a press after the restart never reached the extension"
+    [ "$(ebs_child "$COMPOSITOR_PID" tuna-extension-broker || true)" = "$ebs_broker" ] ||
+        ebs_fail "the broker (pid $ebs_broker) did not survive the shell"
+    [ "$(ebs_child "$ebs_broker" tuna-extension-hello || true)" = "$ebs_extension" ] ||
+        ebs_fail "the extension (pid $ebs_extension) did not survive the shell"
+    scrot "$ARTIFACTS/extension-broker.png" >/dev/null 2>&1 || true
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
+    rm -f "$EBS_MANIFEST"
+    pass G-EXTENSION-BROKER-SHELL "with TUNA_EXTENSION_BROKER=1 a killed shell left the broker (pid $ebs_broker) and the extension (pid $ebs_extension) running; the restarted shell (pid $ebs_shell to $ebs_new_shell) shows the contribution as it was and a press reaches the same process"
+}
