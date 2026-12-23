@@ -3869,6 +3869,9 @@ impl Runtime {
             "workspace_swipe_fingers": self.workspace_swipe_fingers.count(),
             "strip_swipe_sensitivity": self.strip_swipe_tuning.sensitivity,
             "strip_swipe_friction": self.strip_swipe_tuning.friction,
+            // The `org.tuna.shell.strip.keybindings` keys not at their
+            // defaults, each with its accelerators (#2002).
+            "strip_keybindings_changed": self.manager.changed_strip_keybindings(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
             // the selection reaches `selection_style.size` past it).
@@ -8889,6 +8892,9 @@ impl Runtime {
             );
             self.manager
                 .set_high_contrast(raw.high_contrast.unwrap_or(false));
+            if self.manager.set_strip_keybindings(&raw.strip_keybindings) {
+                self.publish_state();
+            }
             if let Some(strip) = &raw.strip {
                 self.manager
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(

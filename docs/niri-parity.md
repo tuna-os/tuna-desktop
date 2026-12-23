@@ -47,7 +47,11 @@ niri's `border`, with its own gradients, and PaperWM's separate top and
 bottom selection radii have no setting yet
 ([#2027](https://github.com/tuna-os/tuna-desktop/issues/2027)).
 
-In the strip:
+In the strip, by default (each key but Super+Return and the wheel is
+rebound in `org.tuna.shell.strip.keybindings`, see
+[keymap.md](keymap.md#compositor-windows-and-session); actions niri and
+PaperWM have beyond these are not bindable yet,
+[#2002](https://github.com/tuna-os/tuna-desktop/issues/2002)):
 
 | Keys | Action |
 | --- | --- |
