@@ -36,7 +36,7 @@ use tuna_compositor::windows::{
     TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
-use tuna_shell_control::SwitcherAction;
+use tuna_shell_control::{SwitcherAction, WELCOME_NAMESPACE};
 use wayland_client::{
     protocol::{
         wl_buffer::WlBuffer,
@@ -3492,6 +3492,91 @@ fn overview_keyboard_moves_into_the_app_grid_and_back_to_search() {
     f.manager.reconcile(&mut f.comp.state);
     assert!(!f.manager.overview_focus_held());
     assert_eq!(f.manager.model().focused(), Some(f.id_a));
+}
+
+/// Escape as the welcome dialog's and the overview's clients see it.
+fn tap_escape(f: &mut Fixture, dialog: &mut ShellLayer, search: &mut ShellLayer) {
+    dialog.2.keys.clear();
+    search.2.keys.clear();
+    press(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+    for layer in [dialog, search] {
+        layer.2.synced = false;
+        layer.0.display().sync(&layer.1.handle(), ());
+        pump(&mut f.comp, &mut layer.1, &mut layer.2, |c| c.synced);
+    }
+}
+
+type ShellLayer = (
+    Connection,
+    EventQueue<Client>,
+    Client,
+    WlSurface,
+    ZwlrLayerSurfaceV1,
+);
+
+/// A login opens the overview, and GNOME's welcome dialog is modal over it
+/// (#2530): the dialog has the keyboard whichever of the two maps first, and
+/// closing it gives the keyboard to the search entry.
+#[test]
+fn the_welcome_dialog_holds_the_keyboard_over_the_startup_overview() {
+    for dialog_first in [true, false] {
+        let mut f = two_windows();
+        f.manager.set_overview_open(true);
+        let mut map = |namespace| {
+            let layer = shell_layer(&mut f.comp, namespace, KeyboardInteractivity::Exclusive);
+            f.manager.reconcile(&mut f.comp.state);
+            layer
+        };
+        let (mut dialog, mut search) = if dialog_first {
+            let dialog = map(WELCOME_NAMESPACE);
+            (dialog, map(OVERVIEW_NAMESPACE))
+        } else {
+            let search = map(OVERVIEW_NAMESPACE);
+            (map(WELCOME_NAMESPACE), search)
+        };
+        assert!(f.manager.overview_focus_held());
+        assert!(f.comp.state.welcome_dialog_open());
+        let escape = vec![(ESCAPE_KEYCODE, true), (ESCAPE_KEYCODE, false)];
+        tap_escape(&mut f, &mut dialog, &mut search);
+        assert_eq!(dialog.2.keys, escape, "dialog first: {dialog_first}");
+        assert!(search.2.keys.is_empty(), "Escape leaked to the overview");
+
+        // Skip: the dialog goes, the overview is still open.
+        dialog.4.destroy();
+        dialog.3.destroy();
+        dialog.2.synced = false;
+        dialog.0.display().sync(&dialog.1.handle(), ());
+        pump(&mut f.comp, &mut dialog.1, &mut dialog.2, |c| c.synced);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(!f.comp.state.welcome_dialog_open());
+        tap_escape(&mut f, &mut dialog, &mut search);
+        assert_eq!(search.2.keys, escape, "dialog first: {dialog_first}");
+    }
+}
+
+/// An exclusive surface mapped before the overview opened has the keyboard
+/// again once it closes, not the window behind it (#2530).
+#[test]
+fn an_exclusive_layer_gets_the_keyboard_back_when_the_overview_closes() {
+    let mut f = two_windows();
+    let mut dialog = shell_layer(
+        &mut f.comp,
+        "a-modal-dialog",
+        KeyboardInteractivity::Exclusive,
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    let mut search = shell_layer(&mut f.comp, OVERVIEW_NAMESPACE, KeyboardInteractivity::None);
+    f.manager.set_overview_open(true);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.overview_focus_held());
+    f.manager.set_overview_open(false);
+    f.manager.reconcile(&mut f.comp.state);
+    tap_escape(&mut f, &mut dialog, &mut search);
+    assert_eq!(
+        dialog.2.keys,
+        vec![(ESCAPE_KEYCODE, true), (ESCAPE_KEYCODE, false)]
+    );
 }
 
 #[test]
@@ -15566,6 +15651,255 @@ mod client_resize {
         sync_client(&mut f.comp, &conn, &mut queue, &mut client);
         f.manager.reconcile(&mut f.comp.state);
         assert_eq!(size(&f, id).0, 932);
+    }
+
+    /// Whether the last configure told the client it is maximized and
+    /// fullscreen.
+    fn told(client: &Client) -> (bool, bool) {
+        let states = client.configure_states.last().unwrap();
+        (has_state(states, 1), has_state(states, 2))
+    }
+
+    #[test]
+    fn strip_window_rule_opens_matching_windows_maximized() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        set_rules(
+            &mut f,
+            "[{'app-id': <'org.tuna.Big'>, 'default-column-width': <0.75>},
+              {'app-id': <'/^org.tuna.(Big|Plain)$/'>, 'open-maximized': <true>}]",
+        );
+        assert_eq!(size(&f, f.id_a).0, 616, "already open");
+        let (conn, mut queue, mut client, big) = open_app(&mut f, "gamma", "org.tuna.Big");
+        assert_eq!(f.manager.window_layout(big), Some(WindowLayout::Strip));
+        assert_eq!(size(&f, big), (1248, 736));
+        assert_eq!(client.configure_sizes.last(), Some(&(1248, 736)));
+        assert_eq!(told(&client), (true, false));
+        let (_conn_d, _queue_d, client_d, other) = open_app(&mut f, "delta", "org.tuna.Other");
+        assert_eq!(size(&f, other).0, 616, "no rule matches: the default");
+        assert_eq!(told(&client_d), (false, false));
+        let (_conn_e, _queue_e, _client_e, plain) = open_app(&mut f, "eps", "org.tuna.Plain");
+        assert_eq!(size(&f, plain).0, 1248);
+
+        // The client's own unmaximize gives the width under it.
+        client.toplevel.as_ref().unwrap().unset_maximized();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        assert_eq!(size(&f, big).0, 932, "the width its other rule sets");
+        assert_eq!(told(&client), (false, false));
+        assert!(f.manager.set_maximized(&mut f.comp.state, plain, false));
+        assert_eq!(size(&f, plain).0, 616, "the default width");
+    }
+
+    #[test]
+    fn strip_window_rule_opens_matching_windows_fullscreen() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        set_rules(
+            &mut f,
+            "[{'app-id': <'/^org.tuna.(Film|Both)$/'>, 'open-fullscreen': <true>,
+               'default-column-width': <0.75>},
+              {'app-id': <'org.tuna.Both'>, 'open-maximized': <true>}]",
+        );
+        let (_conn_d, _queue_d, client_d, other) = open_app(&mut f, "delta", "org.tuna.Other");
+        assert_eq!(size(&f, other).0, 616);
+        assert_eq!(told(&client_d), (false, false));
+        for (title, app_id, back) in [
+            ("gamma", "org.tuna.Film", 932),
+            ("eps", "org.tuna.Both", 1248),
+        ] {
+            let (conn, mut queue, mut client, id) = open_app(&mut f, title, app_id);
+            let layout = f.manager.window_layout(id);
+            assert_eq!(layout, Some(WindowLayout::StripFullscreen), "{title}");
+            assert_eq!(size(&f, id), (1280, 800), "{title}");
+            assert_eq!(client.configure_sizes.last(), Some(&(1280, 800)));
+            assert!(told(&client).1, "{title}");
+
+            client.toplevel.as_ref().unwrap().unset_fullscreen();
+            sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+            f.manager.reconcile(&mut f.comp.state);
+            sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+            let layout = f.manager.window_layout(id);
+            assert_eq!(layout, Some(WindowLayout::Strip), "{title}");
+            assert_eq!(size(&f, id), (back, 736), "{title}");
+            assert_eq!(told(&client), (back == 1248, false), "{title}");
+        }
+    }
+
+    /// A toplevel the compositor maps before its first commit; `name` then
+    /// sends what the client says about it, and it commits.
+    fn open_late(
+        f: &mut Fixture,
+        name: impl FnOnce(&XdgToplevel),
+    ) -> (Connection, EventQueue<Client>, Client) {
+        let (conn, mut queue, mut client) = connect(&mut f.comp);
+        let qh = queue.handle();
+        let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let base = client.xdg_base.as_ref().unwrap();
+        let xdg_surface = base.get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg_surface.get_toplevel(&qh, ());
+        client.xdg_surface = Some(xdg_surface);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+
+        name(&toplevel);
+        surface.commit();
+        client.surface = Some(surface);
+        client.toplevel = Some(toplevel);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        (conn, queue, client)
+    }
+
+    #[test]
+    fn strip_window_rule_opens_by_an_app_id_sent_before_the_first_commit() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        // Mapped without a title, a window is called "untitled": the last
+        // rule holds only until its real title arrives.
+        set_rules(
+            &mut f,
+            "[{'app-id': <'org.tuna.Big'>, 'open-maximized': <true>},
+              {'app-id': <'org.tuna.Film'>, 'open-fullscreen': <true>},
+              {'title': <'untitled'>, 'open-maximized': <true>, 'open-fullscreen': <true>}]",
+        );
+        let (conn, mut queue, mut client) = open_late(&mut f, |toplevel| {
+            toplevel.set_title("gamma".to_owned());
+            toplevel.set_app_id("org.tuna.Big".to_owned());
+        });
+        let big = id_of(&f, "gamma");
+        assert_eq!(size(&f, big), (1248, 736));
+        assert_eq!(told(&client), (true, false));
+        let (_conn_d, _queue_d, client_d) = open_late(&mut f, |toplevel| {
+            toplevel.set_title("delta".to_owned());
+            toplevel.set_app_id("org.tuna.Film".to_owned());
+        });
+        let film = id_of(&f, "delta");
+        assert_eq!(size(&f, film), (1280, 800));
+        assert!(told(&client_d).1);
+        assert!(f.manager.set_fullscreen(&mut f.comp.state, film, false));
+        assert_eq!(size(&f, film).0, 616, "not maximized under it");
+        let (_conn_e, _queue_e, client_e) =
+            open_late(&mut f, |toplevel| toplevel.set_title("eps".to_owned()));
+        assert_eq!(size(&f, id_of(&f, "eps")).0, 616);
+        assert_eq!(told(&client_e), (false, false));
+
+        // An open window that renames itself stays as it is.
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel.set_app_id("org.tuna.Film".to_owned());
+        client.surface.as_ref().unwrap().commit();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, big), (1248, 736));
+    }
+
+    /// What a client asks for before its first commit adds to its rules and
+    /// takes nothing from them: it has not been told of them yet.
+    #[test]
+    fn strip_window_rule_and_the_state_a_client_asks_for_as_it_opens() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        set_rules(
+            &mut f,
+            "[{'title': <'untitled'>, 'open-maximized': <true>},
+              {'title': <'gamma'>, 'open-maximized': <false>},
+              {'title': <'delta'>, 'open-maximized': <true>},
+              {'title': <'eps'>, 'open-fullscreen': <true>}]",
+        );
+        let _gamma = open_late(&mut f, |toplevel| {
+            toplevel.set_title("gamma".to_owned());
+            toplevel.set_maximized();
+        });
+        assert_eq!(size(&f, id_of(&f, "gamma")).0, 1248, "asked for it");
+        let _delta = open_late(&mut f, |toplevel| {
+            toplevel.set_title("delta".to_owned());
+            toplevel.unset_maximized();
+        });
+        assert_eq!(size(&f, id_of(&f, "delta")).0, 1248);
+        let _eps = open_late(&mut f, |toplevel| {
+            toplevel.set_title("eps".to_owned());
+            toplevel.set_maximized();
+        });
+        let eps = id_of(&f, "eps");
+        assert_eq!(size(&f, eps), (1280, 800));
+        assert!(f.manager.set_fullscreen(&mut f.comp.state, eps, false));
+        assert_eq!(size(&f, eps).0, 1248);
+    }
+
+    #[test]
+    fn strip_window_rule_open_states_leave_shared_columns_and_dialogs_alone() {
+        const ALL: &str = "[{'title': <'/./'>, 'open-maximized': <true>}]";
+        let mut f = layout_windows();
+        // Windows that opened outside scroll mode are not opening now.
+        set_rules(&mut f, ALL);
+        let (_conn_c, _queue_c, _client_c, floating) = open_app(&mut f, "gamma", "a");
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert_eq!(size(&f, floating).0, 616);
+        assert_eq!(f.manager.model().focused(), Some(floating));
+
+        // Into the focused window's column, which keeps its width.
+        f.manager
+            .set_open_window_position(OpenWindowPosition::Below);
+        let (_conn_d, _queue_d, _client_d, below) = open_app(&mut f, "delta", "a");
+        assert_eq!(size(&f, below).0, 616);
+        assert!(size(&f, below).1 < 736, "shares the column");
+        set_rules(&mut f, "[{'title': <'eps'>, 'open-fullscreen': <true>}]");
+        let (_conn_e, _queue_e, _client_e, film) = open_app(&mut f, "eps", "a");
+        assert_eq!(size(&f, film), (1280, 800));
+        assert!(f.manager.set_fullscreen(&mut f.comp.state, film, false));
+        assert_eq!(size(&f, film).0, 616);
+        f.manager
+            .set_open_window_position(OpenWindowPosition::Right);
+
+        // A window that names its parent before its first commit floats.
+        set_rules(
+            &mut f,
+            "[{'title': <'/./'>, 'open-maximized': <true>, 'open-fullscreen': <true>}]",
+        );
+        let (conn, mut queue, mut client, _) = open_app(&mut f, "parent", "a");
+        let qh = queue.handle();
+        let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let base = client.xdg_base.as_ref().unwrap();
+        let xdg_surface = base.get_xdg_surface(&surface, &qh, ());
+        let dialog = xdg_surface.get_toplevel(&qh, ());
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        dialog.set_title("dialog".to_owned());
+        dialog.set_parent(client.toplevel.as_ref());
+        surface.commit();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        let id = id_of(&f, "dialog");
+        assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Floating));
+        // Once its parent lets go it is a column like any other.
+        dialog.set_parent(None);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Strip));
+        assert_eq!(size(&f, id).0, 616);
+    }
+
+    #[test]
+    fn strip_window_rule_opens_on_another_workspace_without_taking_focus() {
+        let mut f = super::opening_on_mail();
+        set_rules(
+            &mut f,
+            "[{'app-id': <'app.mail'>, 'open-maximized': <true>, 'open-fullscreen': <true>}]",
+        );
+        let (active, focused) = (
+            f.manager.model().active_workspace(),
+            f.manager.model().focused(),
+        );
+        let (_conn, _queue, client, film) = open_app(&mut f, "gamma", "app.mail");
+        assert_ne!(workspace_of(&f, film), active);
+        assert_eq!(size(&f, film), (1280, 800));
+        assert!(told(&client).1);
+        assert_eq!(f.manager.model().active_workspace(), active);
+        assert_eq!(f.manager.model().focused(), focused);
+        assert!(f.manager.set_fullscreen(&mut f.comp.state, film, false));
+        assert_eq!(size(&f, film).0, 1248);
     }
 
     #[test]

@@ -75,6 +75,9 @@ WORKFLOWS = {
         "scripts/tuna-vm-perf", "scripts/tuna-corral-perf-pairs", "scripts/tuna-corral-benchmark-import",
         "scripts/tuna-corral-accounts-journey", "scripts/lib/goa_matrix_guest.py",
         "scripts/lib/corral_*.py", "scripts/lib/session_restore_evidence.py", "scripts/tests/test_corral_*.py", ".github/workflows/corral-visual-tools.yml",
+        # The journey's QEMU backend (#1632), its workflow, and the diagnosis whose helpers it uses.
+        "scripts/lib/corral_qemu_disk.go", "scripts/lib/vm_firstboot_diagnosis.py", "scripts/lib/vm_release.py",
+        ".github/workflows/session-restore-journey.yml",
     ],
 }
 

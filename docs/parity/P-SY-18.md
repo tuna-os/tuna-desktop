@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** A `wl_shm` buffer already released to its client has no other copy, so recovery reads it again and asks the client to draw: until its next commit such a surface can show a frame the client was still drawing, or stay blank if the client has destroyed the buffer. X11 windows, cursors, drag icons and non-reactive popups cannot be asked and wait for their next change. The proof injects a status on a healthy context, so no GL call fails in it. Real hardware reset injection (including amdgpu debugfs) and the no-reset performance measurement remain unproven; both are deferred follow-ups for #1639.
+**Owner:** A `wl_shm` buffer already released to its client has no other copy, so recovery reads it again and asks the client to draw: until its next commit such a surface can show a frame the client was still drawing, or stay blank if the client has destroyed the buffer. X11 windows, cursors, drag icons and non-reactive popups cannot be asked and wait for their next change. The proof injects a status on a healthy context, so no GL call fails in it. Real hardware reset injection (including amdgpu debugfs) and the no-reset performance measurement remain unproven; both are deferred follow-ups for #1639. The attended amdgpu run is #2295, with its [runbook](../hardware-qualification.md#gpu-reset-recovery-amdgpu).
 
 **Tests:**
 
