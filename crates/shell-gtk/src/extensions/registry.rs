@@ -144,10 +144,13 @@ impl Registry {
         self.settings.revoked.get(id).cloned().unwrap_or_default()
     }
 
+    /// Enabled by the user's settings, whether or not it is held back.
+    fn selected(&self, e: &Entry) -> bool {
+        e.enabled && !(self.settings.disable_user_extensions && e.installed.origin == Origin::User)
+    }
+
     fn wanted(&self, e: &Entry) -> bool {
-        e.enabled
-            && !(self.settings.disable_user_extensions && e.installed.origin == Origin::User)
-            && e.state.held().is_none()
+        self.selected(e) && e.state.held().is_none()
     }
 
     /// Apply a starting shell's crash recovery. Call before the first
@@ -421,25 +424,26 @@ impl Registry {
         &self.settings.revoked
     }
 
-    /// The extensions that should run, for the extension broker: enabled,
-    /// and not held back after a shell crash.
-    pub fn wanted_entries(&self) -> impl Iterator<Item = (&String, &Entry)> {
-        self.entries.iter().filter(|(_, e)| self.wanted(e))
+    /// The extensions the extension broker has: enabled, and not held back
+    /// after a shell crash. A failed one stays listed, because the broker
+    /// keeps it off and would start one that is added again.
+    pub fn brokered_entries(&self) -> impl Iterator<Item = (&String, &Entry)> {
+        self.entries
+            .iter()
+            .filter(|(_, e)| self.selected(e) && !matches!(e.state, State::Quarantined(_)))
     }
 
-    /// Take each wanted extension's state from the extension broker, which
-    /// restarts them itself. `unavailable` says why none can run any more.
-    pub fn follow_broker(
-        &mut self,
-        running: impl Fn(&str) -> bool,
-        unavailable: Option<&str>,
-    ) -> Vec<Action> {
-        let wanted: Vec<String> = self.wanted_entries().map(|(id, _)| id.clone()).collect();
-        for id in wanted {
-            let state = match unavailable {
-                Some(why) => State::Failed(why.to_owned()),
-                None if running(&id) => State::Running,
-                None if self.entries[&id].state == State::Running => State::Restarting,
+    /// Take each extension's state from the extension broker, which
+    /// restarts them itself. `reported` is `None` for one that is neither
+    /// running nor failed.
+    pub fn follow_broker(&mut self, reported: impl Fn(&str) -> Option<State>) -> Vec<Action> {
+        let ids: Vec<String> = self.brokered_entries().map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            let state = match reported(&id) {
+                Some(state) => state,
+                None if matches!(self.entries[&id].state, State::Running | State::Failed(_)) => {
+                    State::Restarting
+                }
                 None => continue,
             };
             self.set_state(&id, state);
@@ -550,21 +554,26 @@ mod tests {
         let mut r = Registry::default();
         r.reconcile(ts(), enabled(&[id]));
         assert_eq!(r.entry(id).unwrap().state, State::Starting);
-        assert!(r.follow_broker(|_| false, None).is_empty());
+        assert!(r.follow_broker(|_| None).is_empty());
         assert_eq!(r.entry(id).unwrap().state, State::Starting);
-        let rules = r.follow_broker(|_| true, None);
+        let running = |_: &str| Some(State::Running);
+        let rules = r.follow_broker(running);
         assert!(matches!(&rules[..], [Action::TrayRules(rules)] if rules.len() == 1));
         assert_eq!(r.entry(id).unwrap().state, State::Running);
         // Grace, then a broker that is gone for good.
-        let rules = r.follow_broker(|_| false, None);
+        let rules = r.follow_broker(|_| None);
         assert_eq!(rules, [Action::TrayRules(Vec::new())]);
         assert_eq!(r.entry(id).unwrap().state, State::Restarting);
-        r.follow_broker(|_| false, Some("is unavailable"));
+        r.follow_broker(|_| Some(State::Failed("is unavailable".into())));
         assert_eq!(r.entry(id).unwrap().state.held(), Some("is unavailable"));
+        // Failed, it is still the broker's, which may start it again.
+        assert_eq!(r.brokered_entries().count(), 1);
+        r.follow_broker(|_| None);
+        assert_eq!(r.entry(id).unwrap().state, State::Restarting);
         // A disabled extension is not the broker's.
         let mut r = Registry::default();
         r.reconcile(ts(), enabled(&[]));
-        r.follow_broker(|_| true, None);
+        r.follow_broker(running);
         assert_eq!(r.entry(id).unwrap().state, State::Off);
     }
 

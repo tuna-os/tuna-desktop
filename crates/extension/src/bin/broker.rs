@@ -527,6 +527,25 @@ impl Broker {
         }
     }
 
+    /// Restart one extension because the user asked: at once and with a
+    /// fresh budget, whether it runs, waits to restart or was turned off.
+    /// Before the first [`FromShell::SetRevoked`] it stays down, and is
+    /// launched with the others.
+    fn restart_extension(&mut self, id: &str) {
+        let Some(index) = self.extensions.iter().position(|e| e.manifest.id == id) else {
+            eprintln!("tuna-extension-broker: {id}: cannot restart an unknown extension");
+            return;
+        };
+        let extension = &mut self.extensions[index];
+        extension.budget.reset();
+        extension.disabled = false;
+        extension.restart_at = None;
+        self.stop_extension(index);
+        if self.revoked.is_some() {
+            self.launch_or_fail(index);
+        }
+    }
+
     /// Launch the extension on the shell's request. The first snapshot,
     /// if still due, waits for it to start.
     fn launch_or_fail(&mut self, index: usize) {
@@ -535,7 +554,7 @@ impl Broker {
                 self.startup_deadline = Instant::now() + INITIAL_SNAPSHOT_TIMEOUT;
             }
             Ok(()) => {}
-            Err(error) => self.fail_extension(index, error, Instant::now()),
+            Err(error) => self.fail_extension(index, could_not_start(&error), Instant::now()),
         }
     }
 
@@ -567,7 +586,9 @@ impl Broker {
         self.publish(&unavailable);
     }
 
-    fn fail_extension(&mut self, index: usize, reason: impl std::fmt::Display, now: Instant) {
+    /// Count a failure: restart after the backoff, or turn the extension
+    /// off and tell the shell why.
+    fn fail_extension(&mut self, index: usize, reason: Fault, now: Instant) {
         let id = self.extensions[index].manifest.id.clone();
         self.stop_extension(index);
         match self.extensions[index].budget.failed(now) {
@@ -582,6 +603,8 @@ impl Broker {
                 self.extensions[index].disabled = true;
                 self.extensions[index].restart_at = None;
                 eprintln!("tuna-extension-broker: {id}: unavailable for this session: {reason}");
+                let failed = self.hub.mark_failed(&id, reason.to_string());
+                self.publish(&failed);
             }
         }
     }
@@ -758,7 +781,7 @@ impl Broker {
                 .is_some_and(|at| now >= at)
             {
                 if let Err(error) = self.launch_extension(index) {
-                    self.fail_extension(index, error, now);
+                    self.fail_extension(index, could_not_start(&error), now);
                 }
             }
         }
@@ -799,7 +822,8 @@ impl Broker {
                 .iter()
                 .try_for_each(|event| running.writer.queue(event));
             if let Err(error) = queued {
-                self.fail_extension(index, format!("status write failed: {error}"), now);
+                let fault = Fault::Exited(format!("status write failed: {error}"));
+                self.fail_extension(index, fault, now);
             }
         }
     }
@@ -812,7 +836,7 @@ impl Broker {
 
             if let Some(running) = self.extensions[index].running.as_mut() {
                 if !running.welcomed && now >= running.hello_deadline {
-                    failure = Some(Fault::HelloTimeout.to_string());
+                    failure = Some(Fault::HelloTimeout);
                 }
                 if failure.is_none() && now >= running.next_ping && running.welcomed {
                     match self
@@ -822,12 +846,13 @@ impl Broker {
                     {
                         Some(ping) => {
                             if let Err(error) = running.writer.queue(&ping) {
-                                failure = Some(format!("heartbeat write failed: {error}"));
+                                failure =
+                                    Some(Fault::Exited(format!("heartbeat write failed: {error}")));
                             } else {
                                 running.next_ping = now + HEARTBEAT;
                             }
                         }
-                        None => failure = Some(Fault::MissedHeartbeat.to_string()),
+                        None => failure = Some(Fault::MissedHeartbeat),
                     }
                 }
 
@@ -885,7 +910,7 @@ impl Broker {
                                     // no answer is ever due (ADR 0014).
                                     Ok(Outcome::Nothing | Outcome::SearchResults(_)) => {}
                                     Err(error) => {
-                                        failure = Some(error.to_string());
+                                        failure = Some(error);
                                         break;
                                     }
                                 }
@@ -893,12 +918,11 @@ impl Broker {
                             }
                             Ok(None) => break,
                             Err(FrameError::Closed) => {
-                                failure =
-                                    Some(Fault::Exited("connection closed".into()).to_string());
+                                failure = Some(Fault::Exited("connection closed".into()));
                                 break;
                             }
                             Err(FrameError::TooLarge(size)) => {
-                                failure = Some(Fault::FrameTooLarge.to_string());
+                                failure = Some(Fault::FrameTooLarge);
                                 eprintln!(
                                     "tuna-extension-broker: {} sent oversized frame ({size} bytes)",
                                     self.extensions[index].manifest.id
@@ -906,7 +930,7 @@ impl Broker {
                                 break;
                             }
                             Err(FrameError::Io(error)) => {
-                                failure = Some(error.to_string());
+                                failure = Some(Fault::Exited(error.to_string()));
                                 break;
                             }
                         }
@@ -919,7 +943,7 @@ impl Broker {
                     ExtensionOutput::Send(event) => {
                         if let Some(running) = self.extensions[index].running.as_mut() {
                             if let Err(error) = running.writer.queue(&event) {
-                                failure = Some(format!("extension write failed: {error}"));
+                                failure = Some(Fault::Exited(format!("write failed: {error}")));
                             }
                         }
                     }
@@ -930,7 +954,7 @@ impl Broker {
             if failure.is_none() {
                 if let Some(running) = self.extensions[index].running.as_mut() {
                     if let Err(error) = running.writer.flush(&mut running.socket) {
-                        failure = Some(format!("extension write failed: {error}"));
+                        failure = Some(Fault::Exited(format!("write failed: {error}")));
                     }
                 }
             }
@@ -945,11 +969,12 @@ impl Broker {
                 match wait_result {
                     Some(Ok(Some(status))) => self.fail_extension(
                         index,
-                        format!("process exited with {status}"),
+                        Fault::Exited(status.to_string()),
                         Instant::now(),
                     ),
                     Some(Err(error)) => {
-                        self.fail_extension(index, format!("wait failed: {error}"), Instant::now())
+                        let fault = Fault::Exited(format!("wait failed: {error}"));
+                        self.fail_extension(index, fault, Instant::now())
                     }
                     _ => {}
                 }
@@ -980,6 +1005,8 @@ impl Broker {
                         self.set_revoked(revoked);
                     } else if let FromShell::SetExtensions { manifests } = request {
                         self.set_extensions(manifests);
+                    } else if let FromShell::Restart { extension } = request {
+                        self.restart_extension(&extension);
                     } else if let Some((id, event)) = self.hub.route(&request) {
                         if let Some(index) = self
                             .extensions
@@ -993,7 +1020,7 @@ impl Broker {
                             if let Some(Err(error)) = result {
                                 self.fail_extension(
                                     index,
-                                    format!("shell event write failed: {error}"),
+                                    Fault::Exited(format!("shell event write failed: {error}")),
                                     Instant::now(),
                                 );
                             }
@@ -1016,6 +1043,10 @@ impl Broker {
             }
         }
     }
+}
+
+fn could_not_start(error: &io::Error) -> Fault {
+    Fault::Exited(format!("could not start: {error}"))
 }
 
 /// `id`'s revoked set; an empty one is the same as no entry.
@@ -1312,7 +1343,7 @@ mod tests {
         expect_call(2, second);
 
         let now = Instant::now();
-        broker.fail_extension(0, "crashed", now);
+        broker.fail_extension(0, Fault::Exited("crashed".into()), now);
         broker.restart_due(now + Duration::from_secs(5));
         expect_call(3, child_pid(&broker));
 
@@ -1332,6 +1363,26 @@ mod tests {
         assert_eq!(child_pid(&broker), pid);
         assert!(broker.extensions[0].restart_at.is_none());
         assert!(!broker.extensions[0].disabled);
+        broker.stop_extension(0);
+    }
+
+    #[test]
+    fn a_manual_restart_waits_for_the_revocations() {
+        let (mut broker, _peer) = placing_broker(Path::new("/nonexistent"));
+        let id = broker.extensions[0].manifest.id.clone();
+        broker.restart_extension(&id);
+        assert!(broker.extensions[0].running.is_none());
+        assert!(broker.extensions[0].restart_at.is_none());
+
+        broker.set_revoked(BTreeMap::new());
+        let first = child_pid(&broker);
+        // One already waiting out its backoff starts at once.
+        let fault = Fault::Exited("crashed".into());
+        broker.fail_extension(0, fault, Instant::now());
+        assert!(broker.extensions[0].restart_at.is_some());
+        broker.restart_extension(&id);
+        assert_ne!(child_pid(&broker), first);
+        assert!(broker.extensions[0].restart_at.is_none());
         broker.stop_extension(0);
     }
 
@@ -1356,7 +1407,7 @@ mod tests {
 
         // A pending restart stays pending, and will use the new manifest.
         let now = Instant::now();
-        broker.fail_extension(0, "crashed", now);
+        broker.fail_extension(0, Fault::Exited("crashed".into()), now);
         let restart_at = broker.extensions[0].restart_at;
         assert!(restart_at.is_some());
         write("Two");
@@ -1366,7 +1417,7 @@ mod tests {
         assert!(broker.extensions[0].running.is_none());
 
         while !broker.extensions[0].disabled {
-            broker.fail_extension(0, "crashed", now);
+            broker.fail_extension(0, Fault::Exited("crashed".into()), now);
         }
         write("Three");
         broker.set_extensions(vec![path.clone()]);
@@ -1390,7 +1441,7 @@ mod tests {
         // Enabled again, it starts afresh.
         broker.set_extensions(vec![path.clone()]);
         assert!(broker.extensions[0].running.is_some());
-        broker.fail_extension(0, "crashed", now);
+        broker.fail_extension(0, Fault::Exited("crashed".into()), now);
         assert!(!broker.extensions[0].disabled);
     }
 
