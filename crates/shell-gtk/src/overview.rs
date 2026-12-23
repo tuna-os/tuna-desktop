@@ -758,6 +758,7 @@ fn dock_actions(
     button: &gtk::Button,
     dock: &Rc<crate::dock::Dock>,
     actions: &Rc<dyn OverviewActions>,
+    previews: &Rc<crate::dock_previews::DockPreviews>,
     entry: Option<Rc<RefCell<AppEntry>>>,
     window: Option<u64>,
 ) {
@@ -767,6 +768,7 @@ fn dock_actions(
     click.set_propagation_phase(gtk::PropagationPhase::Capture);
     {
         let (dock, actions, entry) = (dock.clone(), actions.clone(), entry.clone());
+        let previews = previews.clone();
         let tile = button.downgrade();
         click.connect_released(move |gesture, _, x, y| {
             let prefs = dock.prefs();
@@ -777,9 +779,8 @@ fn dock_actions(
             if !tile.contains(x, y) {
                 return;
             }
-            let shift = gesture
-                .current_event_state()
-                .contains(gtk::gdk::ModifierType::SHIFT_MASK);
+            let state = gesture.current_event_state();
+            let shift = state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
             let action = match (gesture.current_button(), shift) {
                 (gtk::gdk::BUTTON_PRIMARY, false) => prefs.click_action,
                 (gtk::gdk::BUTTON_PRIMARY, true) => prefs.shift_click_action,
@@ -788,8 +789,16 @@ fn dock_actions(
                 _ => return,
             };
             let windows = item_windows(actions.as_ref(), entry.as_ref(), window);
-            let plan =
-                crate::dock::plan_click(action, &windows, dock.focused(actions.focused_window()));
+            let how = crate::dock::Click {
+                plain: gesture.current_button() == gtk::gdk::BUTTON_PRIMARY
+                    && !state.intersects(
+                        gtk::gdk::ModifierType::SHIFT_MASK | gtk::gdk::ModifierType::CONTROL_MASK,
+                    ),
+                overview: dock.in_overview(),
+                urgent: previews.urgent(&windows),
+            };
+            let focused = dock.focused(actions.focused_window());
+            let plan = crate::dock::plan_click(action, &windows, focused, how);
             crate::dock::trace(format_args!(
                 "click {action:?} windows={windows:?} -> {plan:?}"
             ));
@@ -816,6 +825,19 @@ fn dock_actions(
                 }
                 Plan::Close(ids) => ids.into_iter().for_each(|id| actions.close_window(id)),
                 Plan::Overview => actions.open_overview(),
+                Plan::Previews => {
+                    let key = match (&entry, window) {
+                        (Some(entry), _) => format!("app:{}", entry.borrow().app_id),
+                        (None, window) => format!("window:{}", window.unwrap_or_default()),
+                    };
+                    let (actions, entry) = (actions.clone(), entry.clone());
+                    previews.toggle(
+                        &dock,
+                        &tile,
+                        key,
+                        Rc::new(move || item_windows(actions.as_ref(), entry.as_ref(), window)),
+                    );
+                }
             }
             gesture.set_state(gtk::EventSequenceState::Claimed);
         });
@@ -921,6 +943,8 @@ pub struct OverviewUi {
     /// `org.gnome.desktop.search-providers`, kept so its `changed`
     /// reloads the providers.
     _provider_settings: Option<gio::Settings>,
+    /// Extensions' results, once their host exists.
+    extension_search: RefCell<Option<Rc<crate::extension_search::ExtensionSearch>>>,
     /// Cancels the in-flight provider search on the next keystroke.
     search_cancel: RefCell<Option<gio::Cancellable>>,
     /// Whether the compositor was last told search is active.
@@ -946,6 +970,8 @@ pub struct OverviewUi {
     dash_labels: Rc<crate::dash_motion::Labels>,
     /// Dash to Dock: the dash kept on screen outside the overview.
     dock: Rc<crate::dock::Dock>,
+    /// The docks' window-preview menu.
+    dock_previews: Rc<crate::dock_previews::DockPreviews>,
     /// Show Apps' icon, sized with the dock's icons.
     show_apps_image: Option<gtk::Image>,
     /// The dash's dim while a window preview is dragged (wire 0.67).
@@ -1251,6 +1277,7 @@ impl OverviewUi {
             provider_box,
             remotes,
             _provider_settings: provider_settings,
+            extension_search: RefCell::new(None),
             search_cancel: RefCell::new(None),
             search_active: std::cell::Cell::new(false),
             public_diagnostic: RefCell::new(crate::public_search_diagnostic::Capture::new()),
@@ -1265,6 +1292,7 @@ impl OverviewUi {
             show_apps: None,
             dash_labels: Rc::default(),
             dock,
+            dock_previews: crate::dock_previews::DockPreviews::new(actions.clone()),
             show_apps_image: None,
             dash_drag_fade: Rc::default(),
             dash_icons: Vec::new(),
@@ -1935,6 +1963,31 @@ impl OverviewUi {
         }
     }
 
+    /// List the results of `host`'s extensions beside the providers'.
+    pub fn attach_extension_search(&self, host: Rc<crate::extensions::Host>) {
+        let actions = self.actions.clone();
+        *self.extension_search.borrow_mut() = Some(crate::extension_search::ExtensionSearch::new(
+            host,
+            self.provider_box.clone(),
+            self.selection.clone(),
+            Rc::new(move || actions.close_overview()),
+        ));
+    }
+
+    /// Tell the extensions the query addresses; `""` ends their search.
+    /// GNOME's `disable-external` turns them off with every other
+    /// provider.
+    fn search_extensions(&self, query: &str) {
+        let off = self
+            ._provider_settings
+            .as_ref()
+            .is_some_and(|s| s.boolean("disable-external"));
+        let search = self.extension_search.borrow().clone();
+        if let Some(search) = search {
+            search.query(if off { "" } else { query });
+        }
+    }
+
     /// Ask every provider, in order; each fills its own section when it
     /// answers. A newer query cancels this one.
     fn search_providers(&self, query: &str) {
@@ -1945,6 +1998,8 @@ impl OverviewUi {
             self.provider_box.remove(&child);
         }
         *self.first_remote_hit.borrow_mut() = None;
+        // First: the query names the extension it is for.
+        self.search_extensions(query);
         let terms = providers::terms(query);
         if terms.is_empty() {
             self.provider_box.set_visible(false);
@@ -2464,7 +2519,14 @@ impl OverviewUi {
         if let Some(entry) = &entry {
             dash_drag_source(&button, &image, entry.borrow().app_id.clone(), &me.dash_dnd);
         }
-        dock_actions(&button, &me.dock, &me.actions, entry.clone(), window);
+        dock_actions(
+            &button,
+            &me.dock,
+            &me.actions,
+            &me.dock_previews,
+            entry.clone(),
+            window,
+        );
         DashSlot {
             item,
             button,
@@ -2621,12 +2683,17 @@ impl OverviewUi {
         }
     }
 
-    /// The pressure threshold the docks ask of the compositor.
+    /// The docks' window-preview menu.
+    pub fn dock_previews(&self) -> Rc<crate::dock_previews::DockPreviews> {
+        self.dock_previews.clone()
+    }
+
     /// Run `f` whenever the dock's preferences change.
     pub fn watch_dock_prefs(&self, f: Rc<dyn Fn()>) {
         self.dock.watch_prefs(f);
     }
 
+    /// The pressure threshold the docks ask of the compositor.
     pub fn dock_pressure_threshold(&self) -> u32 {
         crate::dock::pressure_threshold(self.dock.prefs())
     }
@@ -2764,7 +2831,14 @@ impl OverviewUi {
                     } else {
                         None
                     };
-                    dock_actions(&button, &mirror.dock, &self.actions, entry.clone(), window);
+                    dock_actions(
+                        &button,
+                        &mirror.dock,
+                        &self.actions,
+                        &self.dock_previews,
+                        entry.clone(),
+                        window,
+                    );
                     // GNOME's activation for whatever the actions leave.
                     let actions = self.actions.clone();
                     button.connect_clicked(move |_| {
@@ -3651,6 +3725,7 @@ impl OverviewUi {
             if let Some(search) = me.search_cancel.borrow_mut().take() {
                 search.cancel();
             }
+            me.search_extensions("");
             for list in [&me.results, &me.provider_box] {
                 while let Some(child) = list.first_child() {
                     list.remove(&child);
@@ -3966,30 +4041,11 @@ fn fill_section(
     section.append(&provider);
     let rows = gtk::Box::new(gtk::Orientation::Vertical, 4);
     for meta in metas {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let icon = match &meta.icon {
             Some(icon) => gtk::Image::from_gicon(icon),
             None => gtk::Image::from_icon_name("text-x-generic"),
         };
-        icon.set_pixel_size(32);
-        row.append(&icon);
-        let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let title = gtk::Label::new(Some(&meta.name));
-        title.set_halign(gtk::Align::Start);
-        title.add_css_class("provider-result-name");
-        text.append(&title);
-        if let Some(desc) = &meta.description {
-            let d = gtk::Label::new(Some(desc));
-            d.set_halign(gtk::Align::Start);
-            d.add_css_class("caption");
-            d.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-            d.set_max_width_chars(48);
-            text.append(&d);
-        }
-        row.append(&text);
-        let button = gtk::Button::builder().child(&row).build();
-        button.add_css_class("provider-result");
-        button.update_property(&[gtk::accessible::Property::Label(&meta.name)]);
+        let button = result_row(&icon, &meta.name, meta.description.as_deref());
         let (remote, terms, actions, id) = (
             remote.clone(),
             terms.to_vec(),
@@ -4003,6 +4059,31 @@ fn fill_section(
         rows.append(&button);
     }
     section.append(&rows);
+}
+
+/// One result: its icon, its name, and a line about it.
+pub fn result_row(icon: &gtk::Image, name: &str, description: Option<&str>) -> gtk::Button {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    icon.set_pixel_size(32);
+    row.append(icon);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let title = gtk::Label::new(Some(name));
+    title.set_halign(gtk::Align::Start);
+    title.add_css_class("provider-result-name");
+    text.append(&title);
+    if let Some(description) = description {
+        let d = gtk::Label::new(Some(description));
+        d.set_halign(gtk::Align::Start);
+        d.add_css_class("caption");
+        d.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        d.set_max_width_chars(48);
+        text.append(&d);
+    }
+    row.append(&text);
+    let button = gtk::Button::builder().child(&row).build();
+    button.add_css_class("provider-result");
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+    button
 }
 
 struct GridReflow {

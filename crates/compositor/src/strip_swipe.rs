@@ -10,6 +10,10 @@
 //! settles on the column edge nearest that projection, and focus moves
 //! to the furthest column wholly visible there in the swipe's direction.
 //!
+//! `org.tuna.shell.strip strip-swipe-sensitivity` and
+//! `strip-swipe-friction` scale the travel and the deceleration
+//! ([`SwipeTuning`], #2028).
+//!
 //! Offsets here are the strip's own (`WindowManager::strip_offset`):
 //! column `i` starts `start` pixels into the strip and is drawn at
 //! `gap + start - offset` in the work area. niri's view position is this
@@ -68,9 +72,34 @@ impl SwipeTracker {
         self.history.iter().map(|(delta, _)| delta).sum::<f64>() / seconds
     }
 
+    /// How far the gesture carries on while decelerating.
+    fn coast(&self) -> f64 {
+        -self.velocity() / (1000.0 * DECELERATION_TOUCHPAD.ln())
+    }
+
     /// Where the gesture comes to rest after decelerating.
     pub fn projected_end_pos(&self) -> f64 {
-        self.pos - self.velocity() / (1000.0 * DECELERATION_TOUCHPAD.ln())
+        self.pos + self.coast()
+    }
+}
+
+/// `org.tuna.shell.strip strip-swipe-sensitivity` and
+/// `strip-swipe-friction` (#2028), multipliers of niri's gesture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SwipeTuning {
+    /// Multiplies how far the view moves for the same finger travel.
+    pub sensitivity: f64,
+    /// Divides how far the view coasts once the fingers lift.
+    pub friction: f64,
+}
+
+impl Default for SwipeTuning {
+    /// niri's gesture.
+    fn default() -> Self {
+        Self {
+            sensitivity: 1.0,
+            friction: 1.0,
+        }
     }
 }
 
@@ -82,12 +111,14 @@ pub struct StripGesture {
     base: f64,
     /// Pixels per touchpad unit.
     norm: f64,
+    /// Divides the coast after the release.
+    friction: f64,
 }
 
 impl StripGesture {
     /// Fingers committed at drawn offset `offset` over a work area
-    /// `work_w` wide.
-    pub fn new(offset: f64, work_w: i32, time: u32) -> Self {
+    /// `work_w` wide. `tuning` holds until the release.
+    pub fn new(offset: f64, work_w: i32, time: u32, tuning: SwipeTuning) -> Self {
         let mut tracker = SwipeTracker::default();
         // GNOME and niri seed nothing; a zero sample at the begin keeps
         // the first update's velocity finite.
@@ -95,7 +126,9 @@ impl StripGesture {
         Self {
             tracker,
             base: offset,
-            norm: f64::from(work_w.max(1)) / VIEW_GESTURE_WORKING_AREA_MOVEMENT,
+            norm: f64::from(work_w.max(1)) / VIEW_GESTURE_WORKING_AREA_MOVEMENT
+                * tuning.sensitivity,
+            friction: tuning.friction,
         }
     }
 
@@ -122,15 +155,17 @@ impl StripGesture {
         // Idle time between the last event and the release counts.
         self.tracker.push(0.0, time);
         let current = self.offset(max);
-        let projected = self.base + self.tracker.projected_end_pos() * self.norm;
+        let rest = self.tracker.pos() + self.tracker.coast() / self.friction;
+        let projected = self.base + rest * self.norm;
         (current, projected, self.tracker.velocity() * self.norm)
     }
 }
 
 /// Where a released swipe settles: the strip offset and the column to
 /// focus (niri `view_offset_gesture_end` with `center-focused-column
-/// "never"`). `columns` are each column's `(start, width)` in strip
-/// pixels; `max` is the farthest offset.
+/// "never"`; `edge` focuses the column it aligned). `columns` are each
+/// column's `(start, width)` in strip pixels; `max` is the farthest
+/// offset.
 pub fn snap(
     columns: &[(f64, f64)],
     gap: f64,
@@ -147,7 +182,8 @@ pub fn snap(
     let mut snaps = vec![(0.0, 0, false), (max, last, false)];
     for (index, (start, width)) in columns.iter().enumerate() {
         let center = match centering {
-            crate::windows::CenterFocusedColumn::Never => false,
+            crate::windows::CenterFocusedColumn::Never
+            | crate::windows::CenterFocusedColumn::Edge => false,
             crate::windows::CenterFocusedColumn::Always => true,
             crate::windows::CenterFocusedColumn::OnOverflow => width + 2.0 * gap > view_w,
         };
@@ -171,7 +207,17 @@ pub fn snap(
             .total_cmp(&(b.0 - projected).abs())
             .then_with(|| b.2.cmp(&a.2))
     })?;
-    if !centered_snap {
+    if centering == crate::windows::CenterFocusedColumn::Edge {
+        // Focus the column whose edge this is, or following the focus would
+        // move the view again; columns sharing it go by the swipe.
+        let sharing = snaps.iter().filter(|snap| snap.0 == target);
+        let toward = if projected >= current {
+            sharing.map(|snap| snap.1).max()
+        } else {
+            sharing.map(|snap| snap.1).min()
+        };
+        column = toward.unwrap_or(column);
+    } else if !centered_snap {
         // Focus the furthest column wholly shown, toward the swipe.
         if projected >= current {
             for (index, (start, width)) in columns.iter().enumerate().skip(column + 1) {
@@ -206,17 +252,76 @@ mod tests {
     #[test]
     fn the_view_follows_the_fingers_at_niris_rate() {
         // 1200 units move the view one work-area width.
-        let mut gesture = StripGesture::new(0.0, 1280, 1000);
+        let mut gesture = StripGesture::new(0.0, 1280, 1000, SwipeTuning::default());
         assert_eq!(gesture.update(300.0, 1010, 10_000.0), 320.0);
         assert_eq!(gesture.update(-150.0, 1020, 10_000.0), 160.0);
         // Begins where the view is drawn.
-        let mut gesture = StripGesture::new(400.0, 1200, 0);
+        let mut gesture = StripGesture::new(400.0, 1200, 0, SwipeTuning::default());
         assert_eq!(gesture.update(-100.0, 10, 10_000.0), 300.0);
     }
 
     #[test]
+    fn sensitivity_scales_held_travel_and_the_release() {
+        let release = |sensitivity| {
+            let tuning = SwipeTuning {
+                sensitivity,
+                ..Default::default()
+            };
+            let mut gesture = StripGesture::new(0.0, 1280, 0, tuning);
+            let held = gesture.update(120.0, 40, 10_000.0);
+            (held, gesture.release(40, 10_000.0))
+        };
+        let (held, (current, projected, velocity)) = release(1.0);
+        assert_eq!((held, current), (128.0, 128.0));
+        assert_eq!(
+            release(2.0),
+            (256.0, (256.0, 2.0 * projected, 2.0 * velocity))
+        );
+    }
+
+    #[test]
+    fn friction_shortens_only_the_coast() {
+        let release = |friction| {
+            let tuning = SwipeTuning {
+                friction,
+                ..Default::default()
+            };
+            let mut gesture = StripGesture::new(0.0, 1280, 0, tuning);
+            assert_eq!(gesture.update(120.0, 40, 10_000.0), 128.0);
+            gesture.release(40, 10_000.0)
+        };
+        let (current, projected, velocity) = release(1.0);
+        let (stiff_current, stiff_projected, stiff_velocity) = release(2.0);
+        assert_eq!((stiff_current, stiff_velocity), (current, velocity));
+        let (coast, stiff_coast) = (projected - current, stiff_projected - current);
+        assert!(coast > 0.0);
+        assert!((stiff_coast - coast / 2.0).abs() < 1e-9, "{stiff_coast}");
+    }
+
+    #[test]
+    fn default_tuning_is_niris_gesture() {
+        let mut gesture = StripGesture::new(40.0, 1366, 0, SwipeTuning::default());
+        let mut tracker = SwipeTracker::default();
+        tracker.push(0.0, 0);
+        for (delta, time) in [(33.3, 7), (51.7, 19), (12.1, 31)] {
+            gesture.update(delta, time, 10_000.0);
+            tracker.push(delta, time);
+        }
+        tracker.push(0.0, 35);
+        let norm = 1366.0 / VIEW_GESTURE_WORKING_AREA_MOVEMENT;
+        assert_eq!(
+            gesture.release(35, 10_000.0),
+            (
+                40.0 + tracker.pos() * norm,
+                40.0 + tracker.projected_end_pos() * norm,
+                tracker.velocity() * norm
+            )
+        );
+    }
+
+    #[test]
     fn travel_past_an_end_is_dropped_so_turning_back_moves_at_once() {
-        let mut gesture = StripGesture::new(600.0, 1200, 0);
+        let mut gesture = StripGesture::new(600.0, 1200, 0, SwipeTuning::default());
         assert_eq!(gesture.update(500.0, 10, MAX), MAX);
         // Back 10 units: 10px from the end, not from 1100.
         assert_eq!(gesture.update(-10.0, 20, MAX), MAX - 10.0);
@@ -415,6 +520,38 @@ mod tests {
     }
 
     #[test]
+    fn edge_snap_focuses_the_column_it_aligned() {
+        use crate::windows::CenterFocusedColumn::{Edge, Never};
+
+        // Ten 100px columns, about six of them in view: `Never` walks on
+        // to the furthest whole column, which is at neither edge.
+        let columns: Vec<(f64, f64)> = (0..10).map(|i| (f64::from(i) * 116.0, 100.0)).collect();
+        let settle =
+            |current, projected, mode| snap(&columns, GAP, 800.0, 376.0, current, projected, mode);
+        // Column 2's left edge, swiping right.
+        assert_eq!(settle(200.0, 230.0, Edge), Some((232.0, 2)));
+        assert_eq!(settle(200.0, 230.0, Never), Some((232.0, 7)));
+        // Column 8's right edge (928 + 132 - 800), swiping left.
+        assert_eq!(settle(300.0, 262.0, Edge), Some((260.0, 8)));
+        assert_eq!(settle(300.0, 262.0, Never), Some((260.0, 3)));
+        // The strip's ends belong to the first and last columns.
+        assert_eq!(settle(50.0, 0.0, Edge), Some((0.0, 0)));
+        assert_eq!(settle(300.0, 400.0, Edge), Some((376.0, 9)));
+
+        // Both ends of a strip that fits are the same view: the swipe's
+        // direction picks between them.
+        let fits = [(0.0, 400.0), (416.0, 400.0)];
+        assert_eq!(
+            snap(&fits, GAP, VIEW, 0.0, 0.0, 300.0, Edge),
+            Some((0.0, 1))
+        );
+        assert_eq!(
+            snap(&fits, GAP, VIEW, 0.0, 0.0, -300.0, Edge),
+            Some((0.0, 0))
+        );
+    }
+
+    #[test]
     fn centered_snap_at_strip_start_keeps_its_column() {
         use crate::windows::CenterFocusedColumn::Always;
 
@@ -471,7 +608,7 @@ mod tests {
     fn a_flick_carries_past_where_the_fingers_lifted() {
         // 120 units in 40 ms from offset 0 on a 1280px area: the view is
         // at 128 but the projection lands past the end.
-        let mut gesture = StripGesture::new(0.0, 1280, 0);
+        let mut gesture = StripGesture::new(0.0, 1280, 0, SwipeTuning::default());
         gesture.update(60.0, 20, MAX);
         let offset = gesture.update(60.0, 40, MAX);
         assert_eq!(offset, 128.0);

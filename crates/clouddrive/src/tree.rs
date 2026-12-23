@@ -1,0 +1,737 @@
+//! File access below a drive's root that never follows a symlink and never
+//! overwrites content it has not looked at.
+
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rustix::fs::{
+    fchmod, fstat, fsync, mkdirat, open, openat, renameat_with, statat, unlinkat, AtFlags, Dir,
+    FileType, Mode, OFlags, RenameFlags,
+};
+use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+pub type Digest = [u8; 32];
+
+/// The longest file name Linux file systems take, in bytes.
+const NAME_MAX: usize = 255;
+/// How deep a folder tree is followed, on either side: the most components a
+/// path found in one has.
+pub const MAX_DEPTH: usize = 128;
+
+const TEMPORARY_PREFIX: &str = ".tuna-clouddrive-";
+const TEMPORARY_SUFFIX: &str = ".tmp";
+
+/// A checked path below the root: no empty, `.` or `..` component, no NUL,
+/// not absolute.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct RelPath(String);
+
+impl TryFrom<String> for RelPath {
+    type Error = &'static str;
+
+    fn try_from(path: String) -> Result<Self, Self::Error> {
+        Self::new(&path).ok_or("not a path in a cloud drive")
+    }
+}
+
+impl RelPath {
+    pub fn new(path: &str) -> Option<Self> {
+        path.split('/')
+            .all(valid_name)
+            .then(|| Self(path.to_owned()))
+    }
+
+    /// The entry `name` of `folder` (`None` for the root).
+    pub fn child(folder: Option<&Self>, name: &str) -> Option<Self> {
+        if name.contains('/') || !valid_name(name) {
+            return None;
+        }
+        Some(match folder {
+            Some(folder) => Self(format!("{}/{name}", folder.0)),
+            None => Self(name.to_owned()),
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The folders the path is in, outermost first.
+    pub fn parents(&self) -> impl Iterator<Item = Self> + '_ {
+        let ends = self.0.match_indices('/').map(|(end, _)| end);
+        ends.map(|end| Self(self.0[..end].to_owned()))
+    }
+
+    fn split(&self) -> (Option<&str>, &str) {
+        match self.0.rsplit_once('/') {
+            Some((folder, name)) => (Some(folder), name),
+            None => (None, &self.0),
+        }
+    }
+
+    /// The same folder, another file name.
+    fn sibling(&self, name: &str) -> Self {
+        Self(match self.split().0 {
+            Some(folder) => format!("{folder}/{name}"),
+            None => name.to_owned(),
+        })
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\0'])
+}
+
+/// `name (conflicted copy).ext`, then `name (conflicted copy 2).ext` and so
+/// on, with the name shortened when the whole would be too long.
+fn conflict_name(name: &str, number: u32) -> String {
+    let suffix = match number {
+        1 => " (conflicted copy)".to_owned(),
+        n => format!(" (conflicted copy {n})"),
+    };
+    // A dot at the start hides a file; one far from the end is no extension.
+    let dot = name.rfind('.').filter(|dot| *dot > 0);
+    let (stem, extension) = match dot {
+        Some(dot) if name.len() - dot <= 64 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let mut end = stem.len().min(NAME_MAX - suffix.len() - extension.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{suffix}{extension}", &stem[..end])
+}
+
+/// Hashes what passes through it.
+pub struct Hashing<T> {
+    inner: T,
+    hasher: Sha256,
+}
+
+impl<T> Hashing<T> {
+    pub fn new(inner: T) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+        }
+    }
+
+    pub fn digest(self) -> Digest {
+        self.hasher.finalize().into()
+    }
+}
+
+impl<T: Read> Read for Hashing<T> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        self.hasher.update(&buffer[..count]);
+        Ok(count)
+    }
+}
+
+impl<T: Write> Write for Hashing<T> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let count = self.inner.write(buffer)?;
+        self.hasher.update(&buffer[..count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Reads exactly `left` more bytes: the rest of a longer source is left alone,
+/// and a shorter one fails.
+pub struct Exactly<T> {
+    inner: T,
+    left: u64,
+}
+
+impl<T> Exactly<T> {
+    pub fn new(inner: T, size: u64) -> Self {
+        Self { inner, left: size }
+    }
+
+    pub fn left(&self) -> u64 {
+        self.left
+    }
+}
+
+impl<T: Read> Read for Exactly<T> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let most = usize::try_from(self.left).map_or(buffer.len(), |left| left.min(buffer.len()));
+        if most == 0 {
+            return Ok(0);
+        }
+        let count = self.inner.read(&mut buffer[..most])?;
+        if count == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.left -= count as u64;
+        Ok(count)
+    }
+}
+
+/// A finished or partial download beside its target; removed when dropped
+/// unless it was installed.
+pub struct Temporary {
+    folder: OwnedFd,
+    name: String,
+    pub file: File,
+    armed: bool,
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = unlinkat(&self.folder, self.name.as_str(), AtFlags::empty());
+        }
+    }
+}
+
+/// What [`Tree::remove`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// Nothing is left at the path.
+    Removed,
+    /// The path holds a file with other content.
+    Kept,
+    /// The same, and a second version is now at this conflict copy.
+    KeptBoth(RelPath),
+}
+
+/// What [`Tree::scan`] found.
+#[derive(Default)]
+pub struct Scan {
+    /// Regular files, in no particular order.
+    pub files: Vec<RelPath>,
+    /// Entries that could not be used, relative to the root and as on disk.
+    /// The root itself is the empty path.
+    pub problems: Vec<(PathBuf, io::Error)>,
+}
+
+/// Entries a scan leaves out without a word:
+///
+/// - anything but files and folders: symlinks, devices, pipes and sockets;
+/// - our own temporary files, `.tuna-clouddrive-*.tmp`;
+/// - GLib's temporary files, `.goutputstream-*`, which an app is still
+///   writing.
+///
+/// Other hidden files are ordinary files.
+fn left_out(name: &[u8], kind: FileType) -> bool {
+    !matches!(kind, FileType::RegularFile | FileType::Directory)
+        || name.starts_with(TEMPORARY_PREFIX.as_bytes())
+            && name.ends_with(TEMPORARY_SUFFIX.as_bytes())
+        || name.starts_with(b".goutputstream-")
+}
+
+/// Whether an entry seen a moment ago is gone, or no longer a folder.
+fn vanished(error: &io::Error) -> bool {
+    use io::ErrorKind::{NotADirectory, NotFound};
+    matches!(error.kind(), NotFound | NotADirectory)
+}
+
+pub struct Tree {
+    root: OwnedFd,
+    /// The file system of the root.
+    device: u64,
+}
+
+impl Tree {
+    pub fn open(root: &Path) -> io::Result<Self> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let root = open(root, flags, Mode::empty())?;
+        let device = fstat(&root)?.st_dev;
+        Ok(Self { root, device })
+    }
+
+    /// Whether the root has no entries at all.
+    pub fn is_empty(&self) -> io::Result<bool> {
+        for entry in Dir::read_from(&self.root)? {
+            if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Finds the regular files below the root, without following a symlink,
+    /// opening anything but folders or entering another file system. What
+    /// cannot be used is a problem in the result and does not stop the scan;
+    /// what vanishes meanwhile is not.
+    pub fn scan(&self) -> Scan {
+        let mut scan = Scan::default();
+        let mut folders = vec![(None, 0)];
+        while let Some((folder, depth)) = folders.pop() {
+            let folder: Option<RelPath> = folder;
+            if let Err(error) = self.scan_folder(folder.as_ref(), depth, &mut folders, &mut scan) {
+                if folder.is_none() || !vanished(&error) {
+                    let path = folder.as_ref().map_or("", RelPath::as_str);
+                    scan.problems.push((path.into(), error));
+                }
+            }
+        }
+        scan
+    }
+
+    /// Adds the files of one folder to `scan` and its folders to `folders`.
+    /// `depth` is the number of components of `path`.
+    fn scan_folder(
+        &self,
+        path: Option<&RelPath>,
+        depth: usize,
+        folders: &mut Vec<(Option<RelPath>, usize)>,
+        scan: &mut Scan,
+    ) -> io::Result<()> {
+        if depth >= MAX_DEPTH {
+            return Err(io::Error::other("the folder is too deep in the drive"));
+        }
+        let folder = self.descend(path.map(RelPath::as_str), false)?;
+        // Only folders are compared: on an overlay file system a file may
+        // have another device than the folder it is in.
+        if fstat(&folder)?.st_dev != self.device {
+            return Err(io::Error::other("the folder is on another file system"));
+        }
+        for entry in Dir::read_from(&folder)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            let on_disk = || {
+                Path::new(path.map_or("", RelPath::as_str)).join(OsStr::from_bytes(name.to_bytes()))
+            };
+            // Not the entry's own type, which some file systems leave out.
+            let kind = match statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => FileType::from_raw_mode(stat.st_mode),
+                Err(Errno::NOENT) => continue,
+                Err(error) => {
+                    scan.problems.push((on_disk(), error.into()));
+                    continue;
+                }
+            };
+            if left_out(name.to_bytes(), kind) {
+                continue;
+            }
+            let child = name.to_str().ok().and_then(|n| RelPath::child(path, n));
+            match child {
+                None => {
+                    let error = io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "the name is not UTF-8, so it cannot be synced",
+                    );
+                    scan.problems.push((on_disk(), error));
+                }
+                Some(child) if kind == FileType::Directory => {
+                    folders.push((Some(child), depth + 1));
+                }
+                Some(child) => scan.files.push(child),
+            }
+        }
+        Ok(())
+    }
+
+    /// The folder holding `path`.
+    fn folder(&self, path: &RelPath, create: bool) -> io::Result<OwnedFd> {
+        self.descend(path.split().0, create)
+    }
+
+    /// The folder at `path` (`None` for the root), one component at a time so
+    /// that a symlink anywhere in it is an error.
+    fn descend(&self, path: Option<&str>, create: bool) -> io::Result<OwnedFd> {
+        let mut folder = self.root.try_clone()?;
+        for name in path.into_iter().flat_map(|path| path.split('/')) {
+            if create {
+                match mkdirat(&folder, name, permission_bits()) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            folder = openat(&folder, name, flags, Mode::empty())?;
+        }
+        Ok(folder)
+    }
+
+    /// Opens a regular file for reading; `None` when there is nothing there.
+    pub fn read(&self, path: &RelPath) -> io::Result<Option<File>> {
+        let opened = self
+            .folder(path, false)
+            .and_then(|folder| read_in(&folder, path.split().1));
+        match opened {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn digest(&self, path: &RelPath) -> io::Result<Option<Digest>> {
+        self.read(path)?.map(digest_of).transpose()
+    }
+
+    /// Makes what the folder of `path` now holds survive a power failure.
+    pub fn sync_folder(&self, path: &RelPath) -> io::Result<()> {
+        Ok(fsync(self.folder(path, false)?)?)
+    }
+
+    /// A new file in the folder of `path`, created if needed. It is no more
+    /// readable than the file at `path`, or has the usual permissions of a
+    /// new file if there is none.
+    pub fn temporary(&self, path: &RelPath) -> io::Result<Temporary> {
+        let folder = self.folder(path, true)?;
+        let usual = permission_bits() - (Mode::XUSR | Mode::XGRP | Mode::XOTH);
+        let mode = permissions_in(&folder, path.split().1)?.unwrap_or(usual);
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        loop {
+            let name = unused_name();
+            match openat(&folder, name.as_str(), flags, mode) {
+                Ok(file) => {
+                    return Ok(Temporary {
+                        folder,
+                        name,
+                        file: file.into(),
+                        armed: true,
+                    })
+                }
+                Err(Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    /// Puts a download (`content`) at `path`. Whatever was there is deleted
+    /// only if it is `replaces` or the same content; anything else, such as
+    /// a save made during the download, moves to a conflict copy whose path
+    /// is returned. The download takes over the permissions of the file it
+    /// replaces. `taken` names paths not to use although they are not on
+    /// disk.
+    pub fn install(
+        &self,
+        mut download: Temporary,
+        content: &Digest,
+        path: &RelPath,
+        replaces: Option<&Digest>,
+        taken: &dyn Fn(&RelPath) -> bool,
+    ) -> io::Result<Option<RelPath>> {
+        download.file.sync_all()?;
+        let name = path.split().1;
+        let (folder, temporary) = (&download.folder, download.name.as_str());
+        let rename = |flags| renameat_with(folder, temporary, folder, name, flags);
+        loop {
+            match rename(RenameFlags::NOREPLACE) {
+                Ok(()) => {
+                    download.armed = false;
+                    return Ok(None);
+                }
+                Err(Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+            if let Some(mode) = permissions_in(folder, name)? {
+                fchmod(&download.file, mode)?;
+            }
+            // Swap rather than replace, then look at what came out: a check
+            // made before the rename could miss a save in between.
+            match rename(RenameFlags::EXCHANGE) {
+                Ok(()) => break,
+                Err(Errno::NOENT) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        // The temporary name now holds the user's file.
+        download.armed = false;
+        let displaced = read_in(folder, temporary).and_then(digest_of);
+        if displaced.is_ok_and(|old| old == *content || Some(&old) == replaces) {
+            unlinkat(folder, temporary, AtFlags::empty())?;
+            return Ok(None);
+        }
+        match keep_as_conflict(folder, temporary, path, taken) {
+            Ok(copy) => Ok(Some(copy)),
+            Err(error) => {
+                // Put the user's file back; the download is what goes.
+                rename(RenameFlags::EXCHANGE)?;
+                // Unless it was saved again, and that is what came out.
+                let out = read_in(folder, temporary).and_then(digest_of);
+                download.armed = out.is_ok_and(|out| out == *content);
+                Err(error)
+            }
+        }
+    }
+
+    /// Deletes the file at `path` if its content is `content`. The file
+    /// moves aside before the check, so a save in between is kept, and so is
+    /// one made while it is aside.
+    pub fn remove(
+        &self,
+        path: &RelPath,
+        content: &Digest,
+        taken: &dyn Fn(&RelPath) -> bool,
+    ) -> io::Result<Removal> {
+        let folder = self.folder(path, false)?;
+        let name = path.split().1;
+        let aside = unused_name();
+        renameat_with(
+            &folder,
+            name,
+            &folder,
+            aside.as_str(),
+            RenameFlags::NOREPLACE,
+        )?;
+        #[cfg(test)]
+        tests::run_while_aside();
+        let found = read_in(&folder, &aside).and_then(digest_of);
+        if found.is_ok_and(|found| found == *content) {
+            unlinkat(&folder, aside.as_str(), AtFlags::empty())?;
+            return match statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Err(Errno::NOENT) => Ok(Removal::Removed),
+                // Saved again meanwhile.
+                Ok(_) => Ok(Removal::Kept),
+                Err(error) => Err(error.into()),
+            };
+        }
+        match renameat_with(
+            &folder,
+            aside.as_str(),
+            &folder,
+            name,
+            RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => Ok(Removal::Kept),
+            // Saved again meanwhile: keep both.
+            Err(Errno::EXIST) => {
+                keep_as_conflict(&folder, &aside, path, taken).map(Removal::KeptBoth)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+/// Moves `from` to the first free conflict name of `path`.
+fn keep_as_conflict(
+    folder: &OwnedFd,
+    from: &str,
+    path: &RelPath,
+    taken: &dyn Fn(&RelPath) -> bool,
+) -> io::Result<RelPath> {
+    for number in 1.. {
+        let name = conflict_name(path.split().1, number);
+        let copy = path.sibling(&name);
+        if taken(&copy) {
+            continue;
+        }
+        match renameat_with(folder, from, folder, name.as_str(), RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(copy),
+            Err(Errno::EXIST) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    unreachable!("a folder cannot hold every number")
+}
+
+/// Read, write and execute for everyone; the umask narrows it on creation.
+fn permission_bits() -> Mode {
+    Mode::RWXU | Mode::RWXG | Mode::RWXO
+}
+
+/// The permissions of a regular file, without set-user-ID and the like: they
+/// must not pass to content from the remote. `None` for anything else.
+fn permissions_in(folder: &OwnedFd, name: &str) -> io::Result<Option<Mode>> {
+    match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
+            Ok(Some(Mode::from_raw_mode(stat.st_mode) & permission_bits()))
+        }
+        Ok(_) | Err(Errno::NOENT) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn read_in(folder: &OwnedFd, name: &str) -> io::Result<File> {
+    // Checked before opening too, since opening a device can have effects.
+    let kind = statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode;
+    if FileType::from_raw_mode(kind) != FileType::RegularFile {
+        return Err(io::Error::other("not a regular file"));
+    }
+    // NONBLOCK: a pipe swapped in meanwhile must not hang the open.
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(openat(folder, name, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    Ok(file)
+}
+
+fn digest_of(mut file: File) -> io::Result<Digest> {
+    let mut hashing = Hashing::new(io::sink());
+    io::copy(&mut file, &mut hashing)?;
+    Ok(hashing.digest())
+}
+
+/// A file left behind by a crash keeps this name and is never deleted: it
+/// may hold the user's content.
+pub fn unused_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let process = std::process::id();
+    format!("{TEMPORARY_PREFIX}{process}-{number}{TEMPORARY_SUFFIX}")
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    type Hook = Box<dyn FnOnce()>;
+
+    thread_local! {
+        static WHILE_ASIDE: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `hook` once, when the next [`Tree::remove`] on this thread has
+    /// moved the file aside and not yet looked at it.
+    pub fn while_next_aside(hook: impl FnOnce() + 'static) {
+        WHILE_ASIDE.set(Some(Box::new(hook)));
+    }
+
+    pub fn run_while_aside() {
+        if let Some(hook) = WHILE_ASIDE.take() {
+            hook();
+        }
+    }
+
+    #[test]
+    fn exactly_the_given_size_is_read() {
+        let read = |size| {
+            let mut read = Vec::new();
+            let result = Exactly::new(&b"12345"[..], size).read_to_end(&mut read);
+            (result.map_err(|error| error.kind()), read)
+        };
+        // A file that grew is read as far as it went before.
+        assert_eq!(read(3), (Ok(3), b"123".to_vec()));
+        assert_eq!(read(5), (Ok(5), b"12345".to_vec()));
+        assert_eq!(read(0), (Ok(0), Vec::new()));
+        // One that shrank is not taken for complete.
+        assert_eq!(read(6).0, Err(io::ErrorKind::UnexpectedEof));
+    }
+
+    #[test]
+    fn conflict_names_keep_the_extension_and_fit() {
+        for (name, number, expected) in [
+            ("a.txt", 1, "a (conflicted copy).txt"),
+            ("a.txt", 2, "a (conflicted copy 2).txt"),
+            ("a.tar.gz", 1, "a.tar (conflicted copy).gz"),
+            ("Makefile", 1, "Makefile (conflicted copy)"),
+            (".bashrc", 1, ".bashrc (conflicted copy)"),
+        ] {
+            assert_eq!(conflict_name(name, number), expected);
+        }
+        for name in [
+            "x".repeat(255),
+            format!("{}.txt", "é".repeat(125)),
+            format!("a.{}", "é".repeat(126)),
+        ] {
+            let copy = conflict_name(&name, u32::MAX);
+            assert!(copy.len() <= NAME_MAX, "{copy}");
+            assert!(copy.contains(" (conflicted copy 4294967295)"), "{copy}");
+        }
+    }
+
+    #[test]
+    fn a_file_changed_before_its_removal_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::open(dir.path()).unwrap();
+        let path = RelPath::new("a.txt").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "synced").unwrap();
+        let synced = tree.digest(&path).unwrap().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "changed").unwrap();
+        let removal = tree.remove(&path, &synced, &|_| false).unwrap();
+        assert_eq!(removal, Removal::Kept);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "changed"
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_file_saved_again_during_its_removal_is_kept_beside_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::open(dir.path()).unwrap();
+        let path = RelPath::new("a.txt").unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "synced").unwrap();
+        let synced = tree.digest(&path).unwrap().unwrap();
+        std::fs::write(&file, "first save").unwrap();
+        let again = file.clone();
+        while_next_aside(move || std::fs::write(again, "second save").unwrap());
+        let removal = tree.remove(&path, &synced, &|_| false).unwrap();
+        let copy = RelPath::new("a (conflicted copy).txt").unwrap();
+        assert_eq!(removal, Removal::KeptBoth(copy.clone()));
+        let read = |name| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(read("a.txt"), "second save");
+        assert_eq!(read(copy.as_str()), "first save");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    /// The files and the paths of the problems, sorted.
+    fn scanned(tree: &Tree) -> (Vec<String>, Vec<PathBuf>) {
+        let scan = tree.scan();
+        let mut files: Vec<_> = scan.files.into_iter().map(|path| path.0).collect();
+        let mut problems: Vec<_> = scan.problems.into_iter().map(|(path, _)| path).collect();
+        files.sort();
+        problems.sort();
+        (files, problems)
+    }
+
+    #[test]
+    fn a_scan_reports_a_folder_below_the_depth_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let deepest = vec!["d"; MAX_DEPTH - 1].join("/");
+        std::fs::create_dir_all(dir.path().join(&deepest).join("below")).unwrap();
+        for file in ["a.txt".into(), format!("{deepest}/b.txt")] {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        std::fs::write(dir.path().join(&deepest).join("below/c.txt"), "").unwrap();
+        let (files, problems) = scanned(&Tree::open(dir.path()).unwrap());
+        assert_eq!(files, ["a.txt".to_owned(), format!("{deepest}/b.txt")]);
+        assert_eq!(problems, [Path::new(&deepest).join("below")]);
+    }
+
+    #[test]
+    fn a_scan_reports_a_folder_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let closed = dir.path().join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::write(dir.path().join("a.txt"), "").unwrap();
+        let mode = |mode| std::fs::set_permissions(&closed, PermissionsExt::from_mode(mode));
+        mode(0o000).unwrap();
+        // Root may read it all the same.
+        let unreadable = std::fs::read_dir(&closed).is_err();
+        let (files, problems) = scanned(&Tree::open(dir.path()).unwrap());
+        mode(0o700).unwrap();
+        assert_eq!(files, ["a.txt"]);
+        assert_eq!(problems.len(), usize::from(unreadable));
+    }
+
+    #[test]
+    fn a_scan_does_not_enter_another_file_system() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("mounted")).unwrap();
+        std::fs::write(dir.path().join("mounted/a.txt"), "").unwrap();
+        let mut tree = Tree::open(dir.path()).unwrap();
+        assert_eq!(scanned(&tree).0, ["mounted/a.txt"]);
+        // A mount needs privileges, so the root is what differs here.
+        tree.device += 1;
+        assert_eq!(scanned(&tree), (vec![], vec![PathBuf::new()]));
+    }
+}

@@ -693,6 +693,8 @@ fn verified_launcher_dropped_on_a_mosaic_slot_keeps_the_order() {
         serde_json::json!([launcher, normal])
     );
 
+    // At their places, where the press aims.
+    while manager.step_mosaic(1.0 / 60.0) {}
     let centre = |manager: &WindowManager, id: u64| {
         let g = manager.geometry(id).unwrap();
         (g.loc + Point::from((g.size.w / 2, g.size.h / 2))).to_f64()

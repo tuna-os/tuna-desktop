@@ -27,6 +27,8 @@
 //   workspaceAnimation.js:374-389: the tracker, and Super as its modifier.
 //   workspaceAnimation.js:509-576: begin, update and end of a swipe.
 //   windowManager.js:934: Main.wm._workspaceAnimation.
+//   overview.js:539-577: hide() does nothing when the overview is not meant to
+//     be shown, and starts no animation while another one is running.
 // mutter tag 51.0:
 //   src/backends/native/meta-seat-impl.c:1165-1192: a scroll delta is the
 //     pointer distance / 10, so SCROLL_MULTIPLIER gives the distance back.
@@ -81,13 +83,18 @@ async function screenshot(name) {
     return `${name}.png`;
 }
 
-async function waitFor(what, condition) {
+async function comesTrue(condition) {
     for (let i = 0; i < 100; i++) {
         if (condition())
-            return;
+            return true;
         await Scripting.sleep(50);
     }
-    throw new Error(`timed out waiting for ${what}`);
+    return false;
+}
+
+async function waitFor(what, condition) {
+    if (!await comesTrue(condition))
+        throw new Error(`timed out waiting for ${what}`);
 }
 
 // Progress goes to stderr too: stdout may still be buffered when the session
@@ -120,10 +127,34 @@ async function mapClient(index) {
     throw new Error(`client window ${index} did not map`);
 }
 
-async function startOnFirstWorkspace() {
+const overviewState = () => `overview_visible=${Main.overview.visible} ` +
+    `visibleTarget=${Main.overview.visibleTarget} animationInProgress=${Main.overview.animationInProgress}`;
+
+function reportFixture(where) {
+    const wm = global.workspace_manager;
+    const windows = lifecycleWindows().map(w => w.get_workspace()?.index() ?? 'none');
+    progress(`GREF workspace swipe fixture: at=${where} active=${wm.get_active_workspace_index()} n_workspaces=${wm.n_workspaces} window_workspaces=${windows.join(',')} ${overviewState()}`);
+}
+
+// One hide() is no proof of a closed overview, so check, and retry.
+async function closeOverview(where) {
+    const closed = () => !Main.overview.visible && !Main.overview.animationInProgress;
+    await comesTrue(() => !Main.overview.animationInProgress);
+    for (let i = 0; i < 3 && !closed(); i++) {
+        Main.overview.hide();
+        await comesTrue(closed);
+    }
+    if (!closed())
+        throw new Error(`${where}: the overview did not close (${overviewState()})`);
+}
+
+async function startOnFirstWorkspace(where) {
     const wm = global.workspace_manager;
     wm.get_workspace_by_index(0).activate(global.get_current_time());
     await Scripting.sleep(1500);
+    // Before closing, so the line shows an overview opened since the last one.
+    reportFixture(where);
+    await closeOverview(where);
     const windows = lifecycleWindows().map(w => w.get_workspace().index()).sort();
     if (wm.get_active_workspace_index() !== 0 || windows.join() !== '0,1')
         throw new Error(`fixture wrong (active ${wm.get_active_workspace_index()}, windows on ${windows.join()})`);
@@ -219,12 +250,29 @@ export async function run() {
         workspaces_only_on_primary: null,
         swipes: [],
     };
+    const overviewHandlers = [];
     const save = () => GLib.file_set_contents(`${OUT}/workspace-swipe.json`, JSON.stringify(reference, null, 1));
     try {
         enter('fixture');
         await Scripting.disableHelperAutoExit();
+        overviewHandlers.push(
+            Main.overview.connect('showing', () => {
+                const stack = new Error().stack.trim().replace(/\s*\n\s*/g, ' <- ');
+                progress(`GREF overview showing stage=${stage} stack=${stack}`);
+            }),
+            Main.overview.connect('hidden', () => progress(`GREF overview hidden stage=${stage}`)));
+        // Whatever adding and moving the devices sets off happens before the
+        // overview is closed.
+        new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).set_boolean('enable-hot-corners', false);
+        const seat = global.stage.context.get_backend().get_default_seat();
+        const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        // Over the desktop, away from the panel's own scroll handling.
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), 640, 400);
+        await Scripting.sleep(500);
         // GNOME opens the overview at startup; its tracker is disabled there.
-        Main.overview.hide();
+        await closeOverview('fixture');
+        reportFixture('first-close');
         await Scripting.sleep(2000);
         const settings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
         settings.set_boolean('dynamic-workspaces', true);
@@ -234,19 +282,16 @@ export async function run() {
         await Scripting.sleep(1000);
 
         await mapClient(0);
+        reportFixture('client-0');
         const second = await mapClient(1);
+        reportFixture('client-1');
         second.change_workspace_by_index(1, false);
         await Scripting.sleep(500);
-
-        const seat = global.stage.context.get_backend().get_default_seat();
-        const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
-        const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
-        // Over the desktop, away from the panel's own scroll handling.
-        pointer.notify_absolute_motion(GLib.get_monotonic_time(), 640, 400);
+        reportFixture('second-moved');
 
         for (const swipe of SWIPES) {
             enter(swipe.name);
-            await startOnFirstWorkspace();
+            await startOnFirstWorkspace(swipe.name);
             reference.swipes.push(await recordSwipe(swipe, pointer, keyboard));
         }
         save();
@@ -259,6 +304,7 @@ export async function run() {
         save();
         throw error;
     } finally {
+        overviewHandlers.forEach(id => Main.overview.disconnect(id));
         for (const client of clients) {
             if (!client.get_if_exited())
                 client.force_exit();

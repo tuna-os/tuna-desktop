@@ -4,7 +4,7 @@
 use std::process::ExitCode;
 
 use tuna_portal_accounts::host::HostBackend;
-use tuna_portal_accounts::service::Accounts;
+use tuna_portal_accounts::service::{until_bus_closes, Accounts};
 use tuna_portal_accounts::{BUS_NAME, OBJECT_PATH};
 
 const NAME: &str = "tuna-portal-accounts";
@@ -19,12 +19,14 @@ fn release_version() -> &'static str {
 }
 
 async fn serve() -> zbus::Result<()> {
-    let _conn = zbus::connection::Builder::session()
+    let conn = zbus::connection::Builder::session()
         .name(BUS_NAME)
         .serve_at(OBJECT_PATH, Accounts::new(HostBackend::default()))
         .build()
         .await?;
-    std::future::pending::<()>().await;
+    // The session bus going away is the normal end of a session, not a
+    // failure: exit successfully, so Restart=on-failure stays quiet.
+    until_bus_closes(&conn).await;
     Ok(())
 }
 

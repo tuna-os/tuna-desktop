@@ -165,6 +165,7 @@ impl Config {
             tooltip,
             items: rows(self, substitute),
             placement: Some(self.placement()),
+            tone: Default::default(),
         }
     }
 }

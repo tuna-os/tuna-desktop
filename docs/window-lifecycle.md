@@ -13,6 +13,12 @@ Reduced motion keeps the normal-window fades and drops scale/translation.
 The upstream dialog map becomes immediate under reduced motion; dialog
 close fades instead of collapsing. Disabling animations settles all effects.
 GNOME's slowdown factor changes durations through the shared motion policy.
+In Scroll mode `org.tuna.shell.strip` `window-open-animation` and
+`window-close-animation` can replace the duration and curve above with an
+easing, a spring or `off`; the scale, opacity and pivot stay, and `default`
+keeps the table. An effect keeps the timing it started with. `off` maps at
+once and closes without a retained copy, recorded as `instant`. Under Reduced
+Motion a spring becomes a fade over `animation-time`.
 The overview, an active workspace gesture, and the session lock suspend the
 effects. X11 menus, tooltips, docks, utility windows and other auxiliary
 roles are excluded. Layer surfaces and xdg popups are not toplevel effects,

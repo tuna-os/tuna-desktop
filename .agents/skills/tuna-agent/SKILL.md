@@ -24,4 +24,4 @@ Use `--name` (or `TUNA_AGENT_SESSION`) when others may be running a session.
 Before calling something a bug: repeat it on a release build (a debug build is
 slow enough to cause races a person never sees), and check that it is not the
 missing system bus, PAM or logind. Compare with GNOME 51's behaviour, which is
-the reference, and with `docs/parity-ledger.md`.
+the reference, and with `docs/parity/`.

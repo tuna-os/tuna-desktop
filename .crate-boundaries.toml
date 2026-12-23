@@ -79,6 +79,22 @@ forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@wire", "@media
 reason = """The Accounts portal answers Flatpak apps over D-Bus (#1548); consent UI and the
 permission store sit behind traits, so the core links no toolkit, compositor or wire protocol."""
 
+[[rule]]
+name = "cloud-drive"
+crates = ["tuna-clouddrive"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@wire", "@media", "@kms", "@x11"]
+reason = """The cloud drive service (#1977, ADR 0020) speaks to the shell and apps only over D-Bus and
+to a storage service only through its Engine trait, so it links no toolkit, compositor, wire protocol
+or other workspace crate."""
+
+[[rule]]
+name = "remote-assist"
+crates = ["tuna-assist"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The attended-help invitation library (#1825, ADR 0022) only keeps an invitation's life
+cycle: consent and capture stay with the portal and the compositor, and a later split into its own
+repository must stay a file move, so it links no toolkit, IPC, media or other workspace crate."""
+
 # --- Wire protocol ----------------------------------------------------------
 
 [[rule]]
@@ -139,6 +155,13 @@ reason = """IBus's GVariant wire values, bus discovery and engine property model
 bridge and the GTK shell's panel (#751); it links GIO for the wire types and no display server,
 toolkit, shell or control protocol, so neither consumer reaches IBus through the legacy shell
 host."""
+
+[[rule]]
+name = "print-client"
+crates = ["tuna-ipp"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The CUPS client (#1435) decodes IPP and HTTP from a peer $CUPS_SERVER can name, so the
+fuzzer links it: std and libc only, with the tile and menu left in the GTK shell."""
 
 # --- Decoders ----------------------------------------------------------------
 
@@ -274,7 +297,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
           "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent",
-          "tuna-portal-accounts"]
+          "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist", "tuna-ipp"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""

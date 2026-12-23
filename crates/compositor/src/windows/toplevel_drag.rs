@@ -166,6 +166,7 @@ impl WindowManager {
             return;
         };
         self.settle(id);
+        self.mosaic_land_family(id);
         if layout != WindowLayout::Floating {
             self.restore_window(id);
         }

@@ -16,10 +16,11 @@
 //! function of its inputs alone.
 //!
 //! - The windows keep their given order (open order, until the user's
-//!   drags change it: [`drop_order`]). Every way to cut that order into consecutive shelves is a
-//!   candidate, as rows (shelves stacked top to bottom) and as columns
-//!   (shelves side by side). Up to [`EXHAUSTIVE_LIMIT`] windows every cut
-//!   is tried; past it only even cuts into k shelves.
+//!   drags change it: [`drop_order`], [`place_order`], [`swap_order`]). Every way to cut
+//!   that order into consecutive shelves is a candidate, as rows (shelves
+//!   stacked top to bottom) and as columns (shelves side by side). Up to
+//!   [`EXHAUSTIVE_LIMIT`] windows every cut is tried; past it only even
+//!   cuts into k shelves.
 //! - A candidate fits when every shelf fits the work area (less a
 //!   [`GAP`] margin) along its axis and the shelves together fit across.
 //!   Each shelf is centred along its axis, the block of shelves is
@@ -386,15 +387,108 @@ pub fn drop_order(work: Rect, tiles: &[Tile], dragged: u64, target: u64) -> Opti
     let id = order.remove(from);
     order.insert(to, id);
     order.extend(&now.overflow);
+    keeps_tiled(work, tiles, &now, &order).then_some(order)
+}
+
+/// Whether every window `now` tiles is still tiled with `tiles` in `order`.
+fn keeps_tiled(work: Rect, tiles: &[Tile], now: &Layout, order: &[u64]) -> bool {
     let moved: Vec<Tile> = order
         .iter()
         .filter_map(|id| tiles.iter().find(|t| t.id == *id).copied())
         .collect();
     let then = layout(work, &moved);
-    then.overflow
+    then.overflow.iter().all(|id| now.overflow.contains(id))
+}
+
+/// The order `tiles` take once the user drops the tiled window `dragged` in
+/// free space at `point` (#2033): the place nearest to it among the shelves
+/// as the others stand on them. That is on the shelf whose band is nearest,
+/// ahead of the first window whose centre is past the point. Windows that
+/// overflow go last. `None` when `dragged` is not tiled, when that is the
+/// place it has, or when a tiled window would overflow in the new order.
+pub fn place_order(
+    work: Rect,
+    tiles: &[Tile],
+    dragged: u64,
+    point: (f64, f64),
+) -> Option<Vec<u64>> {
+    let now = layout(work, tiles);
+    let mut shelves = now.on_screen();
+    let order_of = |shelves: &[Vec<(u64, Rect)>]| -> Vec<u64> {
+        let tiled = shelves.iter().flatten().map(|(id, _)| *id);
+        tiled.chain(now.overflow.iter().copied()).collect()
+    };
+    let present = order_of(&shelves);
+    let own = shelves
         .iter()
-        .all(|id| now.overflow.contains(id))
+        .flatten()
+        .find(|(id, _)| *id == dragged)
+        .copied()?;
+    for shelf in &mut shelves {
+        shelf.retain(|(id, _)| *id != dragged);
+    }
+    shelves.retain(|shelf| !shelf.is_empty());
+    // `on_screen` turns columns into rows: so must the point.
+    let (along, across) = match now.orientation {
+        Some(Orientation::Columns) => (point.1, point.0),
+        _ => point,
+    };
+    let distance = |shelf: &[(u64, Rect)]| {
+        let top = shelf.iter().map(|(_, r)| r.y).min().unwrap_or(0);
+        let bottom = shelf.iter().map(|(_, r)| r.y + r.h).max().unwrap_or(0);
+        (f64::from(top) - across)
+            .max(across - f64::from(bottom))
+            .max(0.0)
+    };
+    // The first of equally near shelves.
+    let shelf = shelves
+        .iter_mut()
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+    let at = shelf
+        .iter()
+        .position(|(_, r)| f64::from(2 * r.x + r.w) > 2.0 * along)
+        .unwrap_or(shelf.len());
+    shelf.insert(at, own);
+    let order = order_of(&shelves);
+    (order != present && keeps_tiled(work, tiles, &now, &order)).then_some(order)
+}
+
+/// The order `tiles` take once the user swaps the overflowing window
+/// `transient` with the tiled window `tiled` (#2033): `transient` takes its
+/// place, and `tiled` goes right behind the tiled windows, ahead of the
+/// others that overflow. It may still fit there. `None` when either is not
+/// what it is taken for, when `transient` would not be tiled in the new
+/// order, or when another tiled window would overflow.
+pub fn swap_order(work: Rect, tiles: &[Tile], transient: u64, tiled: u64) -> Option<Vec<u64>> {
+    let now = layout(work, tiles);
+    if !now.overflow.contains(&transient) {
+        return None;
+    }
+    let mut order: Vec<u64> = now.placed.iter().map(|(id, _)| *id).collect();
+    let at = order.iter().position(|id| *id == tiled)?;
+    order[at] = transient;
+    let stay = order.clone();
+    order.push(tiled);
+    order.extend(now.overflow.iter().filter(|id| **id != transient));
+    let swapped: Vec<Tile> = order
+        .iter()
+        .filter_map(|id| tiles.iter().find(|t| t.id == *id).copied())
+        .collect();
+    let then = layout(work, &swapped);
+    stay.iter()
+        .all(|id| !then.overflow.contains(id))
         .then_some(order)
+}
+
+/// Where a window of size `w` x `h` that starts to overflow goes: centred
+/// over `work`, from its top left corner if it is larger.
+pub fn centred(work: Rect, w: i32, h: i32) -> Rect {
+    Rect::new(
+        work.x + (work.w - w).max(0) / 2,
+        work.y + (work.h - h).max(0) / 2,
+        w,
+        h,
+    )
 }
 
 /// Every permutation of `items`, pushed onto `out`.
@@ -1223,6 +1317,143 @@ mod tests {
             .to_vec();
         assert_ne!(checked(WORK, &moved).overflow, vec![4]);
         assert_eq!(drop_order(WORK, &tiles, 6, 1), None);
+    }
+
+    #[test]
+    fn a_free_space_drop_takes_the_nearest_place_on_the_shelf() {
+        // One row, the centres at 332, 640 and 948.
+        let tiles: Vec<Tile> = (1..=3).map(|id| tile(id, 300, 700)).collect();
+        assert_eq!(checked(WORK, &tiles).shelves, vec![3]);
+        let at = |dragged, x| place_order(WORK, &tiles, dragged, (x, 780.0));
+        assert_eq!(at(3, 50.0), Some(vec![3, 1, 2]));
+        assert_eq!(at(1, 700.0), Some(vec![2, 1, 3]));
+        assert_eq!(at(1, 1200.0), Some(vec![2, 3, 1]));
+        // Nearest its own place.
+        assert_eq!(at(1, 50.0), None);
+        assert_eq!(at(2, 700.0), None);
+        assert_eq!(at(3, 1200.0), None);
+        assert_eq!(at(9, 50.0), None);
+    }
+
+    #[test]
+    fn a_free_space_drop_picks_the_nearest_shelf() {
+        // 1 at y 112..412, over 2 and 3 at y 420..720.
+        let (tiles, _) = one_over_two();
+        let at = |dragged, x, y| place_order(WORK, &tiles, dragged, (x, y));
+        assert_eq!(at(3, 1200.0, 200.0), Some(vec![1, 3, 2]));
+        assert_eq!(at(3, 50.0, 40.0), Some(vec![3, 1, 2]));
+        assert_eq!(at(2, 1250.0, 790.0), Some(vec![1, 3, 2]));
+        // Half way between the two: the first one.
+        assert_eq!(at(3, 1200.0, 416.0), Some(vec![1, 3, 2]));
+        assert_eq!(at(3, 1200.0, 417.0), None);
+        // Its own shelf goes with it.
+        assert_eq!(at(1, 640.0, 40.0), Some(vec![2, 1, 3]));
+        assert_eq!(at(1, 50.0, 40.0), None);
+    }
+
+    #[test]
+    fn a_free_space_drop_follows_columns() {
+        // 1 alone on the left, 2 above 3 on the right.
+        let tiles = [tile(1, 600, 700), tile(2, 600, 340), tile(3, 600, 340)];
+        let out = checked(WORK, &tiles);
+        assert_eq!(out.orientation, Some(Orientation::Columns));
+        assert_eq!(out.shelves, vec![1, 2]);
+        let at = |dragged, x, y| place_order(WORK, &tiles, dragged, (x, y));
+        assert_eq!(at(3, 1260.0, 40.0), Some(vec![1, 3, 2]));
+        assert_eq!(at(2, 1260.0, 790.0), Some(vec![1, 3, 2]));
+        assert_eq!(at(3, 10.0, 40.0), Some(vec![3, 1, 2]));
+        assert_eq!(at(2, 10.0, 790.0), None);
+    }
+
+    #[test]
+    fn a_free_space_drop_never_changes_which_windows_overflow() {
+        let tiles = [tile(1, 600, 700), tile(2, 700, 700), tile(3, 500, 700)];
+        assert_eq!(checked(WORK, &tiles).overflow, vec![2]);
+        assert_eq!(
+            place_order(WORK, &tiles, 1, (1270.0, 400.0)),
+            Some(vec![3, 1, 2])
+        );
+        assert_eq!(place_order(WORK, &tiles, 2, (10.0, 400.0)), None);
+
+        let mut rng = Lcg(2033);
+        let mut placed = 0;
+        for round in 0..200 {
+            let n = rng.next(2, 7);
+            let tiles: Vec<Tile> = (1..=n)
+                .map(|id| tile(id as u64, rng.next(120, 900), rng.next(90, 600)))
+                .collect();
+            let dragged = rng.next(1, n) as u64;
+            let point = (rng.next(0, 1280).into(), rng.next(32, 800).into());
+            let Some(order) = place_order(WORK, &tiles, dragged, point) else {
+                continue;
+            };
+            placed += 1;
+            let moved: Vec<Tile> = order.iter().map(|id| tiles[*id as usize - 1]).collect();
+            let sorted = |mut ids: Vec<u64>| {
+                ids.sort_unstable();
+                ids
+            };
+            assert_eq!(
+                sorted(checked(WORK, &moved).overflow),
+                sorted(checked(WORK, &tiles).overflow),
+                "round {round}"
+            );
+        }
+        assert!(placed > 50, "only {placed} drops changed the order");
+    }
+
+    #[test]
+    fn a_swap_puts_the_transient_in_the_tiled_windows_place() {
+        // One tall window fits: the other two overflow.
+        let tiles = [tile(1, 700, 600), tile(2, 720, 600), tile(3, 740, 600)];
+        assert_eq!(checked(WORK, &tiles).overflow, vec![2, 3]);
+        let order = swap_order(WORK, &tiles, 3, 1).unwrap();
+        assert_eq!(order, vec![3, 1, 2]);
+        let swapped = [tiles[2], tiles[0], tiles[1]];
+        let out = checked(WORK, &swapped);
+        assert_eq!(out.placed[0].0, 3);
+        assert_eq!(out.overflow, vec![1, 2]);
+
+        // It takes that very place among the others.
+        let tiles = [
+            tile(1, 300, 700),
+            tile(2, 500, 700),
+            tile(3, 300, 700),
+            tile(4, 600, 700),
+        ];
+        assert_eq!(checked(WORK, &tiles).overflow, vec![4]);
+        assert_eq!(swap_order(WORK, &tiles, 4, 2), Some(vec![1, 4, 3, 2]));
+        let tiles = [tile(1, 600, 700), tile(2, 700, 700), tile(3, 100, 700)];
+        assert_eq!(checked(WORK, &tiles).overflow, vec![2]);
+        assert_eq!(swap_order(WORK, &tiles, 2, 1), Some(vec![2, 3, 1]));
+    }
+
+    #[test]
+    fn a_swap_that_would_push_another_tiled_window_out_is_refused() {
+        let tiles = [tile(1, 300, 700), tile(2, 700, 700), tile(3, 900, 700)];
+        assert_eq!(checked(WORK, &tiles).overflow, vec![3]);
+        // In 2's place it fits beside 1, in 1's place not beside 2.
+        assert_eq!(swap_order(WORK, &tiles, 3, 2), Some(vec![1, 3, 2]));
+        assert_eq!(swap_order(WORK, &tiles, 3, 1), None);
+    }
+
+    #[test]
+    fn a_swap_with_a_transient_that_does_not_fit_is_refused() {
+        // Larger than the work area, alone or not.
+        let tiles = [tile(1, 300, 300), tile(2, 1300, 200)];
+        assert_eq!(checked(WORK, &tiles).overflow, vec![2]);
+        assert_eq!(swap_order(WORK, &tiles, 2, 1), None);
+    }
+
+    #[test]
+    fn a_swap_needs_a_transient_and_a_tiled_window() {
+        let tiles = [tile(1, 700, 600), tile(2, 720, 600), tile(3, 740, 600)];
+        assert_eq!(swap_order(WORK, &tiles, 1, 2), None);
+        assert_eq!(swap_order(WORK, &tiles, 2, 3), None);
+        assert_eq!(swap_order(WORK, &tiles, 1, 1), None);
+        assert_eq!(swap_order(WORK, &tiles, 2, 2), None);
+        assert_eq!(swap_order(WORK, &tiles, 9, 1), None);
+        assert_eq!(swap_order(WORK, &tiles, 2, 9), None);
     }
 
     #[test]

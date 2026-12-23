@@ -65,6 +65,9 @@ pub const OSD_NAMESPACE: &str = "tuna-osd";
 pub const POLKIT_NAMESPACE: &str = "tuna-polkit";
 /// GTK mount-operation prompt surface (volume passphrases and questions).
 pub const MOUNT_OPERATION_NAMESPACE: &str = "tuna-mount-operation";
+/// GTK keyring prompt surface (gnome-shell's KeyringDialog: the system
+/// prompter's passwords and confirmations for gnome-keyring and gcr clients).
+pub const KEYRING_PROMPT_NAMESPACE: &str = "tuna-keyring-prompt";
 /// GTK end-session dialog surface.
 pub const END_SESSION_NAMESPACE: &str = "tuna-shell-end-session";
 /// GTK overview preview chrome surface. Like the app grid, it takes the
@@ -94,3 +97,43 @@ pub const OSK_NAMESPACE: &str = "tuna-osk";
 /// GTK close dialog over a window that stopped answering pings
 /// (gnome-shell's CloseDialog, "“%s” Is Not Responding").
 pub const CLOSE_DIALOG_NAMESPACE: &str = "tuna-close-dialog";
+
+/// Separates [`CLOSE_DIALOG_NAMESPACE`] from the window id after it.
+const CLOSE_DIALOG_WINDOW_SEPARATOR: char = ':';
+
+/// The namespace the shell gives the close dialog of window `window`: the
+/// role, then the window the compositor stacks and focuses it with.
+pub fn close_dialog_namespace(window: u64) -> String {
+    format!("{CLOSE_DIALOG_NAMESPACE}{CLOSE_DIALOG_WINDOW_SEPARATOR}{window}")
+}
+
+/// The window a [`close_dialog_namespace`] names; `None` for any other.
+pub fn close_dialog_window(namespace: &str) -> Option<u64> {
+    namespace
+        .strip_prefix(CLOSE_DIALOG_NAMESPACE)?
+        .strip_prefix(CLOSE_DIALOG_WINDOW_SEPARATOR)?
+        .parse()
+        .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_close_dialog_namespace_names_its_window() {
+        for window in [0, 7, u64::MAX] {
+            let namespace = close_dialog_namespace(window);
+            assert_eq!(close_dialog_window(&namespace), Some(window));
+        }
+        for other in [
+            CLOSE_DIALOG_NAMESPACE,
+            "tuna-close-dialog:",
+            "tuna-close-dialog:x",
+            "tuna-close-dialogs:7",
+            "tuna-panel:7",
+        ] {
+            assert_eq!(close_dialog_window(other), None, "{other}");
+        }
+    }
+}

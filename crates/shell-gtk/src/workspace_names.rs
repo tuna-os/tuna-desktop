@@ -1,7 +1,9 @@
 //! Workspace names from GNOME's `org.gnome.desktop.wm.preferences
 //! workspace-names` (#2006), by position as mutter reads them: the first
 //! entry names the first workspace. A name stays with its position when
-//! dynamic workspaces are compacted, and never creates or keeps one.
+//! dynamic workspaces are compacted. It creates or keeps a workspace only in
+//! scroll mode with `org.tuna.shell.strip keep-named-workspaces` on, which
+//! the compositor applies (`WindowManager::set_kept_workspaces`).
 //!
 //! In scroll mode (`layout-mode`) the panel shows the active workspace's
 //! name after Activities, as PaperWM does. GNOME's panel shows none, so the

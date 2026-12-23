@@ -121,6 +121,7 @@ pub mod edge_resistance;
 pub mod edid;
 #[cfg(feature = "drm")]
 pub mod explicit_sync;
+pub mod extension_broker;
 pub(crate) mod focus_caret;
 pub mod focus_policy;
 mod focus_selection;
@@ -180,7 +181,9 @@ pub mod pam_helper;
 #[cfg(feature = "drm")]
 mod performance_trace;
 pub mod pointer_aids;
+mod pointer_grab;
 pub mod popup;
+pub mod popup_focus;
 pub mod power_save;
 pub mod privacy_screen;
 #[cfg(feature = "drm")]
@@ -209,6 +212,7 @@ pub mod startup;
 pub mod state;
 mod state_snapshot;
 pub mod strip_swipe;
+pub mod strip_view;
 pub mod supervise;
 mod suspend;
 pub mod tablet;
@@ -228,6 +232,7 @@ pub mod wallpaper;
 pub mod wellbeing_effects;
 pub mod window_icons;
 pub mod window_lifecycle;
+pub mod window_rules;
 pub mod windows;
 pub(crate) mod wm_preferences;
 pub mod workspace_policy;
@@ -361,11 +366,20 @@ pub struct State {
     /// Set when the last grabbed popup went away, so the manager hands
     /// keyboard focus back to the focused window on its next reconcile.
     pub(crate) popup_refocus: bool,
+    /// Leaves owed to the panel after its menus closed ([`popup_focus`]).
+    panel_leaves: popup_focus::PanelLeaves,
     /// Touch points delivered to a client and still down, by slot: the
     /// `wl_touch.down` serial, its surface and where it touched, so a
     /// header-bar drag begun by touch can start a move (Mutter's
     /// `meta_wayland_seat_get_grab_info` takes touch sequences too).
     pub(crate) touch_presses: std::collections::HashMap<u32, TouchPress>,
+    /// The surface a button or finger is held on and the origin it has
+    /// now, for the implicit grab to deliver the next motion by
+    /// ([`pointer_grab`], [`touch_grab`]).
+    pub(crate) held_focus: Option<(
+        wl_surface::WlSurface,
+        smithay::utils::Point<f64, smithay::utils::Logical>,
+    )>,
     /// Global origin of each mapped toplevel's surface, published by the
     /// window manager every reconcile, so popups can be constrained to
     /// the output under their parent before their first configure.
@@ -601,8 +615,9 @@ pub(crate) enum WindowRequest {
         Serial,
         smithay::utils::Point<f64, smithay::utils::Logical>,
     ),
-    /// A valid xdg-activation request: focus and raise (#89).
-    Activate,
+    /// A valid xdg-activation request: focus and raise (#89). Carries
+    /// when its token was made.
+    Activate(std::time::Instant),
     /// An xdg-activation request with a token that may not activate:
     /// demand attention instead (mutter's `maybe_activate`).
     DemandAttention,
@@ -829,6 +844,7 @@ impl XdgShellHandler for State {
         }
         let target = surface.wl_surface().clone();
         self.popup_grab.push(surface);
+        self.note_popup_grab_layer();
         // A new grab supersedes a pending hand-back from a popup that
         // closed earlier in the same tick (menu to menu on the panel).
         self.popup_refocus = false;
@@ -1240,6 +1256,7 @@ impl SeatHandler for State {
     /// Super+Escape applies again once its surface is focused anew, as
     /// in Mutter (#89).
     fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&wl_surface::WlSurface>) {
+        osk::trace_keyboard_focus(focused);
         if let Some(surface) = focused {
             self.reactivate_inhibitor(surface);
         }
@@ -1413,6 +1430,14 @@ impl State {
         let popup = self.popup_grab.first()?;
         smithay::desktop::find_popup_root_surface(&smithay::desktop::PopupKind::Xdg(popup.clone()))
             .ok()
+    }
+
+    /// Whether a grabbed popup of the layer surface that holds the
+    /// keyboard exclusively is open: a shell menu, such as the dock's
+    /// window previews.
+    pub(crate) fn shell_menu_open(&self) -> bool {
+        self.popup_grab_root()
+            .is_some_and(|root| crate::layer::exclusive_keyboard_layer(self) == Some(root))
     }
 
     /// Whether `surface` is a popup holding (part of) the explicit grab.
@@ -1647,7 +1672,9 @@ impl State {
             popup_grab: Vec::new(),
             lock_focus_surface: None,
             popup_refocus: false,
+            panel_leaves: popup_focus::PanelLeaves::default(),
             touch_presses: std::collections::HashMap::new(),
+            held_focus: None,
             window_origins: std::collections::HashMap::new(),
             pointer_scene_dirty: true,
             commit_count: 0,

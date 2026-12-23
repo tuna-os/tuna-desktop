@@ -384,6 +384,43 @@ plans, then builds and checks the package (the last tag, as a rehearsal,
 when there is nothing new), and publishes nothing. Set the repository
 variable `TUNA_AUTO_BETA` to `off` to stop the automation.
 
+## Publishing to COPR and the AUR
+
+Neither package is published yet (#1365). CI builds both on every full run
+and runs the nested smoke proof on the installed package, but it holds no
+COPR or AUR credentials and pushes nothing. A maintainer has to set up each
+account once.
+
+**Fedora COPR.** `.copr/Makefile` is what COPR's `make_srpm` method calls.
+It runs `scripts/tuna-copr-srpm`, which writes the version of the release
+tag on HEAD into the source RPM and refuses an untagged commit. The
+`fedora-package` job builds the same way. Still to do, once:
+
+1. Create a COPR project with the Fedora 45 chroot.
+2. Turn on network access during builds: the spec runs `cargo fetch`.
+3. Add a `tuna-desktop` package with source type SCM, clone URL
+   `https://github.com/tuna-os/tuna-desktop.git` and SRPM build method
+   `make_srpm`.
+4. Start a build for each release tag, with the tag as the committish.
+
+`v1.0.0-beta.4` and older tags predate the spec and cannot be built this
+way, so the first COPR build is the next release tag.
+
+**AUR (`tuna-desktop-git`).** `scripts/tuna-aur-recipe` writes the PKGBUILD;
+the `aur-package` job builds it and uploads it with its `.SRCINFO` as the
+`tuna-aur-recipe` artifact. Still to do, once:
+
+1. Create an AUR account and add an SSH key to it.
+2. Start from the `tuna-aur-recipe` artifact of a green `main` run. Its
+   `source` is the CI runner's own checkout (`file://…#commit=…`), so do not
+   push it unchanged: on Arch, at the same commit, run
+   `scripts/tuna-aur-recipe OUTDIR` and, in `OUTDIR`,
+   `makepkg --printsrcinfo > .SRCINFO`. Only the source URL (and a `pkgver`
+   that `makepkg` updated) may differ from the artifact.
+3. Push both files to `ssh://aur@aur.archlinux.org/tuna-desktop-git.git`.
+
+Pushing later recipe changes to the AUR is not automated yet.
+
 ## Upgrade and uninstall
 
 Follow the [legacy-upgrade and recovery guide](legacy-upgrade.md) before

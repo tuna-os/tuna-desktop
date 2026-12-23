@@ -49,7 +49,46 @@ pub struct Challenge {
     /// key of one of these (key, label) pairs. Never from the private
     /// helper, whose PAM messages carry no list.
     pub choices: Option<Vec<(String, String)>>,
+    /// GDM's web login: the one message is its text and the answer empty.
+    /// Never from the private helper.
+    pub web_login: Option<WebLogin>,
+    /// GDM's passkey, beside `web_login` or alone (its PIN's question is then
+    /// the message). The one answer is for the passkey when it has text (the
+    /// PIN) and for the web login when it is empty.
+    pub passkey: Option<Passkey>,
     pub response: ResponseHandle,
+}
+/// A web login the user may complete on another device. The URL and the code
+/// never reach a log, so it has no `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WebLogin {
+    pub button: Option<String>,
+    pub url: String,
+    pub code: Option<String>,
+    /// SSSD's `timeout`: from then on the offer cannot be answered.
+    pub expires: Option<Instant>,
+}
+/// A passkey as the shell shows it: SSSD's challenge, kerberos value and
+/// mechanism id stay with the backend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Passkey {
+    pub key_connected: bool,
+    pub init_instruction: String,
+    pub pin_prompt: String,
+    pub pin_attempts: u32,
+    pub touch_instruction: String,
+}
+/// What the user answered of a web login and a passkey offered together.
+pub(crate) enum Offered {
+    WebLogin,
+    Passkey(AnswerText),
+}
+/// What a published batch asks beyond its messages.
+#[derive(Default)]
+struct Extra {
+    choices: Option<Vec<(String, String)>>,
+    web_login: Option<WebLogin>,
+    passkey: Option<Passkey>,
 }
 impl std::fmt::Debug for Challenge {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -284,7 +323,7 @@ impl Relay {
     /// Publish one batch to the runtime and wait for its fresh answers, on the
     /// creator thread that owns the backend (the private helper's or GDM's).
     pub(crate) fn ask(&mut self, sequence: u32, messages: Vec<Message>) -> io::Result<Vec<Answer>> {
-        self.publish(sequence, messages, None)
+        self.publish(sequence, messages, Extra::default())
     }
     /// [`Self::ask`] for GDM's choice list. An answer that is none of the
     /// offered keys is an error, as an invalid batch is.
@@ -300,7 +339,14 @@ impl Relay {
             text: prompt,
         };
         let answer = self
-            .publish(sequence, vec![message], Some(choices.clone()))?
+            .publish(
+                sequence,
+                vec![message],
+                Extra {
+                    choices: Some(choices.clone()),
+                    ..Extra::default()
+                },
+            )?
             .pop()
             .and_then(|answer| answer.text)
             .ok_or(io::ErrorKind::InvalidInput)?;
@@ -309,11 +355,61 @@ impl Relay {
         }
         Ok(answer)
     }
+    /// [`Self::ask`] for GDM's web login (with its message), passkey or both:
+    /// returns once the user is done with one. An answer to one that was not
+    /// offered, to a web login that expired or to a passkey without its key
+    /// is an error.
+    pub(crate) fn ask_offer(
+        &mut self,
+        sequence: u32,
+        web_login: Option<(String, WebLogin)>,
+        passkey: Option<Passkey>,
+    ) -> io::Result<Offered> {
+        let expires = web_login.as_ref().map(|(_, offer)| offer.expires);
+        let key_connected = passkey.as_ref().is_some_and(|offer| offer.key_connected);
+        let (text, web_login) = web_login.unzip();
+        let message = Message {
+            index: 0,
+            style: if web_login.is_some() {
+                Style::Visible
+            } else {
+                Style::Secret
+            },
+            text: text
+                .or_else(|| passkey.as_ref().map(|offer| offer.pin_prompt.clone()))
+                .unwrap_or_default(),
+        };
+        let answer = self
+            .publish(
+                sequence,
+                vec![message],
+                Extra {
+                    web_login,
+                    passkey,
+                    ..Extra::default()
+                },
+            )?
+            .pop()
+            .and_then(|answer| answer.text)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        if !answer.as_str().is_empty() {
+            return if key_connected {
+                Ok(Offered::Passkey(answer))
+            } else {
+                Err(io::ErrorKind::InvalidInput.into())
+            };
+        }
+        match expires {
+            None => Err(io::ErrorKind::InvalidInput.into()),
+            Some(Some(expires)) if Instant::now() >= expires => Err(io::ErrorKind::TimedOut.into()),
+            Some(_) => Ok(Offered::WebLogin),
+        }
+    }
     fn publish(
         &mut self,
         sequence: u32,
         messages: Vec<Message>,
-        choices: Option<Vec<(String, String)>>,
+        extra: Extra,
     ) -> io::Result<Vec<Answer>> {
         let styles: Vec<_> = messages.iter().map(|message| message.style).collect();
         let (read, write) = UnixStream::pair()?;
@@ -327,7 +423,9 @@ impl Relay {
                 binding: self.binding,
                 sequence,
                 messages,
-                choices,
+                choices: extra.choices,
+                web_login: extra.web_login,
+                passkey: extra.passkey,
                 response: ResponseHandle {
                     binding: self.binding,
                     sequence,

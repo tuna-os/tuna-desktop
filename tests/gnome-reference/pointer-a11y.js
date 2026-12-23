@@ -252,6 +252,36 @@ function progress(line) {
     printerr(line);
 }
 
+// Put the session back to rest, so GNOME Shell terminates without a live dwell
+// timer or menu grab. Safe after a setup that failed part-way: every step runs,
+// and an error is only logged, never replacing the capture's own result.
+async function cleanUp() {
+    const steps = [
+        () => {
+            const menu = Main.panel.statusArea.dwellClick?.menu;
+            if (menu?.isOpen)
+                menu.close(BoxPointer.PopupAnimation.NONE);
+        },
+        () => {
+            const settings = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.mouse'});
+            for (const key of ['dwell-click-enabled', 'dwell-mode', 'dwell-time'])
+                settings.reset(key);
+        },
+        () => {
+            armed = null;
+            pointer = null;
+        },
+        () => Scripting.sleep(500),
+    ];
+    for (const step of steps) {
+        try {
+            await step();
+        } catch (error) {
+            printerr(`GREF pointer a11y cleanup error: ${error?.message ?? error}`);
+        }
+    }
+}
+
 export async function run() {
     let stage = null;
     const enter = name => {
@@ -319,12 +349,14 @@ export async function run() {
             corner,
             chooser,
         });
-        print('GREF pointer a11y done');
+        progress('GREF pointer a11y done');
     } catch (error) {
         const message = String(error?.message ?? error);
         printerr(`GREF pointer a11y error: ${message}`);
         printerr(error?.stack ?? new Error(message).stack);
         save({gnome_shell: Config.PACKAGE_VERSION, stage, error: message});
         throw error;
+    } finally {
+        await cleanUp();
     }
 }

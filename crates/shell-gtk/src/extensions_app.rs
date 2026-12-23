@@ -344,13 +344,15 @@ fn fallback_list(found: Found) -> Vec<serde_json::Value> {
                 "state": "unknown",
                 "capabilities": m.capabilities.iter().map(|c| serde_json::json!({
                     "name": c.as_str(),
-                    "description": c.describe(),
+                    "description": m.describe(*c),
+                    "sensitive": c.sensitive(),
                     "revoked": false,
                 })).collect::<Vec<_>>(),
                 "sandbox": m.sandbox.as_ref().map(|sandbox| serde_json::json!({
                     "fs_read": sandbox.fs_read,
                     "fs_write": sandbox.fs_write,
                     "net_connect": sandbox.net_connect,
+                    "dbus_talk": sandbox.dbus_talk,
                 })),
                 "sandbox_status": "unknown",
             })
@@ -360,6 +362,61 @@ fn fallback_list(found: Found) -> Vec<serde_json::Value> {
 
 fn text<'a>(v: &'a serde_json::Value, key: &str) -> &'a str {
     v.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
+
+fn flag(v: &serde_json::Value, key: &str) -> bool {
+    v.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+/// What turning `item` on would let it see of what the user types: the
+/// descriptions of its sensitive capabilities, except revoked ones.
+fn sensitive_grants(item: &serde_json::Value) -> Vec<String> {
+    item.get("capabilities")
+        .and_then(|c| c.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|c| flag(c, "sensitive") && !flag(c, "revoked"))
+        .map(|c| text(c, "description").to_owned())
+        .collect()
+}
+
+/// Ask before turning on an extension with sensitive capabilities;
+/// `answer` gets whether to. Closing the dialog is a no.
+fn confirm_sensitive(
+    parent: Option<&gtk::Window>,
+    name: &str,
+    grants: &[String],
+    answer: impl Fn(bool) + 'static,
+) -> adw::MessageDialog {
+    let dialog = adw::MessageDialog::new(
+        parent,
+        Some(&format!("Turn On {name}?")),
+        Some(&format!(
+            "This extension has a sensitive permission:\n{}",
+            grants.join("\n")
+        )),
+    );
+    dialog.add_responses(&[("cancel", "_Cancel"), ("enable", "_Turn On")]);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |_, response| answer(response == "enable"));
+    dialog.present();
+    dialog
+}
+
+/// Add or remove `id` in `enabled-extensions`.
+fn set_enabled(settings: &gio::Settings, id: &str, on: bool) {
+    let mut list: Vec<String> = settings
+        .strv("enabled-extensions")
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    list.retain(|v| v != id);
+    if on {
+        list.push(id.to_owned());
+    }
+    let list: Vec<&str> = list.iter().map(String::as_str).collect();
+    let _ = settings.set_strv("enabled-extensions", list.as_slice());
 }
 
 fn state_label(state: &str) -> &'static str {
@@ -395,6 +452,16 @@ fn sandbox_rows(sandbox: Option<&serde_json::Value>, status: &str) -> Vec<(Strin
         if !values.is_empty() {
             rows.push((title.to_owned(), values.join(", ")));
         }
+    }
+    // Undeclared (null) means unfiltered, an empty list means no service.
+    if let Some(names) = sandbox.get("dbus_talk").and_then(|names| names.as_array()) {
+        let names: Vec<&str> = names.iter().filter_map(serde_json::Value::as_str).collect();
+        let value = if names.is_empty() {
+            "None".to_owned()
+        } else {
+            names.join(", ")
+        };
+        rows.push(("D-Bus services".to_owned(), value));
     }
     rows
 }
@@ -588,21 +655,28 @@ impl Ui {
         ))]);
         {
             let (settings, id) = (self.settings.clone(), id.clone());
+            let (name, grants) = (name.clone(), sensitive_grants(item));
             switch.connect_active_notify(move |switch| {
-                let Some(settings) = settings.as_ref() else {
+                let Some(settings) = settings.clone() else {
                     return;
                 };
-                let mut list: Vec<String> = settings
-                    .strv("enabled-extensions")
-                    .iter()
-                    .map(|v| v.to_string())
-                    .collect();
-                list.retain(|v| *v != id);
-                if switch.is_active() {
-                    list.push(id.clone());
+                let on = switch.is_active();
+                if settings.strv("enabled-extensions").contains(id.as_str()) == on {
+                    return;
                 }
-                let list: Vec<&str> = list.iter().map(String::as_str).collect();
-                let _ = settings.set_strv("enabled-extensions", list.as_slice());
+                if !on || grants.is_empty() {
+                    set_enabled(&settings, &id, on);
+                    return;
+                }
+                let window = switch.root().and_downcast::<gtk::Window>();
+                let (id, switch) = (id.clone(), switch.clone());
+                confirm_sensitive(window.as_ref(), &name, &grants, move |yes| {
+                    if yes {
+                        set_enabled(&settings, &id, true);
+                    } else {
+                        switch.set_active(false);
+                    }
+                });
             });
         }
         row.add_suffix(&switch);
@@ -702,11 +776,18 @@ impl Ui {
             let name = text(&cap, "name").to_owned();
             let (cap_row, cap_switch) = switch_row(
                 text(&cap, "description"),
-                &name,
-                !cap.get("revoked")
-                    .and_then(|r| r.as_bool())
-                    .unwrap_or(false),
+                &if flag(&cap, "sensitive") {
+                    format!("{name} · Sensitive permission")
+                } else {
+                    name.clone()
+                },
+                !flag(&cap, "revoked"),
             );
+            if flag(&cap, "sensitive") {
+                let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+                icon.add_css_class("warning");
+                cap_row.add_prefix(&icon);
+            }
             let (settings, id) = (self.settings.clone(), id.clone());
             cap_switch.connect_active_notify(move |switch| {
                 if let Some(settings) = settings.as_ref() {
@@ -1051,7 +1132,12 @@ mod tests {
             "id": "org.tuna.extensions.SandboxRows",
             "name": "Sandbox rows",
             "state": "running",
-            "capabilities": [],
+            "capabilities": [{
+                "name": "add-search-provider",
+                "description": "See what you type in search after “ts ”",
+                "sensitive": true,
+                "revoked": false,
+            }],
             "sandbox": {
                 "fs_read": ["~/Documents"],
                 "fs_write": [],
@@ -1085,12 +1171,61 @@ mod tests {
             "~/Documents",
             "TCP connect",
             "127.0.0.1:8384",
+            "See what you type in search after “ts ”",
+            "add-search-provider · Sensitive permission",
         ] {
             assert!(
                 rendered.iter().any(|label| label == expected),
                 "expanded sandbox row is missing {expected:?}; rendered labels: {rendered:?}"
             );
         }
+
+        // Turning it on asks first, naming the grant; only Turn On is a yes.
+        let grants = sensitive_grants(&item);
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        for response in ["cancel", "enable"] {
+            let answers = answers.clone();
+            let dialog = confirm_sensitive(None, "Sample", &grants, move |yes| {
+                answers.borrow_mut().push(yes)
+            });
+            assert_eq!(dialog.heading().as_deref(), Some("Turn On Sample?"));
+            assert!(dialog.body().contains("after “ts ”"));
+            dialog.response(response);
+            dialog.destroy();
+        }
+        assert_eq!(*answers.borrow(), [false, true]);
+    }
+
+    #[test]
+    fn a_sensitive_grant_is_listed_with_its_prefix_until_revoked() {
+        let id = "org.tuna.extensions.Search";
+        let manifest = Manifest::parse(
+            &format!(
+                "id = \"{id}\"\nname = \"S\"\nexec = \"/bin/true\"\napi = 1\n\
+                 capabilities = [\"add-indicator\", \"add-search-provider\"]\nsearch-prefix = \"ts \"\n"
+            ),
+            std::path::Path::new(&format!("/x/{id}.toml")),
+            true,
+        )
+        .unwrap();
+        let installed = Installed {
+            manifest,
+            path: format!("/x/{id}.toml").into(),
+            origin: Origin::System,
+        };
+        let mut item = fallback_list(Found {
+            extensions: [(id.to_owned(), installed)].into(),
+            problems: Vec::new(),
+        })
+        .remove(0);
+        assert_eq!(
+            sensitive_grants(&item),
+            ["See what you type in search after “ts ”"]
+        );
+        for cap in item["capabilities"].as_array_mut().unwrap() {
+            cap["revoked"] = true.into();
+        }
+        assert!(sensitive_grants(&item).is_empty());
     }
 
     #[test]
@@ -1102,7 +1237,8 @@ mod tests {
              api = 1\n\
              [sandbox]\n\
              fs-read = [\"~/Documents\"]\n\
-             fs-write = [\"$XDG_RUNTIME_DIR/example\"]\n",
+             fs-write = [\"$XDG_RUNTIME_DIR/example\"]\n\
+             dbus-talk = []\n",
             std::path::Path::new("/x/org.tuna.extensions.FallbackSandbox.toml"),
             true,
         )
@@ -1144,6 +1280,7 @@ mod tests {
                 "fs_read": ["~/Documents"],
                 "fs_write": ["$XDG_RUNTIME_DIR/example"],
                 "net_connect": [],
+                "dbus_talk": [],
             })
         );
         assert_eq!(sandboxed["sandbox_status"], "unknown");
@@ -1157,10 +1294,11 @@ mod tests {
 
     #[test]
     fn sandbox_rows_show_status_and_only_declared_needs() {
-        let sandbox = serde_json::json!({
+        let mut sandbox = serde_json::json!({
             "fs_read": ["~/Documents"],
             "fs_write": [],
             "net_connect": ["127.0.0.1:8384"],
+            "dbus_talk": null,
         });
         assert_eq!(
             sandbox_rows(Some(&sandbox), "filesystem confined, network denied"),
@@ -1173,6 +1311,19 @@ mod tests {
                 ("TCP connect".to_owned(), "127.0.0.1:8384".to_owned()),
             ]
         );
+        for (names, shown) in [
+            (serde_json::json!([]), "None"),
+            (
+                serde_json::json!(["org.freedesktop.UPower", "ca.desrt.dconf"]),
+                "org.freedesktop.UPower, ca.desrt.dconf",
+            ),
+        ] {
+            sandbox["dbus_talk"] = names;
+            assert_eq!(
+                sandbox_rows(Some(&sandbox), "D-Bus filtered").last(),
+                Some(&("D-Bus services".to_owned(), shown.to_owned()))
+            );
+        }
         assert_eq!(
             sandbox_rows(None, "unknown"),
             [("OS sandbox".to_owned(), "Not sandboxed".to_owned())]

@@ -567,6 +567,7 @@ pub fn request(readings: &[Reading], now: i64, fetched: i64, down: bool) -> Opti
         tooltip: clean(&tooltip),
         items,
         placement: None,
+        tone: Default::default(),
     })
 }
 

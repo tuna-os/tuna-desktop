@@ -10,7 +10,9 @@
 //! in unless critical; the list shows history newest first, one group
 //! per app (GNOME 51's NotificationMessageGroup: a collapsed stack that
 //! expands on click); Do Not Disturb keeps banners away (critical ones
-//! still show) while history keeps filling.
+//! still show) while history keeps filling. Two or more notifications of
+//! one conversation (a Tuna addition, see [`GroupKey::Thread`]) stack as
+//! their own group.
 //!
 //! Above the groups sit the media players (GNOME 51's `MessageView`
 //! `_setupMpris`: one `MediaMessage` per player that can play, newest
@@ -34,10 +36,10 @@ use std::time::{Duration, Instant};
 use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use tuna_shell_host::intake::{Invoked, NotificationBus};
+use tuna_shell_host::intake::{Invoked, NotificationBus, INLINE_REPLY};
 use tuna_shell_host::notification_policy::{GioPolicyStore, LockSource};
 use tuna_shell_host::notifications::{
-    Notification, NotificationAction, NotificationCenter, Urgency,
+    Notification, NotificationAction, NotificationCenter, Thread, Urgency,
 };
 
 use crate::lock_notifications::{LockEntry, MediaActions, MediaEntry, MediaMessage};
@@ -308,13 +310,89 @@ pub fn stack_layout(count: usize) -> Vec<(i32, i32)> {
         .collect()
 }
 
+/// What a list group holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum GroupKey {
+    /// A source's notifications, as GNOME 51 groups them.
+    App(String),
+    /// One conversation of a source, which GNOME does not have.
+    Thread {
+        source: String,
+        conversation: Conversation,
+    },
+}
+
+/// How a conversation is named, by the interface it came through.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Conversation {
+    /// A `Notify` call's `category` and `x-tuna-thread` hints.
+    Hints { category: String, id: String },
+    /// The prefix of an `org.gtk.Notifications` id.
+    GtkPrefix(String),
+}
+
 /// The source a notification groups under: its desktop entry when it
 /// names one, else the sender's app name (GNOME's per-app sources).
-fn group_key(n: &Notification) -> String {
+fn source_key(n: &Notification) -> String {
     if n.desktop_entry().is_empty() {
         n.app().to_owned()
     } else {
         n.desktop_entry().to_owned()
+    }
+}
+
+/// The conversation group a notification asks for, if it names one.
+fn thread_key(n: &Notification) -> Option<GroupKey> {
+    let conversation = match (n.thread(), n.gtk()) {
+        (Some(Thread { category, id }), _) => Conversation::Hints {
+            category: category.clone(),
+            id: id.clone(),
+        },
+        (None, Some(gtk)) => Conversation::GtkPrefix(gtk.thread_prefix()?.to_owned()),
+        (None, None) => return None,
+    };
+    Some(GroupKey::Thread {
+        source: source_key(n),
+        conversation,
+    })
+}
+
+/// The list's groups ([`group_ids`]), one per source and one per
+/// conversation of two or more. A conversation's only notification stays
+/// with its source, so an app whose ids merely contain a separator keeps
+/// its GNOME stack.
+fn history_groups(center: &NotificationCenter) -> Vec<(GroupKey, Vec<u64>)> {
+    let newest_first = || center.history().iter().rev();
+    let mut listed: HashMap<GroupKey, usize> = HashMap::new();
+    for key in newest_first().filter_map(thread_key) {
+        *listed.entry(key).or_default() += 1;
+    }
+    group_ids(newest_first().map(|n| {
+        let key = thread_key(n)
+            .filter(|key| listed[key] > 1)
+            .unwrap_or_else(|| GroupKey::App(source_key(n)));
+        (n.id, key)
+    }))
+}
+
+/// A conversation group's visible count; `None` for an app's group, which
+/// shows none, as in GNOME.
+fn count_label(key: &GroupKey, count: usize) -> Option<gtk::Label> {
+    matches!(key, GroupKey::Thread { .. }).then(|| {
+        let label = gtk::Label::new(Some(&count.to_string()));
+        label.add_css_class("message-group-count");
+        label.set_valign(gtk::Align::Center);
+        label
+    })
+}
+
+/// A group's accessible name: its app's, and for a conversation its newest
+/// summary too, which tells it from the app's own group.
+fn group_name(key: &GroupKey, newest: &Notification) -> String {
+    let (app, _) = source_of(newest);
+    match key {
+        GroupKey::App(_) => app,
+        GroupKey::Thread { .. } => format!("{app}: {}", newest.summary()),
     }
 }
 
@@ -391,7 +469,7 @@ struct Shown {
     history: Vec<u64>,
     /// The store's in-place replacements: an id kept, its text changed.
     replacements: u64,
-    expanded: Vec<String>,
+    expanded: Vec<GroupKey>,
     dnd: bool,
 }
 
@@ -517,9 +595,13 @@ pub struct NotifyUi {
     /// The pointer is on the banner (`_pointerInNotification`): it holds
     /// the banner on screen.
     pointer_in: Cell<bool>,
-    /// The groups the user expanded, by source key.
-    expanded: RefCell<HashSet<String>>,
-    group_widgets: RefCell<HashMap<String, Rc<crate::group_animation::Group>>>,
+    /// The banner's reply field, when it offers one (a Tuna addition).
+    reply: RefCell<Option<ReplyField>>,
+    /// The reply field is open: it holds the keyboard and the banner.
+    replying: Cell<bool>,
+    /// The groups the user expanded.
+    expanded: RefCell<HashSet<GroupKey>>,
+    group_widgets: RefCell<HashMap<GroupKey, Rc<crate::group_animation::Group>>>,
     /// The history list's widgets lag the store: they are built only while
     /// the list is on screen, and when it next maps.
     history_stale: Cell<bool>,
@@ -552,6 +634,33 @@ pub struct NotifyUi {
     policy_idle: Cell<bool>,
     /// Runs after an `org.gtk.Notifications` action.
     gtk_activated: RefCell<Option<GtkActivated>>,
+}
+
+/// The inline reply field of the banner on screen: opening it swaps the
+/// action buttons for the entry and its Send button.
+struct ReplyField {
+    buttons: gtk::Box,
+    row: gtk::Box,
+    entry: gtk::Entry,
+}
+
+/// Whether an action's button opens a reply field instead of invoking the
+/// action: the freedesktop `inline-reply` key, or an
+/// `org.gtk.Notifications` button whose purpose is a typed reply. Never
+/// while the session is locked.
+fn takes_reply(n: &Notification, action: &str, locked: bool) -> bool {
+    !locked
+        && match n.gtk() {
+            Some(origin) => origin.takes_reply(action),
+            None => action == INLINE_REPLY,
+        }
+}
+
+/// Whether an action gets no button at all: an `org.gtk.Notifications`
+/// reply button while locked, which as a plain button would activate the
+/// app without the text it expects.
+fn hides_reply(n: &Notification, action: &str, locked: bool) -> bool {
+    locked && n.gtk().is_some_and(|origin| origin.takes_reply(action))
 }
 
 /// Told when Do Not Disturb turns on or off.
@@ -653,6 +762,17 @@ fn card(n: &Notification) -> Card {
     let body = (!text.is_empty()).then(|| {
         let body = gtk::Label::new(None);
         body.set_markup(&n.body_pango());
+        // Make the links' accessibles as the card enters a window. Left to
+        // GTK (4.22.5), they are made while an assistive tool's first read
+        // registers the label, and register it a second time; that entry
+        // outlives the card, and the next tool to connect aborts the shell
+        // (#2385). Before the label has a root it is too early: GTK sets
+        // the label's accessible role then, which must not be in use yet.
+        body.connect_root_notify(|body| {
+            if body.root().is_some() {
+                let _ = body.first_accessible_child();
+            }
+        });
         body.add_css_class("message-body");
         body.set_xalign(0.0);
         body.set_wrap(true);
@@ -926,6 +1046,8 @@ impl NotifyUi {
             banner_expanded: Cell::new(None),
             banner_expander: RefCell::new(None),
             pointer_in: Cell::new(false),
+            reply: RefCell::new(None),
+            replying: Cell::new(false),
             expanded: RefCell::new(HashSet::new()),
             group_widgets: RefCell::new(HashMap::new()),
             history_stale: Cell::new(false),
@@ -1255,6 +1377,136 @@ impl NotifyUi {
         self.banner_window.set_focus_visible(false);
     }
 
+    /// Open the banner's reply field and give it the keyboard, as
+    /// [`focus_active`](Self::focus_active) gives it to the banner.
+    fn open_reply(&self) {
+        if self.locked.get() {
+            return;
+        }
+        let entry = {
+            let reply = self.reply.borrow();
+            let Some(reply) = reply.as_ref() else {
+                return;
+            };
+            reply.buttons.set_visible(false);
+            reply.row.set_visible(true);
+            reply.entry.clone()
+        };
+        self.replying.set(true);
+        if self.banner_window.is_layer_window() {
+            self.banner_window
+                .set_keyboard_mode(KeyboardMode::Exclusive);
+        }
+        self.banner_window.present();
+        entry.grab_focus_without_selecting();
+    }
+
+    /// Collapse the reply field, keeping what was typed: the keyboard goes
+    /// back and the banner's time on screen starts over.
+    fn close_reply(self: &Rc<Self>) {
+        if !self.replying.replace(false) {
+            return;
+        }
+        if let Some(reply) = self.reply.borrow().as_ref() {
+            reply.row.set_visible(false);
+            reply.buttons.set_visible(true);
+        }
+        if self.banner_window.is_layer_window() {
+            self.release_focus();
+        }
+        *self.timer.borrow_mut() = None;
+        self.update();
+    }
+
+    /// Send the reply typed into the banner `id` for its action `key`; the
+    /// banner then goes. A blank one is not sent.
+    fn send_reply(self: &Rc<Self>, id: u64, key: &str, text: &str) {
+        if self.locked.get() || text.trim().is_empty() {
+            return;
+        }
+        let sent = self.bus.borrow().reply(id as u32, key, text);
+        if let Ok(invoked) = sent {
+            self.dispatch_local_action(id, key);
+            self.gtk_followup(&invoked);
+        }
+        self.refresh();
+    }
+
+    /// The reply field for the action `key` of the banner `id`, collapsed: a
+    /// one-line entry (Enter sends, Escape collapses) and a Send button. An
+    /// update of the banner being replied to keeps what was typed.
+    fn reply_field(
+        self: &Rc<Self>,
+        id: u64,
+        key: &str,
+        label: &str,
+        buttons: &gtk::Box,
+    ) -> ReplyField {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.set_visible(false);
+        let entry = gtk::Entry::builder()
+            .hexpand(true)
+            .placeholder_text(label)
+            .build();
+        entry.update_property(&[gtk::accessible::Property::Label(label)]);
+        let send = gtk::Button::with_label("Send");
+        send.set_sensitive(false);
+        {
+            let send = send.downgrade();
+            entry.connect_changed(move |entry| {
+                if let Some(send) = send.upgrade() {
+                    send.set_sensitive(!entry.text().trim().is_empty());
+                }
+            });
+        }
+        if let Some(open) = self.reply.borrow().as_ref() {
+            if self.replying.get() {
+                entry.set_text(&open.entry.text());
+                entry.set_position(open.entry.position());
+            }
+        }
+        {
+            let (me, key) = (Rc::downgrade(self), key.to_owned());
+            entry.connect_activate(move |entry| {
+                if let Some(me) = me.upgrade() {
+                    me.send_reply(id, &key, &entry.text());
+                }
+            });
+        }
+        {
+            let (me, entry, key) = (Rc::downgrade(self), entry.downgrade(), key.to_owned());
+            send.connect_clicked(move |_| {
+                if let (Some(me), Some(entry)) = (me.upgrade(), entry.upgrade()) {
+                    me.send_reply(id, &key, &entry.text());
+                }
+            });
+        }
+        // Escape collapses the field, not the banner (the window's own
+        // handler), and the card's Delete and BackSpace never close it.
+        let keys = gtk::EventControllerKey::new();
+        let me = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            if key == gtk::gdk::Key::Escape {
+                if let Some(me) = me.upgrade() {
+                    me.close_reply();
+                }
+                return glib::Propagation::Stop;
+            }
+            if closes_message(key, state) {
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        row.add_controller(keys);
+        row.append(&entry);
+        row.append(&send);
+        ReplyField {
+            buttons: buttons.clone(),
+            row,
+            entry,
+        }
+    }
+
     /// Follow the session lock: while locked no banner shows (GNOME's
     /// lock screen session mode), and on unlock the queue resumes.
     pub fn set_locked(self: &Rc<Self>, locked: bool) {
@@ -1405,7 +1657,7 @@ impl NotifyUi {
     /// keeps the menu open (calendar.js's message list key controller).
     /// Returns whether a group collapsed.
     pub fn collapse_expanded(self: &Rc<Self>) -> bool {
-        let keys: Vec<String> = self.expanded.borrow().iter().cloned().collect();
+        let keys: Vec<GroupKey> = self.expanded.borrow().iter().cloned().collect();
         for key in &keys {
             self.set_expanded(key, false);
         }
@@ -1458,8 +1710,9 @@ impl NotifyUi {
             *timer = None;
             return Due::default();
         };
-        // The pointer on the banner holds it (`!_pointerInNotification`).
-        if self.pointer_in.get() {
+        // The pointer on the banner holds it (`!_pointerInNotification`),
+        // and so does a reply being typed.
+        if self.pointer_in.get() || self.replying.get() {
             return Due::default();
         }
         // Ask for the idle time only while it decides: when the banner
@@ -1600,13 +1853,13 @@ impl NotifyUi {
         // remove/prune entries independently of this UI; stale widgets may
         // still exist, but their local callbacks must no longer own state.
         self.local_actions.borrow_mut().retain_history(&center);
-        let groups = group_ids(center.history().iter().rev().map(|n| (n.id, group_key(n))));
+        let groups = history_groups(&center);
         // A group that falls back to one card (or goes) forgets it was
         // expanded.
         self.expanded
             .borrow_mut()
             .retain(|k| groups.iter().any(|(g, ids)| g == k && ids.len() > 1));
-        let mut expanded: Vec<String> = self.expanded.borrow().iter().cloned().collect();
+        let mut expanded: Vec<GroupKey> = self.expanded.borrow().iter().cloned().collect();
         expanded.sort();
         let now = Shown {
             history: center.history().iter().rev().map(|n| n.id).collect(),
@@ -1697,6 +1950,18 @@ impl NotifyUi {
                     self.banner_box.remove(&child);
                 }
                 self.banner_box.append(&card);
+                if self.replying.get() {
+                    // Updated while a reply was typed: go on in the new
+                    // card, or let go when it takes none.
+                    if self.reply.borrow().is_some() {
+                        self.open_reply();
+                    } else {
+                        self.replying.set(false);
+                        if self.banner_window.is_layer_window() {
+                            self.release_focus();
+                        }
+                    }
+                }
                 let again = self.showing.replace(Some(id)) == Some(id);
                 if !again {
                     self.user_active.set(false);
@@ -1757,9 +2022,35 @@ impl NotifyUi {
             expand.insert_before(&header, Some(&close));
         }
         let has_default = n.actions().iter().any(|a| a.id == "default");
+        let mut reply = None;
         let actions = n.actions().iter().any(|a| a.id != "default").then(|| {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let area = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            area.append(&row);
             for action in n.actions().iter().filter(|a| a.id != "default") {
+                if takes_reply(n, &action.id, self.locked.get()) {
+                    if reply.is_none() {
+                        let label = match action.label.as_str() {
+                            "" => "Reply",
+                            label => label,
+                        };
+                        let button = gtk::Button::with_label(label);
+                        let me = Rc::downgrade(self);
+                        button.connect_clicked(move |_| {
+                            if let Some(me) = me.upgrade() {
+                                me.open_reply();
+                            }
+                        });
+                        row.append(&button);
+                        let field = self.reply_field(n.id, &action.id, label, &row);
+                        area.append(&field.row);
+                        reply = Some(field);
+                    }
+                    continue;
+                }
+                if hides_reply(n, &action.id, self.locked.get()) {
+                    continue;
+                }
                 let button = gtk::Button::with_label(&action.label);
                 let (me, id, key) = (self.clone(), n.id, action.id.clone());
                 button.connect_clicked(move |_| {
@@ -1782,11 +2073,12 @@ impl NotifyUi {
             // GNOME's action bin scales in under the body as it expands.
             let revealer = gtk::Revealer::builder()
                 .transition_type(gtk::RevealerTransitionType::SlideDown)
-                .child(&row)
+                .child(&area)
                 .build();
             c.append(&revealer);
             revealer
         });
+        *self.reply.borrow_mut() = reply;
         let set_expanded: Rc<dyn Fn(bool, bool)> = {
             let (me, id, c, expand, body, actions) = (
                 Rc::downgrade(self),
@@ -1857,6 +2149,9 @@ impl NotifyUi {
             expand.connect_clicked(move |_| {
                 let on = c.upgrade().is_some_and(|c| c.has_css_class("expanded"));
                 set_expanded(!on, true);
+                if let (true, Some(me)) = (on, me.upgrade()) {
+                    me.close_reply();
+                }
                 // If the banner dropped in under the pointer, clicking
                 // Expand moves within the card without firing `enter`
                 // again: hold it while the pointer stays inside.
@@ -1897,7 +2192,7 @@ impl NotifyUi {
                         return;
                     };
                     let back = motion.upgrade().is_some_and(|m| m.contains_pointer());
-                    if back || !me.pointer_in.replace(false) {
+                    if back || !me.pointer_in.replace(false) || me.replying.get() {
                         return;
                     }
                     let now = Instant::now();
@@ -1955,9 +2250,12 @@ impl NotifyUi {
             click.connect_pressed(move |_, _, _, _| link_opened.set(false));
         }
         {
-            let activate = activate.clone();
+            let (me, activate) = (Rc::downgrade(self), activate.clone());
             click.connect_released(move |_, _, _, _| {
-                if !link_opened.replace(false) {
+                // Nor does one beside an open reply field, which would
+                // lose the reply.
+                let replying = me.upgrade().is_some_and(|me| me.replying.get());
+                if !link_opened.replace(false) && !replying {
                     activate();
                 }
             });
@@ -1990,7 +2288,7 @@ impl NotifyUi {
         let Ok(center) = self.center.try_lock() else {
             return;
         };
-        let groups = group_ids(center.history().iter().rev().map(|n| (n.id, group_key(n))));
+        let groups = history_groups(&center);
         let (listed, expanded) = {
             let shown = self.shown.borrow();
             let shown = shown.as_ref();
@@ -2007,9 +2305,9 @@ impl NotifyUi {
     fn build_history(
         self: &Rc<Self>,
         center: &NotificationCenter,
-        groups: &[(String, Vec<u64>)],
+        groups: &[(GroupKey, Vec<u64>)],
         listed: &[u64],
-        expanded: &[String],
+        expanded: &[GroupKey],
     ) {
         self.history_stale.set(false);
         self.group_widgets.borrow_mut().clear();
@@ -2329,6 +2627,8 @@ impl NotifyUi {
     /// the next queued one drop in (`_hideNotification`).
     fn leave_banner(self: &Rc<Self>, slide: bool) {
         self.tray.set(TrayState::Hiding);
+        self.replying.set(false);
+        self.reply.borrow_mut().take();
         self.banner_bin.set_can_target(false);
         if self.banner_window.is_layer_window() {
             self.banner_window.set_keyboard_mode(KeyboardMode::None);
@@ -2378,9 +2678,9 @@ impl NotifyUi {
         self.refresh();
     }
 
-    fn set_expanded(self: &Rc<Self>, key: &str, on: bool) {
+    fn set_expanded(self: &Rc<Self>, key: &GroupKey, on: bool) {
         if on {
-            self.expanded.borrow_mut().insert(key.to_owned());
+            self.expanded.borrow_mut().insert(key.clone());
         } else {
             self.expanded.borrow_mut().remove(key);
         }
@@ -2404,7 +2704,7 @@ impl NotifyUi {
     /// closes the whole group.
     fn collapsed_group(
         self: &Rc<Self>,
-        key: &str,
+        key: &GroupKey,
         members: &[&Notification],
     ) -> (gtk::Button, gtk::Button) {
         let Card {
@@ -2418,6 +2718,13 @@ impl NotifyUi {
         if let Some(body) = &body {
             body.set_can_target(false);
             body.set_focusable(false);
+        }
+        if let Some(count) = count_label(key, members.len()) {
+            // In the card's header, before Close.
+            count.insert_before(
+                &close.parent().expect("Close is in the header"),
+                Some(&close),
+            );
         }
         let layout = stack_layout(members.len());
         let reveal = layout.last().map_or(0, |&(_, reach)| reach);
@@ -2452,16 +2759,15 @@ impl NotifyUi {
         group.set_child(Some(&overlay));
         group.add_css_class("message-group");
         group.add_css_class("collapsed");
-        let (title, _) = source_of(members[0]);
         group.update_property(&[
-            gtk::accessible::Property::Label(&title),
+            gtk::accessible::Property::Label(&group_name(key, members[0])),
             gtk::accessible::Property::Description(&format!(
                 "{} notifications, collapsed",
                 members.len()
             )),
         ]);
         {
-            let (me, key) = (self.clone(), key.to_owned());
+            let (me, key) = (self.clone(), key.clone());
             group.connect_clicked(move |_| me.set_expanded(&key, true));
         }
         // The collapsed group's focus is the group itself; Delete closes
@@ -2485,7 +2791,7 @@ impl NotifyUi {
 
     /// An expanded group: a header with the app name and a round
     /// collapse button, then every card.
-    fn expanded_group(self: &Rc<Self>, key: &str, members: &[&Notification]) -> gtk::Box {
+    fn expanded_group(self: &Rc<Self>, key: &GroupKey, members: &[&Notification]) -> gtk::Box {
         let (title, _) = source_of(members[0]);
         let group = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -2493,7 +2799,9 @@ impl NotifyUi {
             .build();
         group.add_css_class("message-group");
         group.add_css_class("expanded");
-        group.update_property(&[gtk::accessible::Property::Label(&title)]);
+        group.update_property(&[gtk::accessible::Property::Label(&group_name(
+            key, members[0],
+        ))]);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         header.add_css_class("message-group-header");
         let label = gtk::Label::new(Some(&title));
@@ -2501,12 +2809,15 @@ impl NotifyUi {
         label.set_hexpand(true);
         label.set_xalign(0.0);
         header.append(&label);
+        if let Some(count) = count_label(key, members.len()) {
+            header.append(&count);
+        }
         let collapse = gtk::Button::from_icon_name("group-collapse-symbolic");
         collapse.add_css_class("message-collapse-button");
         collapse.set_valign(gtk::Align::Center);
         collapse.update_property(&[gtk::accessible::Property::Label("Collapse")]);
         {
-            let (me, key) = (self.clone(), key.to_owned());
+            let (me, key) = (self.clone(), key.clone());
             collapse.connect_clicked(move |_| me.set_expanded(&key, false));
         }
         header.append(&collapse);
@@ -2690,6 +3001,44 @@ mod group_tests {
         );
     }
 
+    /// Only a freedesktop `inline-reply` action opens a reply field, and
+    /// none does while the session is locked.
+    #[test]
+    fn a_reply_is_offered_for_inline_reply_and_never_while_locked() {
+        let mut center = NotificationCenter::new();
+        for incoming in [from("Chat"), gtk_sent("org.example.Chat", "room-7:1")] {
+            center.deliver(incoming);
+        }
+        let [chat, gtk] = [&center.history()[0], &center.history()[1]];
+        assert!(takes_reply(chat, "inline-reply", false));
+        assert!(!takes_reply(chat, "inline-reply", true), "locked");
+        assert!(!takes_reply(chat, "reply", false));
+        assert!(!takes_reply(gtk, "inline-reply", false));
+    }
+
+    /// An `org.gtk.Notifications` reply button opens a reply field too, and
+    /// while locked it is left out rather than drawn as a plain button.
+    #[test]
+    fn a_gtk_reply_button_takes_a_reply_and_is_left_out_while_locked() {
+        let mut sent = gtk_sent("org.example.Chat", "room-7:1");
+        sent.gtk.as_mut().unwrap().buttons = [true, false]
+            .map(|reply| tuna_shell_host::notifications::GtkButton {
+                action: "app.reply".to_owned(),
+                target: None,
+                reply,
+            })
+            .to_vec();
+        let mut center = NotificationCenter::new();
+        center.deliver(sent);
+        let n = &center.history()[0];
+        assert!(takes_reply(n, "button-0", false));
+        assert!(!takes_reply(n, "button-0", true), "locked");
+        assert!(!takes_reply(n, "button-1", false), "a plain button");
+        assert!(!hides_reply(n, "button-0", false));
+        assert!(hides_reply(n, "button-0", true));
+        assert!(!hides_reply(n, "button-1", true), "a plain button");
+    }
+
     #[test]
     fn delete_and_backspace_close_messages_without_modifiers() {
         use gtk::gdk::{Key, ModifierType};
@@ -2721,6 +3070,116 @@ mod group_tests {
             vec![("b", vec![5, 1]), ("a", vec![4, 3]), ("c", vec![2])]
         );
         assert!(group_ids(Vec::<(u64, &str)>::new()).is_empty());
+    }
+
+    use tuna_shell_host::notifications::{GtkOrigin, Incoming};
+
+    /// File these, oldest first, and return the list's groups as member
+    /// ids, which count up from 1.
+    fn grouped(sent: impl IntoIterator<Item = Incoming>) -> Vec<Vec<u64>> {
+        let mut center = NotificationCenter::new();
+        for n in sent {
+            center.deliver(n);
+        }
+        history_groups(&center)
+            .into_iter()
+            .map(|(_, ids)| ids)
+            .collect()
+    }
+
+    fn from(app: &str) -> Incoming {
+        Incoming {
+            app: app.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn threaded(app: &str, category: &str, id: &str) -> Incoming {
+        Incoming {
+            thread: Thread::new(category.to_owned(), id.to_owned()),
+            ..from(app)
+        }
+    }
+
+    fn gtk_sent(app: &str, id: &str) -> Incoming {
+        Incoming {
+            desktop_entry: app.to_owned(),
+            gtk: Some(GtkOrigin {
+                app_id: app.to_owned(),
+                id: id.to_owned(),
+                ..Default::default()
+            }),
+            ..from(app)
+        }
+    }
+
+    #[test]
+    fn a_conversation_of_two_leaves_its_apps_group() {
+        assert_eq!(
+            grouped([
+                from("chat"),
+                threaded("chat", "im", "room-7"),
+                // Alone in its conversation, so with the app's others.
+                threaded("chat", "im", "room-8"),
+                threaded("chat", "im", "room-7"),
+                from("mail"),
+                from("chat"),
+            ]),
+            [vec![6, 3, 1], vec![5], vec![4, 2]]
+        );
+    }
+
+    #[test]
+    fn a_conversation_is_one_apps_and_one_categorys() {
+        assert_eq!(
+            grouped([
+                threaded("chat", "im", "7"),
+                threaded("mail", "im", "7"),
+                threaded("chat", "im", "7"),
+                threaded("mail", "im", "7"),
+                threaded("chat", "call", "7"),
+                threaded("chat", "call", "7"),
+            ]),
+            [vec![6, 5], vec![4, 2], vec![3, 1]]
+        );
+        // No joined string can make two conversations one.
+        assert_eq!(
+            grouped([
+                threaded("chat", "a:b", "c"),
+                threaded("chat", "a:b", "c"),
+                threaded("chat", "a", "b:c"),
+                threaded("chat", "a", "b:c"),
+            ]),
+            [vec![4, 3], vec![2, 1]]
+        );
+    }
+
+    #[test]
+    fn gtk_id_prefixes_group_a_conversation() {
+        assert_eq!(
+            grouped([
+                gtk_sent("org.example.Chat", "room-7:1"),
+                gtk_sent("org.example.Chat", "new-mail"),
+                gtk_sent("org.example.Chat", "room-7:2"),
+                gtk_sent("org.example.Chat", "room-8:1"),
+                gtk_sent("org.example.Other", "room-7:3"),
+            ]),
+            [vec![5], vec![4, 2], vec![3, 1]]
+        );
+    }
+
+    #[test]
+    fn notifications_without_a_conversation_group_per_app() {
+        assert_eq!(
+            grouped([
+                from("b"),
+                gtk_sent("a", "x:1"),
+                from("c"),
+                gtk_sent("a", "y/1"),
+                from("b"),
+            ]),
+            [vec![5, 1], vec![4, 2], vec![3]]
+        );
     }
 
     #[test]
@@ -3082,6 +3541,78 @@ mod gtk_list_layout_tests {
         }
     }
 
+    /// The visible count labels (`message-group-count`) under `root`.
+    fn counts(root: &gtk::Widget) -> Vec<String> {
+        let mut found = Vec::new();
+        if let Some(label) = root.downcast_ref::<gtk::Label>() {
+            if label.has_css_class("message-group-count") && label.is_mapped() {
+                found.push(label.text().to_string());
+            }
+        }
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            found.extend(counts(&widget));
+            child = widget.next_sibling();
+        }
+        found
+    }
+
+    /// A conversation's group shows its count collapsed and expanded, and
+    /// expands apart from its app's group, which shows none (#1982). Run
+    /// like [`prove_many_notifications_stack_without_overlap`].
+    pub(super) fn prove_conversation_groups_show_their_count(app: &gtk::Application) {
+        let center = Arc::new(Mutex::new(NotificationCenter::new()));
+        let ui = NotifyUi::build(app, center.clone(), false);
+        ui.set_banner_blocked(true);
+        for (title, thread) in [
+            ("Plain 1", ""),
+            ("Plain 2", ""),
+            ("Room 1", "room"),
+            ("Room 2", "room"),
+            ("Room 3", "room"),
+        ] {
+            center
+                .lock()
+                .unwrap()
+                .deliver(tuna_shell_host::notifications::Incoming {
+                    app: "Chat".to_owned(),
+                    title: title.to_owned(),
+                    thread: Thread::new(String::new(), thread.to_owned()),
+                    ..Default::default()
+                });
+        }
+        ui.refresh();
+        let window = gtk::Window::builder()
+            .application(app)
+            .default_width(380)
+            .default_height(420)
+            .child(&ui.pane)
+            .build();
+        window.present();
+        run_for(500);
+        let root = ui.list.upcast_ref::<gtk::Widget>();
+        assert_eq!(ui.group_widgets.borrow().len(), 2);
+        assert_eq!(counts(root), ["3"], "collapsed");
+        let room = ui
+            .group_widgets
+            .borrow()
+            .keys()
+            .find(|key| matches!(key, GroupKey::Thread { .. }))
+            .cloned()
+            .expect("the conversation's group");
+        ui.set_expanded(&room, true);
+        run_for(500);
+        assert_eq!(counts(root), ["3"], "expanded");
+        assert_eq!(*ui.expanded.borrow(), HashSet::from([room]));
+        ui.set_expanded(&GroupKey::App("Chat".to_owned()), true);
+        run_for(500);
+        assert_eq!(counts(root), ["3"], "the app's group shows no count");
+        assert!(ui.collapse_expanded());
+        assert!(ui.expanded.borrow().is_empty());
+        window.close();
+        ui.banner_window.close();
+    }
+
     /// Many notifications (#1561): once the list outgrows the calendar's
     /// pane every message still gets its natural height, one under the
     /// next, as in GNOME's scrolled MessageView. The list used to get only
@@ -3171,6 +3702,178 @@ mod gtk_list_layout_tests {
         window.close();
         ui.banner_window.close();
         println!("NOTIFY-STACK pass 18 notifications (5 collapsed groups, 4 singles) overflowing the calendar list each keep their natural height, stacked without overlap; actual GTK layout under Xvfb");
+    }
+}
+
+/// Notification cards on a real accessibility bus (#2385): GTK's AT-SPI
+/// backend, a `dbus-daemon`, and this test as both the registry and the
+/// assistive tools.
+#[cfg(test)]
+mod gtk_link_accessible_tests {
+    use super::*;
+    use crate::launcher_entry::tests::{connect, private_bus, spin_until};
+
+    const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+    const REGISTRY: &str = "org.a11y.atspi.Registry";
+    const ROOT: &str = "/org/a11y/atspi/accessible/root";
+    const REGISTRY_XML: &str = r#"<node><interface name="org.a11y.atspi.Socket">
+        <method name="Embed"><arg type="(so)" direction="in"/><arg type="(so)" direction="out"/></method>
+      </interface><interface name="org.a11y.atspi.Registry">
+        <method name="GetRegisteredEvents"><arg type="a(ss)" direction="out"/></method>
+      </interface></node>"#;
+
+    /// One call to the application under test. It answers from this
+    /// thread's main loop, so the reply is awaited there.
+    fn ask(
+        tool: &gio::DBusConnection,
+        app: &str,
+        path: &str,
+        interface: &str,
+        method: &str,
+    ) -> glib::Variant {
+        let reply = Rc::new(RefCell::new(None));
+        let slot = reply.clone();
+        tool.call(
+            Some(app),
+            path,
+            interface,
+            method,
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            gio::Cancellable::NONE,
+            move |result| *slot.borrow_mut() = Some(result),
+        );
+        spin_until(method, || reply.borrow().is_some());
+        let result = reply.borrow_mut().take().unwrap();
+        result.unwrap_or_else(|error| panic!("{method} on {path}: {error}"))
+    }
+
+    /// Every object path under `path`, read as a tool reads the tree.
+    fn read_tree(tool: &gio::DBusConnection, app: &str, path: &str, found: &mut Vec<String>) {
+        found.push(path.to_owned());
+        let children = ask(tool, app, path, ACCESSIBLE, "GetChildren").child_value(0);
+        for child in children.iter() {
+            let child = child.child_value(1);
+            read_tree(tool, app, child.str().unwrap(), found);
+        }
+    }
+
+    /// The object paths `Cache.GetItems` lists: every tool's first call.
+    fn cached(tool: &gio::DBusConnection, app: &str) -> Vec<String> {
+        ask(
+            tool,
+            app,
+            "/org/a11y/atspi/cache",
+            "org.a11y.atspi.Cache",
+            "GetItems",
+        )
+        .child_value(0)
+        .iter()
+        .map(|item| {
+            let path = item.child_value(0).child_value(1);
+            path.str().unwrap().to_owned()
+        })
+        .collect()
+    }
+
+    /// The gtk-shell-shard job (shard 1) runs this under a private Xvfb/D-Bus
+    /// with `TUNA_REQUIRE_NOTIFY_LINK=1` and requires its pass marker;
+    /// anywhere else it skips. Without `card`'s link accessibles GTK aborts this
+    /// process in the last `GetItems`, as it did the shell.
+    #[test]
+    fn actual_gtk_link_card_leaves_the_accessibility_cache() {
+        if std::env::var("TUNA_REQUIRE_NOTIFY_LINK").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_link_card_leaves_the_accessibility_cache: needs TUNA_REQUIRE_NOTIFY_LINK=1");
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        let bus = private_bus().expect("the admitted test needs dbus-daemon");
+        // Read when GTK makes its first accessible, below.
+        std::env::set_var("AT_SPI_BUS_ADDRESS", &bus.1);
+        std::env::remove_var("GTK_A11Y");
+        let tool = connect(&bus.1);
+        let app = Rc::new(RefCell::new(None));
+        let embedded = app.clone();
+        let registry = gio::DBusNodeInfo::for_xml(REGISTRY_XML).unwrap();
+        let interface = |name| registry.lookup_interface(name).unwrap();
+        tool.register_object(ROOT, &interface("org.a11y.atspi.Socket"))
+            .method_call(move |_, sender, _, _, _, _, invocation| {
+                *embedded.borrow_mut() = sender.map(str::to_owned);
+                let root = glib::variant::ObjectPath::try_from(ROOT.to_owned()).unwrap();
+                invocation.return_value(Some(&((REGISTRY, root),).to_variant()));
+            })
+            .build()
+            .unwrap();
+        tool.register_object("/org/a11y/atspi/registry", &interface(REGISTRY))
+            .method_call(|_, _, _, _, _, _, invocation| {
+                // No tool has asked for events.
+                let none: Vec<(String, String)> = Vec::new();
+                invocation.return_value(Some(&(none,).to_variant()));
+            })
+            .build()
+            .unwrap();
+        let owned = Rc::new(Cell::new(false));
+        let owns = owned.clone();
+        let _name = gio::bus_own_name_on_connection(
+            &tool,
+            REGISTRY,
+            gio::BusNameOwnerFlags::NONE,
+            move |_, _| owns.set(true),
+            |_, _| {},
+        );
+        spin_until("the registry's name", || owned.get());
+
+        gtk::init().expect("actual GTK display required");
+        // Making the link's accessible at the wrong moment is a critical.
+        glib::log_set_fatal_mask(
+            Some("Gtk"),
+            glib::LogLevels::LEVEL_CRITICAL | glib::LogLevels::LEVEL_ERROR,
+        );
+        let mut center = NotificationCenter::new();
+        let id = center.deliver(tuna_shell_host::notifications::Incoming {
+            app: "Link fixture".to_owned(),
+            title: "Link".to_owned(),
+            body: "Sent with <a href=\"https://a.example\">a link</a>".to_owned(),
+            markup: true,
+            ..Default::default()
+        });
+        let shown = card(center.history().iter().find(|n| n.id == id).unwrap());
+        assert!(shown.body.as_ref().unwrap().label().contains("<a "));
+        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let window = gtk::Window::builder().child(&holder).build();
+        window.present();
+        spin_until("the application on the accessibility bus", || {
+            app.borrow().is_some()
+        });
+        let app = app.borrow().clone().unwrap();
+        // The window alone, then a banner arriving while a tool is there.
+        let mut before = Vec::new();
+        read_tree(&tool, &app, ROOT, &mut before);
+        holder.append(&shown.widget);
+        let mut with_card = Vec::new();
+        read_tree(&tool, &app, ROOT, &mut with_card);
+        // The card, its header's and its own labels, and the link itself.
+        assert!(
+            with_card.len() >= before.len() + 5,
+            "the tool read the card: {with_card:?}"
+        );
+        let mut listed = cached(&tool, &app);
+        let count = listed.len();
+        listed.sort();
+        listed.dedup();
+        assert_eq!(listed.len(), count, "nothing is listed twice");
+        // The banner goes; the next tool to connect asks for everything.
+        holder.remove(&shown.widget);
+        drop(shown);
+        let left = cached(&tool, &app);
+        for path in with_card.iter().filter(|path| !before.contains(path)) {
+            assert!(!left.contains(path), "{path} outlived its card");
+        }
+        assert!(!left.is_empty(), "the window is still listed");
+        window.close();
+        println!("NOTIFY-LINK-A11Y pass a notification card with a link, read over AT-SPI and then removed, leaves no accessible behind for the next assistive tool; actual GTK and dbus-daemon under Xvfb");
     }
 }
 
@@ -3297,6 +4000,198 @@ mod gtk_action_lifecycle_tests {
         )
     }
 
+    /// The `inline-reply` button opens a reply field that holds the banner,
+    /// survives an update, collapses on Escape, sends once on Enter or
+    /// Send, and is gone while the session is locked.
+    fn prove_inline_reply(ui: &Rc<NotifyUi>, center: &Arc<Mutex<NotificationCenter>>) {
+        let post = |title: &str, replaces: Option<u64>| {
+            settle(ui);
+            let id = ui
+                .post_with_actions(
+                    "Chat fixture",
+                    "",
+                    title,
+                    "",
+                    &[
+                        ("inline-reply".into(), "Reply".into()),
+                        ("mute".into(), "Mute".into()),
+                    ],
+                    Urgency::Normal,
+                    replaces,
+                )
+                .unwrap();
+            settle(ui);
+            assert_eq!(ui.showing.get(), Some(id));
+            id
+        };
+        let entry = || {
+            ui.reply
+                .borrow()
+                .as_ref()
+                .expect("a reply field")
+                .entry
+                .clone()
+        };
+        let escape = |entry: &gtk::Entry| {
+            let row = entry.parent().expect("the reply row");
+            let controllers = row.observe_controllers();
+            let keys = (0..controllers.n_items())
+                .find_map(|i| {
+                    controllers
+                        .item(i)
+                        .and_downcast::<gtk::EventControllerKey>()
+                })
+                .expect("the reply row's keys");
+            assert!(keys.emit_by_name::<bool>(
+                "key-pressed",
+                &[
+                    &gtk::glib::translate::IntoGlib::into_glib(gtk::gdk::Key::Escape),
+                    &0u32,
+                    &gtk::gdk::ModifierType::empty(),
+                ],
+            ));
+        };
+        // Whether the center counts the reply as sent.
+        let spent = |id: u64| {
+            let center = center.lock().unwrap();
+            let n = center.history().iter().find(|n| n.id == id).unwrap();
+            !n.pending_actions().contains(&"inline-reply")
+        };
+
+        let id = post("Lunch?", None);
+        let reply = button(&ui.banner_box, "Reply");
+        assert!(!entry().parent().unwrap().get_visible(), "opens collapsed");
+        reply.emit_clicked();
+        assert!(ui.replying.get());
+        assert!(entry().parent().unwrap().get_visible());
+        assert!(!reply.parent().unwrap().get_visible());
+        let send = button(&ui.banner_box, "Send");
+        entry().set_text("  ");
+        assert!(!send.is_sensitive(), "a blank reply cannot be sent");
+        entry().emit_activate();
+        assert_eq!(ui.showing.get(), Some(id));
+        // A reply being typed outlives the banner's time on screen.
+        entry().set_text("On my");
+        entry().set_position(2);
+        *ui.timer.borrow_mut() = Some(BannerTimer {
+            shown: Instant::now() - Duration::from_secs(10),
+            deadline: Some(Instant::now() - Duration::from_secs(1)),
+        });
+        ui.update();
+        assert_eq!(ui.showing.get(), Some(id), "typing holds the banner");
+        // The next message updates the banner: the draft moves with it.
+        let old = entry();
+        assert_eq!(post("Lunch? Now?", Some(id)), id);
+        assert_ne!(entry(), old);
+        assert!(ui.replying.get());
+        assert_eq!((entry().text().as_str(), entry().position()), ("On my", 2));
+        // A stray click on the card does not activate it meanwhile.
+        banner_body(&ui.banner_box).emit_by_name::<()>("released", &[&1i32, &0f64, &0f64]);
+        assert_eq!(ui.showing.get(), Some(id));
+        // Escape collapses the field, not the banner, and keeps the draft.
+        escape(&entry());
+        assert!(!ui.replying.get());
+        assert_eq!(ui.showing.get(), Some(id));
+        assert!(!entry().parent().unwrap().get_visible());
+        button(&ui.banner_box, "Reply").emit_clicked();
+        assert_eq!(entry().text(), "On my");
+        entry().set_text("On my way");
+        assert!(!spent(id));
+        entry().emit_activate();
+        settle(ui);
+        assert_eq!(ui.showing.get(), None, "Enter sends and the banner goes");
+        assert!(!ui.replying.get() && ui.reply.borrow().is_none());
+        assert!(spent(id));
+
+        // The Send button does the same.
+        let id = post("Coffee?", None);
+        button(&ui.banner_box, "Reply").emit_clicked();
+        entry().set_text("Yes");
+        button(&ui.banner_box, "Send").emit_clicked();
+        settle(ui);
+        assert_eq!(ui.showing.get(), None);
+        assert!(spent(id));
+
+        // Locking takes the open field away unsent; captured widgets and
+        // arrivals while locked offer none.
+        let id = post("Tea?", None);
+        let reply = button(&ui.banner_box, "Reply");
+        reply.emit_clicked();
+        entry().set_text("half a rep");
+        let captured = entry();
+        ui.set_locked(true);
+        settle(ui);
+        assert_eq!(ui.showing.get(), None);
+        assert!(!ui.replying.get() && ui.reply.borrow().is_none());
+        captured.emit_activate();
+        reply.emit_clicked();
+        assert!(!ui.replying.get());
+        assert!(!spent(id));
+        ui.post_with_actions(
+            "Chat fixture",
+            "",
+            "Still there?",
+            "",
+            &[("inline-reply".into(), "Reply".into())],
+            Urgency::Critical,
+            None,
+        )
+        .unwrap();
+        settle(ui);
+        assert!(ui.reply.borrow().is_none() && !ui.banner_window.is_visible());
+        ui.set_locked(false);
+        settle(ui);
+        assert!(ui.reply.borrow().is_some(), "offered again once unlocked");
+        ui.clear.emit_clicked();
+        settle(ui);
+
+        // An org.gtk.Notifications reply button, unlabelled, opens the same
+        // field; sending spends that button's own key and is followed up as
+        // any of the app's buttons is.
+        let followed = Rc::new(RefCell::new(Vec::new()));
+        let log = followed.clone();
+        ui.on_gtk_activated(Rc::new(move |app, _| log.borrow_mut().push(app.to_owned())));
+        let button_of = |reply| tuna_shell_host::notifications::GtkButton {
+            action: "reply".into(),
+            target: None,
+            reply,
+        };
+        let action = |id: &str, label: &str| tuna_shell_host::notifications::NotificationAction {
+            id: id.into(),
+            label: label.into(),
+        };
+        let id = center
+            .lock()
+            .unwrap()
+            .deliver(tuna_shell_host::notifications::Incoming {
+                app: "Chat fixture".into(),
+                title: "Tea?".into(),
+                actions: vec![action("button-0", "Mute"), action("button-1", "")],
+                gtk: Some(tuna_shell_host::notifications::GtkOrigin {
+                    app_id: "org.example.Chat".into(),
+                    id: "n1".into(),
+                    buttons: vec![button_of(false), button_of(true)],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+        ui.update();
+        settle(ui);
+        assert_eq!(ui.showing.get(), Some(id));
+        button(&ui.banner_box, "Reply").emit_clicked();
+        entry().set_text("Yes");
+        entry().emit_activate();
+        settle(ui);
+        assert_eq!(ui.showing.get(), None);
+        assert_eq!(*followed.borrow(), ["org.example.Chat"]);
+        assert_eq!(
+            center.lock().unwrap().history()[0].pending_actions(),
+            ["button-0"]
+        );
+        ui.clear.emit_clicked();
+        settle(ui);
+    }
+
     #[test]
     #[ignore = "requires an owned Xvfb/private D-Bus session and explicit admission"]
     fn actual_gtk_captured_actions_obey_resident_lifecycle() {
@@ -3310,6 +4205,7 @@ mod gtk_action_lifecycle_tests {
             .build();
         app.register(gio::Cancellable::NONE).unwrap();
         super::gtk_list_layout_tests::prove_many_notifications_stack_without_overlap(&app);
+        super::gtk_list_layout_tests::prove_conversation_groups_show_their_count(&app);
         let center = Arc::new(Mutex::new(NotificationCenter::new()));
         let ui = NotifyUi::build(&app, center.clone(), false);
         // Real clicked callbacks, retained even after their widgets leave the UI.
@@ -3578,6 +4474,7 @@ mod gtk_action_lifecycle_tests {
             assert!(center.banners().iter().any(|n| n.id == later));
         }
         ui.clear.emit_clicked();
+        prove_inline_reply(&ui, &center);
         ui.banner_window.close();
         println!("G-NOTIFY-LOCAL-LIFECYCLE pass actual GTK clicked handlers and in-memory NotificationCenter; Xvfb source scope only");
     }

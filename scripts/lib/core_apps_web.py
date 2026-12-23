@@ -7,7 +7,10 @@ payloads. External provider failure is fatal, never a canned-content fallback.
 from __future__ import annotations
 
 import base64
+import itertools
+from pathlib import Path
 import re
+import sys
 import time
 
 
@@ -129,6 +132,54 @@ def alarm_dialog_button(desktop, actor, name):
     desktop.click_path(actor, (cancel if name == "Cancel" else add)[0]["path"])
 
 
+def _alarm_row_summary(observation):
+    """The alarm row's nodes on one line, its labels first. Nameless and
+    non-showing nodes count: whether the title is one of them is the question."""
+    tree = (observation or {}).get("nodes", [])
+    switches, deletes = ([node["path"] for node in tree if node.get("name") == name]
+                         for name in ("Enable Alarm", "Delete"))
+    shared = [[a for a, b in itertools.takewhile(lambda pair: pair[0] == pair[1], zip(switch, delete))]
+              for switch in switches for delete in deletes]
+    if not shared:
+        return "not found"
+    row = max(shared, key=len)
+    members = sorted((node for node in tree if node["path"][:len(row)] == row),
+                     key=lambda node: node.get("role") != "label")
+    return ", ".join('{} "{}" {} {} {}'.format(
+        node.get("role"), (node.get("name") or "")[:40], "text" if node.get("text") else "no-text",
+        "shown" if node.get("showing") else "hidden",
+        "[" + ",".join(map(str, node["bounds"])) + "]" if node.get("bounds") else "no-bounds")
+        for node in members)
+
+
+def alarm_config_content(desktop, actor, name, hour, minute):
+    """Wait for the new alarm's visible name; a timeout stays a failure and
+    adds whether the alarm was persisted and what its row holds.
+
+    Run 51315164782 last saw the row's Enable Alarm switch and Delete button
+    but no named title or time. The persisted alarm never stands in for the
+    visible name.
+    """
+    label = "clocks-real-alarm-config"
+    try:
+        return content(desktop, actor, label, name)
+    except TimeoutError as expired:
+        observation = getattr(expired, "last_observation", None)
+        try:
+            alarms = desktop.guest("web", "state", app=actor["id"])["values"]["alarms"]
+            persisted = any((alarm.get("name"), alarm.get("hour"), alarm.get("minute")) == (name, hour, minute)
+                            for alarm in alarms)
+            detail = (f"; alarm persisted: {'yes' if persisted else 'no'}; alarm row: "
+                      + _alarm_row_summary(observation))
+        except Exception:
+            detail = None
+        if detail is None:
+            raise
+        failure = TimeoutError(str(expired) + detail)
+        failure.last_observation = observation
+        raise failure from expired
+
+
 def labelled_row(desktop, actor, label):
     """The unique sensitive list row whose own content shows `label`.
 
@@ -178,6 +229,64 @@ def replace_field(desktop, actor, value, name=None, roles=EDITABLE_ROLES):
     return desktop.await_state("actual-keyboard-field", lambda: desktop.tree(actor),
                                lambda row: any(n.get("path") == node["path"] and n.get("focused") and n.get("text") == value
                                                for n in nodes(row)))
+
+
+FOCUS_TRACE_RE = re.compile(r"tuna-compositor: focus trace:.*|tuna-ibus-bridge: text field.*")
+CONSOLE_CONTROL_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def _focus_trace(serial, offset, limit=40):
+    """The last `limit` focus lines the guest logged after byte `offset`, or
+    why there are none. Never raises: it only explains a focus failure."""
+    try:
+        with open(serial, "rb") as stream:
+            stream.seek(offset)
+            text = CONSOLE_CONTROL_RE.sub("", stream.read().decode("utf-8", "replace"))
+    except OSError as error:
+        return f"{serial.name} could not be read ({type(error).__name__}), so who dropped focus is unknown"
+    lines = [found.group().rstrip() for found in map(FOCUS_TRACE_RE.search, text.splitlines()) if found]
+    if not lines:
+        return f"{serial.name} has no focus trace or text field line since the click"
+    return f"last {len(lines[-limit:])} focus lines in {serial.name} since the click:\n" + "\n".join(lines[-limit:])
+
+
+def click_focused_field(desktop, actor, name):
+    """Click the entry that already holds focus once; it must stay focused.
+
+    #1288: in run 44850865831 this click, after a guest clipboard read,
+    ended Epiphany's text-input focus for good. Fresh trees are read for two
+    seconds because the loss may show late, and nothing here clicks again or
+    otherwise restores focus.
+    """
+    node = field(desktop, actor, name)
+    require(node.get("focused"), f"{name} does not hold focus before the #1288 click: the click was not tested")
+    # The lane writes serial.log beside Desktop's own output directory.
+    serial = Path(desktop.out).parent / "serial.log"
+    try:
+        offset = serial.stat().st_size
+    except OSError:
+        offset = 0
+    desktop.click_path(actor, node["path"])
+    clicked = time.monotonic()
+    reads = 0
+    while reads < 3 or time.monotonic() - clicked <= 2:
+        # Any readable tree is taken as it is: await_state only retries a
+        # read that failed, never one that shows the entry unfocused.
+        tree = desktop.await_state("web-clicked-focused-field", lambda: desktop.tree(actor), lambda row: True)
+        reads += 1
+        entry = next((n for n in nodes(tree) if n.get("path") == node["path"]), None)
+        if entry is None or not entry.get("focused"):
+            elapsed = time.monotonic() - clicked
+            time.sleep(1)  # let the guest's journal reach the serial log
+            message = (f"#1288: {name} lost focus after a click while focused "
+                       f"({'unfocused' if entry else 'no longer in the tree'} at read {reads}, {elapsed:.1f} s); "
+                       + _focus_trace(serial, offset))
+            # The lane cuts a leg's cause to 500 characters, so the whole
+            # trace goes to the job log here.
+            print(message, file=sys.stderr, flush=True)
+            raise RuntimeError(message)
+        time.sleep(0.25)
+    return {"path": node["path"], "focused_reads": reads}
 
 
 def clipboard_text(desktop, expected):
@@ -235,6 +344,7 @@ def _browser(desktop, fixture, endpoint):
     desktop.keys("ctrl", "a")
     desktop.keys("ctrl", "c")
     evidence["keyboard_copy"] = clipboard_text(desktop, "cobalt-" + desktop.nonce)
+    evidence["focused_field_click"] = click_focused_field(desktop, actor, "Qualification payload")
     replace_field(desktop, actor, "", "Qualification payload")
     desktop.keys("ctrl", "v")
     desktop.await_state("web-actual-paste", lambda: desktop.tree(actor),
@@ -1082,7 +1192,7 @@ def _clocks(desktop):
     replace_field(desktop, actor, alarm_name, roles=("text", "entry"))
     _alarm_time(desktop, actor, alarm_hour, alarm_minute, initial_clock["clock_format"])
     alarm_dialog_button(desktop, actor, "Add")
-    content(desktop, actor, "clocks-real-alarm-config", alarm_name)
+    alarm_config_content(desktop, actor, alarm_name, alarm_hour, alarm_minute)
     saved = desktop.guest("web", "state", app=actor["id"])
     alarm = [a for a in saved["values"]["alarms"] if a.get("name") == alarm_name]
     require(len(alarm) == 1 and alarm[0]["hour"] == alarm_hour and alarm[0]["minute"] == alarm_minute, "native alarm exact configuration readback differs")

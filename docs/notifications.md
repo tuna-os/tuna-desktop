@@ -1,8 +1,9 @@
 # Notification content and limits
 
 What the shell accepts in a notification, for people writing senders.
-The parity evidence is in the [parity ledger](parity-ledger.md) rows
-P-NT-01, P-NT-02, P-NT-03 and P-NT-06.
+The parity evidence is in the ledger rows [P-NT-01](parity/P-NT-01.md),
+[P-NT-02](parity/P-NT-02.md), [P-NT-03](parity/P-NT-03.md) and
+[P-NT-06](parity/P-NT-06.md).
 
 ## Body markup
 
@@ -33,6 +34,97 @@ Tailscale extension.
 Bodies from `org.gtk.Notifications` and the notices the shell files itself
 are plain text: a tag in them is always shown as typed.
 
+## Images
+
+A picture sent with a `Notify` (an avatar, a preview) is drawn beside the
+text in the banner and the date menu card, apart from the app icon in the
+card's header. It is drawn at GNOME's 48 px, or 16 px for a `-symbolic` theme
+name. The lock screen does not show it.
+
+The first usable hint of these is taken; an invalid one, or one over a limit
+below, counts as not sent:
+
+1. `image-data`, then its old name `image_data`: raw pixels, `(iiibiiay)`,
+   with 8 bits per sample and either 3 channels without alpha or 4 with it.
+   The last row may leave out its padding.
+2. `image-path`, then its old name `image_path`: an icon-theme name (no `/`
+   or `:`), an absolute path, or a `file://` URI with no host or `localhost`.
+3. `icon_data`, the oldest name of `image-data`.
+
+Nothing in a notification makes the shell download anything: any other URI
+scheme or host is ignored. A picture, from pixels or from a file, is copied to
+`$XDG_RUNTIME_DIR/tuna-shell/notification-icons` when the notification
+arrives, so the sender may delete its file once `Notify` returns. The copy is
+removed when no notification shows it any more. An update (`replaces_id`)
+without an image hint clears the picture.
+
+The specification has no capability for the image hints, so
+`GetCapabilities` does not list one. `org.gtk.Notifications` senders use the
+notification's `icon` instead.
+
+## Inline reply
+
+As a Tuna addition, beyond GNOME 51, a sender can take a typed reply in the
+banner. A `Notify` sender uses the extension KDE Plasma introduced:
+
+- `GetCapabilities` lists `inline-reply`.
+- An action with the key `inline-reply` is drawn as a button with its label
+  ("Reply" when empty). It opens a one-line field in the banner with a Send
+  button. Enter sends; Escape collapses the field. The banner stays while the
+  field is open, and an update (`replaces_id`) keeps what was typed.
+- Sending emits `NotificationReplied(id, text)` with the text as typed, instead
+  of `ActionInvoked`, and dismisses the banner. A notification takes one reply;
+  a blank one is not sent. Like the interface's other signals it is broadcast
+  on the session bus, not addressed to the sender alone.
+
+The lock screen never offers the field, and locking the session discards an
+unsent reply. Date menu cards draw no actions, so they take no reply either.
+KDE's `x-kde-reply-*` hints are not read.
+
+An `org.gtk.Notifications` sender gives a button the `purpose`
+`im.reply-with-text`, as version 2 of the Notification portal names it. The
+button opens the same field; its `label` may be left out ("Reply" is shown).
+Any other purpose is a plain button. The banner offers one reply field: further
+reply buttons are not drawn. Sending an update with the same id replaces the
+notification, so unlike with `replaces_id` an open field closes and its text is
+lost. The text comes back last in the action's parameter array, in the
+portal's documented order, where a button without a `target` leaves it out:
+
+| Button's `action` | The app receives |
+|---|---|
+| `app.NAME` | `org.freedesktop.Application.ActivateAction(NAME, [target, text], platform_data)` |
+| Any other | `ActionInvoked(app_id, id, action, [target, platform_data, text], platform_data)`, a broadcast signal |
+
+A sandboxed app that sends through the portal does not get the field with a
+stock backend: xdg-desktop-portal removes `purpose` unless its backend reports
+version 2 of the interface, and xdg-desktop-portal-gnome 51 does not. The
+downstream patch to that backend, which belongs in tuna-os/tunaos-packages, is
+what remains of [#1981](https://github.com/tuna-os/tuna-desktop/issues/1981).
+A direct `org.gtk.Notifications` caller needs no patch.
+
+## Conversations
+
+The date menu groups notifications per app, as GNOME 51 does. As a Tuna
+addition, two or more notifications of one conversation stack as their own
+group, with their count beside the group's Close or Collapse button. A sender
+names the conversation:
+
+- `Notify`: the string hint `x-tuna-thread`, any non-empty identifier, along
+  with the standard `category` hint. Notifications share a conversation when
+  both are equal; a missing `category` counts as empty. A `category` alone
+  names no conversation. `GetCapabilities` lists `x-tuna-thread`.
+- `org.gtk.Notifications`: the prefix of the notification's own id, which is
+  everything before its last `:` or `/`. The prefix counts only if it has a
+  character other than `:` and `/`, and something follows the separator:
+  `room-7:42` is in `room-7` and `chat/alice/9` in `chat/alice`, while
+  `new-mail`, `:4` and `room:` name none.
+
+Two apps never share a conversation, whatever they send. A notification alone
+in its conversation, or without one, stays in its app's group. An update
+(`replaces_id`) without `x-tuna-thread` takes the notification out of its
+conversation. Banners, Do Not Disturb, the per-app settings and the lock
+screen, which groups by app, ignore conversations.
+
 ## Limits
 
 | What | Limit | Beyond it |
@@ -41,7 +133,8 @@ are plain text: a tag in them is always shown as typed.
 | Nested markup | 16 levels | Deeper tags are literal text |
 | App name, summary, action label | 1024 bytes each | Cut at a character boundary |
 | Icon, desktop entry, action key, sound | 4096 bytes each | Dropped |
+| `category`, `x-tuna-thread` | 4096 bytes each | Neither is used: the notification has no conversation |
 | Actions | 8 | The rest are dropped |
-
-The `image-path` and `image-data` hints are not read, and nothing in a
-notification makes the shell download anything.
+| `image-data` size | 1024x1024 pixels | The hint is skipped |
+| Stored picture: `image-data` as PNG, or the `image-path` file | 4 MiB (4194304 bytes), regular files only | The hint is skipped |
+| `image-path` theme name | 4096 bytes | The hint is skipped |

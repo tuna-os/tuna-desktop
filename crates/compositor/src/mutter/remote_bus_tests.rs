@@ -473,6 +473,17 @@ fn session_clipboard_and_keysyms_are_owned_bounded_and_revocable() {
     }
     authority.publish(false, std::iter::empty());
 
+    // EnableClipboard replies once its request is queued: until the loop
+    // has registered the session, a transfer has nobody to announce it to.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while registry.lock().unwrap().sessions().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the loop never registered the enabled clipboard"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
     // A stopped grant cuts an in-flight transfer: the local reader sees
     // end of file, and the session can do nothing more.
     let (mut local, local_w) = std::io::pipe().unwrap();

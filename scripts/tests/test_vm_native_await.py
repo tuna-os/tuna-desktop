@@ -49,16 +49,18 @@ class AwaitStateFlappingReads(unittest.TestCase):
         def read():
             raise RuntimeError('original native accessibility frame changed or departed')
 
-        with self.assertRaisesRegex(TimeoutError, 'frame changed or departed'):
+        with self.assertRaisesRegex(TimeoutError, 'frame changed or departed') as caught:
             await_on(stub, read, lambda value: True)
+        self.assertIsNone(caught.exception.last_observation)
         self.assertIn('frame changed or departed',
                       stub.retained['failed-probe-label']['last_read_error'])
 
     def test_predicate_timeout_keeps_plain_message(self):
         stub = StubDesktop()
         with self.assertRaisesRegex(
-                TimeoutError, '^actual readiness absolute deadline expired: probe-label$'):
+                TimeoutError, '^actual readiness absolute deadline expired: probe-label$') as caught:
             await_on(stub, lambda: {'n': 1}, lambda value: value['n'] == 2)
+        self.assertEqual(caught.exception.last_observation, {'n': 1})
         self.assertIsNone(stub.retained['failed-probe-label']['last_read_error'])
 
     def test_only_designed_budgets_are_accepted(self):

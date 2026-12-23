@@ -25,8 +25,10 @@ impl Runtime {
         let locked = self.is_locked();
         let motion_free = !self.manager.pointer_constraint_owns_motion(&self.state);
         let time = inputs.iter().map(input_time).max().unwrap_or(0);
+        let wakes = inputs.iter().any(crate::power_save::input_wakes);
         let routed = self.input_capture.route(inputs, from, locked, motion_free);
         if routed.captured {
+            self.power_save_input(wakes);
             self.lock.note_input(time);
             self.idle_since = Instant::now();
             self.idle_monitor.activity();

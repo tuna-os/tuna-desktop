@@ -13,6 +13,11 @@ witness and the reader of the nested log's media diagnostics:
   grabs JSONL OWNER ACCEL... [--timeout S]
       Wait until OWNER (a unique name) holds a live, nonzero org.gnome.Shell
       grab for every ACCEL; print {accel: action} as JSON.
+  released JSONL OWNER ACCEL... [--timeout S]
+      Wait until OWNER holds no org.gnome.Shell grab of any ACCEL.
+  refused JSONL OWNER SINCE_NS ACCEL [--timeout S]
+      Wait until org.gnome.Shell answered 0 (already grabbed) to a grab of
+      ACCEL that OWNER asked for after SINCE_NS.
   osd JSONL OWNER SINCE_NS ICON... [--timeout S]
       Wait for a ShowOSD call from OWNER after SINCE_NS whose icon is one
       of ICON; print that icon.
@@ -93,6 +98,28 @@ def live_grabs(rows, owner):
             released = set(released or [])
             grabs = {a: i for a, i in grabs.items() if i not in released}
     return grabs
+
+
+def refused(rows, owner, accel, since):
+    """The shell answered 0 to OWNER's grab of ACCEL at or after SINCE."""
+    for row in rows:
+        if (row.get('type') != 'call' or row.get('sender') != owner
+                or row.get('interface') != SHELL_IFACE
+                or row.get('ns', -1) < since):
+            continue
+        member, body = row.get('member'), row.get('body') or []
+        if member not in ('GrabAccelerators', 'GrabAccelerator') or not body:
+            continue
+        reply = _reply(rows, row)
+        if not reply or reply.get('type') != 'return' or not reply.get('body'):
+            continue
+        if member == 'GrabAccelerators':
+            asked, ids = [entry[0] for entry in body[0]], reply['body'][0]
+        else:
+            asked, ids = body[:1], reply['body'][:1]
+        if (accel, 0) in zip(asked, ids):
+            return True
+    return False
 
 
 def osd_icons(rows, owner, since):
@@ -294,6 +321,23 @@ def main(argv):
                   f'{[a for a in wanted if a not in held]}', file=sys.stderr)
             return 1
         print(json.dumps({a: got[a] for a in wanted}, sort_keys=True))
+        return 0
+    if command == 'released':
+        path, owner, gone = args[0], args[1], args[2:]
+
+        def released():
+            rows = load_rows(path)
+            return bool(rows) and not set(gone) & set(live_grabs(rows, owner))
+        if not wait(released, timeout):
+            print(f'{owner} still holds one of {gone}: '
+                  f'{json.dumps(live_grabs(load_rows(path), owner))}', file=sys.stderr)
+            return 1
+        return 0
+    if command == 'refused':
+        path, owner, since, accel = args[0], args[1], int(args[2]), args[3]
+        if not wait(lambda: refused(load_rows(path), owner, accel, since), timeout):
+            print(f'org.gnome.Shell refused {owner} no grab of {accel}', file=sys.stderr)
+            return 1
         return 0
     if command == 'osd':
         path, owner, since, icons = args[0], args[1], int(args[2]), args[3:]

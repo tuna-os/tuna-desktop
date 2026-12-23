@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""tuna-ledger-move — move parity-ledger table rows to docs/parity/<ID>.md (#2292).
+
+Usage:
+  scripts/tuna-ledger-move split          write a row file for every row of
+                                          the table in docs/parity-ledger.md
+  scripts/tuna-ledger-move verify REV     fail unless the row files hold the
+                                          table of docs/parity-ledger.md at
+                                          REV, row for row
+  scripts/tuna-ledger-move branch [--branch REV] [--onto REV]
+                                          carry the table edits of a branch
+                                          cut before the move into the files
+
+For a branch that edited the table, merge main and, with docs/parity-ledger.md
+in conflict, run `branch`: each row the branch changed since its merge base is
+merged three-way into the row file of --onto (default origin/main), and
+docs/parity-ledger.md becomes that of --onto. Then commit the merge. During a
+rebase, pass `--branch ORIG_HEAD`. Exits 1 and leaves conflict markers in a row
+file that both sides changed in the same place.
+
+Delete this script when no open branch predates the move.
+"""
+import argparse
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import parity_ledger as ledger  # noqa: E402
+
+ABBREVIATION = re.compile(r"\b(e\.g|i\.e|vs|cf|approx)\.$")
+# A line that starts like this would open a Markdown block.
+BLOCK = re.compile(r"([-+*>]|#+|\d+[.)])( |$)|```|={3}|-{3}")
+
+
+def clauses(text):
+    """`text` cut after each sentence and each semicolon outside parentheses.
+
+    Joined with spaces, the pieces are `text` again.
+    """
+    masked = re.sub(r"(`+).+?\1", lambda span: "x" * len(span[0]), text)
+    pieces, start, depth = [], 0, 0
+    for at, character in enumerate(masked):
+        if character == "(":
+            depth += 1
+        elif character == ")":
+            depth = max(depth - 1, 0)
+        elif character == " " and at > start:
+            before = masked[start:at]
+            ends = re.search(r"[.!?][)\"']*$", before) and not ABBREVIATION.search(before)
+            if depth == 0 and (ends or before.endswith(";")) and not BLOCK.match(text[at + 1:]):
+                pieces.append(text[start:at])
+                start = at + 1
+    return [*pieces, text[start:]]
+
+
+def row_file(row):
+    tests = "".join(f"- {ref}\n" for ref in row["tests"])
+    evidence = "\n".join(clauses(row["evidence"]))
+    return (f"# {row['id']}\n\n**Behavior:** {row['behavior']}\n\n**Status:** {row['status']}\n\n"
+            f"**Owner:** {row['owner']}\n\n**Tests:**\n\n" + (f"{tests}\n" if tests else "")
+            + f"**Evidence:**\n\n{evidence}\n")
+
+
+def differences(old, new):
+    """What differs between two lists of rows, compared cell by cell."""
+    before, after = ({row["id"]: ledger.cells(row) for row in rows} for rows in (old, new))
+    problems = [f"{ident}: only in the table" for ident in before.keys() - after.keys()]
+    problems += [f"{ident}: only in the row files" for ident in after.keys() - before.keys()]
+    for ident in before.keys() & after.keys():
+        problems += [f"{ident}: {column} differs" for column, a, b
+                     in zip(ledger.HEADER, before[ident], after[ident]) if a != b]
+    if len(before) != len(old):
+        problems.append("the table repeats an ID")
+    return sorted(problems)
+
+
+class Mover:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.page = self.root / ledger.PAGE
+        self.directory = self.root / ledger.DIRECTORY
+
+    def git(self, *argv):
+        return subprocess.run(["git", "-C", str(self.root), *argv], check=True, capture_output=True,
+                              encoding="utf-8").stdout
+
+    def show(self, rev, path):
+        """The file at `rev`, or None when that commit has none."""
+        if not self.git("ls-tree", rev, "--", path):
+            return None
+        return self.git("show", f"{rev}:{path}")
+
+    def verify(self, old):
+        rows, errors = ledger.load(self.directory)
+        return ([] if old else ["no table rows to compare"]) + errors + differences(old, rows)
+
+    def split(self):
+        old = ledger.parse_table(self.page.read_text(encoding="utf-8"))
+        self.directory.mkdir(exist_ok=True)
+        for row in old:
+            (self.directory / f"{row['id']}.md").write_text(row_file(row), encoding="utf-8")
+        return self.verify(old)
+
+    def merge(self, base, mine, theirs):
+        """(text, conflicted) of a three-way merge of row files."""
+        with tempfile.TemporaryDirectory() as scratch:
+            paths = [Path(scratch) / name for name in ("branch", "base", "onto")]
+            for path, text in zip(paths, (mine, base, theirs)):
+                path.write_text(text, encoding="utf-8")
+            result = subprocess.run(["git", "merge-file", "-p", "-L", "branch", "-L", "base", "-L", "onto",
+                                     *map(str, paths)], capture_output=True, encoding="utf-8")
+        if result.returncode < 0 or result.returncode > 127:
+            raise RuntimeError(f"git merge-file failed: {result.stderr.strip()}")
+        return result.stdout, result.returncode != 0
+
+    def branch(self, branch, onto):
+        fork = self.git("merge-base", branch, onto).strip()
+        pages = [self.show(rev, ledger.PAGE) or "" for rev in (fork, branch)]
+        base, mine = ({row["id"]: row_file(row) for row in ledger.parse_table(page)} for page in pages)
+        if not base or not mine:
+            return [f"no ledger table at {fork[:12] if not base else branch}: nothing to move"]
+        if self.show(onto, ledger.PAGE) is None or ledger.parse_table(self.show(onto, ledger.PAGE)):
+            return [f"{onto} still has the ledger table; fetch and merge a main that has {ledger.DIRECTORY}/"]
+        problems, done = [], [ledger.PAGE]
+        self.directory.mkdir(exist_ok=True)
+        for ident in sorted(base.keys() | mine.keys()):
+            old, new = base.get(ident), mine.get(ident)
+            if old == new:
+                continue
+            name = f"{ledger.DIRECTORY}/{ident}.md"
+            theirs = self.show(onto, name)
+            conflicted = False
+            if theirs == old:
+                text = new
+            elif theirs is None or new is None:
+                problems.append(f"{name}: conflict: one side removed the row, the other changed it")
+                continue
+            else:
+                text, conflicted = self.merge(old or "", new, theirs)
+            if text is None:
+                (self.root / name).unlink(missing_ok=True)
+            else:
+                (self.root / name).write_text(text, encoding="utf-8")
+            if conflicted:
+                problems.append(f"{name}: conflict: resolve the markers, then git add it")
+            else:
+                done.append(name)
+                print(f"{name}: moved")
+        self.page.write_text(self.show(onto, ledger.PAGE), encoding="utf-8")
+        prose = [[line for line in page.splitlines() if not line.startswith("|")] for page in pages]
+        if prose[0] != prose[1]:
+            print(f"warning: {branch} also changed the text around the table; redo that edit in {ledger.PAGE}",
+                  file=sys.stderr)
+        self.git("add", "-A", "--", *done)
+        return problems
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--root", default=".", help="the checkout (default: the current directory)")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("split")
+    commands.add_parser("verify").add_argument("rev")
+    branch = commands.add_parser("branch")
+    branch.add_argument("--branch", default="HEAD")
+    branch.add_argument("--onto", default="origin/main")
+    args = parser.parse_args()
+    mover = Mover(args.root)
+    if args.command == "split":
+        problems = mover.split()
+    elif args.command == "verify":
+        old = ledger.parse_table(mover.show(args.rev, ledger.PAGE) or "")
+        problems = mover.verify(old)
+        if not problems:
+            print(f"{len(old)} row files equal the {len(old)} table rows at {args.rev}")
+    else:
+        problems = mover.branch(args.branch, args.onto)
+    for problem in problems:
+        print(f"tuna-ledger-move: {problem}", file=sys.stderr)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except ValueError as error:
+        sys.exit(f"tuna-ledger-move: {error}")
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"tuna-ledger-move: {' '.join(error.cmd)}: {error.stderr.strip()}")

@@ -51,6 +51,7 @@ pub mod gtk_notifications;
 pub mod intake;
 pub mod lockdown;
 pub mod model;
+mod notification_image;
 pub mod notification_policy;
 pub mod notifications;
 pub mod search;

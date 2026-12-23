@@ -9,7 +9,8 @@
 //! `shell-edge-drag-gesture.c`). Until one recognizes, the touches reach
 //! the client under them as usual; recognizing claims every sequence, which
 //! Mutter turns into `wl_touch.cancel` for the client
-//! (`meta_wayland_touch_cancel`). This module is the pure recognizer: the
+//! (`meta_wayland_touch_cancel`). Scroll mode adds PaperWM's sideways drag
+//! from the top bar, which scrolls the strip (#2013). This module is the pure recognizer: the
 //! runtime feeds it each touch and acts on what it reports.
 
 use std::collections::BTreeMap;
@@ -38,6 +39,9 @@ pub enum Gesture {
     WorkspaceSwipe,
     /// One finger up from the bottom edge: the on-screen keyboard.
     OskEdgeDrag,
+    /// One finger sideways from the top bar in scroll mode: the strip
+    /// follows it (PaperWM, #2013).
+    StripSwipe,
 }
 
 impl Gesture {
@@ -46,6 +50,7 @@ impl Gesture {
             Gesture::OverviewSwipe => "overview-swipe",
             Gesture::WorkspaceSwipe => "workspace-swipe",
             Gesture::OskEdgeDrag => "osk-edge-drag",
+            Gesture::StripSwipe => "strip-swipe",
         }
     }
 }
@@ -60,6 +65,8 @@ pub struct Allowed {
     pub workspace_swipe: bool,
     /// `ALL & ~LOCK_SCREEN`, and the keyboard not already shown.
     pub osk_edge_drag: bool,
+    /// Scroll mode, unlocked and outside the overview.
+    pub strip_swipe: bool,
 }
 
 /// What the recognizer reports for one touch event.
@@ -123,12 +130,26 @@ enum Edge {
     Done,
 }
 
+/// The one-finger drag from the top bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TopBar {
+    Possible {
+        slot: u32,
+        begin: Point<f64, Logical>,
+    },
+    Recognized {
+        slot: u32,
+    },
+    Done,
+}
+
 /// The touchscreen gestures of one seat.
 #[derive(Debug, Clone)]
 pub struct TouchGestures {
     points: BTreeMap<u32, Point<f64, Logical>>,
     pan: Pan,
     edge: Edge,
+    top_bar: TopBar,
     claimed: Option<Gesture>,
 }
 
@@ -138,6 +159,7 @@ impl Default for TouchGestures {
             points: BTreeMap::new(),
             pan: Pan::Waiting,
             edge: Edge::Done,
+            top_bar: TopBar::Done,
             claimed: None,
         }
     }
@@ -207,6 +229,7 @@ impl TouchGestures {
         if self.points.is_empty() {
             // Every gesture waits again once all points ended.
             self.pan = Pan::Waiting;
+            self.top_bar = TopBar::Done;
             self.claimed = None;
             self.edge = match monitor_at(monitors, pos) {
                 Some(monitor) if allowed.osk_edge_drag && near_bottom(monitor, pos) => {
@@ -225,6 +248,9 @@ impl TouchGestures {
                 out.push(Output::EdgeCancel);
             }
             self.edge = Edge::Done;
+            if let TopBar::Possible { .. } = self.top_bar {
+                self.top_bar = TopBar::Done;
+            }
         }
         self.points.insert(slot, pos);
         let n = self.points.len();
@@ -247,6 +273,18 @@ impl TouchGestures {
         out
     }
 
+    /// The finger of `slot`, just down and the only one, landed on the
+    /// top bar: a sideways drag may scroll the strip.
+    pub fn arm_top_bar(&mut self, slot: u32, allowed: Allowed) {
+        if let (true, 1, Some(&begin)) = (
+            allowed.strip_swipe,
+            self.points.len(),
+            self.points.get(&slot),
+        ) {
+            self.top_bar = TopBar::Possible { slot, begin };
+        }
+    }
+
     /// A finger moved to `pos`.
     pub fn motion(
         &mut self,
@@ -263,6 +301,7 @@ impl TouchGestures {
         };
         let delta = pos - previous;
         self.edge_motion(slot, pos, time, &mut out);
+        self.top_bar_motion(slot, pos, delta, time, allowed, &mut out);
         match self.pan {
             Pan::Possible { use_slot, total } if use_slot == slot => {
                 let total = total + delta;
@@ -301,6 +340,42 @@ impl TouchGestures {
             _ => {}
         }
         out
+    }
+
+    /// The axis that first travels [`PAN_BEGIN_THRESHOLD`] decides:
+    /// sideways scrolls the strip, vertical leaves the touch to the shell.
+    fn top_bar_motion(
+        &mut self,
+        slot: u32,
+        pos: Point<f64, Logical>,
+        delta: Point<f64, Logical>,
+        time: u32,
+        allowed: Allowed,
+        out: &mut Vec<Output>,
+    ) {
+        match self.top_bar {
+            TopBar::Possible {
+                slot: bar_slot,
+                begin,
+            } if bar_slot == slot => {
+                let (dx, dy) = ((pos.x - begin.x).abs(), (pos.y - begin.y).abs());
+                if dx.max(dy) < PAN_BEGIN_THRESHOLD {
+                    return;
+                }
+                if dx <= dy || !allowed.strip_swipe || self.claimed.is_some() {
+                    self.top_bar = TopBar::Done;
+                    return;
+                }
+                self.top_bar = TopBar::Recognized { slot };
+                self.claim(Gesture::StripSwipe, out);
+            }
+            TopBar::Recognized { slot: bar_slot } if bar_slot == slot => {}
+            _ => return,
+        }
+        out.push(Output::PanUpdate {
+            delta: along(Axis::X, delta),
+            time,
+        });
     }
 
     fn edge_motion(
@@ -378,6 +453,17 @@ impl TouchGestures {
             }
             _ => {}
         }
+        match self.top_bar {
+            TopBar::Possible { slot: bar, .. } if bar == slot => self.top_bar = TopBar::Done,
+            TopBar::Recognized { slot: bar } if bar == slot => {
+                self.top_bar = TopBar::Done;
+                out.push(Output::PanEnd {
+                    cancelled: false,
+                    time,
+                });
+            }
+            _ => {}
+        }
         let n = self.points.len();
         match self.pan {
             Pan::Possible { use_slot, total } => {
@@ -421,7 +507,10 @@ impl TouchGestures {
     /// touchscreen gone): recognized gestures cancel too.
     pub fn cancel(&mut self, time: u32) -> Vec<Output> {
         let mut out = Vec::new();
-        if let Pan::Recognized { .. } = self.pan {
+        // Only one of the two ever recognizes (`claimed`).
+        if matches!(self.pan, Pan::Recognized { .. })
+            || matches!(self.top_bar, TopBar::Recognized { .. })
+        {
             out.push(Output::PanEnd {
                 cancelled: true,
                 time,
@@ -450,6 +539,7 @@ mod tests {
         overview_swipe: true,
         workspace_swipe: true,
         osk_edge_drag: true,
+        strip_swipe: true,
     };
 
     fn monitors() -> Vec<Rectangle<i32, Logical>> {
@@ -658,6 +748,105 @@ mod tests {
             }]
         );
         assert_eq!(g.points(), 0);
+        assert_eq!(g.claimed(), None);
+    }
+
+    /// One finger down on the top bar with the strip allowed.
+    fn bar_down(g: &mut TouchGestures, allowed: Allowed) {
+        assert!(g
+            .down(0, p(400.0, 16.0), 0, &monitors(), allowed)
+            .is_empty());
+        g.arm_top_bar(0, allowed);
+    }
+
+    #[test]
+    fn a_sideways_touch_drag_from_the_top_bar_claims_the_strip() {
+        let mut g = TouchGestures::default();
+        bar_down(&mut g, ALL);
+        assert!(g.motion(0, p(410.0, 18.0), 10, ALL).is_empty());
+        assert_eq!(g.claimed(), None);
+        assert_eq!(
+            g.motion(0, p(420.0, 18.0), 20, ALL),
+            vec![
+                Output::Claim(Gesture::StripSwipe),
+                Output::PanUpdate {
+                    delta: p(10.0, 0.0),
+                    time: 20
+                }
+            ]
+        );
+        // It follows the finger off the bar, and no other finger.
+        assert!(g.down(1, p(600.0, 400.0), 25, &monitors(), ALL).is_empty());
+        assert!(g.motion(1, p(500.0, 400.0), 28, ALL).is_empty());
+        assert_eq!(
+            g.motion(0, p(380.0, 90.0), 30, ALL),
+            vec![Output::PanUpdate {
+                delta: p(-40.0, 0.0),
+                time: 30
+            }]
+        );
+        assert!(g.up(1, 35).is_empty());
+        assert_eq!(
+            g.up(0, 40),
+            vec![Output::PanEnd {
+                cancelled: false,
+                time: 40
+            }]
+        );
+        // The device's cancel ends it as well.
+        let mut g = TouchGestures::default();
+        bar_down(&mut g, ALL);
+        g.motion(0, p(440.0, 16.0), 10, ALL);
+        assert_eq!(
+            g.cancel(20),
+            vec![Output::PanEnd {
+                cancelled: true,
+                time: 20
+            }]
+        );
+    }
+
+    #[test]
+    fn taps_and_vertical_touch_drags_on_the_top_bar_stay_the_shells() {
+        // A tap, with the tremble of a finger.
+        let mut g = TouchGestures::default();
+        bar_down(&mut g, ALL);
+        assert!(g.motion(0, p(412.0, 20.0), 10, ALL).is_empty());
+        assert!(g.up(0, 20).is_empty());
+        assert_eq!(g.claimed(), None);
+        // Down first: going sideways later does not take it back.
+        let mut g = TouchGestures::default();
+        bar_down(&mut g, ALL);
+        assert!(g.motion(0, p(405.0, 40.0), 10, ALL).is_empty());
+        assert!(g.motion(0, p(600.0, 40.0), 20, ALL).is_empty());
+        assert_eq!(g.claimed(), None);
+        // A second finger before it recognizes.
+        let mut g = TouchGestures::default();
+        bar_down(&mut g, ALL);
+        g.down(1, p(500.0, 16.0), 5, &monitors(), ALL);
+        assert!(g.motion(0, p(600.0, 16.0), 10, ALL).is_empty());
+        // Arming needs the only finger.
+        g.arm_top_bar(1, ALL);
+        assert!(g.motion(1, p(700.0, 16.0), 20, ALL).is_empty());
+    }
+
+    #[test]
+    fn top_bar_touch_drags_need_the_bar_and_the_scroll_mode_desktop() {
+        // Not begun on the bar (never armed).
+        let mut g = TouchGestures::default();
+        g.down(0, p(400.0, 16.0), 0, &monitors(), ALL);
+        assert!(g.motion(0, p(600.0, 16.0), 10, ALL).is_empty());
+        // Not allowed when it began, or no longer when it would recognize.
+        let none = Allowed {
+            strip_swipe: false,
+            ..ALL
+        };
+        let mut g = TouchGestures::default();
+        bar_down(&mut g, none);
+        assert!(g.motion(0, p(600.0, 16.0), 10, ALL).is_empty());
+        let mut g = TouchGestures::default();
+        bar_down(&mut g, ALL);
+        assert!(g.motion(0, p(600.0, 16.0), 10, none).is_empty());
         assert_eq!(g.claimed(), None);
     }
 }

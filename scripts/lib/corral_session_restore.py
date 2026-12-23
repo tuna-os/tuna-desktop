@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import shlex
 
+from session_restore_evidence import parse_shutdown_ordering, verify_store_session  # noqa: F401
+
 APP_ID = "org.tuna.SessionRestoreJourney"
 CLIENT_PATH = Path(__file__).with_name("corral_session_restore_client.py")
 START_SIZE = [420, 300]
@@ -180,33 +182,6 @@ def resize_corner_point(rect):
     return (x + w - 8, y + h - 8)
 
 
-def verify_store_session(store_doc, session_id, expected_main_rect, expected_aux_rect=None):
-    """Validate `window-sessions.json` holds `session_id` with the expected geometry."""
-    problems = []
-    sessions = (store_doc or {}).get("sessions") or {}
-    session = sessions.get(session_id)
-    if not isinstance(session, dict):
-        return [f"missing session {session_id} in window-sessions.json"]
-    toplevels = session.get("toplevels") or {}
-    main = toplevels.get("main")
-    if not isinstance(main, dict):
-        problems.append("missing 'main' toplevel in stored session")
-    else:
-        if main.get("floating-rect") != list(expected_main_rect):
-            problems.append(
-                f"stored main floating-rect {main.get('floating-rect')} != expected {list(expected_main_rect)}"
-            )
-    if expected_aux_rect is not None:
-        aux = toplevels.get("aux")
-        if not isinstance(aux, dict):
-            problems.append("missing 'aux' toplevel in stored session")
-        elif aux.get("floating-rect") != list(expected_aux_rect):
-            problems.append(
-                f"stored aux floating-rect {aux.get('floating-rect')} != expected {list(expected_aux_rect)}"
-            )
-    return problems
-
-
 def first_event_index(events, prefix):
     return next((idx for idx, ev in enumerate(events) if ev.startswith(prefix)), None)
 
@@ -271,55 +246,3 @@ def shutdown_ordering_script(uid, scope_unit):
         + re.escape(scope_unit)
         + "' | tail -n 80 || true"
     )
-
-
-_UNIX_TS_RE = re.compile(r"^\s*(\d+\.\d+)\s+(.*)$")
-
-
-def parse_shutdown_ordering(raw, before_store_stat=None, after_store_stat=None, scope_unit="tuna-sr-session-2"):
-    """Extract scope vs compositor stop timestamps and classify shutdown write ordering."""
-    scope_ts = None
-    compositor_exit_ts = None
-    reboot_sent_ts = None
-    lines = []
-    for line in (raw or "").splitlines():
-        if line.startswith("@@"):
-            continue
-        m = _UNIX_TS_RE.match(line)
-        if not m:
-            continue
-        ts = float(m.group(1))
-        msg = m.group(2)
-        lines.append({"ts": ts, "line": msg})
-        if scope_unit in msg and any(tok in msg for tok in ("Deactivated", "Stopped", "Consumed")):
-            scope_ts = ts if scope_ts is None else min(scope_ts, ts)
-        if "tuna-compositor" in msg and "logind Reboot sent" in msg:
-            reboot_sent_ts = ts
-        if ("tuna-compositor" in msg or "tuna-session" in msg) and any(
-            tok in msg for tok in ("ending the session", "exiting", "Stopped", "Deactivated", "window session")
-        ):
-            compositor_exit_ts = ts if compositor_exit_ts is None else max(compositor_exit_ts, ts)
-
-    store_mtime_ts = (
-        after_store_stat["mtime_ns"] / 1e9 if after_store_stat and after_store_stat.get("mtime_ns") else None
-    )
-    before_mtime = before_store_stat.get("mtime_ns") if before_store_stat else None
-    after_mtime = after_store_stat.get("mtime_ns") if after_store_stat else None
-    store_updated = after_mtime is not None and after_mtime != before_mtime
-
-    if scope_ts is not None and compositor_exit_ts is not None:
-        order = "scope_before_compositor" if scope_ts < compositor_exit_ts else "compositor_before_scope"
-    elif scope_ts is not None and store_mtime_ts is not None:
-        order = "scope_before_store_write" if scope_ts < store_mtime_ts else "store_write_before_scope"
-    else:
-        order = "unknown"
-
-    return {
-        "order": order,
-        "scope_stopped_ts": scope_ts,
-        "compositor_exit_ts": compositor_exit_ts,
-        "reboot_sent_ts": reboot_sent_ts,
-        "store_mtime_ts": store_mtime_ts,
-        "store_updated": store_updated,
-        "matched_lines": lines[-40:],
-    }

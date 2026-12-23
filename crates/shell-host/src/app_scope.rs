@@ -71,6 +71,10 @@ pub fn start_arguments(unit: &str, pid: u32) -> gio::glib::Variant {
 
 /// Memory ceiling for an extension's scope (`MemoryMax`): 512 MiB.
 pub const EXTENSION_MEMORY_MAX: u64 = 512 * 1024 * 1024;
+/// Swap ceiling for an extension's scope (`MemorySwapMax`): none. `MemoryMax`
+/// does not count swap, so with any a hog would be paged out at the limit
+/// instead of killed.
+pub const EXTENSION_MEMORY_SWAP_MAX: u64 = 0;
 /// Task ceiling for an extension's scope (`TasksMax`).
 pub const EXTENSION_TASKS_MAX: u64 = 256;
 /// CPU ceiling (`CPUQuotaPerSecUSec`): 100% of one CPU, in microseconds
@@ -92,6 +96,10 @@ pub fn extension_start_arguments(unit: &str, pid: u32) -> gio::glib::Variant {
         ("CollectMode".into(), "inactive-or-failed".to_variant()),
         ("Description".into(), "Tuna Desktop extension".to_variant()),
         ("MemoryMax".into(), EXTENSION_MEMORY_MAX.to_variant()),
+        (
+            "MemorySwapMax".into(),
+            EXTENSION_MEMORY_SWAP_MAX.to_variant(),
+        ),
         ("TasksMax".into(), EXTENSION_TASKS_MAX.to_variant()),
         (
             "CPUQuotaPerSecUSec".into(),
@@ -260,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn the_extension_scope_carries_the_four_limit_properties() {
+    fn the_extension_scope_carries_its_limit_properties() {
         let arguments = extension_start_arguments("app-tuna-ext-x-5.scope", 5);
         assert_eq!(arguments.type_().as_str(), "(ssa(sv)a(sa(sv)))");
         let properties = arguments.child_value(2);
@@ -274,6 +282,7 @@ mod tests {
         assert_eq!(lookup("Slice"), Some("app.slice".to_variant()));
         for (name, value) in [
             ("MemoryMax", 512u64 * 1024 * 1024),
+            ("MemorySwapMax", 0),
             ("TasksMax", 256),
             ("CPUQuotaPerSecUSec", 1_000_000),
         ] {

@@ -19,9 +19,14 @@ const HELLO: &str = env!("CARGO_BIN_EXE_tuna-extension-hello");
 
 fn manifest(name: &str, caps: &[Capability]) -> Manifest {
     let id = format!("org.tuna.test.{name}");
+    let prefix = if caps.contains(&Capability::AddSearchProvider) {
+        "search-prefix = \"hi \"\n"
+    } else {
+        ""
+    };
     let caps: Vec<String> = caps.iter().map(|c| format!("\"{c}\"")).collect();
     let text = format!(
-        "id = \"{id}\"\nname = \"{name}\"\nexec = \"{HELLO}\"\napi = 1\ncapabilities = [{}]\n",
+        "id = \"{id}\"\nname = \"{name}\"\nexec = \"{HELLO}\"\napi = 1\ncapabilities = [{}]\n{prefix}",
         caps.join(", ")
     );
     Manifest::parse(&text, &PathBuf::from(format!("/t/{id}.toml")), true).unwrap()
@@ -99,7 +104,7 @@ impl Drop for Harness {
     }
 }
 
-const ALL: [Capability; 7] = Capability::ALL;
+const ALL: [Capability; 9] = Capability::ALL;
 
 #[test]
 fn sample_runs_reacts_and_exits_on_shutdown() {
@@ -125,6 +130,20 @@ fn sample_runs_reacts_and_exits_on_shutdown() {
         }
         other => panic!("{other:?}"),
     }
+    // Its switch row reports, and the answer moves the switch and the bar.
+    let row = |h: &Harness, id: &str| {
+        let toggle = serde_json::to_value(h.session.contribution("toggle").unwrap()).unwrap();
+        let rows = toggle["Toggle"]["items"].as_array().unwrap().clone();
+        rows.into_iter().find(|r| r["id"] == id).unwrap()
+    };
+    assert_eq!(row(&h, "loud")["checked"], false);
+    assert_eq!(row(&h, "loudness")["fraction"], 0.25);
+    let choose = h.session.menu_item("toggle", "loud", None).unwrap();
+    h.send(&choose);
+    let (_, fault) = h.run(Duration::from_millis(800), Duration::from_secs(60));
+    assert_eq!(fault, None);
+    assert_eq!(row(&h, "loud")["checked"], true);
+    assert_eq!(row(&h, "loudness")["fraction"], 1.0);
     // Shutdown: the process exits by itself.
     h.send(&Event::Shutdown);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -136,6 +155,31 @@ fn sample_runs_reacts_and_exits_on_shutdown() {
         assert!(Instant::now() < deadline, "did not exit on shutdown");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn a_search_reaches_the_process_and_its_row_reports_back() {
+    let mut h = Harness::start("Search", &ALL);
+    let settle = |h: &mut Harness| h.run(Duration::from_millis(500), Duration::from_secs(60));
+    let label = |h: &Harness| match h.session.contribution("cell") {
+        Some(tuna_extension::broker::Contribution::Indicator { label, .. }) => label.clone(),
+        other => panic!("{other:?}"),
+    };
+    settle(&mut h);
+    assert_eq!(h.session.search("wor"), None, "no prefix, nothing sent");
+    let search = h.session.search("hi Wor ld").unwrap();
+    h.send(&search);
+    let (seen, fault) = settle(&mut h);
+    assert_eq!(fault, None);
+    let rows = seen.iter().find_map(|o| match o {
+        Outcome::SearchResults(rows) => Some(rows.clone()),
+        _ => None,
+    });
+    assert_eq!(rows.expect("an answer")[0].label, "Greet wor+ld");
+    let choose = h.session.activate_result("greet:1").unwrap();
+    h.send(&choose);
+    settle(&mut h);
+    assert_eq!(label(&h), "searches=1 last=wor+ld chosen=greet");
 }
 
 #[test]

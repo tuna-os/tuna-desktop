@@ -1,0 +1,52 @@
+{
+ "gnome": {
+  "gnome_shell": "51",
+  "monitor": "1280x800",
+  "workflow": "gnome-reference-capture",
+  "run": 51348356945,
+  "commit": "8569804ee",
+  "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/closeDialog.js"
+ },
+ "window_rect": [320, 206, 640, 420],
+ "card": {
+  "style_class": "modal-dialog close-dialog",
+  "rect": [410, 312, 459, 208],
+  "background_color": "#36363aff",
+  "color": "#ffffffff",
+  "font": "Adwaita Sans",
+  "font_px": 14.666
+ },
+ "title": {
+  "style_class": "message-dialog-title",
+  "rect": [434, 348, 411, 25],
+  "color": "#ffffffff",
+  "font_weight": "Ultra-Bold",
+  "font_px": 20.004
+ },
+ "description": {
+  "style_class": "message-dialog-description",
+  "rect": [434, 391, 411, 38],
+  "color": "#ffffffff",
+  "font_px": 14.666
+ },
+ "buttons": [
+  {
+   "label": "Force Quit",
+   "style_class": "modal-dialog-button",
+   "default": true,
+   "rect": [434, 453, 200, 43],
+   "background_color": "#d7e8fc24",
+   "font_weight": "Bold",
+   "font_px": 14.666
+  },
+  {
+   "label": "Wait",
+   "style_class": "modal-dialog-button",
+   "default": false,
+   "rect": [646, 453, 199, 43],
+   "background_color": "#ffffff19",
+   "font_weight": "Bold",
+   "font_px": 14.666
+  }
+ ]
+}

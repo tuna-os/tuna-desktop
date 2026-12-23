@@ -1,0 +1,124 @@
+# P-EX-CLOUDDRIVE
+
+**Behavior:** Cloud drives with files on demand (Tuna addition beyond GNOME 51, whose GVFS cloud locations work online only): list placeholders, keep a file on this device, free up its space, and keep both versions of a conflict
+
+**Status:** partial
+
+**Owner:** Deliberate addition; GNOME 51 behavior is unchanged. Owner: services; tracked in [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977)
+
+**Tests:**
+
+- proof:G-CLOUDDRIVE-PLACEHOLDER
+- proof:G-CLOUDDRIVE-PIN
+- proof:G-CLOUDDRIVE-CONFLICT
+- proof:G-CLOUDDRIVE-RESTART
+- proof:G-CLOUDDRIVE-NEWFILE
+- proof:G-CLOUDDRIVE-WEB-URL
+- proof:G-CLOUDDRIVE-WEB-ONLY
+- proof:G-CLOUDDRIVE-FILES-MENU
+- proof:G-CLOUDDRIVE-WEBDAV
+- proof:G-CLOUDDRIVE-STATUS
+- cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
+- cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
+- cargo:free_up_space_drops_only_synced_content
+- cargo:free_up_space_refuses_unsynced_changes
+- cargo:free_up_space_refuses_when_the_remote_copy_is_not_confirmed
+- cargo:a_two_sided_change_keeps_both_versions
+- cargo:a_conflict_copy_never_takes_an_existing_name
+- cargo:a_save_during_a_download_becomes_a_conflict_copy
+- cargo:an_untracked_local_file_is_never_overwritten
+- cargo:saves_during_free_up_space_are_both_kept_signalled_and_uploaded
+- cargo:saves_during_a_remote_deletion_are_both_kept_signalled_and_uploaded
+- cargo:a_remote_update_keeps_the_permissions_of_the_local_file
+- cargo:hostile_remote_names_are_rejected
+- cargo:nothing_is_written_through_a_symlink
+- cargo:an_engine_error_text_never_reaches_the_bus
+- cargo:a_pin_survives_a_restart_and_follows_the_remote
+- cargo:a_local_edit_made_while_stopped_is_uploaded
+- cargo:edits_on_both_sides_while_stopped_keep_both_versions
+- cargo:a_remote_deletion_while_stopped_removes_only_an_unchanged_file
+- cargo:a_store_of_another_account_is_kept_aside_and_loses_no_file
+- cargo:a_damaged_store_is_kept_aside_and_loses_no_file
+- cargo:an_out_of_date_store_loses_no_content
+- cargo:a_store_inside_the_drive_is_refused
+- cargo:a_failed_save_is_reported_and_leaves_no_pin
+- cargo:a_new_local_file_is_uploaded_once
+- cargo:a_new_file_made_while_offline_is_uploaded_once_online
+- cargo:a_new_file_created_remotely_during_its_upload_keeps_both_versions
+- cargo:links_special_files_and_temporary_files_are_not_uploaded
+- cargo:a_name_that_is_not_utf8_is_reported_and_other_files_still_sync
+- cargo:a_file_and_folder_clash_is_reported_and_changes_nothing
+- cargo:a_deleted_or_renamed_local_file_does_not_delete_the_remote_one
+- cargo:local_files_of_another_account_are_held_until_accepted
+- cargo:a_held_file_that_differs_from_the_remote_one_is_left_alone
+- cargo:a_held_file_is_not_uploaded_when_the_remote_one_is_deleted
+- cargo:a_held_file_cannot_be_pinned_until_accepted
+- cargo:a_file_saved_during_a_download_is_held_too
+- cargo:a_synced_file_still_syncs_and_conflicts_while_others_are_held
+- cargo:a_lost_store_over_a_folder_with_files_holds_them
+- cargo:a_drive_that_started_empty_does_not_hold_after_a_restart
+- cargo:a_failed_save_leaves_local_files_held
+- cargo:a_web_address_leaves_a_placeholder_online_only
+- cargo:a_file_without_a_web_address_and_a_folder_are_told_apart
+- cargo:an_unsafe_web_address_is_refused_and_not_repeated
+- cargo:a_web_address_does_not_wait_for_a_transfer
+- cargo:the_files_menu_opens_and_copies_the_web_address_over_the_bus
+- cargo:a_web_only_item_is_never_downloaded
+- cargo:an_item_that_becomes_web_only_after_the_listing_leaves_no_file
+- cargo:a_pinned_item_that_becomes_web_only_during_a_sync_is_not_a_failure
+- cargo:free_up_space_drops_the_old_pin_of_a_web_only_item
+- cargo:a_local_file_in_the_place_of_a_web_only_item_is_kept
+- cargo:free_up_space_notices_that_a_file_became_web_only
+- cargo:an_upload_to_an_item_that_became_web_only_keeps_the_local_file
+- cargo:a_web_only_item_is_not_stored_as_a_file_to_upload
+- cargo:a_local_file_in_the_place_of_a_web_only_item_survives_a_restart
+- cargo:a_failed_download_of_a_former_web_only_item_is_not_stored
+- cargo:a_new_file_below_a_web_only_item_is_not_uploaded
+- cargo:a_held_file_in_the_place_of_a_web_only_item_is_left_alone
+- cargo:a_deleted_conflict_copy_that_became_web_only_is_not_stored
+- cargo:a_webdav_drive_lists_downloads_and_uploads
+- cargo:a_large_file_survives_the_round_trip
+- cargo:a_stale_webdav_upload_is_refused_and_both_versions_are_kept
+- cargo:a_file_created_on_the_webdav_server_meanwhile_is_not_overwritten
+- cargo:names_with_special_characters_survive_webdav
+- cargo:a_hostile_webdav_href_writes_nothing_outside_the_drive
+- cargo:a_webdav_href_may_be_a_whole_address
+- cargo:a_malformed_webdav_listing_fails
+- cargo:a_webdav_redirect_is_not_followed
+- cargo:a_truncated_webdav_download_leaves_the_local_file_unchanged
+- cargo:a_webdav_upload_without_an_etag_in_the_answer_is_settled_by_the_next_sync
+- cargo:a_weak_webdav_etag_is_refused
+- cargo:a_webdav_error_status_removes_no_local_file
+- cargo:an_unreachable_webdav_server_is_offline_and_a_tls_failure_is_not
+- cargo:a_webdav_folder_is_not_a_file
+- cargo:a_webdav_upload_sends_exactly_the_given_size
+- cargo:an_unsafe_webdav_account_is_refused
+- cargo:a_webdav_web_address_needs_a_nextcloud_file_id
+- cargo:exactly_the_given_size_is_read
+- cargo:a_file_that_grows_during_its_upload_is_sent_as_it_was_and_stays_unsynced
+- cargo:a_file_that_shrinks_during_its_upload_fails_and_is_kept
+- cargo:a_local_failure_is_not_blamed_on_the_webdav_server
+- cargo:an_encoded_webdav_download_is_refused
+- cargo:the_folders_of_a_new_webdav_file_are_created_safely
+- cargo:a_webdav_file_that_is_deleted_or_changed_meanwhile_is_told_apart
+- cargo:a_webdav_answer_about_another_item_is_refused
+- cargo:a_path_outside_the_webdav_collection_is_never_requested
+- cargo:a_proxy_never_sees_a_loopback_webdav_account
+- cargo:a_webdav_server_that_stalls_is_given_up_as_offline
+- cargo:a_paused_sync_transfers_nothing_and_the_next_one_catches_up
+- cargo:a_pause_during_a_sync_stops_before_the_next_file
+- cargo:explicit_requests_work_while_paused
+- cargo:the_status_answers_during_a_transfer
+- cargo:the_status_tells_errors_and_offline_until_they_are_over
+- cargo:a_new_file_that_cannot_be_uploaded_is_an_error_in_the_status
+- cargo:the_overall_status_and_pause_are_served_over_the_bus
+
+**Evidence:**
+
+Only the `org.tuna.CloudDrive1` D-Bus contract, the sync core and a WebDAV engine for Nextcloud exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart and uploads new local files when asked to sync), tested on a private bus against a mock remote and a small WebDAV test server.
+The WebDAV engine has not been tested against a real Nextcloud.
+The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service; it is not installed yet and has not been tested inside a running Nautilus.
+Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
+The contract also gives the overall status and can pause syncing, the base for a Quick Settings row ([#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)); nothing in the shell calls this yet.
+Nothing is installed or user-visible yet: no GOA accounts, OneDrive or Google Drive engine, FUSE placeholders, emblems, conflict notifications or Flatpak portal journey.
+Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

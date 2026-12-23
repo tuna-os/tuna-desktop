@@ -181,7 +181,7 @@ before decoding.
   `clipboard-history-denied-clients`; `Message::ClipboardConsent { request }` asks the
   shell to prompt for `read-clipboard-history` access (peers >=82), and
   `CommandKind::ClipboardConsent { request, allow }` answers it (#1651).
-- Blur effects (0.83): `CommandKind::SetBlurEffects { effects: BlurEffects }`
+- Blur effects (0.83): `CommandKind::SetBlurEffects { effects: PlainBlurEffects }`
   (peers >=83) carries the colour (RGBA thousandths and a blend mode in
   Blur my Shell's dropdown order), noise and saturation of the bar's
   pipeline; every field is bounded (`BlurEffects::is_valid`) and
@@ -190,9 +190,9 @@ before decoding.
   tells the compositor a workspace key ran into the first (-1) or last (1)
   workspace, so it can bump the strip (#1726).
 - Corner tiling (0.85): appends `WorkspacePolicy::corner_tiling` (peers >=85).
-- Per-part blur (0.86): `CommandKind::SetBlurPartStyle { style: BlurPartStyle }`
+- Per-part blur (0.86): `CommandKind::SetBlurPartStyle { style: PlainBlurPartStyle }`
   (peers >=86) gives one shell part (`BlurPart`: panel, dash-to-dock, popup,
-  appfolder, applications) its sigma, brightness and `BlurEffects`; layer
+  appfolder, applications) its sigma, brightness and effects; layer
   surfaces are classed by namespace (`BlurPart::of_namespace`); a part never
   sent keeps the `SetBlurStyle` look (#1945).
 - Quarter tiling keys (0.87): appends `WindowAction::ToggleTiledTopLeft`,
@@ -212,6 +212,61 @@ before decoding.
   brightness_milli }` (peers >=90) draws the lock background with Blur my
   Shell's lockscreen pipeline, never brighter than GNOME's 0.65; not enabled
   it is GNOME 51's own look (#1946).
+- Refraction (0.91): `CommandKind::SetRefractedBlurEffects { effects:
+  BlurEffects }` and `CommandKind::SetRefractedBlurPartStyle { style:
+  BlurPartStyle }` (peers >=91) are the 0.83 and 0.86 commands with a
+  `BlurRefraction { strength_milli, edge_size, tint_rgba_milli }`: the lens
+  along the edge of a blurred shape and its tint, bounded
+  (`BlurRefraction::is_valid`); `BlurRefraction::NEUTRAL` draws nothing. The
+  older two keep their bytes (`PlainBlurEffects`, `PlainBlurPartStyle`): a
+  0.90 shell's still decode, and the shell sends them to a 0.90 compositor
+  (#2244).
+- Lock-screen web login (0.92): `AuthService::WebLogin` and
+  `AuthEvent::WebLogin { sequence, button, message, url, code }` (both
+  appended, peers >=92) offer SSSD's `eidp` login through GDM. `AnswerQuery`
+  answers it with an empty answer once the user is done; anything else is
+  dropped, and only GDM's result unlocks. `web_login_valid` bounds it
+  (`MAX_WEB_LOGIN_LABEL_LEN`, `MAX_WEB_LOGIN_URL_LEN`, `MAX_AUTH_TEXT_LEN`,
+  an http or https URL); decoding refuses anything else, and `Debug` never
+  shows its texts (#366).
+- Power off monitors (0.93): `CommandKind::PowerOffMonitors` (peers >=93)
+  turns the displays off until the next input
+  (`org.tuna.shell.keybindings power-off-monitors`, #2031).
+- Strip position (0.94): `Message::StripView { view: Option<StripView> }`
+  (compositor to shell, peers >=94) tells the top bar's position bar how many
+  columns the active workspace's scroll-mode strip has, which one is focused
+  and which part of the strip is in view, in thousandths
+  (`STRIP_VIEW_SCALE`). `None` outside scroll mode, on an empty strip and
+  while locked (#2010).
+- Parental lock (0.95): `CommandKind::SetParentalLock { locked }` (peers >=95)
+  says whether the parental session limit is reached. While it is, the
+  compositor refuses to unlock, after a successful authentication and on
+  logind's `Unlock`; only an explicit `locked: false` clears it (#1637).
+- Input source by index (0.96): `CommandKind::SetInputSource { index }` locks
+  the keymap's layout `index` (one outside the keymap changes nothing), and
+  `Message::InputSourceChanged { index }` (both appended, peers >=96) reports
+  a layout an XKB group toggle locked, never the shell's own commands or a
+  keymap reload. `SwitchInputSource` keeps its bytes for the greeter (#346).
+- Focus strip column (0.97): `CommandKind::FocusStripColumn { step }` (peers
+  >=97) focuses the column to the right (positive `step`) or left (negative) of
+  the focused one in scroll mode, for a wheel over the top bar. Only the sign
+  is read; 0 is denied, and so is any step while locked (#2010).
+- Lock-screen passkey (0.98): `AuthService::Passkey` and `AuthEvent::Passkey
+  { sequence, key_connected, init_instruction, pin_prompt, pin_attempts,
+  touch_instruction }` (both appended, peers >=98) offer SSSD's passkey on the
+  conversation `WebLogin` begins; `BeginVerification` of `Passkey` is refused.
+  `AnswerQuery` of `Passkey` carries the PIN once, only when `key_connected`;
+  an answer to the passkey or to the web login of the same request uses up
+  both. `passkey_valid` bounds its texts. SSSD's challenge, kerberos value and
+  mechanism id stay in the compositor (#366).
+- Scroll-mode strip (0.99): `CommandKind::StripAction { action: StripAction }`
+  focuses or moves the focused column left or right, or sets its width in
+  logical pixels (`FocusColumnLeft`, `FocusColumnRight`, `MoveColumnLeft`,
+  `MoveColumnRight`, `SetColumnWidth { width }`); it is denied while locked and
+  with no focused column. `Message::StripLayout { layout }` (peers >=99) sends
+  the active workspace's columns, left to right, with their windows, width and
+  which one is focused, on every change; `None` outside scroll mode and while
+  locked. `StripLayout::is_valid` bounds it (`MAX_STRIP_WINDOWS`) (#2014).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

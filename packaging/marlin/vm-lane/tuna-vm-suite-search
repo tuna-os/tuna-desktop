@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""CI-only guest side of the FlatPark suite search journey (#1756).
+
+Root actions for scripts/lib/vm_suite_search.py, each printing one JSON
+object (a failure prints {"gates_error": ...}):
+
+  suite-remotes               add FlatPark's signed remote and Flathub, both
+                              from their own published .flatpakrepo
+  suite-install APP SECONDS   one bounded install of APP's stable branch
+  suite-inventory             refs, commits and origins, the remotes' settings
+                              and what Flatpak exported for each app
+  suite-logged-out            whether the session user's manager has ended
+  suite-session               what the new session sees of Flatpak's exports
+  suite-document APP TITLE    a small document in the user's Documents folder
+  suite-open APP TITLE        open it through the app's exported desktop entry
+  suite-titles                every application window title on AT-SPI
+  suite-state                 who owns each app's bus name, and its sandbox
+
+It never writes to Flatpak's exports, never starts a provider and never ends
+one: reading a name's owner does not activate it.
+"""
+import configparser
+import io
+import json
+import os
+import pathlib
+import pwd
+import re
+import subprocess
+import sys
+import time
+import zipfile
+
+SELF = "/usr/libexec/tuna-vm-suite-search"
+OWNER_NAME = "tuna-test"
+FLATPAK = pathlib.Path("/var/lib/flatpak")
+EXPORTS = FLATPAK / "exports" / "share"
+# FlatPark's README names this file; the file itself carries the repository's
+# URL and signing key.
+REMOTES = {"flatpark": "https://dl.flatpark.org/flatpark.flatpakrepo",
+           "flathub": "https://dl.flathub.org/repo/flathub.flatpakrepo"}
+BRANCH = "stable"
+APPS = {"letters": ".md", "tables": ".csv", "decks": ".pptx"}
+TITLE = re.compile(r"[a-z]{8,32}")
+
+
+def app_id(app):
+    if app not in APPS:
+        raise ValueError("unknown suite app")
+    return f"org.tunaos.{app}"
+
+
+def owner():
+    return pwd.getpwnam(OWNER_NAME)
+
+
+def user_command(*command):
+    runtime = f"/run/user/{owner().pw_uid}"
+    return ["runuser", "-u", OWNER_NAME, "--", "env", f"XDG_RUNTIME_DIR={runtime}",
+            f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus", f"HOME={owner().pw_dir}", *command]
+
+
+def call_user(*command, timeout=20):
+    return subprocess.run(user_command(*command), capture_output=True, text=True, timeout=timeout,
+                          check=True).stdout.strip()
+
+
+# ---- Flatpak ----------------------------------------------------------------
+
+def attempt(*command, timeout):
+    """One bounded command: how it ended and the end of what it said."""
+    started = time.monotonic()
+    try:
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, errors="replace", timeout=timeout)
+        status, said = done.returncode, done.stdout
+    except subprocess.TimeoutExpired as error:
+        said = error.stdout or ""  # bytes on some Pythons even in text mode
+        status, said = None, said.decode(errors="replace") if isinstance(said, bytes) else said
+    return {"command": " ".join(command), "status": status, "timed_out": status is None,
+            "seconds": round(time.monotonic() - started, 1), "output": said[-1500:]}
+
+
+def add_remotes():
+    return {"attempts": [attempt("flatpak", "remote-add", "--system", "--if-not-exists", name, url, timeout=60)
+                         for name, url in REMOTES.items()]}
+
+
+def install(app, seconds):
+    return attempt("flatpak", "install", "--system", "-y", "--noninteractive", "--or-update", "flatpark",
+                   f"{app_id(app)}//{BRANCH}", timeout=seconds)
+
+
+def remote_settings(text):
+    """{remote: its URL and signature checks} from the installation's config."""
+    config = configparser.ConfigParser(interpolation=None, strict=False)
+    config.read_string(text)
+    return {section[len('remote "'):-1]: {key: config[section].get(key) for key in
+                                           ("url", "gpg-verify", "gpg-verify-summary")}
+            for section in config.sections() if section.startswith('remote "')}
+
+
+def exported(path):
+    return path.read_text(errors="replace")[:1000] if path.is_file() else None
+
+
+def inventory():
+    apps = {}
+    for app in APPS:
+        ident, facts = app_id(app), {}
+        for name in ("ref", "commit", "origin"):
+            done = attempt("flatpak", "info", "--system", f"--show-{name}", f"{ident}//{BRANCH}", timeout=30)
+            facts[name] = done["output"].strip() if done["status"] == 0 else None
+        facts["ini"] = exported(EXPORTS / "gnome-shell" / "search-providers" / f"{ident}.search-provider.ini")
+        facts["service"] = exported(EXPORTS / "dbus-1" / "services" / f"{ident}.service")
+        apps[app] = facts
+    config = FLATPAK / "repo" / "config"
+    disk = os.statvfs("/var")
+    return {"apps": apps, "remotes": remote_settings(config.read_text()) if config.exists() else {},
+            "installed": attempt("flatpak", "list", "--system", "--columns=ref,active,origin", timeout=30)["output"],
+            "free_mib": disk.f_bavail * disk.f_frsize // 2**20}
+
+
+# ---- the session ------------------------------------------------------------
+
+def logged_out():
+    done = subprocess.run(["systemctl", "is-active", f"user@{owner().pw_uid}.service"], capture_output=True,
+                          text=True, timeout=15)
+    return {"manager": done.stdout.strip()}
+
+
+def shell_data_dirs():
+    """The running shell's own XDG_DATA_DIRS."""
+    for proc in pathlib.Path("/proc").iterdir():
+        try:
+            if (proc.name.isdigit() and proc.stat().st_uid == owner().pw_uid
+                    and pathlib.Path(os.readlink(proc / "exe")).name == "tuna-shell-gtk"):
+                rows = [e for e in (proc / "environ").read_bytes().split(b"\0") if e.startswith(b"XDG_DATA_DIRS=")]
+                return rows[0].split(b"=", 1)[1].decode().split(":") if rows else []
+        except OSError:
+            continue
+    raise RuntimeError("the session has no running shell")
+
+
+def user_names():
+    """As the session user: each suite name's owner and PID on the session bus,
+    and whether the bus can activate it. None of the calls starts anything."""
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def ask(method, args=None):
+        return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method, args,
+                             None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    activatable, names = ask("ListActivatableNames"), {}
+    for app in APPS:
+        row = {"activatable": app_id(app) in activatable, "owner": None, "pid": None}
+        try:
+            unique = ask("GetNameOwner", GLib.Variant("(s)", (app_id(app),)))
+            row.update(owner=unique, pid=ask("GetConnectionUnixProcessID", GLib.Variant("(s)", (unique,))))
+        except GLib.Error as error:
+            if "NameHasNoOwner" not in error.message:
+                raise
+            row.update(owner=None, pid=None)
+        names[app] = row
+    return names
+
+
+def user_titles():
+    """As the session user: every application's window titles. GTK names a
+    window's accessible after its title; the names are all that is read."""
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+    Atspi.set_timeout(1000, 1000)
+    desktop, titles = Atspi.get_desktop(0), []
+    for i in range(min(desktop.get_child_count(), 64)):
+        try:
+            app = desktop.get_child_at_index(i)
+            for j in range(min(app.get_child_count(), 16) if app is not None else 0):
+                window = app.get_child_at_index(j)
+                if window is not None and window.get_name():
+                    titles.append(window.get_name()[:200])
+        except GLib.Error:
+            continue  # an application that went away mid-walk
+    return titles
+
+
+def flatpak_info(proc):
+    """The sandbox a process runs in, from the file Flatpak binds at its root."""
+    try:
+        info = configparser.ConfigParser(interpolation=None, strict=False)
+        info.read_string((proc / "root" / ".flatpak-info").read_text())
+        return {"application": info.get("Application", "name", fallback=None),
+                "instance": info.get("Instance", "instance-id", fallback=None),
+                "branch": info.get("Instance", "branch", fallback=None),
+                "app_commit": info.get("Instance", "app-commit", fallback=None)}
+    except (OSError, configparser.Error):
+        return None
+
+
+def started_at(stat, ticks):
+    """A process's start on CLOCK_BOOTTIME, from its /proc stat line."""
+    return int(stat.rsplit(")", 1)[1].split()[19]) / ticks
+
+
+def sandbox_processes(instance):
+    """The instance's own processes: what they run and when they started."""
+    rows, ticks = [], os.sysconf("SC_CLK_TCK")
+    for proc in pathlib.Path("/proc").iterdir():
+        try:
+            if not proc.name.isdigit() or proc.stat().st_uid != owner().pw_uid:
+                continue
+            info = flatpak_info(proc)
+            if info is None or info["instance"] != instance:
+                continue
+            argv = [part.decode(errors="replace") for part in (proc / "cmdline").read_bytes().split(b"\0") if part]
+            rows.append({"pid": int(proc.name), "comm": (proc / "comm").read_text().strip(),
+                         "service": "--gapplication-service" in argv, "argv": [part[:120] for part in argv[:4]],
+                         "started": started_at((proc / "stat").read_text(), ticks)})
+        except OSError:
+            continue
+    return sorted(rows, key=lambda row: row["pid"])
+
+
+def provider(row):
+    """One bus name's owner. In a sandbox the connection is the instance's
+    xdg-dbus-proxy, which Flatpak starts inside the same instance; the app is
+    the instance's process that carries the service argument."""
+    if row["owner"] is None:
+        return {**row, "sandbox": None, "processes": []}
+    sandbox = flatpak_info(pathlib.Path(f"/proc/{row['pid']}"))
+    processes = sandbox_processes(sandbox["instance"]) if sandbox and sandbox["instance"] else []
+    return {**row, "sandbox": sandbox, "processes": processes}
+
+
+def state():
+    now = time.clock_gettime(time.CLOCK_BOOTTIME)
+    names = json.loads(call_user(sys.executable, SELF, "--names"))
+    return {"now": now, "providers": {app: provider(row) for app, row in names.items()}}
+
+
+# ---- documents --------------------------------------------------------------
+
+def pptx(title):
+    """The smallest presentation a reader accepts: one slide, one text box."""
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    rels = "http://schemas.openxmlformats.org/package/2006/relationships"
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    main = "application/vnd.openxmlformats-officedocument.presentationml"
+    spaces = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+              f'xmlns:r="{office}" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
+    group = ('<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>')
+    box = ('<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+           '<p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="7315200" cy="914400"/></a:xfrm>'
+           '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
+           f'<p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en-US"/><a:t>{title}</a:t></a:r></a:p></p:txBody></p:sp>')
+    parts = {
+        "[Content_Types].xml":
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            f'<Override PartName="/ppt/presentation.xml" ContentType="{main}.presentation.main+xml"/>'
+            f'<Override PartName="/ppt/slides/slide1.xml" ContentType="{main}.slide+xml"/></Types>',
+        "_rels/.rels":
+            f'<Relationships xmlns="{rels}"><Relationship Id="rId1" Type="{office}/officeDocument" '
+            'Target="ppt/presentation.xml"/></Relationships>',
+        "ppt/presentation.xml":
+            f'<p:presentation {spaces}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>'
+            '<p:sldSz cx="9144000" cy="5143500"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>',
+        "ppt/_rels/presentation.xml.rels":
+            f'<Relationships xmlns="{rels}"><Relationship Id="rId1" Type="{office}/slide" '
+            'Target="slides/slide1.xml"/></Relationships>',
+        "ppt/slides/slide1.xml":
+            f'<p:sld {spaces}><p:cSld><p:spTree>{group}{box}</p:spTree></p:cSld></p:sld>',
+    }
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, text in parts.items():
+            archive.writestr(name, head + text)
+    return data.getvalue()
+
+
+def content(app, title):
+    if app == "decks":
+        return pptx(title)
+    return (f"# {title}\n\nA document for the overview search.\n" if app == "letters"
+            else f"title,count\n{title},1\n").encode()
+
+
+def documents_dir():
+    """(folder, whether its user-dirs file had to be written). Flatpak's
+    xdg-documents permission resolves the same setting."""
+    read = ("from gi.repository import GLib; "
+            "print(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOCUMENTS) or '')")
+    folder = call_user(sys.executable, "-c", read)
+    wrote = not folder
+    if wrote:
+        call_user("xdg-user-dirs-update")
+        folder = call_user(sys.executable, "-c", read)
+    if not folder or not pathlib.Path(folder).is_relative_to(owner().pw_dir) or folder == owner().pw_dir:
+        raise RuntimeError(f"the session user has no Documents folder of their own ({folder!r})")
+    call_user("mkdir", "-p", folder)
+    return pathlib.Path(folder), wrote
+
+
+def document_path(app, title):
+    if not TITLE.fullmatch(title):
+        raise ValueError("invalid document title")
+    folder, wrote = documents_dir()
+    return folder / f"{title}{APPS[app]}", wrote
+
+
+def document(app, title):
+    app_id(app)
+    path, wrote = document_path(app, title)
+    data = content(app, title)
+    # Written as the user, who owns the folder.
+    subprocess.run(user_command("sh", "-c", 'set -C; cat > "$1"', "sh", str(path)), input=data, timeout=15, check=True,
+                   capture_output=True)
+    return {"path": str(path), "bytes": len(data), "wrote_user_dirs": wrote}
+
+
+def open_document(app, title):
+    """As a file manager opens it: the exported desktop entry, in the session's
+    own environment (its user manager's)."""
+    entry = EXPORTS / "applications" / f"{app_id(app)}.desktop"
+    path, _ = document_path(app, title)
+    # gio exits once the app is launched; KillMode leaves the app alone.
+    call_user("systemd-run", "--user", "--quiet", "--collect", "--property=KillMode=process",
+              "gio", "launch", str(entry), str(path))
+    return {"entry": str(entry), "path": str(path)}
+
+
+def main():
+    if sys.argv[1:] == ["--names"]:
+        print(json.dumps(user_names()))
+        return
+    if sys.argv[1:] == ["--titles"]:
+        print(json.dumps(user_titles()))
+        return
+    if os.geteuid() != 0 or owner().pw_uid == 0:
+        raise RuntimeError("probe must be root and session owner must not be root")
+    action, args = sys.argv[1], sys.argv[2:]
+    if action == "suite-remotes" and not args:
+        result = add_remotes()
+    elif action == "suite-install" and len(args) == 2:
+        result = install(args[0], float(args[1]))
+    elif action == "suite-inventory" and not args:
+        result = inventory()
+    elif action == "suite-logged-out" and not args:
+        result = logged_out()
+    elif action == "suite-session" and not args:
+        result = {"data_dirs": shell_data_dirs(), "exports": str(EXPORTS), **state()}
+    elif action == "suite-document" and len(args) == 2:
+        result = document(*args)
+    elif action == "suite-open" and len(args) == 2:
+        result = open_document(*args)
+    elif action == "suite-titles" and not args:
+        result = {"titles": json.loads(call_user(sys.executable, SELF, "--titles", timeout=60))}
+    elif action == "suite-state" and not args:
+        result = state()
+    else:
+        raise ValueError("unknown suite search action")
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:  # one bounded line for the lane's record, no traceback
+        said = getattr(error, "stderr", None) or ""
+        said = said.decode(errors="replace") if isinstance(said, bytes) else said
+        print(json.dumps({"gates_error": f"{type(error).__name__}: {error} {said.strip()}".strip()[:600]}))

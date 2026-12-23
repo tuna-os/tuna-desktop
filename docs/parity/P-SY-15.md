@@ -1,0 +1,30 @@
+# P-SY-15
+
+**Behavior:** The GNOME 51 Core applications (#397) run from their native packages in the session: each one's principal operation, IME, scaling, lock and restart
+
+**Status:** partial
+
+**Owner:** —
+
+**Tests:**
+
+**Evidence:**
+
+Exercised by the five `native-core-apps` legs ([testing.md](../testing.md#gnome-core-applications-installed-image-evidence), [vm-lifecycle.md](../vm-lifecycle.md#required-native-core-applications));
+no complete `V-CORE-APPS` matrix yet.
+Upstream gap: Connections 51 does not copy remote text to the local clipboard.
+gtk-vnc 1.6.0 negotiates the extended clipboard and, with clipboard sync off by default, drops inbound text (`vncdisplay.c` `on_clipboard_text_received`), while Connections listens only to `vnc-server-cut-text` (`vnc-connection.vala`).
+The system leg checks local → remote copy only and asserts nothing about the local clipboard afterwards.
+Upstream gap ([report](../upstream-reports/gnome-calendar-delete-focus-abort.md)): Calendar 51 aborts about 5 s after an event is deleted from its editor, when the undo toast expires.
+AdwDialogHost restores focus to the event widget Calendar has just hidden (`adw-dialog-host.c` `last_focus`).
+Removing the event unparents that widget while it holds focus, so GTK's after-paint focus move (`gtkwindow.c` `maybe_unset_focus_and_default`) reaches `gcal_month_view_focus` with a detached event widget, and `g_assert (GCAL_IS_MONTH_VIEW_ROW (self))` fails (`gcal-month-view-row.c:1459`).
+The data leg checks that the delete reached EDS and DAV, requires exactly that abort (SIGABRT, the assertion, the coredump frame), and starts Calendar fresh;
+any other departure fails.
+Upstream gap, llvmpipe only ([report](../upstream-reports/mesa-llvmpipe-dmabuf-unmap.md)): on software GL, GTK downloads Snapshot's camera dma-bufs through llvmpipe.
+PipeWire exports V4L2 buffers read-only, llvmpipe's own import maps read-write and fails, and the dri_sw fallback munmaps the texture on the next sampler bind while a queued scene still samples it.
+Snapshot then crashes intermittently in shader code.
+Real GPUs do not take this path.
+The media leg allows one such Snapshot crash per leg, identified by its exact signature (SIGSEGV, rip in anonymous r-x JIT code, fault inside a camera buffer plane in the unmapped hole, `gdk_texture_downloader_download_into` inside libgallium), and starts Snapshot again for that step;
+a second or different crash fails.
+The Marlin image configures `io.github.kolunmi.Bazaar` as the `.flatpakref` default (a TunaOS image choice): the system leg asserts that the session honours that configured default (GIO, `xdg-mime` and the configuring `mimeapps.list` agree), not that Software is the default, and opens the fixture in Software through Software's own `gnome-software-local-file-flatpak.desktop`.
+The Marlin image also sets and dconf-locks `org.gnome.software allow-updates=false` (a TunaOS image choice; updates come from the image's own updater): Software then hides its Updates page (`gs-shell.c` `gs_shell_setup`), and the system leg records the setting, override and lock and asserts that behaviour with an outdated app installed, rather than an in-app update.

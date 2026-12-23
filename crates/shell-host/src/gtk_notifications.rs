@@ -24,9 +24,12 @@
 //!   reported as `ActionInvoked` on this interface, which is how
 //!   xdg-desktop-portal-gnome hears a portal notification's actions. A
 //!   notification without a default action opens its app.
+//! - A button whose `purpose` is [`REPLY_PURPOSE`] takes a typed reply (a
+//!   Tuna addition, docs/parity/P-EX-18.md), sent the same way with the
+//!   text last in the parameter array.
 //! - `RemoveNotification(app_id, id)` takes it away.
 //!
-//! Where Tuna differs, documented in docs/parity-ledger.md: GNOME 51 plays
+//! Where Tuna differs, documented in docs/parity/P-NT-06.md: GNOME 51 plays
 //! no sound for these, and neither does Tuna for the portal's `default`;
 //! a `("file", path)` sound plays like a freedesktop `sound-file`, and
 //! `silent` stays silent. `bytes` icons are written once to the runtime
@@ -36,6 +39,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gio::glib;
@@ -54,8 +58,12 @@ pub const GTK_NOTIFICATIONS_NAME: &str = "org.gtk.Notifications";
 pub const GTK_NOTIFICATIONS_PATH: &str = "/org/gtk/Notifications";
 /// `org.freedesktop.Application`, which `app.` actions go through.
 pub const APPLICATION_INTERFACE: &str = "org.freedesktop.Application";
-/// Biggest `bytes` icon written out; a bigger one draws nothing.
-const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
+/// The `purpose` of a button that takes a typed reply (the portal's
+/// Notification version 2). Any other purpose is a plain button here.
+pub const REPLY_PURPOSE: &str = "im.reply-with-text";
+/// Biggest `bytes` icon (or freedesktop image hint) written out; a bigger
+/// one draws nothing.
+pub(crate) const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
 
 /// What the source shows for an installed app.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -172,7 +180,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 /// Write a `bytes` icon once under `dir`, returning its path.
-fn bytes_icon_in(dir: Option<PathBuf>, bytes: &[u8]) -> Option<String> {
+pub(crate) fn bytes_icon_in(dir: Option<PathBuf>, bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
         return None;
     }
@@ -180,9 +188,16 @@ fn bytes_icon_in(dir: Option<PathBuf>, bytes: &[u8]) -> Option<String> {
     let path = dir.join(format!("{:016x}-{}", fnv1a(bytes), bytes.len()));
     if std::fs::read(&path).ok().as_deref() != Some(bytes) {
         std::fs::create_dir_all(&dir).ok()?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, bytes).ok()?;
-        std::fs::rename(&tmp, &path).ok()?;
+        // Its own temporary name: freedesktop image hints are stored without
+        // the center's lock, so two writers may store the same picture.
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let write = WRITES.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("{write}.tmp"));
+        let stored = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path));
+        if stored.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return None;
+        }
     }
     path.to_str().map(str::to_owned)
 }
@@ -274,8 +289,10 @@ fn incoming(
             let Ok(button) = HashMap::<String, OwnedVariant>::try_from(unwrap(button)) else {
                 continue;
             };
-            let (Some(label), Some(action)) = (string(&button, "label"), string(&button, "action"))
-            else {
+            let reply = string(&button, "purpose").as_deref() == Some(REPLY_PURPOSE);
+            // The banner names an unlabelled reply button itself.
+            let label = string(&button, "label").or_else(|| reply.then(String::new));
+            let (Some(label), Some(action)) = (label, string(&button, "action")) else {
                 continue;
             };
             if action.len() > crate::notifications::MAX_NAME_BYTES {
@@ -288,6 +305,7 @@ fn incoming(
             buttons.push(GtkButton {
                 action,
                 target: target(&button, "target"),
+                reply,
             });
         }
     }
@@ -318,6 +336,8 @@ fn incoming(
             default_target,
             buttons,
         }),
+        // Its conversation is the prefix of the id kept above.
+        thread: None,
     }
 }
 
@@ -347,8 +367,7 @@ pub fn activation(origin: &GtkOrigin, key: &str) -> Option<GtkActivation> {
             None => return Some(GtkActivation::OpenApp),
         }
     } else {
-        let index = (0..origin.buttons.len()).find(|n| gtk_button_key(*n) == key)?;
-        let button = &origin.buttons[index];
+        let button = origin.button(key)?;
         (button.action.clone(), button.target.clone())
     };
     let target = target.as_deref().and_then(decode_target);
@@ -381,6 +400,27 @@ pub fn platform_data(token: Option<&str>, startup_id: bool) -> HashMap<String, O
     data
 }
 
+/// The `parameter` array of an activation. A typed `reply` comes last, as
+/// the portal documents it: `[target, text]` for an `app.` action, and
+/// `[target, platform data, text]` (`platform` given) for any other. An
+/// absent target is left out.
+fn parameter(
+    target: Option<OwnedVariant>,
+    platform: Option<&HashMap<String, OwnedVariant>>,
+    reply: Option<&str>,
+) -> Vec<OwnedVariant> {
+    let mut parameter: Vec<OwnedVariant> = target.into_iter().collect();
+    if let Some(text) = reply {
+        parameter.extend(platform.map(|data| {
+            Variant::from(data.clone())
+                .try_to_owned()
+                .expect("platform data holds no file descriptor")
+        }));
+        parameter.push(owned_str(text));
+    }
+    parameter
+}
+
 /// Called with the app id when an `app.` action falls back to opening
 /// the app because its bus name has no owner and no D-Bus activation.
 pub type AppOpener = Arc<dyn Fn(&str) + Send + Sync>;
@@ -402,8 +442,9 @@ fn is_service_unknown(error: &zbus::Error) -> bool {
     }
 }
 
-/// Carry out `activation` of `origin`'s notification on `conn`, off the
-/// caller's thread: activating an app may D-Bus start it. Returns
+/// Carry out `activation` of `origin`'s notification on `conn`, with the
+/// text typed for a `reply` button (never logged), off the caller's
+/// thread: activating an app may D-Bus start it. Returns
 /// whether the shell should open the app synchronously (`OpenApp`).
 /// When `AppAction` fails with `ServiceUnknown` (name has no owner and
 /// no activation), calls `open_app` with `origin.app_id` from the
@@ -412,6 +453,7 @@ pub fn activate(
     conn: &zbus::Connection,
     origin: &GtkOrigin,
     activation: GtkActivation,
+    reply: Option<&str>,
     token: Option<String>,
     open_app: Option<AppOpener>,
 ) -> bool {
@@ -420,10 +462,11 @@ pub fn activate(
         GtkActivation::AppAction { name, target } => {
             let (conn, app_id) = (conn.clone(), origin.app_id.clone());
             let path = object_path(&app_id);
+            let replied = reply.is_some();
+            let params = parameter(target, None, reply);
             match std::thread::Builder::new()
                 .name("tuna-notification-action".into())
                 .spawn(move || {
-                    let params: Vec<OwnedVariant> = target.into_iter().collect();
                     let platform = platform_data(token.as_deref(), true);
                     if let Err(e) = zbus::block_on(conn.call_method(
                         Some(app_id.as_str()),
@@ -439,6 +482,9 @@ pub fn activate(
                             if let Some(open_app) = open_app {
                                 open_app(&app_id);
                             }
+                        } else if replied {
+                            // The app's error may quote the typed text.
+                            eprintln!("tuna-shell-host: the app refused a notification reply");
                         } else {
                             eprintln!("tuna-shell-host: notification app action failed: {e}");
                         }
@@ -452,8 +498,8 @@ pub fn activate(
             }
         }
         GtkActivation::Invoked { action, target } => {
-            let params: Vec<OwnedVariant> = target.into_iter().collect();
             let platform = platform_data(token.as_deref(), false);
+            let params = parameter(target, Some(&platform), reply);
             if let Err(e) = zbus::block_on(conn.emit_signal(
                 None::<&str>,
                 GTK_NOTIFICATIONS_PATH,
@@ -753,6 +799,65 @@ mod tests {
             ..GtkOrigin::default()
         };
         assert_eq!(activation(&bare, "default"), Some(GtkActivation::OpenApp));
+    }
+
+    /// Only the `im.reply-with-text` purpose makes a reply button, which
+    /// may leave out its label.
+    #[test]
+    fn a_reply_purpose_makes_a_reply_button() {
+        let button = |fields: &[(&str, &str)]| {
+            Variant::from(
+                fields
+                    .iter()
+                    .map(|(key, text)| ((*key).to_owned(), owned_str(text)))
+                    .collect::<HashMap<String, OwnedVariant>>(),
+            )
+        };
+        let buttons = vec![
+            button(&[
+                ("label", "Answer"),
+                ("action", "app.reply"),
+                ("purpose", "im.reply-with-text"),
+            ]),
+            button(&[
+                ("label", "Call"),
+                ("action", "app.call"),
+                ("purpose", "call.accept"),
+            ]),
+            button(&[("label", "Later"), ("action", "snooze")]),
+            button(&[("action", "unlabelled"), ("purpose", "call.accept")]),
+            button(&[("action", "reply"), ("purpose", "im.reply-with-text")]),
+        ];
+        let n = dict(vec![(
+            "buttons",
+            Variant::Array(zbus::wire::Array::from(buttons)),
+        )]);
+        let inc = incoming("org.example.Chat", "n1", &SourceApp::default(), &n, None);
+        let origin = inc.gtk.expect("gtk origin");
+        assert_eq!(
+            origin
+                .buttons
+                .iter()
+                .zip(&inc.actions[1..])
+                .map(|(b, a)| (b.action.as_str(), a.label.as_str(), b.reply))
+                .collect::<Vec<_>>(),
+            [
+                ("app.reply", "Answer", true),
+                ("app.call", "Call", false),
+                ("snooze", "Later", false),
+                ("reply", "", true),
+            ]
+        );
+        assert!(origin.takes_reply("button-0") && origin.takes_reply("button-3"));
+        for key in [
+            "button-1",
+            "button-2",
+            "button-4",
+            "default",
+            "inline-reply",
+        ] {
+            assert!(!origin.takes_reply(key), "{key}");
+        }
     }
 
     #[test]

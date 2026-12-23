@@ -2,22 +2,29 @@
 
 ## Turning it on
 
-Open Quick Settings and turn on **Scrolling**, or press **Super+Shift+T**.
-Every window in the session joins one strip of columns. Do the same again
-to go back to the previous layout, floating unless
-[Mosaic](experimental-modes.md) was on, and each window returns to its
-floating size and position. Both write `org.tuna.shell.wm layout-mode`, so
+Open Quick Settings and choose **Scrolling** in the **Window Layout**
+tile's menu, or press **Super+Shift+T**. Every window in the session joins
+one strip of columns. Press Super+Shift+T again to go back to the previous
+layout, floating unless [Mosaic](experimental-modes.md) was on, or press
+the tile to go to Windowed, and each window returns to its floating size
+and position. Both write `org.tuna.shell.wm layout-mode`, so
 the choice is kept across logins;
 `gsettings set org.tuna.shell.wm layout-mode scrolling` works too. The mode applies to the whole session, not to one workspace.
 
 The focused column is marked as PaperWM marks it: a translucent rounded
-rectangle in the accent colour, 10px outside the window and behind it,
-with a soft edge. It springs to a newly focused column, jumps under
+rectangle in the accent colour, 10px outside the window by default and
+behind it, with a soft edge. It springs to a newly focused column, jumps under
 reduced motion and turns opaque under high contrast. Columns keep
 libadwaita's rounded corners and shadows, as niri's default
 configuration does (no tiled states, unlike `prefer-no-csd`).
 `org.tuna.shell.strip focus-indicator` picks `paperwm` (the default),
 `ring` (niri's focus ring) or `none` (#1497).
+
+The selection takes PaperWM's size and corner radius from the same
+schema, live: `selection-border-size` (10 logical pixels; 0 draws none)
+and `selection-border-radius`, the radius of all four outer corners in
+logical pixels (0 is square; -1, the default, keeps them concentric with
+the window's 15px corners).
 
 The ring takes niri's `focus-ring` options from the same schema, live:
 `focus-ring-width` (4 logical pixels; 0 draws none) and, as `#rrggbb`,
@@ -25,11 +32,37 @@ The ring takes niri's `focus-ring` options from the same schema, live:
 (`#505050`, while a shell menu holds the keyboard) and
 `focus-ring-urgent-color` (`#9b0000`, while the focused window asks for
 attention). As in niri, the ring marks only the focused column, so other
-urgent windows get none. niri's `border` and gradients, and PaperWM's
-selection size and corner radius, have no setting yet
-([#2027](https://github.com/tuna-os/tuna-desktop/issues/2027)).
+urgent windows get none.
 
-In the strip:
+`focus-ring-active-gradient`, `focus-ring-inactive-gradient` and
+`focus-ring-urgent-gradient` replace the matching colour with a gradient,
+as `#rrggbb #rrggbb [angle]`: from, to and a CSS angle in whole degrees
+(180, top to bottom, when left out). Empty, the default, or a malformed
+value draws the plain colour. The gradient always spans the ring itself
+and is interpolated in plain sRGB, in up to 64 steps a side: niri's
+`relative-to="workspace-view"` and its other colour spaces (`in`) are not
+supported.
+
+niri's `border` is off by default, as in niri. `border-width` (logical
+pixels; 0 draws none) puts a border around every window in the strip and
+makes room for it: the gap stays outside the borders, a proportional
+column gives them up, and a fixed width stays the window's own.
+`border-active-color` (`#ffc87f`) marks the focused window,
+`border-inactive-color` (`#505050`) the others, and the focused one too
+while a shell menu holds the keyboard. `border-urgent-color` (`#9b0000`)
+marks every window that asks for attention, focused or not.
+`border-active-gradient`, `border-inactive-gradient` and
+`border-urgent-gradient` take the ring's form and have the same limits,
+each spanning one window's border. The ring and the selection go around
+the border. Floating windows, such as dialogs, and the overview get none.
+
+PaperWM sets its selection's top and bottom corner radii apart; here
+`selection-border-radius` is deliberately one setting for all four, by the
+[maintainer's ruling on #2027](https://github.com/tuna-os/tuna-desktop/issues/2027#issuecomment-7979102149).
+
+In the strip, by default (each key but Super+Return and the wheel is
+rebound in `org.tuna.shell.strip.keybindings`, see
+[keymap.md](keymap.md#compositor-windows-and-session)):
 
 | Keys | Action |
 | --- | --- |
@@ -43,12 +76,17 @@ In the strip:
 | Super+Shift or Super+Ctrl with those | Move the focused column |
 | Super+Home / Super+End | Focus the first or last column |
 | Super+Ctrl+Home / Super+Ctrl+End | Move the focused column to the first or last place (niri `move-column-to-first` / `move-column-to-last`) |
+| Super+Ctrl+Page_Down / Super+Ctrl+Page_Up | Move the focused column, all its windows with it, to the next or previous workspace and follow it (niri `move-column-to-workspace-down` / `-up`) |
+| Super+Shift+Page_Down / Super+Shift+Page_Up | Swap the active workspace, all its windows with it, with the next or previous one and stay on it (niri `move-workspace-down` / `-up`). A [workspace name](#workspace-names) stays with its position. Super+Shift+Alt+Right / Left moves only the focused window to the next or previous workspace, as in GNOME |
+| Ctrl+Alt+Down / Ctrl+Alt+Up | Focus the workspace below or above, as Super+Page_Down / Page_Up do (GNOME's `switch-to-workspace-down` / `-up`, which do nothing in the other layouts; `G-SCROLL-WS-VERTICAL`) |
+| Ctrl+Alt+Shift+Down / Ctrl+Alt+Shift+Up | Move the focused window to the workspace below or above and follow it (GNOME's `move-to-workspace-down` / `-up`, likewise) |
 | Super+I / Super+O | Take the next column's top window into this column / send this column's bottom window out to the right (Super+Shift+O: the focused window) |
-| Super+[ / Super+] | Slide the view without moving focus (PaperWM drift) |
+| Super+[ / Super+] | Slide the view without moving focus (PaperWM drift); hold to keep sliding at `drift-speed` |
 | Super+Shift+[ / Super+Shift+] | Join the column on that side, or leave a shared column for a new one |
 | Super+Ctrl+Up / Super+Ctrl+Down | Move the window within its column |
 | Super+Ctrl+Shift+F | Windowed fullscreen: the app is told it is fullscreen while its window stays the same column, for sharing a presentation or video (niri `toggle-windowed-fullscreen`); again, the app leaving fullscreen, the window becoming a dialog or leaving scroll mode ends it |
 | Super+Shift+F | Fullscreen |
+| Super+Return | Open another window of the focused app (PaperWM `new-window`); nothing for an app with a single main window or no desktop file |
 | Super+Backspace | Close the window |
 | Super+Ctrl+B | Hide the top bar, or show it again (PaperWM); windows keep their place, and the overview and an open top-bar menu still show it |
 | Super+Up / Super+Down | Focus the window above or below in a shared column (with Shift: move it) |
@@ -58,8 +96,41 @@ In the strip:
 | Super+Ctrl+wheel down / up | Move the focused column, all its windows with it, to the next or previous workspace and follow it, with the same 150 ms limit (niri `move-column-to-workspace-down` / `-up`) |
 | Super+F | Give the focused column the full work-area width, or its width back (niri `maximize-column`) |
 | Super+C | Center the focused column, as far as the strip's ends allow (niri `center-column`) |
+| Super+Shift+C | Switch `center-focused-column` and save it: `never`, `always`, `edge`, `on-overflow` (PaperWM's focus-mode switch; `edge` keeps the focused column at the nearer edge of the work area); a top-panel icon shows the mode |
 | Super+Ctrl+F | Widen the focused column by what the other columns whole in view leave free, keeping them whole; alone in view, full width (niri `expand-column-to-available-width`) |
 | Super+Ctrl+C | Center the columns whole in view as one group, as far as the strip's ends allow (niri `center-visible-columns`) |
+
+These keys of `org.tuna.shell.strip.keybindings` have no chord until you
+give them one ([#2002](https://github.com/tuna-os/tuna-desktop/issues/2002)):
+
+| Key | Action | Equivalent |
+| --- | --- | --- |
+| `focus-window-or-workspace-up`, `focus-window-or-workspace-down` | Focus the window above or below in the column; at its end, the previous or next workspace | niri, same names |
+| `swap-window-left`, `swap-window-right` | Swap the focused window with the active one of the column on that side; the columns keep their widths, and two windows alone in theirs trade places with them | niri, same names |
+| `focus-column-left-or-last`, `focus-column-right-or-first` | Focus the column to the left or right, going round at the strip's ends | niri, same names; PaperWM `switch-left-loop`, `switch-right-loop` |
+| `focus-window-up-or-bottom`, `focus-window-down-or-top` | Focus the window above or below, going round inside the column | niri, same names; PaperWM `switch-up-loop`, `switch-down-loop` |
+| `focus-column-second` to `focus-column-eleventh` | Focus that column of the workspace, if there is one | PaperWM `switch-second` to `switch-eleventh`; niri `focus-column 2` to `11` |
+
+niri's H/J/K/L keys are opt-in too:
+[keymap.md](keymap.md#compositor-windows-and-session) has the commands.
+
+When the next or previous column is fully off screen, moving the pointer to
+that edge of the screen shows a small preview of its window there, as
+PaperWM's `edge-preview-*` does
+([#2011](https://github.com/tuna-os/tuna-desktop/issues/2011),
+`crates/compositor/src/windows/edge_preview.rs`): the window at 0.15 of its
+size, level with the pointer. It stays while the pointer is on it, and a click
+focuses the column and scrolls it into view (`G-SCROLL-EDGE-PREVIEW`). A
+column partly in view gets none.
+
+With `gsettings set org.tuna.shell.strip edge-preview-timeout-enable true`,
+keeping the pointer at the edge for `edge-preview-timeout` milliseconds (800)
+does what the click does (`G-SCROLL-EDGE-DWELL`). Leaving the edge, a pressed
+button or the preview going away cancels the wait. Each visit to the edge
+activates one column; PaperWM's `edge-preview-timeout-continual`, which goes
+on to the next, is left out on purpose. `edge-preview-enable` turns the
+previews off, `edge-preview-scale` sizes them, and
+`edge-preview-click-enable` off leaves clicks to the window beneath.
 
 While Super stays held, the focus keys and wheel binds above only move the
 selection (PaperWM's navigation,
@@ -103,15 +174,22 @@ the overview, Tuna Desktop does the same
   slowing by a factor of 0.997 per ms). It settles on the nearest point where
   a column's left or right edge sits a gap from the view's edge, never past
   the strip's ends. It then focuses the furthest column wholly shown there,
-  toward the swipe. The view springs to that point from where the fingers
+  toward the swipe; with `center-focused-column "edge"`, it focuses the column
+  that edge belongs to. The view springs to that point from where the fingers
   left it, starting at their velocity.
 - An up or down swipe switches workspaces: fingers up with natural scrolling
   goes to the next one.
-- Four or more fingers keep GNOME's gestures, so four fingers up opens the
-  overview, as niri's four-finger swipe does.
+- By default, four or more fingers keep GNOME's gestures, so four fingers up
+  opens the overview, as niri's four-finger swipe does.
 
-The floating layout, the overview and the lock screen keep GNOME 51's
-gestures unchanged. `gsettings set org.tuna.shell.strip touchpad-swipe gnome`
+In the overview's window picker the same up or down swipe moves the column of
+workspaces with the fingers, 300 units for each, over as many workspaces as
+they travel (`G-SCROLL-OVERVIEW-SWIPE`). Four fingers up or down still move
+between the desktop, the window picker and the app grid.
+
+The floating layout, the app grid, the overview's search results and the lock
+screen keep GNOME 51's gestures unchanged, and so do sideways swipes in the
+overview. `gsettings set org.tuna.shell.strip touchpad-swipe gnome`
 keeps them in scroll mode too. niri itself has no option for its touchpad
 swipes.
 
@@ -122,15 +200,29 @@ strip, as PaperWM's horizontal swipe setting does: `three` (the default),
 swipe with any other number of fingers switches workspaces, GNOME's gesture.
 Up and down swipes do not change.
 
+`workspace-swipe-fingers` in the same schema does the same for the up and
+down swipes that switch workspaces, as PaperWM's separate workspace swipe
+setting does: `three` (the default), `four` or `disabled`. An up or down
+swipe with any other number of fingers, three or more, moves the overview,
+GNOME's gesture, so `disabled` hands every vertical swipe to the overview.
+Sideways swipes do not change.
+
+`strip-swipe-sensitivity` and `strip-swipe-friction` in the same schema tune
+the strip swipe, each from 0.1 to 10 with `1.0`, niri's behaviour, as the
+default. Sensitivity multiplies how far the strip moves for the same finger travel.
+Friction divides how far it coasts after the fingers lift, so higher values
+stop sooner. They multiply Tuna's defaults and are not PaperWM's raw
+`swipe-sensitivity` and `swipe-friction` numbers.
+
 Differences: while the fingers are down the view stops at the strip's ends,
 where niri lets it run past and snaps back. A swipe that fits the
-strip on screen snaps to its start only. Workspaces still slide sideways and
-use GNOME's 400 units per workspace where niri uses 300
+strip on screen snaps to its start only. On the desktop, workspaces still
+slide sideways and use GNOME's 400 units per workspace where niri uses 300
 ([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669));
 [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md) proposes niri's
 vertical slide and 300 units, except for the sideways workspace swipes above,
 which would keep GNOME's; the owner decision is pending. In the
-overview a three-finger sideways swipe moves GNOME's workspaces, where niri
+overview a sideways swipe still switches workspaces, 400 units each, where niri
 scrolls the hovered workspace's columns.
 
 These were checked live on an Intel Arc laptop (Ohio, 1.0.0-beta.3+main)
@@ -283,6 +375,24 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
   false` turns it off (niri's `insert-hint { off }`). It is drawn as GNOME's
   tile preview in the accent colour; niri's `color` and `gradient` have no
   setting here.
+- The window leaves the layout during the move, as in niri: once it has been
+  dragged 8px the other columns close up, a window left alone in its column
+  fills it, and the hint, the drop and the edge scroll go by the closed-up
+  strip. The dragged window keeps its size until the drop. Escape restores the
+  columns, heights and view. With
+  `gsettings set org.tuna.shell.strip move-leaves-layout false` the window
+  keeps its slot until the drop instead, and both sides of that slot name it.
+  A change applies from the next move.
+- On a touchscreen, a finger put down on a tiled window with the
+  window-action modifier held focuses it, and after 8px either scrolls or
+  moves: sideways first, the view follows the finger 1:1 and settles on a
+  column at the lift as a touchpad swipe does; otherwise the finger moves the
+  window, with the insert hint, edge scroll and drop of a pointer move.
+- On a touchscreen, one finger dragged sideways from the top bar scrolls the
+  view 1:1 and settles on a column in the same way, as in PaperWM (niri has no
+  bar; [#2013](https://github.com/tuna-os/tuna-desktop/issues/2013)). It starts
+  after 16px; a tap or a vertical drag stays with the bar. The touchpad's
+  `strip-swipe-*` settings do not apply.
 - A client's drag-and-drop scrolls the view at the output's side edges as
   niri's `dnd-edge-view-scroll` does: within 30px of the edge, after a 100ms
   delay, at up to 1500px/s, faster nearer the edge (`DND_EDGE_TRIGGER`,
@@ -311,11 +421,16 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
 As in niri, Super+Ctrl+F and Super+Ctrl+C count a column as whole only a gap
 or more from each edge of the view, and do nothing when the focused column is
 not. With `center-focused-column "always"`, Super+Ctrl+F gives full width and
-Super+Ctrl+C does nothing.
+Super+Ctrl+C does nothing. With `"edge"`, Super+Ctrl+F may then move the view
+to put the focused column at an edge.
 
-Remaining differences: centering stops at the strip's ends; the dragged window
-keeps its slot until the drop instead of leaving the layout, so both sides of that slot
-name it; dialogs cannot
+Remaining differences: centering stops at the strip's ends, and so does the
+`edge` focus mode, which leaves a lone window at the strip's start (PaperWM
+centers it); a dragged
+window leaves the layout after 8px rather than niri's longer start distance
+with its rubber band; a move cannot toggle the
+window to floating ([#1668](https://github.com/tuna-os/tuna-desktop/issues/1668));
+dialogs cannot
 be moved or resized by pointer in scroll mode and fixed-size windows without
 a parent still take a column (niri floats both kinds and lets them be
 dragged); interactive sizes floor at 120×80px; a shortened lone window
@@ -323,6 +438,16 @@ does not keep its height when another joins its column (niri keeps it and gives
 the newcomer what is left, which can be a sliver); tabbed columns have no
 `default-column-display` or `tab-indicator` options, and a strip without gaps
 draws no tab indicator.
+
+## Control protocol
+
+The [shell control protocol](../crates/shell-control-schema/README.md) (0.99)
+has niri's `focus-column-left`, `focus-column-right`, `move-column-left`,
+`move-column-right` and `set-column-width` (logical pixels only) as
+`CommandKind::StripAction`, and reports the active workspace's columns in
+`Message::StripLayout` ([#2014](https://github.com/tuna-os/tuna-desktop/issues/2014)).
+There is no `niri msg` equivalent yet: in a session the compositor accepts
+only its own shell on the control socket, so scripts cannot connect to it.
 
 ## Multiple monitors
 
@@ -332,6 +457,9 @@ monitor chords below need a strip on each output
 ([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669)) and are tracked
 in [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005). Until then
 the "In the strip" table [above](#turning-it-on) is what the keys do.
+[ADR 0019](adr/0019-scroll-mode-output-model.md) proposes the output model:
+the outputs keep sharing one workspace list, and each gets its own strip and
+view offset. The owner decision is pending.
 
 The chords are decided, for scroll mode only; GNOME mode keeps every GNOME 51
 binding:
@@ -366,14 +494,110 @@ names workspaces by position, as in GNOME: the first entry names the first
 workspace, and a missing or blank entry leaves its workspace unnamed. In scroll
 mode the panel shows the active workspace's name after Activities
 (`G-SCROLL-WS-NAME`). A name does not follow its workspace when dynamic
-workspaces are compacted and renumbered, and it never creates or keeps one.
+workspaces are compacted and renumbered, and by default it never creates or
+keeps one.
+
+`gsettings set org.tuna.shell.strip keep-named-workspaces true` makes named
+workspaces always exist, as niri's do (`G-SCROLL-WS-KEEP`). It is off by
+default and applies only in scroll mode with dynamic workspaces:
+
+- Every position up to the last name exists, even when empty, and so do blank
+  entries before that name, so those names cannot drift through compaction. At
+  most 36 are kept.
+- A kept position counts as occupied, so one empty workspace always follows
+  them. Workspaces past the last name compact as usual.
+- Turning the key off, clearing the names, leaving scroll mode or using a fixed
+  number of workspaces goes back to the usual compaction. No window is closed.
+- Names still belong to positions: dropping a window between two workspaces in
+  the overview inserts one there and shifts the windows after it, not the names.
+
+`gsettings set org.tuna.shell.strip open-on-workspace "{'org.gnome.Geary': 'Mail'}"`
+opens an app on a named workspace, as niri's `open-on-workspace` does
+(`G-SCROLL-WS-OPEN`). It maps app ids to names, is empty by default and applies
+only in scroll mode:
+
+- The app id (for an X11 window, the one Tuna derives from its `WM_CLASS`) must
+  match exactly. Names are compared without surrounding spaces and are
+  case-sensitive; the first workspace with the name wins.
+- The window becomes the last column of that workspace, without focus. The
+  active workspace, its focus and its columns stay as they are, whatever
+  `open-window-position` says.
+- The activation an app asks for as it starts does not take focus while the
+  window is out of sight: the window demands attention instead, so GNOME's
+  "is ready" notification leads to it. On Wayland that is an activation whose
+  token was made before the window was sent there or within a second after; on
+  X11, where a request has no token, one made within that second. A later one,
+  such as from a notification you click, switches to the workspace and focuses
+  the window.
+- No workspace is created: when the name's position does not exist, the window
+  opens as usual. `keep-named-workspaces` guarantees that the names exist.
+- It applies once, when a window first has an app id. If that is after the
+  window opened, the window moves then, becoming the last column there with the
+  width of a new one, and focus returns to the window focused before. A later
+  app id, name or setting never moves an open window, and a window you moved
+  yourself stays where you put it.
+- Dialogs stay with their parent, and launchers and windows on all workspaces
+  are exempt. A workspace restored by the app's window session wins.
+- [Window rules](#window-rules) do not choose a workspace yet
+  ([#2007](https://github.com/tuna-os/tuna-desktop/issues/2007)); this key does.
+
+Not planned: `empty-workspace-above-first`. Names go by position, so an empty
+first workspace would shift every name.
 
 Deferred in [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006):
+PaperWM's per-workspace colour, background, directory and top-bar visibility.
 
-- named workspaces that always exist, and `empty-workspace-above-first`:
-  persistent workspaces need a rule for living with GNOME's dynamic compaction;
-- `open-on-workspace` by name: it needs window rules, which Tuna does not have;
-- PaperWM's per-workspace colour, background, directory and top-bar visibility.
+## Window rules
+
+`org.tuna.shell.strip window-rules` is niri's `window-rule` and PaperWM's
+`winprops`: a list of rules, each naming windows and how they open. So far a
+rule can set the width of a new column (`G-SCROLL-WINDOW-RULES`):
+
+```sh
+gsettings set org.tuna.shell.strip window-rules \
+  '[{"app-id": <"org.gnome.Nautilus">, "default-column-width": <0.33>},
+    {"app-id": <"/^org\\.mozilla\\./">, "title": <"Picture-in-Picture">, "default-column-width": <0.25>}]'
+```
+
+- `app-id` and `title`: at least one, and all given must match. Text matches
+  exactly; between slashes it is a regular expression, found anywhere in the
+  text, as in PaperWM. An X11 window's app id comes from its `WM_CLASS`.
+  GVariant text needs each backslash doubled (`\\.` for `\.`); keep the whole
+  value in single quotes, as above, or the shell removes one of the two.
+- `default-column-width`: as the key of that name, a fraction of the work-area
+  width from 0 to 1, where 0 lets the window choose.
+
+The last matching rule wins, as in niri. A rule that is not valid is skipped
+and logged. The app id and title a window has when it opens decide; a column
+already open keeps its width, and a window opened into an existing column
+(`open-window-position` "below" or "above") takes that column's.
+
+Still to come in [#2007](https://github.com/tuna-os/tuna-desktop/issues/2007):
+opening floating ([#1668](https://github.com/tuna-os/tuna-desktop/issues/1668)),
+maximized or fullscreen
+([#1670](https://github.com/tuna-os/tuna-desktop/issues/1670)), and on a given
+workspace or output.
+
+## Position in the strip
+
+In scroll mode the top bar shows a position bar after Activities and the
+workspace name, for the same purpose as PaperWM's window position bar: the
+bright part is the part of the active workspace's strip in view, on a track for
+the whole strip. Its tooltip and accessible name read "Column 2 of 4, showing
+25–75% of the strip" (`G-SCROLL-POSITION`). It follows focus changes, swipes and
+workspace switches, and shows from two columns on. The compositor reports where
+the view is going (`Message::StripView`), so the bar moves at once and does not
+draw the view's animation.
+
+A mouse wheel over the top bar moves between the columns, as in PaperWM: a step
+down focuses the column to the right and a step up the one to the left, stopping
+at the strip's ends, and the view follows (`G-SCROLL-PANEL-WHEEL`). It needs no
+key held and has no setting. Activities is left out, and panel items with a
+scroll of their own, such as tray items, keep it. In the overview and in other
+layouts it does nothing.
+
+Still to do in [#2010](https://github.com/tuna-os/tuna-desktop/issues/2010):
+PaperWM's minimap while Super is held.
 
 ## Gaps against niri 26.04
 
@@ -386,19 +610,43 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Wheel | plain scrolling to the client; Mod+wheel binds | same | [#1652](https://github.com/tuna-os/tuna-desktop/issues/1652) |
 | Column widths | Mod+R / Mod+Shift+R presets, Mod+F full width, Mod+Minus/Equal ±10%, Mod+Ctrl+F expand, double click on a side edge toggles full width | presets, Super+F, Super+Minus/Equal, Super+Ctrl+F, double click on a side edge toggles full width | done |
 | Window heights | Mod+Ctrl+Shift+R presets, Mod+Ctrl+R reset, Mod+Shift+Minus/Equal, double-click edge resets | Super+Ctrl+Shift+R presets, Super+Ctrl+R reset, Super+Shift+Minus/Equal, pointer resize, double-click edge resets | done |
-| Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C, Super+Ctrl+C, clamped to the strip's ends; `center-focused-column` as a setting; no `always-center-single-column` | [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
+| Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C, Super+Ctrl+C, clamped to the strip's ends; `center-focused-column` as a setting that Super+Shift+C cycles, with a panel icon (`G-SCROLL-FOCUS-MODE`), and PaperWM's edge focus mode as its `edge` value (`G-SCROLL-FOCUS-EDGE`); no `always-center-single-column` | [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671), [#2009](https://github.com/tuna-os/tuna-desktop/issues/2009) |
 | Layout options | presets, default width, gaps, struts, focus-follows-mouse `max-scroll-amount` | presets, default width, gaps, struts (`strut-left`, `-right`, `-top`, `-bottom`; no negative values) and `focus-follows-mouse-max-scroll` (with GNOME's sloppy or mouse `focus-mode`; 0 by default) in `org.tuna.shell.strip` | done |
-| Animations | `animations {}`: off, spring or easing per action, `slowdown` | off, spring or easing for workspace switches, view movement, window movement and window resize, plus PaperWM's `animation-time`, in `org.tuna.shell.strip`; no `cubic-bezier` curve and no settings for window open and close | [#2025](https://github.com/tuna-os/tuna-desktop/issues/2025) |
+| Window rules | `window-rule`: width, floating, maximized, fullscreen, workspace, output and more | `window-rules` in `org.tuna.shell.strip`: default column width by app id and title | [#2007](https://github.com/tuna-os/tuna-desktop/issues/2007) |
+| Animations | `animations {}`: off, spring or easing per action, `slowdown` | off, spring or easing for workspace switches, view movement, window movement, window resize, window open and window close (GNOME's effects by default), with niri's named curves and `cubic-bezier`, plus PaperWM's `animation-time` and `drift-speed` (`G-SCROLL-DRIFT`), in `org.tuna.shell.strip` | done |
 | Windowed fullscreen | `toggle-windowed-fullscreen` | Super+Ctrl+Shift+F keeps the column and tells its client it is fullscreen (`G-SCROLL-WINDOWED-FULLSCREEN`) | done |
 | Consume / expel | Mod+[ / Mod+], Mod+, / Mod+. | same | done |
 | Focus and move | Mod+arrows, Mod+Ctrl+arrows move, Mod+Home/End, Mod+Ctrl+Home/End move | same, but focused when Super is released and Escape cancels (PaperWM); Shift+arrows move too | by design |
 | Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down or a click on the indicator switch tabs; no `default-column-display` or `tab-indicator` options | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
-| Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
-| Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for per-output strips (#1669) | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
-| Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot, 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag does not scroll and floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
-| Overview | zoomed-out workspaces | GNOME's overview | by design |
+| Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel, kept while empty with `keep-named-workspaces`, and apps opened on them with `open-on-workspace` (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
+| Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for per-output strips (#1669), whose output model [ADR 0019](adr/0019-scroll-mode-output-model.md) proposes | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
+| Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | leaves the layout after 8px, without niri's longer start distance and rubber band (`move-leaves-layout` off keeps its slot); 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag scrolls sideways or moves; floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
+| Overview | zoomed-out workspaces, stacked vertically | GNOME's overview, with the workspace cards and thumbnails in a column (see [Overview](#overview)), a vertical workspace swipe, a vertical switcher popup and working up/down workspace keys; a sideways swipe still switches workspaces, where niri scrolls the hovered workspace's columns | [#2004](https://github.com/tuna-os/tuna-desktop/issues/2004) |
+
+### Overview
+
+In scroll mode the overview stacks workspaces as niri does: the previous
+workspace peeks in above the active one and the next below. From three
+workspaces on, the thumbnails stand in a column beside the active card, on
+the right, or on the left in a right-to-left locale. Dropping a window on a
+thumbnail, on a neighbouring card or between two thumbnails works as in
+GNOME's row. The other layouts keep that row, with the same workspaces in
+the same order. The app grid keeps its row of small cards in every layout:
+there is only room for one row above the icons.
+
+A three-finger up or down swipe moves the column with the fingers
+(`workspace-swipe-fingers`; see [Touchpad swipes](#touchpad-swipes)). A
+sideways swipe still switches workspaces too, though the cards move up or
+down, where niri scrolls the hovered workspace's columns.
+
+Changing the layout while the overview is open re-arranges it at once,
+without an animation, and keeps the workspaces' order and windows
+(`G-SCROLL-WS-VERTICAL`). The workspace switcher popup is a column too in
+scroll mode, the first workspace on top. The Activities dots stay a row in
+every layout: they sit in the top bar, which is one row high, so a column
+does not fit.
 
 To reproduce without compiling a local GTK shell:
 
@@ -412,3 +660,22 @@ The candidate directory must contain `usr/bin/tuna-compositor` and
 both compositors, checks endpoint geometry/content and records timing and
 pixel reports in the `niri-parity` artifact. The broader interactions remain
 in `gtk-shell`; both jobs must pass before the comparison change is merged.
+
+### Binds outside the layout
+
+niri binds Super+Shift+P to `power-off-monitors`. Tuna Desktop has the
+action, in every layout, but leaves it unbound as GNOME 51 has no such key.
+To bind it as niri does:
+
+```sh
+gsettings set org.tuna.shell.keybindings power-off-monitors "['<Shift><Super>p']"
+```
+
+The displays turn back on with the next key press, click, scroll, touch or
+pointer motion.
+
+niri's screencast target switching (`set-dynamic-cast-window`,
+`set-dynamic-cast-monitor` and `clear-dynamic-cast-target`) is not
+implemented. It is declined for now on consent grounds: the share dialog
+cannot clearly tell the user that windows chosen later will be shown. See
+[ADR 0021](adr/0021-dynamic-screencast-target.md).

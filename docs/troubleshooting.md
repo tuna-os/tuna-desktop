@@ -231,8 +231,8 @@ just ci-artifacts <run-id>
   job's summary says which and why ([which lanes a pull request
   runs](testing.md#which-lanes-a-pull-request-runs)).
 - The `parity-ledger` job fails when a test that a row of
-  `docs/parity-ledger.md` cites is renamed or removed. Update the row in the
-  same PR ([parity ledger check](testing.md#parity-ledger-check)).
+  the parity ledger (`docs/parity/<ID>.md`) cites is renamed or removed. Update
+  the row in the same PR ([parity ledger check](testing.md#parity-ledger-check)).
 - A `gtk-shell` job uploads its evidence (logs, frames, receipts) as the
   `gtk-shell` artifact and its executables as `gtk-shell-binaries`, at the
   same relative paths, with their SHA-256 sums in the evidence's

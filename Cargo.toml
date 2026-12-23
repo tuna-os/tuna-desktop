@@ -3,9 +3,11 @@ resolver = "2"
 exclude = ["third-party/reis", "third-party/smithay"]
 members = [
     "crates/agent",
+    "crates/assist",
     "crates/auth-prompt",
     "crates/background",
     "crates/backlight",
+    "crates/clouddrive",
     "crates/compositor",
     "crates/crash-agent",
     "crates/extension",
@@ -13,6 +15,7 @@ members = [
     "crates/gdm",
     "crates/greeter",
     "crates/identityd",
+    "crates/ipp",
     "crates/ibus",
     "crates/dictation",
     "crates/osk",
@@ -42,7 +45,7 @@ wayland-server = "=0.31.14"
 wayland-client = "=0.31.15"
 postcard = "=1.2.0"
 serde_json = "1"
-rustix = { version = "=1.1.6", features = ["fs", "event", "process", "net"] }
+rustix = { version = "=1.1.6", features = ["fs", "event", "process", "net", "rand"] }
 freedesktop-desktop-entry = "=0.8.4"
 signal-hook = "0.4"
 rand = "0.10"

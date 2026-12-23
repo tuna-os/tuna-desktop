@@ -127,6 +127,16 @@ impl Runtime {
         self.manager.switch_input_source(&mut self.state, backward);
     }
 
+    /// The shell's `SetInputSource`. It names its source on every
+    /// activation, so one that is already locked must not end a held aid
+    /// or a drag.
+    pub(super) fn set_input_source_with_aid_reset(&mut self, index: u32) {
+        if self.manager.input_source_differs(&mut self.state, index) {
+            self.reset_input_aid_ownership();
+        }
+        self.manager.set_input_source(&mut self.state, index);
+    }
+
     /// The aids' timers (Slow Keys, the Shift-hold shortcut, Mouse Keys
     /// motion, hover and secondary clicks), run every tick.
     pub(super) fn poll_input_aids(&mut self) {

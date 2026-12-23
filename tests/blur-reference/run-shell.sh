@@ -20,6 +20,8 @@
 #   parts-menu    the date menu blurred with its distinct green popup pipeline
 #   dialog        the run dialog open, the dimmed screen behind it blurred
 #   dialog-off    the dialog still open, blur-behind-dialogs false
+#   screenshot    the screenshot UI open, its panel blurring the frozen screen
+#   screenshot-off the UI reopened with blur-screenshot false
 #   osk           the on-screen keyboard showing
 #   osk-off       the keyboard still showing, blur-keyboard false
 #   osk-disabled  the keyboard still showing, the whole blur disabled live
@@ -232,6 +234,28 @@ gsettings reset org.tuna.shell.blur-my-shell.popup blur-behind-dialogs
 xdotool windowfocus --sync "$wid"
 xdotool key --clearmodifiers Escape
 wait_for "[$DIALOG] | length == 0" "dialog: Escape closes the run dialog"
+# The screenshot UI (Print): its window paints the frozen screen itself and
+# GTK blurs that behind the panel, so the pixels tell, not a blur region.
+# Closed between the captures, the first panel is not in the second's
+# frozen picture.
+SHOT='.layers[] | select(.namespace == "tuna-screenshot-ui")'
+wait_for ".windows | length == 0" "screenshot: no window open"
+xdotool windowfocus --sync "$wid"
+xdotool key --clearmodifiers Print
+wait_for "[$SHOT] | length == 1" "screenshot: Print opens the screenshot UI"
+capture screenshot
+xdotool windowfocus --sync "$wid"
+xdotool key --clearmodifiers Escape
+wait_for "[$SHOT] | length == 0" "screenshot: Escape closes the screenshot UI"
+gsettings set org.tuna.shell.blur-my-shell.popup blur-screenshot false
+xdotool windowfocus --sync "$wid"
+xdotool key --clearmodifiers Print
+wait_for "[$SHOT] | length == 1" "screenshot-off: Print opens the screenshot UI again"
+capture screenshot-off
+xdotool windowfocus --sync "$wid"
+xdotool key --clearmodifiers Escape
+wait_for "[$SHOT] | length == 0" "screenshot-off: Escape closes the screenshot UI"
+gsettings reset org.tuna.shell.blur-my-shell.popup blur-screenshot
 # The on-screen keyboard: as in GNOME, the setting only lets it open; a
 # tap into a focused text field asks for it. GTK 4.24 asks only for touch
 # (gtktext.c gtk_text_click_gesture_released), never for a mouse click, so

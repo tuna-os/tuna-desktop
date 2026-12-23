@@ -9,6 +9,8 @@ license.workspace = true
 [dev-dependencies]
 tuna-compositor = { path = "../compositor" }
 tempfile = "3"
+# The inline reply test talks to the notification edge without a bus daemon.
+zbus = { workspace = true, features = ["p2p"] }
 
 [dependencies]
 wayland-client.workspace = true
@@ -25,3 +27,4 @@ jiff.workspace = true
 xkbcommon.workspace = true
 zbus.workspace = true
 futures-lite = "2.6.1"
+png = "0.18"

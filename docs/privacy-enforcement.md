@@ -184,8 +184,8 @@ lookup).
   protection: gnome-settings-daemon's usb-protection plugin, which needs
   USBGuard (not shipped on Marlin, see below).
 - Retention (`old-files-age`, `remove-old-temp-files`,
-  `remove-old-trash-files`): external-service responsibility
-  (GNOME: settings-daemon housekeeping); no desktop consumer.
+  `remove-old-trash-files`): gnome-settings-daemon's housekeeping
+  plugin, as in GNOME; no consumer in this repository, see below.
 - Diagnostics/reporting (`report-technical-problems`,
   `send-software-usage-stats`): external-service
   responsibilities; no desktop consumer.
@@ -249,13 +249,78 @@ baseline image does not ship it either, and GNOME Settings hides the row
 when USBGuard is absent, so shipped behaviour matches the baseline; a
 default-on USB policy daemon would be a new security behaviour on every
 variant. `usb-protection` and `usb-protection-level` stay with
-gnome-settings-daemon's plugin for users who install USBGuard. Still to
-do: qualify that path once with usbguard sideloaded in the marlin-vm lane
-(lock-time policy), plus the retention gates (purge ages, restart
-persistence, Empty Trash) and a published-image rerun once `marlin:tuna`
-ships beta.4 or later. Unclassified virtual camera providers remain a
+gnome-settings-daemon's plugin for users who install USBGuard.
+
+The marlin-vm lifecycle leg covers that path in `V-USB-PROTECTION`
+(`scripts/lib/vm_usb_protection.py`). Its test layer installs Arch's
+`usbguard` without enabling it, and the gate fails if the shipped image
+carries the package. It runs the real daemon and hotplugs a USB disk from
+QEMU: admitted while locked with `usb-protection` off; with it on at
+`lockscreen`, the lock sets `InsertedDevicePolicy` to `block` and the disk
+stays unauthorized in the kernel; the unlock restores `apply-policy`, and the
+disk is admitted once plugged in again.
+
+What a user who installs USBGuard needs to know, from the
+[gsd 51.1](https://github.com/GNOME/gnome-settings-daemon/blob/51.1/plugins/usb-protection/gsd-usb-protection-manager.c)
+and USBGuard 1.1.4 sources:
+
+- Generate a policy (`usbguard generate-policy`) before starting the daemon:
+  the packaged empty rule set with `ImplicitPolicyTarget=block` blocks
+  devices already plugged in.
+- USBGuard's polkit actions `setParameter` and `appendRule` default to
+  `auth_admin`, and the plugin calls them without allowing interaction, so
+  they are refused until a polkit rule grants them. The gate installs one for
+  the `wheel` group.
+- The plugin does not find a daemon started after login; log in again.
+
+Known gap: the plugin reads `SessionIsLocked` from
+`org.gnome.SessionManager` to admit a keyboard, mouse or hub plugged in while
+locked, and to notify about blocked devices. gnome-session 51 serves it from
+logind's `LockedHint`; Tuna's session manager
+(`crates/compositor/src/session_manager.rs`) does not. With USBGuard installed, a
+keyboard plugged in while locked therefore stays blocked until the session
+is unlocked and it is plugged in again. The gate does not cover this.
+
+Still to do: `SessionIsLocked`, the `always` level and a published-image rerun
+once `marlin:tuna` ships beta.4 or later. Unclassified virtual camera providers remain a
 recorded coverage gap; physical camera and privacy-screen hardware go to
 #1049.
+
+## Retention and restart persistence
+
+The Tuna session starts gnome-settings-daemon's housekeeping plugin, which
+owns the retention keys. From the
+[gsd 51.1 source](https://github.com/GNOME/gnome-settings-daemon/blob/51.1/plugins/housekeeping/gsd-disk-space.c):
+
+- The purge runs only from an hourly timer, so first an hour after the
+  plugin starts. An item goes when its trash deletion date is at least
+  `old-files-age` days ago and `remove-old-trash-files` is on.
+- The privacy keys are read when the plugin starts; a change made in Settings
+  applies from the next login.
+- `remove-old-temp-files` deletes nothing on a systemd system:
+  `gsd_ldsm_purge_temp_files` returns at once and leaves temporary files to
+  systemd-tmpfiles. This is GNOME's behaviour, not a gap here, so no gate
+  expects temporary files to be deleted.
+
+Two marlin-vm lifecycle gates cover this on the source-built image
+(`scripts/lib/vm_retention.py`, [vm-lifecycle.md](vm-lifecycle.md)):
+
+- `V-RETENTION` proves the purge age, with a control where the purge runs and
+  spares everything, and the plugin's `EmptyTrash` D-Bus call. To avoid an
+  hour's wait, a preload that exists only in the test layer
+  (`packaging/marlin/vm-lane/tuna-vm-retention-tick.c`) shortens that purge
+  timer to 4 s for the age steps and leaves the plugin's other hourly timer,
+  the donation reminder's, alone; the gsd binary and its purge code are the
+  packaged ones. EmptyTrash runs in the plugin without the preload. The
+  gate calls the service; it does not click Settings' button.
+- `V-PRIVACY-PERSIST` proves that `disable-camera`, `disable-microphone`,
+  `old-files-age` and `remove-old-trash-files` keep their values over a real
+  restart, and that the Lockdown backend reports both switches true in the
+  next session.
+
+Both gates passed on the source-built image in the `marlin-vm` leg of
+[ci.yml run 51377597370](https://github.com/tuna-os/tuna-desktop/actions/runs/51377597370)
+at `ecc26ec44`.
 
 ## Installed image (2026-10-30)
 

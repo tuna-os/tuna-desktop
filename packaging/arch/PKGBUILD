@@ -56,6 +56,8 @@ depends=(
     'sound-theme-freedesktop'
     'systemd-libs'
     'wayland'
+    # Extensions that declare dbus-talk do not start without it.
+    'xdg-dbus-proxy'
 )
 makedepends=('cargo' 'clang' 'git' 'pkgconf')
 optdepends=(

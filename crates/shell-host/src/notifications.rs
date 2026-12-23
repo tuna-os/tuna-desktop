@@ -131,6 +131,58 @@ pub struct GtkButton {
     pub action: String,
     /// Its `target`, D-Bus encoded as a variant.
     pub target: Option<Vec<u8>>,
+    /// Its `purpose` asks for a typed reply
+    /// ([`crate::gtk_notifications::REPLY_PURPOSE`]).
+    pub reply: bool,
+}
+
+impl GtkOrigin {
+    /// The conversation the app's own id names, if any
+    /// ([`gtk_thread_prefix`]).
+    pub fn thread_prefix(&self) -> Option<&str> {
+        gtk_thread_prefix(&self.id)
+    }
+
+    /// Whether the action `key` is a button that takes a typed reply.
+    pub fn takes_reply(&self, key: &str) -> bool {
+        self.button(key).is_some_and(|button| button.reply)
+    }
+
+    /// The button whose action key is `key`.
+    pub(crate) fn button(&self, key: &str) -> Option<&GtkButton> {
+        let index = (0..self.buttons.len()).find(|n| gtk_button_key(*n) == key)?;
+        self.buttons.get(index)
+    }
+}
+
+/// The conversation an `org.gtk.Notifications` id names: everything
+/// before its last `:` or `/`, when something follows that separator
+/// and the prefix is more than separators (`room-7:42` is in `room-7`).
+fn gtk_thread_prefix(id: &str) -> Option<&str> {
+    const SEPARATORS: [char; 2] = [':', '/'];
+    let (prefix, rest) = id.rsplit_once(SEPARATORS)?;
+    let named = prefix.contains(|c| !SEPARATORS.contains(&c));
+    (named && !rest.is_empty()).then_some(prefix)
+}
+
+/// The conversation a `Notify` sender files a notification under. Two
+/// notifications of one source share it when both fields match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Thread {
+    /// The `category` hint; empty when absent.
+    pub category: String,
+    /// The `x-tuna-thread` hint, never empty.
+    pub id: String,
+}
+
+impl Thread {
+    /// The conversation these hints name. `None` without an id, and when
+    /// either is longer than [`MAX_NAME_BYTES`]: cut short, it could name
+    /// another conversation.
+    pub fn new(category: String, id: String) -> Option<Self> {
+        let fits = category.len() <= MAX_NAME_BYTES && id.len() <= MAX_NAME_BYTES;
+        (fits && !id.is_empty()).then_some(Self { category, id })
+    }
 }
 
 /// The action key of a GTK notification's button `n`.
@@ -191,11 +243,14 @@ pub struct Notification {
     shell_owned: bool,
     /// The notification's own icon (GNOME's `Notification.gicon`, drawn
     /// as the message's icon beside its text): an icon name, path or
-    /// file URI; empty for none. Only `org.gtk.Notifications` sets it.
+    /// file URI; empty for none. An `org.gtk.Notifications` `icon` or a
+    /// freedesktop image hint sets it.
     image: String,
     /// Filed through `org.gtk.Notifications`: its actions activate the
     /// app, not `ActionInvoked` on the freedesktop interface.
     gtk: Option<GtkOrigin>,
+    /// The conversation its `Notify` hints name.
+    thread: Option<Thread>,
 }
 
 impl Notification {
@@ -300,6 +355,12 @@ impl Notification {
     /// Where an `org.gtk.Notifications` notification came from.
     pub fn gtk(&self) -> Option<&GtkOrigin> {
         self.gtk.as_ref()
+    }
+
+    /// The conversation its `Notify` hints name. An
+    /// `org.gtk.Notifications` one is in [`GtkOrigin::thread_prefix`].
+    pub fn thread(&self) -> Option<&Thread> {
+        self.thread.as_ref()
     }
 }
 
@@ -503,6 +564,7 @@ fn decode_notification(item: &serde_json::Value) -> Option<Notification> {
         shell_owned: false,
         image: text("image"),
         gtk: item.get("gtk").and_then(decode_gtk),
+        thread: item.get("thread").and_then(decode_thread),
     })
 }
 
@@ -531,6 +593,7 @@ fn encode_gtk(origin: &GtkOrigin) -> serde_json::Value {
         "buttons": origin.buttons.iter().map(|b| serde_json::json!({
             "action": b.action,
             "target": target(&b.target),
+            "reply": b.reply,
         })).collect::<Vec<_>>(),
     })
 }
@@ -560,6 +623,10 @@ fn decode_gtk(item: &serde_json::Value) -> Option<GtkOrigin> {
                     Some(GtkButton {
                         action: row.get("action")?.as_str()?.to_owned(),
                         target: target(row.get("target"))?,
+                        reply: row
+                            .get("reply")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
                     })
                 })
                 .collect::<Option<Vec<_>>>()
@@ -577,6 +644,13 @@ fn decode_gtk(item: &serde_json::Value) -> Option<GtkOrigin> {
     };
     bound_gtk(&mut origin);
     Some(origin)
+}
+
+/// A queue file's conversation; `None` drops a malformed or oversized
+/// one (the notification then groups with its app).
+fn decode_thread(item: &serde_json::Value) -> Option<Thread> {
+    let text = |key: &str| Some(item.get(key)?.as_str()?.to_owned());
+    Thread::new(text("category")?, text("id")?)
 }
 
 /// `$XDG_STATE_HOME/tuna-shell` (default `~/.local/state/tuna-shell`),
@@ -619,10 +693,13 @@ pub struct Incoming {
     pub sound: Sound,
     /// `x-gnome-privacy-scope` is `system`.
     pub system_scope: bool,
-    /// The notification's own icon (`org.gtk.Notifications` only).
+    /// The notification's own picture, apart from the app icon: an
+    /// `org.gtk.Notifications` `icon` or a freedesktop image hint.
     pub image: String,
     /// Filed through `org.gtk.Notifications`.
     pub gtk: Option<GtkOrigin>,
+    /// The conversation the `category` and `x-tuna-thread` hints name.
+    pub thread: Option<Thread>,
 }
 
 /// The policy store behind a center (none: everything generic with the
@@ -798,6 +875,10 @@ impl NotificationCenter {
                 "hidden": hidden,
                 "image": n.image,
                 "gtk": n.gtk.as_ref().map(encode_gtk),
+                "thread": n.thread.as_ref().map(|t| serde_json::json!({
+                    "category": t.category,
+                    "id": t.id,
+                })),
             })
         };
         let items: Vec<serde_json::Value> = self
@@ -946,6 +1027,7 @@ impl NotificationCenter {
             system_scope: false,
             image: String::new(),
             gtk: None,
+            thread: None,
         });
         if let Some(entry) = self
             .history
@@ -1024,6 +1106,7 @@ impl NotificationCenter {
                 entry.sound = Sound::default();
                 entry.system_scope = false;
                 entry.gtk = None;
+                entry.thread = None;
                 self.replacements += 1;
                 return (replaces, vec![old_image]);
             }
@@ -1064,6 +1147,7 @@ impl NotificationCenter {
             shell_owned: false,
             image: String::new(),
             gtk: None,
+            thread: None,
         };
         if hidden {
             self.hidden.push_back(entry);
@@ -1185,6 +1269,7 @@ impl NotificationCenter {
         if let Some(gtk) = n.gtk.as_mut() {
             bound_gtk(gtk);
         }
+        n.thread = n.thread.and_then(|t| Thread::new(t.category, t.id));
         // A sender never rewrites a notice the shell filed itself: its
         // action keys run shell callbacks, which would stay armed under
         // the sender's text. Such an update is filed as a new arrival.
@@ -1248,6 +1333,7 @@ impl NotificationCenter {
             entry.system_scope = n.system_scope;
             entry.image = n.image;
             entry.gtk = n.gtk;
+            entry.thread = n.thread;
         }
         self.remove_unused_icons(dropped);
         if delivery.is_some_and(|d| d.banner) {
@@ -2055,10 +2141,12 @@ mod tests {
                 GtkButton {
                     action: "app.reply".into(),
                     target: None,
+                    reply: true,
                 },
                 GtkButton {
                     action: "snooze".into(),
                     target: Some(vec![1, b's', 0, 0, 1, 0, 0, 0, b'x', 0]),
+                    reply: false,
                 },
             ],
         };
@@ -2086,6 +2174,126 @@ mod tests {
             ..Incoming::default()
         });
         assert_eq!(c.gtk_notification("org.example.Notes", "n1"), None);
+    }
+
+    /// A queue file from before reply buttons has no `reply` field.
+    #[test]
+    fn a_gtk_button_without_a_reply_flag_loads_as_a_plain_one() {
+        let mut origin = GtkOrigin {
+            app_id: "org.example.Notes".into(),
+            id: "n1".into(),
+            buttons: vec![GtkButton {
+                action: "app.reply".into(),
+                target: None,
+                reply: true,
+            }],
+            ..GtkOrigin::default()
+        };
+        let mut saved = encode_gtk(&origin);
+        assert_eq!(decode_gtk(&saved).as_ref(), Some(&origin));
+        saved["buttons"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("reply")
+            .expect("the flag is saved");
+        origin.buttons[0].reply = false;
+        assert_eq!(decode_gtk(&saved), Some(origin));
+    }
+
+    fn thread(category: &str, id: &str) -> Option<Thread> {
+        Thread::new(category.to_owned(), id.to_owned())
+    }
+
+    #[test]
+    fn gtk_ids_name_a_conversation_by_their_prefix() {
+        for (id, prefix) in [
+            ("room-7:42", Some("room-7")),
+            ("chat/alice/9", Some("chat/alice")),
+            ("chat/alice:9", Some("chat/alice")),
+            (":room:4", Some(":room")),
+            ("caf\u{e9}:\u{e9}", Some("caf\u{e9}")),
+            ("new-mail", None),
+            (":4", None),
+            ("//4", None),
+            ("room:", None),
+            ("", None),
+        ] {
+            assert_eq!(gtk_thread_prefix(id), prefix, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_replacement_sets_and_clears_the_conversation() {
+        let mut c = center();
+        let send = |c: &mut NotificationCenter, replaces_id, thread: Option<Thread>| {
+            let id = c.deliver(Incoming {
+                app: "Chat".to_owned(),
+                replaces_id,
+                thread,
+                ..Incoming::default()
+            });
+            let n = c.history().iter().find(|n| n.id == id).expect("filed");
+            (id, n.thread().cloned())
+        };
+        let room = thread("im.received", "room-7");
+        let (id, first) = send(&mut c, None, None);
+        assert_eq!(first, None);
+        assert_eq!(send(&mut c, Some(id), room.clone()), (id, room.clone()));
+        assert_eq!(send(&mut c, Some(id), None), (id, None));
+        // The shell's own replacement clears it too.
+        send(&mut c, Some(id), room);
+        c.notify("Chat", "", "", vec![], Urgency::Normal, Some(id));
+        assert_eq!(c.history()[0].thread(), None);
+    }
+
+    #[test]
+    fn an_oversized_conversation_is_dropped_whole() {
+        let (fits, long) = ("t".repeat(MAX_NAME_BYTES), "t".repeat(MAX_NAME_BYTES + 1));
+        assert!(thread(&fits, &fits).is_some());
+        assert_eq!(thread("im", &long), None);
+        assert_eq!(thread(&long, "room-7"), None);
+        // However it was built, the store keeps none over the bound.
+        let mut c = center();
+        c.deliver(Incoming {
+            thread: Some(Thread {
+                category: long,
+                id: "room-7".to_owned(),
+            }),
+            ..Incoming::default()
+        });
+        assert_eq!(c.history()[0].thread(), None);
+    }
+
+    #[test]
+    fn conversations_survive_a_restart_and_old_queue_files_have_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(QUEUE_FILE);
+        let mut c = NotificationCenter::load(&path);
+        for thread in [thread("im.received", "room-7"), thread("", "room-7"), None] {
+            c.deliver(Incoming {
+                app: "Chat".to_owned(),
+                thread,
+                ..Incoming::default()
+            });
+        }
+        let threads = |c: &NotificationCenter| -> Vec<Option<Thread>> {
+            c.history().iter().map(|n| n.thread().cloned()).collect()
+        };
+        assert_eq!(
+            threads(&NotificationCenter::load(&path)),
+            [thread("im.received", "room-7"), thread("", "room-7"), None]
+        );
+        // A file from before conversations, and one edited past the bound.
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let items = doc["notifications"].as_array_mut().unwrap();
+        items[0].as_object_mut().unwrap().remove("thread");
+        items[1]["thread"]["id"] = "t".repeat(MAX_NAME_BYTES + 1).into();
+        std::fs::write(&path, doc.to_string()).unwrap();
+        assert_eq!(
+            threads(&NotificationCenter::load(&path)),
+            [None, None, None]
+        );
     }
 
     #[test]
@@ -2643,6 +2851,7 @@ mod tests {
         let big_target = vec![0xabu8; MAX_NAME_BYTES + 1];
         let buttons = (0..MAX_ACTIONS + 4)
             .map(|i| GtkButton {
+                reply: false,
                 action: if i == 0 {
                     "x".repeat(MAX_NAME_BYTES + 1)
                 } else {

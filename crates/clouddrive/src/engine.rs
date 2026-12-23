@@ -1,0 +1,112 @@
+//! What the drive needs from a storage service.
+
+use std::fmt;
+use std::io::{self, Read, Write};
+
+/// The remote's name for one version of a file. Opaque: only compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revision(String);
+
+impl Revision {
+    pub fn new(revision: impl Into<String>) -> Self {
+        Self(revision.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemKind {
+    Folder,
+    File(Revision),
+    /// A document without bytes, which only the service's own web page can
+    /// open. It has no revision to sync.
+    WebOnly,
+}
+
+/// One entry of a remote folder. The name is untrusted: the drive checks it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteItem {
+    pub name: String,
+    pub kind: ItemKind,
+}
+
+#[derive(Debug)]
+pub enum EngineError {
+    /// The service cannot be reached; trying again later may work.
+    Offline,
+    /// No such file.
+    NotFound,
+    /// The remote file is not at the revision the call named.
+    RevisionMismatch,
+    /// The item has no bytes ([`ItemKind::WebOnly`]).
+    WebOnly,
+    /// Reading or writing the local content the drive passed in failed.
+    Local(io::Error),
+    /// Anything else. The text may hold request details, so it never leaves
+    /// the process: `Display` and the D-Bus service leave it out.
+    Other(String),
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Offline => f.write_str("the storage service cannot be reached"),
+            Self::NotFound => f.write_str("the storage service has no such file"),
+            Self::RevisionMismatch => f.write_str("the file changed on the storage service"),
+            Self::WebOnly => f.write_str("the file can only be opened in the browser"),
+            Self::Local(error) => write!(f, "local file: {error}"),
+            Self::Other(_) => f.write_str("the storage service reported an error"),
+        }
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+/// A storage service. Paths are relative to the drive, with `/` between
+/// components; `""` is the top folder. Calls may block, and the drive never
+/// makes them on a D-Bus thread.
+///
+/// Only [`list`](Self::list) knows folders: to the other calls a folder is
+/// [`EngineError::NotFound`].
+///
+/// For an [`ItemKind::WebOnly`] item [`revision`](Self::revision),
+/// [`fetch`](Self::fetch) and [`upload`](Self::upload) return
+/// [`EngineError::WebOnly`], and [`web_url`](Self::web_url) works as for a
+/// file.
+pub trait Engine: Send + Sync {
+    fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError>;
+
+    /// The current revision of a file.
+    fn revision(&self, path: &str) -> Result<Revision, EngineError>;
+
+    /// Writes a file's content to `into` and returns the revision it had. A
+    /// web-only item is refused before any byte is written.
+    fn fetch(&self, path: &str, into: &mut dyn Write) -> Result<Revision, EngineError>;
+
+    /// Stores a file and returns its new revision. `size` is the exact number
+    /// of bytes to send: success means that all of them were read from
+    /// `content` and stored, and no more. `replaces` is the
+    /// revision being replaced, or `None` for a file that must not exist
+    /// yet; otherwise nothing changes and the result is
+    /// [`EngineError::RevisionMismatch`].
+    fn upload(
+        &self,
+        path: &str,
+        content: &mut dyn Read,
+        size: u64,
+        replaces: Option<&Revision>,
+    ) -> Result<Revision, EngineError>;
+
+    /// The address of a file's own page on the service, for a person signed in
+    /// there (Drive `webViewLink`, Graph `webUrl`), or `None` if it has none.
+    /// Asking must never create a sharing link or change permissions, and the
+    /// address must not contain a credential.
+    fn web_url(&self, path: &str) -> Result<Option<String>, EngineError>;
+
+    /// Deletes a file still at `replaces`. The sync core does not call this
+    /// yet: a missing local file is a placeholder, not a deletion (ADR 0020).
+    fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError>;
+}

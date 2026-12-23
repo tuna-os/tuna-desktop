@@ -40,6 +40,22 @@ checking the same user-visible claim on the real Marlin session:
                                  digest, test image ID and package name; the
                                  evidence adds package versions and the
                                  module's sha256
+  V-SOUND-PROFILE     P-SN-01    (report-only) with a multichannel USB card
+                                 plugged into the VM, real keys on stock
+                                 Settings' Configuration row change the card's
+                                 active PipeWire profile, the default output
+                                 moves to the new profile's node and the
+                                 shell's output list shows it. The lane's own
+                                 HDA card has one output profile, for which
+                                 Settings hides that row
+  V-SOUND-BALANCE     P-SN-01    (report-only) on the lane's own HDA card, a
+                                 balance set with real keys in stock Settings
+                                 stays when real keys move the shell's
+                                 quick-settings volume slider, on the device's
+                                 active Route and on the sink node
+  V-SOUND-PROFILE-RESTART P-SN-01 (report-only) after the guest has rebooted
+                                 and logged in again, the same card comes back
+                                 with the profile chosen in Settings
   V-TILING-KEYS       P-WM-02    Super+Up maximizes, Super+Left and Super+Right
                                  tile halves of the work area, repeats and
                                  Super+Down restore, and the client never sees
@@ -54,6 +70,10 @@ checking the same user-visible claim on the real Marlin session:
                                  left edges, Super+drag moves it without the
                                  client, and the screen edges show GNOME's tile
                                  preview and tile or maximize on drop
+  V-ACCENT-COLOR      P-ST-11    accent-color blue, red and blue again recolours
+                                 the tile preview a held left-edge drag shows,
+                                 live, and leaves the desktop beside it alone;
+                                 the accent and the window are put back
   V-A11Y-TREE         P-A11Y-01  the shell's AT-SPI tree at the panel, the
                                  overview and quick settings has the nested
                                  goldens' (tests/a11y/*.txt) frames, controls
@@ -64,6 +84,10 @@ checking the same user-visible claim on the real Marlin session:
                                  Activities within 3 logical px of the left
                                  edge, the clock centred to 1 physical px and
                                  System within 3 logical px of the right edge
+  V-PANEL-STATUS-CLICK P-PN-01   after the tour, once the media-key OSD has
+                                 gone, a tablet click at (1240, 12), at points
+                                 around it and at System's centre each opens
+                                 Quick Settings (#1994)
 
 Every key, click and drag is a QMP input event on the VM's own tablet and
 keyboard; the guest probe (packaging/marlin/vm-lane/tuna-vm-desktop-gates)
@@ -76,19 +100,37 @@ import importlib.util
 import json
 import re
 import time
+import uuid
 from pathlib import Path
 
-from vm_desktop_gates import (GateError, Gates, HEIGHT, WIDTH, contains, fixture_window, inside, primary_output,
-                              top_bar, work_area)
+from vm_desktop_gates import (GateError, Gates, HEIGHT, REPAINT_SECONDS, WIDTH, clear_point, contains, fixture_window,
+                              inside, near_color, primary_output, top_bar, work_area)
 from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
-         "V-CAPTIVE-PORTAL", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-A11Y-TREE")
+         "V-CAPTIVE-PORTAL", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-ACCENT-COLOR",
+         "V-A11Y-TREE")
 
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SOUND-FEEDBACK",)
+REPORT_ONLY_GATES = ("V-SOUND-FEEDBACK", "V-SOUND-PROFILE", "V-SOUND-BALANCE", "V-SOUND-PROFILE-RESTART")
+# Their verdicts, gate -> (passed, detail), for the lane's last lines.
+VERDICTS = {}
+# QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
+# while V-SOUND-PROFILE runs. libgnome-volume-control lists one Configuration
+# per canonical profile of a port, and Settings hides the row below two: the
+# lane's stereo hda-duplex has only output:analog-stereo.
+PROFILE_CARD = {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True}
+PROFILE_CARD_LABEL = "USB Audio"
+SETTINGS_APP_ID = "org.gnome.Settings"
+SOUND_MENU_BUTTON = "Open sound output menu"
+VOLUME_SLIDER = "Volume"
+# V-SOUND-BALANCE, on the cubic scale of the sliders and wpctl. The quieter
+# channel must be at most this share of the louder one to count as unbalanced;
+# the share may then change by no more than the tolerance (the codec's volume
+# steps are coarse), while ten key steps must lower the level by at least MOVED.
+UNBALANCED_SHARE, SHARE_TOLERANCE, SHELL_STEPS, MOVED = 0.8, 0.02, 10, 0.05
 # Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
 # (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
 # sound at full sink volume peaks in the thousands. A capture between the two
@@ -98,6 +140,11 @@ PORTAL_APP_ID = "org.gnome.Shell.PortalHelper"
 CONNECTIVITY_PORTAL = 2
 CONNECTIVITY_FULL = 4
 PANEL_LAYOUT_GATE = "V-PANEL-LAYOUT"
+STATUS_CLICK_GATE = "V-PANEL-STATUS-CLICK"
+# The point the tour clicked and scripts/tuna-baseline clicks (#1994), then its neighbours.
+STATUS_POINT = (WIDTH - 40, 12)
+STATUS_OFFSETS = (-16, -8, 8, 16)
+OSD_NAMESPACE = "tuna-osd"
 GOLDEN = Path(__file__).resolve().parents[2] / "tests" / "a11y"
 # The compositor snapshot's layer namespace of each AT-SPI top-level frame
 # the lane clicks in (overview.rs, notify.rs, the panel).
@@ -457,6 +504,30 @@ def resize_problems(before, after, grow, origin_shift=(0, 0)):
     return problems
 
 
+def accent_preview_problems(name, blue, seen):
+    """The tile preview under accent `name`, against its first, blue frame. It
+    draws the accent at half opacity, so red #e62d42 for blue #3584e4 is +88
+    red and -81 blue whatever is under it (the nested G-ACCENT-COLOR)."""
+    if name == "red":
+        good = seen[0] - blue[0] >= 60 and blue[2] - seen[2] >= 60
+    else:
+        good = near_color(seen, blue, 6)
+    return [] if good else [f"accent-color {name} left the held tile preview at {seen}; its blue frame was {blue}"]
+
+
+def accent_desktop_problems(first, seen):
+    return [] if near_color(seen, first, 6) else [f"the desktop beside the preview went from {first} to {seen}"]
+
+
+def accent_points(scene, preview):
+    """A point of the tile preview clear of the dragged window, and a desktop
+    point outside it."""
+    x, y, w, h = preview
+    rows = range(y + h - 20, y + 20, -10)
+    return {"preview": clear_point(scene, range(x + w - 40, x + 40, -20), rows),
+            "desktop": clear_point(scene, range(WIDTH - 20, x + w + 40, -20), rows)}
+
+
 def shadow_problems(surface, rect):
     """GTK draws its resize handles in the invisible border outside the window
     geometry: the surface must be larger than the geometry on both axes, by
@@ -540,7 +611,11 @@ def sound_identity_problems(identity):
     problems = [f"{name} is not installed" for name, version in identity["packages"].items() if not version]
     if identity["libcanberra_shipped"] is not True:
         problems.append("libcanberra is not among the image's shipped packages (shipped-packages.txt)")
-    defaults, sinks = identity["sink"]["defaults"], identity["sink"]["sinks"]
+    return problems + hda_sink_problems(identity["sink"])
+
+
+def hda_sink_problems(sink):
+    defaults, sinks, problems = sink["defaults"], sink["sinks"], []
     if len(defaults) != 1 or len(sinks) != 1:
         problems.append(f"{len(defaults)} default sink entries naming {len(sinks)} Audio/Sink nodes, not one default")
     elif not str(sinks[0].get("factory.name")).startswith("api.alsa") \
@@ -575,6 +650,108 @@ def sound_feedback_problems(identity, positive, control):
                         f"{len(positive.get('streams') or [])} output streams seen)")
     if control["pcm"]["peak"] > SILENT_PEAK:
         problems.append(f"without the module, the sink's monitor peaked at {control['pcm']['peak']}, not silence")
+    return problems
+
+
+def labels_under(nodes, index):
+    """The label texts inside nodes[index], in a preorder dump with depths."""
+    labels = []
+    for node in nodes[index + 1:]:
+        if node["depth"] <= nodes[index]["depth"]:
+            break
+        if node["role"] == "label" and node["name"]:
+            labels.append(node["name"])
+    return labels
+
+
+def settings_row(nodes, name):
+    """The index of the Sound panel's one combo row called `name`, or None."""
+    found = [i for i, node in enumerate(nodes) if node["role"] == "combo box" and node["name"] == name]
+    if len(found) > 1:
+        raise GateError(f"{len(found)} rows are called {name!r}")
+    return found[0] if found else None
+
+
+def configuration_items(nodes, descriptions):
+    """The open Configuration list: its profile names, and the focused one.
+    The panel's sidebar has list items too; those name no profile."""
+    items, focused = [], None
+    for index, node in enumerate(nodes):
+        if node["role"] != "list item":
+            continue
+        names = [name for name in labels_under(nodes, index) if name in descriptions]
+        if len(names) == 1:
+            items.append(names[0])
+            if node["focused"]:
+                focused = names[0]
+    return items, focused
+
+
+def profile_problems(start, now, chosen):
+    """The card runs the profile chosen in Settings, WirePlumber kept it, and
+    the default output is the node that profile made."""
+    card = now["card"]
+    if card is None:
+        return ["the card is gone"]
+    active = card["active"] or {}
+    problems = []
+    if active.get("description") != chosen or active.get("name") == start["card"]["active"]["name"]:
+        problems.append(f"the card's active profile is {active.get('name')} ({active.get('description')}), "
+                        f"not the chosen {chosen!r}")
+    if now["default_device"] != card["id"]:
+        problems.append(f"the default output {now['default']} is not on the card")
+    if now["outputs"] == start["outputs"]:
+        problems.append("PipeWire's outputs did not change with the profile")
+    if now["stored"] != active.get("name"):
+        problems.append(f"WirePlumber stored {now['stored']}, not the active profile")
+    return problems
+
+
+def shell_output_problems(nodes, before, now):
+    """The shell's open output menu shows every current output and none that
+    the profile change removed."""
+    shown = {node["name"] for node in nodes if node["role"] == "button"}
+    problems = [f"the shell's output list lacks {name!r}" for name in now if name not in shown]
+    return problems + [f"the shell's output list still shows {name!r}" for name in before
+                       if name not in now and name in shown]
+
+
+def balance_sink_problems(reading):
+    """The default sink is the HDA card's, in stereo, with an active Route."""
+    problems = hda_sink_problems(reading["sink"])
+    if reading["route"] is None:
+        problems.append("the default sink's device has no active output Route")
+    elif len(reading["route"]["volumes"]) != 2 or len(reading["node"]) != 2:
+        problems.append(f"the sink has not two channels: Route {reading['route']['volumes']}, node {reading['node']}")
+    return problems
+
+
+def channel_levels(volumes):
+    """PipeWire's linear channel volumes on the sliders' cubic scale."""
+    return [volume ** (1 / 3) for volume in volumes]
+
+
+def unbalanced(reading):
+    """Both channels sound, one of them clearly quieter."""
+    levels = channel_levels(reading["route"]["volumes"])
+    return 0 < min(levels) <= UNBALANCED_SHARE * max(levels)
+
+
+def balance_problems(before, after):
+    """The shell's slider lowered the loudest channel of the device's Route,
+    kept the left/right ratio, and the sink node agrees with the Route."""
+    problems = balance_sink_problems(after)
+    if problems:
+        return problems
+    old, new = channel_levels(before["route"]["volumes"]), channel_levels(after["route"]["volumes"])
+    if max(old) - max(new) < MOVED:
+        problems.append(f"the Route's loudest channel did not follow the shell's slider down: {old} to {new}")
+    # Each channel's share of the loudest, so that swapped channels differ too.
+    if any(abs(a / max(old) - b / (max(new) or 1)) > SHARE_TOLERANCE for a, b in zip(old, new)):
+        problems.append(f"the channels' ratio changed: Route levels {old} to {new}")
+    node = channel_levels(after["node"])
+    if any(abs(a - b) > SHARE_TOLERANCE for a, b in zip(node, new)):
+        problems.append(f"the sink node's levels {node} disagree with the Route's {new}")
     return problems
 
 
@@ -1033,6 +1210,207 @@ class ShellGates(Gates):
             finally:
                 self.save("sound-feedback.json", evidence)
 
+    # ---- V-SOUND-PROFILE --------------------------------------------------
+    def settings_tree(self):
+        return self.guest("gates-profile", "tree", self.key, timeout=60)["nodes"]
+
+    def choose_configuration(self, card):
+        """Pick another profile in Settings by keys alone; returns its name."""
+        descriptions = {profile["description"] for profile in card["profiles"]}
+        deadline = time.monotonic() + 30
+        while True:
+            nodes = self.settings_tree()
+            device = settings_row(nodes, "Output Device")
+            labels = labels_under(nodes, device) if device is not None else []
+            if any(PROFILE_CARD_LABEL in label for label in labels):
+                break
+            if time.monotonic() > deadline:
+                raise GateError(f"Settings' Output Device never showed the USB card: {labels}")
+            time.sleep(0.5)
+        if settings_row(nodes, "Configuration") is None:
+            raise GateError(f"Settings shows no Configuration row for the card's profiles {sorted(descriptions)}")
+        for _ in range(60):
+            nodes = self.settings_tree()
+            row = settings_row(nodes, "Configuration")
+            if row is not None and nodes[row]["focused"]:
+                break
+            self.qmp.keys("tab")
+            time.sleep(0.2)
+        else:
+            raise GateError("Tab never focused Settings' Configuration row")
+        self.qmp.keys("ret")
+        deadline = time.monotonic() + 10
+        while True:
+            items, focused = configuration_items(self.settings_tree(), descriptions)
+            if focused is not None:
+                break
+            if time.monotonic() > deadline:
+                raise GateError(f"the Configuration list never opened: {items}")
+            time.sleep(0.3)
+        others = [name for name in items if name != card["active"]["description"]]
+        if not others:
+            raise GateError(f"the Configuration list offers no other profile: {items}")
+        target = others[0]
+        steps = items.index(target) - items.index(focused)
+        for _ in range(abs(steps)):
+            self.qmp.keys("down" if steps > 0 else "up")
+            time.sleep(0.2)
+        _, focused = configuration_items(self.settings_tree(), descriptions)
+        if focused != target:
+            raise GateError(f"the arrow keys reached {focused!r}, not {target!r}")
+        self.frame("sound-profile-list")
+        self.qmp.keys("ret")
+        return target
+
+    def shell_outputs_follow(self, before, now):
+        """The quick-settings output menu, opened by keys, against PipeWire."""
+        self.qmp.keys("meta_l", "s")
+        try:
+            self.see(lambda n: has(n, SOUND_MENU_BUTTON), "quick settings showed no sound output menu button")
+            self.focus_node(lambda n: n.get("name") == SOUND_MENU_BUTTON, [(("tab",), 40), (("shift", "tab"), 40)],
+                            "the keyboard never reached the sound output menu button")
+            self.qmp.keys("ret")
+            self.see(lambda n: not shell_output_problems(n, before, now),
+                     f"the shell's output list did not follow the profile to {now}")
+            self.frame("sound-profile-shell")
+        finally:
+            self.close_quick_settings(SOUND_MENU_BUTTON)
+
+    def close_quick_settings(self, control):
+        for _ in range(3):  # an open menu, then quick settings
+            if not has(self.dump()["nodes"], control):
+                break
+            self.qmp.keys("esc")
+            time.sleep(0.6)
+
+    def open_sound_settings(self):
+        self.guest("gates-profile", "settings", self.key, timeout=60)
+        self.wait(lambda v: any(w["id"] == v["scene"]["focused"] and w.get("app_id") == SETTINGS_APP_ID
+                                for w in v["scene"]["windows"]), 30, "Settings never took the focus")
+
+    def sound_profile(self):
+        self.idle_desktop()
+        evidence, plugged = {}, False
+        try:
+            evidence["before"] = self.guest("gates-profile", "read", self.key, timeout=60)
+            if evidence["before"]["card"] is not None:
+                raise GateError("a USB sound card is already present")
+            self.qmp.cmd("device_add", **PROFILE_CARD)
+            plugged = True
+            start = evidence["start"] = self.guest("gates-profile", "attach", self.key, timeout=90)
+            self.open_sound_settings()
+            chosen = self.choose_configuration(start["card"])
+            deadline = time.monotonic() + 20
+            while True:
+                now = evidence["changed"] = self.guest("gates-profile", "read", self.key, timeout=60)
+                problems = profile_problems(start, now, chosen)
+                if not problems:
+                    break
+                if time.monotonic() > deadline:
+                    raise GateError("; ".join(problems))
+                time.sleep(0.5)
+            # What V-SOUND-PROFILE-RESTART expects after the reboot.
+            evidence["chosen"] = now["card"]["active"]["name"]
+            self.shell_outputs_follow(start["outputs"], now["outputs"])
+            return (f"stock Settings' Configuration row moved {now['card']['name']} from "
+                    f"{start['card']['active']['name']} to {evidence['chosen']}; the default output is now "
+                    f"{now['default']}, and the shell's output list shows {now['outputs']} "
+                    "(shell-gates/sound-profile.json)")
+        finally:
+            try:
+                if plugged:
+                    self.qmp.cmd("device_del", id=PROFILE_CARD["id"])
+                evidence["released"] = self.guest("gates-profile", "release", self.key, timeout=60)
+            finally:
+                self.save("sound-profile.json", evidence)
+
+    # ---- V-SOUND-BALANCE --------------------------------------------------
+    def balance(self, action):
+        return self.guest("gates-balance", action, self.key, timeout=60)
+
+    def balance_when(self, problems_of, timeout):
+        """The first reading without problems, or a failure naming them."""
+        deadline = time.monotonic() + timeout
+        while True:
+            now = self.balance("read")
+            problems = problems_of(now)
+            if not problems:
+                return now
+            if time.monotonic() > deadline:
+                raise GateError("; ".join(problems))
+            time.sleep(0.5)
+
+    def set_settings_balance(self):
+        """Move stock Settings' Balance slider off centre by keys alone."""
+        for _ in range(60):
+            if any(n["role"] == "slider" and n["name"] == "Balance" and n["focused"] for n in self.settings_tree()):
+                break
+            self.qmp.keys("tab")
+            time.sleep(0.2)
+        else:
+            raise GateError("Tab never focused Settings' Balance slider")
+        for _ in range(40):
+            self.qmp.keys("right")
+            time.sleep(0.5)
+            now = self.balance("read")
+            if not balance_sink_problems(now) and unbalanced(now):
+                break
+        else:
+            raise GateError(f"Settings' Balance slider never unbalanced the card's Route: {now['route']}")
+        self.frame("sound-balance-settings")
+
+    def sound_balance(self):
+        evidence = {}
+        try:
+            return self.balance_kept(evidence)
+        except Exception as error:
+            evidence["failure"] = f"{type(error).__name__}: {error}"  # even if the cleanup fails too
+            raise
+        finally:
+            try:
+                self.close_quick_settings(VOLUME_SLIDER)
+            finally:
+                try:
+                    evidence["released"] = self.balance("release")
+                finally:
+                    self.save("sound-balance.json", evidence)
+
+    def balance_kept(self, evidence):
+        self.idle_desktop()
+        # The default output returns to the HDA card once V-SOUND-PROFILE's is unplugged.
+        evidence["initial"] = self.balance_when(balance_sink_problems, 15)
+        evidence["start"] = self.balance("start")
+        self.open_sound_settings()
+        self.set_settings_balance()
+        evidence["settings_closed"] = self.balance("close")
+        self.wait(lambda v: not any(w.get("app_id") == SETTINGS_APP_ID for w in v["scene"]["windows"]), 15,
+                  "Settings' window stayed after it exited")
+        before = evidence["balanced"] = self.balance("read")
+        if balance_sink_problems(before) or not unbalanced(before):
+            raise GateError(f"the balance set in Settings did not stay: {before['route']}")
+
+        def volume(node):
+            return node.get("role") == "slider" and node.get("name") == VOLUME_SLIDER
+        self.qmp.keys("meta_l", "s")
+        self.see(lambda n: any(map(volume, n)), "quick settings showed no volume slider")
+        self.focus_node(volume, [(("tab",), 40), (("shift", "tab"), 40)],
+                        "the keyboard never reached the shell's volume slider")
+        for _ in range(SHELL_STEPS):
+            self.qmp.keys("left")
+            time.sleep(0.2)
+        evidence["moved"] = self.balance_when(lambda now: balance_problems(before, now), 15)
+        self.frame("sound-balance-shell")
+        self.close_quick_settings(VOLUME_SLIDER)
+        # Again once the last key's write has landed.
+        after = evidence["final"] = self.balance("read")
+        problems = balance_problems(before, after)
+        if problems:
+            raise GateError("; ".join(problems))
+        return (f"with the balance set by keys in stock Settings, the shell's volume slider moved "
+                f"{after['sink']['defaults'][0]}'s Route {after['route']['index']} from "
+                f"{before['route']['volumes']} to {after['route']['volumes']}: the ratio held within "
+                f"{SHARE_TOLERANCE} and the sink node agrees (shell-gates/sound-balance.json)")
+
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
         value = self.focus_main()
@@ -1251,6 +1629,87 @@ class ShellGates(Gates):
                 "client, the left and top screen edges show the tile preview and tile or maximize on drop, and leaving "
                 "the edge cancels it (shell-gates/move-resize.json)")
 
+    # ---- V-ACCENT-COLOR ---------------------------------------------------
+    def accent_color(self):
+        """The maximized bystander leaves no desktop to compare with, so the
+        main window is carried to the empty workspace after it and back."""
+        original = self.guest("gates-appearance", "get")["accent-color"]
+        value = self.focus_main()
+        _, window = self.main(value)
+        ident, rect, home = window["id"], window["rect"], value["scene"]["active_workspace"]
+        spaces = list(value["scene"]["workspaces"] or [])
+        left, _ = half_rects(work_area(value["scene"]))
+        origin = (rect[0] + 30, rect[1] + 22)
+        evidence = {"original": original}
+
+        def previewed(v):
+            return (v["scene"].get("tile_preview") or {}).get("rect") == left
+
+        def recolour(name, label, blue):
+            self.set_appearance(accent_color=name)
+            deadline = time.monotonic() + REPAINT_SECONDS
+            while True:
+                seen = evidence[label] = self.pixels(f"accent-{label}", evidence["points"])
+                problems = accent_desktop_problems(blue["desktop"], seen["desktop"])
+                if problems:
+                    raise GateError("; ".join(problems))
+                problems = accent_preview_problems(name, blue["preview"], seen["preview"])
+                if not problems:
+                    return
+                if time.monotonic() >= deadline:
+                    raise GateError("; ".join(problems))
+                time.sleep(0.3)
+
+        def held():
+            try:
+                self.wait(previewed, 5, f"no tile preview {left}")
+                time.sleep(1)  # the preview eases in over 200 ms
+                evidence["points"] = accent_points(self.state()["scene"], left)
+                blue = evidence["blue"] = self.pixels("accent-blue", evidence["points"])
+                recolour("red", "red", blue)
+                recolour("blue", "blue-again", blue)
+                if not previewed(self.state()):
+                    raise GateError("the tile preview went while the accent changed")
+            finally:
+                # Off the edge again, so that the drop tiles nothing.
+                self.move(*origin)
+                time.sleep(0.5)
+        try:
+            self.set_appearance(accent_color="blue")
+            self.qmp.keys("meta_l", "shift", "pgdn")
+            self.wait(lambda v: v["scene"]["active_workspace"] == home + 1 and v["scene"]["focused"] == ident
+                      and self.main(v)[1].get("workspace") == home + 1, 10,
+                      f"Super+Shift+PageDown did not carry the main window to workspace {home + 1}")
+            self.popup_gone()
+            time.sleep(1)  # the switch's slide
+            self.drag(origin, (1, origin[1] + 40), during=held)
+        finally:
+            self.save("accent-color.json", evidence)
+            self.unwind(lambda: self.button(False), lambda: self.set_appearance(accent_color=original),
+                        lambda: self.return_window(ident, rect), lambda: self.put_back(ident, home))
+        self.wait(lambda v: v["scene"]["active_workspace"] == home and list(v["scene"]["workspaces"] or []) == spaces
+                  and self.main(v)[1].get("workspace") == home and near(self.main(v)[1]["rect"], rect), 10,
+                  f"the main window did not end at {rect} on workspace {home}")
+        return ("accent-color recolours the tile preview of a held left-edge drag from blue to red and back live on "
+                "the installed framebuffer; the desktop beside it does not change (shell-gates/accent-*.png, "
+                "accent-color.json)")
+
+    def return_window(self, ident, rect):
+        """The focused window back at `rect`: Super+Down out of a tile, then a
+        Super+drag, which moves a window by exactly the pointer's travel."""
+        current = window_of(self.state()["scene"], ident)["rect"]
+        if near(current, rect):
+            return
+        if not near(current[2:], rect[2:]):
+            self.qmp.keys("meta_l", "down")
+            time.sleep(1.0)
+            current = window_of(self.state()["scene"], ident)["rect"]
+        # A point on screen both before and after the move.
+        start = [max(low + 60, min(centre, high - 60)) for centre, low, high in (
+            (current[0] + current[2] // 2, max(0, current[0]), min(WIDTH, current[0] + current[2])),
+            (current[1] + current[3] // 2, max(0, current[1]), min(HEIGHT, current[1] + current[3])))]
+        self.drag(start, (start[0] + rect[0] - current[0], start[1] + rect[1] - current[1]), keys=("meta_l",))
+
     # ---- V-OVERVIEW-FOCUS -------------------------------------------------
     def overview_focus(self):
         problems = []
@@ -1426,6 +1885,24 @@ class ShellGates(Gates):
                 "(shell-gates/app-grid.json)")
 
 
+def _report(name, passed, detail, save):
+    """One job-log line, the result file and VERDICTS; never a lane record."""
+    detail = detail if isinstance(detail, str) else json.dumps(detail, default=str)
+    detail = detail[:900]
+    try:
+        save({"gate": name, "report_only": True, "passed": passed, "detail": detail})
+    except (OSError, ValueError, TypeError) as error:
+        detail = f"{detail} (result file not written: {error})"[:900]
+    VERDICTS[name] = (passed, detail)
+    print(f"{name} (report-only): {'PASS' if passed else 'FAIL'} {detail}", flush=True)
+    return passed
+
+
+def report_only_verdicts():
+    """(gate, passed, detail) of every report-only gate, one that never ran included."""
+    return [(gate, *VERDICTS.get(gate, (False, "not reached"))) for gate in REPORT_ONLY_GATES]
+
+
 def _report_only(self, name, filename, body):
     """Run `body` like Gates.gate, but only report: print one job-log line and
     write the result file. Never records, so it cannot fail the lane."""
@@ -1435,21 +1912,53 @@ def _report_only(self, name, filename, body):
         passed, detail = False, f"{type(error).__name__}: {error}"
     finally:
         self.settle()
-    detail = detail if isinstance(detail, str) else json.dumps(detail, default=str)
-    detail = detail[:900]
+    return _report(name, passed, detail, lambda value: self.save(filename, value))
+
+
+def run_sound_profile_restart(qmp, agent, out):
+    """V-SOUND-PROFILE-RESTART, in the session logged in after the guest's
+    reboot: the replugged card returns to the profile chosen in Settings.
+    Never raises, as the blocking power gates share this session."""
+    evidence, key = Path(out, "shell-gates"), uuid.uuid4().hex
+
+    def guest(action):
+        value = agent.run("gates-profile", action, key, timeout=90)
+        if "gates_error" in value:
+            raise GateError(value["gates_error"])
+        return value
+
+    def restored():
+        path = evidence / "sound-profile.json"
+        chosen = json.loads(path.read_text()).get("chosen") if path.exists() else None
+        if chosen is None:
+            raise GateError("not run: V-SOUND-PROFILE changed no profile")
+        qmp.cmd("device_add", **PROFILE_CARD)
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                card = guest("await")["card"]
+                active = ((card or {}).get("active") or {}).get("name")
+                if active == chosen:
+                    return f"after the reboot and a new login, {card['name']} came back with {chosen}"
+                if time.monotonic() > deadline:
+                    raise GateError(f"after the reboot the card runs {active}, not the chosen {chosen}")
+                time.sleep(0.5)
+        finally:
+            qmp.cmd("device_del", id=PROFILE_CARD["id"])
+            guest("release")
     try:
-        self.save(filename, {"gate": name, "report_only": True, "passed": passed, "detail": detail})
-    except (OSError, ValueError, TypeError) as error:
-        detail = f"{detail} (result file not written: {error})"[:900]
-    print(f"{name} (report-only): {'PASS' if passed else 'FAIL'} {detail}", flush=True)
-    return passed
+        passed, detail = True, restored()
+    except Exception as error:  # noqa: BLE001 - report-only: the detail says what happened
+        passed, detail = False, f"{type(error).__name__}: {error}"
+    return _report("V-SOUND-PROFILE-RESTART", passed, detail, lambda value: (
+        evidence / "sound-profile-restart-result.json").write_text(json.dumps(value, indent=2)))
 
 
 ShellGates.report_only = _report_only
 
 
 def run(qmp, agent, out, record, read_ppm):
-    """All ten gates; each records pass or fail on its own. Raises only when
+    """Every gate; each records pass or fail on its own. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
     window baseline changed."""
     gates = ShellGates(qmp, agent, out, record, read_ppm)
@@ -1469,9 +1978,12 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-TILING-KEYS", gates.tiling)
         gates.gate("V-WORKSPACE-KEYS", gates.workspaces)
         gates.gate("V-WINDOW-MOVE-RESIZE", gates.move_resize)
+        gates.gate("V-ACCENT-COLOR", gates.accent_color)
         gates.gate("V-OVERVIEW-FOCUS", gates.overview_focus)
         gates.gate("V-OVERVIEW-PICKER", gates.picker)
         gates.gate("V-APP-GRID", gates.app_grid)
+        gates.report_only("V-SOUND-PROFILE", "sound-profile-result.json", gates.sound_profile)
+        gates.report_only("V-SOUND-BALANCE", "sound-balance-result.json", gates.sound_balance)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:
@@ -1658,3 +2170,117 @@ def run_panel_layout(qmp, agent, out, record, read_ppm):
             if ok:
                 record(PANEL_LAYOUT_GATE, False, f"scale restore failed: {restore_error}"[:900])
             raise RuntimeError(f"panel-layout scale restore failed: {restore_error}")
+
+
+class StatusClicks(Gates):
+    """Clicks on the status area, each from a parked pointer with Quick Settings closed."""
+
+    def __init__(self, *args):
+        super().__init__(*args, name="status-click")
+        self.clicks, self.points = [], []
+
+    def quick_settings(self, want, timeout):
+        """Whether the shell's public tree shows Quick Settings open (`want`) or closed in time."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if has(self.guest("gates-a11y", "Top Bar", timeout=60)["nodes"], "Take Screenshot") is want:
+                return True
+            time.sleep(0.3)
+        return False
+
+    def close(self):
+        if self.quick_settings(False, 0.1):
+            return
+        self.qmp.keys("esc")
+        if not self.quick_settings(False, 10):
+            raise GateError("Escape did not close Quick Settings")
+
+    def osd_showing(self):
+        return any(layer.get("namespace") == OSD_NAMESPACE for layer in self.state()["scene"].get("layers") or [])
+
+    def await_osd(self, want, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.osd_showing() is want:
+                return True
+            time.sleep(0.15)
+        return False
+
+    def click(self, case, point, osd=False):
+        """Mute and unmute (as the tour's last media keys do), then click `point`
+        once the OSD has gone, or with `osd` while it shows. Returns whether
+        Quick Settings opened."""
+        self.close()
+        self.move(WIDTH // 2, HEIGHT // 2)
+        for _ in range(2):
+            self.qmp.keys("audiomute")
+            time.sleep(1)
+        seen = self.await_osd(True, 4)
+        if not osd and not self.await_osd(False, 15):
+            raise GateError("the media-key OSD never disappeared")
+        mice = self.qmp.cmd("query-mice")
+        row = {"case": case, "point": list(point), "osd_seen": seen, "osd_showing": self.osd_showing(),
+               "mouse": next((m.get("name") for m in mice if m.get("current")), None)
+               if isinstance(mice, list) else None}
+        self.clicks.append(row)
+        self.qmp.click(*point)
+        row["opened"] = self.quick_settings(True, 10)
+        row["pointer"] = self.state()["scene"].get("pointer_position")
+        self.close()
+        return row["opened"]
+
+    def outcome(self, case):
+        row = next(r for r in self.clicks if r["case"] == case)
+        pointer = row["pointer"] and tuple(round(v) for v in row["pointer"])
+        text = "opened" if row["opened"] else f"missed, pointer at {pointer}"
+        return f"{case}: {text}" + ("" if row["osd_showing"] is (case == "osd-showing") else
+                                    f" (OSD showing: {row['osd_showing']})")
+
+    def tally(self, point):
+        rows = [r for r in self.clicks if r["case"] == "tablet" and r["point"] == list(point)]
+        opened = sum(r["opened"] for r in rows)
+        if opened == len(rows):
+            return f"{point} opened {opened} of {len(rows)}"
+        pointer = next(r["pointer"] for r in rows if not r["opened"])
+        return (f"{point} missed {len(rows) - opened} of {len(rows)}, "
+                f"pointer at {pointer and tuple(round(v) for v in pointer)}")
+
+    def body(self, with_tablet):
+        dump = self.guest("gates-a11y", "Top Bar", timeout=60)
+        centre = node_point(dump["nodes"], "System", dump["scene"], "Top Bar", ("push button", "toggle button"))
+        x, y = STATUS_POINT
+        self.points = list(dict.fromkeys([STATUS_POINT, *((x + dx, y) for dx in STATUS_OFFSETS), centre]))
+        # Diagnostic: the mouse QEMU had current when the tour's click missed.
+        self.click("tour-routing", STATUS_POINT)
+
+        def tablet():
+            opened = [self.click("tablet", point) for point in self.points]
+            if not all(opened):
+                # Again: a gap misses the same point twice, lost input need not.
+                for point in self.points:
+                    self.click("tablet", point)
+            # Diagnostic: does the OSD take the press?
+            self.click("osd-showing", STATUS_POINT, osd=True)
+        with_tablet(tablet)
+        tablet_rows = [r for r in self.clicks if r["case"] == "tablet"]
+        detail = "; ".join([*map(self.tally, self.points), self.outcome("tour-routing"), self.outcome("osd-showing")])
+        if not any(r["opened"] for r in tablet_rows):
+            raise GateError(f"no point opened Quick Settings: {detail}")
+        if not all(r["opened"] for r in tablet_rows):
+            raise GateError(f"the status area is not one hit target: {detail}")
+        return f"every tablet click with the OSD gone opened Quick Settings: {detail} (status-click/status-click.json)"
+
+
+def run_status_click(qmp, agent, out, record, read_ppm, with_tablet):
+    """V-PANEL-STATUS-CLICK (#1994): the pointer path to Quick Settings.
+
+    The verdict is the tablet clicks with the OSD gone. The click with the
+    tour's own mouse routing and the one under the OSD are diagnostics: they
+    are reported, never judged. `with_tablet(body)` runs body with QMP routed
+    to the tablet and restores the mouse after it."""
+    gates = StatusClicks(qmp, agent, out, record, read_ppm)
+    try:
+        gates.gate(STATUS_CLICK_GATE, gates.body, with_tablet)
+    finally:
+        gates.save("status-click.json", {"points": gates.points, "clicks": gates.clicks})
+        gates.save("steps.json", gates.log)

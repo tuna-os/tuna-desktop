@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Sharded proofs merge back into one artifact, and the coverage check
 fails on any gate the shards dropped, added or failed."""
+import re
 import subprocess
 import sys
 import tempfile
@@ -149,6 +150,18 @@ class CheckedInManifest(unittest.TestCase):
         entries = [line.split("\t") for line in MANIFEST.read_text().splitlines()]
         self.assertIn(["gtk-shell", "assertions.txt", "G-WELLBEING-PARENTAL"], entries)
         self.assertIn(["tuna-deb-installed-proof", "controls/assertions.txt", "G-WELLBEING-PARENTAL"], entries)
+
+    def test_the_lock_authentication_proofs_gates_are_the_manifests(self):
+        """A case added to tuna-lock-auth-proof without its manifest line
+        would only fail in the aggregator, after every shard ran."""
+        proof = (ROOT / "scripts/tuna-lock-auth-proof").read_text()
+        gates = dict(re.findall(r"^ +([A-Z])-\*\) echo (G-[A-Z-]+) ;;$", proof, re.M))
+        cases = set(re.findall(r"^ *pass ([A-Z])-", proof, re.M))
+        self.assertEqual(cases, set(gates))
+        entries = [line.split("\t") for line in MANIFEST.read_text().splitlines()]
+        self.assertEqual(sorted(gates.values()),
+                         [entry[2] for entry in entries
+                          if entry[:2] == ["gtk-shell", "lock-auth/assertions.txt"]])
 
     def test_the_aggregators_check_every_artifact_of_the_manifest(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()

@@ -416,6 +416,37 @@ impl Registry {
         actions
     }
 
+    /// The whole revoked setting, for the extension broker.
+    pub fn all_revoked(&self) -> &BTreeMap<String, BTreeSet<Capability>> {
+        &self.settings.revoked
+    }
+
+    /// The extensions that should run, for the extension broker: enabled,
+    /// and not held back after a shell crash.
+    pub fn wanted_entries(&self) -> impl Iterator<Item = (&String, &Entry)> {
+        self.entries.iter().filter(|(_, e)| self.wanted(e))
+    }
+
+    /// Take each wanted extension's state from the extension broker, which
+    /// restarts them itself. `unavailable` says why none can run any more.
+    pub fn follow_broker(
+        &mut self,
+        running: impl Fn(&str) -> bool,
+        unavailable: Option<&str>,
+    ) -> Vec<Action> {
+        let wanted: Vec<String> = self.wanted_entries().map(|(id, _)| id.clone()).collect();
+        for id in wanted {
+            let state = match unavailable {
+                Some(why) => State::Failed(why.to_owned()),
+                None if running(&id) => State::Running,
+                None if self.entries[&id].state == State::Running => State::Restarting,
+                None => continue,
+            };
+            self.set_state(&id, state);
+        }
+        self.tray_changed()
+    }
+
     /// Rules of running extensions that hold `supersede-tray-items`.
     pub fn active_tray_rules(&self) -> Vec<SupersedeRule> {
         self.entries
@@ -511,6 +542,30 @@ mod tests {
             TAILSCALE,
             Origin::System,
         )])
+    }
+
+    #[test]
+    fn follow_broker_takes_states_from_the_link() {
+        let id = "org.t.Tailscale";
+        let mut r = Registry::default();
+        r.reconcile(ts(), enabled(&[id]));
+        assert_eq!(r.entry(id).unwrap().state, State::Starting);
+        assert!(r.follow_broker(|_| false, None).is_empty());
+        assert_eq!(r.entry(id).unwrap().state, State::Starting);
+        let rules = r.follow_broker(|_| true, None);
+        assert!(matches!(&rules[..], [Action::TrayRules(rules)] if rules.len() == 1));
+        assert_eq!(r.entry(id).unwrap().state, State::Running);
+        // Grace, then a broker that is gone for good.
+        let rules = r.follow_broker(|_| false, None);
+        assert_eq!(rules, [Action::TrayRules(Vec::new())]);
+        assert_eq!(r.entry(id).unwrap().state, State::Restarting);
+        r.follow_broker(|_| false, Some("is unavailable"));
+        assert_eq!(r.entry(id).unwrap().state.held(), Some("is unavailable"));
+        // A disabled extension is not the broker's.
+        let mut r = Registry::default();
+        r.reconcile(ts(), enabled(&[]));
+        r.follow_broker(|_| true, None);
+        assert_eq!(r.entry(id).unwrap().state, State::Off);
     }
 
     fn launched(actions: &[Action]) -> Option<u64> {

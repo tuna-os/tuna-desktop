@@ -74,6 +74,17 @@ fn manifest(id: &str, bin: &str, dir: &Path) -> Manifest {
     for granted in [dir, Path::new(bin).parent().unwrap()] {
         sandbox.fs_read.push(granted.display().to_string());
     }
+    // Without the filter nothing with `dbus-talk` starts: leave the bus
+    // out there, so the filesystem rules are still tested.
+    let proxy = tuna_extension::bus_proxy::PROGRAM;
+    if sandbox.dbus_talk.is_some() && !Path::new(proxy).exists() {
+        assert!(
+            std::env::var("TUNA_REQUIRE_DBUS_PROXY").as_deref() != Ok("1"),
+            "TUNA_REQUIRE_DBUS_PROXY=1 but {proxy} is missing"
+        );
+        eprintln!("{id}: D-Bus left unfiltered: no {proxy}");
+        sandbox.dbus_talk = None;
+    }
     m
 }
 
@@ -131,6 +142,59 @@ fn power_status_reports_a_staged_update_under_its_sandbox() {
         c,
         Contribution::PanelMenu { tooltip, .. } if tooltip.starts_with("Restart ")
     )));
+}
+
+/// The tooltip and the power button's tone for an update marker written
+/// `days` ago on a machine up for an hour, from the real binary.
+#[test]
+fn power_status_turns_red_once_an_update_has_waited_a_week() {
+    if skip_without_landlock(1) {
+        return;
+    }
+    home();
+    for (days, tone, tooltip) in [
+        (0, "warning", "Restart to finish updating"),
+        (8, "error", "Restart recommended: update waiting 8 days"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("proc")).unwrap();
+        std::fs::create_dir_all(root.join("run/ostree")).unwrap();
+        std::fs::write(root.join("proc/uptime"), "3600.00 3600.00\n").unwrap();
+        let marker = std::fs::File::create(root.join("run/ostree/staged-deployment")).unwrap();
+        marker
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86_400))
+            .unwrap();
+        script(&dir.path().join("bootc"), "exit 1");
+        let mut m = manifest(
+            "org.tuna.extensions.PowerStatus",
+            env!("CARGO_BIN_EXE_tuna-ext-power-status"),
+            dir.path(),
+        );
+        m.exec = dir.path().join("rooted");
+        script(
+            &m.exec,
+            &format!(
+                "export TUNA_POWER_STATUS_ROOT=\"{}\"\nexec \"{}\"",
+                root.display(),
+                dir.path().join("wrapper").display()
+            ),
+        );
+        assert!(
+            shows(&m, "status", |c| matches!(
+                c,
+                Contribution::PanelMenu { tooltip: shown, .. } if shown == tooltip
+            )),
+            "{days} days: {tooltip}"
+        );
+        assert!(
+            shows(&m, "power", |c| matches!(
+                c,
+                Contribution::Decoration { tone: shown, .. } if shown.as_str() == tone
+            )),
+            "{days} days: {tone}"
+        );
+    }
 }
 
 #[test]

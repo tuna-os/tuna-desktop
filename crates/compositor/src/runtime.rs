@@ -37,7 +37,7 @@ use smithay::{
 };
 
 use crate::control::{ControlHub, PeerGate};
-use crate::lock::{content_visible, SessionLock, DEFAULT_IDLE_TIMEOUT_MS};
+use crate::lock::{content_visible, SessionLock, UnlockDecision, DEFAULT_IDLE_TIMEOUT_MS};
 use crate::occlusion::FrameCost;
 
 /// Idle timeout for the session lock: `TUNA_IDLE_TIMEOUT_MS` overrides
@@ -50,6 +50,7 @@ fn idle_timeout_ms() -> u64 {
         .filter(|ms| *ms > 0)
         .unwrap_or(DEFAULT_IDLE_TIMEOUT_MS)
 }
+use crate::extension_broker::{ExtensionBroker, RECONNECT_SOCKET_ENV};
 use crate::overlay::{overlay_key_for_keycode, Overlay, OverlayWindow};
 use crate::state::TokenStore;
 use crate::supervise::{RecoveryAction, RestartPolicy, ShellDriver, ShellStatus};
@@ -1142,6 +1143,8 @@ pub struct Runtime {
     manager: WindowManager,
     control: ControlHub,
     shell: ShellDriver,
+    /// The opt-in extension broker; a shell restart leaves it alone.
+    extension_broker: Option<ExtensionBroker>,
     /// The bound Wayland socket's name (`WAYLAND_DISPLAY`): `--socket`, or
     /// the first free `wayland-N`.
     socket_name: String,
@@ -1166,6 +1169,10 @@ pub struct Runtime {
     /// from input timestamps. The hub mirror carries the flag to shell
     /// snapshots; the shell never owns it.
     lock: SessionLock,
+    /// The parental session limit is reached: nothing unlocks the session
+    /// (#1637). Only the shell's explicit `SetParentalLock` changes it, so
+    /// it outlives a shell that disconnects or crashes.
+    parental_locked: bool,
     blank: crate::lock::IdleBlank,
     /// GNOME's desktop-level transitions (lock curtain, hot-corner
     /// ripples, startup, monitor change), sampled once per frame.
@@ -1316,6 +1323,9 @@ pub struct Runtime {
     /// write with when it was made (the write's grace window).
     position_setting: Option<crate::windows::OpenWindowPosition>,
     position_written: Option<(crate::windows::OpenWindowPosition, Instant)>,
+    /// The same for `center-focused-column` and Super+Shift+C.
+    centering_setting: Option<crate::windows::CenterFocusedColumn>,
+    centering_written: Option<(crate::windows::CenterFocusedColumn, Instant)>,
     /// GNOME's per-device tablet and stylus settings (owned GIO reader).
     tablet_settings: crate::tablet_settings::Reader,
     tablet_settings_status: Option<crate::night_light_settings::CacheStatus>,
@@ -1360,8 +1370,16 @@ pub struct Runtime {
     /// `org.tuna.shell.strip strip-swipe-fingers`: the sideways swipe
     /// that scrolls the strip while `strip_swipe_niri`.
     strip_swipe_fingers: crate::touchpad_swipe::StripSwipeFingers,
+    /// `org.tuna.shell.strip workspace-swipe-fingers`: the up or down
+    /// swipe that switches workspaces while `strip_swipe_niri`.
+    workspace_swipe_fingers: crate::touchpad_swipe::StripSwipeFingers,
+    /// `org.tuna.shell.strip strip-swipe-sensitivity` and
+    /// `strip-swipe-friction`, for the next strip swipe.
+    strip_swipe_tuning: crate::strip_swipe::SwipeTuning,
     /// `org.tuna.shell.strip`'s animation keys as last applied.
     animation_keys: Option<crate::animation_settings::AnimationKeys>,
+    /// `window-rules` as last applied, so each bad rule is logged once.
+    window_rules: Vec<crate::window_rules::RawRule>,
     swipe_target: SwipeTarget,
     /// The overview's animations (#499): the open/close transition,
     /// the swipe driving it, and the settled scene's own motion.
@@ -1560,7 +1578,8 @@ impl Drop for Runtime {
         // Window sessions (P-SY-08): record every window still in one and
         // write the store before the clients lose their windows, as
         // Mutter does when its display closes at logout.
-        self.manager.save_window_sessions(&mut self.state);
+        let recorded = self.manager.save_window_sessions(&mut self.state);
+        eprintln!("tuna-compositor: window sessions saved at exit: {recorded} open windows");
         if let Some(worker) = &self.unlock_worker {
             worker.cancel.cancel();
         }
@@ -1696,7 +1715,7 @@ impl Runtime {
                         if rt.strip_release_held.is_some()
                             && matches!(
                                 event,
-                                smithay::backend::input::InputEvent::DeviceRemoved { .. }
+                                crate::drm::input_event::SourceEvent::DeviceRemoved { .. }
                             )
                         {
                             rt.manager.cancel_strip_pointer(&mut rt.state);
@@ -1888,6 +1907,11 @@ impl Runtime {
         // panel only (#1442).
         if let Some(mode) = greeter_mode(session.initial_setup) {
             shell.set_env(GREETER_MODE_ENV, mode);
+        }
+        // Opt-in (ADR 0014): extensions that outlive the shell.
+        let extension_broker = ExtensionBroker::start(session.greeter, &socket_name);
+        if let Some(broker) = &extension_broker {
+            shell.set_env(RECONNECT_SOCKET_ENV, broker.socket());
         }
         let overlay = Overlay::new(shell_policy.max_attempts);
 
@@ -2202,6 +2226,7 @@ impl Runtime {
             manager,
             control,
             shell,
+            extension_broker,
             socket_name: socket_name.clone(),
             greeter: session.greeter,
             initial_setup: session.initial_setup,
@@ -2216,6 +2241,7 @@ impl Runtime {
             cursor: crate::cursor::Cursor::new(),
             triggers: TriggerState::default(),
             lock: SessionLock::new(idle_timeout_ms()),
+            parental_locked: false,
             blank: crate::lock::IdleBlank::default(),
             transitions: crate::transitions::Transitions::new(Duration::ZERO),
             screenshot_flashes: Default::default(),
@@ -2229,6 +2255,8 @@ impl Runtime {
             layout_written: None,
             position_setting: None,
             position_written: None,
+            centering_setting: None,
+            centering_written: None,
             // Tablet and stylus settings, read on their own GIO thread as
             // Mutter's meta-input-settings.c reads them in-process.
             tablet_settings: crate::tablet_settings::Reader::new(&wake),
@@ -2300,7 +2328,10 @@ impl Runtime {
             shell_swipe: Default::default(),
             strip_swipe_niri: true,
             strip_swipe_fingers: Default::default(),
+            workspace_swipe_fingers: Default::default(),
+            strip_swipe_tuning: Default::default(),
             animation_keys: None,
+            window_rules: Vec::new(),
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
@@ -2919,12 +2950,27 @@ impl Runtime {
         }
     }
 
+    /// Release the lock for a verified user, consuming `epoch`. The one grant
+    /// of every authentication path. A reached parental limit refuses it
+    /// before the epoch is spent.
     fn apply_verified_unlock(&mut self, epoch: u64) -> bool {
-        if !self.is_locked() || !self.unlock_slot.grant(&self.unlock_generation, epoch) {
+        match self.unlock_decision() {
+            UnlockDecision::NotLocked => return false,
+            UnlockDecision::ParentalLimit => {
+                eprintln!("tuna-compositor: verified unlock refused: parental time limit reached");
+                return false;
+            }
+            UnlockDecision::Release => {}
+        }
+        if !self.unlock_slot.grant(&self.unlock_generation, epoch) {
             return false;
         }
         self.release_lock();
         true
+    }
+
+    fn unlock_decision(&self) -> UnlockDecision {
+        crate::lock::unlock_decision(self.is_locked(), self.parental_locked)
     }
 
     fn release_lock(&mut self) {
@@ -2971,11 +3017,16 @@ impl Runtime {
     /// connects it to `deactivate()`, which ends the lock without a password.
     /// logind only emits it for the session's owner or a polkit-authorized
     /// caller. A password check or conversation in flight is denied, never
-    /// applied.
+    /// applied. While the parental limit is reached the signal does nothing.
     #[cfg(feature = "drm")]
     fn unlock_for_logind(&mut self) {
-        if !self.is_locked() {
-            return;
+        match self.unlock_decision() {
+            UnlockDecision::NotLocked => return,
+            UnlockDecision::ParentalLimit => {
+                eprintln!("tuna-compositor: logind unlock refused: parental time limit reached");
+                return;
+            }
+            UnlockDecision::Release => {}
         }
         self.unlock_slot.release_by_session(&self.unlock_generation);
         self.release_lock();
@@ -3126,6 +3177,9 @@ impl Runtime {
     }
 
     fn route_manager_input(&mut self, input: ManagerInput) {
+        // Ahead of every early return: also input an accessibility client
+        // consumes, and input to the lock screen.
+        self.power_save_input(crate::power_save::input_wakes(&input));
         if let Some(monitor) = &self.a11y_keyboard {
             monitor.set_locked(self.is_locked());
             if self
@@ -3753,6 +3807,10 @@ impl Runtime {
         let lock_blur_json = self
             .lock_blur
             .map(|blur| serde_json::json!({ "sigma": blur.sigma, "brightness": blur.brightness }));
+        let focused_border = self
+            .manager
+            .strip_selected()
+            .map(|id| self.manager.strip_border_look(&self.state, id));
         // Launcher placement rule (#1686): configured app ids, sorted.
         let mut launcher_app_ids: Vec<&str> = self
             .manager
@@ -3798,6 +3856,7 @@ impl Runtime {
                 "disable_while_typing_timeout_ms": self.input_settings.disable_while_typing_timeout_ms,
             },
             "locked": self.is_locked(),
+            "parental_locked": self.parental_locked,
             // Administrative lockdown backstop (#357): the live
             // `disable-lock-screen` decision `Lock` and idle obey.
             "lock_screen_allowed": self.control.lock_screen_allowed(),
@@ -3814,6 +3873,8 @@ impl Runtime {
                 crate::windows::SessionMode::Gnome => "gnome",
             },
             "strip_offset": self.manager.strip_offset(),
+            // What the top bar's position bar is told (#2010).
+            "strip_view_position": self.manager.strip_view_position(&self.state),
             // Tabbed columns (`Super+W`): whether the focused column shows
             // tabs, and the windows hidden behind its active tab.
             "focused_column_tabbed": self.manager.focused_column_tabbed(),
@@ -3837,15 +3898,37 @@ impl Runtime {
                     })
                 })
                 .collect::<Vec<_>>(),
+            // The off-screen column's window shown small at the edge the
+            // pointer is on.
+            "edge_preview": self.manager.edge_preview(&self.state).map(|preview| {
+                let r = preview.rect;
+                serde_json::json!({
+                    "window": preview.id,
+                    "rect": [r.loc.x, r.loc.y, r.size.w, r.size.h],
+                })
+            }),
             "strip_swipe": self.manager.strip_swiping(),
             "strip_swipe_fingers": self.strip_swipe_fingers.count(),
+            "workspace_swipe_fingers": self.workspace_swipe_fingers.count(),
+            "strip_swipe_sensitivity": self.strip_swipe_tuning.sensitivity,
+            "strip_swipe_friction": self.strip_swipe_tuning.friction,
+            // The `org.tuna.shell.strip.keybindings` keys not at their
+            // defaults, each with its accelerators (#2002).
+            "strip_keybindings_changed": self.manager.changed_strip_keybindings(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
-            // the selection reaches 10px past it).
+            // the selection reaches `selection_style.size` past it and its
+            // border).
             "focus_indicator": match self.manager.focus_indicator() {
                 crate::windows::FocusIndicator::PaperWm => "paperwm",
                 crate::windows::FocusIndicator::Ring => "ring",
                 crate::windows::FocusIndicator::None => "none",
+            },
+            // The selection's keys (#2027): `radius` is -1 when it follows
+            // the window's corners.
+            "selection_style": {
+                "size": self.manager.selection_style().size,
+                "radius": self.manager.selection_style().radius,
             },
             // The ring's width and its colour now (#2027), drawn only when
             // it is the indicator.
@@ -3854,7 +3937,21 @@ impl Runtime {
                 "color": self
                     .manager
                     .focus_ring_color(&self.state)
-                    .map(|color| color.map(|channel| (channel * 255.0).round() as u8)),
+                    .map(rgb_json),
+            },
+            // The gradient drawn instead of that colour, if one is set.
+            "focus_ring_gradient": self
+                .manager
+                .focus_ring_gradient(&self.state)
+                .map(gradient_json),
+            // The width of every strip window's border, and the focused
+            // one's colour and gradient now (#2027).
+            "strip_border": {
+                "width": self.manager.strip_border().width,
+                "color": focused_border.map(|(color, _)| rgb_json(color)),
+                "gradient": focused_border
+                    .and_then(|(_, gradient)| gradient)
+                    .map(gradient_json),
             },
             "high_contrast": self.manager.high_contrast(),
             "selection_rect": self
@@ -4354,7 +4451,7 @@ impl Runtime {
         doc["input_devices"] = serde_json::Value::Array(self.input_device_states());
         #[cfg(feature = "drm")]
         if let Backend::Drm(drm) = &self.backend {
-            doc["tablets"] = drm.tablets_introspect();
+            doc["tablets"] = drm.tablets_introspect(self.is_locked());
             doc["touchscreens"] = drm.touchscreens_introspect();
             if let Some(planes) = drm.cursor_planes(self.is_locked()) {
                 doc["cursor_planes"] = serde_json::json!(planes);
@@ -4374,24 +4471,30 @@ impl Runtime {
         let windows = self.manager.overview_windows();
         let dynamic = model.fixed_workspace_count().is_none();
         let rtl = self.input_settings.right_to_left;
+        let arrangement = crate::overview::Arrangement::of(self.manager.session_mode(), rtl);
+        let top = crate::windows::WORK_AREA_TOP;
+        let shown = model.workspaces();
         self.overview_motion.resting(
             model.active_workspace(),
             self.overview_app_grid,
             |workspace, app_grid| {
-                let layout = if app_grid {
-                    crate::overview::app_grid_layout_directed
+                if app_grid {
+                    // The app grid leaves room for one row of cards, so
+                    // scroll mode keeps GNOME's there.
+                    crate::overview::app_grid_layout_directed(
+                        output, top, shown, workspace, &windows, dynamic, rtl,
+                    )
                 } else {
-                    crate::overview::layout_directed
-                };
-                layout(
-                    output,
-                    crate::windows::WORK_AREA_TOP,
-                    model.workspaces(),
-                    workspace,
-                    &windows,
-                    dynamic,
-                    rtl,
-                )
+                    crate::overview::layout_directed(
+                        output,
+                        top,
+                        shown,
+                        workspace,
+                        &windows,
+                        dynamic,
+                        arrangement,
+                    )
+                }
             },
         )
     }
@@ -4489,13 +4592,15 @@ impl Runtime {
 
     /// Advance the scroll-mode strip view on its spring by the time
     /// since the last frame (niri's view-movement animation), slowed by
-    /// GNOME's slow-down factor.
+    /// GNOME's slow-down factor, and Mosaic's window springs with it.
     fn step_strip_view(&mut self) {
         let now = self.animation_clock.now();
         let dt = now.saturating_sub(self.strip_view_at).as_secs_f64();
         self.strip_view_at = now;
+        let animation_dt = dt / self.input_settings.motion.slowdown();
         self.manager
-            .step_strip_view_with_pointer_dt(dt / self.input_settings.motion.slowdown(), dt);
+            .step_strip_view_with_pointer_dt(animation_dt, dt);
+        self.manager.step_mosaic(animation_dt);
     }
 
     /// Start and advance GNOME's size-change transitions (#496) before
@@ -4947,14 +5052,24 @@ impl Runtime {
     /// moves the strip's view, vertical switches workspaces. Other swipes
     /// keep GNOME's trackers, so a four-finger vertical swipe opens the
     /// overview as niri's does. `org.tuna.shell.strip strip-swipe-fingers`
-    /// gives the strip four-finger horizontal swipes instead, or none
-    /// (#2028); `touchpad-swipe 'gnome'` keeps GNOME's mapping in scroll
-    /// mode too.
+    /// gives the strip four-finger horizontal swipes instead, or none, and
+    /// `workspace-swipe-fingers` does the same for the vertical swipes
+    /// that switch workspaces (#2028); `touchpad-swipe 'gnome'` keeps
+    /// GNOME's mapping in scroll mode too.
+    ///
+    /// In the overview's window picker, whose workspaces are a column in
+    /// scroll mode, the vertical workspace swipe moves them (#2004); every
+    /// other swipe there, and all of them over the app grid, are GNOME's.
     fn begin_swipe_target(&mut self, orientation: crate::touchpad_swipe::Orientation, time: u32) {
-        use crate::touchpad_swipe::{Orientation, ScrollModeSwipe};
+        use crate::touchpad_swipe::{Orientation, ScrollModeSwipe, TOUCHPAD_BASE_HEIGHT};
+        use crate::workspace_slide::TOUCHPAD_BASE_WIDTH;
         match self.scroll_mode_swipe(orientation) {
             ScrollModeSwipe::Strip => {
-                self.swipe_target = if self.manager.strip_swipe_begin(&mut self.state, time) {
+                self.swipe_target = if self.manager.strip_swipe_begin(
+                    &mut self.state,
+                    time,
+                    self.strip_swipe_tuning,
+                ) {
                     SwipeTarget::Strip
                 } else {
                     SwipeTarget::None
@@ -4964,6 +5079,9 @@ impl Runtime {
             ScrollModeSwipe::Workspaces => {
                 self.swipe_target = if self.swipe_over_secondary() {
                     SwipeTarget::None
+                } else if self.control.overview_open() {
+                    self.overview_workspace_swipe_begin(time, TOUCHPAD_BASE_HEIGHT);
+                    SwipeTarget::OverviewWorkspaces
                 } else {
                     self.workspace_swipe_begin(time);
                     SwipeTarget::Workspaces
@@ -4980,19 +5098,7 @@ impl Runtime {
             }
             Orientation::Horizontal if self.swipe_over_secondary() => SwipeTarget::None,
             Orientation::Horizontal if self.control.overview_open() => {
-                // The overview's strip: GNOME's dynamic workspaces end
-                // with an empty one, which a swipe can reach.
-                let model = self.manager.model();
-                let workspaces = if model.fixed_workspace_count().is_none() {
-                    crate::overview::shown_workspaces(
-                        model.workspaces(),
-                        &self.manager.overview_windows(),
-                    )
-                } else {
-                    model.workspaces().to_vec()
-                };
-                let active = model.active_workspace();
-                self.overview_motion.scroll_begin(time, workspaces, active);
+                self.overview_workspace_swipe_begin(time, TOUCHPAD_BASE_WIDTH);
                 SwipeTarget::OverviewWorkspaces
             }
             Orientation::Horizontal => {
@@ -5039,19 +5145,37 @@ impl Runtime {
         &self,
         orientation: crate::touchpad_swipe::Orientation,
     ) -> crate::touchpad_swipe::ScrollModeSwipe {
-        use crate::touchpad_swipe::ScrollModeSwipe;
-        if self.strip_swipe_niri
-            && self.manager.session_mode() == crate::windows::SessionMode::Scroll
-            && !self.control.overview_open()
-        {
-            ScrollModeSwipe::of(
-                orientation,
-                self.shell_swipe.fingers(),
-                self.strip_swipe_fingers,
-            )
+        use crate::touchpad_swipe::{SwipeMapping, SwipePlace};
+        let place = if !self.control.overview_open() {
+            SwipePlace::Desktop
+        } else if self.overview_app_grid || self.overview_search {
+            SwipePlace::AppGrid
         } else {
-            ScrollModeSwipe::Gnome
+            SwipePlace::WindowPicker
+        };
+        SwipeMapping {
+            scroll_mode: self.manager.session_mode() == crate::windows::SessionMode::Scroll,
+            niri: self.strip_swipe_niri,
+            place,
+            strip: self.strip_swipe_fingers,
+            workspace: self.workspace_swipe_fingers,
         }
+        .choose(orientation, self.shell_swipe.fingers())
+    }
+
+    /// A swipe holds the open overview's workspaces, `distance` touchpad
+    /// units apart. GNOME's dynamic workspaces end with an empty one,
+    /// which a swipe can reach.
+    fn overview_workspace_swipe_begin(&mut self, time: u32, distance: f64) {
+        let model = self.manager.model();
+        let workspaces = if model.fixed_workspace_count().is_none() {
+            crate::overview::shown_workspaces(model.workspaces(), &self.manager.overview_windows())
+        } else {
+            model.workspaces().to_vec()
+        };
+        let active = model.active_workspace();
+        self.overview_motion
+            .scroll_begin(time, workspaces, active, distance);
     }
 
     /// The fingers lifted (`interrupted`: the swipe was lost): finish
@@ -6805,7 +6929,26 @@ impl Runtime {
     /// them back.
     fn set_power_save_mode(&mut self, mode: i32) {
         let transition = self.power_save.request(mode);
-        self.power_save_share.publish(self.power_save.mode());
+        self.apply_power_save(transition);
+    }
+
+    /// The `power-off-monitors` key (#2031): off until the next input.
+    fn power_off_monitors(&mut self) {
+        let transition = self.power_save.request_by_key();
+        self.apply_power_save(transition);
+    }
+
+    /// The user's input ends a blank the key made. Nobody else would:
+    /// gsd relights only what it blanked.
+    fn power_save_input(&mut self, wakes: bool) {
+        if self.power_save.wakes(wakes) {
+            self.set_power_save_mode(crate::power_save::ON);
+        }
+    }
+
+    fn apply_power_save(&mut self, transition: crate::power_save::Transition) {
+        let mode = self.power_save.mode();
+        self.power_save_share.publish(mode);
         match transition {
             crate::power_save::Transition::Unchanged => return,
             crate::power_save::Transition::PowerOff { disable_outputs } => {
@@ -7082,6 +7225,17 @@ impl Runtime {
         self.control.set_window_near_panel(near);
     }
 
+    /// Where scroll mode's view is in the strip (`StripView`), for the top
+    /// bar's position bar. The lock screen learns nothing about windows.
+    fn publish_strip_view(&mut self) {
+        let view = if self.is_locked() {
+            None
+        } else {
+            self.manager.strip_view_position(&self.state)
+        };
+        self.control.set_strip_view(view);
+    }
+
     /// Which windows reach each GTK dash surface (`DockOverlap`), for
     /// Dash to Dock's intellihide; and when what layer surfaces reserve
     /// on the primary output changed (a fixed dock), maximized and tiled
@@ -7270,6 +7424,7 @@ impl Runtime {
             || self.overview_motion.animating()
             || self.manager.workspace_slide().running()
             || self.manager.strip_animating()
+            || self.manager.mosaic_animating()
             || self.manager.size_changes().in_flight()
             || self.manager.osk_slide_running()
             || self.manager.window_lifecycle().running()
@@ -7395,6 +7550,7 @@ impl Runtime {
             // Tablet and stylus settings: the bounded re-read.
             self.tablet_settings.next_deadline(now),
             self.manager.focus_deadline(),
+            self.state.panel_leave_deadline(),
             // The oldest clipboard history entry's expiry (#1556).
             self.state.clipboard_history.next_deadline(),
             // Pending D-Bus `Paste` waiting for focus to move (#1651).
@@ -7414,6 +7570,10 @@ impl Runtime {
             self.osk_delete_deadline(),
             // The shell's window activation tokens, before they expire.
             self.control.token_deadline(self.manager.model()),
+            // A crashed extension broker's restart.
+            self.extension_broker
+                .as_ref()
+                .and_then(ExtensionBroker::restart_at),
             // An owed frame held to the display rate (#1542).
             paced,
         ]
@@ -7740,6 +7900,10 @@ impl Runtime {
                 self.rotate_monitor();
             }
         }
+        // `power-off-monitors` (#2031).
+        if outcome.power_off_monitors && !self.is_locked() {
+            self.power_off_monitors();
+        }
         // The shell's pad OSD (P-IN-05): shown on request, closed by it.
         for (pad, edition_mode) in outcome.pad_osd_requests {
             self.request_pad_osd(pad, edition_mode);
@@ -7827,6 +7991,11 @@ impl Runtime {
         // workspace: the next frame's slide step bumps the strip.
         if let Some(direction) = outcome.workspace_edge {
             self.manager.set_edge_bump(direction);
+        }
+        // The wheel over the top bar in scroll mode (#2010).
+        if outcome.strip_column_steps != 0 && !self.is_locked() {
+            self.manager
+                .focus_strip_column(&mut self.state, outcome.strip_column_steps);
         }
         if let Some(effects) = outcome.blur_effects {
             let params = crate::background_blur::EffectParams::from_wire(&effects);
@@ -7935,6 +8104,10 @@ impl Runtime {
         for (window, action) in outcome.window_actions {
             self.manager.window_action(&mut self.state, window, action);
         }
+        for action in outcome.strip_actions {
+            let done = self.manager.strip_action(&mut self.state, action);
+            eprintln!("tuna-compositor: strip action {action:?}: {done}");
+        }
         if let Some(thumbnails) = outcome.switcher_thumbnails {
             // A fade frame landing after the lock engaged draws nothing.
             self.switcher_thumbnails = if self.is_locked() {
@@ -7948,6 +8121,15 @@ impl Runtime {
         }
         for backward in outcome.input_source_switches {
             self.switch_input_source_with_aid_reset(backward);
+            // The peer's own step: nothing to report.
+            self.manager.take_input_source_change(&mut self.state);
+        }
+        for index in outcome.input_sources {
+            self.set_input_source_with_aid_reset(index);
+        }
+        // After the commands, which win over a toggle before them.
+        if let Some(index) = self.manager.take_input_source_change(&mut self.state) {
+            self.control.send_input_source_changed(index);
         }
         for input in outcome.osk_inputs {
             self.osk_input(input);
@@ -7989,6 +8171,10 @@ impl Runtime {
         // GNOME's idle and lock settings, from the shell (#63).
         if let Some(ms) = outcome.idle_timeout {
             self.lock.set_timeout(if ms == 0 { u64::MAX } else { ms });
+        }
+        // The parental limit, before anything below can unlock (#1637).
+        if let Some(locked) = outcome.parental_lock {
+            self.parental_locked = locked;
         }
         // Adopt a control-command lock (manual lock set path): the hub
         // flag flipped without the idle machine, so mirror it locally,
@@ -8146,6 +8332,9 @@ impl Runtime {
             ShellStatus::Waiting { delay_ms } => Some(delay_ms),
             _ => None,
         };
+        if let Some(broker) = &mut self.extension_broker {
+            broker.poll(Instant::now());
+        }
         crate::grid_trace::stage(&self.state, "shell_poll");
         // While locked the overlay stays up with its empty list no
         // matter what the shell does: a shell restart while locked
@@ -8331,9 +8520,12 @@ impl Runtime {
         self.follow_overview_close_requests();
         self.publish_overview_previews();
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
+        self.publish_strip_view();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_dock_overlap();
+        self.control
+            .set_strip_layout(self.manager.strip_layout_info(&self.state));
         let blurred = self.manager.blurred_windows(&self.blur_policy);
         self.state
             .protocols
@@ -8351,7 +8543,17 @@ impl Runtime {
             || self.in_motion(Instant::now(), self.animation_clock.now())
         {
             let strip_was_animating = self.manager.strip_animating();
+            let mosaic_was_animating = self.manager.mosaic_animating();
             self.render()?;
+            // Rendering stepped Mosaic's springs: the state file says where
+            // this frame drew its windows. Once they landed, the pointer
+            // resting on one hears where it is now, before the loop goes idle.
+            if mosaic_was_animating {
+                if !self.manager.mosaic_animating() && !self.is_locked() {
+                    self.manager.repick_pointer_window(&mut self.state);
+                }
+                self.publish_state();
+            }
             // Rendering advances the strip's springs. Publish the terminal
             // frame before the motion scheduler goes idle; the pre-render
             // snapshot can otherwise retain the previous frame's residual
@@ -8485,6 +8687,7 @@ impl Runtime {
         use crate::tablet::TabletEvent;
         let mut waking_blank = false;
         self.flush_motion();
+        self.power_save_input(crate::power_save::tablet_wakes(&event));
         if let Some(time) = event.time() {
             waking_blank = self.blank_alpha() > 0.0;
             self.lock.note_input(u64::from(time));
@@ -8773,16 +8976,28 @@ impl Runtime {
                 ));
             let look = (
                 self.manager.focus_indicator(),
+                self.manager.selection_style(),
                 self.manager.focus_ring(),
+                self.manager.strip_border(),
                 self.manager.high_contrast(),
             );
             self.manager
                 .set_high_contrast(raw.high_contrast.unwrap_or(false));
+            if self.manager.set_strip_keybindings(&raw.strip_keybindings) {
+                self.publish_state();
+            }
             if let Some(strip) = &raw.strip {
                 self.manager
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(
                         &strip.focus_indicator,
                     ));
+                self.manager.set_selection_style(
+                    strip
+                        .selection_style
+                        .as_ref()
+                        .map(crate::windows::SelectionStyle::from)
+                        .unwrap_or_default(),
+                );
                 self.manager.set_focus_ring(
                     strip
                         .focus_ring
@@ -8790,11 +9005,13 @@ impl Runtime {
                         .map(crate::windows::FocusRing::from)
                         .unwrap_or_default(),
                 );
-                let center = strip
-                    .center_focused_column
-                    .as_deref()
-                    .map(crate::windows::CenterFocusedColumn::from_nick)
-                    .unwrap_or_default();
+                let center = follow_centering(
+                    strip.center_focused_column.as_deref(),
+                    self.manager.centering_mode(),
+                    &mut self.centering_setting,
+                    &mut self.centering_written,
+                    now,
+                );
                 let presets = strip
                     .preset_column_widths
                     .clone()
@@ -8818,12 +9035,52 @@ impl Runtime {
                 {
                     self.active_at = now;
                 }
+                let border = strip.border.as_ref().map_or_else(
+                    crate::windows::FocusRing::border_default,
+                    crate::wm_preferences::RawFocusRing::border,
+                );
+                if self.manager.set_strip_border(&mut self.state, border) {
+                    self.active_at = now;
+                }
                 if self
                     .manager
                     .set_insert_hint(strip.insert_hint.unwrap_or(true))
                 {
                     self.active_at = now;
                 }
+                // Read when the next strip move starts: nothing to redraw.
+                self.manager
+                    .set_move_leaves_layout(strip.move_leaves_layout.unwrap_or(true));
+                let rules = strip.window_rules.clone().unwrap_or_default();
+                if self.window_rules != rules {
+                    let (parsed, skipped) = crate::window_rules::WindowRules::from_raw(&rules);
+                    for reason in skipped {
+                        eprintln!(
+                            "tuna-compositor: org.tuna.shell.strip window-rules: skipped {reason}"
+                        );
+                    }
+                    self.manager.set_window_rules(parsed);
+                    self.window_rules = rules;
+                }
+                if self
+                    .manager
+                    .set_edge_previews(strip.edge_previews.unwrap_or_default())
+                {
+                    self.active_at = now;
+                }
+                // The next tick reconciles the workspaces.
+                if self.manager.set_kept_workspaces(raw.kept_workspaces()) {
+                    self.active_at = now;
+                }
+                self.manager.set_open_on_workspace(
+                    strip.open_on_workspace.clone().unwrap_or_default(),
+                    raw.workspace_names.clone().unwrap_or_default(),
+                );
+                self.manager.set_strip_drift_speed(
+                    strip
+                        .drift_speed
+                        .unwrap_or(crate::windows::WindowManager::STRIP_DRIFT_SPEED),
+                );
                 let keys = strip.animations.clone().unwrap_or_default();
                 if self.animation_keys.as_ref() != Some(&keys) {
                     let (settings, invalid) =
@@ -8844,6 +9101,23 @@ impl Runtime {
                     .unwrap_or_default();
                 if fingers != self.strip_swipe_fingers {
                     self.strip_swipe_fingers = fingers;
+                    self.publish_state();
+                }
+                let fingers = strip
+                    .workspace_swipe_fingers
+                    .as_deref()
+                    .map(crate::touchpad_swipe::StripSwipeFingers::from_nick)
+                    .unwrap_or_default();
+                if fingers != self.workspace_swipe_fingers {
+                    self.workspace_swipe_fingers = fingers;
+                    self.publish_state();
+                }
+                let tuning = crate::strip_swipe::SwipeTuning {
+                    sensitivity: strip.strip_swipe_sensitivity.unwrap_or(1.0),
+                    friction: strip.strip_swipe_friction.unwrap_or(1.0),
+                };
+                if tuning != self.strip_swipe_tuning {
+                    self.strip_swipe_tuning = tuning;
                     self.publish_state();
                 }
                 if let Some(nick) = &strip.open_window_position {
@@ -8885,7 +9159,9 @@ impl Runtime {
             if look
                 != (
                     self.manager.focus_indicator(),
+                    self.manager.selection_style(),
                     self.manager.focus_ring(),
+                    self.manager.strip_border(),
                     self.manager.high_contrast(),
                 )
             {
@@ -8914,9 +9190,25 @@ impl Runtime {
             self.wm_preferences
                 .write_open_window_position(position.nick());
         }
+        // And Super+Shift+C cycles.
+        for mode in self.manager.take_centering_writes() {
+            self.centering_setting = Some(mode);
+            self.centering_written = Some((mode, now));
+            // Greppable end-to-end signal for the CI proof.
+            eprintln!(
+                "tuna-compositor: center-focused-column written {}",
+                mode.nick()
+            );
+            self.wm_preferences.write_center_focused_column(mode.nick());
+        }
         if !self.is_locked() {
             self.manager.repick_pointer_window(&mut self.state);
-            self.manager.run_focus_timers(&mut self.state, now);
+            if self.manager.run_focus_timers(&mut self.state, now) {
+                self.active_at = now;
+            }
+        } else {
+            // Or it would activate as the session unlocks.
+            self.manager.cancel_edge_dwell();
         }
     }
 
@@ -11002,13 +11294,14 @@ impl Scene {
                     crate::background_blur::EffectParams::default(),
                 ),
             };
+            let frame_scale = sx.max(sy);
             let behind = crate::background_blur::Behind {
                 index: under,
                 rects,
-                radius: (radius * sx.max(sy)) as f32,
+                radius: (radius * frame_scale) as f32,
                 alpha: element.alpha(),
                 brightness,
-                effects,
+                effects: effects.scaled(frame_scale as f32),
             };
             let Some(sample) = behind.sample() else {
                 continue;
@@ -11219,10 +11512,10 @@ fn tile_elements(
 }
 
 /// Whether a read key the keyboard also writes (`open-window-position`,
-/// `layout-mode`) changes the manager's value, and the pending-write
-/// record to keep. A key still showing the pre-write value inside
-/// [`STRIP_WRITE_GRACE`] of a Super+Shift+W or Super+Shift+T write is
-/// stale and must not undo it.
+/// `center-focused-column`, `layout-mode`) changes the manager's value,
+/// and the pending-write record to keep. A key still showing the pre-write
+/// value inside [`STRIP_WRITE_GRACE`] of a Super+Shift+W, +C or +T write
+/// is stale and must not undo it.
 fn follow_written_key<T: Copy + PartialEq>(
     key: T,
     setting: Option<T>,
@@ -11236,6 +11529,75 @@ fn follow_written_key<T: Copy + PartialEq>(
         return (false, written);
     }
     (setting != Some(key), None)
+}
+
+/// The centering mode to apply with the other strip preferences: the read
+/// key's, or `current` while the read predates a Super+Shift+C write or
+/// the schema lacks the key.
+fn follow_centering(
+    nick: Option<&str>,
+    current: crate::windows::CenterFocusedColumn,
+    setting: &mut Option<crate::windows::CenterFocusedColumn>,
+    written: &mut Option<(crate::windows::CenterFocusedColumn, Instant)>,
+    now: Instant,
+) -> crate::windows::CenterFocusedColumn {
+    let Some(nick) = nick else {
+        return current;
+    };
+    let key = crate::windows::CenterFocusedColumn::from_nick(nick);
+    let (apply, pending) = follow_written_key(key, *setting, *written, now);
+    *written = pending;
+    if !apply {
+        return current;
+    }
+    *setting = Some(key);
+    key
+}
+
+#[cfg(test)]
+mod centering_follow_tests {
+    use super::*;
+    use crate::windows::CenterFocusedColumn as C;
+
+    #[test]
+    fn a_stale_read_does_not_undo_a_focus_mode_cycle() {
+        let now = Instant::now();
+        // Super+Shift+C just wrote `always`; the read still says `never`.
+        let (mut setting, mut written) = (Some(C::Always), Some((C::Always, now)));
+        let mut read = |nick, current, at| {
+            let mode = follow_centering(nick, current, &mut setting, &mut written, at);
+            (mode, written.is_some())
+        };
+        assert_eq!(read(Some("never"), C::Always, now), (C::Always, true));
+        // The read catches up, and a change made elsewhere applies at once.
+        assert_eq!(read(Some("always"), C::Always, now), (C::Always, false));
+        assert_eq!(
+            read(Some("on-overflow"), C::Always, now),
+            (C::OnOverflow, false)
+        );
+        // A schema without the key leaves the mode alone.
+        assert_eq!(read(None, C::Always, now), (C::Always, false));
+    }
+
+    #[test]
+    fn a_read_past_the_grace_window_sets_the_focus_mode() {
+        let now = Instant::now();
+        let (mut setting, mut written) = (Some(C::Always), Some((C::Always, now)));
+        let later = now + STRIP_WRITE_GRACE * 2;
+        assert_eq!(
+            follow_centering(Some("never"), C::Always, &mut setting, &mut written, later),
+            C::Never
+        );
+        assert_eq!((setting, written), (Some(C::Never), None));
+    }
+
+    #[test]
+    fn centering_nicks_round_trip() {
+        for mode in [C::Never, C::Always, C::OnOverflow, C::Edge] {
+            assert_eq!(C::from_nick(mode.nick()), mode);
+        }
+        assert_eq!(C::from_nick("bogus"), C::Never);
+    }
 }
 
 #[cfg(test)]
@@ -11288,9 +11650,25 @@ mod open_position_follow_tests {
     }
 }
 
-/// The focused column's mark in scroll mode, by `org.tuna.shell.strip
-/// focus-indicator` (#1497): PaperWM's selection (the default), niri's
-/// ring, or nothing. Drawn with the tile preview, beneath the windows.
+/// A colour as the state dump writes it, in 8-bit channels.
+fn rgb_json(color: [f32; 3]) -> [u8; 3] {
+    color.map(|channel| (channel * 255.0).round() as u8)
+}
+
+/// A gradient as the state dump writes it.
+fn gradient_json(gradient: crate::windows::Gradient) -> serde_json::Value {
+    serde_json::json!({
+        "from": rgb_json(gradient.from),
+        "to": rgb_json(gradient.to),
+        "angle": gradient.angle,
+    })
+}
+
+/// The strip windows' borders (`org.tuna.shell.strip border-*`), and
+/// beneath them the focused column's mark, by `focus-indicator` (#1497):
+/// PaperWM's selection (the default), niri's ring, or nothing. The mark
+/// goes around the focused window's border. Drawn with the tile preview,
+/// beneath the windows.
 fn focus_ring_elements(
     manager: &WindowManager,
     state: &State,
@@ -11300,13 +11678,53 @@ fn focus_ring_elements(
     if manager.session_mode() != crate::windows::SessionMode::Scroll {
         return Vec::new();
     }
-    match manager.focus_indicator() {
-        crate::windows::FocusIndicator::PaperWm => {
-            selection_elements(manager, view, accent, manager.high_contrast())
-        }
-        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, view),
+    let mut elements = border_elements(manager, state, view);
+    let border = manager
+        .strip_selected()
+        .map_or(0, |id| manager.strip_border_width(id));
+    elements.extend(match manager.focus_indicator() {
+        crate::windows::FocusIndicator::PaperWm => match manager.selection_rect() {
+            Some(rect) => selection_elements(
+                grown(rect, border),
+                manager.selection_style(),
+                accent,
+                manager.high_contrast(),
+                view,
+            ),
+            None => Vec::new(),
+        },
+        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, border, view),
         crate::windows::FocusIndicator::None => Vec::new(),
-    }
+    });
+    elements
+}
+
+/// `rect` with `by` more on every side.
+fn grown(rect: Rectangle<i32, Logical>, by: i32) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        (rect.loc.x - by, rect.loc.y - by).into(),
+        (rect.size.w + 2 * by, rect.size.h + 2 * by).into(),
+    )
+}
+
+/// niri's border just outside each drawn strip window, the topmost
+/// window's first.
+fn border_elements(
+    manager: &WindowManager,
+    state: &State,
+    view: View,
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    forget_borders(|id| manager.geometry(id).is_some());
+    let width = manager.strip_border().width;
+    manager
+        .bordered_windows()
+        .into_iter()
+        .rev()
+        .flat_map(|(id, rect, alpha)| {
+            let look = manager.strip_border_look(state, id);
+            ring_elements(RingOwner::Border(id), rect, width, look, alpha, view)
+        })
+        .collect()
 }
 
 /// The tab indicators of tabbed columns ([`WindowManager::tab_indicators`]),
@@ -11417,21 +11835,23 @@ mod tab_indicator_tests {
 
 /// PaperWM's selection ([`crate::focus_selection`]): the accent, half
 /// opaque with a soft edge (opaque with a plain edge in high contrast),
-/// as a rounded rectangle 10px outside the focused window, concentric
-/// with its 15px corners.
+/// as a rounded rectangle around `rect`, the focused window, in the size
+/// and corner radius of `style`.
 fn selection_elements(
-    manager: &WindowManager,
-    view: View,
+    rect: Rectangle<i32, Logical>,
+    style: crate::windows::SelectionStyle,
     accent: [f32; 3],
     high_contrast: bool,
+    view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
-    use crate::focus_selection::{pieces, FEATHER, OPACITY, PROTRUSION, WINDOW_RADIUS};
+    use crate::focus_selection::{pieces, FEATHER, OPACITY};
     use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::element::Id;
-    let Some(rect) = manager.selection_rect() else {
+    use smithay::backend::renderer::utils::CommitCounter;
+    let p = style.size;
+    if p <= 0 {
         return Vec::new();
-    };
-    let p = PROTRUSION;
+    }
     let outer = Rectangle::from_extremities(
         view.physical(f64::from(rect.loc.x - p), f64::from(rect.loc.y - p)),
         view.physical(
@@ -11439,17 +11859,31 @@ fn selection_elements(
             f64::from(rect.loc.y + rect.size.h + p),
         ),
     );
-    let radius = (WINDOW_RADIUS + f64::from(p)) * view.scale;
+    let radius = style.outer_radius() * view.scale;
     let (ramp, opacity) = if high_contrast {
         (1.0, 1.0)
     } else {
         (1.0 + FEATHER * view.scale, OPACITY)
     };
     let [r, g, b] = accent;
-    // Stable ids per piece index keep damage tracking quiet at rest.
+    // Stable ids per piece index keep damage tracking quiet at rest. A new
+    // look can leave a piece in place with another colour or coverage, so
+    // it damages the selection through a new commit.
+    type Look = (crate::windows::SelectionStyle, [f32; 3], f32);
     thread_local! {
         static IDS: std::cell::RefCell<Vec<Id>> = const { std::cell::RefCell::new(Vec::new()) };
+        static LAST: std::cell::RefCell<(CommitCounter, Option<Look>)> =
+            std::cell::RefCell::new((CommitCounter::default(), None));
     }
+    let commit = LAST.with(|last| {
+        let (commit, last) = &mut *last.borrow_mut();
+        let look = Some((style, accent, opacity));
+        if *last != look {
+            *last = look;
+            commit.increment();
+        }
+        *commit
+    });
     let pieces = pieces(outer, radius, ramp);
     IDS.with(|ids| {
         let mut ids = ids.borrow_mut();
@@ -11465,7 +11899,7 @@ fn selection_elements(
                 SolidColorRenderElement::new(
                     id.clone(),
                     geo,
-                    0usize,
+                    commit,
                     Color32F::new(r * a, g * a, b * a, a),
                     Kind::Unspecified,
                 )
@@ -11474,33 +11908,199 @@ fn selection_elements(
     })
 }
 
+#[cfg(test)]
+mod selection_style_tests {
+    use super::*;
+    use crate::windows::SelectionStyle;
+    use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+    use smithay::backend::renderer::element::Element;
+    use smithay::utils::Physical;
+
+    const VIEW: View = View {
+        offset: (0, 0),
+        scale: 1.0,
+    };
+    const ACCENT: [f32; 3] = [0.2, 0.4, 0.8];
+
+    fn draw(style: SelectionStyle) -> Vec<SolidColorRenderElement> {
+        let rect = Rectangle::new((100, 50).into(), (300, 200).into());
+        selection_elements(rect, style, ACCENT, false, VIEW)
+    }
+
+    /// The rectangle all the pieces fill.
+    fn extents(elements: &[SolidColorRenderElement]) -> Option<Rectangle<i32, Physical>> {
+        elements
+            .iter()
+            .map(|element| element.geometry(1.0.into()))
+            .reduce(|all, geo| all.merge(geo))
+    }
+
+    /// The opacity drawn at one pixel.
+    fn alpha(elements: &[SolidColorRenderElement], x: i32, y: i32) -> f32 {
+        elements
+            .iter()
+            .find(|element| element.geometry(1.0.into()).contains((x, y)))
+            .map_or(0.0, |element| element.color().a())
+    }
+
+    #[test]
+    fn selection_size_changes_the_drawn_extents() {
+        let sized = |size| {
+            extents(&draw(SelectionStyle {
+                size,
+                ..SelectionStyle::default()
+            }))
+        };
+        // By default 10px past the window, with 25px corners.
+        assert_eq!(SelectionStyle::default().outer_radius(), 25.0);
+        assert_eq!(
+            extents(&draw(SelectionStyle::default())),
+            Some(Rectangle::new((90, 40).into(), (320, 220).into()))
+        );
+        assert_eq!(
+            sized(14),
+            Some(Rectangle::new((86, 36).into(), (328, 228).into()))
+        );
+        assert_eq!(sized(0), None);
+    }
+
+    #[test]
+    fn selection_radius_shapes_the_drawn_corner() {
+        let square = SelectionStyle {
+            radius: 0,
+            ..SelectionStyle::default()
+        };
+        let explicit = SelectionStyle {
+            radius: 25,
+            ..SelectionStyle::default()
+        };
+        // 5px inside the outer corner at (90, 40).
+        assert_eq!(alpha(&draw(SelectionStyle::default()), 95, 45), 0.0);
+        assert_eq!(alpha(&draw(explicit), 95, 45), 0.0);
+        assert_eq!(alpha(&draw(square), 95, 45), 0.5);
+    }
+
+    /// A piece can keep its place while its colour or coverage changes, so
+    /// only a new commit repaints it.
+    #[test]
+    fn a_new_selection_style_damages_the_drawn_selection() {
+        let rect = Rectangle::new((100, 50).into(), (300, 200).into());
+        let commit = |style, accent, high_contrast| {
+            let elements = selection_elements(rect, style, accent, high_contrast, VIEW);
+            let commit = elements[0].current_commit();
+            assert!(elements.iter().all(|e| e.current_commit() == commit));
+            commit
+        };
+        let default = SelectionStyle::default();
+        let wide = SelectionStyle {
+            size: 14,
+            ..default
+        };
+        let square = SelectionStyle { radius: 0, ..wide };
+        let red = [1.0, 0.0, 0.0];
+        let mut last = commit(default, ACCENT, false);
+        for (style, accent, high_contrast) in [
+            (wide, ACCENT, false),
+            (square, ACCENT, false),
+            (square, red, false),
+            (square, red, true),
+        ] {
+            let changed = commit(style, accent, high_contrast);
+            assert_ne!(changed, last, "{style:?} {accent:?} {high_contrast}");
+            assert_eq!(commit(style, accent, high_contrast), changed);
+            last = changed;
+        }
+    }
+
+    #[test]
+    fn selection_keys_clamp_to_their_ranges() {
+        let style = |size, radius| SelectionStyle { size, radius };
+        assert_eq!(SelectionStyle::from_keys(10, -1), SelectionStyle::default());
+        assert_eq!(SelectionStyle::from_keys(-3, -9), style(0, -1));
+        assert_eq!(SelectionStyle::from_keys(500, 500), style(64, 128));
+    }
+}
+
 /// niri's focus ring in scroll mode, around the focused column, in the
-/// width and colours of `org.tuna.shell.strip focus-ring-*` (#2027).
+/// width and colours or gradients of `org.tuna.shell.strip focus-ring-*`
+/// (#2027), outside the `border` the column has.
 fn niri_ring_elements(
     manager: &WindowManager,
     state: &State,
+    border: i32,
     view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     let rect = manager
         .strip_selected()
         .and_then(|id| manager.render_geometry(id));
     match (rect, manager.focus_ring_color(state)) {
-        (Some(rect), Some(color)) => ring_elements(rect, manager.focus_ring().width, color, view),
+        (Some(rect), Some(color)) => ring_elements(
+            RingOwner::Focus,
+            grown(rect, border),
+            manager.focus_ring().width,
+            (color, manager.focus_ring_gradient(state)),
+            1.0,
+            view,
+        ),
         _ => Vec::new(),
     }
 }
 
+/// What a ring is drawn for. Each owner's ring has its own element ids
+/// and commits, so rings drawn together do not damage each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RingOwner {
+    /// The focus indicator.
+    Focus,
+    /// The border of a window.
+    Border(u64),
+}
+
+/// What damage tracking knows a ring by, kept between frames.
+#[derive(Default)]
+struct RingTrack {
+    /// One per piece index.
+    ids: Vec<smithay::backend::renderer::element::Id>,
+    commit: smithay::backend::renderer::utils::CommitCounter,
+    /// The look the last commit was for.
+    look: Option<RingLook>,
+}
+
+/// The colour a ring is drawn in, and the gradient that replaces it with
+/// the logical size it spans.
+type RingLook = (
+    Color32F,
+    Option<(crate::windows::Gradient, smithay::utils::Size<i32, Logical>)>,
+);
+
+thread_local! {
+    static RINGS: std::cell::RefCell<std::collections::HashMap<RingOwner, RingTrack>> =
+        std::cell::RefCell::default();
+}
+
+/// Forget the borders of the windows that are gone.
+fn forget_borders(exists: impl Fn(u64) -> bool) {
+    RINGS.with_borrow_mut(|rings| {
+        rings.retain(|owner, _| match owner {
+            RingOwner::Focus => true,
+            RingOwner::Border(id) => exists(*id),
+        });
+    });
+}
+
 /// A ring `width` logical pixels wide just outside `rect`, as four
-/// solids: top, bottom, left and right.
+/// solids: top, bottom, left and right. A gradient replaces `color` and
+/// splits each of them into [`gradient_segments`].
 fn ring_elements(
+    owner: RingOwner,
     rect: Rectangle<i32, Logical>,
     width: i32,
-    color: [f32; 3],
+    (color, gradient): ([f32; 3], Option<crate::windows::Gradient>),
+    alpha: f32,
     view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::element::Id;
-    use smithay::backend::renderer::utils::CommitCounter;
     if width <= 0 {
         return Vec::new();
     }
@@ -11515,46 +12115,95 @@ fn ring_elements(
     if w <= 2 * b || h <= 2 * b {
         return Vec::new();
     }
-    let [red, green, blue] = color;
-    let color = Color32F::new(red, green, blue, 1.0);
+    // Premultiplied.
+    let [red, green, blue] = color.map(|channel| channel * alpha);
+    let color = Color32F::new(red, green, blue, alpha);
     let at = |x: i32, y: i32, w: i32, h: i32| -> Rectangle<i32, smithay::utils::Physical> {
         Rectangle::new((r.loc.x + x, r.loc.y + y).into(), (w, h).into())
     };
-    // Stable ids keep damage tracking quiet at rest. A new colour moves
-    // nothing, so it damages the ring only through a new commit.
-    thread_local! {
-        static IDS: [Id; 4] = std::array::from_fn(|_| Id::new());
-        static LAST: std::cell::RefCell<(CommitCounter, Color32F)> =
-            std::cell::RefCell::new((CommitCounter::default(), Color32F::TRANSPARENT));
-    }
-    let commit = LAST.with(|last| {
-        let (commit, last) = &mut *last.borrow_mut();
-        if *last != color {
-            *last = color;
-            commit.increment();
+    let sides = [
+        at(0, 0, w, b),
+        at(0, h - b, w, b),
+        at(0, b, b, h - 2 * b),
+        at(w - b, b, b, h - 2 * b),
+    ];
+    let pieces: Vec<_> = match gradient {
+        None => sides.into_iter().map(|side| (side, color)).collect(),
+        Some(gradient) => sides
+            .into_iter()
+            .zip([true, true, false, false])
+            .flat_map(|(side, across)| gradient_segments(side, across, r, gradient))
+            .map(|(side, color)| (side, color * alpha))
+            .collect(),
+    };
+    // Stable ids per piece index keep damage tracking quiet at rest. A new
+    // colour moves nothing, so it damages the ring only through a new
+    // commit, and so does a resize that recolours a segment in place. The
+    // size is logical: outputs at different scales share the commit.
+    RINGS.with_borrow_mut(|rings| {
+        let track = rings.entry(owner).or_default();
+        let size = smithay::utils::Size::from((rect.size.w + 2 * width, rect.size.h + 2 * width));
+        let look = Some((color, gradient.map(|gradient| (gradient, size))));
+        if track.look != look {
+            track.look = look;
+            track.commit.increment();
         }
-        *commit
-    });
-    IDS.with(|ids| {
-        [
-            at(0, 0, w, b),
-            at(0, h - b, w, b),
-            at(0, b, b, h - 2 * b),
-            at(w - b, b, b, h - 2 * b),
-        ]
-        .into_iter()
-        .zip(ids.iter())
-        .map(|(geo, id)| {
-            SolidColorRenderElement::new(id.clone(), geo, commit, color, Kind::Unspecified)
-        })
-        .collect()
+        while track.ids.len() < pieces.len() {
+            track.ids.push(Id::new());
+        }
+        let commit = track.commit;
+        pieces
+            .into_iter()
+            .zip(track.ids.iter())
+            .map(|((geo, color), id)| {
+                SolidColorRenderElement::new(id.clone(), geo, commit, color, Kind::Unspecified)
+            })
+            .collect()
+    })
+}
+
+/// One side of a ring as adjoining solids, split along x (`across`) or y,
+/// each in the colour `gradient` has at its centre within `outer`, the
+/// whole ring.
+fn gradient_segments(
+    side: Rectangle<i32, smithay::utils::Physical>,
+    across: bool,
+    outer: Rectangle<i32, smithay::utils::Physical>,
+    gradient: crate::windows::Gradient,
+) -> impl Iterator<Item = (Rectangle<i32, smithay::utils::Physical>, Color32F)> {
+    const MAX_SEGMENTS: i32 = 64;
+    let length = if across { side.size.w } else { side.size.h };
+    let count = length.min(MAX_SEGMENTS);
+    (0..count).map(move |index| {
+        let start = length * index / count;
+        let extent = length * (index + 1) / count - start;
+        let mut geo = side;
+        if across {
+            geo.loc.x += start;
+            geo.size.w = extent;
+        } else {
+            geo.loc.y += start;
+            geo.size.h = extent;
+        }
+        // The segment's centre, measured from the ring's.
+        let from_center = |loc: i32, size: i32, outer_loc: i32, outer_size: i32| {
+            f64::from(loc - outer_loc) + f64::from(size - outer_size) / 2.0
+        };
+        let center = (
+            from_center(geo.loc.x, geo.size.w, outer.loc.x, outer.size.w),
+            from_center(geo.loc.y, geo.size.h, outer.loc.y, outer.size.h),
+        );
+        let size = (f64::from(outer.size.w), f64::from(outer.size.h));
+        let [red, green, blue] = gradient.sample(center, size);
+        (geo, Color32F::new(red, green, blue, 1.0))
     })
 }
 
 #[cfg(test)]
 mod focus_ring_tests {
     use super::*;
-    use crate::windows::FocusRing;
+    use crate::windows::{FocusRing, Gradient};
+    use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::element::Element;
 
     const VIEW: View = View {
@@ -11562,13 +12211,184 @@ mod focus_ring_tests {
         scale: 2.0,
     };
 
-    fn draw(
-        ring: FocusRing,
-        active: bool,
-        urgent: bool,
-    ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    fn draw(ring: FocusRing, active: bool, urgent: bool) -> Vec<SolidColorRenderElement> {
         let rect = Rectangle::new((100, 50).into(), (300, 200).into());
-        ring_elements(rect, ring.width, ring.color(active, urgent), VIEW)
+        let look = (ring.color(active, urgent), ring.gradient(active, urgent));
+        ring_elements(RingOwner::Focus, rect, ring.width, look, 1.0, VIEW)
+    }
+
+    const RED: [f32; 3] = [1.0, 0.0, 0.0];
+    const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
+
+    /// A ring 4 wide from red to blue around a column of `size`.
+    fn red_to_blue(angle: i32, size: (i32, i32), view: View) -> Vec<SolidColorRenderElement> {
+        let rect = Rectangle::new((100, 50).into(), size.into());
+        let gradient = Gradient {
+            from: RED,
+            to: BLUE,
+            angle,
+        };
+        let look = ([0.0; 3], Some(gradient));
+        ring_elements(RingOwner::Focus, rect, 4, look, 1.0, view)
+    }
+
+    /// The colour drawn at one physical pixel; only one segment may cover it.
+    fn at(elements: &[SolidColorRenderElement], x: i32, y: i32) -> Color32F {
+        let mut covering = elements
+            .iter()
+            .filter(|element| element.geometry(1.0.into()).contains((x, y)));
+        let color = covering.next().expect("a segment here").color();
+        assert!(covering.next().is_none(), "segments overlap at {x},{y}");
+        color
+    }
+
+    #[test]
+    fn focus_ring_gradient_keys_parse_strictly() {
+        let gradient = |angle| {
+            Some(Gradient {
+                from: RED,
+                to: BLUE,
+                angle,
+            })
+        };
+        assert_eq!(Gradient::parse("#ff0000 #0000ff"), gradient(180));
+        assert_eq!(Gradient::parse("#FF0000 #0000ff 90"), gradient(90));
+        assert_eq!(Gradient::parse(" #ff0000  #0000ff -45 "), gradient(-45));
+        for malformed in [
+            "",
+            "#ff0000",
+            "#ff0000 90",
+            "red blue",
+            "#ff0000 #00f",
+            "#ff0000 #+f00+f",
+            "#ff0000#0000ff",
+            "#ff0000 #0000ff 45.5",
+            "#ff0000 #0000ff 90deg",
+            "#ff0000 #0000ff 90 1",
+        ] {
+            assert_eq!(Gradient::parse(malformed), None, "{malformed:?}");
+            let ring = FocusRing::default().with_gradients(malformed, malformed, malformed);
+            assert_eq!(ring, FocusRing::default());
+            let drawn = draw(ring, true, false);
+            assert_eq!(drawn.len(), 4);
+            let [r, g, b] = ring.active;
+            assert!(drawn
+                .iter()
+                .all(|solid| solid.color() == Color32F::new(r, g, b, 1.0)));
+        }
+    }
+
+    /// The outer ring spans x 192..808 and y 92..508.
+    #[test]
+    fn focus_ring_gradient_runs_along_its_angle() {
+        let red = |color: Color32F| color.r() > 0.95 && color.b() < 0.05;
+        let blue = |color: Color32F| color.b() > 0.95 && color.r() < 0.05;
+        let down = red_to_blue(180, (300, 200), VIEW);
+        for x in [192, 500, 807] {
+            assert!(red(at(&down, x, 92)));
+            assert!(blue(at(&down, x, 507)));
+        }
+        let middle = at(&down, 192, 300);
+        assert!((middle.r() - 0.5).abs() < 0.02 && (middle.b() - 0.5).abs() < 0.02);
+        let right = red_to_blue(90, (300, 200), VIEW);
+        for y in [92, 300, 507] {
+            assert!(red(at(&right, 192, y)));
+            assert!(blue(at(&right, 807, y)));
+        }
+        let up = red_to_blue(0, (300, 200), VIEW);
+        assert!(blue(at(&up, 500, 92)) && red(at(&up, 500, 507)));
+        // Diagonally, the ends are the corners.
+        let diagonal = red_to_blue(135, (300, 200), VIEW);
+        assert!(red(at(&diagonal, 192, 92)) && blue(at(&diagonal, 807, 507)));
+    }
+
+    /// Every ring pixel lies in one segment, and nothing lies elsewhere.
+    #[test]
+    fn focus_ring_gradient_segments_cover_each_side_exactly() {
+        // The second is too short for 64 segments a side.
+        for (size, scale) in [((301, 199), 1.25), ((30, 21), 1.0)] {
+            let view = View {
+                offset: (0, 0),
+                scale,
+            };
+            let rect = Rectangle::new((100, 50).into(), size.into());
+            let solids = ring_elements(RingOwner::Focus, rect, 4, (RED, None), 1.0, view);
+            let segments = red_to_blue(180, size, view);
+            assert_eq!(solids.len(), 4);
+            assert!(segments.len() > 4 && segments.len() <= 4 * 64);
+            let area = |elements: &[SolidColorRenderElement]| -> i32 {
+                elements
+                    .iter()
+                    .map(|element| element.geometry(1.0.into()).size)
+                    .map(|size| size.w * size.h)
+                    .sum()
+            };
+            assert_eq!(area(&segments), area(&solids));
+            for solid in &solids {
+                let side = solid.geometry(1.0.into());
+                for x in side.loc.x..side.loc.x + side.size.w {
+                    for y in side.loc.y..side.loc.y + side.size.h {
+                        at(&segments, x, y);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A segment can keep its place while its colour changes, so a new
+    /// gradient or logical size needs a new commit; a redraw, a move or
+    /// another output's scale must not damage the ring.
+    #[test]
+    fn focus_ring_gradient_damages_only_what_changes() {
+        let commit = |elements: Vec<SolidColorRenderElement>| {
+            let commit = elements[0].current_commit();
+            assert!(elements.iter().all(|e| e.current_commit() == commit));
+            commit
+        };
+        let size = (300, 200);
+        let first = red_to_blue(180, size, VIEW);
+        let still = red_to_blue(180, size, VIEW);
+        assert!(first.iter().zip(&still).all(|(a, b)| a.id() == b.id()));
+        let ids: std::collections::HashSet<_> = first.iter().map(|e| e.id().clone()).collect();
+        assert_eq!(ids.len(), first.len(), "each segment has its own id");
+        let drawn = commit(first);
+        assert_eq!(commit(still), drawn);
+        let elsewhere = View {
+            offset: (40, 0),
+            scale: 1.5,
+        };
+        assert_eq!(commit(red_to_blue(180, size, elsewhere)), drawn);
+        let turned = commit(red_to_blue(90, size, VIEW));
+        assert_ne!(turned, drawn);
+        let resized = commit(red_to_blue(90, (300, 201), VIEW));
+        assert_ne!(resized, turned);
+        // Without a gradient a resize needs no commit: the solids move.
+        let plain = |size: (i32, i32)| {
+            let rect = Rectangle::new((100, 50).into(), size.into());
+            let look = ([0.0; 3], None);
+            commit(ring_elements(RingOwner::Focus, rect, 4, look, 1.0, VIEW))
+        };
+        let solid = plain(size);
+        assert_ne!(solid, resized);
+        assert_eq!(plain((300, 201)), solid);
+    }
+
+    #[test]
+    fn focus_ring_gradient_follows_the_ring_state() {
+        let ring = FocusRing::from_keys(4, "", "", "").with_gradients(
+            "#ff0000 #ff0000",
+            "#00ff00 #00ff00",
+            "#0000ff #0000ff",
+        );
+        let color = |ring, active, urgent| at(&draw(ring, active, urgent), 192, 92);
+        assert_eq!(color(ring, true, false), Color32F::new(1.0, 0.0, 0.0, 1.0));
+        assert_eq!(color(ring, false, false), Color32F::new(0.0, 1.0, 0.0, 1.0));
+        assert_eq!(color(ring, true, true), Color32F::new(0.0, 0.0, 1.0, 1.0));
+        assert_eq!(color(ring, false, true), Color32F::new(0.0, 0.0, 1.0, 1.0));
+        // A state without a gradient keeps its colour.
+        let only_active = FocusRing::default().with_gradients("#ff0000 #0000ff", "", "");
+        assert_eq!(draw(only_active, false, false).len(), 4);
+        assert!(draw(only_active, true, false).len() > 4);
     }
 
     #[test]
@@ -11631,6 +12451,66 @@ mod focus_ring_tests {
         );
         assert_eq!(FocusRing::from_keys(4, "blue", "", "#12"), default);
         assert_eq!(FocusRing::from_keys(-3, "", "", "").width, 0);
+    }
+
+    /// Two windows' borders, and a focus ring, in one frame.
+    #[test]
+    fn strip_borders_have_their_own_ids_and_stay_quiet_at_rest() {
+        let border = FocusRing::border_default().with_keys(8, "#ff0000", "#0000ff", "");
+        let rings = |focused: u64, alpha: f32| {
+            let mut drawn = Vec::new();
+            for id in [1, 2] {
+                let rect = Rectangle::new((400 * id as i32, 50).into(), (300, 200).into());
+                let look = (border.color(id == focused, false), None);
+                let owner = RingOwner::Border(id);
+                drawn.push(ring_elements(owner, rect, border.width, look, alpha, VIEW));
+            }
+            let rect = Rectangle::new((392, 42).into(), (316, 216).into());
+            let look = (RED, None);
+            drawn.push(ring_elements(RingOwner::Focus, rect, 4, look, 1.0, VIEW));
+            drawn
+        };
+        let commits = |drawn: &[Vec<SolidColorRenderElement>]| -> Vec<_> {
+            drawn.iter().map(|ring| ring[0].current_commit()).collect()
+        };
+        let first = rings(1, 1.0);
+        let still = rings(1, 1.0);
+        let ids: std::collections::HashSet<_> =
+            first.iter().flatten().map(|e| e.id().clone()).collect();
+        assert_eq!(ids.len(), 12, "every solid has its own id");
+        for (a, b) in first.iter().flatten().zip(still.iter().flatten()) {
+            assert_eq!(a.id(), b.id());
+            assert_eq!(a.current_commit(), b.current_commit());
+        }
+        // Focus moving recolours both borders and leaves the ring alone.
+        let moved = rings(2, 1.0);
+        let (before, after) = (commits(&still), commits(&moved));
+        assert_ne!(before[0], after[0]);
+        assert_ne!(before[1], after[1]);
+        assert_eq!(before[2], after[2]);
+        // A workspace crossfade fades them, premultiplied.
+        let faded = rings(2, 0.5);
+        assert_eq!(faded[1][0].color(), Color32F::new(0.5, 0.0, 0.0, 0.5));
+        assert_ne!(commits(&faded)[1], after[1]);
+        // A window that is gone leaves nothing behind.
+        forget_borders(|id| id == 2);
+        let kept = RINGS.with_borrow(|rings| {
+            [RingOwner::Focus, RingOwner::Border(1), RingOwner::Border(2)]
+                .map(|owner| rings.contains_key(&owner))
+        });
+        assert_eq!(kept, [true, false, true]);
+    }
+
+    #[test]
+    fn strip_border_keys_fall_back_to_niris_defaults() {
+        let default = FocusRing::border_default();
+        assert_eq!(default.width, 0, "niri's border is off by default");
+        assert_eq!(
+            default.with_keys(0, "#ffc87f", "#505050", "#9b0000"),
+            default
+        );
+        assert_eq!(default.with_keys(0, "orange", "", "#12"), default);
+        assert_eq!(default.with_keys(5000, "", "", "").width, 1024);
     }
 }
 
@@ -11771,6 +12651,10 @@ fn scene_elements(
         // layers (and their popovers) go on top.
         let mut elements = Vec::new();
         for (surface, (x, y), _) in crate::layer::layer_layout(state) {
+            // Only over its window, not the window's preview.
+            if state.close_dialog_window(&surface).is_some() {
+                continue;
+            }
             elements.extend(surface_tree_bottom_to_top(
                 renderer,
                 &surface,
@@ -11810,11 +12694,11 @@ fn scene_elements(
                 elements: &mut Vec<PreviewElement>,
                 surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
                 at: Point<i32, Logical>,
-                sx: f64,
+                scale: (f64, f64),
                 alpha: f32,
                 clip: Option<Rectangle<i32, smithay::utils::Physical>>| {
         let origin = view.physical(f64::from(at.x), f64::from(at.y));
-        let placement = crate::scaled_surface::Placement::about(origin, (sx, 1.0), view.scale);
+        let placement = crate::scaled_surface::Placement::about(origin, scale, view.scale);
         elements.extend(
             surface_tree_bottom_to_top(renderer, surface, origin, view.scale, alpha)
                 .into_iter()
@@ -11823,6 +12707,30 @@ fn scene_elements(
                 }),
         );
     };
+    // A hung window's close dialog, right above the window as a child of
+    // its actor is in GNOME (closeDialog.js).
+    let close_dialog =
+        |renderer: &mut GlesRenderer,
+         elements: &mut Vec<PreviewElement>,
+         id: u64,
+         clip: Option<Rectangle<i32, smithay::utils::Physical>>| {
+            let Some(dialog) = manager.close_dialog_drawn(state, id) else {
+                return;
+            };
+            let at = dialog.placement;
+            let placement = lifecycle_placement(view, at.origin, at.scale);
+            elements.extend(
+                surface_tree_bottom_to_top(
+                    renderer,
+                    &dialog.surface,
+                    placement.anchor,
+                    view.scale,
+                    dialog.alpha,
+                )
+                .into_iter()
+                .map(|e| crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip)),
+            );
+        };
     // Size-change snapshots with the bottom-to-top index they sit at.
     let mut snapshots = Vec::new();
     for (id, window, geometry) in manager.render_entries() {
@@ -11954,6 +12862,7 @@ fn scene_elements(
                         |element| (elements.len(), element, manager.modal_dim().multiplier(id)),
                     ),
                 );
+                close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
@@ -11984,6 +12893,7 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
+                close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
@@ -12004,25 +12914,29 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
+                close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
-            let origin = crate::popup::surface_origin(&surface, geometry.loc);
+            // A window springing to its place in the mosaic is scaled with
+            // its shadow, its frame's corner where the spring has it.
+            let placement = manager.surface_placement(id, &surface, geometry);
             let committed_width = window.geometry().size.w;
-            let sx = if manager.session_mode() == crate::windows::SessionMode::Scroll
+            let scale = if manager.session_mode() == crate::windows::SessionMode::Scroll
                 && committed_width > 0
             {
-                f64::from(geometry.size.w) / f64::from(committed_width)
+                (f64::from(geometry.size.w) / f64::from(committed_width), 1.0)
             } else {
-                // An unmapped tree has no committed bounds to scale yet.
-                1.0
+                placement.scale
             };
+            let at = placement.origin.to_i32_round();
             // Below 1 only while a fade-only workspace switch crossfades.
             let alpha = manager.render_alpha(&window);
-            tree(renderer, &mut elements, &surface, origin, sx, alpha, clip);
-            // Popups (#88) right above their window, or above the
-            // miniatures while there is a stash (`stack_layers`).
-            for popup in crate::popup::placed_popups(&surface, origin, true) {
+            tree(renderer, &mut elements, &surface, at, scale, alpha, clip);
+            close_dialog(renderer, &mut elements, id, clip);
+            // Popups (#88) right above their window at their anchors, or
+            // above the miniatures while there is a stash (`stack_layers`).
+            for popup in manager.window_popups(id, &surface, geometry) {
                 tree(
                     renderer,
                     if has_stash {
@@ -12032,7 +12946,7 @@ fn scene_elements(
                     },
                     &popup.surface,
                     popup.origin,
-                    1.0,
+                    (1.0, 1.0),
                     alpha,
                     clip,
                 );
@@ -12059,6 +12973,13 @@ fn scene_elements(
                 .map(|e| (elements.len(), e, 1.0)),
         );
     }
+    // The strip's edge preview, over the windows and under the shell.
+    // Its window counts as off screen, so these elements have no owner.
+    if let Some(preview) = manager.edge_preview(state) {
+        let front = previews_to_elements(renderer, mipmaps, manager, view, &[preview]);
+        elements.extend(front.into_iter().rev());
+        owners.resize(elements.len(), None);
+    }
     // Unmanaged X11 windows (menus, tooltips) sit above every window and
     // the shell's Top layer (the top bar), below its Overlay layer, where
     // GNOME Shell stacks Mutter's top window group (windows/unmanaged.rs).
@@ -12070,7 +12991,15 @@ fn scene_elements(
         #[cfg(feature = "xwayland")]
         if layer == smithay::wayland::shell::wlr_layer::Layer::Overlay {
             for (surface, rect) in unmanaged.drain(..) {
-                tree(renderer, &mut elements, &surface, rect.loc, 1.0, 1.0, None);
+                tree(
+                    renderer,
+                    &mut elements,
+                    &surface,
+                    rect.loc,
+                    (1.0, 1.0),
+                    1.0,
+                    None,
+                );
             }
         }
         #[cfg(not(feature = "xwayland"))]
@@ -12080,12 +13009,16 @@ fn scene_elements(
         if state.is_switcher_icons(&surface) {
             continue;
         }
+        // Drawn with its window.
+        if state.close_dialog_window(&surface).is_some() {
+            continue;
+        }
         tree(
             renderer,
             &mut elements,
             &surface,
             (x, y).into(),
-            1.0,
+            (1.0, 1.0),
             1.0,
             None,
         );
@@ -12095,7 +13028,7 @@ fn scene_elements(
                 &mut elements,
                 &popup.surface,
                 popup.origin,
-                1.0,
+                (1.0, 1.0),
                 1.0,
                 None,
             );
@@ -12111,7 +13044,15 @@ fn scene_elements(
     }
     #[cfg(feature = "xwayland")]
     for (surface, rect) in unmanaged {
-        tree(renderer, &mut elements, &surface, rect.loc, 1.0, 1.0, None);
+        tree(
+            renderer,
+            &mut elements,
+            &surface,
+            rect.loc,
+            (1.0, 1.0),
+            1.0,
+            None,
+        );
     }
     // `elements` accumulates bottom-to-top (windows, then
     // background-to-overlay layers); Smithay 0.7 draws the first
@@ -12709,15 +13650,7 @@ fn draw_slots(
                     .iter()
                     .flat_map(|rect| visible.iter().filter_map(|v| v.intersection(*rect)))
                     .collect();
-                crate::background_blur::draw_behind(
-                    frame,
-                    &under,
-                    blur.radius,
-                    blur.alpha,
-                    blur.brightness,
-                    &blur.effects,
-                    output,
-                )?;
+                crate::background_blur::draw_behind(frame, blur, &under, output)?;
             }
         }
         let visible = std::slice::from_ref(visible);

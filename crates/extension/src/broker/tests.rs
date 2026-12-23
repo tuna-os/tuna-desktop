@@ -15,8 +15,13 @@ fn manifest(caps: &[Capability]) -> Manifest {
     } else {
         ""
     };
+    let prefix = if caps.iter().any(|c| c.contains("add-search-provider")) {
+        "search-prefix = \"ts \"\n"
+    } else {
+        ""
+    };
     let text = format!(
-        "id = \"org.example.Test\"\nname = \"Test\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [{}]\n{rules}",
+        "id = \"org.example.Test\"\nname = \"Test\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [{}]\n{prefix}{rules}",
         caps.join(", ")
     );
     Manifest::parse(&text, Path::new("/x/org.example.Test.toml"), true).unwrap()
@@ -52,6 +57,7 @@ fn indicator(key: &str) -> Request {
         label: String::new(),
         tooltip: String::new(),
         area: Default::default(),
+        tone: Default::default(),
     }
 }
 
@@ -64,6 +70,7 @@ fn toggle(key: &str) -> Request {
         active: false,
         menu_title: String::new(),
         items: vec![MenuItem::action("a", "A")],
+        tone: Default::default(),
     }
 }
 
@@ -85,6 +92,7 @@ fn each_request_succeeds_only_with_its_capability() {
                 tooltip: String::new(),
                 items: vec![],
                 placement: None,
+                tone: Default::default(),
             },
             Capability::AddPanelMenu,
         ),
@@ -292,6 +300,7 @@ fn icons_must_be_theme_names_not_paths() {
             label: String::new(),
             tooltip: String::new(),
             area: Default::default(),
+            tone: Default::default(),
         };
         assert!(is_denied(&s.handle_frame(&frame(&r), now)), "{icon}");
     }
@@ -312,6 +321,7 @@ fn text_is_bounded_and_free_of_controls() {
             label,
             tooltip: String::new(),
             area: Default::default(),
+            tone: Default::default(),
         };
         assert!(is_denied(&s.handle_frame(&frame(&r), now)));
     }
@@ -347,6 +357,7 @@ fn menu_bounds_and_duplicate_ids() {
         items: (0..=MAX_MENU_ITEMS)
             .map(|i| MenuItem::action(&format!("i{i}"), "x"))
             .collect(),
+        tone: Default::default(),
     };
     assert!(is_denied(&s.handle_frame(&frame(&too_many), now)));
     let dup = Request::SetToggle {
@@ -357,6 +368,7 @@ fn menu_bounds_and_duplicate_ids() {
         active: false,
         menu_title: String::new(),
         items: vec![MenuItem::action("a", "A"), MenuItem::action("a", "B")],
+        tone: Default::default(),
     };
     assert!(is_denied(&s.handle_frame(&frame(&dup), now)));
 }
@@ -539,6 +551,7 @@ fn events_only_name_what_the_extension_drew() {
             MenuItem::action("go", "Go"),
             MenuItem::action("off", "Off").insensitive(),
         ],
+        tone: Default::default(),
     };
     s.handle_frame(&frame(&r), now).unwrap();
     assert!(s.menu_item("t", "go", None).is_some());
@@ -573,6 +586,7 @@ fn menu_details_are_bounded_like_labels() {
         active: false,
         menu_title: String::new(),
         items: vec![MenuItem::action("d", "Phone").with_detail(detail, icon)],
+        tone: Default::default(),
     };
     assert!(matches!(
         s.handle_frame(
@@ -598,6 +612,7 @@ fn a_panel_menu_keeps_its_placement_and_a_resend_moves_it() {
         tooltip: String::new(),
         items: vec![MenuItem::action("a", "A")],
         placement,
+        tone: Default::default(),
     };
     let first = Some(PanelPlacement {
         panel_box: PanelBox::Left,
@@ -752,5 +767,345 @@ fn one_decoration_per_anchor_within_a_session() {
     assert_eq!(
         s.handle_frame(&frame(&second), now),
         Ok(Outcome::Upsert("b".into()))
+    );
+}
+
+/// A menu's rows as JSON, as an extension in any language sends them.
+fn menu_json(rows: &str) -> Vec<u8> {
+    format!(r#"{{"type":"set-panel-menu","key":"m","icon":"a-symbolic","items":{rows}}}"#)
+        .into_bytes()
+}
+
+#[test]
+fn subtitles_switches_and_progress_are_drawn_and_only_the_switch_reports() {
+    let (mut s, now) = session(&[Capability::AddPanelMenu]);
+    let rows = r#"[
+        {"id":"sw","label":"Share","subtitle":"3 devices","kind":"switch","checked":true},
+        {"id":"half","label":"Copying","kind":"progress","fraction":0.5},
+        {"id":"busy","label":"Waiting","kind":"progress"}]"#;
+    assert_eq!(
+        s.handle_frame(&menu_json(rows), now),
+        Ok(Outcome::Upsert("m".into()))
+    );
+    let json = serde_json::to_value(s.contribution("m").unwrap()).unwrap();
+    let items = &json["PanelMenu"]["items"];
+    assert_eq!(items[0]["kind"], "switch");
+    assert_eq!(items[0]["subtitle"], "3 devices");
+    assert_eq!(items[1]["kind"], "progress");
+    assert_eq!(items[1]["fraction"], 0.5);
+    assert!(items[2].get("fraction").is_none(), "indeterminate");
+    assert_eq!(
+        s.menu_item("m", "sw", None),
+        Some(Event::MenuItem {
+            key: "m".into(),
+            item: "sw".into(),
+            value: None,
+        })
+    );
+    assert_eq!(s.menu_item("m", "half", None), None);
+    assert_eq!(s.menu_item("m", "busy", None), None);
+}
+
+#[test]
+fn subtitle_and_fraction_bounds_refuse_the_menu_and_keep_the_extension() {
+    let (mut s, now) = session(&[Capability::AddPanelMenu]);
+    let long = "x".repeat(MAX_TEXT + 1);
+    for bad in [
+        format!(r#"[{{"id":"a","label":"A","subtitle":"{long}"}}]"#),
+        r#"[{"id":"a","label":"A","subtitle":"two\nlines"}]"#.to_owned(),
+        r#"[{"id":"p","kind":"progress","fraction":1.01}]"#.to_owned(),
+        r#"[{"id":"p","kind":"progress","fraction":-0.01}]"#.to_owned(),
+        r#"[{"id":"","kind":"progress","fraction":0.5}]"#.to_owned(),
+    ] {
+        assert!(is_denied(&s.handle_frame(&menu_json(&bad), now)), "{bad}");
+    }
+    let edge = "x".repeat(MAX_TEXT);
+    let good = format!(
+        r#"[{{"id":"a","label":"A","subtitle":"{edge}"}},
+            {{"id":"p","kind":"progress","fraction":0}},
+            {{"id":"q","kind":"progress","fraction":1}}]"#
+    );
+    assert_eq!(
+        s.handle_frame(&menu_json(&good), now),
+        Ok(Outcome::Upsert("m".into()))
+    );
+}
+
+#[test]
+fn a_row_kind_from_a_newer_api_is_an_action_row() {
+    let (mut s, now) = session(&[Capability::AddPanelMenu]);
+    let rows = r#"[{"id":"new","label":"Colour","kind":"colour-wheel","hue":3}]"#;
+    assert_eq!(
+        s.handle_frame(&menu_json(rows), now),
+        Ok(Outcome::Upsert("m".into()))
+    );
+    let row = s.row("m", "new").expect("the row reports");
+    assert_eq!(
+        (row.label.as_str(), row.kind),
+        ("Colour", MenuItemKind::Action)
+    );
+}
+
+#[test]
+fn welcome_names_every_feature() {
+    let now = Instant::now();
+    let mut s = Session::new(&manifest(&[]), &BTreeSet::new(), now);
+    let Ok(Outcome::Welcome(event)) = s.handle_frame(&hello(), now) else {
+        panic!("no welcome");
+    };
+    let json = serde_json::to_value(&event).unwrap();
+    assert_eq!(json["features"], serde_json::json!(FEATURES));
+    for feature in [
+        "notification-actions",
+        "menu-item-kinds",
+        "system-status",
+        "search-provider",
+        "tone",
+    ] {
+        assert!(FEATURES.contains(&feature), "{feature}");
+    }
+}
+
+#[test]
+fn a_contributions_tone_reaches_the_shell_and_updates_in_place() {
+    let (mut s, now) = session(&[Capability::AddIndicator, Capability::AddQuickSettingsToggle]);
+    for request in [indicator("i"), toggle("t")] {
+        for tone in [IconTone::Warning, IconTone::Error, IconTone::Normal] {
+            let sent = request.clone().with_tone(tone);
+            let Ok(Outcome::Upsert(key)) = s.handle_frame(&frame(&sent), now) else {
+                panic!("{tone:?} refused");
+            };
+            match s.contribution(&key) {
+                Some(
+                    Contribution::Indicator { tone: drawn, .. }
+                    | Contribution::Toggle { tone: drawn, .. },
+                ) => assert_eq!(*drawn, tone),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    assert_eq!(s.contributions().len(), 2);
+}
+
+// --- System status --------------------------------------------------------
+
+const STATUS_CAP: &str = "read-system-status";
+
+/// A welcomed session whose manifest declares `declared`, with `revoked`
+/// taken back.
+fn status_session(declared: &[&str], revoked: &[&str]) -> (Session, Instant) {
+    let caps: Vec<String> = declared.iter().map(|c| format!("\"{c}\"")).collect();
+    let text = format!(
+        "id = \"org.example.Test\"\nname = \"Test\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [{}]\n",
+        caps.join(", ")
+    );
+    let manifest = Manifest::parse(&text, Path::new("/x/org.example.Test.toml"), true)
+        .expect("the manifest is valid");
+    let revoked = revoked.iter().map(|c| c.parse().unwrap()).collect();
+    let now = Instant::now();
+    let mut s = Session::new(&manifest, &revoked, now);
+    s.handle_frame(&hello(), now).unwrap();
+    (s, now)
+}
+
+fn topic_request(kind: &str, topic: &str) -> Vec<u8> {
+    frame(&serde_json::json!({"type": kind, "topic": topic}))
+}
+
+#[test]
+fn subscribing_needs_read_system_status() {
+    for kind in ["subscribe", "unsubscribe"] {
+        let (mut s, now) = status_session(&[STATUS_CAP], &[STATUS_CAP]);
+        assert_eq!(
+            s.handle_frame(&topic_request(kind, "restart-pending"), now),
+            Ok(deny(kind, "`read-system-status` was revoked"))
+        );
+        // Never declared: a protocol violation, as for any capability.
+        let (mut s, now) = status_session(&["add-indicator"], &[]);
+        let fault = s
+            .handle_frame(&topic_request(kind, "restart-pending"), now)
+            .expect_err("an undeclared capability closes the connection");
+        assert_eq!(
+            fault.to_string(),
+            "used `read-system-status`, which its manifest does not declare"
+        );
+    }
+}
+
+#[test]
+fn unknown_topics_are_denied_so_extensions_can_probe() {
+    let (mut s, now) = status_session(&[STATUS_CAP], &[]);
+    for topic in ["", "battery", "Uptime", "restart-pending "] {
+        for kind in ["subscribe", "unsubscribe"] {
+            assert_eq!(
+                s.handle_frame(&topic_request(kind, topic), now),
+                Ok(deny(kind, "unknown topic")),
+                "{kind} {topic:?}"
+            );
+        }
+    }
+    let known = s.handle_frame(&topic_request("subscribe", "uptime"), now);
+    assert!(!is_denied(&known), "{known:?}");
+}
+
+#[test]
+fn a_subscription_reports_until_it_ends_or_is_revoked() {
+    let readings = Readings {
+        restart: None,
+        uptime: Some(crate::system_status::Uptime { seconds: 7 }),
+    };
+    let status = Event::Status {
+        topic: "uptime".into(),
+        value: serde_json::json!({"seconds": 7}),
+    };
+    let (mut s, now) = status_session(&[STATUS_CAP], &[]);
+    assert!(s.status_due(&readings, now).is_empty(), "not subscribed");
+    let subscribe = topic_request("subscribe", "uptime");
+    assert_eq!(s.handle_frame(&subscribe, now), Ok(Outcome::Subscribed));
+    assert_eq!(s.topics().collect::<Vec<_>>(), [Topic::Uptime]);
+    assert_eq!(s.status_due(&readings, now), [status]);
+    assert!(s.status_due(&readings, now).is_empty(), "sent once");
+    assert_eq!(
+        s.handle_frame(&topic_request("unsubscribe", "uptime"), now),
+        Ok(Outcome::Nothing)
+    );
+    assert_eq!(s.topics().count(), 0);
+    s.handle_frame(&subscribe, now).unwrap();
+    s.revoke(Capability::ReadSystemStatus);
+    assert!(s.status_due(&readings, now).is_empty(), "revoked");
+    assert!(is_denied(&s.handle_frame(&subscribe, now)));
+}
+
+// --- Search ---------------------------------------------------------------
+
+fn row(id: &str) -> SearchResult {
+    SearchResult {
+        id: id.into(),
+        label: "Open files".into(),
+        subtitle: "laptop".into(),
+        icon: "folder-remote-symbolic".into(),
+    }
+}
+
+fn answer(serial: u64, results: Vec<SearchResult>) -> Vec<u8> {
+    frame(&Request::SearchResults { serial, results })
+}
+
+#[test]
+fn search_terms_are_sent_only_after_the_declared_prefix() {
+    let (mut s, _) = session(&[Capability::AddSearchProvider]);
+    // Everything typed on the way to the prefix, beside it, or elsewhere.
+    for query in [
+        "",
+        "t",
+        "ts",
+        "ts ",
+        "ts   ",
+        "tsk",
+        "tslap",
+        " ts lap",
+        "my ts lap",
+        "password",
+        "é",
+        "tsé",
+        "ts\u{a0}lap",
+    ] {
+        assert_eq!(s.search(query), None, "{query:?}");
+    }
+    let search = |serial, terms: &[&str]| {
+        Some(Event::Search {
+            serial,
+            terms: terms.iter().map(|t| t.to_string()).collect(),
+        })
+    };
+    // Only the words after it, and never the prefix.
+    assert_eq!(s.search("ts l"), search(1, &["l"]));
+    assert_eq!(s.search("TS  Lap  Top "), search(2, &["lap", "top"]));
+    let long = format!("ts {}", "x".repeat(MAX_TEXT));
+    assert_eq!(s.search(&long), None, "a paste is not a search");
+}
+
+#[test]
+fn search_needs_the_grant_and_hello() {
+    let manifest = manifest(&[Capability::AddSearchProvider]);
+    let now = Instant::now();
+    let mut s = Session::new(&manifest, &BTreeSet::new(), now);
+    assert_eq!(s.search("ts lap"), None, "before hello");
+    let revoked = BTreeSet::from([Capability::AddSearchProvider]);
+    let mut s = Session::new(&manifest, &revoked, now);
+    s.handle_frame(&hello(), now).unwrap();
+    assert_eq!(s.search("ts lap"), None, "revoked");
+    assert_eq!(
+        s.handle_frame(&answer(1, vec![row("a")]), now),
+        Ok(deny("search-results", "`add-search-provider` was revoked"))
+    );
+    let (mut s, now) = session(&[Capability::AddIndicator]);
+    assert_eq!(s.search("ts lap"), None, "not declared");
+    assert_eq!(
+        s.handle_frame(&answer(1, vec![]), now),
+        Err(Fault::Undeclared(Capability::AddSearchProvider))
+    );
+}
+
+#[test]
+fn only_the_first_answer_to_the_newest_search_is_shown_and_activated() {
+    let (mut s, now) = session(&[Capability::AddSearchProvider]);
+    let first = answer(1, vec![row("a")]);
+    assert_eq!(s.handle_frame(&first, now), Ok(Outcome::Nothing), "unasked");
+    s.search("ts l").unwrap();
+    s.search("ts la").unwrap();
+    assert_eq!(s.handle_frame(&first, now), Ok(Outcome::Nothing), "stale");
+    assert_eq!(s.activate_result("a"), None);
+    assert_eq!(
+        s.handle_frame(&answer(2, vec![row("b")]), now),
+        Ok(Outcome::SearchResults(vec![row("b")]))
+    );
+    // A row never changes under the pointer.
+    assert_eq!(
+        s.handle_frame(&answer(2, vec![row("c")]), now),
+        Ok(Outcome::Nothing)
+    );
+    assert_eq!(
+        s.activate_result("b"),
+        Some(Event::ActivateResult { id: "b".into() })
+    );
+    assert_eq!(s.activate_result("c"), None, "never shown");
+    // The search ends when the text changes, and when the grant goes.
+    assert_eq!(s.search("ts"), None);
+    assert_eq!(s.activate_result("b"), None);
+    s.search("ts lap").unwrap();
+    s.handle_frame(&answer(3, vec![row("b")]), now).unwrap();
+    s.revoke(Capability::AddSearchProvider);
+    assert_eq!(s.activate_result("b"), None);
+    assert_eq!(s.search("ts lap"), None);
+}
+
+#[test]
+fn search_results_are_bounded_and_checked() {
+    let (mut s, now) = session(&[Capability::AddSearchProvider]);
+    s.search("ts lap").unwrap();
+    let rows = |n: usize| (0..n).map(|i| row(&i.to_string())).collect::<Vec<_>>();
+    let edit = |change: fn(&mut SearchResult)| {
+        let mut r = row("a");
+        change(&mut r);
+        vec![r]
+    };
+    for bad in [
+        rows(MAX_SEARCH_RESULTS + 1),
+        vec![row("a"), row("a")],
+        edit(|r| r.id.clear()),
+        edit(|r| r.label = " ".into()),
+        edit(|r| r.label = "x".repeat(MAX_TEXT + 1)),
+        edit(|r| r.subtitle = "two\nlines".into()),
+        edit(|r| r.icon = "/etc/passwd".into()),
+    ] {
+        let outcome = s.handle_frame(&answer(1, bad.clone()), now);
+        assert!(is_denied(&outcome), "{bad:?}: {outcome:?}");
+    }
+    // A refused answer can still be corrected.
+    let full = rows(MAX_SEARCH_RESULTS);
+    assert_eq!(
+        s.handle_frame(&answer(1, full.clone()), now),
+        Ok(Outcome::SearchResults(full))
     );
 }

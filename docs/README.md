@@ -17,7 +17,7 @@ and plans under `.spektacular/` are historical records, not current state
 | Looking for | Read |
 |---|---|
 | How close v1 is, with evidence per item | [v1.md](v1.md), its status section |
-| Which GNOME 51 capabilities pass, and which test proves each | [parity-ledger.md](parity-ledger.md) |
+| Which GNOME 51 capabilities pass, and which test proves each | [parity/](parity/), one file per capability |
 | GNOME 52's colour-management move and Tuna's upstream gate | [gnome-52-colour-management-spike.md](gnome-52-colour-management-spike.md) |
 | What is planned and in what order | [roadmap.md](roadmap.md) and the GitHub roadmap project |
 | Installing or test-driving a build | [install.md](install.md) |
@@ -103,7 +103,7 @@ and plans under `.spektacular/` are historical records, not current state
 - [portal-service-integration.md](portal-service-integration.md) — adding or
   changing a D-Bus interface or portal backend.
 - [notifications.md](notifications.md) — the body markup, sizes and counts
-  a notification may use.
+  a notification may use, and how it names its conversation.
 - [extensions.md](extensions.md) — the current Rhai script host and the
   planned extension architecture.
 - [extension-ports.md](extension-ports.md) — where each of Dakota's GNOME
@@ -119,6 +119,9 @@ and plans under `.spektacular/` are historical records, not current state
   (niri, cosmic-comp, Mutter, GNOME Shell); never copy their source.
 - [research/README.md](research/README.md) — evidence rules for research
   notes and upstream reports.
+- [upstream-reports/bazaar-launcher-entry.md](upstream-reports/bazaar-launcher-entry.md)
+  — why install progress on Bazaar's dock icon is left to Bazaar (#1712),
+  with the issue and merge request drafts to file there. Not filed yet.
 - [visual-capture-refresh.md](visual-capture-refresh.md) — how README and
   walkthrough media are produced and refreshed.
 - [visual-capture-matrix.md](visual-capture-matrix.md) — which frame
@@ -131,8 +134,9 @@ and plans under `.spektacular/` are historical records, not current state
 
 ## Parity and v1 qualification
 
-- [parity-ledger.md](parity-ledger.md) — one row per GNOME 51 capability
-  with status and the tests that prove it; CI checks it.
+- [parity-ledger.md](parity-ledger.md) — the ledger's rules and format. Each GNOME 51
+  capability is a file in [parity/](parity/) with its status and the tests
+  that prove it; CI checks them.
 - [gnome-parity.md](gnome-parity.md) — pixel measurements against GNOME 51,
   element by element.
 - [settings-map.md](settings-map.md) — how GNOME 51 GSettings schemas map
@@ -307,9 +311,22 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0015](adr/0015-off-main-loop-hardware-cursor.md) — hardware cursor off
   the compositor's main loop. Accepted.
 - [0016](adr/0016-scroll-mode-vertical-workspaces.md) — scroll mode stacks
-  workspaces vertically, as niri does. Proposed.
+  workspaces vertically, as niri does. Its Page_Down/Up binds are accepted
+  and implemented (#2003); the rest is proposed.
 - [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
+- [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace
+  GTK4 and libadwaita in the shell. Proposed.
+- [0019](adr/0019-scroll-mode-output-model.md) — scroll mode keeps a
+  strip per output on one shared workspace list. Proposed.
+- [0020](adr/0020-cloud-drive-service.md) — cloud drive D-Bus contract, with
+  the sync engine behind a trait. Accepted for the contract, mock,
+  record store and new local files slices.
+- [0021](adr/0021-dynamic-screencast-target.md) — switching what a running
+  screencast shows needs its own consent. Declined for now.
+- [0022](adr/0022-attended-remote-assistance.md) — attended remote help over
+  p2panda: attended only, no default relay, and consent stays with the
+  portal. Accepted for the invitation slice.
 
 Design proposals, not yet decisions:
 
@@ -348,9 +365,9 @@ Design proposals, not yet decisions:
   surfaces, enrolment, compliance reporting and candidate servers.
   Research.
 - [design/remote-assist.md](design/remote-assist.md) — Quick Assist-style
-  attended help over p2panda: invitations, verified identity, consent on
-  the existing portal path, and the relay and unattended-access decisions
-  it leaves open (#1825). Proposed.
+  attended help over p2panda: invitations, verified identity and consent on
+  the existing portal path (#1825). Only the invitation library exists;
+  [ADR 0022](adr/0022-attended-remote-assistance.md) has the decisions.
 - [design/extensions-marketplace.md](design/extensions-marketplace.md) —
   finding, installing and updating Tuna extensions from a signed
   catalogue: verification, permission prompts, revocation and the

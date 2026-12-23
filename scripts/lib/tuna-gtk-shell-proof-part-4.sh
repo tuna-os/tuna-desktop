@@ -1193,6 +1193,8 @@ lockpow_log_lines=$(wc -l <"$POWER_LOG")
 lockpow_dump default || fail G-LOCK-POWER-MENU "accessibility dump failed"
 hidden "$ARTIFACTS/a11y-lock-power-default.json" "Power" ||
     fail G-LOCK-POWER-MENU "the Power toggle showed with restart-enabled at its default"
+# The schema setup overlays GNOME 51's restart-enabled onto older hosts,
+# so this gate runs everywhere instead of skipping where the key is absent.
 tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled true
 end_dump_until lock-power-on 'any(.[]; .showing and .name == "Power")' 10 ||
     fail G-LOCK-POWER-MENU "restart-enabled true did not show Power on the lock screen"

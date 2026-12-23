@@ -261,7 +261,8 @@ it can affect:
 - `select-lanes` and `check` always run in `ci` (GitHub-hosted
   `ubuntu-24.04`); a **draft** pull request runs nothing else (marking it ready for review starts the proof
   lanes).
-- Every proof lane starts beside `check` instead of after it: hosted
+- Every proof lane except the VM jobs starts beside `check` instead of
+  after it: hosted
   minutes are free for this public repository, and with 180 hosted runners
   the 10-15 minutes `check` takes (run 42332450103: `cargo test` 194 s,
   `maintained-media-tests` 69 s, apt 52 s) were pure delay on every proof
@@ -276,6 +277,17 @@ it can affect:
   `scroll-proof-shots`) and runs even when an earlier proof failed.
   `grid-cancel-comparison` runs the grid-cancel comparison after `check`
   and uploads the artifact of that name.
+- Jobs install Ubuntu packages with `scripts/ci-apt-get`. When a mirror is
+  slow, it stops the download and continues from the other Ubuntu archive. On
+  2026-12-23 a slow mirror held 37 steps for 5 to 44 minutes. Jobs that check
+  out the PR's head commit fall back to `apt-get` when an older branch has no
+  such script.
+- `marlin-vm` and the native Core consumer (`core-apps-image` and its legs)
+  start only after `check`, `check-scripts` and `check-lint` pass, so a commit
+  that fails them spends no VM runner
+  ([#2055](https://github.com/tuna-os/tuna-desktop/issues/2055)). The packages
+  they install still build beside `check`. On other events they wait for those
+  jobs but run whatever the result.
 - `scripts/ci-select-lanes` picks the lanes: docs, other non-runtime files and
   the tooling of other workflows (its `NO_LANE` list) pick none, a lane's own
   proof script picks that lane, an edit confined to some jobs of `ci.yml`
@@ -576,6 +588,10 @@ measures the `marlin-vm` slice. Its before window already contains the split of
 `check`, which merged at 2026-12-22T01:53:22Z, so it mixes `check` runs from both
 sides of that change; measuring the `check` split needs a run with that time as
 `split`. The after window ends 2026-12-24T21:27:58Z.
+
+[#2055](https://github.com/tuna-os/tuna-desktop/issues/2055), the VM jobs'
+wait for the check jobs, is measured by dispatching the workflow with `split`
+set to that change's merge time and `post=false`.
 
 `GITHUB_TOKEN` has a limited hourly request budget, shared by every workflow
 here, so the jobs of at most 200 runs per window are read (`--max-job-runs`).

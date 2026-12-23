@@ -373,6 +373,9 @@ impl BackgroundEffects {
                     let e = style.effects;
                     (e.saturation.to_bits(), e.noise.to_bits(), e.blend_mode).hash(&mut hasher);
                     e.color.map(f32::to_bits).hash(&mut hasher);
+                    let glass = e.refraction;
+                    (glass.strength.to_bits(), glass.edge_size.to_bits()).hash(&mut hasher);
+                    glass.tint.map(f32::to_bits).hash(&mut hasher);
                 }
                 Some(Blurred {
                     id: Id::from_wayland_resource(&surface),
@@ -623,13 +626,18 @@ mod tests {
     #[test]
     fn a_part_draws_with_its_own_style_and_the_rest_keep_the_global_one() {
         use super::{BackgroundEffects, BlurStyle};
-        use tuna_shell_control::{BlurEffects, BlurPart, BlurPartStyle};
+        use tuna_shell_control::{BlurEffects, BlurPart, BlurPartStyle, BlurRefraction};
         let display = smithay::reexports::wayland_server::Display::<crate::State>::new().unwrap();
         let mut effects = BackgroundEffects::new(&display.handle());
         effects.set_style(BlurStyle::from_wire(12, 1000));
         let tint = BlurEffects {
             color_rgba_milli: [1000, 0, 0, 500],
             blend_mode: 3,
+            refraction: BlurRefraction {
+                strength_milli: 1000,
+                edge_size: 32,
+                tint_rgba_milli: [714, 714, 714, 100],
+            },
             ..BlurEffects::NEUTRAL
         };
         effects.set_part_style(BlurPartStyle {
@@ -642,6 +650,8 @@ mod tests {
         assert_eq!((dock.radius, dock.brightness), (40.0, 0.6));
         assert_eq!(dock.effects.blend_mode, 3);
         assert_eq!(dock.effects.color[3], 0.5);
+        let glass = dock.effects.refraction;
+        assert_eq!((glass.strength, glass.edge_size), (1.0, 32.0));
         for part in [BlurPart::Panel, BlurPart::Popup, BlurPart::Applications] {
             assert_eq!(effects.style_of(part), effects.style(), "{part:?}");
         }

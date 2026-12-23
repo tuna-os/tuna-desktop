@@ -370,6 +370,7 @@ pub fn menu(
         },
         items,
         placement: None,
+        tone: Default::default(),
     })
 }
 

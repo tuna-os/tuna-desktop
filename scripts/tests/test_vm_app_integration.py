@@ -165,15 +165,19 @@ class Run(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out, \
                 mock.patch.object(app.Lane, 'app', lambda lane, action, *args, **kwargs: {}), \
                 mock.patch.object(app.Lane, 'run_picker', lambda lane, role: []), \
-                mock.patch.object(app.Lane, 'run_picker_locked', lambda lane, role: []), \
+                mock.patch.object(app.Lane, 'run_picker_locked', lambda lane, role, method: []), \
                 mock.patch.object(app.Lane, 'run_screen_size', lambda lane, multi: []), \
                 mock.patch.object(app.Lane, 'run_sandbox', lambda lane: []), \
+                mock.patch.object(app.Lane, 'run_service_boundary', lambda lane: (['unmeasured'], {})), \
+                mock.patch.object(app.Lane, 'run_shortcuts', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
-                mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []):
+                mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []), \
+                mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
-        self.assertEqual(recorded[-2], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-1][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-3], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-2][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-1], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
 
 
 class Choices(unittest.TestCase):
@@ -550,6 +554,236 @@ class ScaleMixed(unittest.TestCase):
 
 
 
+class PickerGuest:
+    """A guest whose compositor and Nautilus picker behave as GNOME's do,
+    driven by the same QMP events as the VM. `broken` names one fault."""
+    DIALOG = (890, 550)
+
+    def __init__(self, broken=None):
+        self.broken, self.plugged, self.scale, self.serial = broken, False, 1.0, 1
+        self.locked, self.held, self.pointer = False, set(), [640, 400]
+        self.callers, self.dialog, self.focused, self.shots, self.next_id = {}, None, None, [], 10
+
+    # QEMU's side
+    def plug(self, connected):
+        self.plugged, self.serial, self.scale = connected, self.serial + 1, 1.0
+
+    def outputs(self):
+        found = [{'name': 'Virtual-1', 'primary': True, 'rect': [0, 0, 1280, 800]}]
+        if self.plugged:
+            found.append({'name': 'Virtual-2', 'primary': False,
+                          'rect': [1280, 0, round(1920 / self.scale), round(1080 / self.scale)]})
+        return found
+
+    def at(self, point):
+        return next(o for o in self.outputs() if app.inside(point, o['rect']))
+
+    def frame(self, path):
+        pass
+
+    def click(self, x, y):
+        # tuna-baseline's Qmp.click: one 1280x800 head's coordinates.
+        sw, sh = app.stage_extents({'outputs': self.outputs()})
+        self.pointer = [x * sw / 1280, y * sh / 800]
+        self.press()
+
+    def press(self):
+        point = self.pointer
+        if self.locked and self.broken != 'locked input':
+            return
+        if self.dialog and app.inside(point, self.dialog['rect']):
+            return
+        for caller in reversed(list(self.callers.values())):
+            if app.inside(point, caller['window']['rect']):
+                if self.dialog and self.dialog['parent'] is caller and self.broken not in ('modal', 'locked input'):
+                    return
+                caller['client']['clicks'] += 1
+                self.focused = caller['window']['id'] if not self.dialog else self.focused
+                if caller['armed']:
+                    self.open(caller)
+                return
+
+    def open(self, caller):
+        self.next_id += 1
+        x, y, w, h = caller['window']['rect']
+        dw, dh = self.DIALOG
+        rect = [x + (w - dw) // 2, y + (h - dh) // 2, dw, dh]
+        if self.broken == 'primary dialog':
+            rect = [195, 125, dw, dh]
+        if self.broken == 'off centre':
+            rect[0] += 30
+        self.dialog = {'parent': caller, 'rect': rect, 'id': self.next_id, 'command': caller['armed']}
+        caller['armed'] = None
+        self.focused = self.next_id
+
+    def answer(self, accept):
+        dialog, self.dialog = self.dialog, None
+        client = dialog['parent']['client']
+        name = f"tuna-vm-picker-{dialog['command']['token']}.txt"
+        client['responses'].append({'response': 0 if accept else 1,
+                                    'uris': [f'file:///home/tuna-test/{name}'] if accept else []})
+        self.focused = None if self.broken == 'focus return' else dialog['parent']['window']['id']
+
+    def keys(self, *names, hold_ms=80):
+        if self.locked:
+            return
+        if self.dialog:
+            if names in (('esc',), ('ret',)):
+                self.answer(names == ('ret',))
+            return
+        for caller in self.callers.values():
+            if caller['window']['id'] == self.focused:
+                caller['client']['keys'] += 1
+
+    def cmd(self, command, **args):
+        if command == 'screendump':
+            return self.screendump(**args)
+        assert command == 'input-send-event', command
+        event = args['events'][0]
+        if event['type'] == 'abs':
+            sw, sh = app.stage_extents({'outputs': self.outputs()})
+            self.pointer = [args['events'][0]['data']['value'] * sw / 32767,
+                            args['events'][1]['data']['value'] * sh / 32767]
+        elif event['type'] == 'btn' and not event['data']['down']:
+            self.press()
+        elif event['type'] == 'key':
+            name, down = event['data']['key']['data'], event['data']['down']
+            (self.held.add if down else self.held.discard)(name)
+            if name == 'print' and down and 'alt' in self.held and (not self.locked or self.broken == 'capture'):
+                self.shots.append(f'Screenshot From 2026-12-23 00-00-0{len(self.shots)}.png')
+
+    def screendump(self, filename, format, device, head):
+        rects = []
+        if not self.locked or self.broken == 'masking':
+            # Modal dimming, the compositor's 88/127 of the caller's magenta.
+            colour = (177, 0, 177) if self.dialog else (255, 0, 255)
+            rects = [(*c['window']['rect'], colour) for c in self.callers.values() if c['client']['role'] != 'bystander']
+            if self.dialog:
+                rects.append((*self.dialog['rect'], (250, 250, 250)))
+        if format == 'ppm':
+            assert head == 0
+            write_ppm(filename, 1280, 800, rects=rects)
+        else:
+            Path(filename).write_bytes(b'png')
+        return {}
+
+    # the guest agent's side
+    def state(self, role, key):
+        caller = self.callers[(role, key)]
+        windows = [dict(c['window']) for c in self.callers.values()]
+        order = [w['id'] for w in windows]
+        if self.dialog:
+            parent = None if self.broken == 'unparented' else self.dialog['parent']['window']['id']
+            windows.append({'id': self.dialog['id'], 'rect': self.dialog['rect'], 'parent_window_id': parent})
+            order.insert(0 if self.broken == 'stacking' else len(order), self.dialog['id'])
+        return copy.deepcopy({'client': caller['client'], 'window': caller['window'], 'scene': {
+            'windows': windows, 'focused': self.focused, 'locked': self.locked, 'stacking': order,
+            'outputs': self.outputs()}})
+
+    def run(self, action, *args, timeout=60):
+        if action in ('lock-session', 'unlock-session'):
+            self.locked = action == 'lock-session'
+            return {'requested': action}
+        if action == 'app-screenshots-list':
+            return {'names': list(self.shots)}
+        if action == 'app-scene':
+            return {'outputs': self.outputs()}
+        if action == 'app-display':
+            modes = [{'id': f'{w}x{h}', 'width': w, 'height': h, 'supported_scales': [1.0, 1.25]}
+                     for w, h in ((1280, 800), (1920, 1080))]
+            return {'serial': self.serial, 'monitors': [
+                {'connector': o['name'], 'preferred': [1280, 800] if o['primary'] else [1920, 1080],
+                 'mode_details': modes} for o in self.outputs()]}
+        if action == 'app-apply-monitors':
+            assert int(args[0]) == self.serial and args[1] == '1', args
+            self.scale = next(row[2] for row in json.loads(args[2]) if not row[4])
+            return {'ok': True}
+        role, key = args[:2]
+        if action == 'app-picker-start':
+            self.next_id += 1
+            size = [640, 420] if role == 'bystander' else [1100, 700]
+            out = self.at([0, 0] if self.broken == 'caller placement' else self.pointer)
+            x, y, w, h = out['rect']
+            scale = 1.0 if out['primary'] or self.broken == 'client scale' else self.scale
+            self.callers[(role, key)] = {'armed': None, 'window': {
+                'id': self.next_id, 'rect': [x + (w - size[0]) // 2, y + (h - size[1]) // 2, *size]}, 'client': {
+                'role': role, 'clicks': 0, 'keys': 0, 'responses': [], 'errors': [], 'allocation': size,
+                'scale': scale}}
+            self.focused = self.next_id
+            return self.state(role, key)
+        if action == 'app-picker-state':
+            return self.state(role, key)
+        if action == 'app-picker-arm':
+            self.callers[(role, key)]['armed'] = {'method': args[2], 'token': args[3]}
+            return {'destination': f'/home/tuna-test/tuna-vm-picker-{args[3]}.txt'}
+        if action == 'app-picker-file':
+            return {'exists': True, 'content': f'tuna-vm-picker {key} {args[2]}\n'}
+        if action == 'app-picker-stop':
+            del self.callers[(role, key)]
+            return {'stopped': 1}
+        raise AssertionError(action)
+
+    def close(self):
+        pass
+
+
+class Picker(unittest.TestCase):
+    def drive(self, call, broken=None):
+        guest = PickerGuest(broken)
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(app, 'time', Clock()), \
+                mock.patch.object(app.Lane, 'set_head',
+                                  lambda lane, head, width, height, x=0, y=0: guest.plug(bool(width))):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = call(lane)
+            lane.close()
+            evidence = {p.name: json.loads(p.read_text()) for p in (Path(out) / 'app-integration').glob('picker*.json')}
+        self.assertEqual((guest.callers, guest.plugged, guest.locked), ({}, False, False))
+        return failures, evidence
+
+    def outputs(self, broken=None):
+        return self.drive(lambda lane: lane.run_picker_outputs(), broken)
+
+    def locked(self, broken=None, method='SaveFile'):
+        return self.drive(lambda lane: lane.run_picker_locked('wayland', method), broken)
+
+    def test_the_picker_passes_beside_a_second_output_at_125_percent(self):
+        failures, evidence = self.outputs()
+        self.assertEqual(failures, [])
+        value = evidence['picker-outputs.json']
+        self.assertEqual(value['outputs'], {'Virtual-1': [0, 0, 1280, 800], 'Virtual-2': [1280, 0, 1536, 864]})
+        for role in ('x11', 'wayland'):
+            cases = value[role]['cases']
+            self.assertEqual([(c['method'], c['outcome']) for c in cases], list(app.PICKER_CASES))
+            for case in cases:
+                self.assertTrue(app.contains([1280, 0, 1536, 864], case['dialog']['rect']))
+                self.assertGreaterEqual(case['exposed_parent_point'][0], 1280)
+
+    def test_each_multi_output_fault_fails(self):
+        for broken, message in (('caller placement', 'caller is at'), ('client scale', 'client scale is 1.0'),
+                                ('primary dialog', 'not on the second output'), ('off centre', 'centred'),
+                                ('stacking', 'not stacked above'), ('modal', 'exposed parent reached the caller'),
+                                ('unparented', 'did not map as the focused child'),
+                                ('focus return', 'focus did not return')):
+            with self.subTest(broken):
+                failures, _ = self.outputs(broken)
+                self.assertIn(message, '; '.join(failures))
+
+    def test_a_locked_open_or_save_dialog_leaks_nothing(self):
+        for method in ('OpenFile', 'SaveFile'):
+            failures, evidence = self.locked(method=method)
+            self.assertEqual(failures, [])
+            value = evidence[f'picker-locked-wayland-{method}.json']
+            self.assertGreater(value['caller_pixels_open'], 0)
+            self.assertEqual(value['caller_pixels_locked'], 0)
+
+    def test_each_locked_leak_fails(self):
+        for broken, message in (('locked input', 'real input reached the caller'),
+                                ('capture', 'Alt+Print saved'), ('masking', 'shows the caller')):
+            with self.subTest(broken):
+                self.assertIn(message, '; '.join(self.locked(broken)[0]))
+
+
 class X11Guest:
     """One X11 and one Wayland app under a GNOME-like window manager, driven
     by the same QMP events as the VM. `broken` names one missing behaviour."""
@@ -693,6 +927,237 @@ class X11Apps(unittest.TestCase):
 
     def test_an_x11_app_that_never_starts_fails_every_gate(self):
         self.assertEqual(self.drive('no x11 app')[0], set(app.X11_APP_GATES))
+
+
+class ShortcutGuest:
+    """The portal, GNOME Settings' provider dialog and the keyboard as
+    V-GLOBAL-SHORTCUTS meets them. Each flag breaks one contract."""
+    IDS = {'native': 'org.tuna.VmShortcutsNative', 'flatpak': 'org.tuna.VmShortcuts'}
+    BINARIES = {'frontend': 'xdg-desktop-portal', 'backend': 'xdg-desktop-portal-gnome',
+                'provider': 'gnome-control-center-global-shortcuts-provider'}
+
+    def __init__(self, **faults):
+        self.faults, self.store, self.clients = faults, {}, {}
+        self.dialog = self.consent = None
+        self.granted, self.generation, self.held, self.dialogs = False, 1, [], 0
+
+    # ---- QEMU
+    def frame(self, path):
+        pass
+
+    def keys(self, *codes):
+        if self.consent is not None:
+            if codes == ('tab',):
+                self.consent = (self.consent + 1) % 2
+            elif codes == ('ret',):
+                self.granted, self.consent = self.consent == 1, None
+            return
+        dialog = self.dialog
+        if dialog is None:
+            return
+        if codes == ('esc',):
+            self.dialog = None
+            self.answer(dialog, None)
+        elif codes == ('tab',):
+            dialog['focus'] = (dialog['focus'] + 1) % len(self.stops())
+        elif codes == ('ret',):
+            stop = self.stops()[dialog['focus']]
+            if stop == 'row':
+                dialog.update(editing='keys', focus=0)
+                if not self.granted:
+                    self.consent = 0
+            elif stop == 'Done':
+                dialog.update(editing=None, focus=0, trigger=dialog['new'])
+            elif stop == 'Add':
+                self.dialog = None
+                self.answer(dialog, dialog['trigger'])
+        elif dialog['editing'] == 'keys' and codes[:2] == ('ctrl', 'alt'):
+            dialog.update(editing='done', new='<Control><Alt>' + codes[2])
+
+    def cmd(self, command, **arguments):
+        (event,) = arguments['events']
+        name, down = event['data']['key']['data'], event['data']['down']
+        if down:
+            self.held.append(name)
+        else:
+            self.held.remove(name)
+        chord = {'ctrl', 'alt'} < set(self.held) or (not down and {'ctrl', 'alt'} == set(self.held))
+        for client in self.clients.values():
+            if chord and client.get('trigger') == '<Control><Alt>' + name and not client.get('stale'):
+                self.emit(client, {'event': 'Activated' if down else 'Deactivated', 'id': 'tuna-vm',
+                                   'session': client['session']})
+
+    # ---- the provider's dialog
+    def stops(self):
+        return {None: ('Cancel', 'Add', 'row'), 'keys': ('Cancel',), 'done': ('Cancel', 'Done')}[
+            self.dialog['editing']]
+
+    def open(self, client, trigger):
+        self.dialogs += 1
+        self.dialog = {'client': client, 'trigger': trigger, 'editing': None, 'focus': 0}
+
+    def answer(self, dialog, trigger):
+        client = dialog['client']
+        bound = any(e['event'] == 'bound' for e in client['events'])
+        if trigger is None:
+            self.emit(client, {'event': 'bound', 'response': 2, 'shortcuts': []})
+            if self.faults.get('cancel_persists'):
+                self.store[client['app']] = '<Control><Alt>y'
+            return
+        self.store[client['app']] = trigger
+        if not (bound and self.faults.get('rebind_ignored')):
+            client['trigger'] = trigger
+        self.emit(client, {'event': 'changed' if bound else 'bound', 'response': 0,
+                           'shortcuts': [self.shortcut(trigger)]})
+
+    @staticmethod
+    def shortcut(trigger):
+        return {'id': 'tuna-vm', 'description': 'Tuna VM shortcut', 'trigger': 'Press ' + trigger}
+
+    @staticmethod
+    def emit(client, event):
+        client['events'].append(event)
+
+    def nodes(self):
+        row = [{'role': 'button', 'name': s, 'depth': 3} if s != 'row'
+               else {'role': 'list item', 'name': '', 'depth': 3} for s in self.stops()]
+        for index, node in enumerate(row):
+            node['focused'] = index == self.dialog['focus'] and self.consent is None
+        nodes = []
+        for node in row:
+            nodes.append(node)
+            if node['role'] == 'list item':
+                nodes.append({'role': 'label', 'name': 'Tuna VM shortcut', 'depth': 5, 'focused': False})
+        if self.dialog['editing'] == 'keys':
+            nodes.append({'role': 'label', 'name': 'Enter new keyboard shortcut for “Tuna VM shortcut”',
+                          'depth': 5, 'focused': False})
+        return nodes
+
+    # ---- the guest agent
+    def scene(self):
+        windows = [{'id': 7, 'app_id': 'org.gnome.Settings.GlobalShortcutsProvider',
+                    'rect': [400, 200, 480, 300]}] if self.dialog else []
+        return {'windows': windows, 'focused': 7 if self.dialog and self.consent is None else None,
+                'layers': [{'namespace': 'tuna-shortcut-consent', 'rect': [0, 0, 1280, 800]}]
+                if self.consent is not None else []}
+
+    def identity(self):
+        return {name: {'uid': 1000, 'pid': 100 * self.generation + n, 'exe': f'/usr/lib/{binary}',
+                       'exe_uid': 0, 'exe_mode': 0o755, 'package': f'{binary} 51.0-1', 'start_ticks': self.generation}
+                for n, (name, binary) in enumerate(self.BINARIES.items())}
+
+    def run(self, action, *args, timeout=60):
+        action = action.removeprefix('app-shortcuts-')
+        if action == 'install':
+            return {'installed': 'org.tuna.VmShortcuts'}
+        if action == 'restart':
+            self.generation += not self.faults.get('restart_keeps_processes')
+            for client in self.clients.values():
+                client['stale'] = True
+            return {}
+        if action == 'identity':
+            return self.identity()
+        if action == 'tree':
+            return {'nodes': self.nodes()}
+        if action == 'gates-a11y':
+            return {'nodes': [{'role': 'button', 'name': n, 'toplevel': 'Allow inhibiting shortcuts', 'depth': 4,
+                               'focused': i == self.consent} for i, n in enumerate(('Deny', 'Allow'))]}
+        if action == 'app-scene':
+            return self.scene()
+        role, key = args[:2]
+        if action == 'start':
+            client = self.clients[key] = {'role': role, 'events': [], 'app': self.IDS.get(role)}
+            if role == 'unidentified' and not self.faults.get('unidentified_admitted'):
+                self.emit(client, {'event': 'refused', 'stage': 'CreateSession', 'error':
+                                   'GDBus.Error:org.freedesktop.portal.Error.NotAllowed: An app id is required'})
+                return {}
+            client['session'] = '/session/' + key
+            self.emit(client, {'event': 'session', 'response': 0, 'session': client['session']})
+            stored = self.store.get(client['app'])
+            if stored and not self.faults.get('forgets'):
+                client['trigger'] = stored
+                self.emit(client, {'event': 'bound', 'response': 0, 'shortcuts': [self.shortcut(stored)]})
+            elif role != 'unidentified':
+                self.open(client, '<Control><Alt>' + args[2])
+            return {}
+        client = self.clients[key]
+        if action == 'configure':
+            self.open(client, client['trigger'])
+            return {}
+        if action == 'stop':
+            del self.clients[key]
+            return {}
+        assert action == 'state', action
+        app_id = client['app'] if not self.faults.get('shared_identity') else self.IDS['native']
+        stored = self.store.get(app_id)
+        return {'events': copy.deepcopy(client['events']), 'alive': True,
+                'sandboxed': role == 'flatpak' and not self.faults.get('unsandboxed'),
+                'persisted': f"[('tuna-vm', {{'shortcuts': <['{stored}']>}})]" if stored else '@a(sa{sv}) []'}
+
+    def close(self):
+        pass
+
+
+class GlobalShortcuts(unittest.TestCase):
+    def play(self, **faults):
+        guest = ShortcutGuest(**faults)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_shortcuts()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/global-shortcuts.json').read_text())
+        self.assertEqual(guest.held, [])
+        self.assertEqual(guest.clients, {})
+        return failures, evidence, guest
+
+    def test_native_and_flatpak_callers_bind_rebind_and_survive_restarts(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        # Per caller: cancelled, added, reconfigured; the two restarts ask nothing.
+        self.assertEqual(guest.dialogs, 6)
+        self.assertEqual(guest.store, {'org.tuna.VmShortcutsNative': '<Control><Alt>u',
+                                       'org.tuna.VmShortcuts': '<Control><Alt>o'})
+        self.assertEqual({(r['role'], r['case']): r['result'] for r in evidence['cases']},
+                         {(role, case): 'passed' for role, cases in app.SHORTCUT_CASES.items() for case in cases})
+
+    def test_each_broken_contract_fails(self):
+        for fault, message in (('unidentified_admitted', 'without an app ID'), ('cancel_persists', 'cancel'),
+                               ('rebind_ignored', 'rebind'), ('forgets', 'restart'),
+                               ('restart_keeps_processes', 'same process'), ('unsandboxed', 'sandbox'),
+                               ('shared_identity', 'flatpak')):
+            with self.subTest(fault=fault):
+                failures, evidence, _ = self.play(**{fault: True})
+                self.assertIn(message, '; '.join(failures))
+                self.assertIn('failed', {row['result'] for row in evidence['cases']})
+
+    def test_a_case_never_reached_is_unmeasured_not_passed(self):
+        _, evidence, _ = self.play(rebind_ignored=True)
+        results = {(r['role'], r['case']): r['result'] for r in evidence['cases']}
+        self.assertEqual(results['native', 'add'], 'passed')
+        self.assertEqual(results['native', 'rebind'], 'failed')
+        self.assertEqual(results['native', 'app-restart'], 'unmeasured')
+
+    def test_accelerators_compare_by_keys_not_spelling(self):
+        self.assertEqual(app.accelerators("Press <Control><Alt>y"), [frozenset({'control', 'alt', 'y'})])
+        self.assertEqual(app.accelerators("[('a', {'shortcuts': <['<Alt><Primary>y']>})]"),
+                         app.accelerators('<ctrl><alt>Y'))
+        self.assertEqual(app.accelerators('@a(sa{sv}) []'), [])
+
+    def test_a_press_is_activations_then_one_release(self):
+        down = {'event': 'Activated', 'id': 'tuna-vm', 'session': '/s'}
+        up = dict(down, event='Deactivated')
+        self.assertIsNone(app.chord_problem([down, down, up], '/s'))
+        for events in ([], [down], [up], [up, down], [down, up, up], [down, up, down],
+                       [dict(down, session='/other'), up], [dict(down, id='x'), up]):
+            self.assertIsNotNone(app.chord_problem(events, '/s'), events)
+
+    def test_an_identity_must_be_the_installed_root_owned_binary(self):
+        good = ShortcutGuest().identity()
+        self.assertEqual(app.shortcut_identity_problems(good), [])
+        for change in ({'uid': 0}, {'exe_uid': 1000}, {'exe_mode': 0o777}, {'exe': '/tmp/provider'}, {'package': None}):
+            bad = dict(good, provider=dict(good['provider'], **change))
+            self.assertTrue(app.shortcut_identity_problems(bad), change)
+        self.assertTrue(app.shortcut_identity_problems(dict(good, provider=None)))
 
 
 if __name__ == '__main__':

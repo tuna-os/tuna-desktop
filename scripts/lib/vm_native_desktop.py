@@ -57,7 +57,13 @@ class NativeDesktop:
 
     def _execute(self, action, arguments, label, request):
         if self._uncertain is not None:
-            raise RuntimeError('previous owned guest-exec child retirement unconfirmed; VM retirement required')
+            first = self._uncertain
+            name = ' '.join(first['request'][key] for key in ('domain', 'operation', 'action')
+                            if key in first['request'])
+            raise RuntimeError('previous owned guest-exec child retirement unconfirmed; VM retirement required'
+                               f"; first failure: {name}: {first['error_type']}"
+                               f" (guest_exec_state {first['guest_exec_state']}): "
+                               + ' '.join(first['message'].split())[:200])
         deadline = time.monotonic() + 30
         if self._deadline is not None:
             deadline = min(deadline, self._deadline)
@@ -140,12 +146,13 @@ class NativeDesktop:
                 failure['late_observation_error'] = str(late)[:2000]
             failure['last_read_error'] = None if last_error is None else repr(last_error)
             self.retain('failed-' + label, failure)
-            if late is not None:
-                raise TimeoutError('actual readiness absolute deadline expired: ' + label) from late
-            if last_error is None:
-                raise TimeoutError('actual readiness absolute deadline expired: ' + label)
-            raise TimeoutError('actual readiness absolute deadline expired: ' + label
-                               + '; last read error: ' + repr(last_error)) from last_error
+            message = 'actual readiness absolute deadline expired: ' + label
+            if late is None and last_error is not None:
+                message += '; last read error: ' + repr(last_error)
+            expired = TimeoutError(message)
+            # The caller's failure report can then say what was on screen.
+            expired.last_observation = observed
+            raise expired from (last_error if late is None else late)
         finally:
             self._deadline = previous
 

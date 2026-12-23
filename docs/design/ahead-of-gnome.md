@@ -126,7 +126,7 @@ Mockups are in os-mockups, under `mosaic/`, `system-status/quick-settings/`,
 | Run dialog with Run in Terminal and recent commands | mockup, 2026-09-11 | S | built-in, off |
 | Notification contextual actions (copy a code), sensitive content | MR [shell!4464](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4464) | S | built-in, off |
 | Do Not Disturb schedule and snooze | designs per [g-c-c#2200](https://gitlab.gnome.org/GNOME/gnome-control-center/-/issues/2200) | S–M | extension or built-in, off |
-| Switch what a running screencast shows (niri's dynamic cast target) | none | M | built-in, off |
+| Switch what a running screencast shows (niri's dynamic cast target; [ADR 0021](../adr/0021-dynamic-screencast-target.md)) | none | M | declined for now |
 | Local semantic search provider | prototype ([LAS 2026 talk](https://conf.linuxappsummit.org/event/9/contributions/231/)) | L | Tuna extension only; Ohio off |
 | Mobile and adaptive shell | mockups; mobile MRs closed 2026-07-06 | XL | not now |
 | Newton accessibility stack | STF prototype; no public update since 2024 | — | watch |

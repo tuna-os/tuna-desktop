@@ -1,8 +1,8 @@
 # Visual capture coverage matrix
 
 Per-feature visual capture of Tuna Desktop v1 from the frozen Wave 3
-integration head. Every one of the 103 parity-ledger rows
-(`docs/parity-ledger.md`) and all 46 walkthrough entries
+integration head. Every parity-ledger row
+(`docs/parity/`) and all 46 walkthrough entries
 (`docs/walkthrough.tsv`) maps below to the capture stage(s) that collect
 it, or to an explicit reason nested fixtures cannot show it. Checked by
 `scripts/tuna-visual-capture --check-matrix` in CI.
@@ -151,9 +151,13 @@ state records its state observation next to its stills and clips.
 | P-EX-10 | Agent quota meter in the top bar | `unproven` | No adequate capture | unit-tested against captured readings (`crates/extension-ports`); no visual-capture stage state shows the top-bar button or its account menu yet |
 | P-EX-11 | Tuna extensions: live install and update, `tuna-extensions dev` | `unproven` | No adequate capture | G-EXTENSIONS drives live install, edit, removal, a rebuild and the turned-off banner in the nested GTK proof; no visual-capture stage state films them |
 | P-EX-12 | Extension API `decorate-shell`: tone and badge on the Quick Settings power control | `unproven` | No adequate capture | G-DECORATE-SHELL proves the tone, badge and accessible description in the nested GTK proof; no visual-capture stage state shows the decorated power control yet |
+| P-EX-ACCOUNTS | Accounts portal consent for a Flatpak app's identity request | `unproven` | No adequate capture | the accounts-portal proof's assertions reach the ledger; no visual-capture stage state shows the consent dialog |
 | P-EX-AGENT | Agent Skill and the allowlisted `tuna-mcp` server | `nonvisual` | No adequate capture | a stdio MCP server with no pixels of its own; evidence is its unit and stdio tests (`crates/mcp`) |
+| P-EX-ASSIST | Attended remote help invitations | `nonvisual` | No adequate capture | a library with no pixels of its own; the assist proof's assertions reach the ledger |
+| P-EX-CLOUDDRIVE | Cloud drives with files on demand | `unproven` | No adequate capture | the clouddrive proof's assertions reach the ledger; no visual-capture stage state shows a cloud drive |
 | P-EX-DEFAULT-AGENT | Default coding agent, open-agent shortcut, crash-to-agent | `unproven` | No adequate capture | the registry, launch plans and crash limiter are unit-tested (`crates/agent`, `crates/crash-agent`); no visual-capture stage state shows the shortcut's launch or the crash notification |
 | P-EX-DICTATION | Dictation (Tuna) IBus input method | `unproven` | No adequate capture | G-DICTATION-* drive the engine through IBus in the nested proof; no visual-capture stage state shows the input source or its recording indicator |
+| P-EX-IDENTITY | Signed binding of a p2panda key to the Matrix ID | `nonvisual` | No adequate capture | a session service with no pixels of its own; the identity proof's assertions reach the ledger |
 | P-EX-LAUNCHER | Launcher placement rule (Compass slice T1, opt-in) | `unproven` | No adequate capture | `scripts/tuna-launcher-proof` checks default off, centred floating, exclusion, host-spoofing refusal and focus return against a real `wp_security_context_v1` client; no visual-capture stage collects it yet ([#1686](https://github.com/tuna-os/tuna-desktop/issues/1686)) |
 | P-LK-02 | Fingerprint, smartcard, multi-step login | `missing-product` | No adequate capture | one password entry only; distinct challenges need product work plus Corral hardware |
 | P-LK-03 | Tuna Desktop's own greeter on GDM's daemon | `missing-product` | No adequate capture | the greeter is not shipped yet ([#1164](https://github.com/tuna-os/tuna-desktop/issues/1164)); its screens need product work plus a Corral boot to GDM |
@@ -169,14 +173,14 @@ state records its state observation next to its stills and clips.
 | P-AN-10 | Lock, flash, wallpaper, ripple transitions | stage:system `partial` | Transition clip required | lock stills only; curtain/flash/crossfade/ripple/startup transitions unproven |
 | P-SY-11 | Clipboard kept after the copying app closes | `nonvisual` | No adequate capture | pasted bytes are checked by socketpair clients (`crates/compositor/tests/data_device.rs`) and by real GTK apps in G-CLIPBOARD-PERSIST |
 | P-WM-10 | Server-side frames on X11 windows | `unproven` | No adequate capture | tuna-x11-frames frames implemented and proof-gated (G-X11-FRAME, G-X11-FRAME-ACTIONS, G-X11-FRAME-CSD, G-X11-FRAME-RECOVERY); no capture stage state shows a framed X11 window yet |
-| P-WM-11 | "Not responding" dialog | stage:windows `partial` | No adequate capture | the `close-dialog` state captures the dialog over a client held with SIGSTOP; the behaviour is proof-gated (G-CLOSE-DIALOG, G-X11-PING, and V-CLOSE-DIALOG on the installed image). The paired GNOME 51 frame is scripted (`gnome-reference-capture`, mode `close-dialog`) but not measured yet |
+| P-WM-11 | "Not responding" dialog | stage:windows `partial` | No adequate capture | the `close-dialog` state captures the dialog over a client held with SIGSTOP; the behaviour is proof-gated (G-CLOSE-DIALOG, G-X11-PING, and V-CLOSE-DIALOG on the installed image). The paired GNOME 51 frame (`gnome-reference-capture`, mode `close-dialog`) was reviewed from run 51348356945: the card's layout was corrected to GNOME's measured one, and in the repeat run 51411158346 the window crop differs by a mean of 3.55, with 2.8% of pixels off |
 | P-PN-04 | World Clocks and Weather in the calendar | `missing-product` | No adequate capture | calendar popover has neither section |
 | P-NT-04 | Media players in the notification list | `missing-product` | No adequate capture | no media section on main; lock-screen and calendar media are in open PRs |
 | P-PN-05 | Airplane Mode and keyboard backlight toggles | `unproven` | No adequate capture | tiles implemented; need gsd-rfkill and a keyboard backlight (fixture or hardware) to show |
 | P-PN-06 | Power Mode tile returns to the last profile | `unproven` | No adequate capture | G-QS-POWER-LAST checks the daemon's active profile and `last-selected-power-profile`; no capture state for the toggled tile yet |
 | P-SY-12 | Switch User | `unsupported-in-nested` | No adequate capture | row exists on hardware sessions only; needs GDM and two accounts on an installed image |
 | P-SY-13 | InputCapture portal backend | `nonvisual` | No adequate capture | D-Bus and EIS behaviour; capture is wired on the DRM input path only |
-| P-SY-14 | Thunderbolt authorisation notices | `unsupported-in-nested` | No adequate capture | needs boltd and a Thunderbolt device or an emulated one (ADR 0008) |
+| P-SY-14 | Thunderbolt authorisation notices | `unproven` | No adequate capture | G-THUNDERBOLT-* prove the notices against boltd over an emulated domain (ADR 0008); no visual-capture stage state shows them |
 | P-SY-15 | GNOME 51 Core applications from their native packages | `unproven` | No adequate capture | each app's principal operation is exercised in the native-core-apps lane, not in a visual-capture stage |
 | P-SY-16 | Restart the shell in place (Alt+F2 `r`) | `unproven` | No adequate capture | G-SHELL-RESTART-IN-PLACE checks the in-place respawn in the nested proof; no visual-capture stage state films the restart |
 | P-SY-17 | Responsive under memory and CPU pressure (session.slice) | `nonvisual` | No adequate capture | cgroup placement and oomd preference; evidence is unit tests and the session's unit layout, not frames |
@@ -216,14 +220,23 @@ state records its state observation next to its stills and clips.
 | P-WM-17 | Scroll-mode view position per workspace | `unproven` | No adequate capture | the restored offset is proof-gated (G-SCROLL-WORKSPACE-VIEW); no visual-capture stage collects it yet |
 | P-WM-18 | Quarter tiling at work-area corners (opt-in) | `unproven` | No adequate capture | the previews and quarter geometry are proof-gated (G-CORNER-TILING); no visual-capture stage collects them yet |
 | P-WM-19 | Windows return to the work area when Mosaic is turned off | `unproven` | No adequate capture | the restored sizes and places are proof-gated (G-MOSAIC-OFF); no visual-capture stage collects them yet |
-| P-WM-22 | Scroll-mode insert hint | `unproven` | No adequate capture | the hint areas and turning them off are proof-gated (G-SCROLL-INSERT-HINT); no visual-capture stage collects them yet |
+| P-WM-22 | Scroll-mode insert hint and touchscreen Mod+drag | `unproven` | No adequate capture | the hint areas and turning them off (G-SCROLL-INSERT-HINT) and the touchscreen Mod+drag (G-SCROLL-TOUCH-VIEW) are proof-gated; no visual-capture stage collects them yet |
 | P-WM-23 | Float a window above the Mosaic tiling and tile it again (opt-in experiment) | `unproven` | No adequate capture | the toggle is proof-gated (G-MOSAIC-FLOAT); no visual-capture stage collects it yet |
+| P-WM-24 | Scroll-mode edge previews | `unproven` | No adequate capture | the preview's place and its click (G-SCROLL-EDGE-PREVIEW), and the dwell and the settings (G-SCROLL-EDGE-DWELL), are proof-gated; no visual-capture stage collects them yet |
+| P-WM-25 | Scroll-mode per-app window rules | `unproven` | No adequate capture | the width a rule gives a new column is proof-gated (G-SCROLL-WINDOW-RULES); no visual-capture stage collects it yet |
+| P-WM-26 | Mosaic layout animation (opt-in experiment) | `unproven` | No adequate capture | the springs and the snap without motion are proof-gated (G-MOSAIC-ANIMATE, G-MOSAIC-MOTION-OFF); no visual-capture stage collects them yet |
 | P-EX-13 | Extension OS sandbox | `unproven` | No adequate capture | Landlock enforcement is cargo-tested and has nothing to show; no visual-capture stage collects the settings rows that list an extension's declared needs yet |
 | P-EX-14 | Bump at the first and last workspace (opt-in) | `unproven` | No adequate capture | the bump and stretch are proof-gated in the nested session (G-WS-EDGE-OFF, G-WS-EDGE-BUMP, G-WS-EDGE-MOTION, G-WS-EDGE-STRETCH); no visual-capture stage collects them yet |
-| P-EX-BROKER | Extension broker process | `nonvisual` | No adequate capture | processes, contributions and notifications kept across a shell reconnect are proof-gated (G-EXTENSION-BROKER) |
-| P-ST-15 | Parental-controls session limits | `unproven` | No adequate capture | the warning, lock and refused unlock are proof-gated in the nested session (G-WELLBEING-PARENTAL); no visual-capture stage collects them yet |
+| P-EX-BROKER | Extension broker process | `nonvisual` | No adequate capture | processes, contributions and notifications kept across a shell reconnect are proof-gated (G-EXTENSION-BROKER, G-EXTENSION-BROKER-SHELL) |
+| P-ST-15 | Parental-controls session limits | `unproven` | No adequate capture | the warning, the lock at the limit and the refused password are proof-gated in the nested session (G-WELLBEING-PARENTAL); no visual-capture stage collects them yet |
 | P-SY-18 | GPU reset recovery | `unsupported-in-nested` | No adequate capture | needs the DRM backend; D-GPU-RESET injects the reset under vkms and checks the recovery |
+| P-SY-19 | Keyring system prompter | `unproven` | No adequate capture | the dialog, its dimmed backdrop and its answers are proof-gated in the nested session (G-KEYRING-PROMPTER, G-KEYRING-ISOLATION); no visual-capture stage collects it yet |
 | P-EX-15 | Editable Quick Settings (opt-in) | `unproven` | No adequate capture | the editor and its restart persistence are proof-gated in the nested session (G-QS-EDIT, G-QS-EDIT-RESTART); no visual-capture stage collects it yet |
+| P-EX-16 | Key to turn off the displays (opt-in) | `nonvisual` | No adequate capture | a blank display has nothing to capture; the key, the release and the wake are proof-gated in the nested session (G-POWER-OFF-KEY) |
+| P-EX-17 | Extension API `read-system-status`: restart pending and uptime | `nonvisual` | No adequate capture | the topics are protocol events with no pixels of their own; G-SYSTEM-STATUS shows them through a sample extension in the nested GTK proof |
+| P-EX-18 | Inline reply in notification banners | `unproven` | No adequate capture | the typed reply is proof-gated in the nested session (G-NOTIFY-REPLY, and G-GTK-NOTIFY-REPLY for an `org.gtk.Notifications` reply button); no visual-capture stage collects the open field yet |
+| P-EX-19 | Extension API `add-search-provider`: results behind a declared prefix | `unproven` | No adequate capture | what is sent, the listed row and its removal are proof-gated in the nested session (G-EXTENSION-SEARCH); no visual-capture stage collects them yet |
+| P-EX-20 | Extension API `tone`: accent, warning and error icons | `unproven` | No adequate capture | the warning and error tones are proof-gated in the nested session (G-EXTENSIONS); no visual-capture stage collects a toned icon yet |
 
 ## Walkthrough states
 

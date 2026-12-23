@@ -98,10 +98,18 @@ pub enum Handled {
     WindowMenu(WindowMenuRequest),
     /// Connector under the compositor pointer changed.
     PointerOutput,
+    /// The scroll-mode strip's columns changed (`None`: no strip).
+    StripLayout(Option<tuna_shell_control::StripLayout>),
     /// Show or dismiss the shortcut consent dialog.
     ShortcutConsent(Option<(u64, String)>),
     /// Show or dismiss the clipboard-history access consent dialog (#1651).
     ClipboardConsent(Option<(u64, String)>),
+    /// An XKB group toggle made this layout of the keymap the active one
+    /// (#346).
+    InputSourceChanged(u32),
+    /// An `InputSourceChanged` that a later
+    /// [`ControlClient::set_input_source`] has already replaced: ignore it.
+    InputSourceOvertaken,
     /// Show GNOME's display-change confirmation with this countdown in
     /// seconds; a newer one replaces an open dialog.
     ConfirmDisplayChange(u32),
@@ -194,6 +202,9 @@ pub enum Handled {
     /// Whether a window reaches the GTK top bar (0.63): the opt-in shell
     /// blur turns the bar opaque while it holds.
     WindowNearPanel(bool),
+    /// Where scroll mode's view is in the strip (0.93), for the top bar's
+    /// position bar; `None` while there is no strip to show.
+    StripView(Option<tuna_shell_control::StripView>),
     /// An overview window drag started or ended (0.67): the dash fades.
     OverviewWindowDrag(bool),
     /// A window's attention flags changed (0.64): mutter's
@@ -373,10 +384,15 @@ pub struct ControlClient {
     /// Overview previews and the hovered one, from the compositor.
     overview_previews: (Vec<tuna_shell_control::PreviewInfo>, Option<u64>),
     connection_generation: u64,
+    /// The minor the compositor's compatible `Hello` offered on this
+    /// connection; `None` until it arrives.
+    peer_minor: Option<u16>,
     auth_needs_snapshot: bool,
     input_method_admission: InputMethodAdmission,
     wellbeing_applied: Option<(bool, bool)>,
     wellbeing_pending: Option<(u64, (bool, bool), Instant)>,
+    parental_applied: Option<bool>,
+    parental_pending: Option<(u64, bool, Instant)>,
     /// The read half reached end-of-file or failed: nothing more will
     /// arrive on this connection.
     closed: bool,
@@ -384,6 +400,9 @@ pub struct ControlClient {
     /// [`declare_bus_name`](Self::declare_bus_name), declared again on
     /// every redial: the compositor forgets it with the old session.
     bus_name: Option<String>,
+    /// The latest `SetInputSource` without a result yet: a layout change
+    /// read before that result predates the command.
+    input_source_pending: Option<u64>,
 }
 
 impl ControlClient {
@@ -427,12 +446,16 @@ impl ControlClient {
             environment: Vec::new(),
             overview_previews: (Vec::new(), None),
             connection_generation: 0,
+            peer_minor: None,
             auth_needs_snapshot: true,
             input_method_admission: InputMethodAdmission::AwaitHello,
             wellbeing_applied: None,
             wellbeing_pending: None,
+            parental_applied: None,
+            parental_pending: None,
             closed: false,
             bus_name: None,
+            input_source_pending: None,
         })
     }
 
@@ -558,6 +581,7 @@ impl ControlClient {
         match self.read_frame()? {
             Message::Hello { version } => {
                 if version.is_compatible_with(&CURRENT_VERSION) {
+                    self.peer_minor = Some(version.minor);
                     self.input_method_admission = InputMethodAdmission::AwaitSnapshot;
                     Ok(())
                 } else {
@@ -836,31 +860,51 @@ impl ControlClient {
         Ok(id)
     }
 
-    /// Send the colour, noise and saturation effects of Blur my Shell's
-    /// pipeline (0.83). Returns the request id.
+    /// Send the effects of Blur my Shell's pipeline. A compositor older
+    /// than 0.91 cannot decode the refraction and gets the rest.
+    /// `WouldBlock` until the compositor's `Hello` says which it is: send
+    /// again after it. Returns the request id.
     pub fn set_blur_effects(
         &mut self,
         effects: tuna_shell_control::BlurEffects,
     ) -> Result<u64, ControlError> {
+        let kind = if self.peer_draws_refraction()? {
+            CommandKind::SetRefractedBlurEffects { effects }
+        } else {
+            CommandKind::SetBlurEffects {
+                effects: effects.without_refraction(),
+            }
+        };
         let id = self.alloc_request_id();
-        self.write_message(&Message::Command {
-            id,
-            kind: CommandKind::SetBlurEffects { effects },
-        })?;
+        self.write_message(&Message::Command { id, kind })?;
         Ok(id)
     }
 
-    /// Send one shell part's blur style (0.86). Returns the request id.
+    /// Send one shell part's blur style, as
+    /// [`set_blur_effects`](Self::set_blur_effects) sends the effects.
+    /// Returns the request id.
     pub fn set_blur_part_style(
         &mut self,
         style: tuna_shell_control::BlurPartStyle,
     ) -> Result<u64, ControlError> {
+        let kind = if self.peer_draws_refraction()? {
+            CommandKind::SetRefractedBlurPartStyle { style }
+        } else {
+            CommandKind::SetBlurPartStyle {
+                style: style.without_refraction(),
+            }
+        };
         let id = self.alloc_request_id();
-        self.write_message(&Message::Command {
-            id,
-            kind: CommandKind::SetBlurPartStyle { style },
-        })?;
+        self.write_message(&Message::Command { id, kind })?;
         Ok(id)
+    }
+
+    /// Whether the compositor takes the refracted blur commands (0.91);
+    /// `WouldBlock` while its minor is unknown.
+    fn peer_draws_refraction(&self) -> Result<bool, ControlError> {
+        self.peer_minor
+            .map(|minor| minor >= 91)
+            .ok_or(ControlError::WouldBlock)
     }
 
     /// Blur my Shell's overview: the wallpaper blurred with `sigma` and
@@ -933,6 +977,43 @@ impl ControlClient {
         let id = self.set_wellbeing_effects(grayscale, fade)?;
         self.wellbeing_applied = None;
         self.wellbeing_pending = Some((id, pair, Instant::now() + Duration::from_secs(5)));
+        Ok(false)
+    }
+
+    /// Tell the compositor whether the parental session limit is reached:
+    /// while it is, nothing unlocks the session (#1637). Returns the request
+    /// id.
+    pub fn set_parental_lock(&mut self, locked: bool) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetParentalLock { locked },
+        })?;
+        Ok(id)
+    }
+
+    /// Reconcile the parental lock as
+    /// [`reconcile_wellbeing_effects`](Self::reconcile_wellbeing_effects)
+    /// does the effects: `true` once this connection's compositor applied
+    /// `locked`. `WouldBlock` until its `Hello`: send again after it. One
+    /// older than 0.95 cannot decode the command and is sent nothing; there
+    /// is nothing left to do for it, so that is `true` too.
+    pub fn reconcile_parental_lock(&mut self, locked: bool) -> Result<bool, ControlError> {
+        if self.peer_minor.ok_or(ControlError::WouldBlock)? < 95 {
+            return Ok(true);
+        }
+        if let Some((_, pending, deadline)) = self.parental_pending {
+            if pending == locked && Instant::now() < deadline {
+                return Ok(false);
+            }
+            self.parental_pending = None;
+        }
+        if self.parental_applied == Some(locked) {
+            return Ok(true);
+        }
+        let id = self.set_parental_lock(locked)?;
+        self.parental_applied = None;
+        self.parental_pending = Some((id, locked, Instant::now() + Duration::from_secs(5)));
         Ok(false)
     }
 
@@ -1080,6 +1161,34 @@ impl ControlClient {
             kind: CommandKind::RotateMonitor,
         })?;
         Ok(id)
+    }
+
+    /// Tuna's `power-off-monitors` key (#2031): turn the displays off
+    /// until the next input.
+    pub fn power_off_monitors(&mut self) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::PowerOffMonitors,
+        })?;
+        Ok(id)
+    }
+
+    /// A wheel step over the top bar in scroll mode (0.97, #2010): focus
+    /// the column to the right (`1`) or left (`-1`) of the focused one.
+    /// Returns the request id, or `None` for a compositor older than 0.97:
+    /// it cannot decode the command and is sent nothing. `WouldBlock` until
+    /// the compositor's `Hello` says which it is.
+    pub fn focus_strip_column(&mut self, step: i32) -> Result<Option<u64>, ControlError> {
+        if self.peer_minor.ok_or(ControlError::WouldBlock)? < 97 {
+            return Ok(None);
+        }
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::FocusStripColumn { step },
+        })?;
+        Ok(Some(id))
     }
 
     /// Ask the compositor to show the pad OSD for `target`
@@ -1246,14 +1355,15 @@ impl ControlClient {
         Ok(id)
     }
 
-    /// Switch to the next (or previous) keyboard input source. Returns
-    /// the request id.
-    pub fn switch_input_source(&mut self, backward: bool) -> Result<u64, ControlError> {
+    /// Make the keymap's layout `index` the active one, whichever is
+    /// active now. Returns the request id.
+    pub fn set_input_source(&mut self, index: u32) -> Result<u64, ControlError> {
         let id = self.alloc_request_id();
         self.write_message(&Message::Command {
             id,
-            kind: CommandKind::SwitchInputSource { backward },
+            kind: CommandKind::SetInputSource { index },
         })?;
+        self.input_source_pending = Some(id);
         Ok(id)
     }
 
@@ -1412,6 +1522,8 @@ impl ControlClient {
                 self.native_outputs.clear();
                 self.wellbeing_applied = None;
                 self.wellbeing_pending = None;
+                self.parental_applied = None;
+                self.parental_pending = None;
                 self.read_buf.clear();
                 self.revision = None;
                 self.needs_snapshot = true;
@@ -1449,6 +1561,7 @@ impl ControlClient {
         match msg {
             Message::Hello { version } => {
                 if version.is_compatible_with(&CURRENT_VERSION) {
+                    self.peer_minor = Some(version.minor);
                     self.input_method_admission = InputMethodAdmission::AwaitSnapshot;
                     Ok(Handled::Hello)
                 } else {
@@ -1513,11 +1626,22 @@ impl ControlClient {
                 Ok(Handled::Changes { to_revision })
             }
             Message::CommandResult { id, status } => {
+                if self.input_source_pending == Some(id) {
+                    self.input_source_pending = None;
+                }
                 if let Some((pending_id, pair, _)) = self.wellbeing_pending {
                     if pending_id == id {
                         self.wellbeing_pending = None;
                         if matches!(status, tuna_shell_control::CommandStatus::Applied) {
                             self.wellbeing_applied = Some(pair);
+                        }
+                    }
+                }
+                if let Some((pending_id, locked, _)) = self.parental_pending {
+                    if pending_id == id {
+                        self.parental_pending = None;
+                        if matches!(status, tuna_shell_control::CommandStatus::Applied) {
+                            self.parental_applied = Some(locked);
                         }
                     }
                 }
@@ -1582,8 +1706,14 @@ impl ControlClient {
                 self.pointer_output = name;
                 Ok(Handled::PointerOutput)
             }
+            Message::StripLayout { layout } => Ok(Handled::StripLayout(layout)),
             Message::ShortcutConsent { request } => Ok(Handled::ShortcutConsent(request)),
             Message::ClipboardConsent { request } => Ok(Handled::ClipboardConsent(request)),
+            Message::InputSourceChanged { index } => Ok(if self.input_source_pending.is_some() {
+                Handled::InputSourceOvertaken
+            } else {
+                Handled::InputSourceChanged(index)
+            }),
             Message::ConfirmDisplayChange { timeout_secs } => {
                 Ok(Handled::ConfirmDisplayChange(timeout_secs))
             }
@@ -1662,6 +1792,7 @@ impl ControlClient {
             Message::HideInputPanel => Ok(Handled::HideInputPanel),
             Message::OskAutoShift { shift } => Ok(Handled::OskAutoShift(shift)),
             Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
+            Message::StripView { view } => Ok(Handled::StripView(view)),
             Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
             Message::DockPressure { output } => Ok(Handled::DockPressure { output }),
             Message::ClipboardHistory { current, items } => {
@@ -1820,6 +1951,20 @@ impl ControlClient {
             Ok(()) => Ok(()),
             Err(e) if is_dead_peer(&e) && self.socket_path.is_some() => {
                 self.reconnect()?;
+                // Chosen for the old peer's minor; the new one may differ.
+                if matches!(
+                    msg,
+                    Message::Command {
+                        kind: CommandKind::SetRefractedBlurEffects { .. }
+                            | CommandKind::SetRefractedBlurPartStyle { .. }
+                            | CommandKind::SetBlurEffects { .. }
+                            | CommandKind::SetBlurPartStyle { .. }
+                            | CommandKind::FocusStripColumn { .. },
+                        ..
+                    }
+                ) {
+                    return Err(ControlError::WouldBlock);
+                }
                 self.stream.write_all(&frame)?;
                 Ok(())
             }
@@ -1846,10 +1991,14 @@ impl ControlClient {
         stream.set_nonblocking(true)?;
         self.stream = stream;
         self.connection_generation = self.connection_generation.wrapping_add(1);
+        self.peer_minor = None;
         self.closed = false;
         self.auth_needs_snapshot = true;
+        self.input_source_pending = None;
         self.wellbeing_applied = None;
         self.wellbeing_pending = None;
+        self.parental_applied = None;
+        self.parental_pending = None;
         self.read_buf.clear();
         self.revision = None;
         self.needs_snapshot = true;
@@ -1987,6 +2136,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::WorkspaceProgress { .. } => "WorkspaceProgress",
         Message::ScreenReader { .. } => "ScreenReader",
         Message::PointerOutput { .. } => "PointerOutput",
+        Message::StripLayout { .. } => "StripLayout",
         Message::ShortcutConsent { .. } => "ShortcutConsent",
         Message::ConfirmDisplayChange { .. } => "ConfirmDisplayChange",
         Message::AuthEvent { .. } => "AuthEvent",
@@ -2003,6 +2153,8 @@ fn message_label(msg: &Message) -> &'static str {
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
+        Message::StripView { .. } => "StripView",
+        Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",
@@ -2641,6 +2793,24 @@ mod tests {
             client.poll().expect("clear"),
             Handled::WindowNearPanel(false)
         );
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
+    fn strip_view_reaches_the_shell_without_moving_the_revision() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        let shown = tuna_shell_control::StripView {
+            columns: 3,
+            focused: Some(1),
+            start: 165,
+            end: 835,
+        };
+        for view in [Some(shown), None] {
+            server_write(&mut peer, &Message::StripView { view });
+            assert_eq!(client.poll().expect("view"), Handled::StripView(view));
+        }
         assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
     }
 
@@ -3652,6 +3822,162 @@ mod tests {
         assert!(client.wellbeing_pending.is_none());
     }
 
+    fn parental_command_id(peer: &mut UnixStream, expected: bool) -> u64 {
+        match server_read(peer) {
+            Message::Command {
+                id,
+                kind: CommandKind::SetParentalLock { locked },
+            } => {
+                assert_eq!(locked, expected);
+                id
+            }
+            other => panic!("unexpected parental frame {other:?}"),
+        }
+    }
+
+    fn hello_from(peer: &mut UnixStream, client: &mut ControlClient, minor: u16) {
+        server_write(
+            peer,
+            &Message::Hello {
+                version: ProtocolVersion::new(CURRENT_VERSION.major, minor),
+            },
+        );
+        assert!(matches!(client.poll(), Ok(Handled::Hello)));
+    }
+
+    fn command_applied(peer: &mut UnixStream, client: &mut ControlClient, id: u64) {
+        server_write(
+            peer,
+            &Message::CommandResult {
+                id,
+                status: CommandStatus::Applied,
+            },
+        );
+        client.poll().unwrap();
+    }
+
+    #[test]
+    fn parental_lock_has_one_correlated_request_and_retries_a_lost_reply() {
+        let (mut client, mut peer) = handshook();
+        hello_from(&mut peer, &mut client, CURRENT_VERSION.minor);
+        assert!(!client.reconcile_parental_lock(true).unwrap());
+        let first = parental_command_id(&mut peer, true);
+        let next = client.next_request_id;
+        assert!(!client.reconcile_parental_lock(true).unwrap());
+        assert_eq!(client.next_request_id, next, "one request at a time");
+
+        // No reply for five seconds: the value is sent again, and the late
+        // reply does not count for it.
+        client.parental_pending.as_mut().unwrap().2 = Instant::now();
+        assert!(!client.reconcile_parental_lock(true).unwrap());
+        let second = parental_command_id(&mut peer, true);
+        command_applied(&mut peer, &mut client, first);
+        assert!(!client.reconcile_parental_lock(true).unwrap());
+        command_applied(&mut peer, &mut client, second);
+        let next = client.next_request_id;
+        assert!(client.reconcile_parental_lock(true).unwrap());
+        assert_eq!(client.next_request_id, next, "an applied value is quiet");
+
+        // A release does not wait for anything.
+        assert!(!client.reconcile_parental_lock(false).unwrap());
+        let release = parental_command_id(&mut peer, false);
+        command_applied(&mut peer, &mut client, release);
+        assert!(client.reconcile_parental_lock(false).unwrap());
+    }
+
+    #[test]
+    fn parental_lock_is_sent_again_after_a_reconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, listener) = listener_at(&dir);
+        let mut client = ControlClient::connect(&path).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        assert!(matches!(
+            client.reconcile_parental_lock(true),
+            Err(ControlError::WouldBlock)
+        ));
+        hello_from(&mut peer, &mut client, CURRENT_VERSION.minor);
+        assert!(!client.reconcile_parental_lock(true).unwrap());
+        let id = parental_command_id(&mut peer, true);
+        command_applied(&mut peer, &mut client, id);
+        assert!(client.reconcile_parental_lock(true).unwrap());
+
+        peer.shutdown(std::net::Shutdown::Both)
+            .expect("peer shutdown");
+        drop(peer);
+        assert!(client.poll().is_err());
+        let (mut peer, _) = listener.accept().unwrap();
+        assert!(matches!(server_read(&mut peer), Message::Hello { .. }));
+        assert!(matches!(
+            client.reconcile_parental_lock(true),
+            Err(ControlError::WouldBlock)
+        ));
+        hello_from(&mut peer, &mut client, CURRENT_VERSION.minor);
+        assert!(!client.reconcile_parental_lock(true).unwrap());
+        parental_command_id(&mut peer, true);
+    }
+
+    #[test]
+    fn parental_lock_is_not_sent_to_a_compositor_without_it() {
+        let (mut client, mut peer) = handshook();
+        hello_from(&mut peer, &mut client, 94);
+        let next = client.next_request_id;
+        assert!(client.reconcile_parental_lock(true).unwrap());
+        assert_eq!(client.next_request_id, next, "nothing was sent");
+    }
+
+    /// Whether a nonblocking `peer` has nothing to read.
+    fn nothing_sent(peer: &mut UnixStream) -> bool {
+        let read = peer.read(&mut [0_u8; 1]);
+        matches!(read, Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+    }
+
+    #[test]
+    fn strip_column_steps_are_not_sent_to_a_compositor_without_them() {
+        let (mut client, mut peer) = pair();
+        peer.set_nonblocking(true).unwrap();
+        // Its minor is unknown before its Hello.
+        assert!(matches!(
+            client.focus_strip_column(1),
+            Err(ControlError::WouldBlock)
+        ));
+        assert!(nothing_sent(&mut peer));
+        // 0.96 reports the strip view but cannot decode the command.
+        hello_from(&mut peer, &mut client, 96);
+        assert_eq!(client.focus_strip_column(1).unwrap(), None);
+        assert!(nothing_sent(&mut peer));
+
+        hello_from(&mut peer, &mut client, 97);
+        let id = client.focus_strip_column(-1).unwrap().expect("sent");
+        assert_eq!(
+            server_read(&mut peer),
+            Message::Command {
+                id,
+                kind: CommandKind::FocusStripColumn { step: -1 },
+            }
+        );
+    }
+
+    /// A step chosen for the old compositor is not repeated to the one that
+    /// replaced it, whose minor is not known yet.
+    #[test]
+    fn strip_column_step_is_dropped_when_it_finds_the_compositor_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, listener) = listener_at(&dir);
+        let mut client = ControlClient::connect(&path).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        hello_from(&mut peer, &mut client, 97);
+        drop(peer);
+
+        assert!(matches!(
+            client.focus_strip_column(1),
+            Err(ControlError::WouldBlock)
+        ));
+        let (mut peer, _) = listener.accept().unwrap();
+        assert!(matches!(server_read(&mut peer), Message::Hello { .. }));
+        peer.set_nonblocking(true).unwrap();
+        assert!(nothing_sent(&mut peer));
+    }
+
     #[test]
     fn idle_poll_surfaces_would_block() {
         let (mut client, _peer) = handshook();
@@ -3896,6 +4222,42 @@ mod tests {
         assert_eq!(client.revision(), None);
     }
 
+    /// A group toggle's report that crossed a newer command on the wire
+    /// must not put the shell back on the layout the command replaced.
+    #[test]
+    fn an_input_source_change_counts_only_with_no_command_outstanding() {
+        let (mut client, mut peer) = handshook();
+        let changed = |index| Message::InputSourceChanged { index };
+        let applied = |id| Message::CommandResult {
+            id,
+            status: CommandStatus::Applied,
+        };
+        server_write(&mut peer, &changed(1));
+        assert_eq!(client.poll().unwrap(), Handled::InputSourceChanged(1));
+
+        let first = client.set_input_source(2).unwrap();
+        let second = client.set_input_source(0).unwrap();
+        for (id, index) in [(first, 2), (second, 0)] {
+            assert_eq!(
+                server_read(&mut peer),
+                Message::Command {
+                    id,
+                    kind: CommandKind::SetInputSource { index }
+                }
+            );
+        }
+        server_write(&mut peer, &changed(1));
+        assert_eq!(client.poll().unwrap(), Handled::InputSourceOvertaken);
+        server_write(&mut peer, &applied(first));
+        client.poll().unwrap();
+        server_write(&mut peer, &changed(1));
+        assert_eq!(client.poll().unwrap(), Handled::InputSourceOvertaken);
+        server_write(&mut peer, &applied(second));
+        client.poll().unwrap();
+        server_write(&mut peer, &changed(1));
+        assert_eq!(client.poll().unwrap(), Handled::InputSourceChanged(1));
+    }
+
     /// The shell's bus name reaches the compositor, and a redialed session
     /// (which starts without one) declares it again right behind Hello.
     #[test]
@@ -4060,6 +4422,82 @@ mod tests {
         assert!(client.locked());
         assert_eq!(client.revision(), Some(12));
         assert_eq!(client.next_request_id, INITIAL_REQUEST_ID);
+    }
+
+    /// The blur commands follow the compositor's minor: a 0.90 one cannot
+    /// decode the refracted ones, and nothing goes out before its `Hello`,
+    /// also when the send itself redials.
+    #[test]
+    fn blur_commands_follow_the_compositors_minor() {
+        use tuna_shell_control::{BlurEffects, BlurPart, BlurPartStyle, BlurRefraction};
+        let effects = BlurEffects {
+            refraction: BlurRefraction {
+                strength_milli: 1000,
+                edge_size: 32,
+                tint_rgba_milli: [714, 714, 714, 100],
+            },
+            ..BlurEffects::NEUTRAL
+        };
+        let style = BlurPartStyle {
+            part: BlurPart::Applications,
+            sigma: 15,
+            brightness_milli: 600,
+            effects,
+        };
+        let refracted = [
+            CommandKind::SetRefractedBlurEffects { effects },
+            CommandKind::SetRefractedBlurPartStyle { style },
+        ];
+        let plain = [
+            CommandKind::SetBlurEffects {
+                effects: effects.without_refraction(),
+            },
+            CommandKind::SetBlurPartStyle {
+                style: style.without_refraction(),
+            },
+        ];
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (path, listener) = listener_at(&dir);
+        let mut client = ControlClient::connect(&path).expect("connect");
+        client.send_hello().expect("hello");
+        for (minor, expected) in [(91, refracted), (90, plain)] {
+            let (mut server, _) = listener.accept().expect("accept");
+            assert!(matches!(server_read(&mut server), Message::Hello { .. }));
+            assert!(matches!(
+                client.set_blur_effects(effects),
+                Err(ControlError::WouldBlock)
+            ));
+            assert!(matches!(
+                client.set_blur_part_style(style),
+                Err(ControlError::WouldBlock)
+            ));
+            server_write(
+                &mut server,
+                &Message::Hello {
+                    version: ProtocolVersion::new(CURRENT_VERSION.major, minor),
+                },
+            );
+            assert!(matches!(client.poll(), Ok(Handled::Hello)));
+            let ids = [
+                client.set_blur_effects(effects).expect("effects"),
+                client.set_blur_part_style(style).expect("part style"),
+            ];
+            for (id, kind) in ids.into_iter().zip(expected) {
+                assert_eq!(server_read(&mut server), Message::Command { id, kind });
+            }
+            // The next send meets a dead peer and redials.
+            server
+                .shutdown(std::net::Shutdown::Both)
+                .expect("peer shutdown");
+            drop(server);
+            let generation = client.connection_generation();
+            assert!(matches!(
+                client.set_blur_part_style(style),
+                Err(ControlError::WouldBlock)
+            ));
+            assert_eq!(client.connection_generation(), generation.wrapping_add(1));
+        }
     }
 
     #[test]

@@ -484,5 +484,83 @@ class PickerModalProgressTests(unittest.TestCase):
         self.assertIn('"process_time_ns": time.process_time_ns()', client)
 
 
+class StageReportTests(unittest.TestCase):
+    """Run the real tuna-portal-security with a fake podman and candidate."""
+    STAGES = [('portal', '.', 'run.sh'),
+              ('stock-settings', 'stock-settings', 'settings-run.sh'),
+              ('global-shortcuts', 'global-shortcuts', 'global-shortcuts-run.sh'),
+              ('stock-backgrounds', 'stock-backgrounds', 'backgrounds-run.sh'),
+              ('stock-slideshow', 'stock-slideshow', 'slideshow-run.sh'),
+              ('stock-svg', 'stock-svg', 'svg-run.sh'),
+              ('stock-sound', 'stock-sound', 'sound-run.sh'),
+              ('gnome52-screencast', 'gnome52-screencast', 'gnome52-screencast-run.sh')]
+    # Records each run, then writes ten logs and fails in the chosen script.
+    # The newest log has no final newline; an empty and a nested log are noise.
+    PODMAN = r"""#!/usr/bin/env bash
+set -eu
+[ "$1" = run ] || exit 0
+script="${*: -1}"
+for arg; do case "$arg" in *:/out) dir="${arg%:/out}";; esac; done
+printf '%s %s %s\n' "${script##*/}" "$dir" "${*: -2:1}" >> "$FAKE_RUNS"
+[ "${script##*/}" = "${FAKE_FAIL:-}" ] || exit 0
+mkdir "$dir/nested"
+echo 'nested noise' > "$dir/nested/nested.log"
+: > "$dir/empty.log"
+for n in 0 1 2 3 4 5 6 7 8 9; do
+    { seq -f "log$n line %g." 1 24; printf 'log%s line 25.' "$n"; } > "$dir/log$n.log"
+    touch -d "2026-01-01 00:00:0$n" "$dir/log$n.log"
+done
+exit 37
+"""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.out, self.runs = self.root / 'out', self.root / 'runs'
+        for name, text in (('bin/podman', self.PODMAN),
+                           ('candidate/usr/bin/tuna-compositor', '#!/bin/sh\n'),
+                           ('candidate/usr/bin/tuna-shell-gtk', '#!/bin/sh\n')):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            path.chmod(0o755)
+
+    def run_stages(self, fail=''):
+        script = Path(__file__).resolve().parents[1] / 'tuna-portal-security'
+        env = {**os.environ, 'PATH': f'{self.root}/bin:{os.environ["PATH"]}',
+               'FAKE_RUNS': str(self.runs), 'FAKE_FAIL': fail}
+        result = subprocess.run(
+            [script, '--candidate', self.root / 'candidate', '--out', self.out],
+            env=env, capture_output=True, text=True, timeout=30)
+        return result, self.runs.read_text().splitlines()
+
+    def expected_runs(self, count):
+        return [f'{script} {self.out / directory} localhost/tuna-portal'
+                f'{"52" if name.startswith("gnome52") else ""}-reference'
+                for name, directory, script in self.STAGES[:count]]
+
+    def test_every_stage_runs_in_order(self):
+        result, runs = self.run_stages()
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        self.assertEqual(runs, self.expected_runs(8))
+
+    def test_failing_stage_is_named_last_with_its_log_tails(self):
+        for index in (0, 6, 7):
+            name, _, script = self.STAGES[index]
+            with self.subTest(stage=name):
+                self.setUp()
+                result, runs = self.run_stages(script)
+                self.assertEqual(result.returncode, 37)
+                self.assertEqual(runs, self.expected_runs(index + 1))
+                lines = result.stderr.splitlines()
+                self.assertEqual(lines[-1], f'tuna-portal-security: stage {name} failed with status 37')
+                self.assertEqual([line for line in lines if line.startswith('--- ')],
+                                 [f'--- log{n}.log' for n in range(2, 10)])
+                self.assertEqual(lines[-21:-1], [f'log9 line {n}.' for n in range(6, 26)])
+                self.assertNotIn('log9 line 5.', lines)
+                self.assertNotIn('nested noise', lines)
+
+
 if __name__ == '__main__':
     unittest.main()

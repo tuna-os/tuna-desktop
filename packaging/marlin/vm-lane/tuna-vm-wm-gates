@@ -41,7 +41,8 @@ NONCE = re.compile(r"[0-9a-f]{16,32}")
 DISPLAY = re.compile(r":[0-9]{1,3}")
 SCENE_KEYS = ("windows", "focused", "minimized", "above", "stacking", "outputs", "layers",
               "overview_open", "overview_progress", "previews", "x11_ready", "x11_display", "locked",
-              "workspaces", "active_workspace", "multitasking", "modal_dim")
+              "workspaces", "active_workspace", "multitasking", "modal_dim",
+              "input_aids", "cursor", "pointer_position")
 # The Multitasking keys V-WORKSPACES-FIXED may change as the session user,
 # each with the schema it lives in and the values the probe accepts. Anything
 # else is refused, so the root probe cannot be turned into a general
@@ -54,6 +55,17 @@ MULTITASKING = {
 # The one key V-MODAL-DIM may change, apart from MULTITASKING so that gate's
 # get and restore stay its own three keys.
 ATTACH_MODAL = ("org.gnome.mutter", "attach-modal-dialogs")
+# The hover-click keys V-A11Y-DWELL may change, all in DWELL_SCHEMA, with the
+# values the probe accepts; apart from MULTITASKING for the same reason. The
+# schema gives dwell-time no range. gsettings prints a double with up to 17
+# significant digits (0.8 as 0.80000000000000004), which must go back in.
+DWELL_SCHEMA = "org.gnome.desktop.a11y.mouse"
+DWELL = {
+    "dwell-click-enabled": re.compile(r"true|false"),
+    "dwell-mode": re.compile(r"window|gesture"),
+    "dwell-time": re.compile(r"[0-9]{1,3}\.[0-9]{1,20}"),
+    "dwell-threshold": re.compile(r"[0-9]{1,3}"),
+}
 # GNOME 51's window menu rows (windowMenu.js), as the shell labels them.
 MENU_LABELS = ("Take Screenshot", "Hide", "Maximize", "Restore", "Move", "Resize", "Always on Top",
                "Always on Visible Workspace", "Move to Workspace Left", "Move to Workspace Right", "Close")
@@ -456,6 +468,22 @@ def attach_modal(base, action, *values):
     return {ATTACH_MODAL[1]: base.call_user("gsettings", "get", *ATTACH_MODAL)}
 
 
+def dwell(base, action, *values):
+    """Read, or set, one of GNOME's hover-click keys for the session user.
+    `get` returns every key as `set` accepts it: no type prefix, no quotes."""
+    def read(name):
+        return base.call_user("gsettings", "get", DWELL_SCHEMA, name).split()[-1].strip("'")
+    if action == "get" and not values:
+        return {name: read(name) for name in DWELL}
+    if action != "set" or len(values) != 2 or values[0] not in DWELL:
+        raise ValueError("unknown hover-click action or key")
+    name, value = values
+    if not DWELL[name].fullmatch(value):
+        raise ValueError("invalid hover-click value")
+    base.call_user("gsettings", "set", DWELL_SCHEMA, name, value)
+    return {name: read(name)}
+
+
 def modal(base, key):
     """Have the desktop gates' modal-parent fixture open its modal dialog, or
     close it again; returns once the client says it did."""
@@ -516,6 +544,8 @@ def main():
         result = multitasking(base, *args)
     elif action == "wm-attach-modal":
         result = attach_modal(base, *args)
+    elif action == "wm-dwell":
+        result = dwell(base, *args)
     elif action == "wm-modal":
         result = modal(base, nonce(args[0]))
     elif action == "wm-stop":

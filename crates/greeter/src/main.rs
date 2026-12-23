@@ -34,6 +34,8 @@ mod power;
 mod presence;
 mod quick;
 mod sessions;
+#[cfg(test)]
+mod sssd_golden;
 mod timed_login;
 
 use std::cell::{Cell, RefCell};

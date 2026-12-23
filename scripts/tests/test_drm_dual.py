@@ -753,6 +753,28 @@ class Swipe(unittest.TestCase):
         self.assertTrue(check(overview([500, -100], thumbs, held=False), 0, 200))
         self.assertTrue(check(self.held(), 0, 200))
 
+    def test_a_right_to_left_app_grid_row(self):
+        def grid(xs=(700, 500, 300, 100), **changed):
+            return {"touchpad_swipe": {"active": False}, "overview_open": True, "overview_app_grid": True,
+                    "overview_state": 2.0, "active_workspace": 0,
+                    "layers": [{"namespace": "tuna-shell-appgrid", "rect": [0, 232, 1024, 400]}],
+                    "workspace_cards": [{"workspace": w, "rect": [x, 100, 150, 90]}
+                                        for w, x in enumerate(xs)]} | changed
+        check = dual.check_app_grid_right_to_left
+        self.assertEqual(check(grid(), 0, 4), [])
+        # Regressions: the row runs left to right, or lacks a workspace.
+        self.assertTrue(check(grid((100, 300, 500, 700)), 0, 4))
+        self.assertTrue(check(grid((700, 500, 300)), 0, 4))
+        # Still the window picker, or on the way to the app grid.
+        self.assertTrue(check(grid(overview_open=False), 0, 4))
+        self.assertTrue(check(grid(overview_state=1), 0, 4))
+        self.assertTrue(check(grid(overview_app_grid=False), 0, 4))
+        self.assertTrue(check(grid(layers=[{"namespace": "tuna-shell-dash"}]), 0, 4))
+        self.assertTrue(check(grid(touchpad_swipe={"active": True}), 0, 4))
+        # The swipe up switched workspace.
+        self.assertTrue(check(grid(active_workspace=1), 0, 4))
+        self.assertTrue(check({}, 0, 4))
+
 
 class Sampler(unittest.TestCase):
     def test_sample_is_refused_without_a_card(self):

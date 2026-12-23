@@ -14,6 +14,13 @@ system bus):
   ends when the proof says (appended timestamped:
   "<epoch> GetEstimatedTimes <record type>"), so a gate can prove the
   shell asks only while limits are enabled.
+  Child.RecordUsage appends each entry
+  ("<epoch> RecordUsage <record type> <start> <end>") and emits
+  EstimatedTimesChanged, as timerd does. An empty array, an entry that
+  starts after it ends, another record type or an identifier is refused
+  with timerd's InvalidRecord error and logged
+  ("<epoch> RecordUsage rejected <why>"). End times in the future are not
+  checked: the proof drives the shell with a controlled clock.
 
 org.tuna.Proof.Malcontent (always owned, so the proof can call it while
 the timer name is gone):
@@ -47,6 +54,9 @@ XML = """
       <arg type="s" direction="in"/>
       <arg type="t" direction="out"/>
       <arg type="a{s(btttt)}" direction="out"/>
+    </method>
+    <method name="RecordUsage">
+      <arg type="a(ttss)" direction="in"/>
     </method>
     <signal name="EstimatedTimesChanged"/>
   </interface>
@@ -92,6 +102,23 @@ def estimated_times(record_type):
     return {"": (False, 1, end, 0, 0)}
 
 
+def invalid_record(entries):
+    if not entries:
+        return "no entries"
+    for start, end, record_type, identifier in entries:
+        if start > end:
+            return f"start {start} is after end {end}"
+        if record_type != "login-session":
+            return f"record type {record_type!r}"
+        if identifier:
+            return f"identifier {identifier!r}"
+    return None
+
+
+def estimates_changed(c):
+    c.emit_signal(None, TIMER_PATH, CHILD_IFACE, "EstimatedTimesChanged", None)
+
+
 def limits_changed(c, prop):
     c.emit_signal(None, USER, "org.freedesktop.DBus.Properties", "PropertiesChanged",
                   GLib.Variant("(sa{sv}as)", (
@@ -108,12 +135,23 @@ def method_call(c, sender, path, iface, method, params, invocation):
         invocation.return_value(GLib.Variant(
             "(ta{s(btttt)})", (int(time.time()), estimated_times(args[0]))))
         return
+    if method == "RecordUsage":
+        reason = invalid_record(args[0])
+        if reason:
+            log(f"RecordUsage rejected {reason}")
+            invocation.return_dbus_error(f"{CHILD_IFACE}.Error.InvalidRecord", reason)
+            return
+        for start, end, record_type, _identifier in args[0]:
+            log(f"RecordUsage {record_type} {start} {end}")
+        invocation.return_value(None)
+        estimates_changed(c)
+        return
     if method == "SetLimitType":
         state["LimitType"] = args[0]
         limits_changed(c, "LimitType")
     elif method == "SetSessionEnd":
         state["session_end"] = args[0]
-        c.emit_signal(None, TIMER_PATH, CHILD_IFACE, "EstimatedTimesChanged", None)
+        estimates_changed(c)
     elif method == "EditPolicy":
         state["session_end"] = args[0]
         state["DailyLimit"] += 60

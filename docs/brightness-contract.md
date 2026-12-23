@@ -47,8 +47,10 @@ call bound and exact device, range, output-membership and post-call readback
 checks. Partial writes and refusals return failure; requested percentages are
 never presented as observed values. Concurrent user requests are refused while
 an owned transaction is pending; live idle-key changes coalesce to the latest
-value and apply after completion. Individual backlight scalar reads and the
-inventory are bounded; rejected inventory preserves the user baseline while
+value and apply after completion. A dimming or automatic-target request that
+arrives then is accepted and deferred as the fields it sets, merged with any
+other deferred request, and applied to the policy the transaction committed.
+Individual backlight scalar reads and the inventory are bounded; rejected inventory preserves the user baseline while
 withholding capability. This does not claim blocking filesystem metadata calls
 have a real-time deadline.
 

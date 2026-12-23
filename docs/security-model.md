@@ -308,11 +308,47 @@ Each interface checks its caller itself. The main policies:
 | `org.gnome.Shell` (OSD, search, app grid) | GTK shell | Caller must own `org.gnome.Settings`, `org.gnome.SettingsDaemon.MediaKeys` or the GNOME portal name, as GNOME's `DBusSenderChecker`. `TUNA_SHELL_DBUS_UNRESTRICTED=1` disables this for harnesses (`shell-gtk/src/shell_dbus.rs:27-31`, `374-378`). |
 | `org.gnome.Shell.NetworkAgent` (system bus) | GTK shell | Only NetworkManager's current unique owner ([network agent](network-agent.md)). |
 | `org.gtk.MountOperationHandler` (`AskPassword`, `AskQuestion`, `ShowProcesses`, `Close`) | GTK shell | Same-user caller (ADR 0010). Open prompts are keyed by the caller's unique bus name and its object id, so a second caller using the same id gets its own prompt and never the answer to another's; `Close` ends only the calling sender's prompts; a sender's prompts close when it leaves the bus; at most 8 per sender and 32 in all, a call over the cap is answered ABORTED (`shell-gtk/src/mount_handler.rs`, `Prompts`; unit tests `a_second_caller_with_the_same_id_gets_its_own_prompt`, `close_and_a_vanished_sender_take_only_their_own_prompts`, `open_prompts_are_capped_per_sender_and_in_all`). |
-| `org.tunaos.portal.Accounts` | `tuna-portal-accounts` | Caller identified from `/proc/<pid>/root/.flatpak-info`. A Flatpak app needs a consent grant, kept in the permission store, for the person's identity; a process outside a sandbox is not asked. No reply carries a token or private key (`crates/portal-accounts/src/core.rs`). |
+| `org.tunaos.portal.Accounts` | `tuna-portal-accounts` | Caller identified from `/proc/<pid>/root/.flatpak-info`. A Flatpak app needs a consent grant, kept in the permission store, for the person's identity; a process outside a sandbox is not asked. A caller that cannot be identified is refused. No reply carries a token or private key (`crates/portal-accounts/src/core.rs`). |
 | `org.freedesktop.impl.portal.Access` | shell (`org.freedesktop.impl.portal.desktop.tuna`) | Always answers "cancelled", so the requester is refused (`shell-host/src/lockdown.rs:66-83`). |
 
 Neither `UNRESTRICTED` variable is set by the packaged session
 (`share/wayland-sessions/tuna.desktop`, `crates/compositor/src/bin/tuna-session.rs`).
+
+#### Keyring system prompter (`org.gnome.keyring.SystemPrompter`)
+
+The GTK shell owns this name as GNOME Shell's `components/keyring.js` does,
+and serves gcr's `org.gnome.keyring.internal.Prompter` so gnome-keyring and
+other gcr clients can ask for a password, a new password or a yes/no in a
+system-modal dialog over the dimmed screen (`shell-gtk/src/keyring_prompter.rs`,
+`keyring_dialog.rs`). Any process of the session may be a client; that is
+the protocol. What it gets and what it cannot get:
+
+- A prompt is the pair (the caller's unique bus name, its callback path).
+  The bus supplies the name, so a client cannot answer, change, stop or take
+  the turn of another client's prompt; `PerformPrompt` and `StopPrompting` find
+  the prompt by that pair. Prompts queue one at a time; a client has at most
+  four and the session 32; property text is cut at 8 KiB and never parsed as
+  markup. A client that leaves the bus ends its prompts at once.
+- The answer is called back only on the unique name that began the prompt,
+  inside a gcr `sx-aes-1` secret exchange: 1536-bit MODP Diffie-Hellman
+  (RFC 3526 group 5), HKDF-SHA256, AES-128-CBC (`keyring_exchange.rs`; known
+  answers from an independent Python implementation that is itself checked
+  against libgcr, `scripts/lib/keyring-sx-aes-tests.py`). A process that only
+  reads the bus sees ciphertext (G-KEYRING-ISOLATION runs `dbus-monitor` against
+  it). Public keys are not authenticated, so a process that can rewrite
+  messages on the session bus could substitute its own key. gcr has the same
+  limit: the exchange keeps a bus eavesdropper out, and the session bus
+  itself stays the same-user trust boundary.
+- The password exists in this process only: in the dialog's entry, then in
+  zeroizing buffers until it is encrypted. `num-bigint` and GTK's text widget
+  do not zeroize; copies of the private exponent's integer form and of the
+  entry's text may linger in freed memory.
+- The name is requested without queueing: if another process owns it, the
+  shell does nothing and serves nothing. It allows replacement; a replaced
+  prompter tells its clients they are done. While the session is locked every
+  prompt is cancelled at once, as GNOME's `KeyringDummyDialog` does.
+- Cancel or Escape after the answer closes the dialog even if the client never
+  calls `StopPrompting`, so a client that hangs cannot hold the keyboard.
 
 ### Decorating shell controls
 
@@ -346,6 +382,74 @@ Evidence: unit tests in `crates/extension/src/decoration.rs`,
 `crates/extension/src/broker/tests.rs` (allowlist, tone, badge, one per
 anchor, revocation) and `crates/extension/src/capability.rs` (the prompt
 names every anchor).
+
+### System status topics
+
+Extension API v1 `read-system-status` lets an extension subscribe to facts
+the shell reads for it. They are read-only: nothing an extension sends
+selects a path or a program, and it receives no file contents. What each
+topic reveals:
+
+| Topic | Reveals | Does not reveal |
+|---|---|---|
+| `restart-pending` | That an update is staged, when it was staged, and which mechanism staged it. That tells an extension which kind of system this is, and that it is running without its latest update, possibly a security fix | The image, version, packages or changes |
+| `uptime` | Seconds since boot, on subscribing and then hourly, so when the machine was started | Suspend, idle or login times |
+
+- **Granted and revocable.** The Extensions window names both facts in the
+  capability's description. Revoking it ends the subscriptions.
+- **A short list.** `Topic::ALL` (`crates/extension/src/system_status.rs`)
+  is the only one. A new topic needs an entry here, because it widens a
+  grant users already gave.
+- **Not a secrecy boundary yet.** An unconfined extension can read the same
+  facts itself, and a confined one can still read `/proc/uptime` and check
+  whether the markers exist ([sandbox](extensions.md#sandbox)). The
+  capability lets extensions stop doing so before the sandbox denies it.
+- **The program it runs.** Only `/usr/bin/bootc status --format=json`, as
+  the user, at most every 5 minutes, limited to 10 s and 1 MiB of output.
+  `TUNA_SYSTEM_STATUS_ROOT` moves the root for proofs; whoever can set the
+  shell's environment already runs code as the user
+  ([ADR 0010](adr/0010-same-uid-trusted-identity.md)).
+
+Evidence: unit tests in `crates/extension/src/system_status.rs` and
+`crates/extension/src/broker/tests.rs`, and proof `G-SYSTEM-STATUS`.
+
+### Extension search
+
+Extension API v1 `add-search-provider` lets an extension answer overview
+searches. It is the only capability that hands an extension something the
+user types. The maintainers accepted it with a prefix gate (#1911), and
+there is no general search access for extensions:
+
+- **Only behind a declared prefix.** The manifest names one fixed
+  `search-prefix`, a word of at least two characters and the space that
+  ends it (`ts `). A manifest that asks for the capability without one is
+  invalid, so it is never granted.
+- **Never the keystroke stream.** The shell matches the prefix itself. The
+  extension is sent the words after it, and only when the text starts with
+  the prefix and has a word after it. It is told nothing of any other
+  search, not even that there was one. From then on it sees the words as
+  they are edited, until the text stops matching or the overview closes.
+- **Sensitive.** The Extensions window names the prefix, marks the
+  capability "Sensitive permission" and asks before turning the extension
+  on, with Cancel as the default. An image that enables an extension by
+  default, or a change to `enabled-extensions` outside that window, does
+  not ask. Nor does an update that adds the capability to an extension
+  that is already on.
+- **Unregistered with the extension.** Disabling, a crash, quarantine, safe
+  mode and revoking the capability remove its rows at once and end
+  delivery.
+- **Bounded, attributed rows.** At most 5 per answer, of plain bounded text
+  and themed icon names, under the extension's name. Only a row it sent for
+  the current search is reported when chosen, and a drawn row is never
+  replaced.
+- **What the prefix does not hide.** Apps' own search providers
+  (`org.gnome.Shell.SearchProvider2`) still receive every search, prefix
+  included, as in GNOME. Two extensions may declare the same prefix, and
+  both are then sent the words.
+
+Evidence: unit tests in `crates/extension/src/manifest.rs`,
+`crates/extension/src/broker/tests.rs` and
+`crates/shell-gtk/src/extensions_app.rs`, and proof `G-EXTENSION-SEARCH`.
 
 ### Native CI reference observer (not product authority)
 

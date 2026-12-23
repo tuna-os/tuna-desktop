@@ -1,0 +1,559 @@
+//! `org.tuna.CloudDrive1` on a private bus, over the mock remote and, in one
+//! test, over the WebDAV engine and a test server (G-CLOUDDRIVE-WEBDAV,
+//! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
+//! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
+//! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS). The
+//! Files menu test needs `/usr/bin/python3` with PyGObject, and fails without.
+
+mod support;
+
+use std::io::BufRead;
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
+
+use futures_lite::{future, StreamExt};
+use support::webdav::DavServer;
+use support::MockRemote;
+use tuna_clouddrive::drive::Drive;
+use tuna_clouddrive::engine::Engine;
+use tuna_clouddrive::service::{self, Folder};
+use zbus::connection::Builder;
+use zbus::Connection;
+
+/// A `dbus-daemon` of this test's own.
+struct Bus(Child);
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Session<E = MockRemote> {
+    root: String,
+    remote: Arc<E>,
+    client: Connection,
+    /// `None` while the service is stopped.
+    server: Option<Connection>,
+    address: String,
+    _bus: Bus,
+    dir: tempfile::TempDir,
+}
+
+fn connect(address: &str) -> Builder<'_> {
+    Builder::address(address).method_timeout(Duration::from_secs(10))
+}
+
+fn call<B, R>(client: &Connection, method: &str, body: &B) -> Result<R, String>
+where
+    B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
+    R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+{
+    let reply = zbus::block_on(client.call_method(
+        Some("org.tuna.CloudDrive"),
+        "/org/tuna/CloudDrive",
+        Some("org.tuna.CloudDrive1"),
+        method,
+        body,
+    ));
+    match reply {
+        Ok(reply) => Ok(reply.body().deserialize().unwrap()),
+        Err(zbus::Error::MethodError(name, text, _)) => {
+            Err(format!("{name}: {}", text.unwrap_or_default()))
+        }
+        Err(error) => panic!("{method}: {error}"),
+    }
+}
+
+impl Session {
+    fn start(files: &[(&str, &str)]) -> Self {
+        Self::over(MockRemote::with(files))
+    }
+}
+
+impl<E: Engine + 'static> Session<E> {
+    fn over(remote: Arc<E>) -> Self {
+        let mut bus = Bus(Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("private test bus starts"));
+        let mut address = String::new();
+        std::io::BufReader::new(bus.0.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let address = address.trim().to_owned();
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("root")).unwrap();
+        let client = zbus::block_on(connect(&address).build()).unwrap();
+        let mut session = Self {
+            root: String::new(),
+            remote,
+            client,
+            server: None,
+            address,
+            _bus: bus,
+            dir,
+        };
+        let drive = session.open_drive();
+        drive.refresh(&|_| {}).unwrap();
+        session.serve(drive);
+        let folders: Vec<(String, String)> = session.call("ListFolders", &()).unwrap();
+        let [(name, root)] = folders.as_slice() else {
+            panic!("expected one folder, got {folders:?}");
+        };
+        assert_eq!(name, "Mock Drive");
+        session.root = root.clone();
+        session
+    }
+
+    fn open_drive(&self) -> Drive {
+        let path = |name| self.dir.path().join(name);
+        let (root, store) = (path("root"), path("store.json"));
+        Drive::with_store(&root, self.remote.clone(), &store, "mock").unwrap()
+    }
+
+    fn serve(&mut self, drive: Drive) {
+        // Served before the connection is built: an object added afterwards
+        // could miss the first call.
+        let folder = Folder::new("Mock Drive", drive);
+        let builder = service::serve(connect(&self.address), vec![folder]);
+        self.server = Some(zbus::block_on(builder.build()).unwrap());
+    }
+
+    /// Ends the service and waits until its drive is gone too.
+    fn stop(&mut self) {
+        let server = self.server.take().unwrap();
+        zbus::block_on(server.graceful_shutdown());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // The drive holds the only other reference.
+        while Arc::strong_count(&self.remote) > 1 {
+            assert!(Instant::now() < deadline, "the drive outlives its service");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn path(&self, name: &str) -> String {
+        format!("{}/{name}", self.root)
+    }
+
+    fn call<B, R>(&self, method: &str, body: &B) -> Result<R, String>
+    where
+        B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
+        R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+    {
+        call(&self.client, method, body)
+    }
+
+    fn state(&self, name: &str) -> String {
+        self.call("GetState", &(self.path(name),)).unwrap()
+    }
+
+    fn pin(&self, name: &str) -> Result<(), String> {
+        self.call("Pin", &(self.path(name),))
+    }
+
+    fn status(&self) -> (String, u32) {
+        self.call("GetStatus", &()).unwrap()
+    }
+
+    fn set_paused(&self, paused: bool) {
+        self.call::<_, ()>("SetPaused", &(paused,)).unwrap();
+    }
+
+    /// Calls Pin and returns the signals about files it caused, up to the
+    /// item's final `synced`: (member, first argument, second argument).
+    fn signals_of_pin(&self, name: &str) -> Vec<(String, String, String)> {
+        zbus::block_on(async {
+            let rule = zbus::MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .interface("org.tuna.CloudDrive1")
+                .build()
+                .unwrap();
+            let mut stream = zbus::MessageStream::for_match_rule(rule, &self.client, None)
+                .await
+                .unwrap();
+            self.client
+                .call_method(
+                    Some("org.tuna.CloudDrive"),
+                    "/org/tuna/CloudDrive",
+                    Some("org.tuna.CloudDrive1"),
+                    "Pin",
+                    &(self.path(name),),
+                )
+                .await
+                .unwrap();
+            let collect = async {
+                let mut seen = Vec::new();
+                loop {
+                    let message = stream.next().await.unwrap().unwrap();
+                    let member = message.header().member().unwrap().to_string();
+                    if member == "StatusChanged" {
+                        continue;
+                    }
+                    let (first, second): (String, String) = message.body().deserialize().unwrap();
+                    let last = first == self.path(name) && second == "synced";
+                    seen.push((member, first, second));
+                    if last {
+                        return seen;
+                    }
+                }
+            };
+            let timeout = async {
+                blocking::unblock(|| std::thread::sleep(Duration::from_secs(10))).await;
+                panic!("no final state signal");
+            };
+            future::or(collect, timeout).await
+        })
+    }
+}
+
+#[test]
+fn a_placeholder_is_online_only_over_the_bus() {
+    let session = Session::start(&[("docs/a.txt", "one")]);
+    assert_eq!(session.state("docs/a.txt"), "online-only");
+    assert!(!std::path::Path::new(&session.path("docs/a.txt")).exists());
+
+    let error = |result: Result<String, String>| result.unwrap_err();
+    let state = |path: String| session.call::<_, String>("GetState", &(path,));
+    assert!(error(state(session.path("missing"))).starts_with("org.tuna.CloudDrive.Error.NotFound"));
+    for path in [
+        "/etc/passwd".to_owned(),
+        session.path("../up"),
+        "docs/a.txt".to_owned(),
+    ] {
+        assert!(error(state(path)).starts_with("org.tuna.CloudDrive.Error.InvalidPath"));
+    }
+}
+
+#[test]
+fn pin_keeps_content_offline_and_free_up_space_drops_it_over_the_bus() {
+    let session = Session::start(&[("docs/a.txt", "one")]);
+    let file = session.path("docs/a.txt");
+    let signals = session.signals_of_pin("docs/a.txt");
+    let state = |state: &str| ("ItemStateChanged".into(), file.clone(), state.into());
+    assert_eq!(signals, [state("syncing"), state("synced")]);
+
+    session.remote.set_offline(true);
+    assert_eq!(session.state("docs/a.txt"), "synced");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
+    session.remote.set_offline(false);
+
+    // Unsynced changes are refused, then synced and dropped.
+    std::fs::write(&file, "mine").unwrap();
+    let free = || session.call::<_, ()>("FreeUpSpace", &(file.as_str(),));
+    let refused = free().unwrap_err();
+    assert!(
+        refused.starts_with("org.tuna.CloudDrive.Error.UnsyncedChanges"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+    session.pin("docs/a.txt").unwrap();
+    free().unwrap();
+    assert_eq!(session.state("docs/a.txt"), "online-only");
+    assert!(!std::path::Path::new(&file).exists());
+    assert_eq!(session.remote.read("docs/a.txt").unwrap(), "mine");
+}
+
+#[test]
+fn a_two_sided_change_keeps_both_files_and_signals_over_the_bus() {
+    let session = Session::start(&[("docs/a.txt", "one")]);
+    session.pin("docs/a.txt").unwrap();
+    let file = session.path("docs/a.txt");
+    let copy = session.path("docs/a (conflicted copy).txt");
+    std::fs::write(&file, "mine").unwrap();
+    session.remote.write("docs/a.txt", "theirs");
+    let signals = session.signals_of_pin("docs/a.txt");
+    assert!(
+        signals.contains(&("ConflictCreated".into(), file.clone(), copy.clone())),
+        "{signals:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "mine");
+}
+
+#[test]
+fn a_pin_survives_a_service_restart_over_the_bus() {
+    let mut session = Session::start(&[("docs/a.txt", "one")]);
+    session.pin("docs/a.txt").unwrap();
+    session.stop();
+    session.remote.write("docs/a.txt", "two");
+
+    // The interface has no sync, and another Pin would hide a lost one.
+    let drive = session.open_drive();
+    let report = drive.sync(&|_| {}).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    session.serve(drive);
+
+    assert_eq!(session.state("docs/a.txt"), "synced");
+    let file = session.path("docs/a.txt");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+    let names: Vec<_> = std::fs::read_dir(session.path("docs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["a.txt"]);
+
+    // Still pinned: a lost file comes back.
+    session.stop();
+    std::fs::remove_file(&file).unwrap();
+    let drive = session.open_drive();
+    drive.sync(&|_| {}).unwrap();
+    session.serve(drive);
+    assert_eq!(session.state("docs/a.txt"), "synced");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+}
+
+#[test]
+fn a_new_local_file_is_uploaded_and_synced_over_the_bus() {
+    let mut session = Session::start(&[("docs/a.txt", "one")]);
+    std::fs::create_dir(session.path("new")).unwrap();
+    std::fs::write(session.path("new/b.txt"), "mine").unwrap();
+    assert_eq!(session.state("new/b.txt"), "syncing");
+    session.stop();
+
+    // The interface has no sync.
+    let drive = session.open_drive();
+    let report = drive.sync(&|_| {}).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    session.serve(drive);
+
+    assert_eq!(session.state("new/b.txt"), "synced");
+    assert_eq!(session.remote.read("new/b.txt").unwrap(), "mine");
+    assert_eq!(session.state("docs/a.txt"), "online-only");
+}
+
+#[test]
+fn a_web_address_is_returned_without_a_download_over_the_bus() {
+    let session = Session::start(&[("docs/a.txt", "one"), ("b.txt", "two")]);
+    let url = "https://drive.example/file/d/1/view";
+    session.remote.set_web_url("docs/a.txt", url);
+    let web_url = |path: String| session.call::<_, String>("GetWebUrl", &(path,));
+    assert_eq!(web_url(session.path("docs/a.txt")).unwrap(), url);
+    assert_eq!(session.state("docs/a.txt"), "online-only");
+    assert!(!std::path::Path::new(&session.path("docs/a.txt")).exists());
+
+    let refused = |path: String, name: &str| {
+        let error = web_url(path).unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
+        assert!(error.starts_with(&expected), "{error}");
+    };
+    refused(session.path("b.txt"), "NoWebUrl");
+    refused(session.path("missing"), "NotFound");
+    refused("/etc/passwd".to_owned(), "InvalidPath");
+    session.remote.set_offline(true);
+    refused(session.path("docs/a.txt"), "Offline");
+}
+
+#[test]
+fn a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus() {
+    let mut session = Session::start(&[("docs/a.gdoc", "bytes")]);
+    let url = "https://drive.example/document/d/1/edit";
+    session.remote.set_web_url("docs/a.gdoc", url);
+    session.remote.set_web_only("docs/a.gdoc");
+    // The interface has no refresh.
+    session.stop();
+    let drive = session.open_drive();
+    drive.refresh(&|_| {}).unwrap();
+    session.serve(drive);
+
+    let path = session.path("docs/a.gdoc");
+    assert_eq!(session.state("docs/a.gdoc"), "web-only");
+    let web_url: String = session.call("GetWebUrl", &(path.as_str(),)).unwrap();
+    assert_eq!(web_url, url);
+    let refused = session.pin("docs/a.gdoc").unwrap_err();
+    assert!(
+        refused.starts_with("org.tuna.CloudDrive.Error.WebOnly: "),
+        "{refused}"
+    );
+    assert_eq!(session.state("docs/a.gdoc"), "web-only");
+    // Not even the folder a download would create.
+    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+}
+
+#[test]
+fn the_files_menu_opens_and_copies_the_web_address_over_the_bus() {
+    let files = [("a.txt", "one"), ("b.gdoc", "bytes"), ("c.txt", "three")];
+    let mut session = Session::start(&files);
+    let urls = [
+        ("a.txt", "https://drive.example/file/d/1/view"),
+        ("b.gdoc", "https://drive.example/document/d/2/edit"),
+    ];
+    for (name, url) in urls {
+        session.remote.set_web_url(name, url);
+    }
+    session.remote.set_web_only("b.gdoc");
+    // The interface has no refresh.
+    session.stop();
+    let drive = session.open_drive();
+    drive.refresh(&|_| {}).unwrap();
+    session.serve(drive);
+    let states = || (session.state("a.txt"), session.state("b.gdoc"));
+    let before = ("online-only".to_owned(), "web-only".to_owned());
+    assert_eq!(states(), before);
+
+    // Beside the root, and with the root's path as a prefix.
+    let outside = format!("{}2/a.txt", session.root);
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new("/usr/bin/python3")
+        .arg(format!("{manifest}/tests/files_menu.py"))
+        .arg(format!(
+            "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+        ))
+        .args([session.path("c.txt"), outside])
+        .args(urls.map(|(name, _)| session.path(name)))
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.address)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "needs PyGObject: {errors}");
+    let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(seen["outside"], serde_json::json!([]));
+    for (name, url) in urls {
+        let expected = serde_json::json!({
+            "labels": ["Open in Browser", "Copy Link"],
+            "used": [["launch", url], ["copy", url]],
+        });
+        assert_eq!(seen["items"][session.path(name)], expected, "{name}");
+    }
+    assert_eq!(seen["no_page"], "This file has no web page.");
+    assert_eq!(errors, "");
+
+    // Nothing was downloaded.
+    assert_eq!(states(), before);
+    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+}
+
+#[test]
+fn a_webdav_drive_syncs_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "one")]);
+    let session = Session::over(Arc::new(server.engine()));
+    let file = session.path("docs/a.txt");
+    assert_eq!(session.state("docs/a.txt"), "online-only");
+
+    session.pin("docs/a.txt").unwrap();
+    assert_eq!(session.state("docs/a.txt"), "synced");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
+
+    // The interface has no sync, but Pin uploads a change.
+    std::fs::write(&file, "mine").unwrap();
+    assert_eq!(session.state("docs/a.txt"), "syncing");
+    session.pin("docs/a.txt").unwrap();
+    assert_eq!(server.read("docs/a.txt").unwrap(), "mine");
+    assert_eq!(session.state("docs/a.txt"), "synced");
+}
+
+#[test]
+fn an_engine_error_text_never_reaches_the_bus() {
+    let session = Session::start(&[("a.txt", "one")]);
+    session
+        .remote
+        .set_failure(Some("GET https://remote/?access_token=s3cret"));
+    let error = session.pin("a.txt").unwrap_err();
+    assert!(
+        error.starts_with("org.tuna.CloudDrive.Error.Failed"),
+        "{error}"
+    );
+    assert!(!error.contains("s3cret"), "{error}");
+    assert_eq!(session.state("a.txt"), "error");
+}
+
+/// The StatusChanged signals not read yet. The service sends them before it
+/// answers the call that caused them, so none is still to come.
+fn status_signals(stream: &mut zbus::MessageStream) -> Vec<(String, u32)> {
+    let mut seen = Vec::new();
+    while let Some(message) = zbus::block_on(future::poll_once(stream.next())) {
+        let message = message.unwrap().unwrap();
+        seen.push(message.body().deserialize().unwrap());
+    }
+    seen
+}
+
+#[test]
+fn the_overall_status_and_pause_are_served_over_the_bus() {
+    let files = [("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")];
+    let session = Session::start(&files);
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.tuna.CloudDrive1")
+        .member("StatusChanged")
+        .build()
+        .unwrap();
+    let stream = zbus::MessageStream::for_match_rule(rule, &session.client, None);
+    let mut stream = zbus::block_on(stream).unwrap();
+    let status = |state: &str, files: u32| (state.to_owned(), files);
+    assert_eq!(session.status(), status("up-to-date", 0));
+
+    // Repeating a value is no error and no change.
+    session.set_paused(false);
+    assert_eq!(status_signals(&mut stream), []);
+    session.set_paused(true);
+    session.set_paused(true);
+    assert_eq!(session.status(), status("paused", 0));
+    assert_eq!(status_signals(&mut stream), [status("paused", 0)]);
+
+    // An explicit request works while paused. Both calls answer during its
+    // transfer.
+    let (send, answer) = mpsc::channel();
+    let client = session.client.clone();
+    session.remote.during_next_fetch(move || {
+        let (done, wait) = mpsc::channel();
+        std::thread::spawn(move || {
+            let paused: (String, u32) = call(&client, "GetStatus", &()).unwrap();
+            call::<_, ()>(&client, "SetPaused", &(false,)).unwrap();
+            let resumed: (String, u32) = call(&client, "GetStatus", &()).unwrap();
+            done.send((paused, resumed)).unwrap();
+        });
+        send.send(wait.recv_timeout(Duration::from_secs(5)))
+            .unwrap();
+    });
+    session.pin("a.txt").unwrap();
+    assert_eq!(
+        answer.recv().unwrap().unwrap(),
+        (status("paused", 1), status("syncing", 1))
+    );
+    assert_eq!(
+        status_signals(&mut stream),
+        [
+            status("paused", 1),
+            status("syncing", 1),
+            status("up-to-date", 0)
+        ]
+    );
+
+    // A failure is only a state: the engine's text is nowhere.
+    session
+        .remote
+        .set_failure(Some("GET https://remote/?access_token=s3cret"));
+    for _ in 0..2 {
+        let error = session.pin("b.txt").unwrap_err();
+        assert!(!error.contains("s3cret"), "{error}");
+    }
+    assert_eq!(session.status(), status("error", 0));
+    assert_eq!(status_signals(&mut stream), [status("error", 0)]);
+    session.remote.set_failure(None);
+    session.pin("b.txt").unwrap();
+    assert_eq!(
+        status_signals(&mut stream),
+        [status("syncing", 1), status("up-to-date", 0)]
+    );
+
+    // Being offline changes the state of no file.
+    session.remote.set_offline(true);
+    for _ in 0..2 {
+        session.pin("c.txt").unwrap_err();
+    }
+    assert_eq!(session.status(), status("offline", 0));
+    assert_eq!(status_signals(&mut stream), [status("offline", 0)]);
+    session.remote.set_offline(false);
+    // Any answer from the service ends it, also one without an address.
+    let web_url = session.call::<_, String>("GetWebUrl", &(session.path("c.txt"),));
+    assert!(web_url.unwrap_err().contains("NoWebUrl"));
+    assert_eq!(session.status(), status("up-to-date", 0));
+    assert_eq!(status_signals(&mut stream), [status("up-to-date", 0)]);
+}

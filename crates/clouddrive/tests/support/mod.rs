@@ -1,0 +1,250 @@
+//! An in-memory remote for the tests: it can go offline, fail, and change a
+//! file behind the drive's back.
+
+// Each test binary uses its own part of this module.
+#![allow(dead_code)]
+
+pub mod webdav;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+use std::sync::{Mutex, MutexGuard};
+
+use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision};
+
+type Hook = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+struct Remote {
+    files: BTreeMap<String, (Vec<u8>, u64)>,
+    web_urls: BTreeMap<String, String>,
+    /// Those of `files` that have no bytes to transfer.
+    web_only: BTreeSet<String>,
+    /// Listed at the top level exactly as given, whatever they contain.
+    raw_names: Vec<String>,
+    clock: u64,
+    offline: bool,
+    failure: Option<String>,
+    during_fetch: Option<Hook>,
+    during_revision: Option<Hook>,
+    during_upload: Option<Hook>,
+    before_upload: Option<Hook>,
+}
+
+#[derive(Default)]
+pub struct MockRemote(Mutex<Remote>);
+
+impl MockRemote {
+    pub fn with(files: &[(&str, &str)]) -> std::sync::Arc<Self> {
+        let mock = Self::default();
+        for (path, content) in files {
+            mock.write(path, content);
+        }
+        std::sync::Arc::new(mock)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Remote> {
+        self.0.lock().unwrap()
+    }
+
+    /// Changes (or creates) a file remotely, as another device would. It is an
+    /// ordinary file afterwards.
+    pub fn write(&self, path: &str, content: &str) {
+        let mut remote = self.lock();
+        remote.clock += 1;
+        let revision = remote.clock;
+        remote.web_only.remove(path);
+        remote
+            .files
+            .insert(path.to_owned(), (content.as_bytes().to_vec(), revision));
+    }
+
+    /// Turns a file into a web-only item. `read` still returns what it held, to
+    /// show that nothing was uploaded.
+    pub fn set_web_only(&self, path: &str) {
+        let mut remote = self.lock();
+        assert!(remote.files.contains_key(path), "{path}");
+        remote.web_only.insert(path.to_owned());
+    }
+
+    pub fn remove(&self, path: &str) {
+        let mut remote = self.lock();
+        remote.files.remove(path);
+        remote.web_only.remove(path);
+    }
+
+    pub fn read(&self, path: &str) -> Option<String> {
+        let remote = self.lock();
+        let (content, _) = remote.files.get(path)?;
+        Some(String::from_utf8(content.clone()).unwrap())
+    }
+
+    /// Every file on the remote, sorted.
+    pub fn paths(&self) -> Vec<String> {
+        self.lock().files.keys().cloned().collect()
+    }
+
+    /// The address the remote gives for a file's page, whatever it contains.
+    pub fn set_web_url(&self, path: &str, url: &str) {
+        self.lock().web_urls.insert(path.to_owned(), url.to_owned());
+    }
+
+    pub fn set_offline(&self, offline: bool) {
+        self.lock().offline = offline;
+    }
+
+    /// Every call fails with this text until it is cleared.
+    pub fn set_failure(&self, failure: Option<&str>) {
+        self.lock().failure = failure.map(str::to_owned);
+    }
+
+    pub fn list_raw_name(&self, name: &str) {
+        self.lock().raw_names.push(name.to_owned());
+    }
+
+    /// Runs once while the next fetch is in progress.
+    pub fn during_next_fetch(&self, hook: impl FnOnce() + Send + 'static) {
+        self.lock().during_fetch = Some(Box::new(hook));
+    }
+
+    /// Runs once while the next revision query is in progress.
+    pub fn during_next_revision(&self, hook: impl FnOnce() + Send + 'static) {
+        self.lock().during_revision = Some(Box::new(hook));
+    }
+
+    /// Runs once as the next upload starts, before any of its content is read.
+    pub fn during_next_upload(&self, hook: impl FnOnce() + Send + 'static) {
+        self.lock().during_upload = Some(Box::new(hook));
+    }
+
+    /// Runs once as the next upload arrives, before its revision check.
+    pub fn before_next_upload(&self, hook: impl FnOnce() + Send + 'static) {
+        self.lock().before_upload = Some(Box::new(hook));
+    }
+
+    fn up(&self) -> Result<MutexGuard<'_, Remote>, EngineError> {
+        let remote = self.lock();
+        if remote.offline {
+            return Err(EngineError::Offline);
+        }
+        match &remote.failure {
+            Some(text) => Err(EngineError::Other(text.clone())),
+            None => Ok(remote),
+        }
+    }
+
+    /// As `up`, for the calls that need the bytes of `path`.
+    fn up_with_bytes(&self, path: &str) -> Result<MutexGuard<'_, Remote>, EngineError> {
+        let remote = self.up()?;
+        if remote.web_only.contains(path) {
+            return Err(EngineError::WebOnly);
+        }
+        Ok(remote)
+    }
+}
+
+fn revision(number: u64) -> Revision {
+    Revision::new(number.to_string())
+}
+
+impl Engine for MockRemote {
+    fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError> {
+        let remote = self.up()?;
+        let prefix = match folder {
+            "" => String::new(),
+            folder => format!("{folder}/"),
+        };
+        let mut items = BTreeMap::new();
+        for (path, (_, number)) in &remote.files {
+            let Some(rest) = path.strip_prefix(&prefix) else {
+                continue;
+            };
+            let (name, kind) = match rest.split_once('/') {
+                Some((name, _)) => (name, ItemKind::Folder),
+                None if remote.web_only.contains(path) => (rest, ItemKind::WebOnly),
+                None => (rest, ItemKind::File(revision(*number))),
+            };
+            items.insert(name.to_owned(), kind);
+        }
+        let raw = remote.raw_names.iter().filter(|_| folder.is_empty());
+        Ok(items
+            .into_iter()
+            .chain(raw.map(|name| (name.clone(), ItemKind::File(revision(0)))))
+            .map(|(name, kind)| RemoteItem { name, kind })
+            .collect())
+    }
+
+    fn revision(&self, path: &str) -> Result<Revision, EngineError> {
+        let hook = self.up()?.during_revision.take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        let remote = self.up_with_bytes(path)?;
+        let (_, number) = remote.files.get(path).ok_or(EngineError::NotFound)?;
+        Ok(revision(*number))
+    }
+
+    fn fetch(&self, path: &str, into: &mut dyn Write) -> Result<Revision, EngineError> {
+        let (content, number, hook) = {
+            let mut remote = self.up()?;
+            let hook = remote.during_fetch.take();
+            let (content, number) = remote.files.get(path).ok_or(EngineError::NotFound)?;
+            (content.clone(), *number, hook)
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+        drop(self.up_with_bytes(path)?);
+        into.write_all(&content).map_err(EngineError::Local)?;
+        Ok(revision(number))
+    }
+
+    fn upload(
+        &self,
+        path: &str,
+        content: &mut dyn Read,
+        size: u64,
+        replaces: Option<&Revision>,
+    ) -> Result<Revision, EngineError> {
+        let hook = self.lock().during_upload.take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        let mut bytes = Vec::new();
+        content
+            .read_to_end(&mut bytes)
+            .map_err(EngineError::Local)?;
+        assert_eq!(bytes.len() as u64, size, "{path}");
+        let hook = self.up()?.before_upload.take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        let mut remote = self.up_with_bytes(path)?;
+        let current = remote.files.get(path).map(|(_, number)| revision(*number));
+        if current.as_ref() != replaces {
+            return Err(EngineError::RevisionMismatch);
+        }
+        remote.clock += 1;
+        let number = remote.clock;
+        remote.files.insert(path.to_owned(), (bytes, number));
+        Ok(revision(number))
+    }
+
+    fn web_url(&self, path: &str) -> Result<Option<String>, EngineError> {
+        let remote = self.up()?;
+        if !remote.files.contains_key(path) {
+            return Err(EngineError::NotFound);
+        }
+        Ok(remote.web_urls.get(path).cloned())
+    }
+
+    fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {
+        let mut remote = self.up()?;
+        let (_, number) = remote.files.get(path).ok_or(EngineError::NotFound)?;
+        if revision(*number) != *replaces {
+            return Err(EngineError::RevisionMismatch);
+        }
+        remote.files.remove(path);
+        Ok(())
+    }
+}

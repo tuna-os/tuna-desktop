@@ -4,8 +4,10 @@
 //! behind it: GNOME's accent at partial opacity, protruding
 //! `selection-border-size` (10px by default, capped by the gap) past the
 //! window frame, with rounded corners. Tuna Desktop draws the same shape
-//! beneath the focused column. Its corners are concentric with
-//! libadwaita's 15px window radius, its outer edge is feathered, and high
+//! beneath the focused column, `org.tuna.shell.strip
+//! selection-border-size` past it (#2027; not capped by the gap). Its
+//! corners take `selection-border-radius`, by default concentric with
+//! libadwaita's 15px window radius. Its outer edge is feathered, and high
 //! contrast turns it opaque with a plain antialiased edge.
 //!
 //! The renderer has no rounded-rectangle primitive, so the shape is cut
@@ -16,9 +18,9 @@
 
 use smithay::utils::{Physical, Rectangle};
 
-/// How far the selection reaches past the window frame, in logical
-/// pixels (PaperWM's `selection-border-size` default).
-pub const PROTRUSION: i32 = 10;
+/// How far the selection reaches past the window frame by default, in
+/// logical pixels (PaperWM's `selection-border-size` default).
+pub const DEFAULT_SIZE: i32 = 10;
 
 /// libadwaita's window corner radius (`--window-radius: 15px`).
 pub const WINDOW_RADIUS: f64 = 15.0;
@@ -38,7 +40,7 @@ const LEVELS: f32 = 64.0;
 pub type Piece = (Rectangle<i32, Physical>, f32);
 
 /// The selection's pieces for `outer`, the physical rectangle the whole
-/// shape fills (window plus protrusion on every side): corner `radius`
+/// shape fills (window plus its size on every side): corner `radius`
 /// and an outer `ramp` (the width over which coverage falls from 1 to
 /// 0), both in physical pixels.
 pub fn pieces(outer: Rectangle<i32, Physical>, radius: f64, ramp: f64) -> Vec<Piece> {

@@ -861,7 +861,7 @@ impl XdgActivationHandler for State {
             // `token_can_activate` failed: `meta_window_set_demands_attention`.
             WindowRequest::DemandAttention
         } else {
-            WindowRequest::Activate
+            WindowRequest::Activate(token_data.timestamp)
         };
         self.window_requests.push((surface, request));
     }

@@ -25,7 +25,7 @@ RUN dnf -y install --setopt=install_weak_deps=False --skip-unavailable \
         pam-devel pam_wrapper libjpeg-turbo-devel libtiff-devel \
         xorg-x11-server-Xvfb xorg-x11-server-Xwayland xorg-x11-xauth xdotool scrot \
         xwininfo xprop xorg-x11-apps wayland-utils ffmpeg-free \
-        dbus-daemon at-spi2-core python3-gobject python3-pyatspi python3-pillow python3-pyyaml \
+        dbus-daemon xdg-dbus-proxy at-spi2-core python3-gobject python3-pyatspi python3-pillow python3-pyyaml \
         pipewire wireplumber pipewire-pulseaudio gstreamer1-plugins-good gstreamer1-plugin-pipewire \
         gsettings-desktop-schemas gnome-settings-daemon gnome-keyring libsecret libnotify \
         ibus ibus-gtk3 ibus-gtk4 ibus-libpinyin libayatana-appindicator-gtk3 \

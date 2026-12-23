@@ -1,0 +1,100 @@
+# P-EX-02
+
+**Behavior:** Blur my Shell (opt-in; GNOME 51 blurs only the lock screen): blur behind the top bar, the dash and dock, quick settings, menus, the date menu, notification banners, OSDs, the switcher, dialogs and the dimmed screen behind them, IBus candidates, the on-screen keyboard, the screenshot UI's panel and app folders, the wallpaper blurred behind the overview, and the lock screen's blur by its own pipeline, turned on by Tuna's key or the extension's UUID
+
+**Status:** partial
+
+**Owner:** Owned by the blur follow-up pull requests
+
+**Tests:**
+
+- proof:G-BLUR-APPS-OFF
+- proof:G-BLUR-APPS
+- proof:G-BLUR-APPS-LIST
+- proof:G-BLUR-APPS-OFFLOAD
+- proof:G-BLUR-APPS-PIPELINE
+- proof:G-BLUR-APPS-REFRACTION
+- cargo:a_windows_blur_goes_beneath_its_lowest_subsurface
+- proof:G-BLUR-STYLE
+- cargo:sigma_and_brightness_default_to_mutters_look_and_are_bounded
+- cargo:set_blur_style_follows_set_blur_windows
+- cargo:the_installed_schema_blurs_blueshell_and_ghostty_once_apps_blur_is_on
+- cargo:window_blur_names_an_app_by_id_or_last_part_and_never_an_exception
+- cargo:a_rounded_window_frame_blurs_nothing_past_its_corners
+- cargo:dash_icons_draw_no_fill_over_the_translucent_dash
+- cargo:set_blur_windows_follows_wake_up_screen_and_is_bounded
+- cargo:enabling_blur_my_shell_in_gnome_shell_counts
+- cargo:enabled_blurs_each_part_its_key_names
+- cargo:a_window_near_the_bar_or_the_overview_makes_the_bar_opaque
+- cargo:high_contrast_or_no_support_keeps_the_shell_opaque
+- proof:G-BLUR-PIPELINE
+- proof:G-BLUR-OVERVIEW
+- proof:G-SHELL-BLUR-MENU
+- proof:G-SHELL-BLUR-BANNER
+- proof:G-SHELL-BLUR-PART-STYLES
+- proof:G-SHELL-BLUR-DIALOG
+- proof:G-SHELL-BLUR-SCREENSHOT
+- proof:G-SHELL-BLUR-OSK
+- proof:G-SHELL-BLUR-LOCK
+- cargo:the_lock_blur_needs_pipelines_its_switch_and_no_high_contrast
+- cargo:a_lockscreen_change_asks_for_a_sync
+- cargo:set_lock_blur_follows_set_blur_part_style_and_roundtrips
+- cargo:set_lock_blur_reaches_the_outcome_locked_or_not
+- cargo:the_lock_blur_is_bounded_and_never_brighter_than_gnomes
+- cargo:the_locks_configured_blur_has_a_cache_key_of_its_own
+- cargo:a_pipelines_blur_is_its_first_blur_effect
+- cargo:a_pipeline_change_asks_for_a_sync_with_the_new_part_styles
+- cargo:an_applications_pipeline_change_asks_for_a_sync_with_its_new_style
+- cargo:the_applications_part_uses_its_own_pipeline_or_the_default_one
+- cargo:the_owners_settings_resolve_to_the_default_pipeline_in_the_dark_style
+- cargo:switches_and_styles_keep_blur_my_shells_keys_and_defaults
+- cargo:candidate_and_keyboard_popup_switches_match_the_extension
+- cargo:candidate_and_keyboard_rules_follow_switches_and_keep_wcag_contrast
+- cargo:the_dialog_backdrop_switch_matches_the_extension
+- cargo:the_dialog_backdrop_follows_its_own_switch_and_adds_no_colour
+- cargo:the_screenshot_keys_match_the_extension
+- cargo:the_screenshot_panel_follows_its_switch_and_corner_radius
+- cargo:turning_blur_off_live_replaces_the_popups_rules
+- cargo:the_style_is_dark_unless_the_user_prefers_light
+- cargo:tints_keep_their_contrast_at_any_brightness
+- cargo:each_parts_tint_thins_by_its_own_pipelines_brightness
+- cargo:the_rules_blur_the_popups_blur_my_shell_blurs
+- cargo:blur_my_shells_switches_turn_parts_off
+- cargo:the_overview_blur_needs_only_the_keys_and_no_high_contrast
+- cargo:the_overview_blur_is_bounded_like_the_blur_style
+- cargo:set_overview_blur_follows_rotate_monitor_and_roundtrips
+- cargo:set_blur_part_style_appends_roundtrips_and_is_bounded
+- cargo:layer_namespaces_fall_into_the_blur_parts
+- cargo:a_part_draws_with_its_own_style_and_the_rest_keep_the_global_one
+- cargo:set_blur_part_style_reaches_the_outcome_and_out_of_range_is_denied
+- cargo:blend_modes_match_color_glsl_reference_values
+- cargo:a_colour_tint_draws_through_the_composite
+- cargo:every_blend_mode_matches_the_reference_on_the_gpu
+- cargo:set_blur_effects_follows_clipboard_consent_roundtrips_and_is_bounded
+- cargo:the_neutral_wire_effects_are_the_default_and_a_colour_reaches_the_params
+- cargo:a_refraction_effect_has_the_extensions_defaults_and_bounds
+- cargo:a_refractions_blur_adds_to_the_pipelines_and_the_first_one_is_drawn
+- cargo:a_wave_effect_changes_nothing_else_in_its_pipeline
+- cargo:a_malformed_colour_draws_none_instead_of_panicking
+- cargo:the_glass_is_the_regions_extents_with_the_corners_its_rows_round
+- cargo:the_lens_bends_inward_most_at_the_edge_and_nothing_past_its_band
+- cargo:refraction_bends_the_edge_band_and_nothing_else
+- cargo:a_radius_of_zero_copies_what_is_behind_unblurred
+
+**Evidence:**
+
+`org.tuna.shell.blur` (`crates/shell-gtk/src/blur.rs`);
+the blur-parity lane's G-SHELL-BLUR-* gates cover it in GTK 4.24, pop-ups' regions included (the date menu, banners, the screen behind modal dialogs and the on-screen keyboard; IBus candidates by unit tests only), and the screenshot UI's panel by its pixels, as GTK blurs the frozen screen inside that window;
+the mapping from Blur my Shell's keys is in `docs/dock-and-blur.md`.
+Per-app blur behind translucent windows (Blueshell, Ghostty) follows the extension's `applications` keys at its dconf path (`SetBlurWindows`, control 0.71).
+Sigma and brightness follow its root keys (`SetBlurStyle`, control 0.72).
+Blur my Shell's per-part switches (panel, dash-to-dock, popup and its blur-* switches, appfolder, overview, lockscreen) and its pipelines (each part's blur radius and brightness, light or dark by color-scheme) are read at its dconf paths (`crates/shell-gtk/src/blur_my_shell.rs`);
+the overview's backdrop is the wallpaper blurred (`SetOverviewBlur`, control 0.81), and with pipelines set the lock background takes the lockscreen pipeline's radius and brightness, never brighter than GNOME's 0.65 (`SetLockBlur`, control 0.90; G-SHELL-BLUR-LOCK);
+each part's tint thins with its own pipeline's brightness at constant contrast.
+The compositor's blur composite supports colour blend modes (`cargo:blend_modes_match_color_glsl_reference_values`, `cargo:a_colour_tint_draws_through_the_composite`, `cargo:every_blend_mode_matches_the_reference_on_the_gpu`), and the shell sends the bar's pipeline's colour, noise and luminosity effects as the fallback for a part never sent (`SetBlurEffects`, control 0.83; `cargo:set_blur_effects_follows_clipboard_consent_roundtrips_and_is_bounded`, `cargo:the_neutral_wire_effects_are_the_default_and_a_colour_reaches_the_params`).
+Panel, dash-to-dock, popup, appfolder and application windows each draw with their own configured pipeline (`SetBlurPartStyle`, control 0.86; `cargo:set_blur_part_style_appends_roundtrips_and_is_bounded`, `cargo:layer_namespaces_fall_into_the_blur_parts`, `cargo:a_part_draws_with_its_own_style_and_the_rest_keep_the_global_one`, `cargo:set_blur_part_style_reaches_the_outcome_and_out_of_range_is_denied`);
+the blur-parity lane's `G-SHELL-BLUR-PART-STYLES` gate configures distinct red panel and green popup pipelines and checks their rendered pixels, and `G-BLUR-APPS-PIPELINE` does so for a red applications pipeline behind the Blueshell probe window.
+A pipeline's refraction is drawn as Tuna's own simplified lens along the blurred shape's edge, with its tint and blur (`BlurRefraction`, control 0.91), and `G-BLUR-APPS-REFRACTION` checks its pixels behind that window.
+Wave is not drawn, by decision: its default animation repaints continuously (`docs/dock-and-blur.md`, Effects), and the rest of its pipeline is drawn without it.
+Not yet: refraction's other glass parameters (falloff, style, rim, fringing, gloss, fresnel, specular, shadows, glow and zoom), static blur caching and power-saver, the resize popup (Tuna has no resize popup to blur yet), overview style-components and the lock pipeline's effects other than blur (colour, noise);
+the Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its parts, sigma, brightness and app lists under Built-in Features, writing the same keys

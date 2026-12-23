@@ -57,5 +57,5 @@ linear-light compositor stage tested above.
   `color_output::tests::night_light_tints_bt2100_pixels_in_linear_light`.
 - `scripts/tuna-drm-smoke`: `D-COLOR-HDR-NIGHTLIGHT`, which feeds the
   parity-ledger job through `assertions.txt`.
-- `docs/parity-ledger.md`: rows P-DS-01 and P-DS-03.
+- Ledger rows [P-DS-01](parity/P-DS-01.md) and [P-DS-03](parity/P-DS-03.md).
 - Upstream dependencies: Mutter !5177 and gnome-control-center !3455.

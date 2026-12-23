@@ -202,6 +202,70 @@ class FailureReport(unittest.TestCase):
                 self.assertEqual(err.getvalue(), "tuna-vm-lane: V-COLOUR FAIL: no frame\n")
 
 
+class ReportOnlyVerdicts(unittest.TestCase):
+    """The lane's last lines: report-only verdicts beside, never in, its result."""
+
+    def setUp(self):
+        import vm_shell_gates
+        self.gates = vm_shell_gates.REPORT_ONLY_GATES
+        self.verdicts = vm_shell_gates.VERDICTS
+        self.verdicts.clear()
+        self.addCleanup(self.verdicts.clear)
+
+    def finish(self, results, *, tour=True, video="tour.webm", actions="true"):
+        """(exit status, stdout lines, stderr) of the lane's ending."""
+        status, before = None, dict(results)
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": actions}), \
+                patch("sys.stdout", io.StringIO()) as out, patch("sys.stderr", io.StringIO()) as err:
+            try:
+                lane.finish(results, tour=tour, video=video, serial="", reached="session up after 9s", ok="up",
+                            timeout=60)
+            except SystemExit as stop:
+                status = stop.code
+        self.assertEqual(results, before)
+        return status, out.getvalue().splitlines(), err.getvalue()
+
+    def test_all_passing_verdicts_are_one_notice(self):
+        self.verdicts.update({gate: (True, "heard") for gate in self.gates})
+        status, out, _ = self.finish({"V-PANEL": (True, "drawn")})
+        self.assertIsNone(status)
+        lines = [f"{gate} (report-only): PASS heard" for gate in self.gates]
+        self.assertEqual([line for line in out if "(report-only)" in line and not line.startswith("::")], lines)
+        self.assertEqual([line for line in out if line.startswith("::")],
+                         ["::notice title=Report-only sound gates::" + "%0A".join(lines)])
+
+    def test_a_failed_verdict_is_an_error_that_leaves_the_status_alone(self):
+        self.verdicts.update({gate: (True, "heard") for gate in self.gates})
+        self.verdicts["V-SOUND-BALANCE"] = (False, "50% off\r\n::error::x" + " y" * 2000)
+        status, out, _ = self.finish({"V-PANEL": (True, "drawn")})
+        self.assertIsNone(status, "a report-only FAIL never fails the lane")
+        annotation, = (line for line in out if line.startswith("::"))
+        self.assertTrue(annotation.startswith("::error title=Report-only sound gates::"))
+        self.assertIn("V-SOUND-BALANCE (report-only): FAIL 50%25 off ::error::x y", annotation)
+        self.assertLess(len(annotation), 4000)
+
+    def test_gates_that_never_ran_are_not_reached_on_a_failed_lane_too(self):
+        status, out, err = self.finish({"V-PANEL": (False, "blank")})
+        self.assertIn("FAILED V-PANEL", status)
+        self.assertIn("V-PANEL FAIL: blank", err)
+        self.assertEqual([line for line in out if not line.startswith("::")],
+                         [f"{gate} (report-only): FAIL not reached" for gate in self.gates])
+        self.assertTrue(out[-1].startswith("::error title=Report-only sound gates::"))
+
+    def test_verdicts_change_no_status_and_belong_to_the_lifecycle_run_only(self):
+        for passed in (True, False):
+            self.verdicts.update({gate: (passed, "x") for gate in self.gates})
+            with self.subTest(passed=passed):
+                self.assertIsNone(self.finish({"V-PANEL": (True, "drawn")})[0])
+                self.assertIn("video was not produced", self.finish({"V-PANEL": (True, "drawn")}, video=None)[0])
+                self.assertIn("FAILED V-PANEL", self.finish({"V-PANEL": (False, "blank")})[0])
+        _, out, _ = self.finish({"V-PANEL": (True, "drawn")}, tour=False)
+        self.assertFalse([line for line in out if "report-only" in line.lower()])
+        _, out, _ = self.finish({"V-PANEL": (True, "drawn")}, actions="false")
+        self.assertFalse([line for line in out if line.startswith("::")])
+        self.assertEqual(len([line for line in out if "(report-only)" in line]), len(self.gates))
+
+
 class StrictPublishedQualification(unittest.TestCase):
     """Behavioral policy/receipt classification, not native guest qualification."""
 
@@ -1716,11 +1780,17 @@ class PublicOrcaNavigation(unittest.TestCase):
         prepare("Take Screenshot", "push button")
         self.assertEqual(keys, [("tab",)] * 4 + [("shift", "tab")])
 
+    def test_screenshot_route_goes_round_the_menu_when_it_opens_on_the_target(self):
+        target = {"label": "Take Screenshot", "role": "push button", "focused": True}
+        prepare, keys = self.tab_preparation(iter([[]] * 20 + [[target], []]))
+        prepare("Take Screenshot", "push button")
+        self.assertEqual(keys, [("tab",)] * 21 + [("shift", "tab")])
+
     def test_screenshot_route_stays_bounded_and_rejects_failed_departure(self):
-        prepare, keys = self.tab_preparation(iter([[]] * 16))
+        prepare, keys = self.tab_preparation(iter([[]] * 48))
         with self.assertRaisesRegex(RuntimeError, "bounded physical Tab"):
             prepare("Take Screenshot", "push button")
-        self.assertEqual(keys, [("tab",)] * 16)
+        self.assertEqual(keys, [("tab",)] * 48)
         target = {"label": "Take Screenshot", "role": "push button", "focused": True}
         prepare, keys = self.tab_preparation(iter([[target], [target]]))
         with self.assertRaisesRegex(RuntimeError, "reverse Tab"):
@@ -4658,7 +4728,8 @@ class FixtureLoginSession(unittest.TestCase):
         # Containerfile.colour layer installs it from the native colour overlay.
         # The Core app modules serve only the native-core-apps row, whose
         # separate layer (Containerfile.core-apps, #1004) installs them over
-        # the ordinary fixture.
+        # the ordinary fixture. V-RETENTION's timer shim (#356) serves only the
+        # current build's lifecycle.
         colour = "/usr/libexec/tuna-vm-colour"
         explicit_sync = "/usr/libexec/tuna-vm-explicit-sync"
         self.assertIn("COPY native-colour-overlay/usr/ /usr/", self.fixture("Containerfile.colour"))
@@ -4671,6 +4742,7 @@ class FixtureLoginSession(unittest.TestCase):
                   "Containerfile.published": {"/usr/libexec/tuna-vm-gdm-trace",
                                               "/usr/libexec/tuna-native-session",
                                               "/usr/libexec/tuna-vm-app-integration",
+                                              "/usr/libexec/tuna-vm-retention-tick.so",
                                               colour, explicit_sync} | core}
         # Orca's token-gated test presenter (orca-speech-trigger) reads the
         # runtime token this user environment generator writes.
@@ -7054,6 +7126,9 @@ class FakePowerGuest(FakeEndSessionGuest):
         self.logged_in = self.locked_down = True
         self.prompt = self.typed = self.monitored = False
         self.exit_code = None
+        self.poisoned = False
+        self.privacy = {"disable-camera": "false", "disable-microphone": "false",
+                        "old-files-age": "uint32 30", "remove-old-trash-files": "false"}
 
     @classmethod
     def whole_receipt(cls, method):
@@ -7155,13 +7230,27 @@ class FakePowerGuest(FakeEndSessionGuest):
         if action in ("power-button-start", "power-button-stop"):
             self.monitored = action == "power-button-start"
             return {}
+        if action.startswith("privacy-persist-"):
+            assert self.logged_in, "the privacy keys belong to a session"
+            if self.fault == "privacy-probe-hangs":
+                self.poisoned = True
+                raise TimeoutError("privacy probe")
+            if action == "privacy-persist-set":
+                self.privacy.update(value.split("=", 1) for value in arguments)
+                return {}
+            return {"boot_id": f"boot-{self.boot}", "settings": dict(self.privacy), "backend": "tuna-shell-gtk",
+                    "lockdown": {key: self.privacy[key] == "true" for key in ("disable-camera", "disable-microphone")}}
+        assert not self.poisoned, "a poisoned guest agent connection was used again"
         return super().run(action, *arguments)
 
 
 class ConfirmedPowerGates(unittest.TestCase):
     """#1210: V-RESTART and V-POWER-OFF, from the state V-LOCKDOWN leaves."""
 
-    def drive(self, fault=None, receipt=None):
+    def drive(self, fault=None, receipt=None, published=False):
+        def connect(_path):
+            guest.poisoned = False
+            return guest
         with tempfile.TemporaryDirectory() as out:
             os.mkdir(os.path.join(out, "lifecycle"))
             serial = os.path.join(out, "serial.log")
@@ -7172,11 +7261,12 @@ class ConfirmedPowerGates(unittest.TestCase):
                 self.assertNotIn(gate, recorded, "one verdict per gate")
                 recorded[gate] = (ok, detail)
             with patch.object(lane, "time", guest), \
-                    patch.object(lane.guest_agent, "GuestAgent", lambda _path: guest), \
+                    patch.object(lane.guest_agent, "GuestAgent", connect), \
                     patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)):
-                lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record)
+                lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record, published=published)
             evidence = json.loads(Path(out, "lifecycle", "confirmed-power.json").read_text())
-        self.assertEqual(set(recorded), set(lane.CONFIRMED_POWER_GATES))
+        self.assertEqual(set(recorded),
+                         set(lane.CONFIRMED_POWER_GATES) | (set() if published else {"V-PRIVACY-PERSIST"}))
         return guest, recorded, evidence
 
     def test_both_gates_pass_from_the_session_lockdown_left_logged_in(self):
@@ -7185,6 +7275,22 @@ class ConfirmedPowerGates(unittest.TestCase):
         self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
         self.assertEqual(evidence, {"lane_boot": "boot-1", "before_restart": "boot-2",
                                     "after_restart": "boot-3", "qemu_exit": 0})
+
+    def test_privacy_keys_are_read_back_after_the_restart_and_restored(self):
+        """#356: on the source-built image only."""
+        guest, recorded, _ = self.drive()
+        self.assertTrue(recorded["V-PRIVACY-PERSIST"][0], recorded)
+        self.assertIn("boot-2 -> boot-3", recorded["V-PRIVACY-PERSIST"][1])
+        self.assertEqual(guest.privacy, FakePowerGuest(None).privacy)
+        _, recorded, _ = self.drive(published=True)
+        self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
+
+    def test_a_failed_privacy_probe_costs_neither_power_gate_its_verdict(self):
+        _, recorded, _ = self.drive("privacy-probe-hangs")
+        self.assertFalse(recorded["V-PRIVACY-PERSIST"][0])
+        self.assertIn("TimeoutError", recorded["V-PRIVACY-PERSIST"][1])
+        self.assertTrue(recorded["V-RESTART"][0], recorded)
+        self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
 
     def test_a_logind_receipt_split_across_serial_records_still_counts(self):
         """One eprintln! can reach the serial console in pieces, with the

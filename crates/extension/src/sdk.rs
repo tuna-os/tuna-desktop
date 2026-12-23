@@ -11,6 +11,7 @@
 //!     label: "Hi".into(),
 //!     tooltip: String::new(),
 //!     area: Default::default(),
+//!     tone: Default::default(),
 //! })?;
 //! while let Some(event) = ext.next_event()? {
 //!     if let Event::Activate { key, .. } = event {
@@ -58,6 +59,7 @@ pub struct Extension {
     frames: FrameReader,
     sender: Sender,
     granted: Vec<Capability>,
+    features: Vec<String>,
 }
 
 impl Extension {
@@ -89,10 +91,16 @@ impl Extension {
             frames: FrameReader::new(),
             sender,
             granted: Vec::new(),
+            features: Vec::new(),
         };
         ext.reader.set_read_timeout(Some(Duration::from_secs(10)))?;
         match ext.read_event()? {
-            Some(Event::Welcome { granted, .. }) => ext.granted = granted,
+            Some(Event::Welcome {
+                granted, features, ..
+            }) => {
+                ext.granted = granted;
+                ext.features = features;
+            }
             Some(other) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -113,6 +121,12 @@ impl Extension {
     /// Whether `cap` is granted (the shell refuses the rest).
     pub fn granted(&self, cap: Capability) -> bool {
         self.granted.contains(&cap)
+    }
+
+    /// Whether the shell says it implements the API 1 addition `feature`,
+    /// one of [`FEATURES`](crate::protocol::FEATURES).
+    pub fn supports(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
     }
 
     pub fn send(&self, request: &Request) -> io::Result<()> {
@@ -202,9 +216,40 @@ mod tests {
     use super::*;
     use crate::broker::{Outcome, Session};
     use crate::manifest::Manifest;
-    use crate::protocol::FrameReader;
+    use crate::protocol::{FrameReader, FEATURE_MENU_ITEM_KINDS, FEATURE_NOTIFICATION_ACTIONS};
     use std::collections::BTreeSet;
     use std::path::Path;
+
+    /// Every method the guides call on `ext` or name as `Extension::…` is
+    /// a public one here.
+    #[test]
+    fn the_guides_only_call_methods_the_sdk_has() {
+        let sdk = include_str!("sdk.rs").split("mod tests {").next().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for guide in [
+            "docs/extensions.md",
+            ".agents/skills/tuna-extension/SKILL.md",
+        ] {
+            let text = std::fs::read_to_string(root.join(guide)).unwrap();
+            let called: BTreeSet<&str> = ["ext.", "Extension::"]
+                .into_iter()
+                .flat_map(|before| text.split(before).skip(1).map(move |rest| (before, rest)))
+                .filter_map(|(before, rest)| {
+                    let end = rest.find(|c: char| !c.is_ascii_lowercase() && c != '_')?;
+                    // `ext.` also ends sentences and starts file names.
+                    let call = before == "Extension::" || rest[end..].starts_with('(');
+                    (end > 0 && call).then(|| &rest[..end])
+                })
+                .collect();
+            assert!(called.contains("supports"), "{guide}: {called:?}");
+            for method in called {
+                assert!(
+                    sdk.contains(&format!("pub fn {method}(")),
+                    "{guide} calls Extension::{method}, which does not exist"
+                );
+            }
+        }
+    }
 
     /// The SDK against a real broker session over a socket pair.
     #[test]
@@ -240,12 +285,16 @@ mod tests {
         let mut ext = Extension::over(ext, "org.example.Sdk").unwrap();
         assert!(ext.granted(Capability::AddIndicator));
         assert!(!ext.granted(Capability::SendNotification));
+        assert!(ext.supports(FEATURE_MENU_ITEM_KINDS));
+        assert!(ext.supports(FEATURE_NOTIFICATION_ACTIONS));
+        assert!(!ext.supports("window-borders"));
         ext.send(&Request::SetIndicator {
             key: "cell".into(),
             icon: "face-smile-symbolic".into(),
             label: String::new(),
             tooltip: String::new(),
             area: Default::default(),
+            tone: Default::default(),
         })
         .unwrap();
         assert_eq!(
@@ -273,6 +322,7 @@ mod tests {
                 &Event::Welcome {
                     api: API_VERSION,
                     granted: vec![],
+                    features: vec![],
                 },
             )
             .unwrap();
@@ -309,6 +359,7 @@ mod tests {
                 &Event::Welcome {
                     api: API_VERSION,
                     granted: vec![],
+                    features: vec![],
                 },
             )
             .unwrap();

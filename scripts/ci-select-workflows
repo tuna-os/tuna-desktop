@@ -36,7 +36,8 @@ WORKFLOWS = {
         "scripts/tuna-visual-capture*", "scripts/lib/tuna-visual-*", "docs/visual-capture-*",
         ".github/workflows/visual-capture.yml",
     ],
-    "site": [".github/workflows/pages.yml", "scripts/tuna-site", "scripts/lib/tuna-site-tests.py", "site/**"],
+    "site": [".github/workflows/pages.yml", "scripts/tuna-site", "scripts/lib/tuna-site-tests.py",
+             "scripts/lib/parity_ledger.py", "site/**"],
     "vm-release": [
         ".github/workflows/vm-release.yml", "scripts/lib/vm_release.py", "scripts/lib/vm_release_disk.go",
         "scripts/lib/vm-release-tests.py",
@@ -54,6 +55,7 @@ WORKFLOWS = {
         "scripts/tuna-stress", "scripts/tuna-hotplug-stress", "scripts/tuna-wayland-adversary-build",
         "scripts/lib/tuna-wayland-adversary.c", "scripts/lib/tuna-service-stubs.py",
         "scripts/lib/tuna_process_metrics.py", "scripts/lib/tuna_display_state_watch.py",
+        "scripts/lib/tuna_tablet_cycle.py", "scripts/lib/tuna-uinput-tablet.py",
         ".github/workflows/stress.yml",
     ],
     "fuzz": [
@@ -72,7 +74,7 @@ WORKFLOWS = {
         "scripts/tuna-corral-visual-capture", "scripts/tuna-corral-journey", "scripts/tuna-corral-guest-cpu",
         "scripts/tuna-vm-perf", "scripts/tuna-corral-perf-pairs", "scripts/tuna-corral-benchmark-import",
         "scripts/tuna-corral-accounts-journey", "scripts/lib/goa_matrix_guest.py",
-        "scripts/lib/corral_*.py", "scripts/tests/test_corral_*.py", ".github/workflows/corral-visual-tools.yml",
+        "scripts/lib/corral_*.py", "scripts/lib/session_restore_evidence.py", "scripts/tests/test_corral_*.py", ".github/workflows/corral-visual-tools.yml",
     ],
 }
 

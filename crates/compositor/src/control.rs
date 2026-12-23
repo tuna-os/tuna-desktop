@@ -327,10 +327,17 @@ pub struct Session<'a> {
     closed: Vec<u64>,
     /// Latest `SetIdleTimeout` from the shell, drained by the hub.
     idle_timeout: Option<u64>,
+    /// Latest `SetParentalLock` from the shell, drained by the hub.
+    parental_lock: Option<bool>,
     /// The latest accelerator grabs the shell sent, until drained.
     accelerators: Option<Vec<tuna_shell_control::AcceleratorGrab>>,
     /// Window-menu actions the shell asked for, until drained.
     window_actions: Vec<(u64, tuna_shell_control::WindowAction)>,
+    /// Strip actions the shell asked for, until drained.
+    strip_actions: Vec<tuna_shell_control::StripAction>,
+    /// The hub's strip, which decides whether an action has a column to act
+    /// on.
+    strip: std::rc::Rc<Option<tuna_shell_control::StripLayout>>,
     shortcut_consent: Vec<(u64, bool)>,
     /// Display-change dialog answers (`true` keeps), drained by the hub.
     display_change: Vec<bool>,
@@ -338,6 +345,8 @@ pub struct Session<'a> {
     switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
     /// Pending `rotate-monitor` presses (#1536), drained by the hub.
     rotate_monitor: usize,
+    /// A pending `power-off-monitors` press (#2031), drained by the hub.
+    power_off_monitors: bool,
     /// Latest `SetOverviewSearch` from the shell, drained by the hub.
     overview_search: Option<bool>,
     /// Latest `SetOverviewAppGrid` from the shell, drained by the hub.
@@ -350,6 +359,8 @@ pub struct Session<'a> {
     unlock_pending: Option<u64>,
     /// The fingerprint `BeginVerification` whose result is still owed.
     fingerprint_pending: Option<u64>,
+    /// The web login `BeginVerification` whose result is still owed.
+    web_login_pending: Option<u64>,
     /// Conversations the shell started this round, drained by the hub.
     auth_begin: Vec<(u64, tuna_shell_control::AuthService)>,
     /// Query answers the shell sent this round, drained by the hub.
@@ -369,6 +380,8 @@ pub struct Session<'a> {
     blur_part_styles: Vec<tuna_shell_control::BlurPartStyle>,
     /// The last `WorkspaceEdge` direction, drained by the hub (#1726).
     workspace_edge: Option<i32>,
+    /// The sum of the `FocusStripColumn` steps, drained by the hub (#2010).
+    strip_column_steps: i32,
     /// Blur my Shell's overview blur (sigma, brightness), `Some(None)`
     /// turning it off, when the shell changed it.
     overview_blur: Option<Option<(u32, u32)>>,
@@ -389,6 +402,8 @@ pub struct Session<'a> {
     osk_inputs: Vec<tuna_shell_control::OskInput>,
     /// Input-source switches the shell asked for (`true` backward).
     input_source_switches: Vec<bool>,
+    /// Layouts the shell set by index.
+    input_sources: Vec<u32>,
     /// The switcher's thumbnail frames, when the shell sent new ones.
     switcher_thumbnails: Option<Vec<tuna_shell_control::SwitcherThumbnail>>,
     /// The shell's switcher keys, until the runtime drains them.
@@ -494,17 +509,22 @@ impl<'a> Session<'a> {
             peer_minor: 0,
             closed: Vec::new(),
             idle_timeout: None,
+            parental_lock: None,
             accelerators: None,
             window_actions: Vec::new(),
+            strip_actions: Vec::new(),
+            strip: std::rc::Rc::default(),
             shortcut_consent: Vec::new(),
             display_change: Vec::new(),
             switch_monitor: Vec::new(),
             rotate_monitor: 0,
+            power_off_monitors: false,
             overview_search: None,
             overview_app_grid: None,
             unlock_request: None,
             unlock_pending: None,
             fingerprint_pending: None,
+            web_login_pending: None,
             auth_begin: Vec::new(),
             auth_answers: Vec::new(),
             auth_cancel: false,
@@ -515,6 +535,7 @@ impl<'a> Session<'a> {
             blur_effects: None,
             blur_part_styles: Vec::new(),
             workspace_edge: None,
+            strip_column_steps: 0,
             overview_blur: None,
             lock_blur: None,
             dock_pressure: None,
@@ -529,6 +550,7 @@ impl<'a> Session<'a> {
             dwell_click: None,
             osk_inputs: Vec::new(),
             input_source_switches: Vec::new(),
+            input_sources: Vec::new(),
             switcher_thumbnails: None,
             switcher_keys: None,
             lockdown: LockdownPolicy::default(),
@@ -642,10 +664,21 @@ impl<'a> Session<'a> {
         self.idle_timeout.take()
     }
 
+    /// The latest `SetParentalLock` the shell sent, once (#1637).
+    pub fn take_parental_lock(&mut self) -> Option<bool> {
+        self.parental_lock.take()
+    }
+
     /// The edge (`-1` or `1`) a shell-owned workspace key ran into since
     /// the last call (#1726).
     pub fn take_workspace_edge(&mut self) -> Option<i32> {
         self.workspace_edge.take()
+    }
+
+    /// The columns to move the strip's focus by since the last call:
+    /// positive to the right (#2010).
+    pub fn take_strip_column_steps(&mut self) -> i32 {
+        std::mem::take(&mut self.strip_column_steps)
     }
 
     /// Whether the shell woke the locked screen since the last call.
@@ -667,7 +700,12 @@ impl<'a> Session<'a> {
 
     /// Whether this connection is still owed the result of `request`.
     fn owes_auth(&self, request: u64) -> bool {
-        self.unlock_pending == Some(request) || self.fingerprint_pending == Some(request)
+        [
+            self.unlock_pending,
+            self.fingerprint_pending,
+            self.web_login_pending,
+        ]
+        .contains(&Some(request))
     }
 
     /// Window-menu actions the shell sent since the last call.
@@ -840,6 +878,18 @@ impl<'a> Session<'a> {
         self.conn.write_frame(&Message::WindowNearPanel { near })
     }
 
+    /// Send where scroll mode's view is in the strip. Peers older than
+    /// 0.94 cannot decode it and receive nothing.
+    pub fn send_strip_view(
+        &mut self,
+        view: Option<tuna_shell_control::StripView>,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 94 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::StripView { view })
+    }
+
     /// Send a window's attention flags (gnome-shell's "is ready"
     /// notification). Peers older than 0.64 cannot decode it and receive
     /// nothing.
@@ -888,6 +938,20 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// Send the scroll-mode strip's columns. Peers older than 0.99 cannot
+    /// decode it and receive nothing.
+    pub fn send_strip_layout(
+        &mut self,
+        layout: &Option<tuna_shell_control::StripLayout>,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 99 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::StripLayout {
+            layout: layout.clone(),
+        })
+    }
+
     /// Send whether the lock screen is shown (the curtain has landed on
     /// a locked session). Peers older than 0.51 cannot decode it and
     /// receive nothing.
@@ -923,6 +987,16 @@ impl<'a> Session<'a> {
             has_builtin: state.has_builtin,
             current: state.current,
         })
+    }
+
+    /// Send the layout an XKB group toggle locked (#346). Peers older than
+    /// 0.96 cannot decode it and receive nothing.
+    pub fn send_input_source_changed(&mut self, index: u32) -> Result<(), ControlError> {
+        if self.peer_minor < 96 {
+            return Ok(());
+        }
+        self.conn
+            .write_frame(&Message::InputSourceChanged { index })
     }
 
     /// Send where the overview's window previews sit.
@@ -1003,6 +1077,50 @@ impl<'a> Session<'a> {
                 Ok(Emitted::Snapshot { revision })
             }
         }
+    }
+
+    /// Keep the shell's effects for the runtime, or deny them, and answer
+    /// command `id`.
+    fn set_blur_effects(
+        &mut self,
+        id: u64,
+        effects: tuna_shell_control::BlurEffects,
+    ) -> Result<Handled, ControlError> {
+        let status = if effects.is_valid() {
+            self.blur_effects = Some(effects);
+            CommandStatus::Applied
+        } else {
+            CommandStatus::Denied {
+                reason: "blur effects out of range".into(),
+            }
+        };
+        let applied = matches!(status, CommandStatus::Applied);
+        self.conn
+            .write_frame(&Message::CommandResult { id, status })?;
+        Ok(Handled::CommandResult { id, applied })
+    }
+
+    /// Keep one part's style for the runtime, or deny it, and answer
+    /// command `id`.
+    fn set_blur_part_style(
+        &mut self,
+        id: u64,
+        style: tuna_shell_control::BlurPartStyle,
+    ) -> Result<Handled, ControlError> {
+        let status = if style.is_valid() {
+            // A newer style for a part replaces the one waiting.
+            self.blur_part_styles.retain(|s| s.part != style.part);
+            self.blur_part_styles.push(style);
+            CommandStatus::Applied
+        } else {
+            CommandStatus::Denied {
+                reason: "blur part style out of range".into(),
+            }
+        };
+        let applied = matches!(status, CommandStatus::Applied);
+        self.conn
+            .write_frame(&Message::CommandResult { id, status })?;
+        Ok(Handled::CommandResult { id, applied })
     }
 
     /// Read one inbound frame and act on it:
@@ -1176,40 +1294,100 @@ impl<'a> Session<'a> {
             }
             Message::Command {
                 id,
-                kind: CommandKind::SetBlurEffects { effects },
+                kind: CommandKind::FocusStripColumn { step },
             } => {
-                let status = if effects.is_valid() {
-                    self.blur_effects = Some(effects);
-                    CommandStatus::Applied
-                } else {
+                if self.peer_minor < 97 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "focus-strip-column requires negotiated minor 97".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                let status = if self.locked.get() {
                     CommandStatus::Denied {
-                        reason: "blur effects out of range".into(),
+                        reason: "locked".into(),
                     }
+                } else if step == 0 {
+                    CommandStatus::Denied {
+                        reason: "focus strip column needs a direction".into(),
+                    }
+                } else {
+                    self.strip_column_steps = self.strip_column_steps.saturating_add(step.signum());
+                    CommandStatus::Applied
                 };
-                let applied = matches!(status, CommandStatus::Applied);
+                let applied = status == CommandStatus::Applied;
                 self.conn
                     .write_frame(&Message::CommandResult { id, status })?;
                 Ok(Handled::CommandResult { id, applied })
             }
             Message::Command {
                 id,
-                kind: CommandKind::SetBlurPartStyle { style },
+                kind: CommandKind::StripAction { action },
             } => {
-                let status = if style.is_valid() {
-                    // A newer style for a part replaces the one waiting.
-                    self.blur_part_styles.retain(|s| s.part != style.part);
-                    self.blur_part_styles.push(style);
-                    CommandStatus::Applied
-                } else {
+                // Appended in 0.99: an older peer cannot have sent it.
+                if self.peer_minor < 99 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "strip actions require negotiated minor 99".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                // The window manager carries it out (drained by the hub).
+                let focused = (*self.strip)
+                    .as_ref()
+                    .and_then(|strip| strip.focused_column);
+                let status = if self.locked.get() {
                     CommandStatus::Denied {
-                        reason: "blur part style out of range".into(),
+                        reason: "locked".into(),
                     }
+                } else if focused.is_none() {
+                    CommandStatus::Denied {
+                        reason: "no focused strip column".into(),
+                    }
+                } else {
+                    self.strip_actions.push(action);
+                    CommandStatus::Applied
                 };
-                let applied = matches!(status, CommandStatus::Applied);
+                let applied = status == CommandStatus::Applied;
                 self.conn
                     .write_frame(&Message::CommandResult { id, status })?;
                 Ok(Handled::CommandResult { id, applied })
             }
+            // Appended in 0.91: an older peer cannot have sent them.
+            Message::Command {
+                kind:
+                    CommandKind::SetRefractedBlurEffects { .. }
+                    | CommandKind::SetRefractedBlurPartStyle { .. },
+                ..
+            } if self.peer_minor < 91 => {
+                self.conn.write_frame(&Message::Error {
+                    kind: ErrorKind::UnknownCommand,
+                    message: "blur refraction requires negotiated minor 91".into(),
+                })?;
+                Ok(Handled::ErrorSent {
+                    kind: ErrorKind::UnknownCommand,
+                })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SetBlurEffects { effects },
+            } => self.set_blur_effects(id, effects.into()),
+            Message::Command {
+                id,
+                kind: CommandKind::SetRefractedBlurEffects { effects },
+            } => self.set_blur_effects(id, effects),
+            Message::Command {
+                id,
+                kind: CommandKind::SetBlurPartStyle { style },
+            } => self.set_blur_part_style(id, style.into()),
+            Message::Command {
+                id,
+                kind: CommandKind::SetRefractedBlurPartStyle { style },
+            } => self.set_blur_part_style(id, style),
             Message::Command {
                 id,
                 kind:
@@ -1417,6 +1595,17 @@ impl<'a> Session<'a> {
             }
             Message::Command {
                 id,
+                kind: CommandKind::SetInputSource { index },
+            } => {
+                self.input_sources.push(index);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
                 kind: CommandKind::Unlock { password },
             } => {
                 // Verified off the event loop by the runtime; the result
@@ -1446,8 +1635,19 @@ impl<'a> Session<'a> {
                     tuna_shell_control::AuthService::Password
                     | tuna_shell_control::AuthService::Smartcard => &mut self.unlock_pending,
                     tuna_shell_control::AuthService::Fingerprint => &mut self.fingerprint_pending,
+                    tuna_shell_control::AuthService::WebLogin
+                    | tuna_shell_control::AuthService::Passkey => &mut self.web_login_pending,
                 };
-                if pending.is_some() || self.peer_minor < 44 {
+                let since = match service {
+                    tuna_shell_control::AuthService::WebLogin => 92,
+                    _ => 44,
+                };
+                // Web login's conversation offers the passkey: GDM has one for
+                // both, so the passkey never begins its own.
+                if service == tuna_shell_control::AuthService::Passkey
+                    || pending.is_some()
+                    || self.peer_minor < since
+                {
                     self.conn.write_frame(&Message::CommandResult {
                         id,
                         status: CommandStatus::Denied {
@@ -1581,6 +1781,32 @@ impl<'a> Session<'a> {
                     }
                 } else {
                     self.rotate_monitor += 1;
+                    CommandStatus::Applied
+                };
+                let applied = status == CommandStatus::Applied;
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::PowerOffMonitors,
+            } => {
+                if self.peer_minor < 93 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "power-off-monitors requires negotiated minor 93".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                let status = if self.locked.get() {
+                    CommandStatus::Denied {
+                        reason: "locked".into(),
+                    }
+                } else {
+                    self.power_off_monitors = true;
                     CommandStatus::Applied
                 };
                 let applied = status == CommandStatus::Applied;
@@ -1864,6 +2090,28 @@ impl<'a> Session<'a> {
             }
             Message::Command {
                 id,
+                kind: CommandKind::SetParentalLock { locked },
+            } => {
+                if self.peer_minor < 95 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "the parental lock requires negotiated minor 95".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                // The runtime keeps it (drained by the hub): it refuses
+                // unlocks and never changes the lock flag itself.
+                self.parental_lock = Some(locked);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
                 kind: CommandKind::Lock,
             } => {
                 // Administrative lockdown (#357): a disabled lock
@@ -1933,6 +2181,8 @@ impl<'a> Session<'a> {
             | Message::ClipboardHistory { .. }
             | Message::ClipboardRevealed { .. }
             | Message::ClipboardConsent { .. }
+            | Message::StripLayout { .. }
+            | Message::StripView { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -1950,6 +2200,7 @@ impl<'a> Session<'a> {
             | Message::RemoteAccess { .. }
             | Message::OskGesture { .. }
             | Message::MonitorSwitch { .. }
+            | Message::InputSourceChanged { .. }
             | Message::Error { .. } => {
                 let _ = self.conn.write_frame(&Message::Error {
                     kind: ErrorKind::UnknownCommand,
@@ -2014,6 +2265,9 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
+        Message::StripLayout { .. } => "StripLayout",
+        Message::StripView { .. } => "StripView",
+        Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -2209,16 +2463,19 @@ fn apply_command(
         }
         // Intercepted by the session before it gets here.
         CommandKind::SetIdleTimeout { .. }
+        | CommandKind::SetParentalLock { .. }
         | CommandKind::SetOverviewSearch { .. }
         | CommandKind::SetOverviewAppGrid { .. }
         | CommandKind::Unlock { .. }
         | CommandKind::SetAccelerators { .. }
         | CommandKind::SetAcceleratorGrabs { .. }
         | CommandKind::WindowAction { .. }
+        | CommandKind::StripAction { .. }
         | CommandKind::ShortcutConsent { .. }
         | CommandKind::CompleteDisplayChange { .. }
         | CommandKind::SwitchMonitor { .. }
         | CommandKind::RotateMonitor
+        | CommandKind::PowerOffMonitors
         | CommandKind::BeginVerification { .. }
         | CommandKind::AnswerQuery { .. }
         | CommandKind::CancelVerification
@@ -2231,13 +2488,17 @@ fn apply_command(
         | CommandKind::BeginStartupSequence { .. }
         | CommandKind::StopRemoteAccess { .. }
         | CommandKind::SwitchInputSource { .. }
+        | CommandKind::SetInputSource { .. }
         | CommandKind::SetWindowIconGeometries { .. }
         | CommandKind::SetWellbeingEffects { .. }
         | CommandKind::SetBlurWindows { .. }
         | CommandKind::SetBlurStyle { .. }
         | CommandKind::SetBlurEffects { .. }
         | CommandKind::SetBlurPartStyle { .. }
+        | CommandKind::SetRefractedBlurEffects { .. }
+        | CommandKind::SetRefractedBlurPartStyle { .. }
         | CommandKind::WorkspaceEdge { .. }
+        | CommandKind::FocusStripColumn { .. }
         | CommandKind::SetOverviewBlur { .. }
         | CommandKind::SetLockBlur { .. }
         | CommandKind::SetDockPressure { .. }
@@ -2282,6 +2543,8 @@ pub struct PollOutcome {
     pub departed_workspaces: Vec<u32>,
     /// Idle-lock timeout the shell asked for (`0` never), if any.
     pub idle_timeout: Option<u64>,
+    /// Whether the parental session limit is reached, if the shell said.
+    pub parental_lock: Option<bool>,
     /// Whether overview search is showing results, if the shell said.
     pub overview_search: Option<bool>,
     /// Whether the overview shows the app grid, if the shell said.
@@ -2313,6 +2576,9 @@ pub struct PollOutcome {
     pub blur_part_styles: Vec<tuna_shell_control::BlurPartStyle>,
     /// The edge a shell-owned workspace key ran into (`-1` or `1`).
     pub workspace_edge: Option<i32>,
+    /// Columns to move the strip's focus by, positive to the right: wheel
+    /// steps over the top bar (#2010).
+    pub strip_column_steps: i32,
     /// Blur my Shell's overview blur (sigma, brightness thousandths; `None`:
     /// off), when changed.
     pub overview_blur: Option<Option<(u32, u32)>>,
@@ -2343,6 +2609,8 @@ pub struct PollOutcome {
     pub accelerators: Option<Vec<tuna_shell_control::AcceleratorGrab>>,
     /// Window-menu actions to carry out.
     pub window_actions: Vec<(u64, tuna_shell_control::WindowAction)>,
+    /// Scroll-mode strip actions to carry out, in order.
+    pub strip_actions: Vec<tuna_shell_control::StripAction>,
     /// Trusted shell decisions for pending inhibitors.
     pub shortcut_consent: Vec<(u64, bool)>,
     /// Display-change dialog answers (`true` = Keep Changes), in order.
@@ -2351,6 +2619,8 @@ pub struct PollOutcome {
     pub switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
     /// Pending `rotate-monitor` presses (#1536).
     pub rotate_monitor: usize,
+    /// The `power-off-monitors` key was pressed (#2031).
+    pub power_off_monitors: bool,
     /// Admitted pad OSD requests (pad id, edition mode), in order.
     pub pad_osd_requests: Vec<(u32, bool)>,
     /// Pad OSDs the shell closed, in order.
@@ -2369,6 +2639,8 @@ pub struct PollOutcome {
     pub wake_up_screen: bool,
     /// Input-source switches to make (`true` backward), in order.
     pub input_source_switches: Vec<bool>,
+    /// Layouts to lock by index, in order.
+    pub input_sources: Vec<u32>,
     /// New switcher thumbnail frames, if the shell sent any.
     pub switcher_thumbnails: Option<Vec<tuna_shell_control::SwitcherThumbnail>>,
     /// The shell's switcher keys, if it sent new ones.
@@ -2577,6 +2849,10 @@ pub struct ControlHub {
     /// runtime, and the value every live session holds.
     panel_near: bool,
     panel_near_sent: Option<bool>,
+    /// Where scroll mode's view is in the strip (0.94), as last set by the
+    /// runtime, and the value every live session holds.
+    strip_view: Option<tuna_shell_control::StripView>,
+    strip_view_sent: Option<tuna_shell_control::StripView>,
     /// A window preview is being dragged in the overview (0.67).
     window_drag: bool,
     window_drag_sent: bool,
@@ -2589,6 +2865,10 @@ pub struct ControlHub {
     /// the runtime, and what every live session holds.
     docks: std::collections::BTreeMap<String, DockOverlap>,
     docks_sent: std::collections::BTreeMap<String, DockOverlap>,
+    /// The scroll-mode strip as last set by the runtime, and what every
+    /// live session holds.
+    strip: std::rc::Rc<Option<tuna_shell_control::StripLayout>>,
+    strip_sent: std::rc::Rc<Option<tuna_shell_control::StripLayout>>,
     /// Whether the lock screen is shown, as last set by the runtime, and
     /// the value every live session holds.
     lock_shown: bool,
@@ -2717,6 +2997,8 @@ impl ControlHub {
             // message.
             panel_near: false,
             panel_near_sent: Some(false),
+            strip_view: None,
+            strip_view_sent: None,
             window_drag: false,
             window_drag_sent: false,
             attention: Default::default(),
@@ -2724,6 +3006,9 @@ impl ControlHub {
             // No window over a dock is what a shell assumes.
             docks: Default::default(),
             docks_sent: Default::default(),
+            // No strip is what a shell assumes.
+            strip: Default::default(),
+            strip_sent: Default::default(),
             lock_shown: false,
             lock_shown_sent: Some(false),
             clipboard: (None, Vec::new()),
@@ -2911,6 +3196,7 @@ impl ControlHub {
             || self.osk_shift != self.osk_shift_sent
             || self.touch_mode_sent != Some(self.touch_mode)
             || self.panel_near_sent != Some(self.panel_near)
+            || self.strip_view_sent != self.strip_view
             || self.window_drag_sent != self.window_drag
             || self.attention != self.attention_sent
             || self.docks != self.docks_sent
@@ -3013,6 +3299,12 @@ impl ControlHub {
         self.panel_near = near;
     }
 
+    /// Refresh where scroll mode's view is in the strip; the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_strip_view(&mut self, view: Option<tuna_shell_control::StripView>) {
+        self.strip_view = view;
+    }
+
     /// Refresh whether an overview window drag is running; the next
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_overview_window_drag(&mut self, dragging: bool) {
@@ -3030,6 +3322,24 @@ impl ControlHub {
     /// from an output as nothing over it.
     pub fn set_dock_overlap(&mut self, docks: std::collections::BTreeMap<String, DockOverlap>) {
         self.docks = docks;
+    }
+
+    /// Refresh the scroll-mode strip (`None`: there is none); the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_strip_layout(&mut self, layout: Option<tuna_shell_control::StripLayout>) {
+        if *self.strip != layout {
+            self.strip = std::rc::Rc::new(layout);
+        }
+    }
+
+    /// The strip a shell may see: like the snapshot's windows, none while
+    /// locked.
+    fn visible_strip(&self) -> std::rc::Rc<Option<tuna_shell_control::StripLayout>> {
+        if self.locked.get() {
+            std::rc::Rc::default()
+        } else {
+            self.strip.clone()
+        }
     }
 
     /// Refresh the flagged windows' attention flags; the next
@@ -3126,6 +3436,8 @@ impl ControlHub {
         let session = &mut self.sessions[index];
         if session.unlock_pending == Some(origin.request) {
             session.unlock_pending = None;
+        } else if session.web_login_pending == Some(origin.request) {
+            session.web_login_pending = None;
         } else {
             session.fingerprint_pending = None;
         }
@@ -3143,6 +3455,13 @@ impl ControlHub {
             self.sessions.swap_remove(index);
             self.session_peers.swap_remove(index);
         }
+    }
+
+    /// Whether the shell of `origin` knows the passkey (0.98).
+    pub fn takes_passkey(&self, origin: crate::auth_owner::Origin) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| s.connection_id == origin.connection && s.peer_minor >= 98)
     }
 
     /// Relay one conversation step to the connection that owns `origin`,
@@ -3164,11 +3483,18 @@ impl ControlHub {
         else {
             return false;
         };
-        // An older shell cannot decode the choice list: its conversation is
-        // cancelled like one whose shell went away.
-        if matches!(event, tuna_shell_control::AuthEvent::ChoiceQuery { .. })
-            && self.sessions[index].peer_minor < 88
-        {
+        // An older shell cannot decode the choice list or web login: its
+        // conversation is cancelled like one whose shell went away. (The
+        // runtime asks `takes_passkey` before it sends a passkey.)
+        let since = match (service, &event) {
+            (tuna_shell_control::AuthService::Passkey, _)
+            | (_, tuna_shell_control::AuthEvent::Passkey { .. }) => 98,
+            (tuna_shell_control::AuthService::WebLogin, _)
+            | (_, tuna_shell_control::AuthEvent::WebLogin { .. }) => 92,
+            (_, tuna_shell_control::AuthEvent::ChoiceQuery { .. }) => 88,
+            _ => 44,
+        };
+        if self.sessions[index].peer_minor < since {
             return false;
         }
         let sent = self.sessions[index].conn.write_frame(&Message::AuthEvent {
@@ -3254,6 +3580,17 @@ impl ControlHub {
         if self.pointer_output != name {
             self.pointer_output = name.clone();
             self.queue_message(Message::PointerOutput { name });
+        }
+    }
+
+    /// Tell the shell the layout an XKB group toggle locked (wire 0.96;
+    /// older peers receive nothing). Written at once, not queued: the next
+    /// poll answers commands before it flushes the queue, and a report
+    /// written after the result of a `SetInputSource` it predates would
+    /// make the shell adopt the layout that command replaced.
+    pub fn send_input_source_changed(&mut self, index: u32) {
+        for session in &mut self.sessions {
+            let _ = session.send_input_source_changed(index);
         }
     }
 
@@ -3365,6 +3702,7 @@ impl ControlHub {
                 let deltas_ok = session.emit_deltas(model).is_ok();
                 session.pad_targets = self.pad_targets.clone();
                 session.remote_access = self.remote_access.clone();
+                session.strip = self.strip.clone();
                 let cmd_ok = match session.handle_next(model) {
                     Ok(_) => {
                         received = true;
@@ -3388,10 +3726,14 @@ impl ControlHub {
                     if let Some(ms) = session.take_idle_timeout() {
                         outcome.idle_timeout = Some(ms);
                     }
+                    if let Some(locked) = session.take_parental_lock() {
+                        outcome.parental_lock = Some(locked);
+                    }
                     if let Some(list) = session.take_accelerators() {
                         outcome.accelerators = Some(list);
                     }
                     outcome.window_actions.extend(session.take_window_actions());
+                    outcome.strip_actions.append(&mut session.strip_actions);
                     outcome
                         .shortcut_consent
                         .extend(std::mem::take(&mut session.shortcut_consent));
@@ -3402,6 +3744,7 @@ impl ControlHub {
                         .switch_monitor
                         .extend(std::mem::take(&mut session.switch_monitor));
                     outcome.rotate_monitor += std::mem::take(&mut session.rotate_monitor);
+                    outcome.power_off_monitors |= std::mem::take(&mut session.power_off_monitors);
                     outcome
                         .pad_osd_requests
                         .extend(std::mem::take(&mut session.pad_osd_requests));
@@ -3423,6 +3766,9 @@ impl ControlHub {
                     outcome
                         .input_source_switches
                         .extend(std::mem::take(&mut session.input_source_switches));
+                    outcome
+                        .input_sources
+                        .extend(std::mem::take(&mut session.input_sources));
                     if let Some(thumbnails) = session.switcher_thumbnails.take() {
                         self.switcher_thumbnails_owner =
                             (!thumbnails.is_empty()).then_some(session.connection_id);
@@ -3493,6 +3839,9 @@ impl ControlHub {
                     if let Some(edge) = session.take_workspace_edge() {
                         outcome.workspace_edge = Some(edge);
                     }
+                    outcome.strip_column_steps = outcome
+                        .strip_column_steps
+                        .saturating_add(session.take_strip_column_steps());
                     if let Some(effects) = session.blur_effects.take() {
                         outcome.blur_effects = Some(effects);
                     }
@@ -3691,6 +4040,17 @@ impl ControlHub {
                 self.panel_near_sent = Some(self.panel_near);
             }
         }
+        if self.strip_view_sent != self.strip_view {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_strip_view(self.strip_view).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.strip_view_sent = self.strip_view;
+            }
+        }
         if self.window_drag_sent != self.window_drag {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -3726,6 +4086,18 @@ impl ControlHub {
             }
             if all_sent {
                 self.docks_sent = self.docks.clone();
+            }
+        }
+        let strip = self.visible_strip();
+        if strip != self.strip_sent {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_strip_layout(&strip).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.strip_sent = strip;
             }
         }
         if self.attention != self.attention_sent {
@@ -3930,6 +4302,9 @@ impl ControlHub {
                 if self.panel_near {
                     let _ = session.send_window_near_panel(true);
                 }
+                if self.strip_view.is_some() {
+                    let _ = session.send_strip_view(self.strip_view);
+                }
                 if self.window_drag {
                     let _ = session.send_overview_window_drag(true);
                 }
@@ -3940,6 +4315,10 @@ impl ControlHub {
                     if *overlap != DockOverlap::default() {
                         let _ = session.send_dock_overlap(output, *overlap);
                     }
+                }
+                let strip = self.visible_strip();
+                if strip.is_some() {
+                    let _ = session.send_strip_layout(&strip);
                 }
                 if self.lock_shown {
                     let _ = session.send_lock_screen_shown(true);
@@ -4243,12 +4622,15 @@ mod auth_origin_tests {
         (dir, hub, StateModel::new())
     }
     pub(super) fn connect(hub: &mut ControlHub, model: &mut StateModel) -> ControlConn {
+        connect_as(hub, model, CURRENT_VERSION)
+    }
+    fn connect_as(
+        hub: &mut ControlHub,
+        model: &mut StateModel,
+        version: ProtocolVersion,
+    ) -> ControlConn {
         let mut client = ControlConn::new(UnixStream::connect(hub.socket_path()).unwrap()).unwrap();
-        client
-            .write_frame(&Message::Hello {
-                version: CURRENT_VERSION,
-            })
-            .unwrap();
+        client.write_frame(&Message::Hello { version }).unwrap();
         for _ in 0..3 {
             hub.poll(model);
         }
@@ -4276,6 +4658,168 @@ mod auth_origin_tests {
             })
             .unwrap();
     }
+    /// A group toggle's report is new in 0.96 and is on the wire before the
+    /// result of any command the hub reads later.
+    #[test]
+    fn input_source_changes_reach_only_minor96_ahead_of_later_results() {
+        for minor in [95, 96] {
+            let (_dir, mut hub, mut model) = setup();
+            let mut client = connect_as(&mut hub, &mut model, ProtocolVersion::new(0, minor));
+            client
+                .write_frame(&Message::Command {
+                    id: 5,
+                    kind: CommandKind::SetInputSource { index: 2 },
+                })
+                .unwrap();
+            hub.send_input_source_changed(1);
+            assert_eq!(hub.poll(&mut model).input_sources, [2]);
+            if minor >= 96 {
+                assert_eq!(
+                    client.read_frame().unwrap(),
+                    Message::InputSourceChanged { index: 1 }
+                );
+            }
+            // `drain` would skip a report an older peer must not be sent.
+            assert_eq!(
+                client.read_frame().unwrap(),
+                Message::CommandResult {
+                    id: 5,
+                    status: CommandStatus::Applied
+                }
+            );
+        }
+    }
+
+    /// Web login is new in 0.92: a 0.91 shell cannot begin it and is sent
+    /// none of its events, which it could not decode.
+    #[test]
+    fn web_login_requires_minor92() {
+        use tuna_shell_control::{AuthEvent, AuthService};
+        let offer = || AuthEvent::WebLogin {
+            sequence: 1,
+            button: None,
+            message: "Log in online".into(),
+            url: "https://idp.example/device".into(),
+            code: None,
+        };
+        let begin = |client: &mut ControlConn, id, service| {
+            client
+                .write_frame(&Message::Command {
+                    id,
+                    kind: CommandKind::BeginVerification { service },
+                })
+                .unwrap();
+        };
+        for minor in [91, 92] {
+            let (_dir, mut hub, mut model) = setup();
+            let mut client = connect_as(&mut hub, &mut model, ProtocolVersion::new(0, minor));
+
+            begin(&mut client, 1, AuthService::Password);
+            let begun = hub.poll(&mut model).auth_begin;
+            let [(password, AuthService::Password)] = begun[..] else {
+                panic!("0.{minor} begins the password: {begun:?}");
+            };
+            begin(&mut client, 2, AuthService::WebLogin);
+            let begun = hub.poll(&mut model).auth_begin;
+            if minor < 92 {
+                assert!(begun.is_empty());
+                assert!(matches!(
+                    drain(&mut client).as_slice(),
+                    [(2, CommandStatus::Denied { .. })]
+                ));
+                // Not even on a conversation it does own.
+                for (service, event) in [
+                    (AuthService::Password, offer()),
+                    (AuthService::WebLogin, AuthEvent::Unavailable),
+                ] {
+                    assert!(!hub.send_auth_event(password, service, event));
+                }
+                assert!(matches!(client.read_frame(), Err(ControlError::WouldBlock)));
+                assert!(hub.origin_pending_live(password), "the password goes on");
+            } else {
+                let [(origin, AuthService::WebLogin)] = begun[..] else {
+                    panic!("0.92 begins web login: {begun:?}");
+                };
+                assert!(hub.send_auth_event(origin, AuthService::WebLogin, offer()));
+                assert_eq!(
+                    client.read_frame().unwrap(),
+                    Message::AuthEvent {
+                        request: 2,
+                        service: AuthService::WebLogin,
+                        event: offer(),
+                    }
+                );
+                hub.finish_unlock(origin, false);
+                assert!(matches!(
+                    drain(&mut client).as_slice(),
+                    [(2, CommandStatus::Denied { .. })]
+                ));
+                assert!(hub.origin_pending_live(password), "the password goes on");
+            }
+        }
+    }
+    /// The passkey is new in 0.98: a 0.97 shell is sent nothing of it and
+    /// still gets web login, and no shell begins it by itself.
+    #[test]
+    fn passkey_requires_minor98_and_is_never_begun() {
+        use tuna_shell_control::{AuthEvent, AuthService};
+        let web = || AuthEvent::WebLogin {
+            sequence: 1,
+            button: None,
+            message: "Log in online".into(),
+            url: "https://idp.example/device".into(),
+            code: None,
+        };
+        let passkey = || AuthEvent::Passkey {
+            sequence: 1,
+            key_connected: true,
+            init_instruction: String::new(),
+            pin_prompt: "PIN".into(),
+            pin_attempts: 0,
+            touch_instruction: "Touch it".into(),
+        };
+        for minor in [97, 98] {
+            let (_dir, mut hub, mut model) = setup();
+            let mut client = connect_as(&mut hub, &mut model, ProtocolVersion::new(0, minor));
+            let begin = |client: &mut ControlConn, id, service| {
+                client
+                    .write_frame(&Message::Command {
+                        id,
+                        kind: CommandKind::BeginVerification { service },
+                    })
+                    .unwrap();
+            };
+            begin(&mut client, 1, AuthService::Passkey);
+            assert!(hub.poll(&mut model).auth_begin.is_empty(), "0.{minor}");
+            assert!(matches!(
+                drain(&mut client).as_slice(),
+                [(1, CommandStatus::Denied { .. })]
+            ));
+            begin(&mut client, 2, AuthService::WebLogin);
+            let begun = hub.poll(&mut model).auth_begin;
+            let [(origin, AuthService::WebLogin)] = begun[..] else {
+                panic!("0.{minor} begins web login: {begun:?}");
+            };
+            assert_eq!(hub.takes_passkey(origin), minor == 98);
+            let sent = hub.send_auth_event(origin, AuthService::Passkey, passkey());
+            assert_eq!(sent, minor == 98);
+            assert!(hub.send_auth_event(origin, AuthService::WebLogin, web()));
+            let mut expected = vec![(AuthService::WebLogin, web())];
+            if minor == 98 {
+                expected.insert(0, (AuthService::Passkey, passkey()));
+            }
+            for (service, event) in expected {
+                assert_eq!(
+                    client.read_frame().unwrap(),
+                    Message::AuthEvent {
+                        request: 2,
+                        service,
+                        event,
+                    }
+                );
+            }
+        }
+    }
     #[test]
     fn set_blur_part_style_reaches_the_outcome_and_out_of_range_is_denied() {
         use tuna_shell_control::{BlurEffects, BlurPart, BlurPartStyle};
@@ -4289,7 +4833,7 @@ mod auth_origin_tests {
             client
                 .write_frame(&Message::Command {
                     id,
-                    kind: CommandKind::SetBlurPartStyle { style },
+                    kind: CommandKind::SetRefractedBlurPartStyle { style },
                 })
                 .unwrap();
         };
@@ -4322,6 +4866,15 @@ mod auth_origin_tests {
         assert!(matches!(
             drain(&mut client).as_slice(),
             [(4, CommandStatus::Denied { .. })]
+        ));
+        assert!(outcome.blur_part_styles.is_empty());
+        let mut bent = style(BlurPart::Panel, 10, 600);
+        bent.effects.refraction.strength_milli = 1001;
+        send(&mut client, 5, bent);
+        let outcome = hub.poll(&mut model);
+        assert!(matches!(
+            drain(&mut client).as_slice(),
+            [(5, CommandStatus::Denied { .. })]
         ));
         assert!(outcome.blur_part_styles.is_empty());
     }

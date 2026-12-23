@@ -268,7 +268,7 @@ No MSC attaches an outside key to a user. P2P Matrix
 - No Tuna code talks to GOA.
 - The Settings audit records Online Accounts as needing qualification
   ([gnome-settings-audit.md](../gnome-settings-audit.md), #362; parity row
-  P-ST-10 in [parity-ledger.md](../parity-ledger.md)).
+  [P-ST-10](../parity/P-ST-10.md)).
 
 **Extension API v1** (#1505, open; plan in
 [extension-ports.md](../extension-ports.md)) offers five capabilities:
@@ -461,7 +461,7 @@ does in tuna-desktop. Flatpak apps reach it with
 |---|---|---|
 | `GetIdentity()` | Matrix user id, display name, avatar, homeserver URL, p2panda public key | Once per app, kept in the permission store and revocable (a Settings → Apps row is part of phase 3) |
 | `ResolveCollaborators([keys or user ids])` | for each one: user id, display name, `verified` | Same grant as `GetIdentity` |
-| `SignIn(authorization_url, hint)` | nothing; opens the app's **own** OAuth authorization request (its client id and PKCE, for its own device) in the browser, with the user prefilled as an MSC4198 `login_hint` where the server supports it. `hint` is a Matrix user id; empty means the signed-in user | Empty `hint`: same grant as `GetIdentity`. A user the app names itself: none; the browser's sign-in page is the consent |
+| `SignIn(authorization_url, hint)` | nothing; opens the app's **own** OAuth authorization request (its client id and PKCE, for its own device) in the browser, with the user prefilled as an MSC4198 `login_hint` where the server supports it. `hint` is a Matrix user id, or the account address (`alice@example.org`) that a [group of accounts](accounts-sso.md#additions-to-phase-3-the-accounts-portal) shares, sent as it is; empty means the signed-in user | Empty `hint`: same grant as `GetIdentity`. A user or address the app names itself: none; the browser's sign-in page is the consent |
 
 It never returns a token, the identity's private key, or another app's
 data. That follows the maintainer's concern in GOA #438 and ADR 0013's
@@ -737,7 +737,12 @@ Exit: two VMs with two accounts.
 
 ### Phase 3: accounts portal prototype (2 to 3 weeks)
 
-Tracked in #1548.
+Tracked in #1548. The prototype has landed, with
+`scripts/tuna-accounts-portal-proof` as its proof. The Settings row is
+follow-up work in tuna-os/ohio. `scripts/tuna-accounts-flatpak-proof`
+(#2457) repeats the proof with an installed Flatpak, the real consent
+dialog and a real browser. The upstream proposal continues under phase 5
+(#1549).
 
 Build `org.tunaos.portal.Accounts`, the consent dialog in the shell, and
 the grants in Settings.

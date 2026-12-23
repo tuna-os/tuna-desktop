@@ -94,8 +94,10 @@
 #                        the PIN (hidden) with the attempts warning, then the
 #                        touch instruction; the reply carries the PIN,
 #                        kerberos and cryptoChallenge; the touch logs radia in
-#   G-GREETER-SSSD-SMARTCARD SSSD's smartcard with two certificates: "Select
-#                        Identity" lists them by CN; Back at the PIN returns
+#   G-GREETER-SSSD-SMARTCARD SSSD's smartcard with three certificates: "Select
+#                        Identity" lists them by CN; the one on a keypad
+#                        reader replies usesKeypad at once with no PIN entry,
+#                        and its denial asks SSSD again; Back at a PIN returns
 #                        to the list (no Cancel); the reply names the chosen
 #                        certificate with the card's PIN and frances logs in
 #   G-GREETER-PASSWORD-EXPIRED SSSD's password is right but expired: pam_sss's
@@ -703,7 +705,11 @@ cat >"$FIXTURE/users.json" <<'USERS'
           "certInstruction": "Certificate for PIV Authentication\nCN=Frances Allen (Authentication),O=IBM"},
          {"tokenName": "PIV_II", "moduleName": "/usr/lib64/pkcs11/opensc-pkcs11.so", "keyId": "02",
           "label": "Certificate for Digital Signature", "pinPrompt": "PIN for PIV_II",
-          "certInstruction": "Certificate for Digital Signature\nCN=Frances Allen (Signature)"}]}},
+          "certInstruction": "Certificate for Digital Signature\nCN=Frances Allen (Signature)"},
+         {"tokenName": "Keypad", "moduleName": "/usr/lib64/pkcs11/opensc-pkcs11.so", "keyId": "03",
+          "label": "Certificate on a keypad reader", "pinPrompt": "Use external keypad to enter PIN",
+          "certInstruction": "Certificate on a keypad reader\nCN=Frances Allen (Keypad)",
+          "usesKeypad": true}]}},
      "priority": ["smartcard:1"]}}},
   {"name": "evelyn", "real_name": "Evelyn Granville", "uid": 1012, "password_expired": true,
    "switchable": {"authSelection": {"mechanisms": {
@@ -1966,6 +1972,25 @@ for text in "Select Identity" "Frances Allen (Authentication)" "Frances Allen (S
 done
 hidden S-1-identity "Password" || fail G-GREETER-SSSD-SMARTCARD "a Password entry shows for the smartcard"
 focused S-1-identity "Frances Allen (Authentication)" || fail G-GREETER-SSSD-SMARTCARD "the list does not have the keyboard focus"
+# The keypad reader's certificate: the PIN is the reader's to take, so the
+# reply goes out at once; the wrong PIN there begins SSSD's service again.
+gk="$(gmark)"; m="$(mark)"
+xdotool key Down
+sleep 0.2
+xdotool key Down
+sleep 0.2
+xdotool key Return
+twait "$m" "auth ask service=password step=2 kind=choices" 10 >/dev/null ||
+    fail G-GREETER-SSSD-SMARTCARD "no keypad instruction"
+gwait "$gk" "$(call Reply '.args[0] == "gdm-switchable-auth" and .detail.key_id == "03" and .detail.keypad == true')" 10 ||
+    fail G-GREETER-SSSD-SMARTCARD "the keypad certificate's reply did not carry usesKeypad and an empty PIN"
+gwait "$gk" "$(call BeginVerificationForUser '.args == ["gdm-switchable-auth", "frances"] and .outcome == "ok"')" 15 ||
+    fail G-GREETER-SSSD-SMARTCARD "gdm-switchable-auth did not begin again after the denial"
+twait "$m" "auth ask service=password step=1 kind=choices" 10 >/dev/null ||
+    fail G-GREETER-SSSD-SMARTCARD "the certificates were not listed again after the denial"
+sleep 0.5
+dump S-1-again
+focused S-1-again "Frances Allen (Authentication)" || fail G-GREETER-SSSD-SMARTCARD "the list does not have the focus after the denial"
 for round in back pin; do
     m="$(mark)"
     xdotool key Down
@@ -1998,7 +2023,7 @@ gwait "$gr" "$(call Reply '.args[0] == "gdm-switchable-auth" and .detail.mechani
 gwait "$gr" "$(call StartSessionWhenReady '.args == ["gdm-switchable-auth", true]')" 15 ||
     fail G-GREETER-SSSD-SMARTCARD "frances's smartcard login did not start her session"
 control SetSwitchable false
-pass G-GREETER-SSSD-SMARTCARD "SSSD's smartcard with two certificates: 'Select Identity' listed them by CN with their descriptions (S-1-identity.png); Back at the PIN returned to the list with no Cancel at GDM; the second certificate's PIN (hidden) went out in a reply naming keyId 02 and frances's session started"
+pass G-GREETER-SSSD-SMARTCARD "SSSD's smartcard with three certificates: 'Select Identity' listed them by CN with their descriptions (S-1-identity.png); the keypad reader's certificate replied usesKeypad with an empty PIN at once, and its denial began gdm-switchable-auth again; Back at the PIN returned to the list with no Cancel at GDM; the second certificate's PIN (hidden) went out in a reply naming keyId 02 and frances's session started"
 
 # --- I: an expired SSSD password ---------------------------------------------
 CURRENT_GATE=G-GREETER-PASSWORD-EXPIRED

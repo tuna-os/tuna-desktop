@@ -16,6 +16,7 @@ FRACTIONAL_DENOMINATOR = 120
 # tuna_shell_control::SCREENSHOT_NAMESPACE, the screenshot UI's layers.
 SCREENSHOT_NAMESPACE = "tuna-screenshot-ui"
 PIE_NAMESPACE = "tuna-pointer-a11y"
+APP_GRID_NAMESPACE = "tuna-shell-appgrid"
 # The marker client's colour (magenta, which the desktop never shows) and
 # how much of a capture it must cover: at least MARKER_MIN_SHARE of the
 # output showing it, at most MARKER_MAX_SHARE of one that does not.
@@ -738,6 +739,21 @@ def check_row_right_to_left(state, key, count):
     if any(b[1] >= a[1] for a, b in zip(row, row[1:])):
         return [f"{key} does not run right to left: {row}"]
     return []
+
+
+def check_app_grid_right_to_left(state, home, count):
+    """The overview rests on the app grid with `home` active, and the row
+    of at least `count` workspace cards above the grid runs right to left."""
+    problems = []
+    if (state.get("touchpad_swipe") or {}).get("active"):
+        problems.append(f"a swipe is still active: {state['touchpad_swipe']}")
+    for key, want in (("overview_open", True), ("overview_app_grid", True), ("overview_state", 2),
+                      ("active_workspace", home)):
+        if state.get(key) != want:
+            problems.append(f"{key} is {state.get(key)}, not {want}")
+    if not any(layer.get("namespace") == APP_GRID_NAMESPACE for layer in state.get("layers", [])):
+        problems.append(f"no {APP_GRID_NAMESPACE} layer")
+    return problems + check_row_right_to_left(state, "workspace_cards", count)
 
 
 def card_x(state, workspace):

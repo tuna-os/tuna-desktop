@@ -61,6 +61,12 @@ const XML: &str = r#"<node>
       <arg name="choice" direction="in" type="s"/>
     </method>
   </interface>
+  <interface name="org.gnome.DisplayManager.UserVerifier.CustomJSON">
+    <method name="Reply">
+      <arg name="service_name" direction="in" type="s"/>
+      <arg name="json" direction="in" type="s"/>
+    </method>
+  </interface>
 </node>"#;
 
 /// Decides an answer for (service, user, answer), as GDM's worker runs PAM.
@@ -76,6 +82,15 @@ struct Card {
     enabled: AtomicBool,
     /// The list is out and no choice came back.
     listing: AtomicBool,
+    /// The service that sends `json` as SSSD's request once the client
+    /// enabled `CustomJSON`, instead of asking for a password.
+    json: Option<(&'static str, String)>,
+    json_enabled: AtomicBool,
+    /// Whether the user logged in online.
+    approved: Arc<AtomicBool>,
+    /// The one reply (the right PIN, everything echoed) that lets a passkey
+    /// in, whatever `approved` says.
+    passkey_reply: Option<&'static str>,
 }
 
 impl Card {
@@ -127,6 +142,7 @@ impl FakeGdm {
                         .lookup_interface("org.gnome.DisplayManager.UserVerifier")
                         .unwrap();
                     let choice_list = node.lookup_interface(tuna_gdm::CHOICE_LIST).unwrap();
+                    let custom_json = node.lookup_interface(tuna_gdm::CUSTOM_JSON).unwrap();
                     let manager = node
                         .lookup_interface("org.gnome.DisplayManager.Manager")
                         .unwrap();
@@ -151,6 +167,19 @@ impl FakeGdm {
                         session_peers.lock().unwrap().push(connection.clone());
                         // Extensions are enabled per channel.
                         card.enabled.store(false, Ordering::SeqCst);
+                        card.json_enabled.store(false, Ordering::SeqCst);
+                        {
+                            let (log, running, card) =
+                                (session_log.clone(), running.clone(), card.clone());
+                            connection
+                                .register_object(tuna_gdm::SESSION_PATH, &custom_json)
+                                .method_call(move |connection, _, _, _, _, params, invocation| {
+                                    json_reply(&connection, &log, &running, &card, &params);
+                                    invocation.return_value(None);
+                                })
+                                .build()
+                                .unwrap();
+                        }
                         {
                             let (log, running, card) =
                                 (session_log.clone(), running.clone(), card.clone());
@@ -323,7 +352,21 @@ fn verify(
                 .push(format!("{method}({service}, {user})"));
             *USER.lock().unwrap() = user;
             running.lock().unwrap().insert(service.clone());
-            if service == "gdm-fingerprint" {
+            let json = card
+                .json
+                .as_ref()
+                .filter(|(from, _)| *from == service && card.json_enabled.load(Ordering::SeqCst));
+            if let Some((_, json)) = json {
+                connection
+                    .emit_signal(
+                        None,
+                        tuna_gdm::SESSION_PATH,
+                        tuna_gdm::CUSTOM_JSON,
+                        "Request",
+                        Some(&(service.as_str(), "auth-mechanisms", 1u32, json).to_variant()),
+                    )
+                    .unwrap();
+            } else if service == "gdm-fingerprint" {
                 emit(
                     "Info",
                     (
@@ -395,6 +438,10 @@ fn verify(
                 extensions.iter().any(|e| e == tuna_gdm::CHOICE_LIST),
                 Ordering::SeqCst,
             );
+            card.json_enabled.store(
+                extensions.iter().any(|e| e == tuna_gdm::CUSTOM_JSON),
+                Ordering::SeqCst,
+            );
             log.lock()
                 .unwrap()
                 .push(format!("{method}({})", extensions.join(", ")));
@@ -426,6 +473,50 @@ fn select_choice(
                 Some(&(service.as_str(), "Smartcard PIN: ").to_variant()),
             )
             .unwrap();
+    }
+}
+
+/// GDM's `CustomJSON.Reply`: SSSD asks the provider, and web login is right
+/// once the user logged in there.
+fn json_reply(
+    connection: &gio::DBusConnection,
+    log: &Mutex<Vec<String>>,
+    running: &Mutex<HashSet<String>>,
+    card: &Card,
+    params: &glib::Variant,
+) {
+    let (service, json) = params.get::<(String, String)>().unwrap();
+    log.lock()
+        .unwrap()
+        .push(format!("Reply({service}, {json})"));
+    if !running.lock().unwrap().remove(&service) {
+        return;
+    }
+    let emit = |member: &str, args: glib::Variant| {
+        connection
+            .emit_signal(
+                None,
+                tuna_gdm::SESSION_PATH,
+                tuna_gdm::USER_VERIFIER,
+                member,
+                Some(&args),
+            )
+            .unwrap();
+    };
+    let value = |json: &str| serde_json::from_str::<serde_json::Value>(json).unwrap();
+    let right = match card.passkey_reply {
+        Some(right) if value(&json)["authSelection"].get("key1").is_some() => {
+            value(&json) == value(right)
+        }
+        _ => card.approved.load(Ordering::SeqCst),
+    };
+    if right {
+        emit("VerificationComplete", (service.as_str(),).to_variant());
+    } else {
+        let text = "Sorry, that didn’t work. Please try again.";
+        emit("Problem", (service.as_str(), text).to_variant());
+        emit("VerificationFailed", (service.as_str(),).to_variant());
+        emit("ConversationStopped", (service.as_str(),).to_variant());
     }
 }
 
@@ -653,31 +744,448 @@ fn a_smart_card_verifies_on_gdms_smartcard_service() {
     backend.shutdown();
 }
 
-/// The lock's channel enables the choice list alone, once and before the
-/// first begin: it has no handler for SSSD's JSON mechanisms, so GDM must
-/// not offer them.
+/// The lock's channel enables its extensions once and before the first
+/// begin: the choice list, and SSSD's JSON mechanisms only while switchable
+/// authentication is on.
 #[test]
-fn the_locks_channel_enables_only_the_choice_list() {
-    let gdm = FakeGdm::start(false, right_password());
+fn the_locks_channel_enables_custom_json_only_with_the_setting() {
+    for (switchable, extensions) in [
+        (
+            false,
+            "EnableExtensions(org.gnome.DisplayManager.UserVerifier.ChoiceList)",
+        ),
+        (
+            true,
+            "EnableExtensions(org.gnome.DisplayManager.UserVerifier.ChoiceList, \
+             org.gnome.DisplayManager.UserVerifier.CustomJSON)",
+        ),
+    ] {
+        let gdm = FakeGdm::start(false, right_password());
+        let helpers = Arc::new(AtomicUsize::new(0));
+        let source = Source::with_switchable(&gdm.manager, true, move || switchable);
+        let backend = backend(Reauth::password(source), &helpers);
+        let mut ticket = conversation(&backend, 1);
+        answer_password(&ticket, 1, "right");
+        assert!(outcome(&mut ticket).authenticated());
+        let log = gdm.log.lock().unwrap().clone();
+        let begin = log
+            .iter()
+            .position(|e| e.starts_with("BeginVerificationForUser"))
+            .unwrap();
+        assert_eq!(
+            log[..begin]
+                .iter()
+                .filter(|e| e.starts_with("EnableExtensions"))
+                .collect::<Vec<_>>(),
+            [extensions]
+        );
+        assert_eq!(gdm.count("EnableExtensions"), 1);
+        backend.shutdown();
+    }
+}
+
+const WEB: &str = "gdm-switchable-auth";
+const WEB_REPLY: &str =
+    r#"Reply(gdm-switchable-auth, {"authSelection":{"idp1":{},"status":"Ok"}})"#;
+
+/// SSSD's request with a password and a web login.
+fn web_request(timeout: impl std::fmt::Display) -> String {
+    format!(
+        r#"{{"authSelection": {{"mechanisms": {{
+            "password": {{"name": "Password", "role": "password", "prompt": "Password"}},
+            "idp1": {{"name": "Web Login", "role": "eidp", "initPrompt": "Log In",
+                "linkPrompt": "Log in online", "uri": "https://idp.example/device",
+                "code": "1234-5678", "timeout": {timeout}}}}},
+            "priority": ["idp1", "password"]}}}}"#
+    )
+}
+
+/// A GDM whose switchable service sends `json`, with the password and web
+/// login backends on one channel.
+struct Web {
+    gdm: FakeGdm,
+    approved: Arc<AtomicBool>,
+    helpers: Arc<AtomicUsize>,
+    password: Backend,
+    web: Backend,
+}
+
+impl Web {
+    fn start(json: Option<String>, switchable: bool) -> Self {
+        let approved: Arc<AtomicBool> = Arc::default();
+        let card = Card {
+            json: json.map(|json| (WEB, json)),
+            approved: approved.clone(),
+            passkey_reply: Some(PASSKEY_REPLY),
+            ..Card::default()
+        };
+        let gdm = FakeGdm::with_card(false, right_password(), card);
+        let helpers = Arc::new(AtomicUsize::new(0));
+        let source = Source::with_switchable(&gdm.manager, true, move || switchable);
+        Self {
+            password: backend(Reauth::password(source.clone()), &helpers),
+            web: backend(Reauth::web_login(source), &helpers),
+            approved,
+            helpers,
+            gdm,
+        }
+    }
+
+    fn finish(self) {
+        assert_eq!(self.helpers.load(Ordering::SeqCst), 0, "the helper ran");
+        self.password.shutdown();
+        self.web.shutdown();
+    }
+}
+
+fn ticket_refusal(ticket: &mut ConversationTicket) -> Option<Refusal> {
+    assert!(!outcome(ticket).authenticated());
+    ticket.refusal()
+}
+
+/// The conversation's web login, as SSSD offered it.
+fn web_offer(ticket: &ConversationTicket) -> Challenge {
+    let offer = challenge(ticket);
+    assert_eq!(offer.messages.len(), 1);
+    assert_eq!(offer.messages[0].text, "Log in online");
+    let web = offer.web_login.as_ref().expect("a web login");
+    assert_eq!(web.button.as_deref(), Some("Log In"));
+    assert_eq!(web.url, "https://idp.example/device");
+    assert_eq!(web.code.as_deref(), Some("1234-5678"));
+    offer
+}
+
+/// Done sends SSSD's empty reply, and only GDM's completion unlocks: not
+/// approved yet it fails, and the password conversation beside it goes on.
+#[test]
+fn a_web_login_unlocks_only_once_it_was_approved() {
+    let web = Web::start(Some(web_request(300)), true);
+    let mut typed = conversation(&web.password, 1);
+    for (request, approved) in [(2, false), (3, true)] {
+        web.approved.store(approved, Ordering::SeqCst);
+        let mut ticket = conversation(&web.web, request);
+        let offer = web_offer(&ticket);
+        assert!(offer.web_login.as_ref().unwrap().expires.is_some());
+        assert_eq!(web.gdm.count("Reply"), usize::from(approved));
+        assert!(ticket.try_outcome().is_none(), "an offer is no result");
+        reply(offer, request, "");
+        assert_eq!(
+            outcome(&mut ticket),
+            Verification::Retired {
+                authenticated: approved
+            }
+        );
+        assert!(web.gdm.logged(WEB_REPLY));
+    }
+    assert_eq!(web.gdm.count("Cancel"), 0);
+    assert_eq!(web.gdm.channels.load(Ordering::SeqCst), 1);
+    answer_password(&typed, 1, "right");
+    assert!(outcome(&mut typed).authenticated());
+    web.finish();
+}
+
+/// Nothing but an empty answer to this offer, in time, goes to GDM; all else
+/// stays locked, even with the login approved.
+#[test]
+fn a_cancelled_expired_or_stale_web_login_stays_locked() {
+    for case in ["cancel", "expired", "stale", "text", "reset"] {
+        let web = Web::start(
+            Some(web_request(if case == "expired" { 1 } else { 0 })),
+            true,
+        );
+        web.approved.store(true, Ordering::SeqCst);
+        let mut ticket = conversation(&web.web, 1);
+        let offer = web_offer(&ticket);
+        match case {
+            "cancel" => {
+                ticket.cancel();
+                drop(offer);
+            }
+            "expired" => {
+                let expires = offer.web_login.as_ref().unwrap().expires.unwrap();
+                std::thread::sleep(expires.saturating_duration_since(Instant::now()));
+                reply(offer, 1, "");
+            }
+            "stale" => {
+                let sequence = offer.sequence + 1;
+                let answer = Answer {
+                    index: 0,
+                    text: Some(AnswerText::new(String::new())),
+                };
+                assert!(offer
+                    .response
+                    .submit(binding(1), sequence, vec![answer])
+                    .is_err());
+            }
+            "text" => reply(offer, 1, "typed"),
+            _ => {
+                web.gdm.reset();
+                reply(offer, 1, "");
+            }
+        }
+        assert_eq!(
+            outcome(&mut ticket),
+            Verification::Retired {
+                authenticated: false
+            },
+            "{case}"
+        );
+        if case != "reset" {
+            assert_eq!(web.gdm.count("Reply"), 0, "{case}");
+        }
+        web.finish();
+    }
+}
+
+/// The right PIN with what the request carried for SSSD echoed.
+const PASSKEY_REPLY: &str = r#"{"authSelection": {"status": "Ok", "key1":
+    {"pin": "4711", "kerberos": false, "cryptoChallenge": "challenge-1"}}}"#;
+
+/// SSSD's request with a passkey, and with web login beside it.
+fn passkey_request(connected: bool, web_timeout: Option<u64>) -> String {
+    let mut request: serde_json::Value = match web_timeout {
+        Some(timeout) => serde_json::from_str(&web_request(timeout)).unwrap(),
+        None => serde_json::json!({"authSelection": {"mechanisms": {}, "priority": []}}),
+    };
+    request["authSelection"]["mechanisms"]["key1"] = serde_json::json!({
+        "name": "Passkey", "role": "passkey",
+        "initInstruction": "Insert your passkey", "keyConnected": connected,
+        "pinPrompt": "Security key PIN", "pinAttempts": 2,
+        "touchInstruction": "Touch security key",
+        "kerberos": false, "cryptoChallenge": "challenge-1",
+    });
+    request.to_string()
+}
+
+/// The conversation's passkey, as SSSD offered it.
+fn passkey_offer(ticket: &ConversationTicket, connected: bool) -> Challenge {
+    let offer = challenge(ticket);
+    let passkey = offer.passkey.as_ref().expect("a passkey");
+    assert_eq!(passkey.key_connected, connected);
+    assert_eq!(passkey.init_instruction, "Insert your passkey");
+    assert_eq!(passkey.pin_prompt, "Security key PIN");
+    assert_eq!(passkey.pin_attempts, 2);
+    assert_eq!(passkey.touch_instruction, "Touch security key");
+    offer
+}
+
+/// The PIN goes back once with SSSD's challenge echoed, and only GDM's
+/// completion unlocks; the password beside it goes on.
+#[test]
+fn a_passkey_unlocks_only_with_the_right_pin() {
+    let web = Web::start(Some(passkey_request(true, None)), true);
+    // Never the web login's approval.
+    web.approved.store(true, Ordering::SeqCst);
+    let mut typed = conversation(&web.password, 1);
+    for (request, pin, right) in [(2, "1234", false), (3, "4711", true)] {
+        let mut ticket = conversation(&web.web, request);
+        let offer = passkey_offer(&ticket, true);
+        assert!(offer.web_login.is_none());
+        assert!(ticket.try_outcome().is_none(), "an offer is no result");
+        reply(offer, request, pin);
+        assert_eq!(
+            outcome(&mut ticket),
+            Verification::Retired {
+                authenticated: right
+            }
+        );
+    }
+    assert_eq!(web.gdm.count("Reply"), 2);
+    assert_eq!(web.gdm.count("Cancel"), 0);
+    answer_password(&typed, 1, "right");
+    assert!(outcome(&mut typed).authenticated());
+    web.finish();
+}
+
+/// Nothing but a PIN for this request, with the key in, goes to GDM.
+#[test]
+fn a_cancelled_empty_stale_or_keyless_passkey_stays_locked() {
+    for case in ["cancel", "empty", "stale", "no key"] {
+        let connected = case != "no key";
+        let web = Web::start(Some(passkey_request(connected, None)), true);
+        web.approved.store(true, Ordering::SeqCst);
+        let mut ticket = conversation(&web.web, 1);
+        let offer = passkey_offer(&ticket, connected);
+        match case {
+            "cancel" => {
+                ticket.cancel();
+                drop(offer);
+            }
+            "empty" => reply(offer, 1, ""),
+            "stale" => {
+                let sequence = offer.sequence + 1;
+                let answer = Answer {
+                    index: 0,
+                    text: Some(AnswerText::new("4711".into())),
+                };
+                assert!(offer
+                    .response
+                    .submit(binding(1), sequence, vec![answer])
+                    .is_err());
+            }
+            _ => reply(offer, 1, "4711"),
+        }
+        assert!(!outcome(&mut ticket).authenticated(), "{case}");
+        assert_eq!(web.gdm.count("Reply"), 0, "{case}");
+        web.finish();
+    }
+}
+
+/// One request with both offers both, and takes one answer, for either.
+/// Web login's time ends web login alone.
+#[test]
+fn a_passkey_and_a_web_login_share_one_request_and_one_answer() {
+    for (case, timeout, answer, unlocks) in [
+        ("passkey", 0, "4711", true),
+        ("web login", 0, "", true),
+        ("passkey after the web login expired", 1, "4711", true),
+        ("expired web login", 1, "", false),
+        // Its limit cannot be kept: only the passkey is offered.
+        ("passkey alone", u64::MAX, "4711", true),
+    ] {
+        let web = Web::start(Some(passkey_request(true, Some(timeout))), true);
+        web.approved.store(true, Ordering::SeqCst);
+        let mut ticket = conversation(&web.web, 1);
+        let offer = passkey_offer(&ticket, true);
+        assert_eq!(offer.web_login.is_some(), timeout != u64::MAX, "{case}");
+        let expires = offer.web_login.as_ref().and_then(|web| web.expires);
+        if let Some(expires) = expires {
+            std::thread::sleep(expires.saturating_duration_since(Instant::now()));
+        }
+        reply(offer, 1, answer);
+        assert_eq!(outcome(&mut ticket).authenticated(), unlocks, "{case}");
+        assert_eq!(web.gdm.count("Reply"), usize::from(unlocks), "{case}");
+        let begins = web
+            .gdm
+            .count("BeginVerificationForUser(gdm-switchable-auth");
+        assert_eq!(begins, 1, "one conversation for both");
+        web.finish();
+    }
+}
+
+/// Without a web login to offer the service is left as it is: no `Cancel`,
+/// which would stop the password too, and no second begin until GDM reset.
+#[test]
+fn an_unavailable_web_login_leaves_the_password_alone() {
+    let password_only = r#"{"authSelection": {"mechanisms": {"password":
+        {"role": "password", "prompt": "Password"}}, "priority": ["password"]}}"#;
+    let oversized = web_request(0).replace("1234-5678", &"x".repeat(70_000));
+    let unbounded = web_request(0).replace("1234-5678", &"x".repeat(300));
+    let file = web_request(0).replace("https://idp.example", "file://");
+    for (case, json) in [
+        // pam_unix behind the switchable stack.
+        ("plain PAM", None),
+        ("no eidp", Some(password_only.to_owned())),
+        (
+            "a passkey without its prompt",
+            Some(passkey_request(true, None).replace("Security key PIN", "")),
+        ),
+        (
+            "a passkey with too long a prompt",
+            Some(passkey_request(true, None).replace("Security key PIN", &"x".repeat(5000))),
+        ),
+        ("malformed", Some("{\"authSelection\": ".to_owned())),
+        ("oversized", Some(oversized)),
+        ("a long code", Some(unbounded)),
+        ("no web address", Some(file)),
+        // A limit that cannot be kept is never taken for no limit.
+        ("a timeout past the clock", Some(web_request(u64::MAX))),
+        ("a timeout past u64", Some(web_request("1e30"))),
+        ("a negative timeout", Some(web_request(-1))),
+        ("a timeout in words", Some(web_request("\"soon\""))),
+    ] {
+        let web = Web::start(json, true);
+        let mut typed = conversation(&web.password, 1);
+        let mut ticket = conversation(&web.web, 2);
+        assert!(!outcome(&mut ticket).authenticated(), "{case}");
+        assert_eq!(ticket.refusal(), Some(Refusal::Unavailable), "{case}");
+        // GDM still runs what was left: no second one beside it.
+        let mut again = conversation(&web.web, 3);
+        assert_eq!(
+            outcome(&mut again),
+            Verification::Retired {
+                authenticated: false
+            }
+        );
+        let begins = || {
+            web.gdm
+                .count("BeginVerificationForUser(gdm-switchable-auth")
+        };
+        assert_eq!(begins(), 1, "{case}");
+        assert_eq!(web.gdm.count("Cancel"), 0, "{case}");
+        answer_password(&typed, 1, "right");
+        assert!(outcome(&mut typed).authenticated(), "{case}");
+        web.finish();
+    }
+}
+
+/// GDM's `Reset` ends the conversation left behind, so the next begin asks
+/// again.
+#[test]
+fn an_abandoned_web_login_begins_again_after_gdms_reset() {
+    let web = Web::start(None, true);
+    let mut typed = conversation(&web.password, 1);
+    let mut ticket = conversation(&web.web, 2);
+    assert!(!outcome(&mut ticket).authenticated());
+    let begins = || {
+        web.gdm
+            .count("BeginVerificationForUser(gdm-switchable-auth")
+    };
+    assert_eq!(begins(), 1);
+    typed.cancel();
+    assert!(!outcome(&mut typed).authenticated());
+    let mut ticket = conversation(&web.web, 3);
+    assert_eq!(ticket_refusal(&mut ticket), Some(Refusal::Unavailable));
+    assert_eq!(begins(), 2);
+    web.finish();
+}
+
+/// With the setting off GDM is never asked for web login, and without GDM
+/// there is no private helper for it.
+#[test]
+fn web_login_needs_the_setting_and_gdm() {
+    let web = Web::start(Some(web_request(0)), false);
+    let mut typed = conversation(&web.password, 1);
+    let mut ticket = conversation(&web.web, 2);
+    assert!(!outcome(&mut ticket).authenticated());
+    assert_eq!(ticket.refusal(), Some(Refusal::Unavailable));
+    assert_eq!(web.gdm.count("BeginVerificationForUser(gdm-switchable"), 0);
+    answer_password(&typed, 1, "right");
+    assert!(outcome(&mut typed).authenticated());
+    web.finish();
+
+    let gdm = FakeGdm::start(true, right_password());
     let helpers = Arc::new(AtomicUsize::new(0));
-    let source = Source::with_manager(&gdm.manager, true);
+    let source = Source::with_switchable(&gdm.manager, false, || true);
+    let web = backend(Reauth::web_login(source), &helpers);
+    let mut ticket = conversation(&web, 1);
+    assert!(!outcome(&mut ticket).authenticated());
+    assert_eq!(ticket.refusal(), Some(Refusal::Unavailable));
+    assert_eq!(helpers.load(Ordering::SeqCst), 0, "the private helper ran");
+    web.shutdown();
+}
+
+/// JSON on the password's service has no handler: that conversation fails
+/// instead of waiting for an answer nobody can give.
+#[test]
+fn a_json_request_on_another_service_fails_its_conversation() {
+    let card = Card {
+        json: Some(("gdm-password", web_request(0))),
+        ..Card::default()
+    };
+    let gdm = FakeGdm::with_card(false, right_password(), card);
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let source = Source::with_switchable(&gdm.manager, true, || true);
     let backend = backend(Reauth::password(source), &helpers);
     let mut ticket = conversation(&backend, 1);
-    answer_password(&ticket, 1, "right");
-    assert!(outcome(&mut ticket).authenticated());
-    let log = gdm.log.lock().unwrap().clone();
-    let begin = log
-        .iter()
-        .position(|e| e.starts_with("BeginVerificationForUser"))
-        .unwrap();
     assert_eq!(
-        log[..begin]
-            .iter()
-            .filter(|e| e.starts_with("EnableExtensions"))
-            .collect::<Vec<_>>(),
-        ["EnableExtensions(org.gnome.DisplayManager.UserVerifier.ChoiceList)"]
+        outcome(&mut ticket),
+        Verification::Retired {
+            authenticated: false
+        }
     );
-    assert_eq!(gdm.count("EnableExtensions"), 1);
+    assert!(gdm.logged("Cancel"));
+    assert_eq!(gdm.count("Reply") + gdm.count("AnswerQuery"), 0);
     backend.shutdown();
 }
 

@@ -21,6 +21,7 @@ pub mod gl;
 pub mod gsettings;
 pub mod introspect;
 pub mod motion;
+pub mod scroll_chords;
 pub use motion::{MotionLevel, MotionPolicy};
 
 use serde::{Deserialize, Serialize};
@@ -41,12 +42,13 @@ pub const MAX_TITLE_LEN: usize = 512;
 
 pub mod layer_namespaces;
 pub use layer_namespaces::{
-    APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLIPBOARD_CONSENT_NAMESPACE, CLOSE_DIALOG_NAMESPACE,
-    CTRL_ALT_TAB_NAMESPACE, DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE,
-    DOCK_NAMESPACE, END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE,
-    GTK_PANEL_NAMESPACE, IBUS_CANDIDATES_NAMESPACE, INITIAL_SETUP_PANEL_NAMESPACE,
-    KBD_A11Y_NAMESPACE, MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE,
-    OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
+    close_dialog_namespace, close_dialog_window, APP_GRID_NAMESPACE, BANNER_NAMESPACE,
+    CLIPBOARD_CONSENT_NAMESPACE, CLOSE_DIALOG_NAMESPACE, CTRL_ALT_TAB_NAMESPACE, DASH_NAMESPACE,
+    DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE, DOCK_NAMESPACE, END_SESSION_NAMESPACE,
+    FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, IBUS_CANDIDATES_NAMESPACE,
+    INITIAL_SETUP_PANEL_NAMESPACE, KBD_A11Y_NAMESPACE, KEYRING_PROMPT_NAMESPACE,
+    MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE,
+    OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
     POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE,
     SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE,
     WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
@@ -391,9 +393,41 @@ impl ProtocolVersion {
     /// `0.90` appends `CommandKind::SetLockBlur`: Blur my Shell's
     /// lockscreen component, the lock background's blur and brightness
     /// (#1946). Positional postcard peers must ship together.
+    /// `0.91` appends `CommandKind::SetRefractedBlurEffects` and
+    /// `CommandKind::SetRefractedBlurPartStyle`: the 0.83 and 0.86 blur
+    /// commands with the lens and tint of Blur my Shell's refraction effect
+    /// (#2244). The older two keep their bytes, for 0.90 peers.
+    /// `0.92` appends `AuthService::WebLogin` and `AuthEvent::WebLogin`:
+    /// logging in online from the lock screen through GDM (SSSD's `eidp`),
+    /// answered with an empty `AnswerQuery` (#366).
+    /// Positional postcard peers must ship together.
+    /// `0.93` appends `CommandKind::PowerOffMonitors`: Tuna's optional
+    /// `power-off-monitors` key (#2031), turning the displays off until the
+    /// next input. Positional postcard peers must ship together.
+    /// `0.94` appends compositor-to-shell `StripView`: where scroll mode's
+    /// view is in the active workspace's strip, for the top bar's position
+    /// bar (#2010). Positional postcard peers must ship together.
+    /// `0.95` appends `CommandKind::SetParentalLock`: the parental session
+    /// limit is reached, so the compositor refuses to unlock (#1637).
+    /// Positional postcard peers must ship together.
+    /// `0.96` appends `CommandKind::SetInputSource` and
+    /// `Message::InputSourceChanged`: the keyboard layout by index, both
+    /// ways, so the shell and the compositor cannot drift apart (#346).
+    /// `SwitchInputSource` keeps its bytes, for the greeter.
+    /// Positional postcard peers must ship together.
+    /// `0.97` appends `CommandKind::FocusStripColumn`: a wheel step over the
+    /// top bar moves between scroll mode's columns (#2010). Positional
+    /// postcard peers must ship together.
+    /// `0.98` appends `AuthService::Passkey` and `AuthEvent::Passkey`: SSSD's
+    /// passkey on the lock screen through GDM, on web login's conversation
+    /// (#366). Positional postcard peers must ship together.
+    /// `0.99` appends `CommandKind::StripAction` and compositor-to-shell
+    /// `StripLayout`: focus, move and resize scroll-mode columns, and read
+    /// the column layout (#2014). Positional postcard peers must ship
+    /// together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 90,
+        minor: 99,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -800,9 +834,10 @@ pub enum CommandKind {
     /// alpha 0 draws none) blended by `blend_mode` (Blur my Shell's
     /// dropdown order, below 32; an unsupported mode draws as Normal),
     /// `noise_milli` of grain (at most 1000) and `saturation_milli`
-    /// (1000 leaves colours as they are, at most 4000). Out-of-range
-    /// values are rejected, see [`BlurEffects::is_valid`].
-    SetBlurEffects { effects: BlurEffects },
+    /// (1000 leaves colours as they are, at most 4000). Out-of-range values
+    /// are rejected, see [`BlurEffects::is_valid`]. It draws no refraction:
+    /// 0.91 peers send `SetRefractedBlurEffects`.
+    SetBlurEffects { effects: PlainBlurEffects },
     /// Since 0.84: a workspace key ran into the first (`-1`) or last (`1`)
     /// workspace. The shell owns those keys in its own session and only
     /// sends `FocusWorkspace` for a real switch; this lets the compositor
@@ -815,8 +850,9 @@ pub enum CommandKind {
     /// behind as a whole, with it; a part never sent keeps the style of
     /// `SetBlurStyle` and `SetBlurEffects`. `sigma` is at most 100,
     /// `brightness_milli` at most 2000; out-of-range values are rejected,
-    /// see [`BlurPartStyle::is_valid`].
-    SetBlurPartStyle { style: BlurPartStyle },
+    /// see [`BlurPartStyle::is_valid`]. It draws no refraction: 0.91 peers
+    /// send `SetRefractedBlurPartStyle`.
+    SetBlurPartStyle { style: PlainBlurPartStyle },
     /// Since 0.90: Blur my Shell's lockscreen component (#1946). With
     /// `enabled`, the lock background is the wallpaper blurred with a
     /// gaussian of `sigma` logical pixels (clamped to 100) and multiplied
@@ -829,6 +865,91 @@ pub enum CommandKind {
         sigma: u32,
         brightness_milli: u32,
     },
+    /// Since 0.91: `SetBlurEffects` with a [`BlurRefraction`] (#2244).
+    /// Each of the two replaces what the other set.
+    SetRefractedBlurEffects { effects: BlurEffects },
+    /// Since 0.91: `SetBlurPartStyle` with a [`BlurRefraction`] (#2244).
+    /// Each of the two replaces what the other set for that part.
+    SetRefractedBlurPartStyle { style: BlurPartStyle },
+    /// Since 0.93: Tuna's `power-off-monitors` key
+    /// (`org.tuna.shell.keybindings`, unbound by default, #2031): turn the
+    /// displays off, as niri's action does, until the next input. Denied
+    /// while locked.
+    PowerOffMonitors,
+    /// Since 0.95: whether the parental session limit is reached (#1637).
+    /// While `locked`, the compositor refuses to unlock the session, after
+    /// a successful authentication and on logind's `Unlock` alike. It
+    /// neither locks nor unlocks by itself, and outlives the shell that
+    /// sent it: only an explicit `locked: false` clears it.
+    SetParentalLock { locked: bool },
+    /// Since 0.96: make the keyboard layout at `index` of the keymap (the
+    /// XKB `sources` in settings order) the locked one, whichever is active
+    /// now (#346). An index outside the keymap changes nothing. Tokenless,
+    /// like `SwitchInputSource`.
+    SetInputSource { index: u32 },
+    /// Since 0.97: a wheel step over the top bar (#2010). In scroll mode,
+    /// with the overview closed, focus the column to the right (positive
+    /// `step`) or left (negative) of the focused one; only the sign is
+    /// read. Applied without effect elsewhere and past the strip's ends.
+    /// Denied for 0 and while locked.
+    FocusStripColumn { step: i32 },
+    /// Since 0.99: act on the focused column of the scroll-mode strip
+    /// (#2014). Denied while locked and with no focused column (always so
+    /// outside scroll mode). The effect shows in [`Message::StripLayout`].
+    StripAction { action: StripAction },
+}
+
+/// Since 0.99: what [`CommandKind::StripAction`] does, as niri's actions of
+/// the same names. Focus and moves stop at the strip's ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StripAction {
+    /// Focus the column to the left, on its window focused last.
+    FocusColumnLeft,
+    /// Focus the column to the right, on its window focused last.
+    FocusColumnRight,
+    /// Swap the focused column with the one to its left.
+    MoveColumnLeft,
+    /// Swap the focused column with the one to its right.
+    MoveColumnRight,
+    /// Make the focused column `width` logical pixels wide, clamped to what
+    /// Super+Minus and Super+Equal allow and to its windows' size limits.
+    SetColumnWidth { width: u32 },
+}
+
+/// Since 0.99: the active workspace's scroll-mode strip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripLayout {
+    /// The workspace the strip belongs to.
+    pub workspace: WorkspaceId,
+    /// Its columns, left to right.
+    pub columns: Vec<StripColumn>,
+    /// Index into `columns` of the one holding the focus, itself or through
+    /// a dialog of one of its windows.
+    pub focused_column: Option<u32>,
+}
+
+/// One column of a [`StripLayout`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripColumn {
+    /// Its windows, top to bottom.
+    pub windows: Vec<WindowId>,
+    /// Its width in logical pixels.
+    pub width: u32,
+}
+
+/// Most windows, and so most columns, a [`StripLayout`] carries.
+pub const MAX_STRIP_WINDOWS: usize = 4096;
+
+impl StripLayout {
+    /// Whether it is within [`MAX_STRIP_WINDOWS`], has no empty column and
+    /// `focused_column` names one of its columns.
+    pub fn is_valid(&self) -> bool {
+        self.columns.iter().all(|column| !column.windows.is_empty())
+            && self.columns.iter().map(|c| c.windows.len()).sum::<usize>() <= MAX_STRIP_WINDOWS
+            && self
+                .focused_column
+                .is_none_or(|index| (index as usize) < self.columns.len())
+    }
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -857,7 +978,29 @@ impl BlurPart {
     }
 }
 
-/// Since 0.86: see [`CommandKind::SetBlurPartStyle`].
+/// The body of the 0.86 [`CommandKind::SetBlurPartStyle`]: a
+/// [`BlurPartStyle`] without refraction. Its wire shape is frozen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlainBlurPartStyle {
+    pub part: BlurPart,
+    pub sigma: u32,
+    pub brightness_milli: u32,
+    pub effects: PlainBlurEffects,
+}
+
+impl From<PlainBlurPartStyle> for BlurPartStyle {
+    fn from(plain: PlainBlurPartStyle) -> Self {
+        Self {
+            part: plain.part,
+            sigma: plain.sigma,
+            brightness_milli: plain.brightness_milli,
+            effects: plain.effects.into(),
+        }
+    }
+}
+
+/// The blur style of one shell part, see
+/// [`CommandKind::SetRefractedBlurPartStyle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlurPartStyle {
     pub part: BlurPart,
@@ -872,6 +1015,16 @@ impl BlurPartStyle {
     pub const MAX_SIGMA: u32 = 100;
     pub const MAX_BRIGHTNESS_MILLI: u32 = 2000;
 
+    /// The style without its refraction, for a peer older than 0.91.
+    pub fn without_refraction(&self) -> PlainBlurPartStyle {
+        PlainBlurPartStyle {
+            part: self.part,
+            sigma: self.sigma,
+            brightness_milli: self.brightness_milli,
+            effects: self.effects.without_refraction(),
+        }
+    }
+
     /// Whether every field is within its bound.
     pub fn is_valid(&self) -> bool {
         self.sigma <= Self::MAX_SIGMA
@@ -880,13 +1033,77 @@ impl BlurPartStyle {
     }
 }
 
-/// Since 0.83: see [`CommandKind::SetBlurEffects`].
+/// The body of the 0.83 [`CommandKind::SetBlurEffects`]: [`BlurEffects`]
+/// without refraction. Its wire shape is frozen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlainBlurEffects {
+    pub color_rgba_milli: [u32; 4],
+    pub blend_mode: u32,
+    pub noise_milli: u32,
+    pub saturation_milli: u32,
+}
+
+impl From<PlainBlurEffects> for BlurEffects {
+    fn from(plain: PlainBlurEffects) -> Self {
+        Self {
+            color_rgba_milli: plain.color_rgba_milli,
+            blend_mode: plain.blend_mode,
+            noise_milli: plain.noise_milli,
+            saturation_milli: plain.saturation_milli,
+            refraction: BlurRefraction::NEUTRAL,
+        }
+    }
+}
+
+/// The non-blur effects of a Blur my Shell pipeline, see
+/// [`CommandKind::SetRefractedBlurEffects`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlurEffects {
     pub color_rgba_milli: [u32; 4],
     pub blend_mode: u32,
     pub noise_milli: u32,
     pub saturation_milli: u32,
+    pub refraction: BlurRefraction,
+}
+
+/// Since 0.91: Blur my Shell's refraction effect, as Tuna draws it: a lens
+/// along the inner edge of the blurred shape, and a tint over all of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlurRefraction {
+    /// How far the lens bends, thousandths, at most 1000; 0 draws none.
+    pub strength_milli: u32,
+    /// Width of the lens from the edge inward, logical pixels, at most 500.
+    pub edge_size: u32,
+    /// The tint, RGBA thousandths, each at most 1000. Its alpha already
+    /// holds the effect's tint strength; 0 draws none.
+    pub tint_rgba_milli: [u32; 4],
+}
+
+impl BlurRefraction {
+    /// Largest lens width, logical pixels.
+    pub const MAX_EDGE_SIZE: u32 = 500;
+    /// Draws nothing.
+    pub const NEUTRAL: Self = Self {
+        strength_milli: 0,
+        edge_size: 0,
+        tint_rgba_milli: [0; 4],
+    };
+
+    /// Whether every field is within its bound.
+    pub fn is_valid(&self) -> bool {
+        self.strength_milli <= BlurEffects::MAX_UNIT_MILLI
+            && self.edge_size <= Self::MAX_EDGE_SIZE
+            && self
+                .tint_rgba_milli
+                .iter()
+                .all(|c| *c <= BlurEffects::MAX_UNIT_MILLI)
+    }
+}
+
+impl Default for BlurRefraction {
+    fn default() -> Self {
+        Self::NEUTRAL
+    }
 }
 
 impl BlurEffects {
@@ -896,13 +1113,24 @@ impl BlurEffects {
     pub const MAX_BLEND_MODES: u32 = 32;
     /// Largest saturation multiplier, in thousandths.
     pub const MAX_SATURATION_MILLI: u32 = 4000;
-    /// Draws nothing: no colour, no grain, saturation as it is.
+    /// Draws nothing: no colour, no grain, saturation as it is, no lens.
     pub const NEUTRAL: Self = Self {
         color_rgba_milli: [0; 4],
         blend_mode: 0,
         noise_milli: 0,
         saturation_milli: 1000,
+        refraction: BlurRefraction::NEUTRAL,
     };
+
+    /// The effects without their refraction, for a peer older than 0.91.
+    pub fn without_refraction(&self) -> PlainBlurEffects {
+        PlainBlurEffects {
+            color_rgba_milli: self.color_rgba_milli,
+            blend_mode: self.blend_mode,
+            noise_milli: self.noise_milli,
+            saturation_milli: self.saturation_milli,
+        }
+    }
 
     /// Whether every field is within its bound.
     pub fn is_valid(&self) -> bool {
@@ -912,6 +1140,7 @@ impl BlurEffects {
             && self.blend_mode < Self::MAX_BLEND_MODES
             && self.noise_milli <= Self::MAX_UNIT_MILLI
             && self.saturation_milli <= Self::MAX_SATURATION_MILLI
+            && self.refraction.is_valid()
     }
 }
 
@@ -1227,6 +1456,15 @@ pub enum AuthService {
     /// conversation's relay and its Slot, so it excludes the password
     /// service while it runs.
     Smartcard,
+    /// Since 0.92: web login through an identity provider (SSSD's `eidp` on
+    /// GDM's `gdm-switchable-auth`), only in a session GDM started. It runs
+    /// beside the password, as the fingerprint does.
+    WebLogin,
+    /// Since 0.98: SSSD's passkey, offered by the conversation that
+    /// [`Self::WebLogin`] begins (GDM has one for all of SSSD's mechanisms).
+    /// It names the offer, its answer and the choice in Login Options; a
+    /// [`CommandKind::BeginVerification`] of it is refused.
+    Passkey,
 }
 
 /// Longest PAM prompt, message or answer text on the wire.
@@ -1250,9 +1488,53 @@ pub fn auth_choices_valid(prompt: &str, choices: &[(String, String)]) -> bool {
         })
 }
 
+/// Longest button label or login code of [`AuthEvent::WebLogin`], bytes.
+pub const MAX_WEB_LOGIN_LABEL_LEN: usize = 256;
+
+/// Longest URL of [`AuthEvent::WebLogin`], bytes: it still fits a QR code.
+pub const MAX_WEB_LOGIN_URL_LEN: usize = 2048;
+
+/// Whether a web login may be shown: every text within its bound, and an
+/// http or https URL without spaces or control characters.
+pub fn web_login_valid(button: Option<&str>, message: &str, url: &str, code: Option<&str>) -> bool {
+    let web = ["https://", "http://"].iter().any(|scheme| {
+        url.len() > scheme.len()
+            && url
+                .get(..scheme.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
+    web && url.len() <= MAX_WEB_LOGIN_URL_LEN
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+        && message.len() <= MAX_AUTH_TEXT_LEN
+        && [button, code]
+            .into_iter()
+            .flatten()
+            .all(|text| text.len() <= MAX_WEB_LOGIN_LABEL_LEN)
+}
+
+/// Whether a passkey may be shown: every text within its bound, and the one
+/// the prompt starts with (the PIN's question, or without the key the
+/// instruction to insert it) not empty.
+pub fn passkey_valid(
+    key_connected: bool,
+    init_instruction: &str,
+    pin_prompt: &str,
+    touch_instruction: &str,
+) -> bool {
+    let first = if key_connected {
+        pin_prompt
+    } else {
+        init_instruction
+    };
+    !first.is_empty()
+        && [init_instruction, pin_prompt, touch_instruction]
+            .iter()
+            .all(|text| text.len() <= MAX_AUTH_TEXT_LEN)
+}
+
 /// Since 0.44: one step of an authentication conversation (GDM's
-/// UserVerifier signals).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// UserVerifier signals). `Debug` leaves out [`Self::WebLogin`]'s texts.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthEvent {
     /// An informational message (`PAM_TEXT_INFO`, GDM `Info`).
     Info { text: String },
@@ -1282,6 +1564,83 @@ pub enum AuthEvent {
         prompt: String,
         choices: Vec<(String, String)>,
     },
+    /// Since 0.92: a web login is offered: `button`'s label when a button
+    /// comes before the dialog, then the message, the URL to open on
+    /// another device and the code to enter there. "Done" answers it with
+    /// [`CommandKind::AnswerQuery`] and an empty answer; it carries no
+    /// credential and unlocks nothing by itself. Always
+    /// [`web_login_valid`].
+    WebLogin {
+        sequence: u32,
+        button: Option<String>,
+        message: String,
+        url: String,
+        code: Option<String>,
+    },
+    /// Since 0.98: a passkey is offered, on web login's request. Without the
+    /// key (`key_connected` false) there is only `init_instruction` to show
+    /// and nothing to answer. With it `pin_prompt` asks for the PIN, which
+    /// goes back once with [`CommandKind::AnswerQuery`] of
+    /// [`AuthService::Passkey`]; then `touch_instruction` stands until the
+    /// result. `pin_attempts` is how many tries are left, 0 when unknown.
+    /// Always [`passkey_valid`].
+    Passkey {
+        sequence: u32,
+        key_connected: bool,
+        init_instruction: String,
+        pin_prompt: String,
+        pin_attempts: u32,
+        touch_instruction: String,
+    },
+}
+
+/// The derived form, but a web login's texts are the login: they never
+/// reach a log.
+impl std::fmt::Debug for AuthEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Info { text } => f.debug_struct("Info").field("text", text).finish(),
+            Self::Problem { text } => f.debug_struct("Problem").field("text", text).finish(),
+            Self::Query {
+                sequence,
+                question,
+                secret,
+            } => f
+                .debug_struct("Query")
+                .field("sequence", sequence)
+                .field("question", question)
+                .field("secret", secret)
+                .finish(),
+            Self::FingerprintScan { swipe } => f
+                .debug_struct("FingerprintScan")
+                .field("swipe", swipe)
+                .finish(),
+            Self::Unavailable => f.write_str("Unavailable"),
+            Self::ChoiceQuery {
+                sequence,
+                prompt,
+                choices,
+            } => f
+                .debug_struct("ChoiceQuery")
+                .field("sequence", sequence)
+                .field("prompt", prompt)
+                .field("choices", choices)
+                .finish(),
+            Self::WebLogin { sequence, .. } => f
+                .debug_struct("WebLogin")
+                .field("sequence", sequence)
+                .finish_non_exhaustive(),
+            Self::Passkey {
+                sequence,
+                key_connected,
+                ..
+            } => f
+                .debug_struct("Passkey")
+                .field("sequence", sequence)
+                .field("key_connected", key_connected)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Most buttons, rings, strips or grouped pads one pad OSD message carries.
@@ -2059,6 +2418,53 @@ pub enum Message {
     /// `read-clipboard-history` access for `app_id`, or dismiss (`None`).
     /// Sent only to peers advertising minor >= 82 (#1651).
     ClipboardConsent { request: Option<(u64, String)> },
+    /// Since 0.94: where scroll mode's view is in the active workspace's
+    /// strip (#2010), `None` outside scroll mode, on an empty strip and
+    /// while the session is locked. It is where the view is going: a moving
+    /// view is one message, not one per frame. Sent on change and in each
+    /// handshake while set, only to peers advertising minor >= 94.
+    StripView { view: Option<StripView> },
+    /// Since 0.96: the seat keymap's locked layout became `index` without
+    /// the shell asking: an XKB group toggle such as `grp:caps_toggle`
+    /// (#346). Never sent for the shell's own commands, a keymap reload or
+    /// a momentary group switch; only to peers advertising minor >= 96.
+    /// One read before the result of a later `SetInputSource` is overtaken
+    /// by that command.
+    InputSourceChanged { index: u32 },
+    /// Since 0.99: the scroll-mode strip's columns, whole on every change
+    /// and in each handshake while there is one (#2014). `None` outside
+    /// scroll mode, while locked, and past [`MAX_STRIP_WINDOWS`]. Sent only
+    /// to peers advertising minor >= 99.
+    StripLayout { layout: Option<StripLayout> },
+}
+
+/// [`StripView`] positions are fractions of the strip times this.
+pub const STRIP_VIEW_SCALE: u32 = 1000;
+
+/// Where scroll mode's view is in a workspace's strip of columns
+/// ([`Message::StripView`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripView {
+    /// How many columns the strip has; at least one.
+    pub columns: u32,
+    /// The focused column's index, from the left; `None` when the focus is
+    /// on no column.
+    pub focused: Option<u32>,
+    /// The view's left edge, in [`STRIP_VIEW_SCALE`] parts of the strip.
+    pub start: u32,
+    /// The view's right edge, past `start`; [`STRIP_VIEW_SCALE`] at the
+    /// strip's end, and when the whole strip is in view.
+    pub end: u32,
+}
+
+impl StripView {
+    /// Whether the view names a column and a range the strip has.
+    pub fn is_valid(&self) -> bool {
+        self.columns > 0
+            && self.focused.is_none_or(|focused| focused < self.columns)
+            && self.start < self.end
+            && self.end <= STRIP_VIEW_SCALE
+    }
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -3369,8 +3775,46 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 postcard::Error::DeserializeBadEncoding,
             ));
         }
+        Message::AuthEvent {
+            event:
+                AuthEvent::WebLogin {
+                    button,
+                    message,
+                    url,
+                    code,
+                    ..
+                },
+            ..
+        } if !web_login_valid(button.as_deref(), message, url, code.as_deref()) => {
+            return Err(DecodeError::Malformed(
+                postcard::Error::DeserializeBadEncoding,
+            ));
+        }
+        Message::AuthEvent {
+            event:
+                AuthEvent::Passkey {
+                    key_connected,
+                    init_instruction,
+                    pin_prompt,
+                    touch_instruction,
+                    ..
+                },
+            ..
+        } if !passkey_valid(
+            *key_connected,
+            init_instruction,
+            pin_prompt,
+            touch_instruction,
+        ) =>
+        {
+            return Err(DecodeError::Malformed(
+                postcard::Error::DeserializeBadEncoding,
+            ));
+        }
         Message::AuthEvent { event, .. } => {
             let text = match event {
+                AuthEvent::Passkey { pin_prompt, .. } => pin_prompt.as_str(),
+                AuthEvent::WebLogin { message, .. } => message.as_str(),
                 AuthEvent::ChoiceQuery { prompt, .. } => prompt.as_str(),
                 AuthEvent::Info { text } | AuthEvent::Problem { text } => text.as_str(),
                 AuthEvent::Query { question, .. } => question.as_str(),
@@ -3452,6 +3896,13 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
         }
         Message::DockOverlap { output, .. } | Message::DockPressure { output } => {
             check_title(output)?
+        }
+        Message::StripLayout { layout } => {
+            if layout.as_ref().is_some_and(|layout| !layout.is_valid()) {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
         }
         Message::ClipboardHistory { current, items } => {
             if items.len() > MAX_CLIP_ITEMS {
@@ -3588,6 +4039,14 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             request: Some((_, app_id)),
         } => check_title(app_id)?,
         Message::ClipboardConsent { request: None } => {}
+        Message::StripView { view } => {
+            if view.is_some_and(|view| !view.is_valid()) {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
+        }
+        Message::InputSourceChanged { .. } => {}
     }
     Ok(())
 }
@@ -3890,11 +4349,31 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_90() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 90));
-        // A 0.89 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 89).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 91).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_99() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 99));
+        // A 0.98 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 100).is_compatible_with(&CURRENT_VERSION));
+    }
+
+    #[test]
+    fn input_source_by_index_is_appended_and_round_trips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 512];
+        // 0.96 sits after 0.95's command and 0.94's message.
+        let parental = CommandKind::SetParentalLock { locked: true };
+        let last = tag(postcard::to_slice(&parental, &mut buffer).unwrap());
+        let set = CommandKind::SetInputSource { index: 2 };
+        let bytes = postcard::to_slice(&set, &mut buffer).unwrap();
+        assert_eq!(bytes, [last + 1, 2]);
+        let strip = Message::StripView { view: None };
+        let last = tag(postcard::to_slice(&strip, &mut buffer).unwrap());
+        let changed = Message::InputSourceChanged { index: 1 };
+        let bytes = postcard::to_slice(&changed, &mut buffer).unwrap();
+        assert_eq!(bytes, [last + 1, 1]);
+        for message in [changed, Message::Command { id: 7, kind: set }] {
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
     }
 
     #[test]
@@ -5242,6 +5721,10 @@ mod auth_conversation_wire_tests {
         assert_eq!(index(AuthService::Password), 0);
         assert_eq!(index(AuthService::Fingerprint), 1);
         assert_eq!(index(AuthService::Smartcard), 2);
+        // 0.92 appends web login.
+        assert_eq!(index(AuthService::WebLogin), 3);
+        // 0.98 appends the passkey.
+        assert_eq!(index(AuthService::Passkey), 4);
     }
 
     #[test]
@@ -5399,6 +5882,129 @@ mod auth_conversation_wire_tests {
             .collect();
         let fits = choice_query(&"x".repeat(MAX_AUTH_TEXT_LEN), full);
         assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
+    }
+
+    fn web_login(button: Option<&str>, message: &str, url: &str, code: Option<&str>) -> Message {
+        Message::AuthEvent {
+            request: 9,
+            service: AuthService::WebLogin,
+            event: AuthEvent::WebLogin {
+                sequence: 2,
+                button: button.map(str::to_owned),
+                message: message.into(),
+                url: url.into(),
+                code: code.map(str::to_owned),
+            },
+        }
+    }
+
+    #[test]
+    fn web_logins_are_appended_round_trip_and_never_debug_their_texts() {
+        let index = |message: &Message| {
+            let Message::AuthEvent { event, .. } = message else {
+                unreachable!()
+            };
+            let mut buffer = [0_u8; 256];
+            postcard::to_slice(event, &mut buffer).unwrap()[0]
+        };
+        let url = "https://idp.example/device";
+        let message = web_login(Some("Log In"), "Log in online", url, Some("1234-5678"));
+        // 0.92 sits after 0.88's choice list.
+        let list = choice_query("p", vec![("k".into(), "l".into())]);
+        assert_eq!(index(&message), index(&list) + 1);
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        let bare = web_login(None, "", "http://a", None);
+        assert_eq!(decode_frame(&encode_frame(&bare)).unwrap(), bare);
+        let debug = format!("{message:?}");
+        assert!(debug.contains("WebLogin"));
+        for text in ["idp.example", "1234-5678", "Log in online"] {
+            assert!(!debug.contains(text), "{debug}");
+        }
+    }
+
+    #[test]
+    fn web_logins_out_of_bounds_are_refused_on_decode() {
+        let url = "https://idp.example/device";
+        let label = "x".repeat(MAX_WEB_LOGIN_LABEL_LEN + 1);
+        let text = "x".repeat(MAX_AUTH_TEXT_LEN + 1);
+        let long_url = format!("https://{}", "x".repeat(MAX_WEB_LOGIN_URL_LEN - 7));
+        for (what, message) in [
+            ("button", web_login(Some(&label), "m", url, None)),
+            ("message", web_login(None, &text, url, None)),
+            ("url", web_login(None, "m", &long_url, None)),
+            ("code", web_login(None, "m", url, Some(&label))),
+            ("scheme", web_login(None, "m", "file:///etc/passwd", None)),
+            ("no address", web_login(None, "m", "https://", None)),
+            (
+                "control",
+                web_login(None, "m", "https://a.example/\nb", None),
+            ),
+        ] {
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
+        let fits = web_login(
+            Some(&label[1..]),
+            &text[1..],
+            &long_url[..MAX_WEB_LOGIN_URL_LEN],
+            Some(&label[1..]),
+        );
+        assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
+    }
+
+    fn passkey(key_connected: bool, texts: [&str; 3]) -> Message {
+        let [init_instruction, pin_prompt, touch_instruction] = texts.map(str::to_owned);
+        Message::AuthEvent {
+            request: 9,
+            service: AuthService::Passkey,
+            event: AuthEvent::Passkey {
+                sequence: 2,
+                key_connected,
+                init_instruction,
+                pin_prompt,
+                pin_attempts: 3,
+                touch_instruction,
+            },
+        }
+    }
+
+    #[test]
+    fn passkeys_are_appended_and_round_trip() {
+        let index = |message: &Message| {
+            let Message::AuthEvent { event, .. } = message else {
+                unreachable!()
+            };
+            let mut buffer = [0_u8; 256];
+            postcard::to_slice(event, &mut buffer).unwrap()[0]
+        };
+        // 0.98 sits after 0.92's web login.
+        let web = web_login(None, "", "http://a", None);
+        for connected in [false, true] {
+            let message = passkey(connected, ["Insert it", "PIN", "Touch it"]);
+            assert_eq!(index(&message), index(&web) + 1);
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn passkeys_out_of_bounds_are_refused_on_decode() {
+        let text = "x".repeat(MAX_AUTH_TEXT_LEN + 1);
+        for (what, message) in [
+            ("instruction", passkey(false, [&text, "PIN", "t"])),
+            ("prompt", passkey(true, ["i", &text, "t"])),
+            ("touch", passkey(true, ["i", "PIN", &text])),
+            // Whatever the prompt would show first must be there.
+            ("no instruction", passkey(false, ["", "PIN", "t"])),
+            ("no prompt", passkey(true, ["i", "", "t"])),
+        ] {
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
+        for fits in [
+            passkey(true, [&text[1..]; 3]),
+            passkey(false, ["i", "", ""]),
+            passkey(true, ["", "PIN", ""]),
+        ] {
+            assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
+        }
     }
 
     #[test]
@@ -6409,7 +7015,9 @@ mod blur_effects_wire_tests {
                 blend_mode: 3,
                 noise_milli: 100,
                 saturation_milli: 1100,
-            },
+                ..BlurEffects::NEUTRAL
+            }
+            .without_refraction(),
         };
         let mut buffer = [0_u8; 64];
         assert_eq!(
@@ -6425,8 +7033,41 @@ mod blur_effects_wire_tests {
             blend_mode: 31,
             noise_milli: 1000,
             saturation_milli: 4000,
+            refraction: BlurRefraction {
+                strength_milli: 1000,
+                edge_size: 500,
+                tint_rgba_milli: [1000; 4],
+            },
         };
         assert!(ok.is_valid());
+        // Every field at its largest still fits a frame.
+        let message = Message::Command {
+            id: 5,
+            kind: CommandKind::SetRefractedBlurEffects { effects: ok },
+        };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        let glass = ok.refraction;
+        for refraction in [
+            BlurRefraction {
+                strength_milli: 1001,
+                ..glass
+            },
+            BlurRefraction {
+                edge_size: 501,
+                ..glass
+            },
+            BlurRefraction {
+                tint_rgba_milli: [0, 1001, 0, 0],
+                ..glass
+            },
+            BlurRefraction {
+                tint_rgba_milli: [0, 0, 0, 1001],
+                ..glass
+            },
+        ] {
+            let bad = BlurEffects { refraction, ..ok };
+            assert!(!bad.is_valid(), "{bad:?}");
+        }
         for bad in [
             BlurEffects {
                 color_rgba_milli: [0, 0, 1001, 0],
@@ -6462,10 +7103,17 @@ mod blur_effects_wire_tests {
             brightness_milli: 600,
             effects,
         };
-        let kind = CommandKind::SetBlurPartStyle { style };
+        let kind = CommandKind::SetBlurPartStyle {
+            style: style.without_refraction(),
+        };
         let mut buffer = [0_u8; 64];
-        let first =
-            postcard::to_slice(&CommandKind::SetBlurEffects { effects }, &mut buffer).unwrap()[0];
+        let first = postcard::to_slice(
+            &CommandKind::SetBlurEffects {
+                effects: effects.without_refraction(),
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
         let mut buffer = [0_u8; 64];
         assert_eq!(
             postcard::to_slice(&kind, &mut buffer).unwrap()[0],
@@ -6510,7 +7158,8 @@ mod blur_effects_wire_tests {
             sigma: 15,
             brightness_milli: 600,
             effects: BlurEffects::NEUTRAL,
-        };
+        }
+        .without_refraction();
         let part =
             postcard::to_slice(&CommandKind::SetBlurPartStyle { style }, &mut buffer).unwrap()[0];
         let kind = CommandKind::SetLockBlur {
@@ -6522,6 +7171,73 @@ mod blur_effects_wire_tests {
         assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], part + 1);
         let message = Message::Command { id: 6, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn refracted_blur_commands_follow_set_lock_blur_and_roundtrip() {
+        let effects = BlurEffects {
+            noise_milli: 100,
+            refraction: BlurRefraction {
+                strength_milli: 1000,
+                edge_size: 32,
+                tint_rgba_milli: [714, 714, 714, 100],
+            },
+            ..BlurEffects::NEUTRAL
+        };
+        let style = BlurPartStyle {
+            part: BlurPart::Applications,
+            sigma: 15,
+            brightness_milli: 600,
+            effects,
+        };
+        let tag = |kind: &CommandKind| {
+            let mut buffer = [0_u8; 64];
+            postcard::to_slice(kind, &mut buffer).unwrap()[0]
+        };
+        let lock = tag(&CommandKind::SetLockBlur {
+            enabled: true,
+            sigma: 15,
+            brightness_milli: 300,
+        });
+        for (offset, kind) in [
+            (1, CommandKind::SetRefractedBlurEffects { effects }),
+            (2, CommandKind::SetRefractedBlurPartStyle { style }),
+        ] {
+            assert_eq!(tag(&kind), lock + offset);
+            let message = Message::Command { id: 7, kind };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+
+        // 0.93 appends the power-off-monitors key (#2031).
+        let off = CommandKind::PowerOffMonitors;
+        assert_eq!(tag(&off), lock + 3);
+        let message = Message::Command { id: 8, kind: off };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+
+        // 0.95 appends the parental lock (#1637).
+        for locked in [true, false] {
+            let parental = CommandKind::SetParentalLock { locked };
+            assert_eq!(tag(&parental), lock + 4);
+            let message = Message::Command {
+                id: 9,
+                kind: parental,
+            };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+
+        // The older commands carry everything but the refraction.
+        let plain = BlurEffects {
+            refraction: BlurRefraction::NEUTRAL,
+            ..effects
+        };
+        assert_eq!(BlurEffects::from(effects.without_refraction()), plain);
+        assert_eq!(
+            BlurPartStyle::from(style.without_refraction()),
+            BlurPartStyle {
+                effects: plain,
+                ..style
+            }
+        );
     }
 
     #[test]
@@ -6553,7 +7269,7 @@ mod workspace_edge_wire_tests {
         let mut buffer = [0_u8; 64];
         let effects = postcard::to_slice(
             &CommandKind::SetBlurEffects {
-                effects: BlurEffects::NEUTRAL,
+                effects: BlurEffects::NEUTRAL.without_refraction(),
             },
             &mut buffer,
         )
@@ -6561,6 +7277,27 @@ mod workspace_edge_wire_tests {
         let edge =
             postcard::to_slice(&CommandKind::WorkspaceEdge { direction: -1 }, &mut buffer).unwrap();
         assert_eq!(edge[0], effects + 1);
+    }
+}
+
+#[cfg(test)]
+mod focus_strip_column_wire_tests {
+    use super::*;
+
+    #[test]
+    fn focus_strip_column_follows_set_input_source_and_round_trips() {
+        let mut buffer = [0_u8; 64];
+        let source = CommandKind::SetInputSource { index: 0 };
+        let source = postcard::to_slice(&source, &mut buffer).unwrap()[0];
+        for step in [-1, 1] {
+            let kind = CommandKind::FocusStripColumn { step };
+            assert_eq!(
+                postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+                source + 1
+            );
+            let message = Message::Command { id: 10, kind };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
     }
 }
 
@@ -6612,5 +7349,138 @@ mod mosaic_float_wire_tests {
             },
         };
         assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+    }
+}
+
+#[cfg(test)]
+mod strip_wire_tests {
+    use super::*;
+
+    fn layout(columns: Vec<StripColumn>, focused_column: Option<u32>) -> Message {
+        Message::StripLayout {
+            layout: Some(StripLayout {
+                workspace: 1,
+                columns,
+                focused_column,
+            }),
+        }
+    }
+
+    fn column(windows: Vec<WindowId>) -> StripColumn {
+        StripColumn {
+            windows,
+            width: 616,
+        }
+    }
+
+    #[test]
+    fn strip_actions_and_layout_are_appended_and_round_trip() {
+        let command = |action| Message::Command {
+            id: 1,
+            kind: CommandKind::StripAction { action },
+        };
+        // Body: the message tag, the id, then the command's tag.
+        let last = encode_frame(&Message::Command {
+            id: 1,
+            kind: CommandKind::FocusStripColumn { step: 1 },
+        })[6];
+        for (tag, action) in [
+            StripAction::FocusColumnLeft,
+            StripAction::FocusColumnRight,
+            StripAction::MoveColumnLeft,
+            StripAction::MoveColumnRight,
+            StripAction::SetColumnWidth { width: 800 },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame = encode_frame(&command(action));
+            assert_eq!(frame[6..8], [last + 1, tag as u8]);
+            assert_eq!(decode_frame(&frame).unwrap(), command(action));
+        }
+
+        // StripLayout directly follows 0.96's InputSourceChanged.
+        let last = encode_frame(&Message::InputSourceChanged { index: 0 })[4];
+        for message in [
+            Message::StripLayout { layout: None },
+            layout(Vec::new(), None),
+            layout(vec![column(vec![3, 9]), column(vec![4])], Some(1)),
+        ] {
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], last + 1);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn strip_layouts_out_of_bounds_are_refused_on_decode() {
+        let most = layout(vec![column(vec![1; MAX_STRIP_WINDOWS])], Some(0));
+        assert_eq!(decode_frame(&encode_frame(&most)).unwrap(), most);
+        for (what, message) in [
+            (
+                "windows",
+                layout(
+                    vec![column(vec![1; MAX_STRIP_WINDOWS]), column(vec![2])],
+                    None,
+                ),
+            ),
+            ("empty column", layout(vec![column(Vec::new())], None)),
+            ("focus", layout(vec![column(vec![1])], Some(1))),
+        ] {
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod strip_view_wire_tests {
+    use super::*;
+
+    const VIEW: StripView = StripView {
+        columns: 3,
+        focused: Some(2),
+        start: 334,
+        end: STRIP_VIEW_SCALE,
+    };
+
+    #[test]
+    fn strip_view_follows_clipboard_consent_and_round_trips() {
+        let previous = encode_frame(&Message::ClipboardConsent { request: None })[4];
+        for (view, body) in [
+            (Some(VIEW), &[1, 3, 1, 2, 0xce, 0x02, 0xe8, 0x07][..]),
+            (None, &[0]),
+        ] {
+            let message = Message::StripView { view };
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], previous + 1);
+            assert_eq!(&frame[5..], body);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn strip_view_outside_its_strip_is_rejected() {
+        for view in [
+            StripView {
+                columns: 0,
+                focused: None,
+                ..VIEW
+            },
+            StripView {
+                focused: Some(3),
+                ..VIEW
+            },
+            StripView {
+                start: STRIP_VIEW_SCALE,
+                ..VIEW
+            },
+            StripView {
+                end: STRIP_VIEW_SCALE + 1,
+                ..VIEW
+            },
+        ] {
+            let frame = encode_frame(&Message::StripView { view: Some(view) });
+            assert!(decode_frame(&frame).is_err(), "{view:?}");
+        }
     }
 }

@@ -21,6 +21,14 @@ serves at most 1000 runs of one search. It downloads the artifact through the
 REST API and keeps only the files the site reads. `sources.json` records the
 run behind each artifact, or why none was found.
 
+Listing the artifacts of one run takes at least one API request, and the
+repository's workflows share `GITHUB_TOKEN`'s 1000 requests an hour. So a
+fetch spends at most 300 requests searching each workflow's runs
+(`MAX_SEARCH_REQUESTS`), 600 for the two workflows below, plus one download
+per artifact. The searches for one workflow's artifacts share those requests,
+newest runs first. An artifact not found when they run out is recorded in
+`sources.json` with `"capped": true`: an older run may still hold it.
+
 A run counts as a run on `main` only when its head repository is this
 repository, its head branch is `main` and its event is `push`, `schedule` or
 `workflow_dispatch`. The API's `branch=main` filter alone matches the head

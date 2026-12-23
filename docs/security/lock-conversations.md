@@ -58,12 +58,11 @@ the shared channel, and a real `pam_faillock` stack); VM gate
 
 A PAM module can offer a list through GDM (`GDM_PAM_EXTENSION_CHOICE_LIST`),
 such as `pam_sss`'s "Select a certificate" for a card that holds several. The
-compositor enables that extension alone on each channel it opens, before the
+compositor enables that extension on each channel it opens, before the
 first begin (`EnableExtensions` with
-`org.gnome.DisplayManager.UserVerifier.ChoiceList`). It does not enable
-`CustomJSON`: the lock has no handler for SSSD's JSON mechanisms, so GDM must
-not offer them. When the call fails (a GDM without the extensions) the
-compositor logs it and verifies as before, without lists.
+`org.gnome.DisplayManager.UserVerifier.ChoiceList`). It enables `CustomJSON`
+too only while web login may run (below). When the call fails (a GDM without
+the extensions) the compositor logs it and verifies as before, without lists.
 
 `ChoiceQuery` for the conversation's own service is one question of the relay,
 under the same Slot, epoch, cancellation and inactivity rules as a PAM prompt.
@@ -79,6 +78,77 @@ has nobody to ask, so a list ends it the same way.
 The private helper has no such list: the extension is GDM's own PAM
 conversation protocol, which the helper does not advertise to its modules, so
 `pam_sss` there asks its questions as plain PAM prompts, unchanged.
+
+### Web login
+
+SSSD offers web login (its `eidp` mechanism) through GDM's `CustomJSON`
+extension on the service `gdm-switchable-auth`. The lock runs it only in a
+session whose GDM channel opened, and only while `org.gnome.login-screen
+enable-switchable-authentication` is on; without GDM's schema or that key it is
+off. The compositor reads the setting for each channel and each begin. With it
+off, a channel enables the choice list alone, as before. There is no private
+helper for it, and nothing in `share/pam.d` changes.
+
+- **Beside the password.** `AuthService::WebLogin` has its own Slot, owed
+  result and backend, as fingerprint has, and shares the winner and grant path.
+- **What is relayed.** An `auth-mechanisms` request of at most 64 KiB with an
+  `eidp` mechanism that has a link prompt and an http or https URI, and its
+  `passkey` mechanism (below). SSSD's smart card and password mechanisms are
+  not offered here. The parser is the greeter's
+  (`crates/gdm/src/sssd.rs`).
+- **Unavailable is quiet.** A missing service, a plain PAM prompt, malformed
+  JSON or neither mechanism ends the begin as `Unavailable`. GDM's `Cancel` stops every
+  conversation of the channel, so the backend does not call it: it stops reading
+  the service, and does not begin it again on that channel until a `Reset`.
+  Only a cancel of the lock's own (`CancelVerification`, a new lock epoch, a
+  lost shell, another service's success) sends `Cancel`.
+- **Done is not a credential.** The shell answers with the offer's sequence and
+  an empty answer; a stale sequence or any text is dropped. The backend then
+  sends `{"authSelection":{"status":"Ok","<id>":{}}}`, and only
+  `VerificationComplete` for this service unlocks, after the same connection,
+  request and epoch checks as every other success.
+- **Timeout.** After SSSD's `timeout` the offer cannot be answered, which the
+  runtime and the backend each check. The shell is told `Unavailable`: it starts
+  over if web login is on screen, and otherwise drops the choice until the next
+  begin. Only an absent, null or zero `timeout` means no limit of SSSD's (the
+  relay's own inactivity and total bounds still hold). One that is no whole
+  number of seconds, or that the clock cannot hold, makes the web login
+  `Unavailable`; it is never read as no limit. A passkey of the same request
+  has no such time and stays.
+- **Privacy.** The URL, code and JSON never reach a log or `TUNA_LOCK_TRACE`:
+  the types that carry them have no or a redacted `Debug`, and the shell does
+  not trace the text of web login's messages. The lock screen shows the URL as
+  text and a QR code and never opens it.
+
+### Passkey
+
+GDM has one conversation on `gdm-switchable-auth`, so the passkey is offered by
+the one web login begins; there is no second begin, Slot or backend, and
+`BeginVerification` of `AuthService::Passkey` is refused. A request may offer a
+web login, a passkey or both, as `authServicesSSSDSwitchable.js` reads it.
+
+- **One request, one answer.** Both offers carry the same sequence, and an
+  answer to one uses up both. The runtime takes a PIN only for the live
+  connection, epoch and sequence, only when SSSD said the key is connected, and
+  never an empty one; the backend checks the last two again.
+- **The PIN.** It goes back once as `{"pin", "kerberos", "cryptoChallenge"}`
+  for the mechanism's id, the last two echoed from the request. Those two and
+  the id stay in the compositor: they are not on the wire, in `Debug` or in a
+  trace. The PIN travels in the same wiped types as every answer.
+- **Never mixed.** Login Options lists the passkey beside the pending password
+  and it never takes the prompt by itself. Going to it or back from it empties
+  the entry, so a typed password is never a PIN, nor a PIN the password.
+- **Without the key** the prompt shows SSSD's instruction to insert it and
+  nothing is answered. Back starts verification over and returns to the
+  password; the fresh request says whether the key is in. As on the login
+  screen, a key plugged in does not restart the prompt by itself (gnome-shell
+  watches udev for it): press Back and choose Passkey again.
+- **The touch.** After the PIN the prompt shows SSSD's touch instruction and
+  waits. Back then starts verification over. Only `VerificationComplete` for the
+  service unlocks; a failure shows GDM's generic message and stays locked.
+
+A JSON request on any other service has no handler: that conversation is
+cancelled and fails, locked.
 
 GDM verifies only the session's own user: an attempt for any other name
 takes the private helper. The session user is the real uid's login name,
@@ -153,6 +223,21 @@ each key and label and 4096 for the prompt, with no key twice; decoding refuses
 anything else. A shell older than 0.88 is not sent one: its conversation is
 cancelled.
 
+Protocol 0.92 appends the service `WebLogin` and the step `WebLogin {
+sequence, button, message, url, code }`, answered by `AnswerQuery` with an
+empty answer. `web_login_valid` bounds it to 256 bytes for the button and the
+code, 2048 for an http or https URL and 4096 for the message; decoding refuses
+anything else. A shell older than 0.92 cannot begin it and is sent neither.
+
+Protocol 0.98 appends the service `Passkey` and the step `Passkey { sequence,
+key_connected, init_instruction, pin_prompt, pin_attempts, touch_instruction }`
+on web login's request, answered by `AnswerQuery` of `Passkey` with the PIN. It
+is sent before the request's `WebLogin`, or before `Unavailable` of `WebLogin`
+when the request has none. `passkey_valid` bounds each text to 4096 bytes and
+wants the one shown first (the PIN's prompt, or the instruction to insert the
+key) not empty; decoding refuses anything else. A shell older than 0.98 is sent
+nothing of it and still gets web login.
+
 ## Password conversation
 
 The private PAM helper runs the `tuna-lock` service through
@@ -214,6 +299,14 @@ before its question; the smart card's entry stays shut until PAM asks.
 gsd-smartcard's tokens (`crates/auth-prompt/src/smartcard.rs`) restart a
 chosen smart-card conversation when a card comes or goes, except on an
 insertion while a PIN is being checked; pulling the card cancels the check.
+
+While the smart card is the chosen mechanism the clock's hint is GNOME's
+"Insert smartcard" (`authServices.js` `RoleProperties`, `unlockDialog.js`
+`selectAuthHint`) in place of "Swipe up" or "Click or press a key". Going back
+to the clock keeps it; the next prompt, which begins with the password, clears
+it, and so do the fallback from an unavailable card and the end of the lock.
+It is text only: it starts no conversation and does not say whether a card is
+in the reader.
 
 `PAM_AUTHINFO_UNAVAIL` (no card, or sssd refuses the service), `PAM_MAXTRIES`
 (a blocked card) and a refusal that asked nothing (no such PAM service) are
@@ -350,8 +443,14 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   removal in the nested GTK lock screen, with an emulated `pam_sss`
   (`scripts/lib/tuna-pam-smartcard.c`) and gsd-smartcard
   (`scripts/lib/tuna-smartcard-mock.py`).
+- `scripts/tuna-lock-auth-proof` G-LOCK-AUTH-SMARTCARD-HINT (the same emulated
+  card): the clock's hint before the choice, after Escape and after the next
+  password prompt. `crates/shell-gtk/src/lock_curtain.rs`
+  `the_hint_follows_touch_mode` checks its precedence, and
+  `crates/shell-gtk/src/lock.rs` `actual_gtk_login_options_choose_the_smart_card`
+  the text on real GTK widgets, a later monitor's included.
 - `crates/compositor/tests/gdm_reauth.rs` (emulated GDM and card):
-  `the_locks_channel_enables_only_the_choice_list`;
+  `the_locks_channel_enables_custom_json_only_with_the_setting`;
   `a_certificate_is_chosen_from_gdms_list_before_the_pin`;
   `an_open_choice_list_stays_locked_without_an_offered_key` (an unoffered key,
   a stale answer, a cancel and GDM's own reset);
@@ -365,7 +464,40 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   session against an emulated GDM (`scripts/lib/tuna-gdm-mock.py`) whose card
   holds two certificates: Escape selects nothing, the keyboard selects the
   second, and only the PIN after it unlocks.
+- `crates/compositor/tests/gdm_reauth.rs`, web login on the emulated GDM:
+  `a_web_login_unlocks_only_once_it_was_approved`;
+  `a_cancelled_expired_or_stale_web_login_stays_locked`;
+  `an_unavailable_web_login_leaves_the_password_alone` (no `Cancel`, no second
+  begin, an unusable `timeout` among the cases);
+  `an_abandoned_web_login_begins_again_after_gdms_reset`;
+  `web_login_needs_the_setting_and_gdm`;
+  `a_json_request_on_another_service_fails_its_conversation`. The runtime's own
+  check is `a_web_login_takes_only_done_for_its_own_offer_in_time`.
+- `crates/shell-gtk/src/lock.rs`
+  `actual_gtk_web_login_replaces_the_entry_and_done_answers_once`: the button,
+  the dialog, Cancel and Done on real GTK widgets.
+  `actual_gtk_web_login_dialog_fits_small_outputs`: the lock window never needs
+  more than a 1280x800, 1280x720 or 400x300 output with the dialog up, and
+  Cancel and Done scroll into view with the focus.
+- `scripts/tuna-lock-auth-proof` G-LOCK-AUTH-WEB-LOGIN (emulated GDM and SSSD,
+  ADR 0008): Login Options, the dialog, Cancel, Done before the approval stays
+  locked, Done after it unlocks. G-LOCK-AUTH-HYGIENE checks that the URL and
+  code are not in the session's log. An expired offer and the setting changed
+  while a session runs are not driven there.
+- The passkey: `crates/compositor/tests/gdm_reauth.rs`
+  `a_passkey_unlocks_only_with_the_right_pin`,
+  `a_cancelled_empty_stale_or_keyless_passkey_stays_locked` and
+  `a_passkey_and_a_web_login_share_one_request_and_one_answer`; the runtime's
+  own check `a_passkey_takes_only_a_pin_for_its_own_offer`;
+  `passkey_requires_minor98_and_is_never_begun` in `control.rs`; the prompt's
+  tests in `crates/auth-prompt/src/lib.rs`, among them
+  `a_passkey_pin_and_the_typed_password_never_mix`; on real GTK widgets
+  `actual_gtk_passkey_asks_for_the_key_the_pin_and_the_touch`; and
+  `scripts/tuna-lock-auth-proof` G-LOCK-AUTH-PASSKEY (emulated GDM, SSSD and
+  key, ADR 0008): the instruction without the key, Back, the PIN sent once, the
+  touch instruction still locked, the touch unlocks.
 
 Not covered: real readers and the installed `pam_fprintd`, real smart cards,
-sssd and PIN pads, a choice list from a real GDM, GNOME's "Insert smartcard" clock hint, web login (GDM's `eidp`
-extension) and installed PAM stacks on the published image.
+sssd and PIN pads, a choice list from a real GDM, web login through a real
+GDM, sssd or identity provider, a passkey through a real GDM and sssd or with a
+real FIDO2 key, SSSD's smart card and password mechanisms on the lock, and installed PAM stacks on the published image.

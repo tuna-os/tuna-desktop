@@ -2,9 +2,13 @@
 may share one name and role, which must resolve to the actionable leaf;
 genuinely distinct duplicates must still fail. Helper-validator controls only.
 """
+import contextlib
+import io
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
@@ -119,6 +123,142 @@ class ReplaceFieldFocus(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             replace_field(desktop, {'id': 'org.gnome.Epiphany'}, '', 'Qualification payload')
         self.assertNotIn(('ctrl', 'a'), log)
+
+
+class ClickFocusedField(unittest.TestCase):
+    """#1288: a real click on the entry that already holds focus must leave
+    it focused; a loss names who dropped it from the serial focus trace."""
+
+    STALE = 'tuna-compositor: focus trace: keyboard focus stale@1\n'
+    LEFT = 'tuna-ibus-bridge: text field left'
+    DISABLED = 'tuna-compositor: focus trace: zwp_text_input_v3@31 disabled by its client'
+
+    def click(self, *, focused=True, lost_from=None, gone=False, serial=True, trace=None):
+        """Click once; the entry reads unfocused from the `lost_from`-th tree
+        after the click on. Returns (result or error, clicks, stderr, reads)."""
+        import core_apps_web
+        entry = dict(node('Qualification payload', 'entry', [0, 1]), editable=True,
+                     text='cobalt', focused=focused)
+        clicks, reads, clock = [], [], [100.0]
+        trace = [self.DISABLED, self.LEFT] if trace is None else trace
+        with tempfile.TemporaryDirectory() as lane:
+            log = Path(lane) / 'serial.log'
+            if serial:
+                log.write_text(self.STALE)
+
+            class Desktop:
+                out = Path(lane) / 'core-apps'
+
+                def tree(self, actor):
+                    if not clicks:
+                        return {'nodes': [DIALOG, dict(entry)]}
+                    reads.append(clock[0])
+                    lost = lost_from is not None and len(reads) >= lost_from
+                    if lost and gone:
+                        return {'nodes': [DIALOG]}
+                    return {'nodes': [DIALOG, dict(entry, focused=not lost)]}
+
+                def click_path(self, actor, path):
+                    clicks.append(path)
+                    if serial:
+                        with log.open('a') as stream:
+                            stream.writelines('[   9.1] tuna-session[812]: \x1b[0m%s\x1b[0m\r\n' % line
+                                              for line in ['unrelated journal line', *trace])
+
+                def await_state(self, label, read, predicate, timeout=10):
+                    value = read()
+                    if not predicate(value):
+                        raise TimeoutError(label)
+                    return value
+
+            def sleep(seconds):
+                clock[0] += seconds
+            stderr = io.StringIO()
+            with mock.patch.object(core_apps_web.time, 'monotonic', lambda: clock[0]), \
+                    mock.patch.object(core_apps_web.time, 'sleep', sleep), \
+                    contextlib.redirect_stderr(stderr):
+                try:
+                    result = core_apps_web.click_focused_field(
+                        Desktop(), {'id': 'org.gnome.Epiphany'}, 'Qualification payload')
+                except RuntimeError as error:
+                    result = error
+        return result, clicks, stderr.getvalue(), reads
+
+    def assert_lost(self, outcome):
+        error, clicks, stderr, _ = outcome
+        self.assertIsInstance(error, RuntimeError)
+        self.assertIn('#1288', str(error))
+        self.assertIn('lost focus', str(error))
+        self.assertEqual(clicks, [[0, 1]])
+        # The lane cuts a leg's cause to 500 characters; stderr is the job log.
+        self.assertIn(str(error), stderr)
+        return str(error)
+
+    def test_kept_focus_passes_with_exactly_one_click(self):
+        result, clicks, stderr, reads = self.click()
+        self.assertEqual(clicks, [[0, 1]])
+        self.assertEqual(result['path'], [0, 1])
+        self.assertEqual(result['focused_reads'], len(reads))
+        self.assertGreaterEqual(len(reads), 3)
+        self.assertGreaterEqual(reads[-1] - reads[0], 2)
+        self.assertEqual(stderr, '')
+
+    def test_focus_lost_at_once_fails_with_the_trace_since_the_click(self):
+        message = self.assert_lost(self.click(lost_from=1))
+        self.assertIn(self.DISABLED + '\n' + self.LEFT, message)
+        self.assertNotIn('stale@1', message)
+        self.assertNotIn('unrelated', message)
+        self.assertNotIn('\x1b', message)
+
+    def test_focus_lost_on_a_later_read_fails(self):
+        self.assertIn(self.DISABLED, self.assert_lost(self.click(lost_from=4)))
+
+    def test_an_entry_gone_from_the_tree_is_not_kept_focus(self):
+        self.assertIn('no longer in the tree', self.assert_lost(self.click(lost_from=2, gone=True)))
+
+    def test_the_trace_is_bounded_to_its_last_lines(self):
+        lines = ['tuna-compositor: focus trace: keyboard focus wl_surface@%d;' % n for n in range(60)]
+        message = self.assert_lost(self.click(lost_from=1, trace=lines))
+        self.assertEqual(message.count('focus trace: keyboard'), 40)
+        self.assertNotIn('@19;', message)
+        self.assertIn('@20;', message)
+        self.assertIn('@59;', message)
+
+    def test_an_unfocused_entry_is_a_precondition_error_without_a_click(self):
+        error, clicks, _, _ = self.click(focused=False)
+        self.assertIsInstance(error, RuntimeError)
+        self.assertIn('click was not tested', str(error))
+        self.assertNotIn('lost focus', str(error))
+        self.assertEqual(clicks, [])
+
+    def test_a_missing_serial_log_still_reports_the_loss(self):
+        self.assertIn('serial.log could not be read', self.assert_lost(self.click(lost_from=1, serial=False)))
+
+    def test_a_log_without_trace_lines_still_reports_the_loss(self):
+        self.assertIn('no focus trace', self.assert_lost(self.click(lost_from=1, trace=[])))
+
+    def test_the_browser_leg_clicks_between_the_clipboard_read_and_the_retype(self):
+        import core_apps_web
+        calls = []
+
+        class Stop(Exception):
+            pass
+
+        def replace(desktop, actor, value, name):
+            calls.append(('replace', value))
+            if value == '':
+                raise Stop
+        desktop = mock.MagicMock(nonce='n')
+        desktop.guest.return_value = {'requests': []}
+        with mock.patch.multiple(
+                core_apps_web, _navigate=mock.DEFAULT, content=mock.DEFAULT, press=mock.DEFAULT,
+                replace_field=replace,
+                clipboard_text=lambda *a: calls.append('clipboard'),
+                click_focused_field=lambda d, a, name: calls.append(('click', name))):
+            with self.assertRaises(Stop):
+                core_apps_web._browser(desktop, {'marker': 'm'}, {'url': 'http://127.0.0.1/'})
+        self.assertEqual(calls, [('replace', 'cobalt-n'), 'clipboard',
+                                 ('click', 'Qualification payload'), ('replace', '')])
 
 
 class NavigateExactAddress(unittest.TestCase):
@@ -637,6 +777,89 @@ class AlarmDialogButton(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             alarm_dialog_button(desktop, {'id': 'org.gnome.Clocks'}, 'Cancel')
         self.assertEqual(clicks, [])
+
+
+class AlarmConfigFailure(unittest.TestCase):
+    """Run 51315164782: the saved alarm's row showed its switch and Delete
+    button but no named title or time. The step still fails; it now says
+    whether the alarm was persisted and what its row holds."""
+
+    ACTOR = {'id': 'org.gnome.clocks'}
+    EXPIRED = 'actual readiness absolute deadline expired: clocks-real-alarm-config'
+    SAVED = {'name': 'core-alarm-x', 'hour': 7, 'minute': 5}
+
+    @staticmethod
+    def row_node(name, role, path, showing=True, text=None, bounds=(1, 2, 3, 4)):
+        return {'name': name, 'role': role, 'path': path, 'showing': showing, 'text': text,
+                'bounds': list(bounds) if showing else None}
+
+    def tree(self):
+        n = self.row_node
+        return {'nodes': [
+            n('Clocks', 'frame', [0], bounds=(0, 0, 870, 690)),
+            n('World', 'page tab', [0, 0]),
+            n('', 'list item', [0, 1, 0]),
+            n('Enable Alarm', 'switch', [0, 1, 0, 0]),
+            n('Delete', 'button', [0, 1, 0, 1, 0]),
+            n('', 'label', [0, 1, 0, 1, 1], text='07:05'),
+            n('', 'label', [0, 1, 0, 1, 2], showing=False)]}
+
+    def fail(self, alarms, observation, guest_error=None):
+        from core_apps_web import alarm_config_content
+        expired = TimeoutError(self.EXPIRED)
+        expired.last_observation = observation
+        reads = []
+
+        class Desktop:
+            def await_state(self, label, read, predicate, timeout=10):
+                raise expired
+
+            def guest(self, domain, operation, **arguments):
+                reads.append((domain, operation, arguments))
+                if guest_error is not None:
+                    raise guest_error
+                return {'values': {'alarms': alarms}}
+        with self.assertRaises(TimeoutError) as caught:
+            alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5)
+        self.assertEqual(reads, [('web', 'state', {'app': 'org.gnome.clocks'})])
+        return expired, caught.exception
+
+    def test_persisted_alarm_still_fails_and_describes_its_row(self):
+        tree = self.tree()
+        _, failure = self.fail([self.SAVED], tree)
+        self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: yes; alarm row: '
+                         'label "" text shown [1,2,3,4], label "" no-text hidden no-bounds, '
+                         'list item "" no-text shown [1,2,3,4], '
+                         'switch "Enable Alarm" no-text shown [1,2,3,4], '
+                         'button "Delete" no-text shown [1,2,3,4]')
+        self.assertIs(failure.last_observation, tree)
+
+    def test_a_different_alarm_is_not_the_persisted_one(self):
+        for change in ({'name': 'other'}, {'hour': 8}, {'minute': 6}):
+            with self.subTest(change):
+                _, failure = self.fail([self.SAVED | change], self.tree())
+                self.assertIn('; alarm persisted: no; ', str(failure))
+
+    def test_a_missing_row_or_tree_is_named(self):
+        for observation in (None, {'nodes': self.tree()['nodes'][:4]}):
+            _, failure = self.fail([], observation)
+            self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: no; alarm row: not found')
+
+    def test_a_failed_guest_read_keeps_the_original_error(self):
+        expired, failure = self.fail([], self.tree(), RuntimeError('guest read failed'))
+        self.assertIs(failure, expired)
+        self.assertEqual(str(failure), self.EXPIRED)
+
+    def test_the_visible_name_is_what_passes(self):
+        from core_apps_web import alarm_config_content
+        shown = self.tree()
+        shown['nodes'].append(self.row_node('core-alarm-x', 'label', [0, 1, 0, 1, 3]))
+
+        class Desktop:
+            def await_state(self, label, read, predicate, timeout=10):
+                assert predicate(shown) and not predicate({'nodes': shown['nodes'][:-1]})
+                return shown
+        self.assertIs(alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5), shown)
 
 
 if __name__ == '__main__':
