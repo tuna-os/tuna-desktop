@@ -24,6 +24,8 @@ mod tablet_input;
 mod toplevel_drag;
 #[cfg(feature = "xwayland")]
 mod unmanaged;
+#[cfg(feature = "xwayland")]
+mod x11;
 #[cfg(all(test, feature = "xwayland"))]
 mod x11_modal_tests;
 
@@ -489,7 +491,7 @@ pub struct FocusRing {
     pub active: [f32; 3],
     /// While something else, such as a shell menu, has the keyboard.
     pub inactive: [f32; 3],
-    /// While the focused window is urgent.
+    /// While the window it marks is urgent.
     pub urgent: [f32; 3],
 }
 
@@ -942,40 +944,25 @@ pub struct WindowManager {
     model: StateModel,
     windows: HashMap<u64, ManagedWindow>,
     surface_index: HashMap<WlSurface, u64>,
-    /// X11 window id → model id, for the X11 ingest path. A unified
-    /// `Window` mints a fresh id on every construction, so ingest
-    /// keeps keying on the underlying surfaces while every managed
-    /// entry holds the one unified handle.
+    /// The managed X11 windows: ids, frames, maps waiting for a frame and
+    /// the `WM_STATE` sent.
     #[cfg(feature = "xwayland")]
-    x11_index: HashMap<u32, u64>,
-    /// The frame each X11 window was last laid out with, by model id: a
-    /// frame adopted or lost afterwards resizes a floating window around
-    /// its client instead of squeezing the client into the old rectangle.
-    #[cfg(feature = "xwayland")]
-    x11_frames: HashMap<u64, X11Frame>,
-    /// X11 windows whose map waits for their frame (Mutter shows a
-    /// decorated window only once its frame exists), each with the
-    /// instant the wait gives up and the window maps bare.
-    #[cfg(feature = "xwayland")]
-    x11_awaiting_frame: Vec<(X11Surface, std::time::Instant)>,
-    /// Whether a frames client runs: without one no map waits.
-    #[cfg(feature = "xwayland")]
-    x11_frames_client: bool,
+    x11: x11::X11Windows,
     /// Mapped override-redirect X11 windows (menus, tooltips), bottom to
     /// top: drawn and given the pointer, never managed (see
     /// [`unmanaged`]).
     #[cfg(feature = "xwayland")]
     x11_unmanaged: Vec<X11Surface>,
-    /// The `WM_STATE` last sent to each X11 window: true is IconicState
-    /// with `_NET_WM_STATE_HIDDEN` (hidden by minimize, or on a workspace
-    /// that is not showing), false is NormalState. A window absent here has not been told yet.
-    #[cfg(feature = "xwayland")]
-    x11_iconic: HashMap<u64, bool>,
     /// Model ids bottom-to-top; focus raises to the top.
     stacking: Vec<u64>,
     // Explicit activation history is independent of raising transient families.
     // GNOME workspace.c focus_ancestor_or_mru_window uses MRU after detach.
     focus_history: Vec<u64>,
+    /// Strip navigation with Super held (PaperWM): the windows it has
+    /// selected, the current one first. Focus and the keyboard stay where
+    /// they were until Super's release commits; empty when none is under
+    /// way.
+    strip_preview: Vec<u64>,
     cascade: i32,
     keyboard: Option<KeyboardHandle<State>>,
     pointer: Option<PointerHandle<State>>,
@@ -1440,19 +1427,12 @@ impl WindowManager {
             windows: HashMap::new(),
             surface_index: HashMap::new(),
             #[cfg(feature = "xwayland")]
-            x11_index: HashMap::new(),
-            #[cfg(feature = "xwayland")]
-            x11_frames: HashMap::new(),
-            #[cfg(feature = "xwayland")]
-            x11_awaiting_frame: Vec::new(),
-            #[cfg(feature = "xwayland")]
-            x11_frames_client: false,
+            x11: x11::X11Windows::default(),
             #[cfg(feature = "xwayland")]
             x11_unmanaged: Vec::new(),
-            #[cfg(feature = "xwayland")]
-            x11_iconic: HashMap::new(),
             stacking: Vec::new(),
             focus_history: Vec::new(),
+            strip_preview: Vec::new(),
             cascade: 0,
             keyboard,
             pointer,
@@ -1776,11 +1756,12 @@ impl WindowManager {
             self.surface_index.values().any(|v| *v == id),
         );
         #[cfg(feature = "xwayland")]
-        check("x11_index", self.x11_index.values().any(|v| *v == id));
+        check("x11_index", self.x11.has_id(id));
         #[cfg(feature = "xwayland")]
-        check("x11_iconic", self.x11_iconic.contains_key(&id));
+        check("x11_iconic", self.x11.has_iconic(id));
         check("stacking", self.stacking.contains(&id));
         check("focus_history", self.focus_history.contains(&id));
+        check("strip_preview", self.strip_preview.contains(&id));
         check(
             "focus_awaits_surface",
             self.focus_awaits_surface == Some(id),
@@ -1845,7 +1826,7 @@ impl WindowManager {
                 #[cfg(feature = "xwayland")]
                 WindowSurface::X11(surface) => !surface
                     .is_transient_for()
-                    .is_some_and(|parent| self.x11_index.contains_key(&parent)),
+                    .is_some_and(|parent| self.x11.contains(parent)),
             })
     }
 
@@ -2006,7 +1987,7 @@ impl WindowManager {
             #[cfg(feature = "xwayland")]
             WindowSurface::X11(surface) => surface
                 .is_transient_for()
-                .and_then(|xid| self.x11_index.get(&xid).copied()),
+                .and_then(|xid| self.x11.id_of(xid)),
         }
     }
 
@@ -2094,15 +2075,15 @@ impl WindowManager {
         // Wayland buffer has not yet associated. The request path checks life
         // and captures the model generation before deferred scene mutation.
         state.protocols.x11_interop.parents = self
-            .x11_index
+            .x11
             .iter()
             .filter_map(|(xid, id)| {
-                let window = self.windows.get(id)?;
+                let window = self.windows.get(&id)?;
                 match window.surface.underlying_surface() {
                     WindowSurface::X11(surface)
                         if surface.alive() && !surface.is_override_redirect() =>
                     {
-                        Some((*xid, (*id, surface.clone())))
+                        Some((xid, (id, surface.clone())))
                     }
                     _ => None,
                 }
@@ -2975,7 +2956,7 @@ impl WindowManager {
     /// by tests.
     #[cfg(feature = "xwayland")]
     pub(crate) fn x11_icon_identities(&self) -> Vec<(u32, u64)> {
-        self.x11_index.iter().map(|(x, id)| (*x, *id)).collect()
+        self.x11.iter().collect()
     }
 
     pub fn reconcile(&mut self, state: &mut State) {
@@ -3071,6 +3052,12 @@ impl WindowManager {
         self.sync_scroll_dialogs(state);
         self.refresh_strip_hints(state);
         self.refresh_workspace_affinity(state);
+        self.retain_strip_preview(state, Self::on_active_workspace);
+        // Super's release went elsewhere (the lock, a blanked screen), or
+        // the overview is about to take the keyboard: end the navigation.
+        if !self.modifiers.super_held() || self.overview_open || self.mode != SessionMode::Scroll {
+            self.commit_strip_preview(state);
+        }
         // Focus tracks the active workspace: a model-level switch (e.g.
         // shell FocusWorkspace) that strands focus on a hidden window
         // refocuses the new topmost here, converging seat focus and
@@ -3171,6 +3158,7 @@ impl WindowManager {
         if wanted == self.exclusive_held {
             return;
         }
+        self.commit_strip_preview(state);
         let serial = SERIAL_COUNTER.next_serial();
         match wanted.clone() {
             Some(surface) => {
@@ -3880,7 +3868,7 @@ impl WindowManager {
             .window_mapped([class.as_str(), instance.as_str()]);
         let window = Window::new_x11_window(surface.clone());
         let id = self.insert_managed(&title, app_id.as_deref());
-        self.x11_index.insert(surface.window_id(), id);
+        self.x11.insert(surface.window_id(), id);
         eprintln!("tuna-compositor: X11 window {id} mapped ({title})");
         // GNOME placement at the size the client asked for: the frame
         // rectangle is that size plus the title bar of its frame, or
@@ -3889,7 +3877,7 @@ impl WindowManager {
         // carries the surface already has both: a frame adopted while
         // the map waited grew around the client.
         let frame = X11Frame::of(surface);
-        self.x11_frames.insert(id, frame);
+        self.x11.record_frame(id, frame);
         let asked = surface.geometry().size;
         let wanted = (asked.w > 0 && asked.h > 0).then(|| frame.frame_size_in_buffer(asked));
         let always_centered = matches!(
@@ -3924,7 +3912,7 @@ impl WindowManager {
         );
         if let Some(parent) = surface
             .is_transient_for()
-            .and_then(|parent| self.x11_index.get(&parent).copied())
+            .and_then(|parent| self.x11.id_of(parent))
         {
             self.place_above(parent, id);
         }
@@ -3947,12 +3935,11 @@ impl WindowManager {
     /// Native windows keep their model IDs and surfaces across a restart.
     #[cfg(feature = "xwayland")]
     pub fn clear_x11_windows(&mut self, state: &mut State) {
-        let ids: Vec<_> = self.x11_index.values().copied().collect();
+        let ids: Vec<_> = self.x11.ids().collect();
         for id in ids {
             self.unmap(state, id);
         }
-        self.x11_awaiting_frame.clear();
-        self.x11_frames.clear();
+        self.x11.clear_waiting_and_frames();
         self.x11_unmanaged_clear();
         state.x11_events.clear();
     }
@@ -3961,16 +3948,13 @@ impl WindowManager {
     /// one does, a window that wants a frame maps once the frame arrived.
     #[cfg(feature = "xwayland")]
     pub fn set_x11_frames_client(&mut self, running: bool) {
-        self.x11_frames_client = running;
+        self.x11.set_frames_client(running);
     }
 
     /// When the longest-waiting X11 window stops waiting for its frame.
     #[cfg(feature = "xwayland")]
     pub fn x11_frame_deadline(&self) -> Option<std::time::Instant> {
-        self.x11_awaiting_frame
-            .iter()
-            .map(|(_, deadline)| *deadline)
-            .min()
+        self.x11.earliest_deadline()
     }
 
     /// Grant a map request and register the window. Outcomes are logged
@@ -3993,18 +3977,7 @@ impl WindowManager {
     /// enough or whose frames client is gone (they map bare).
     #[cfg(feature = "xwayland")]
     fn release_awaited_x11(&mut self, state: &mut State) {
-        if self.x11_awaiting_frame.is_empty() {
-            return;
-        }
-        let now = std::time::Instant::now();
-        let client = self.x11_frames_client;
-        let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.x11_awaiting_frame)
-            .into_iter()
-            .partition(|(surface, deadline)| {
-                surface.is_framed() || !surface.alive() || !client || now >= *deadline
-            });
-        self.x11_awaiting_frame = waiting;
-        for (surface, _) in ready {
+        for surface in self.x11.take_ready(std::time::Instant::now()) {
             self.grant_x11_map(state, &surface);
         }
     }
@@ -4016,7 +3989,7 @@ impl WindowManager {
     /// it grows or shrinks by the title bar.
     #[cfg(feature = "xwayland")]
     fn x11_frame_changed(&mut self, xid: u32) {
-        let Some(id) = self.x11_index.get(&xid).copied() else {
+        let Some(id) = self.x11.id_of(xid) else {
             return;
         };
         let Some(frame) = self
@@ -4027,7 +4000,7 @@ impl WindowManager {
         else {
             return;
         };
-        let old = self.x11_frames.insert(id, frame).unwrap_or_default();
+        let old = self.x11.record_frame(id, frame);
         if old.framed != frame.framed {
             if let Some(window) = self.windows.get_mut(&id) {
                 if window.layout == WindowLayout::Floating {
@@ -4057,9 +4030,9 @@ impl WindowManager {
     #[cfg(feature = "xwayland")]
     fn sync_x11_decoration(&mut self, xid: u32) {
         let Some(surface) = self
-            .x11_index
-            .get(&xid)
-            .and_then(|id| self.windows.get(id))
+            .x11
+            .id_of(xid)
+            .and_then(|id| self.windows.get(&id))
             .and_then(|window| window.surface.x11_surface())
             .cloned()
         else {
@@ -4193,12 +4166,7 @@ impl WindowManager {
             match event {
                 X11ManagerEvent::MapRequest(surface) => {
                     let xid = surface.window_id();
-                    if self.x11_index.contains_key(&xid)
-                        || self
-                            .x11_awaiting_frame
-                            .iter()
-                            .any(|(waiting, _)| waiting.window_id() == xid)
-                    {
+                    if self.x11.contains(xid) || self.x11.is_waiting(xid) {
                         continue;
                     }
                     // meta_window_x11_new: a decorated window asks for its
@@ -4209,18 +4177,17 @@ impl WindowManager {
                     if surface.set_needs_frame(wants).is_err() {
                         eprintln!("tuna-compositor: xwayland: frame request refused id={xid}");
                     }
-                    if wants && self.x11_frames_client && !surface.is_framed() {
-                        self.x11_awaiting_frame
-                            .push((*surface, std::time::Instant::now() + X11_FRAME_WAIT));
+                    if self.x11.map_must_wait(wants, surface.is_framed()) {
+                        self.x11
+                            .queue_map(*surface, std::time::Instant::now() + X11_FRAME_WAIT);
                         continue;
                     }
                     self.grant_x11_map(state, &surface);
                 }
                 X11ManagerEvent::Unmapped(id) | X11ManagerEvent::Destroyed(id) => {
-                    self.x11_awaiting_frame
-                        .retain(|(waiting, _)| waiting.window_id() != id);
+                    self.x11.drop_waiting(id);
                     self.x11_unmanaged_gone(id);
-                    if let Some(model) = self.x11_index.get(&id).copied() {
+                    if let Some(model) = self.x11.id_of(id) {
                         self.unmap(state, model);
                     }
                 }
@@ -4230,7 +4197,7 @@ impl WindowManager {
                     width,
                     height,
                 } => {
-                    let Some(model) = self.x11_index.get(&id).copied() else {
+                    let Some(model) = self.x11.id_of(id) else {
                         // A toolkit can request its real size before MapRequest.
                         // Dropping it leaves the initial X geometry unchanged;
                         // map_x11 would then advertise that placeholder back.
@@ -4263,7 +4230,7 @@ impl WindowManager {
                 }
                 X11ManagerEvent::Property(id) => {
                     self.sync_x11_decoration(id);
-                    let pair = self.x11_index.get(&id).copied().and_then(|model| {
+                    let pair = self.x11.id_of(id).and_then(|model| {
                         self.windows.get(&model).and_then(|window| {
                             window.surface.x11_surface().map(|surface| {
                                 (
@@ -4288,7 +4255,7 @@ impl WindowManager {
                         );
                     }
                     // reload_wm_hints → meta_window_set_urgent.
-                    if let Some(model) = self.x11_index.get(&id).copied() {
+                    if let Some(model) = self.x11.id_of(id) {
                         self.sync_x11_urgency(model);
                     }
                 }
@@ -4299,44 +4266,44 @@ impl WindowManager {
                     self.x11_demands_attention_request(id, demands);
                 }
                 X11ManagerEvent::Maximize(id, on) => {
-                    if let Some(model) = self.x11_index.get(&id).copied() {
+                    if let Some(model) = self.x11.id_of(id) {
                         self.set_maximized(state, model, on);
                     }
                 }
                 X11ManagerEvent::Fullscreen(id, on) => {
-                    if let Some(model) = self.x11_index.get(&id).copied() {
+                    if let Some(model) = self.x11.id_of(id) {
                         self.set_fullscreen(state, model, on);
                     }
                 }
                 X11ManagerEvent::Move(id) => {
-                    if let Some(model) = self.x11_index.get(&id).copied() {
+                    if let Some(model) = self.x11.id_of(id) {
                         self.begin_x11_drag(state, model, None);
                     }
                 }
                 X11ManagerEvent::Resize(id, edge) => {
-                    if let Some(model) = self.x11_index.get(&id).copied() {
+                    if let Some(model) = self.x11.id_of(id) {
                         self.begin_x11_drag(state, model, Some(x11_resize_edges(edge)));
                     }
                 }
                 X11ManagerEvent::Minimize(id) => {
-                    if let Some(model) = self.x11_index.get(&id).copied() {
+                    if let Some(model) = self.x11.id_of(id) {
                         self.minimize(state, model);
                     }
                 }
                 X11ManagerEvent::Pong(id) => {
-                    if let Some(model) = self.x11_index.get(&id).copied() {
+                    if let Some(model) = self.x11.id_of(id) {
                         self.x11_pong(model);
                     }
                 }
                 X11ManagerEvent::Close(id) => {
-                    if let Some(model) = self.x11_index.get(&id).copied() {
+                    if let Some(model) = self.x11.id_of(id) {
                         self.close_window(model);
                     }
                 }
                 X11ManagerEvent::Menu(id, x, y) => {
                     // window-x11.c _GTK_SHOW_WINDOW_MENU: the shell's
                     // window menu at the pointer, as for a native window.
-                    if let Some(model) = self.x11_index.get(&id).copied() {
+                    if let Some(model) = self.x11.id_of(id) {
                         self.menu_requests.push((model, x, y));
                     }
                 }
@@ -4353,16 +4320,14 @@ impl WindowManager {
                     if !state.protocols.bell.admit_x11(time) {
                         continue;
                     }
-                    let target = window
-                        .and_then(|xid| self.x11_index.get(&xid).copied())
-                        .or_else(|| {
-                            self.model.focused().filter(|id| {
-                                self.windows
-                                    .get(id)
-                                    .and_then(|w| w.surface.x11_surface())
-                                    .is_some_and(|s| !s.is_decorated() && !s.is_override_redirect())
-                            })
-                        });
+                    let target = window.and_then(|xid| self.x11.id_of(xid)).or_else(|| {
+                        self.model.focused().filter(|id| {
+                            self.windows
+                                .get(id)
+                                .and_then(|w| w.surface.x11_surface())
+                                .is_some_and(|s| !s.is_decorated() && !s.is_override_redirect())
+                        })
+                    });
                     let surface = target.and_then(|id| self.surface_of(id));
                     state.protocols.bell.ring(surface);
                 }
@@ -4512,9 +4477,7 @@ impl WindowManager {
                 }
                 #[cfg(feature = "xwayland")]
                 WindowSurface::X11(surface) => {
-                    self.x11_index.remove(&surface.window_id());
-                    self.x11_frames.remove(&id);
-                    self.x11_iconic.remove(&id);
+                    self.x11.forget(surface.window_id(), id);
                     state.window_icons.remove_cache(&format!("x11:{id}"));
                 }
             }
@@ -4525,6 +4488,8 @@ impl WindowManager {
             self.settle_strip_column(column);
         }
         self.focus_history.retain(|other| *other != id);
+        let was_selected = self.strip_preview.first() == Some(&id);
+        self.strip_preview.retain(|other| *other != id);
         self.icon_geometries.remove(&id);
         // An unmanaged window drops its auto-raise and pointer-rest check,
         // and stops being the pointer window: the next repick crosses into
@@ -4564,9 +4529,7 @@ impl WindowManager {
             .filter(|id| visible.contains(id))
             .or_else(|| self.model.focused().filter(|id| visible.contains(id)))
             .or_else(|| {
-                self.focus_history
-                    .iter()
-                    .copied()
+                self.strip_recent()
                     .find(|id| visible.contains(id) && !self.is_launcher(*id))
             })
             .or_else(|| {
@@ -4585,6 +4548,9 @@ impl WindowManager {
             });
         self.apply_focus(state, fallback);
         if self.mode == SessionMode::Scroll {
+            if was_selected {
+                self.follow_focus(state);
+            }
             self.relayout_strip(state);
         }
     }
@@ -4724,17 +4690,26 @@ impl WindowManager {
             self.focus_parked(id);
         } else {
             self.apply_focus_raise(state, id, raise);
+            // Activating the window a strip navigation began on moves no
+            // focus, but chooses it over the selected one.
+            self.cancel_strip_preview(state);
         }
-        // meta_display_maybe_update_sticky_mouse_focus: the activated window
-        // survives the restack under a stationary pointer (an overview pick,
-        // Alt+Tab) until the pointer moves.
-        self.sticky_focus = (self.focus_policy.mode.follows_pointer() && id.is_some())
-            .then_some(StickyFocus { distance: 0.0 });
+        // The activated window survives the restack under a stationary
+        // pointer (an overview pick, Alt+Tab).
+        self.stick_focus(id);
         // meta_window_activate_full ends with meta_window_check_alive.
         if let Some(id) = id {
             self.check_alive(id);
         }
         true
+    }
+
+    /// meta_display_maybe_update_sticky_mouse_focus: in sloppy or mouse
+    /// mode the focus on `id` holds against what comes under a stationary
+    /// pointer, until the pointer moves.
+    fn stick_focus(&mut self, id: Option<u64>) {
+        self.sticky_focus = (self.focus_policy.mode.follows_pointer() && id.is_some())
+            .then_some(StickyFocus { distance: 0.0 });
     }
 
     /// Whether `id` is a modal dialog of another window, as focus treats
@@ -4880,6 +4855,11 @@ impl WindowManager {
         // cannot take focus from its dialog (xdg-dialog, #89).
         let id = id.map(|id| self.activation_target(id));
         let previous = self.model.focused();
+        // Focus moving by any other route ends a strip navigation; the
+        // focused window being reasserted does not.
+        if previous != id || self.activated != id {
+            self.strip_preview.clear();
+        }
         self.model.set_focused(id);
         // meta_display_set_input_focus drops another window's auto-raise.
         if self
@@ -5011,7 +4991,7 @@ impl WindowManager {
     fn sync_x11_iconic(&mut self) {
         #[cfg(feature = "xwayland")]
         {
-            if self.x11_index.is_empty() {
+            if self.x11.is_empty() {
                 return;
             }
             let hidden = self.hidden_by_minimize();
@@ -5026,13 +5006,13 @@ impl WindowManager {
                         .window(*id)
                         .is_some_and(|entry| entry.workspace != active);
                 let iconic = hidden.contains(id) || elsewhere;
-                if self.x11_iconic.get(id) == Some(&iconic) {
+                if !self.x11.iconic_changed(*id, iconic) {
                     continue;
                 }
                 if let Err(error) = surface.set_iconic(iconic) {
                     eprintln!("tuna-compositor: window {id} X11 WM_STATE refused: {error}");
                 }
-                self.x11_iconic.insert(*id, iconic);
+                self.x11.record_iconic(*id, iconic);
             }
         }
     }
@@ -6127,18 +6107,7 @@ impl WindowManager {
             if snapped || self.is_launcher(id) {
                 return;
             }
-            // `edge-tiling` governs the screen edges only, not Mosaic.
-            let snap = if self.workspace_policy.edge_tiling {
-                snap_target_for_outputs_with_corners(
-                    point,
-                    &state.output_slices(),
-                    state.primary_size().w,
-                    self.workspace_policy.corner_tiling,
-                )
-            } else {
-                None
-            };
-            match snap {
+            match self.move_snap_target(state, point) {
                 Some(Snap::Maximize) => {
                     self.set_maximized(state, id, true);
                 }
@@ -6153,9 +6122,24 @@ impl WindowManager {
         }
     }
 
+    /// The screen edge or corner a move let go at `point` snaps to.
+    /// `edge-tiling` governs these only, not Mosaic.
+    fn move_snap_target(&self, state: &State, point: Point<f64, Logical>) -> Option<Snap> {
+        if !self.workspace_policy.edge_tiling {
+            return None;
+        }
+        snap_target_for_outputs_with_corners(
+            point,
+            &state.output_slices(),
+            state.primary_size().w,
+            self.workspace_policy.corner_tiling,
+        )
+    }
+
     /// GNOME's tile preview while a moved window is over a snap edge:
     /// the dragged window and the area it would fill on release (the
-    /// work area, or one half of it). A strip move shows niri's insert
+    /// work area, or one half of it). Over a Mosaic slot, it is where the
+    /// window lands in the new order. A strip move shows niri's insert
     /// hint instead ([`strip_insert_hint`](Self::strip_insert_hint)),
     /// unless `org.tuna.shell.strip insert-hint` is off.
     pub fn tile_preview(&self, state: &State) -> Option<(u64, Rectangle<i32, Logical>)> {
@@ -6167,25 +6151,26 @@ impl WindowManager {
                 .strip_insert_hint(state, owner)
                 .map(|hint| (owner.id, hint));
         }
-        if !self.workspace_policy.edge_tiling {
-            return None;
-        }
         // update_move: no tile preview while snapping.
         if self.move_snapping {
             return None;
         }
-        let Some(PointerGrab::Move { id, .. }) = self.grab else {
+        let Some(PointerGrab::Move { id, keyboard, .. }) = self.grab else {
             return None;
         };
         if self.is_launcher(id) {
             return None;
         }
-        let snap = snap_target_for_outputs_with_corners(
-            self.grab_point(),
-            &state.output_slices(),
-            state.primary_size().w,
-            self.workspace_policy.corner_tiling,
-        )?;
+        // The same precedence as `end_grab`: a screen edge, then Mosaic.
+        let point = self.grab_point();
+        let Some(snap) = self.move_snap_target(state, point) else {
+            if keyboard {
+                return None;
+            }
+            return self
+                .mosaic_drop_preview(state, id, point)
+                .map(|rect| (id, rect));
+        };
         let work = self
             .window_work_area(state, id)
             .unwrap_or_else(|| Self::work_area(state));
@@ -6713,6 +6698,10 @@ impl WindowManager {
                 }
                 if focused != Some(self.modal_target(id)) {
                     self.apply_focus_raise(state, Some(id), false);
+                } else {
+                    // Hovering the window a strip navigation began on
+                    // chooses it over the selected one.
+                    self.cancel_strip_preview(state);
                 }
                 if let Some(delay) = auto_raise {
                     self.auto_raise = Some((id, now + delay));
@@ -8109,6 +8098,12 @@ impl WindowManager {
             return true;
         }
         window.minimized = true;
+        // Only on being hidden: a minimized window keeps its column, and
+        // navigating to that column restores it on commit.
+        let parents = self.transient_parents();
+        self.retain_strip_preview(state, |_, other| {
+            !crate::transient_family::ancestors(other, &parents).contains(&id)
+        });
         if self
             .model
             .focused()
@@ -9351,7 +9346,7 @@ impl WindowManager {
     /// scroll the least that shows the focused column whole, a gap from
     /// the edge it was beyond.
     fn follow_focus(&mut self, state: &mut State) {
-        let Some(focused) = self.model.focused() else {
+        let Some(focused) = self.strip_selected() else {
             return;
         };
         self.follow_strip_column(state, focused);
@@ -9474,11 +9469,14 @@ impl WindowManager {
     /// The ring's colour now: inactive while another surface (a shell
     /// menu) holds the keyboard. A seat focus of none is a change under
     /// way or an X11 client that takes the input focus itself, so the
-    /// ring does not dim for it.
+    /// ring does not dim for it. Nor does it while strip navigation has
+    /// moved it to a window that Super's release will focus; that window's
+    /// urgency is the one shown.
     pub fn focus_ring_color(&self, state: &State) -> Option<[f32; 3]> {
-        let id = self.model.focused()?;
+        let id = self.strip_selected()?;
         let keyboard = state.keyboard_focus_root();
-        let active = keyboard.is_none() || keyboard == self.surface_of(id);
+        let focused = self.model.focused().and_then(|id| self.surface_of(id));
+        let active = keyboard.is_none() || keyboard == focused;
         let urgent = self.is_urgent(id) || self.demands_attention(id);
         Some(self.focus_ring.color(active, urgent))
     }
@@ -9666,7 +9664,7 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll {
             return None;
         }
-        let id = self.model.focused()?;
+        let id = self.strip_selected()?;
         Some((id, *self.column_animations.get(&id)?))
     }
 
@@ -10049,6 +10047,7 @@ impl WindowManager {
         {
             return false;
         }
+        self.commit_strip_preview(state);
         let max = self.strip_max_offset(state);
         let held = self.strip_shown.clamp(0.0, max);
         self.strip_gesture = Some(crate::strip_swipe::StripGesture::new(
@@ -10193,6 +10192,7 @@ impl WindowManager {
                 .is_some_and(|at| time.wrapping_sub(at) < Self::STRIP_WHEEL_COOLDOWN_MS);
             if !cooling {
                 self.strip_wheel_workspace_at = Some(time);
+                self.commit_strip_preview(state);
                 if self.modifiers.ctrl_held() {
                     self.move_column_to_workspace(state, down.signum());
                 } else {
@@ -10202,6 +10202,7 @@ impl WindowManager {
         }
         if columns != 0 {
             if self.modifiers.ctrl_held() {
+                self.commit_strip_preview(state);
                 self.move_focused_in_strip(state, columns);
             } else {
                 self.cancel_strip_pointer(state);
@@ -10357,7 +10358,7 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll {
             return None;
         }
-        let focused = self.strip_anchor(self.model.focused()?);
+        let focused = self.strip_anchor(self.strip_selected()?);
         if self.window_layout(focused) != Some(WindowLayout::Strip) {
             return None;
         }
@@ -10598,7 +10599,7 @@ impl WindowManager {
         true
     }
 
-    /// niri `focus-window-up/down`: focus the window above or below in the
+    /// niri `focus-window-up/down`: select the window above or below in the
     /// focused column; nothing past either end.
     fn focus_in_column(&mut self, state: &mut State, delta: i32) -> bool {
         let Some((_, _, columns, column, tile)) = self.strip_focus_columns() else {
@@ -10612,7 +10613,7 @@ impl WindowManager {
             return true;
         };
         let target = members[next];
-        self.apply_focus(state, Some(target));
+        self.preview_strip_focus(state, target);
         true
     }
 
@@ -10633,7 +10634,7 @@ impl WindowManager {
         self.finish_strip_change(state, workspace, columns)
     }
 
-    /// Move strip focus one column left/right (negative/positive
+    /// Move the strip selection one column left/right (negative/positive
     /// delta), clamped at the ends, to the window of that column focused
     /// last (niri's per-column active window). Focus never reorders the
     /// strip: column order is independent of focus. False with no windows.
@@ -10642,7 +10643,7 @@ impl WindowManager {
         if columns.is_empty() {
             return false;
         }
-        let focused = self.model.focused();
+        let focused = self.strip_selected();
         let anchor = focused.map(|id| self.strip_anchor(id));
         let pos = anchor
             .and_then(|anchor| Self::strip_locate(&columns, anchor))
@@ -10654,13 +10655,139 @@ impl WindowManager {
         }
         let members = &columns[next].1;
         let target = self
-            .focus_history
-            .iter()
-            .copied()
+            .strip_recent()
             .find(|id| members.contains(id))
             .unwrap_or(members[0]);
-        self.apply_focus(state, Some(target));
+        self.preview_strip_focus(state, target);
         true
+    }
+
+    /// Windows from the most recently selected or focused.
+    fn strip_recent(&self) -> impl Iterator<Item = u64> + '_ {
+        self.strip_preview
+            .iter()
+            .chain(&self.focus_history)
+            .copied()
+    }
+
+    /// Select `id` and scroll to it, leaving focus where it is until
+    /// [`Self::commit_strip_preview`] (PaperWM's navigation). An open
+    /// switcher owns Super's release and Escape, so a wheel step under it
+    /// focuses at once.
+    fn preview_strip_focus(&mut self, state: &mut State, id: u64) {
+        if self.switcher.is_open() {
+            self.apply_focus(state, Some(id));
+            return;
+        }
+        self.strip_preview.retain(|other| *other != id);
+        self.strip_preview.insert(0, id);
+        self.follow_focus(state);
+        self.relayout_strip(state);
+    }
+
+    /// End a strip navigation on the window it selected, the view staying
+    /// where the selection put it.
+    fn commit_strip_preview(&mut self, state: &mut State) {
+        let selected = self.strip_selected();
+        if std::mem::take(&mut self.strip_preview).is_empty() {
+            return;
+        }
+        if selected != self.model.focused() {
+            self.apply_focus(state, selected);
+        }
+        // Tabs shown only in passing go back, also with focus unmoved.
+        self.follow_focus(state);
+        self.relayout_strip(state);
+    }
+
+    /// Drop the windows `keep` refuses from a strip navigation. Without
+    /// its selected window it falls back to the one selected before, or
+    /// the one it began on, and the view follows.
+    fn retain_strip_preview(&mut self, state: &mut State, keep: impl Fn(&Self, u64) -> bool) {
+        let mut kept = self.strip_preview.clone();
+        kept.retain(|id| keep(self, *id));
+        let moved = kept.first() != self.strip_preview.first();
+        self.strip_preview = kept;
+        if moved {
+            self.follow_focus(state);
+            self.relayout_strip(state);
+        }
+    }
+
+    /// Whether `id` is on the active workspace, hidden or not.
+    fn on_active_workspace(&self, id: u64) -> bool {
+        self.on_all_workspaces(id)
+            || self
+                .model
+                .window(id)
+                .is_some_and(|entry| entry.workspace == self.model.active_workspace())
+    }
+
+    /// End a strip navigation on the window it began on, scrolling back
+    /// to it. False when none is under way.
+    fn cancel_strip_preview(&mut self, state: &mut State) -> bool {
+        if self.strip_preview.is_empty() {
+            return false;
+        }
+        self.strip_preview.clear();
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
+    }
+
+    /// Whether a press of `keycode` with Super held only moves the strip
+    /// selection.
+    fn is_strip_navigation(&self, keycode: u32) -> bool {
+        if !self.modifiers.super_held()
+            || self.modifiers.shift_held()
+            || self.modifiers.ctrl_held()
+            || self.modifiers.alt_held()
+        {
+            return false;
+        }
+        match keycode {
+            ARROW_LEFT_KEYCODE | ARROW_RIGHT_KEYCODE | COMMA_KEYCODE | DOT_KEYCODE
+            | HOME_KEYCODE | END_KEYCODE => true,
+            ARROW_UP_KEYCODE | ARROW_DOWN_KEYCODE => self.strip_column_shared(),
+            _ => false,
+        }
+    }
+
+    /// A key while a strip navigation is under way: Escape cancels it,
+    /// Super's release commits it, and any other chord commits it first,
+    /// so that it acts on the selected window. True when the key was used
+    /// up here.
+    fn strip_preview_key(
+        &mut self,
+        state: &mut State,
+        keycode: u32,
+        pressed: bool,
+        time: u32,
+    ) -> bool {
+        if pressed && keycode == ESCAPE_KEYCODE {
+            self.cancel_strip_preview(state);
+            self.discard_key_input(
+                state,
+                &ManagerInput::Key {
+                    keycode,
+                    pressed,
+                    time,
+                },
+            );
+            // Its release is the compositor's too.
+            self.accelerators.hold(keycode, 0);
+            return true;
+        }
+        if !pressed && !self.modifiers.super_held() {
+            // The window that saw Super go down sees it come up.
+            self.keyboard_key(state, keycode, pressed, time);
+            self.commit_strip_preview(state);
+            return true;
+        }
+        if pressed && !is_modifier(keycode) && !self.is_strip_navigation(keycode) {
+            self.commit_strip_preview(state);
+        }
+        false
     }
 
     /// Move the focused column `delta` strip slots right (left when
@@ -11740,7 +11867,8 @@ impl WindowManager {
         }
     }
 
-    /// Focus the topmost window on `workspace`, or unfocus when empty.
+    /// Focus the topmost window on `workspace`, or unfocus when empty. A
+    /// strip navigation under way there ends on its selected window.
     fn focus_topmost(&mut self, state: &mut State, workspace: u32) {
         let hidden = self.hidden_by_minimize();
         let on_ws = |id: &u64| {
@@ -11753,11 +11881,17 @@ impl WindowManager {
                 && !hidden.contains(id)
         };
         let topmost = self
-            .stacking
+            .strip_preview
             .iter()
-            .rev()
             .copied()
-            .find(|id| on_ws(id) && !self.is_launcher(*id))
+            .find(on_ws)
+            .or_else(|| {
+                self.stacking
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|id| on_ws(id) && !self.is_launcher(*id))
+            })
             .or_else(|| self.stacking.iter().rev().copied().find(on_ws));
         // In the overview a workspace switch moves the activated look
         // and the window restored on close; the keys stay with the
@@ -12781,6 +12915,13 @@ impl WindowManager {
         if self.discard_quarantined_key_input(state, &input) {
             return;
         }
+        // A press acts on the window the strip navigation selected.
+        if matches!(
+            input,
+            ManagerInput::Button { pressed: true, .. } | ManagerInput::TouchDown { .. }
+        ) {
+            self.commit_strip_preview(state);
+        }
         match input {
             ManagerInput::Key {
                 keycode,
@@ -12798,6 +12939,11 @@ impl WindowManager {
                     }
                     return;
                 }
+                if !self.strip_preview.is_empty()
+                    && self.strip_preview_key(state, keycode, pressed, time)
+                {
+                    return;
+                }
                 if !self.switcher.is_open() && state.shortcuts_inhibited() {
                     self.inhibited_key(state, keycode, pressed, time);
                     return;
@@ -12807,7 +12953,9 @@ impl WindowManager {
                     // The switcher took the press: the release too.
                 } else if let Some((kind, opener)) = self.switcher_chord(state, keycode, pressed) {
                     // One of the shell's switcher chords. The press and
-                    // its release stay invisible to apps.
+                    // its release stay invisible to apps. One bound to a
+                    // strip navigation key ends the navigation.
+                    self.commit_strip_preview(state);
                     self.switcher.press_chord(keycode, kind, opener);
                 } else if pressed
                     && keycode == GRAVE_KEYCODE
@@ -13342,6 +13490,8 @@ impl WindowManager {
             && self.strip_chord(state, keycode)
         {
             // Consumed by a scroll-mode chord.
+        } else if pressed && self.modifiers.super_held() && self.mosaic_key(state, keycode) {
+            // Consumed by Mosaic's Super+Ctrl+arrows.
         } else if builtin
             && pressed
             && self.modifiers.super_held()
@@ -13424,6 +13574,31 @@ impl WindowManager {
         } else {
             self.keyboard_key(state, keycode, pressed, time);
         }
+    }
+
+    /// Mosaic's Super+Ctrl(+Shift)+arrows (#2034), which GNOME 51 leaves
+    /// free. One the shell grabbed (the user bound it) stays the shell's.
+    /// False when the key is not one of them, or Mosaic is not on.
+    fn mosaic_key(&mut self, state: &mut State, keycode: u32) -> bool {
+        use tuna_shell_control::{Direction, MODE_NORMAL, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
+        let direction = match keycode {
+            ARROW_LEFT_KEYCODE => Direction::Left,
+            ARROW_RIGHT_KEYCODE => Direction::Right,
+            ARROW_UP_KEYCODE => Direction::Up,
+            ARROW_DOWN_KEYCODE => Direction::Down,
+            _ => return false,
+        };
+        let mods = self.held_mods();
+        if mods & !MOD_SHIFT != MOD_LOGO | MOD_CTRL {
+            return false;
+        }
+        let keysym = self.base_keysym(state, keycode);
+        if self.accelerators.installed().iter().any(|grab| {
+            Some(grab.keysym) == keysym && grab.mods == mods && grab.modes & MODE_NORMAL != 0
+        }) {
+            return false;
+        }
+        self.mosaic_chord(state, direction, mods & MOD_SHIFT != 0)
     }
 
     /// Scroll mode's Super chords, PaperWM's defaults plus niri's
@@ -13824,6 +13999,17 @@ impl WindowManager {
         )
     }
 
+    /// The window strip navigation has selected: the one Super's release
+    /// focuses while a navigation is under way, else the focused window.
+    /// A window that left the workspace is passed over.
+    pub fn strip_selected(&self) -> Option<u64> {
+        self.strip_preview
+            .iter()
+            .copied()
+            .find(|id| self.on_active_workspace(*id))
+            .or_else(|| self.model.focused())
+    }
+
     /// Whether the focused strip column shows tabs (`Super+W`).
     pub fn focused_column_tabbed(&self) -> bool {
         self.strip_focus_columns()
@@ -13954,9 +14140,8 @@ impl WindowManager {
     /// itself or through a dialog attached to it, else its first. `members`
     /// must not be empty.
     fn tab_active(&self, members: &[u64]) -> u64 {
-        self.focus_history
-            .iter()
-            .map(|id| self.strip_anchor(*id))
+        self.strip_recent()
+            .map(|id| self.strip_anchor(id))
             .find(|id| members.contains(id))
             .unwrap_or(members[0])
     }

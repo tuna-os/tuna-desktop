@@ -1161,6 +1161,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
 | `gtk-shell-smoke` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts gtk-shell-smoke-artifacts` | as for `gtk-shell` | The merge queue's battery: bar, app windows, overview, lock and unlock through PAM; writes `assertions.txt` |
 | `fedora-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts fedora-package-artifacts`, after `dnf builddep` + `rpmbuild -ba packaging/copr/tuna-desktop.spec` and `dnf install` of the RPM (see the job) | as for `gtk-shell`, on Fedora 45 | The `gtk-shell-smoke` gates on the installed RPM; writes `assertions.txt` |
+| `aur-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts aur-package-artifacts`, after `scripts/tuna-aur-recipe --source-url "file://$PWD#commit=$(git rev-parse HEAD)" DIR`, `makepkg --syncdeps` in `DIR` and `pacman -U` of the package (see the job) | as for `gtk-shell`, on Arch Linux | The `gtk-shell-smoke` gates on the installed `tuna-desktop-git` package; writes `assertions.txt` |
 | `nix-package` | `TUNA_PROOF_BIN_DIR="$PWD/nix-proof-bin" TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts nix-package-artifacts`, after `nix build .#nested` (see the job for `nix-proof-bin`) | as for `gtk-shell`, plus Nix with flakes | The `gtk-shell-smoke` gates on the session `nix run .#nested` starts; writes `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-drm-smoke --artifacts drm-smoke-artifacts` | `seatd jq ffmpeg kmod python3-evdev python3-gi gir1.2-gtk-4.0 gsettings-desktop-schemas acl`; run `scripts/ci-install-vkms` after `apt-get update` to ensure vkms for the running kernel | Hardware backend on the vkms virtual KMS device; needs `sudo` for `modprobe`, seatd, uinput and the card's seat ACL (`setfacl`, which a logind seat session would grant; the DRM lease device opens its own non-master fd) |
 | `drm-smoke` | `scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt` | as above, after `scripts/tuna-drm-smoke` (its vkms card and debug build) | Idle wakeup budget (#1542): a DRM session with `tuna-shell-gtk` left alone for 90 s, then every thread's voluntary context switches over 60 s; `tuna-compositor` and `tuna-shell-gtk` must each stay under 1 wakeup/s. `threads.txt` names the thread that broke it; appends D-IDLE-WAKEUPS to drm-smoke's `assertions.txt` |
@@ -1445,6 +1446,19 @@ of motion to move it by exactly that much. Twenty moves may draw at most ten
 frames, where the composited cursor repaints for each. A card without a
 cursor plane fails the gate. The plane is still moved from the main loop, so
 this does not prove that the cursor survives a stall.
+
+`D-CURSOR-STALL-CONTROL` measures that in the same session. It is a control:
+it passes because the cursor still freezes. The script writes `3000` to the
+session's `TUNA_PROOF_STALL_FILE`, and the compositor's main thread sleeps
+that long, between a `main loop stall begin` and a `main loop stall end` log
+line. The gate injects 40,30 px of motion during the sleep and requires the
+kernel's plane not to move. It fails if the stall ended before the plane was
+read. After the stall the pointer and the plane must reach the exact final
+position, so no motion was lost. The kernel's state during and after the
+stall is kept as `cursor-stall-kernel-during.txt` and
+`cursor-stall-kernel-after.txt`. Once the input thread moves the plane
+(ADR 0015 slice (b2)), `D-CURSOR-STALL` replaces this gate and requires the
+plane to follow during the stall.
 
 `D-OVERVIEW-EXIT` starts a session in the overview, as a GDM login does,
 and presses Escape once on an emulated USB keyboard
@@ -2487,7 +2501,8 @@ from `check` and the `assertions.txt` files from the proofs, including all
 five marlin-vm legs it cites: `marlin-vm` (its lifecycle carries the
 V-ORCA-* gates on the image's own Arch Orca 51), `marlin-vm-integration`
 (`app-integration/assertions.txt`, the app-integration gates),
-`marlin-vm-autotz` (V-AUTOTZ), `native-colour` (the P-DS-03 native colour
+`marlin-vm-autotz` (V-AUTOTZ, and V-NIGHT-LIGHT-GEOCLUE: the packaged GeoClue
+daemon's fix reaching Night Light's coordinates), `native-colour` (the P-DS-03 native colour
 capture gates) and `native-explicit-sync` (V-SYNCOBJ on the second
 virtio-bound compositor). A pull request that runs `parity-ledger` adds no VM leg
 (`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`

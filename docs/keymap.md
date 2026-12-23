@@ -54,7 +54,7 @@ bridge yet.
 | Alt+F4 | Ask the focused window to close |
 | Super+Shift+T | Switch the session to scroll mode, or from it back to the previous layout (saved in `org.tuna.shell.wm layout-mode`, like Quick Settings › Scrolling) |
 | Super+R / Super+Shift+R | Step the focused column through width presets (strip mode) |
-| Super+Left / Super+Right | Strip mode: focus the column left / right (plus Shift: move the column) |
+| Super+Left / Super+Right | Strip mode: select the column left / right (plus Shift: move the column). Releasing Super focuses the selected window, Escape goes back to the one you started on (PaperWM) |
 | Super+Up / Super+Down | Strip mode, in a shared column: focus the window above / below (plus Shift: move it); a lone window keeps the gnome meaning above |
 | Super+[ / Super+] | Strip mode: a lone window joins the bottom of the column on that side; a window sharing a column leaves it for a new column on that side (niri `consume-or-expel-window-left/right`) |
 | Super+, / Super+. | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`) |
@@ -62,6 +62,7 @@ bridge yet.
 | Super+Ctrl+B | Strip mode: hide the top bar on every monitor, or show it again (PaperWM). Its strip of the work area stays, so no window moves; the bar still shows in the overview, while one of its menus is open and while it has the keyboard. The choice lasts for the session |
 | Super+Ctrl+F / Super+Ctrl+C | Strip mode: widen the focused column by what the other whole columns in view leave free / center those columns as a group (niri `expand-column-to-available-width` / `center-visible-columns`) |
 | Super+Ctrl+Shift+R / Super+Ctrl+R | Strip mode, in a shared column: step the window through the height presets / give it its automatic height back (niri `switch-preset-window-height` / `reset-window-height`) |
+| Super+Ctrl+Left / Right / Up / Down | Mosaic only (`org.tuna.shell.wm layout-mode` = `mosaic`, not the default): focus the neighbouring window that way (plus Shift: swap the focused window with it). GNOME 51 binds none of these; one the user binds in the shell wins, and with Mosaic off the keys reach the app ([experimental-modes.md](experimental-modes.md)) |
 | Super+Ctrl+Shift+F | Strip mode: windowed fullscreen, or back. The app is told it is fullscreen while its window stays the same column, for sharing a presentation or video (niri `toggle-windowed-fullscreen`) |
 | Super+wheel | Strip mode, mouse wheel only: right/left (or Shift+down/up) focuses the next/previous column, down/up the next/previous workspace (niri's default wheel binds); with Ctrl added, each moves the focused column there instead; plain scrolling always reaches the window under the pointer |
 | Super+Ctrl+Home / Super+Ctrl+End | Strip mode: move the focused column to the first / last place (niri `move-column-to-first` / `move-column-to-last`) |

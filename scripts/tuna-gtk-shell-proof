@@ -243,6 +243,7 @@
 #   G-NOTIFY-LIST    the calendar lists it instead of "No Notifications"
 #   G-NOTIFY-CLEAR   Clear empties the list
 #   G-NOTIFY-SEND    GetServerInformation answers; real notify-send shows a banner
+#   G-NOTIFY-MARKUP  a body-markup body is drawn sanitized (#1982)
 #   G-NOTIFY-BLOCKED the banner hides while the date menu is open
 #   G-NOTIFY-DND     with Do Not Disturb on, no banner, but listed
 #   G-NOTIFY-GROUP   two from one app group, collapsed; pressing expands
@@ -445,9 +446,13 @@
 #   G-WELLBEING-LIMIT a spent daily limit posts its high-urgency notice
 #                  (no 10 minute warning for a 10 s limit, as GNOME) and
 #                  requests grayscale, live; limit off removes it (#354)
-#   G-WELLBEING-PARENTAL a Malcontent timer stand-in is consumed by the
-#                  live shell: crossing 60 s warns, deadline reaches the
-#                  non-authenticating hard-lock state, and an extension clears it
+#   G-WELLBEING-PARENTAL the live shell follows AccountsService's session
+#                  limits and malcontent-timerd's estimate on the system bus
+#                  (stubs): timerd is asked only while limits are on, crossing
+#                  60 s warns, the deadline reaches the non-authenticating
+#                  hard-lock state, losing timerd or a failed call keeps it,
+#                  and an extension, a policy edit with limits still on or
+#                  the retry after a failed call clears it (#1637)
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
 #                  10 min warning, reaching (Time for bed + grayscale),
 #                  leaving at 03:00 rollover, and earliest-wins with a
@@ -570,6 +575,14 @@
 #                  (not on Power Off…); releasing it swaps back; Boot
 #                  Options has the shell set logind's 60 s boot loader
 #                  menu before the manager's Reboot(true)
+#   G-LOCK-POWER-MENU restart-enabled shows Power on the lock screen live;
+#                  Restart… and Power Off… ask through a modal card on the
+#                  lock surface, which Return, Cancel and Escape dismiss, a
+#                  newer Open takes away even when it is then refused, and
+#                  confirming carries through to logind; disable-log-out
+#                  hides Power (#365)
+#   G-LOCK-POWER-UNLOCK an open end-session dialog moves from its overlay
+#                  to the lock screen on lock and back on a PAM unlock (#365)
 #   G-LOCKDOWN-LOG-OUT disable-log-out flipped live removes Log Out…,
 #                  Restart… and Power Off… from the open power menu,
 #                  keeps Suspend, and restores them (#357)
@@ -844,6 +857,9 @@
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
 #                    Super+Shift+T and the Scrolling toggle write it
+#   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
+#                    workspace-names entry after Activities, in scroll
+#                    mode only, and follows a workspace switch (#2006)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still
@@ -1227,6 +1243,7 @@ COMPOSITOR_PID=""
 STUBS_PID=""
 CUPS_STUB_PID=""
 WWANLOC_STUB_PID=""
+MALCONTENT_STUB_PID=""
 SYSBUS_PID=""
 ACCEL_PID=""
 CAL_PID=""
@@ -1297,6 +1314,7 @@ cleanup() {
     if [ -n "$STUBS_PID" ]; then kill "$STUBS_PID" 2>/dev/null || true; fi
     if [ -n "$CUPS_STUB_PID" ]; then kill "$CUPS_STUB_PID" 2>/dev/null || true; fi
     if [ -n "$WWANLOC_STUB_PID" ]; then kill "$WWANLOC_STUB_PID" 2>/dev/null || true; fi
+    if [ -n "$MALCONTENT_STUB_PID" ]; then kill "$MALCONTENT_STUB_PID" 2>/dev/null || true; fi
     if [ -n "$PROVIDER_PID" ]; then kill "$PROVIDER_PID" 2>/dev/null || true; fi
     if [ -n "$TRAY_PID" ]; then kill "$TRAY_PID" 2>/dev/null || true; fi
     # shellcheck disable=SC2086
@@ -1730,9 +1748,11 @@ export TUNA_WINDOW_TRACE
 TUNA_MEDIA_DIAGNOSTICS="$ARTIFACTS/media-diagnostics-enabled"
 export TUNA_MEDIA_DIAGNOSTICS
 
-# Accessibility bus for GTK's AT-SPI backend.
-if [ -x /usr/libexec/at-spi-bus-launcher ]; then
-    /usr/libexec/at-spi-bus-launcher --launch-immediately >"$ARTIFACTS/atspi.log" 2>&1 &
+# Accessibility bus for GTK's AT-SPI backend; Arch keeps it in /usr/lib.
+AT_SPI_LAUNCHER=/usr/libexec/at-spi-bus-launcher
+[ -x "$AT_SPI_LAUNCHER" ] || AT_SPI_LAUNCHER=/usr/lib/at-spi-bus-launcher
+if [ -x "$AT_SPI_LAUNCHER" ]; then
+    "$AT_SPI_LAUNCHER" --launch-immediately >"$ARTIFACTS/atspi.log" 2>&1 &
     AT_SPI_PID=$!
     # Bind all GTK/pyatspi processes to this proof's private accessibility
     # bus, rather than rediscovering a shared runtime bus for each dump.
@@ -2333,11 +2353,6 @@ mkdir -p "$ARTIFACTS/wellbeing"
 TUNA_WELLBEING_CLOCK="$ARTIFACTS/wellbeing/clock"
 rm -f "$TUNA_WELLBEING_CLOCK"
 export TUNA_WELLBEING_CLOCK
-# The parental-limit proof feeds estimated-time changes through this
-# instrumented file stand-in; ordinary sessions never honor this variable.
-TUNA_MALCONTENT_TIMER_STUB="$ARTIFACTS/wellbeing/malcontent-limit"
-rm -f "$TUNA_MALCONTENT_TIMER_STUB"
-export TUNA_MALCONTENT_TIMER_STUB
 # Only the ordinary complete clean source build can supply current-run media
 # provenance. Comparison binaries, installed/partial proofs and inherited shell
 # overrides remain useful diagnostics but cannot qualify canonical media.
@@ -4295,7 +4310,11 @@ valent_gate() {
     printf '#!/bin/sh\nexport TUNA_EXTENSION_SCHEMA_DIR="%s" GSETTINGS_BACKEND="%s"\nexec "%s"\n' \
         "$valent_schemas" "$GSETTINGS_BACKEND" "$VALENT_BIN" >"$valent_schemas/wrapper"
     chmod +x "$valent_schemas/wrapper"
-    sed "s|^exec = .*|exec = \"$valent_schemas/wrapper\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Valent.toml" >"$VALENT_MANIFEST"
+    # Sandboxed, as in port_start: add the wrapper, schemas and keyfile
+    # settings (all under $ARTIFACTS), and the built binary.
+    sed -e "s|^exec = .*|exec = \"$valent_schemas/wrapper\"|" \
+        -e "s|^fs-read = \[|&\"$ARTIFACTS\", \"$(dirname "$VALENT_BIN")\", |" \
+        "$ROOT/share/tuna/extensions/org.tuna.extensions.Valent.toml" >"$VALENT_MANIFEST"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Valent']"
     # Open Quick Settings, then the tile's menu.
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
@@ -4309,6 +4328,7 @@ valent_gate() {
     showing "$VALENT_DUMP" "Valent" || valent_fail "the Valent tile never showed in Quick Settings"
     jq -e 'any(.[]; .showing and (.name == "Pixel 8"))' "$VALENT_DUMP" >/dev/null ||
         valent_fail "the tile's subtitle does not name the connected device"
+    manifest_sandboxed "$VALENT_MANIFEST" || valent_fail "the Valent manifest does not declare its sandbox needs"
     scrot "$ARTIFACTS/03d-valent-tile.png" >/dev/null
     extension_shot org.tuna.extensions.Valent tile right
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 --press "Valent Menu" >/dev/null 2>&1 ||
@@ -4343,22 +4363,26 @@ valent_gate() {
     valent_press "Galaxy Tab, Disconnected" "app window tablet"
     valent_press "Pair New Device…" "app window main"
     valent_press "Valent Settings" "app preferences"
-    # The tile itself stops the service, and the tile says so.
     # Device indicators, off until asked for, as GSConnect's are.
-    valent_indicator() {
-        jq -e 'any(.[]; .name == "Pixel 8" and .showing and (.role == "push button" or .role == "button" or .role == "toggle button"))' \
-            "$VALENT_DUMP" >/dev/null
-    }
-    GSETTINGS_SCHEMA_DIR="$valent_schemas" gsettings set org.tuna.extensions.valent show-indicators true
-    valent_seen=0
-    for _ in $(seq 1 30); do
-        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1
-        valent_indicator && { valent_seen=1; break; }
-        sleep 0.5
-    done
-    [ "$valent_seen" = 1 ] || valent_fail "no top bar indicator for the connected device once switched on"
-    GSETTINGS_SCHEMA_DIR="$valent_schemas" gsettings set org.tuna.extensions.valent show-indicators false
-    sleep 1
+    # Source builds only: installed, the package's manifest shadows the copy
+    # above, and its sandbox grants dconf, not this proof's keyfile settings.
+    if [ "$INSTALLED_PACKAGE" != 1 ]; then
+        valent_indicator() {
+            jq -e 'any(.[]; .name == "Pixel 8" and .showing and (.role == "push button" or .role == "button" or .role == "toggle button"))' \
+                "$VALENT_DUMP" >/dev/null
+        }
+        GSETTINGS_SCHEMA_DIR="$valent_schemas" gsettings set org.tuna.extensions.valent show-indicators true
+        valent_seen=0
+        for _ in $(seq 1 30); do
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1
+            valent_indicator && { valent_seen=1; break; }
+            sleep 0.5
+        done
+        [ "$valent_seen" = 1 ] || valent_fail "no top bar indicator for the connected device once switched on"
+        GSETTINGS_SCHEMA_DIR="$valent_schemas" gsettings set org.tuna.extensions.valent show-indicators false
+        sleep 1
+    fi
+    # The tile itself stops the service, and the tile says so.
     valent_press "Valent" "app quit"
     for _ in $(seq 1 20); do
         "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1

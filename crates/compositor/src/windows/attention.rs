@@ -181,7 +181,7 @@ impl WindowManager {
     /// `meta_window_x11_client_message`).
     #[cfg(feature = "xwayland")]
     pub(super) fn x11_demands_attention_request(&mut self, xid: u32, demands: bool) {
-        let Some(id) = self.x11_index.get(&xid).copied() else {
+        let Some(id) = self.x11.id_of(xid) else {
             return;
         };
         if demands {
@@ -201,7 +201,7 @@ impl WindowManager {
     /// the same process, and demands attention otherwise.
     #[cfg(feature = "xwayland")]
     pub(super) fn x11_activate_request(&mut self, state: &mut State, xid: u32, source: u32) {
-        let Some(id) = self.x11_index.get(&xid).copied() else {
+        let Some(id) = self.x11.id_of(xid) else {
             return;
         };
         if self.x11_may_activate(id, source) {
@@ -287,8 +287,9 @@ mod tests {
         let mut comp = TestCompositor::new();
         let mut manager = comp.window_manager();
         manager.set_focus_ring(FocusRing::from_keys(4, "#ff0000", "#00ff00", "#0000ff"));
-        let focused = manager.model.insert("focused", None, 1);
-        let other = manager.model.insert("other", None, 1);
+        let workspace = manager.model.active_workspace();
+        let focused = manager.model.insert("focused", None, workspace);
+        let other = manager.model.insert("other", None, workspace);
         assert!(manager.model.set_focused(Some(focused)));
 
         // The surface a shell menu would take the keyboard with.
@@ -329,7 +330,14 @@ mod tests {
             manager.attention.urgent.insert(other);
             manager.attention.demands.insert(other);
             assert_eq!(manager.focus_ring_color(&comp.state), calm);
+
+            // Until strip navigation selects it and the ring moves there.
+            manager.strip_preview = vec![other];
+            assert_eq!(manager.strip_selected(), Some(other));
+            assert_eq!(manager.focus_ring_color(&comp.state), URGENT);
             manager.forget_attention(other);
+            assert_eq!(manager.focus_ring_color(&comp.state), calm);
+            manager.strip_preview.clear();
         }
     }
 }

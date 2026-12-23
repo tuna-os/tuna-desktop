@@ -169,6 +169,18 @@ impl WindowManager {
         event: TabletEvent,
         lock: Option<&WlSurface>,
     ) {
+        // As in `on_input`: a press acts on the window the strip navigation
+        // selected.
+        if lock.is_none()
+            && matches!(
+                event,
+                TabletEvent::Tip { down: true, .. }
+                    | TabletEvent::Button { pressed: true, .. }
+                    | TabletEvent::PadButton { pressed: true, .. }
+            )
+        {
+            self.commit_strip_preview(state);
+        }
         let dh = state.dh.clone();
         let seat = state.seat.tablet_seat();
         match event {

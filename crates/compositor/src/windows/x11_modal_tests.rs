@@ -77,9 +77,9 @@ impl Desktop {
         let manager = &mut self.manager;
         self.session.until("the managed X11 window", |session| {
             manager.reconcile(&mut session.state);
-            manager.x11_index.contains_key(&window)
+            manager.x11.contains(window)
         });
-        (window, self.manager.x11_index[&window])
+        (window, self.manager.x11.id_of(window).unwrap())
     }
 
     /// EWMH `_NET_WM_STATE` request (0 removes, 1 adds, 2 toggles) from

@@ -5895,17 +5895,20 @@ def main():
                     run_explicit_sync(qmp, factory, out, strip_image, owner, vm)
                 record_explicit_sync(record, manager_ready, prove_explicit_sync)
             if a.profile == "autotz":
+                night_light = {}
                 try:
                     if not manager_ready:
                         raise RuntimeError("original installed native session owner admission failed")
                     from core_apps_autotz import run_native
                     factory = lambda *, deadline: guest_agent.GuestAgent(agent_path, deadline=deadline)
-                    consumer = run_native(qmp, factory, out, strip_image)
+                    consumer = run_native(qmp, factory, out, strip_image, night_light=night_light)
                     record("V-AUTOTZ", isinstance(consumer, dict) and consumer.get("qualified") is True,
                            "required independent native automatic-timezone consumer completed")
                 except Exception as error:
                     record("V-AUTOTZ", False,
                            f"native automatic-timezone consumer failed: {type(error).__name__}: {error}")
+                record("V-NIGHT-LIGHT-GEOCLUE", night_light.get("qualified") is True,
+                       night_light.get("detail") or "the Night Light GeoClue stage never ran")
             if a.soak and manager_ready:
                 run_soak(qmp, vm, agent_path, out, record, a.soak, a.soak_warmup, a.soak_interval,
                          a.soak_revision)
@@ -6028,6 +6031,7 @@ def main():
         results.setdefault(PANEL_LAYOUT_GATE, (False, "the tour never reached the installed panel layout gate"))
     if a.profile == "autotz":
         results.setdefault("V-AUTOTZ", (False, "native session never admitted; required consumer did not run"))
+        results.setdefault("V-NIGHT-LIGHT-GEOCLUE", (False, "native session never admitted; required consumer did not run"))
     if a.soak:
         results.setdefault("V-SOAK", (False, "the session never became ready, so the soak did not run"))
     if a.profile == "core-apps":

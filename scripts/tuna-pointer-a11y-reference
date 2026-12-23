@@ -1,0 +1,199 @@
+#!/usr/bin/python3
+"""Distil a GNOME 51 hover-click capture into tests/gnome-reference/pointer-a11y-reference.json.
+
+Usage: tuna-pointer-a11y-reference [--capture DIR] [--out FILE]
+
+DIR is the output of `scripts/tuna-gnome-reference --pointer-a11y`
+(pointer-a11y.json, its frames and image.txt; default
+target/gnome-reference-pointer-a11y). The reference keeps the pie timer's
+style, transitions and sampled geometry through the timeout and the success
+zoom, its place near the top-left corner, and the click-type chooser's button
+and rows. centre_offset is the drawn pie's centre minus the pointer.
+
+Input with a missing sample, frame or field, or whose pie never changes, is
+rejected, so a partial or unanimated capture cannot become the measured
+reference. Stdout is the reference as one line of JSON, for the CI job log.
+"""
+import argparse
+import hashlib
+import json
+import math
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+FRACTIONS = [0, 0.25, 0.5, 0.75, 1]
+CORNER_FRACTION = 0.5
+INPUTS = ("pointer", "signal")
+PIE_NUMBERS = ("x", "y", "width", "height", "opacity", "scale_x", "scale_y", "angle")
+
+
+def fail(message):
+    raise SystemExit(f"tuna-pointer-a11y-reference: {message}")
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def number(where, record, name):
+    if not is_number(record.get(name)):
+        fail(f"{where}: {name} was not recorded")
+    return record[name]
+
+
+def text(where, record, name):
+    if not isinstance(record.get(name), str) or not record[name]:
+        fail(f"{where}: {name} was not recorded")
+    return record[name]
+
+
+def numbers(where, record, name, count):
+    value = record.get(name)
+    if not isinstance(value, list) or len(value) != count or not all(map(is_number, value)):
+        fail(f"{where}: {name} was not recorded")
+    return value
+
+
+def source(where, record):
+    if record.get("input") not in INPUTS:
+        fail(f"{where}: input is {record.get('input')!r}, expected one of {INPUTS}")
+    return record["input"]
+
+
+def check_frame(where, record, directory):
+    name = text(where, record, "png")
+    if not (directory / name).is_file():
+        fail(f"{where}: frame {name} is missing")
+
+
+def pie_sample(where, sample, pointer, directory):
+    check_frame(where, sample, directory)
+    x, y, width, height = numbers(where, sample, "rect", 4)
+    return {
+        "t_ms": number(where, sample, "t_ms"),
+        **{name: number(where, sample, name) for name in PIE_NUMBERS},
+        "pivot": numbers(where, sample, "pivot", 2),
+        "rect": [x, y, width, height],
+        "centre_offset": [x + width / 2 - pointer[0], y + height / 2 - pointer[1]],
+    }
+
+
+def phase(name, record, pointer, directory):
+    if not record["transitions"]:
+        fail(f"{name}: no transition was recorded")
+    got = [s.get("fraction") for s in record["samples"]]
+    if got != FRACTIONS:
+        fail(f"{name}: sampled at {got}, expected {FRACTIONS}")
+    where = f"{name} transition"
+    return {
+        "duration_ms": number(name, record, "duration_ms"),
+        "transitions": [{
+            "property": text(where, t, "property"),
+            "duration_ms": number(where, t, "duration_ms"),
+            "mode": text(where, t, "mode"),
+        } for t in record["transitions"]],
+        "samples": [{"fraction": s["fraction"]}
+                    | pie_sample(f"{name} {s['fraction']}", s, pointer, directory)
+                    for s in record["samples"]],
+    }
+
+
+def distil_pie(record, directory):
+    pointer = numbers("pie", record, "pointer", 2)
+    style = record["style"]
+    result = {
+        "input": source("pie", record),
+        "pointer": pointer,
+        "style": {
+            "border_width": number("pie style", style, "border_width"),
+            "border_color": text("pie style", style, "border_color"),
+            "background_color": text("pie style", style, "background_color"),
+        },
+        "timeout": phase("timeout", record["timeout"], pointer, directory),
+        "success": phase("success", record["success"], pointer, directory),
+    }
+    angles = [s["angle"] for s in result["timeout"]["samples"]]
+    if any(b <= a for a, b in zip(angles, angles[1:])):
+        fail(f"the pie did not fill: its angles are {angles}")
+    scales = [s["scale_x"] for s in result["success"]["samples"]]
+    if scales[0] == scales[-1]:
+        fail(f"the success zoom did not change the pie: its scales are {scales}")
+    return result
+
+
+def distil_corner(record, directory):
+    if record.get("fraction") != CORNER_FRACTION:
+        fail(f"corner: sampled at {record.get('fraction')}, expected {CORNER_FRACTION}")
+    pointer = numbers("corner", record, "pointer", 2)
+    return {"input": source("corner", record), "pointer": pointer, "fraction": CORNER_FRACTION,
+            **pie_sample("corner", record, pointer, directory)}
+
+
+def distil_chooser(record, directory):
+    check_frame("chooser", record, directory)
+    if not record["rows"]:
+        fail("chooser: no rows were recorded")
+    button = record["button"]
+    return {
+        "button": {name: text("chooser button", button, name) for name in ("icon", "accessible_name")}
+        | {name: numbers("chooser button", button, name, 4) for name in ("rect", "icon_rect")},
+        "menu_rect": numbers("chooser", record, "menu_rect", 4),
+        "rows": [{name: text(f"chooser row {i}", row, name) for name in ("label", "icon")}
+                 | {name: numbers(f"chooser row {i}", row, name, 4)
+                    for name in ("rect", "label_rect", "icon_rect")}
+                 for i, row in enumerate(record["rows"])],
+    }
+
+
+def rounded(value):
+    if isinstance(value, float):
+        return round(value, 5)
+    if isinstance(value, list):
+        return [rounded(v) for v in value]
+    if isinstance(value, dict):
+        return {k: rounded(v) for k, v in value.items()}
+    return value
+
+
+def build_reference(capture, image, directory):
+    if capture.get("error"):
+        fail(f"capture failed at {capture.get('stage')}: {capture['error']}")
+    for field in ("gnome_shell", "monitor", "accent_color", "dwell_time_ms", "pie", "corner", "chooser"):
+        if not capture.get(field):
+            fail(f"capture is missing {field}")
+    return rounded({
+        "gnome": {
+            **{name: capture[name] for name in ("gnome_shell", "monitor", "accent_color", "dwell_time_ms")},
+            "image": image,
+            "pointer_a11y_js_sha256": hashlib.sha256(
+                (root / "tests/gnome-reference/pointer-a11y.js").read_bytes()).hexdigest(),
+            "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/pointerA11yTimeout.js",
+        },
+        "pie": distil_pie(capture["pie"], directory),
+        "corner": distil_corner(capture["corner"], directory),
+        "chooser": distil_chooser(capture["chooser"], directory),
+    })
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-pointer-a11y")
+    p.add_argument("--out", type=Path, default=root / "tests/gnome-reference/pointer-a11y-reference.json")
+    a = p.parse_args(argv)
+    try:
+        capture = json.loads((a.capture / "pointer-a11y.json").read_text())
+        image = (a.capture / "image.txt").read_text().split()
+    except (OSError, ValueError) as e:
+        fail(f"cannot read the capture in {a.capture}: {e}")
+    try:
+        reference = build_reference(capture, image, a.capture)
+    except (AttributeError, KeyError, TypeError) as e:
+        fail(f"capture is malformed: {e!r}")
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(reference, indent=1) + "\n")
+    print(f"tuna-pointer-a11y-reference: GNOME {capture['gnome_shell']} hover click -> {a.out}", file=sys.stderr)
+    print(json.dumps(reference, separators=(",", ":")))
+
+
+main(sys.argv[1:])
