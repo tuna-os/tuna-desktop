@@ -100,8 +100,9 @@ package made it into a promoted Marlin image digest:
   the withdrawn tag, so the gap in the version sequence has a public
   explanation instead of looking like a skipped number.
 - If the regression reached users before being caught (not just caught in
-  review before download), consider whether it needs an entry in
-  [docs/parity-ledger.md](parity-ledger.md) — a shipped-then-reverted
+  review before download), consider whether its row in
+  [docs/parity/](parity/) needs an update, or a new row file
+  ([how](parity-ledger.md#how-to-update)) — a shipped-then-reverted
   regression against a GNOME 51 behavior is exactly what that ledger
   tracks, and it's easy to forget once the fire is out.
 

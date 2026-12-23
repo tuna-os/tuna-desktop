@@ -1,0 +1,58 @@
+# P-AN-07
+
+**Behavior:** Overview transitions: open/close easing, gesture momentum, picker and app grid, hover, thumbnails, drag, search, dash and panel
+
+**Status:** partial
+
+**Owner:** —
+
+**Tests:**
+
+- proof:G-OVERVIEW-EASING
+- proof:G-PANEL-TRANSITION
+- proof:G-OV-APPGRID
+- proof:G-DASH-MOTION
+- proof:G-DASH-DRAG-FADE
+- cargo:swipe_release_projects_velocity_like_gnome
+- cargo:the_app_grid_swap_morphs_out_sine_over_250_ms
+- cargo:hover_grows_over_200_ms_out_quad
+- cargo:drags_shrink_then_snap_back_or_revert_like_gnome
+- cargo:search_fades_the_workspaces_over_250_ms
+- cargo:dash_motion::tests::gnome_51_dash_durations
+- cargo:dash_motion::tests::items_zoom_and_fade_in_and_out_over_200_ms_ease_out_quad
+- cargo:dash_motion::tests::an_item_removed_while_zooming_in_shrinks_back_from_where_it_stands
+- cargo:dash_motion::tests::reduced_motion_keeps_the_fade_at_full_size_and_off_lands_at_once
+- cargo:dash_motion::tests::labels_fade_in_over_150_ms_and_out_over_100_ms_from_where_they_stand
+- cargo:dash_motion::tests::the_slow_down_factor_stretches_dash_motion
+- cargo:dash_motion::tests::a_window_drag_dims_the_dash_to_128_over_125_ms_and_restores_it
+- cargo:overview_window_drag_follows_window_attention_and_round_trips
+- cargo:overview_window_drag_reaches_the_shell_without_moving_the_revision
+- cargo:panel_fade::tests::panel_fades_between_black_and_transparent_over_250_ms_out_quad
+- cargo:panel_fade::tests::mid_fade_reversal_starts_from_drawn_color
+- cargo:panel_fade::tests::shaded_overview_fades_premultiplied
+- cargo:panel_fade::tests::reduced_motion_keeps_the_fade_off_lands_at_once_and_slowdown_scales
+
+**Evidence:**
+
+Overview opening uses out-sine and closing out-quad;
+swipe release carries momentum;
+picker/app-grid morph, workspace scroll, thumbnail growth, hover, drag and search transitions are implemented (`crates/compositor/src/overview.rs`).
+Nested proof samples open/close easing and Show Apps;
+unit tests cover the remaining curves.
+The top panel (`crates/shell-gtk/src/panel_fade.rs`, `_panel.scss:11-18`) fades between `#000000`, `transparent` in the overview and `#070708` under a folder shade over 250 ms ease-out-quad on `crate::anim_clock`, reversing smoothly mid-flight, keeping the fade under Reduced Motion, snapping when animations are off and scaling with the slow-down factor;
+G-PANEL-TRANSITION samples 0/125/250 ms pixels and traces on the frozen proof clock (open, close, reversal, Reduced Motion and animations off).
+The dash follows gnome-shell 51 dash.js (`crates/shell-gtk/src/dash_motion.rs`, `overview.rs`): items persist across redisplays;
+an app joining zooms and fades in and one leaving zooms and fades out over `DASH_ANIMATION_TIME` 200 ms ease-out-quad with its size following its scale (`DashItemContainer.show`/`animateOutAndDestroy`, :154-185, :82-98), not on the overview's initial fill (:784-798);
+the hovered item's label (GNOME's `dash-label` pill, 8 px above it) fades in over 150 ms after `DASH_ITEM_HOVER_TIMEOUT` 300 ms (at once while labels are showing) and out over 100 ms, hidden on click and when the overview hides (:100-141, :483-571);
+like GNOME's chrome St.Label it is a plain label to assistive technology while the item's button keeps the accessible name;
+the separator shows only between favorites and other apps (`nFavorites > 0`, :809-835).
+G-DASH-MOTION samples item add/remove, a removal mid-add, the label fade in and out, Reduced Motion and animations off on the frozen proof clock.
+Deviations under the shared motion policy and interruption rule: Reduced Motion keeps items at full size while they fade (GNOME 51's dash.js does not consult reduced-motion);
+a label shown again while fading out fades in from its drawn opacity where `showLabel` restarts from 0;
+an app re-added while animating out zooms back in where GNOME's `_redisplay` lets it finish leaving;
+a redisplay during the overview's own open/close animation still animates (GNOME checks `animationInProgress`).
+Not implemented: `_adjustIconSize` (the dash keeps 64 px icons, so no icon-size animation), and drag-and-drop placeholders.
+The window-drag dash fade follows `dash.js` `_onWindowDragBegin`/`_onWindowDragEnd`: wire 0.67 `OverviewWindowDrag` (the compositor's press-past-threshold drag state) dims the dash to opacity 128 and back over 125 ms ease-out-quad (a fade, so Reduced Motion keeps it; animations off lands at once), verified by G-DASH-DRAG-FADE on the frozen proof clock with pixel and trace checks across full motion, Reduced Motion and animations off.
+The open and close of the overview are measured on GNOME 51.2 at fixed delays: transition durations and easing, and the workspace card's rectangle, corner clip radius and `box-shadow` (`tests/gnome-reference/overview-motion-reference.json`, taken with `scripts/tuna-gnome-reference --overview-motion`, [#1748](https://github.com/tuna-os/tuna-desktop/issues/1748));
+[#1111](https://github.com/tuna-os/tuna-desktop/issues/1111) matches the shell to it.
+Paired gesture captures remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499))
