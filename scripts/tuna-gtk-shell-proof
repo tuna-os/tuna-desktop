@@ -255,6 +255,8 @@
 #   G-NOTIFY-CLEAR   Clear empties the list
 #   G-NOTIFY-SEND    GetServerInformation answers; real notify-send shows a banner
 #   G-NOTIFY-MARKUP  a body-markup body is drawn sanitized (#1982)
+#   G-NOTIFY-LINK-A11Y the shell outlives an assistive tool connecting
+#                    after a notification with a link is gone (#2385)
 #   G-NOTIFY-BLOCKED the banner hides while the date menu is open
 #   G-NOTIFY-IMAGE   image-data and image-path pictures are drawn (#1982)
 #   G-NOTIFY-REPLY   a reply typed into a banner reaches the sender (#1981)
@@ -939,12 +941,18 @@
 #   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
 #                    last workspace-names entry, plus an empty one, live
 #                    in scroll mode (#2006)
+#   G-SCROLL-WS-OPEN open-on-workspace opens an app's window on its named
+#                    workspace without switching to it or taking focus
+#                    (#2006)
 #   G-SCROLL-WS-VERTICAL Ctrl+Alt+Down and Up switch workspace in scroll
 #                    mode only, with the switcher popup a column, and a
 #                    layout switch re-arranges an open overview (#2004)
 #   G-SCROLL-POSITION the top bar's position bar names the focused column
 #                    and the visible range of the strip, and draws it, at
 #                    both ends of the strip (PaperWM, #2010)
+#   G-SCROLL-PANEL-WHEEL a wheel over the top bar focuses a column to the
+#                    right (down) or left (up) in scroll mode, and the view
+#                    follows (PaperWM, #2010)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still
@@ -1568,6 +1576,18 @@ fail() {
     annotation_error "$1" "$2" || true
     exit 1
 }
+# Fail gate $1 with message $2, keeping what was on screen: a screenshot,
+# the accessibility tree and the compositor's state (#2385). The compositor
+# restarts a shell that aborts, so the tree and the end of the log can be the
+# next shell's: the errors and exits so far are kept and printed too.
+notify_fail() {
+    scrot -o "$ARTIFACTS/$1-fail.png" >/dev/null || true
+    cp "$CSTATE" "$ARTIFACTS/$1-fail-state.json" || true
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/$1-fail-a11y.json" 20 || true
+    grep -E -- '-(CRITICAL|ERROR) |panicked at|shell supervision:' "$LOG" >"$ARTIFACTS/$1-fail-shell.log" || true
+    tail -20 "$ARTIFACTS/$1-fail-shell.log" >&2 || true
+    fail "$1" "$2"
+}
 
 extension_broker_gate() {
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --lib --bin tuna-extension-broker --test broker -- --test-threads=1 ||
@@ -1593,13 +1613,16 @@ focused() {
     jq -e --arg n "$2" 'any(.[]; .name == $n and .focused)' "$1" >/dev/null
 }
 
+# Wait up to ${3:-20} s for the state to match $1; $2 says what for. A caller
+# may tolerate the timeout and go on, so the state printed here can be long
+# out of date by the time a later gate fails: hence the time (#2385).
 cstate() {
     end=$(($(date +%s) + ${3:-20}))
     while [ "$(date +%s)" -le "$end" ]; do
         [ -s "$CSTATE" ] && jq -e "$1" "$CSTATE" >/dev/null 2>&1 && return 0
         sleep 0.3
     done
-    echo "tuna-gtk-shell-proof: compositor state was:" >&2
+    echo "tuna-gtk-shell-proof: $(date +%T) waiting for ${2:-$1}; compositor state was:" >&2
     cat "$CSTATE" >&2 2>/dev/null || true
     return 1
 }
