@@ -13,6 +13,8 @@ use crate::session::{Cmd, Cmds, Session};
 pub struct Popup {
     pub session: Arc<Session>,
     pub cmds: Cmds,
+    /// False before it comes in and once it goes away.
+    pub shown: bool,
 }
 
 const SWITCHER_ICON: f32 = 96.0;
@@ -73,7 +75,7 @@ pub const BANNER_SIZE: (f32, f32) = (521.0, 260.0);
 
 pub fn banner_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     shell::focus_ring(cx);
-    let Some(n) = &p.session.banner else {
+    let Some(n) = p.session.banner.as_ref().filter(|_| p.shown) else {
         return el();
     };
     let id = n.id;
@@ -100,7 +102,7 @@ pub fn banner_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
         });
         card = card.child(row().w_full().padding(6.0).gap(6.0).children(buttons));
     }
-    shell::banner(card)
+    shell::dropping(shell::banner(card).key(format!("banner-{id}")))
 }
 
 /// GNOME's OSDs and the workspace popup float this far above the bottom edge.
@@ -108,17 +110,22 @@ pub const OSD_MARGIN: f32 = 59.0;
 pub const OSD_SIZE: (f32, f32) = (600.0, shell::OSD_HEIGHT);
 
 fn floating(pill: El) -> El {
-    row().w_full().h_full().justify_center().child(pill)
+    let page = row().w_full().h_full().justify_center();
+    page.child(shell::fading(pill))
 }
 
 pub fn osd_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     shell::focus_ring(cx);
-    let Some(o) = &p.session.osd else { return el() };
+    let Some(o) = p.session.osd.as_ref().filter(|_| p.shown) else {
+        return el();
+    };
     let mut pill = shell::osd("osd", &o.label);
     if !o.icon.is_empty() {
         pill = pill.child(symbolic(&o.icon, 32.0, shell::tint(1.0)));
     }
-    if !o.label.is_empty() {
+    if let Some(level) = o.level {
+        pill = pill.child(shell::osd_level(level));
+    } else if !o.label.is_empty() {
         pill = pill.child(shell::line(o.label.clone(), shell::bold()).a11y_hidden());
     }
     floating(pill)
@@ -126,7 +133,7 @@ pub fn osd_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
 
 pub fn workspace_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     shell::focus_ring(cx);
-    let Some((index, count)) = p.session.workspace_popup else {
+    let Some((index, count)) = p.session.workspace_popup.filter(|_| p.shown) else {
         return el();
     };
     floating(shell::workspace_switcher(

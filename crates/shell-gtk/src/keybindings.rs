@@ -5,8 +5,7 @@
 //! come from GSettings when GNOME's schema is installed, else GNOME 51's
 //! defaults; the compositor grabs them like any accelerator.
 
-use gtk4::gio;
-use gtk4::prelude::*;
+use gio::prelude::*;
 
 use tuna_shell_control::{
     SwitcherKey, SwitcherKeyKind, KEYSYM_ABOVE_TAB, MODE_LOCK_SCREEN, MODE_NORMAL, MODE_OVERVIEW,

@@ -10,14 +10,24 @@ use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 use tuna_shell_control::gsettings::{self, settings};
+use tuna_shell_control::{CloseDialogResponse, WindowAction};
 use tuna_shell_host::apps::{self, AppEntry};
-use tuna_shell_host::control::{ControlClient, ControlError, Handled};
+use tuna_shell_host::control::{
+    CloseDialogRequest, ControlClient, ControlError, Handled, WindowMenuRequest,
+};
 use tuna_shell_host::intake::NotificationBus;
 use tuna_shell_host::notification_policy::GioPolicyStore;
 use tuna_shell_host::notifications::{Notification, NotificationCenter, Urgency};
 
 use crate::clock::{self, ClockSettings};
-use crate::session::{App, Battery, Cmd, Notice, Osd, Session, Toggles, Window, match_app};
+use crate::commands;
+use crate::power::{self, EndSession, Wanted};
+use crate::services::Services;
+use crate::session::{
+    App, Battery, Cmd, Dialog, Level, Notice, Osd, PowerAction, RunCommand, Session, Toggles,
+    Window, WindowMenu, WindowRow, match_app,
+};
+use crate::shortcuts::{self, Does, Shortcuts};
 
 /// `MessageTray.NOTIFICATION_TIMEOUT` and `osdWindow.HIDE_TIMEOUT` of GNOME
 /// Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
@@ -90,6 +100,17 @@ struct Core {
     osd_timer: Option<glib::SourceId>,
     workspace_timer: Option<glib::SourceId>,
     banner_timer: Option<glib::SourceId>,
+    services: Option<Rc<Services>>,
+    session_bus: Option<gio::DBusConnection>,
+    end_session: Option<Rc<EndSession>>,
+    /// The end-session dialog, and the seconds left of all it had.
+    ending: Option<(Wanted, u32)>,
+    /// The seconds left to keep a change of the displays.
+    displays: Option<u32>,
+    display_timer: Option<glib::SourceId>,
+    /// Windows that don't answer, the last one on top.
+    stuck: Vec<CloseDialogRequest>,
+    keys: Shortcuts,
 }
 
 type Shared = Rc<RefCell<Core>>;
@@ -137,7 +158,25 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         osd_timer: None,
         workspace_timer: None,
         banner_timer: None,
+        services: None,
+        session_bus: None,
+        end_session: None,
+        ending: None,
+        displays: None,
+        display_timer: None,
+        stuck: Vec::new(),
+        keys: Shortcuts::default(),
     }));
+    let services = {
+        let core = core.clone();
+        let shell = core.borrow().shell.clone();
+        Services::start(settings("org.gnome.desktop.sound"), shell, move || {
+            // Some of these come from inside `execute`.
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        })
+    };
+    core.borrow_mut().services = Some(services);
 
     watch_settings(&core);
     watch_input_settings(&core);
@@ -145,6 +184,8 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
     watch_control(&core);
     watch_apps(&core);
     watch_battery(&core);
+    watch_shortcuts(&core);
+    join_session_bus(&core);
     tick_clock(&core);
     refresh(&core);
 
@@ -171,7 +212,7 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
     glib::MainLoop::new(Some(&context), false).run();
 }
 
-fn has(s: &gio::Settings, key: &str) -> bool {
+pub fn has(s: &gio::Settings, key: &str) -> bool {
     s.settings_schema()
         .is_some_and(|schema| schema.has_key(key))
 }
@@ -212,6 +253,14 @@ fn refresh(core: &Shared) {
         night_light: boolean(&c.color, "night-light-enabled"),
         do_not_disturb: boolean(&c.notifications, "show-banners").map(|show| !show),
     };
+    if let Some(services) = &c.services {
+        c.session.quick = services.quick();
+        c.session.status = services.status();
+        c.session.volume = services.volume();
+        c.session.outputs = services.outputs();
+        c.session.microphone = services.microphone();
+        c.session.brightness = services.brightness();
+    }
     {
         let center = c.center.lock().unwrap_or_else(|e| e.into_inner());
         let banner = center
@@ -236,6 +285,7 @@ fn refresh(core: &Shared) {
         }
         c.session.banner = banner;
     }
+    show_dialogs(c);
     (c.sink)(Arc::new(c.session.clone()));
 }
 
@@ -429,23 +479,39 @@ fn handle(core: &Shared, message: Handled) {
         Handled::Overview { open: false } => set_app_grid(&mut core.borrow_mut(), false),
         Handled::ShowOsd { icon, label, .. } => {
             let c = &mut *core.borrow_mut();
-            c.session.osd = Some(Osd { icon, label });
+            c.session.osd = Some(Osd {
+                icon,
+                label,
+                level: None,
+            });
             rearm(core, &mut c.osd_timer, OSD_TIMEOUT, |c| {
                 c.osd_timer = None;
                 c.session.osd = None;
             });
         }
         Handled::WorkspacePopup { index, count } => {
-            let c = &mut *core.borrow_mut();
-            c.session.workspace_popup = Some((index, count));
-            rearm(core, &mut c.workspace_timer, WORKSPACE_TIMEOUT, |c| {
-                c.workspace_timer = None;
-                c.session.workspace_popup = None;
-            });
+            show_workspace(core, &mut core.borrow_mut(), index, count);
         }
-        // The compositor asks and waits a few seconds, then reverts by itself.
-        Handled::ConfirmDisplayChange(_) => {
-            eprintln!("runa-tuna: no dialog to confirm a display change yet (docs/spec/runa)");
+        Handled::ConfirmDisplayChange(seconds) => confirm_displays(core, seconds),
+        Handled::ShowCloseDialog(request) => {
+            let c = &mut *core.borrow_mut();
+            // It comes again when the window moves.
+            match c.stuck.iter_mut().find(|r| r.window == request.window) {
+                Some(shown) => *shown = request,
+                None => c.stuck.push(request),
+            }
+        }
+        Handled::HideCloseDialog(window) => {
+            core.borrow_mut().stuck.retain(|r| r.window != window);
+        }
+        Handled::WindowMenu(request) => {
+            core.borrow_mut().session.window_menu = Some(window_menu(&request));
+        }
+        Handled::Accelerator { action, .. } => {
+            let does = core.borrow().keys.get(action).cloned();
+            if let Some(does) = does {
+                press(core, does);
+            }
         }
         _ => {}
     }
@@ -492,7 +558,10 @@ fn execute(core: &Shared, cmd: Cmd) {
             c.session.searching = active;
             control.set_overview_search(active).map(drop)
         }
-        (Cmd::CloseWindow(id), Some(control)) => control.close_window(id).map(drop),
+        (Cmd::CloseWindow(id), Some(control)) => {
+            c.session.window_menu = None;
+            control.close_window(id).map(drop)
+        }
         (Cmd::OpenApp(id), _) => {
             open_app(c, &id, true);
             Ok(())
@@ -519,6 +588,74 @@ fn execute(core: &Shared, cmd: Cmd) {
                 .iter()
                 .for_each(|s| report(s.set_boolean("show-banners", !on)));
             Ok(())
+        }
+        (Cmd::QuickOpened, _) => {
+            c.services.iter().for_each(|s| s.read_backlight());
+            Ok(())
+        }
+        (Cmd::Ask(ask), _) => {
+            c.services.iter().for_each(|s| s.ask(ask.clone()));
+            Ok(())
+        }
+        (Cmd::Lock, Some(control)) => control.lock().map(drop),
+        (Cmd::Power(action), _) => {
+            if let Some(bus) = c.session_bus.clone() {
+                glib::spawn_future_local(async move { power::ask(&bus, action).await });
+            }
+            Ok(())
+        }
+        (Cmd::EndSession(answer), _) => {
+            if c.ending.take().is_some() {
+                c.end_session.iter().for_each(|e| e.answer(answer));
+            }
+            Ok(())
+        }
+        (Cmd::KeepDisplays(keep), Some(control)) => {
+            c.displays = None;
+            if let Some(timer) = c.display_timer.take() {
+                timer.remove();
+            }
+            control.complete_display_change(keep).map(drop)
+        }
+        (Cmd::ForceQuit(window, quit), Some(control)) => {
+            c.stuck.retain(|r| r.window != window);
+            let answer = match quit {
+                true => CloseDialogResponse::ForceClose,
+                false => CloseDialogResponse::Wait,
+            };
+            control.respond_close_dialog(window, answer).map(drop)
+        }
+        (Cmd::CloseRun, _) => {
+            c.session.run = None;
+            Ok(())
+        }
+        (Cmd::Run(line, terminal), _) => {
+            c.session.run = match commands::run(&line, terminal) {
+                Ok(()) => None,
+                Err(error) => Some(RunCommand {
+                    error: Some(error),
+                    history: commands::history(),
+                }),
+            };
+            Ok(())
+        }
+        (Cmd::CloseWindowMenu(chosen), Some(control)) => {
+            c.session.window_menu = None;
+            match chosen {
+                Some((window, action)) => control.window_action(window, action).map(drop),
+                None => Ok(()),
+            }
+        }
+        (Cmd::Screenshot(window), Some(control)) => {
+            c.session.window_menu = None;
+            let focused = match window {
+                Some(window) => control.activate_window(window).map(drop),
+                None => Ok(()),
+            };
+            if let Some(bus) = c.session_bus.clone() {
+                glib::spawn_future_local(take_screenshot(bus, window.is_some()));
+            }
+            focused
         }
         (Cmd::Invoke(id, action), _) => {
             if let Err(e) = c.bus.invoke_action(id as u32, &action) {
@@ -552,6 +689,394 @@ fn execute(core: &Shared, cmd: Cmd) {
         && !would_block(&e)
     {
         eprintln!("runa-tuna: command failed: {e}");
+    }
+}
+
+/// Writes the dialogs there are now into the session.
+fn show_dialogs(c: &mut Core) {
+    let ending = c.ending.as_ref().map(|(wanted, left)| {
+        let action = wanted.action;
+        let (title, button) = match action {
+            PowerAction::Restart => ("Restart", "Restart"),
+            PowerAction::PowerOff => ("Power Off", "Power Off"),
+            _ => ("Log Out", "Log Out"),
+        };
+        Dialog {
+            title: title.into(),
+            body: power::countdown(action, wanted.seconds, *left),
+            busy: wanted.busy.clone(),
+            buttons: vec![
+                ("Cancel", Cmd::EndSession(None)),
+                (button, Cmd::EndSession(Some(action))),
+            ],
+            default: 0,
+            cancel: Cmd::EndSession(None),
+        }
+    });
+    let displays = c.displays.map(|left| {
+        let unit = if left == 1 { "second" } else { "seconds" };
+        Dialog {
+            title: "Keep these display settings?".into(),
+            body: format!("Settings changes will revert in {left} {unit}"),
+            busy: Vec::new(),
+            buttons: vec![
+                ("Revert Settings", Cmd::KeepDisplays(false)),
+                ("Keep Changes", Cmd::KeepDisplays(true)),
+            ],
+            default: 1,
+            cancel: Cmd::KeepDisplays(false),
+        }
+    });
+    // The screen may be unusable until the displays are back.
+    c.session.dialog = displays.or(ending);
+    c.session.stuck = c.stuck.last().map(|r| {
+        let name = r.app_id.as_deref().map(|id| {
+            let ids: Vec<&str> = c.session.apps.iter().map(|a| a.id.as_str()).collect();
+            let app = match_app(id, &ids).and_then(|id| c.session.app(id));
+            app.map_or(id, |a| &a.name)
+        });
+        let (x, y, w, h) = (r.x, r.y, r.width, r.height);
+        let dialog = Dialog {
+            title: format!("“{}” Is Not Responding", name.unwrap_or("Unknown")),
+            body: "You may choose to wait a short while for it to continue or force the app to \
+                   quit entirely"
+                .into(),
+            busy: Vec::new(),
+            buttons: vec![
+                ("Force Quit", Cmd::ForceQuit(r.window, true)),
+                ("Wait", Cmd::ForceQuit(r.window, false)),
+            ],
+            default: 0,
+            cancel: Cmd::ForceQuit(r.window, false),
+        };
+        (dialog, [x, y, w, h].map(|n| n as f32))
+    });
+}
+
+/// Asks whether to keep a change of the displays. The compositor puts them back by itself when
+/// there is no answer in time.
+fn confirm_displays(core: &Shared, seconds: u32) {
+    let c = &mut *core.borrow_mut();
+    if let Some(timer) = c.display_timer.take() {
+        timer.remove();
+    }
+    c.displays = (seconds > 0).then_some(seconds);
+    if seconds == 0 {
+        return;
+    }
+    let core = core.clone();
+    let tick = move || {
+        {
+            let c = &mut *core.borrow_mut();
+            c.displays = c
+                .displays
+                .and_then(|left| left.checked_sub(1))
+                .filter(|n| *n > 0);
+            if c.displays.is_none() {
+                c.display_timer = None;
+            }
+        }
+        refresh(&core);
+        match core.borrow().displays {
+            Some(_) => glib::ControlFlow::Continue,
+            None => glib::ControlFlow::Break,
+        }
+    };
+    c.display_timer = Some(glib::timeout_add_local(Duration::from_secs(1), tick));
+}
+
+/// GNOME's rows for this window.
+fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
+    let row = |label, cmd| WindowRow {
+        label,
+        enabled: true,
+        checked: false,
+        cmd,
+    };
+    let does = |label, action| row(label, Cmd::CloseWindowMenu(Some((r.window, action))));
+    let size = if r.maximized { "Restore" } else { "Maximize" };
+    let mut rows = vec![
+        row("Take Screenshot", Cmd::Screenshot(Some(r.window))),
+        does("Hide", WindowAction::Minimize),
+        does(size, WindowAction::ToggleMaximize),
+        does("Move", WindowAction::Move),
+        does("Resize", WindowAction::Resize),
+        WindowRow {
+            enabled: !r.maximized,
+            checked: r.above,
+            ..does("Always on Top", WindowAction::ToggleAbove)
+        },
+        WindowRow {
+            checked: r.sticky,
+            ..does("Always on Visible Workspace", WindowAction::ToggleSticky)
+        },
+    ];
+    if let Some(floated) = r.mosaic_floated {
+        rows.push(WindowRow {
+            enabled: r.mosaic_can_toggle,
+            checked: floated,
+            ..does("Float Above Mosaic", WindowAction::ToggleMosaicFloat)
+        });
+    }
+    // A window on every workspace has nowhere to go.
+    if r.workspace_left && !r.sticky {
+        let left = WindowAction::MoveToWorkspaceLeft;
+        rows.push(does("Move to Workspace Left", left));
+    }
+    if r.workspace_right && !r.sticky {
+        let right = WindowAction::MoveToWorkspaceRight;
+        rows.push(does("Move to Workspace Right", right));
+    }
+    let close = row("Close", Cmd::CloseWindow(r.window));
+    let mut rows: Vec<_> = rows.into_iter().map(Some).collect();
+    rows.extend([None, Some(close)]);
+    WindowMenu {
+        at: (r.x as f32, r.y as f32),
+        rows,
+    }
+}
+
+/// Carries out one of the shell's keys.
+fn press(core: &Shared, does: Does) {
+    if let Err(e) = try_press(core, does)
+        && !would_block(&e)
+    {
+        eprintln!("runa-tuna: a shortcut failed: {e}");
+    }
+}
+
+fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
+    // `execute` borrows the core itself.
+    let cmd = {
+        let c = &*core.borrow();
+        let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
+        match &does {
+            Does::Send(cmd) => Some(cmd.clone()),
+            Does::AppGrid => Some(Cmd::AppGrid(!(c.session.overview && c.session.app_grid))),
+            Does::CloseWindow => focused.map(Cmd::CloseWindow),
+            Does::ScreenshotWindow => focused.map(|id| Cmd::Screenshot(Some(id))),
+            Does::App(n, new) => {
+                let dash = c.session.dash();
+                let item = n.checked_sub(1).and_then(|i| dash.get(i));
+                item.map(|item| match new {
+                    true => Cmd::LaunchApp(item.app.clone()),
+                    false => Cmd::OpenApp(item.app.clone()),
+                })
+            }
+            _ => None,
+        }
+    };
+    if let Some(cmd) = cmd {
+        execute(core, cmd);
+        return Ok(());
+    }
+    let c = &mut *core.borrow_mut();
+    match does {
+        Does::Run if commands::allowed() => {
+            c.session.run = Some(RunCommand {
+                error: None,
+                history: commands::history(),
+            });
+        }
+        Does::Menu(menu) => {
+            let count = c.session.open_menu.0.wrapping_add(1);
+            c.session.open_menu = (count, Some(menu));
+        }
+        Does::Volume(change) => {
+            if let Some(level) = c.services.as_ref().and_then(|s| s.volume_key(change)) {
+                show_level(core, c, "Volume", level);
+            }
+        }
+        Does::Brightness(by) => {
+            if let Some(level) = c.services.as_ref().and_then(|s| s.brightness_key(by)) {
+                show_level(core, c, "Brightness", level);
+            }
+        }
+        Does::MuteMicrophone => {
+            c.services.iter().for_each(|s| s.toggle_microphone());
+        }
+        Does::Accessibility(key) => shortcuts::flip(key),
+        does => {
+            let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
+            let Some(control) = c.control.as_mut() else {
+                return Ok(());
+            };
+            let mut show = None;
+            match does {
+                // This one works without a window.
+                Does::Window(what @ WindowAction::ToggleShowDesktop) => {
+                    control.window_action(focused.unwrap_or(0), what)?;
+                }
+                Does::Window(what) => {
+                    if let Some(window) = focused {
+                        control.window_action(window, what)?;
+                    }
+                }
+                Does::Workspace(target) => show = shortcuts::go(control, target, false)?,
+                Does::MoveToWorkspace(target) => show = shortcuts::go(control, target, true)?,
+                Does::RotateMonitor => {
+                    control.rotate_monitor()?;
+                }
+                Does::PowerOffMonitors => {
+                    control.power_off_monitors()?;
+                }
+                _ => {}
+            }
+            if let Some((index, count)) = show.filter(|_| !c.session.overview) {
+                show_workspace(core, c, index, count);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Shows where the workspace just switched to is, for a moment.
+fn show_workspace(core: &Shared, c: &mut Core, index: u32, count: u32) {
+    c.session.workspace_popup = Some((index, count));
+    rearm(core, &mut c.workspace_timer, WORKSPACE_TIMEOUT, |c| {
+        c.workspace_timer = None;
+        c.session.workspace_popup = None;
+    });
+}
+
+/// Shows a slider's new value over everything for a moment.
+fn show_level(core: &Shared, c: &mut Core, label: &str, level: Level) {
+    c.session.osd = Some(Osd {
+        icon: level.icon,
+        label: label.into(),
+        level: Some((level.percent / level.limit) as f32),
+    });
+    rearm(core, &mut c.osd_timer, OSD_TIMEOUT, |c| {
+        c.osd_timer = None;
+        c.session.osd = None;
+    });
+}
+
+/// Asks the compositor for the shell's keys, again whenever they change.
+fn watch_shortcuts(core: &Shared) {
+    let send = {
+        let core = core.clone();
+        move || {
+            let c = &mut *core.borrow_mut();
+            let Some(control) = c.control.as_mut() else {
+                return;
+            };
+            match Shortcuts::grab(control) {
+                Ok(keys) => c.keys = keys,
+                Err(e) => eprintln!("runa-tuna: no keyboard shortcuts: {e}"),
+            }
+        }
+    };
+    send();
+    for s in shortcuts::schemas() {
+        let send = send.clone();
+        s.connect_changed(None, move |_, _| {
+            let send = send.clone();
+            glib::idle_add_local_once(send);
+        });
+        // For its signal, as long as the shell runs.
+        std::mem::forget(s);
+    }
+}
+
+/// Takes the shell's place on the session bus, for the session manager and for the services
+/// that only answer the shell.
+fn join_session_bus(core: &Shared) {
+    let core = core.clone();
+    glib::spawn_future_local(async move {
+        let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
+            eprintln!("runa-tuna: no session bus; the power menu stays empty");
+            return;
+        };
+        if let Some(name) = bus.unique_name()
+            && let Some(control) = core.borrow_mut().control.as_mut()
+        {
+            let _ = control.declare_bus_name(name.to_string());
+        }
+        let served = {
+            let core = core.clone();
+            EndSession::serve(&bus, move |wanted| end_session(&core, wanted))
+        };
+        match served {
+            Ok(served) => core.borrow_mut().end_session = Some(served),
+            Err(e) => eprintln!("runa-tuna: the end-session dialog: {e}"),
+        }
+        gio::bus_own_name_on_connection(
+            &bus,
+            "org.gnome.Shell",
+            gio::BusNameOwnerFlags::NONE,
+            |_, _| {},
+            |_, name| eprintln!("runa-tuna: another shell has {name}"),
+        );
+        let offered = power::offered(&bus).await;
+        core.borrow_mut().session.power = offered;
+        core.borrow_mut().session_bus = Some(bus);
+        refresh(&core);
+    });
+}
+
+/// Shows the session manager's dialog and counts down, or takes it away.
+fn end_session(core: &Shared, wanted: Option<Wanted>) {
+    let c = &mut *core.borrow_mut();
+    let Some(served) = c.end_session.clone() else {
+        return;
+    };
+    served.stop();
+    c.ending = wanted.map(|w| {
+        let seconds = w.seconds;
+        (w, seconds)
+    });
+    if c.ending.is_some() {
+        let (core, own) = (core.clone(), Rc::downgrade(&served));
+        served.count_down(move || {
+            let done = {
+                let c = &mut *core.borrow_mut();
+                match &mut c.ending {
+                    Some((_, left)) if *left > 1 => {
+                        *left -= 1;
+                        None
+                    }
+                    _ => c.ending.take().map(|(w, _)| w.action),
+                }
+            };
+            let going = done.is_none() && core.borrow().ending.is_some();
+            if !going && let Some(served) = own.upgrade() {
+                served.forget();
+                if done.is_some() {
+                    served.answer(done);
+                }
+            }
+            refresh(&core);
+            going
+        });
+    }
+    let core = core.clone();
+    glib::idle_add_local_once(move || refresh(&core));
+}
+
+/// Has the compositor save a picture in the user's folder for screenshots.
+async fn take_screenshot(bus: gio::DBusConnection, window: bool) {
+    // The menu that asked goes away first.
+    glib::timeout_future(Duration::from_millis(400)).await;
+    let (method, args) = match window {
+        true => ("ScreenshotWindow", (true, false, true, "").to_variant()),
+        false => ("Screenshot", (false, true, "").to_variant()),
+    };
+    let name = "org.gnome.Shell.Screenshot";
+    let path = "/org/gnome/Shell/Screenshot";
+    let flags = gio::DBusCallFlags::NONE;
+    let reply = bus.call_future(
+        Some(name),
+        path,
+        name,
+        method,
+        Some(&args),
+        None,
+        flags,
+        10_000,
+    );
+    if let Err(e) = reply.await {
+        eprintln!("runa-tuna: {method}: {e}");
     }
 }
 

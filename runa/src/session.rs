@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use rune::Pixels;
-use tuna_shell_control::PreviewInfo;
+use tuna_shell_control::{PreviewInfo, WindowAction};
+
+use crate::services::Ask;
 
 /// An installed application.
 #[derive(Clone)]
@@ -45,13 +47,71 @@ pub struct Notice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Osd {
     pub icon: String,
+    /// Read out and not drawn when there is a level.
     pub label: String,
+    /// From 0 to 1, as a bar.
+    pub level: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Battery {
     pub percent: u8,
     pub icon: String,
+}
+
+/// A slider of quick settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Level {
+    pub icon: String,
+    /// Zero while muted.
+    pub percent: f64,
+    /// 100, or more when the user allows amplification.
+    pub limit: f64,
+    pub muted: bool,
+}
+
+/// A toggle of quick settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quick {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub subtitle: Option<String>,
+    pub icon: String,
+    pub on: bool,
+    /// What a click asks for.
+    pub cmd: Cmd,
+    pub menu: Option<QuickMenu>,
+}
+
+/// What opens under a toggle.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QuickMenu {
+    pub icon: String,
+    pub title: String,
+    pub rows: Vec<QuickRow>,
+    /// Said when there are no rows.
+    pub empty: &'static str,
+    /// The last row: its name and the panel of Settings it opens.
+    pub settings: Option<(&'static str, &'static str)>,
+    /// Asked for when it opens.
+    pub opening: Option<Cmd>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QuickRow {
+    /// Nothing is drawn when it is empty.
+    pub icon: String,
+    /// The icon gets a padlock.
+    pub locked: bool,
+    pub label: String,
+    /// What screen readers say, when that is more than the label.
+    pub described: Option<String>,
+    /// What pressing it does, at its end.
+    pub hint: Option<&'static str>,
+    pub checked: bool,
+    /// A line goes above it.
+    pub apart: bool,
+    pub cmd: Option<Cmd>,
 }
 
 /// The quick settings that are on or off. `None`: the desktop can't do it.
@@ -94,6 +154,25 @@ pub struct Session {
     /// The colour of what is on, as `#rrggbb`.
     pub accent: &'static str,
     pub battery: Option<Battery>,
+    /// The toggles for networks and other services this computer has.
+    pub quick: Vec<Quick>,
+    /// The top bar's icons for them.
+    pub status: Vec<String>,
+    pub volume: Option<Level>,
+    /// Where sound can go, when there is a choice.
+    pub outputs: Option<QuickMenu>,
+    pub microphone: Option<Level>,
+    pub brightness: Option<Level>,
+    /// What the power menu offers.
+    pub power: Vec<PowerAction>,
+    /// The dialog over everything.
+    pub dialog: Option<Dialog>,
+    /// The dialog over a window that doesn't answer, and where that is.
+    pub stuck: Option<(Dialog, [f32; 4])>,
+    pub run: Option<RunCommand>,
+    pub window_menu: Option<WindowMenu>,
+    /// Counts up each time a key asks for a menu.
+    pub open_menu: (u32, Option<OpenMenu>),
 }
 
 /// One item of the dash.
@@ -200,6 +279,67 @@ pub fn match_app<'a>(app_id: &str, entries: &[&'a str]) -> Option<&'a str> {
         })
 }
 
+/// The ways to end or pause the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerAction {
+    Suspend,
+    Restart,
+    PowerOff,
+    LogOut,
+}
+
+/// An app that would rather not be closed now, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BusyApp {
+    pub app: String,
+    pub reason: String,
+}
+
+/// A question with buttons.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dialog {
+    pub title: String,
+    pub body: String,
+    pub busy: Vec<BusyApp>,
+    pub buttons: Vec<(&'static str, Cmd)>,
+    /// The button that Enter presses.
+    pub default: usize,
+    /// What Escape does.
+    pub cancel: Cmd,
+}
+
+/// The menu of a window's title bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowMenu {
+    pub at: (f32, f32),
+    /// `None` is a line.
+    pub rows: Vec<Option<WindowRow>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowRow {
+    pub label: &'static str,
+    pub enabled: bool,
+    pub checked: bool,
+    pub cmd: Cmd,
+}
+
+/// The Run a Command dialog.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunCommand {
+    /// Why the last one didn't start.
+    pub error: Option<String>,
+    /// What was run before, the newest last.
+    pub history: Vec<String>,
+}
+
+/// A menu to open from the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenMenu {
+    Date,
+    System,
+}
+
 /// What a surface asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
@@ -219,6 +359,24 @@ pub enum Cmd {
     Invoke(u64, String),
     Dismiss(u64),
     ClearNotices,
+    /// Quick settings have been opened.
+    QuickOpened,
+    /// Something for a system service.
+    Ask(Ask),
+    Lock,
+    Power(PowerAction),
+    /// The answer to the end-session dialog. `None` is Cancel.
+    EndSession(Option<PowerAction>),
+    KeepDisplays(bool),
+    /// Force a window that doesn't answer to quit, or wait for it.
+    ForceQuit(u64, bool),
+    CloseRun,
+    /// Runs a command line, in a terminal or not.
+    Run(String, bool),
+    /// Closes the window menu, after something for its window.
+    CloseWindowMenu(Option<(u64, WindowAction)>),
+    /// Takes a picture of the screen, or of one window.
+    Screenshot(Option<u64>),
 }
 
 /// Where surfaces send commands.

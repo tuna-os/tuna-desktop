@@ -156,6 +156,23 @@ class Capture:
         time.sleep(1)
         self.key("super+Page_Up")
         time.sleep(1.5)
+        self.key("alt+space")
+        self.shot("20-window-menu", 0.8)
+        self.key("Escape")
+        time.sleep(0.5)
+        self.key("alt+F2")
+        self.shot("21-run", 0.8)
+        self.key("Escape")
+        time.sleep(0.5)
+        # 0 asks first, and Escape is the answer below.
+        subprocess.Popen(
+            ["gdbus", "call", "--session", "--dest", "org.gnome.SessionManager",
+             "--object-path", "/org/gnome/SessionManager", "--method",
+             "org.gnome.SessionManager.Logout", "0"],
+            env=self.session.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.shot("22-log-out", 1)
+        self.key("Escape")
+        time.sleep(0.5)
         self.run("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
                  "--object-path", "/org/freedesktop/Notifications", "--method",
                  "org.freedesktop.Notifications.Notify", "--", "System", "0", "cog-wheel-symbolic",

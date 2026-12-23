@@ -39,7 +39,8 @@ check "quick settings are listed when open" shows 'frame "Quick Settings"'
 agent click "Dark Style" >/dev/null
 check "a switch can be pressed" scheme prefer-dark
 check "it says that it is on" shows 'toggle button "Dark Style"'
-agent key Tab >/dev/null; agent key space >/dev/null
+# Past Take Screenshot, Lock Screen and Power Off Menu.
+for _ in 1 2 3 4; do agent key Tab >/dev/null; done; agent key space >/dev/null
 check "Tab and Space press it too" scheme default
 agent key Escape >/dev/null
 check "Escape closes the menu" hides 'frame "Quick Settings"'
@@ -48,6 +49,17 @@ agent click 640,16 >/dev/null
 check "the calendar is listed when open" shows 'button "Next month"'
 agent key Escape >/dev/null
 check "Escape closes the calendar" hides 'button "Next month"'
+
+agent key super+s >/dev/null
+check "a shortcut opens quick settings" shows 'frame "Quick Settings"'
+agent click "Power Off Menu" >/dev/null; agent click "Log Out…" >/dev/null
+check "logging out asks first" shows 'button "Log Out"'
+agent key Return >/dev/null
+check "Enter presses Cancel" hides 'button "Log Out"'
+agent key alt+F2 >/dev/null
+check "a command can be typed" shows 'text box "Run a Command"'
+agent key Escape >/dev/null
+check "Escape closes that" hides 'text box "Run a Command"'
 
 agent click button:Activities >/dev/null
 check "the overview has a search field" shows 'text box "Search"'

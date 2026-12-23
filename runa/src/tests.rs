@@ -5,10 +5,15 @@ use std::sync::Arc;
 use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
 
+use crate::dialogs::{self, Run};
 use crate::overview::{self, Dash, Grid, Search};
 use crate::panel::{self, MenuState, Panel};
 use crate::popups::{self, Popup};
-use crate::session::{App, Cmd, Cmds, Notice, Session, Toggles, Window};
+use crate::services::Ask;
+use crate::session::{
+    App, BusyApp, Cmd, Cmds, Dialog, Level, Notice, PowerAction, Quick, QuickMenu, QuickRow,
+    RunCommand, Session, Toggles, Window, WindowMenu, WindowRow,
+};
 
 type Sent = async_channel::Receiver<Cmd>;
 
@@ -126,14 +131,52 @@ fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surface<M
         session,
         cmds,
         month: 0,
+        unfolded: None,
         sender: None,
     };
     Surface::new(make, view, (766.0, 489.0), s)
 }
 
+/// The parts of quick settings that need services.
+fn with_services() -> Session {
+    let row = |label: &str, checked| QuickRow {
+        label: label.into(),
+        checked,
+        cmd: Some(Cmd::Ask(Ask::WifiScan)),
+        ..Default::default()
+    };
+    Session {
+        quick: vec![Quick {
+            key: "wifi",
+            title: "Wi-Fi",
+            subtitle: Some("Home".into()),
+            icon: "network-wireless-signal-good-symbolic".into(),
+            on: true,
+            cmd: Cmd::Ask(Ask::Wifi(false)),
+            menu: Some(QuickMenu {
+                title: "Wi-Fi".into(),
+                rows: vec![row("Home", true), row("Cafe", false)],
+                ..Default::default()
+            }),
+        }],
+        volume: Some(Level {
+            icon: "audio-volume-medium-symbolic".into(),
+            percent: 40.0,
+            limit: 100.0,
+            muted: false,
+        }),
+        power: vec![PowerAction::Suspend, PowerAction::LogOut],
+        ..session()
+    }
+}
+
 fn popup(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Surface<Popup> {
     Surface::new(
-        |session, cmds| Popup { session, cmds },
+        |session, cmds| Popup {
+            session,
+            cmds,
+            shown: true,
+        },
         view,
         (600.0, 260.0),
         s,
@@ -156,7 +199,7 @@ fn search() -> Surface<Search> {
 fn the_panel_opens_the_overview() {
     let make = |session, cmds| {
         let mut panel = Panel::new(cmds);
-        panel.set(session);
+        panel.session = session;
         panel
     };
     let mut panel = Surface::new(make, panel::view, (1280.0, 32.0), session());
@@ -178,6 +221,7 @@ fn quick_settings_send_the_opposite() {
     let mut menu = menu(panel::system_menu, s);
     assert_eq!(menu.click("dark"), [Cmd::Dark(true)]);
     assert_eq!(menu.click("dnd"), [Cmd::DoNotDisturb(false)]);
+    assert_eq!(menu.click("screenshot"), [Cmd::Screenshot(None)]);
     assert!(
         menu.runtime.find("night-light").is_none(),
         "it isn't supported here"
@@ -317,11 +361,158 @@ fn a_hovered_preview_can_be_closed() {
         hovered: Some(2),
         ..session()
     };
-    let make = |session, cmds| Popup { session, cmds };
+    let make = |session, cmds| Popup {
+        session,
+        cmds,
+        shown: true,
+    };
     let mut chrome = Surface::new(make, overview::previews, (1280.0, 800.0), s);
     // The middle of the button is the corner of the window.
     assert_eq!(chrome.runtime.find("close-2"), Some((800.0, 100.0)));
     assert!(chrome.runtime.find("close-1").is_none());
     assert!(chrome.read().contains("Two"));
     assert_eq!(chrome.click("close-2"), [Cmd::CloseWindow(2)]);
+}
+
+#[test]
+fn toggles_with_a_menu_switch_and_list() {
+    let mut menu = menu(panel::system_menu, with_services());
+    assert_eq!(menu.click("wifi"), [Cmd::Ask(Ask::Wifi(false))]);
+    assert!(!menu.read().contains("Cafe"), "the menu is closed");
+    menu.runtime.state.unfolded = Some("wifi".into());
+    menu.runtime.update(|_, _| ());
+    menu.settle();
+    assert!(menu.read().contains("Cafe"));
+}
+
+#[test]
+fn the_volume_can_be_changed_and_muted() {
+    let mut menu = menu(panel::system_menu, with_services());
+    assert_eq!(menu.click("volume-mute"), [Cmd::Ask(Ask::Mute(true))]);
+    let read = menu.read();
+    assert!(read.contains("Volume") && read.contains("slider"), "{read}");
+}
+
+#[test]
+fn the_power_menu_offers_what_the_session_can_do() {
+    let mut menu = menu(panel::system_menu, with_services());
+    menu.runtime.state.unfolded = Some(panel::POWER_MENU.into());
+    menu.runtime.update(|_, _| ());
+    menu.settle();
+    let read = menu.read();
+    assert!(
+        read.contains("Suspend") && read.contains("Log Out…"),
+        "{read}"
+    );
+    assert!(!read.contains("Restart"), "it isn't offered");
+}
+
+fn log_out() -> Dialog {
+    Dialog {
+        title: "Log Out".into(),
+        body: "You will be logged out automatically in 60 seconds".into(),
+        busy: vec![BusyApp {
+            app: "editor".into(),
+            reason: "Unsaved changes".into(),
+        }],
+        buttons: vec![
+            ("Cancel", Cmd::EndSession(None)),
+            ("Log Out", Cmd::EndSession(Some(PowerAction::LogOut))),
+        ],
+        default: 0,
+        cancel: Cmd::EndSession(None),
+    }
+}
+
+fn over_the_screen(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Surface<Popup> {
+    let make = |session, cmds| Popup {
+        session,
+        cmds,
+        shown: true,
+    };
+    Surface::new(make, view, (1280.0, 800.0), s)
+}
+
+#[test]
+fn dialogs_say_what_they_ask_and_answer_once() {
+    let shown = || Session {
+        dialog: Some(log_out()),
+        ..session()
+    };
+    let mut dialog = over_the_screen(dialogs::dialog, shown());
+    let read = dialog.read();
+    for part in ["Log Out", "in 60 seconds", "Text Editor", "Unsaved changes"] {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    let yes = Cmd::EndSession(Some(PowerAction::LogOut));
+    assert_eq!(dialog.click("answer-1"), [yes]);
+
+    let mut dialog = over_the_screen(dialogs::dialog, shown());
+    assert_eq!(dialog.press(Key::Escape), [Cmd::EndSession(None)]);
+}
+
+#[test]
+fn enter_presses_the_default_button() {
+    let s = Session {
+        dialog: Some(log_out()),
+        ..session()
+    };
+    let mut dialog = over_the_screen(dialogs::dialog, s);
+    let button = dialogs::default_button(&log_out());
+    dialog
+        .runtime
+        .update(move |_, tx| tx.focus_when_shown(button, true));
+    dialog.settle();
+    assert_eq!(dialog.press(Key::Enter), [Cmd::EndSession(None)]);
+}
+
+#[test]
+fn a_command_runs_and_its_error_shows() {
+    let s = Session {
+        run: Some(RunCommand {
+            error: Some("Command not found".into()),
+            history: vec!["ls".into()],
+        }),
+        ..session()
+    };
+    let make = |session, cmds| {
+        let mut run = Run::new(cmds);
+        run.session = session;
+        run.shown = true;
+        run
+    };
+    let mut run = Surface::new(make, dialogs::run, (1280.0, 800.0), s);
+    run.runtime.update(Run::open);
+    run.settle();
+    assert!(run.read().contains("Command not found"));
+    run.press(Key::Text("top".into()));
+    assert_eq!(run.press(Key::Enter), [Cmd::Run("top".into(), false)]);
+    run.press(Key::Up);
+    assert_eq!(run.press(Key::Enter), [Cmd::Run("ls".into(), false)]);
+    assert_eq!(run.press(Key::Escape), [Cmd::CloseRun]);
+}
+
+#[test]
+fn the_window_menu_leaves_out_what_a_window_cannot_do() {
+    let row = |label, enabled| WindowRow {
+        label,
+        enabled,
+        checked: false,
+        cmd: Cmd::CloseWindow(1),
+    };
+    let s = Session {
+        window_menu: Some(WindowMenu {
+            at: (100.0, 100.0),
+            rows: vec![
+                Some(row("Always on Top", false)),
+                None,
+                Some(row("Close", true)),
+            ],
+        }),
+        ..session()
+    };
+    let mut menu = over_the_screen(dialogs::window_menu, s);
+    assert_eq!(menu.click("row-0"), []);
+    assert_eq!(menu.click("row-2"), [Cmd::CloseWindow(1)]);
+    assert_eq!(menu.press(Key::Escape), [Cmd::CloseWindowMenu(None)]);
 }

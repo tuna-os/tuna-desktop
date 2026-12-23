@@ -1,0 +1,310 @@
+//! Dialogs over the session or a window, Run a Command, and the window menu.
+
+use std::sync::Arc;
+
+use adw::icon::symbolic;
+use adw::shell;
+use rune::*;
+
+use crate::popups::Popup;
+use crate::session::{Cmd, Cmds, Dialog, Session, WindowMenu};
+
+/// The width GNOME gives dialogs, without their padding.
+const WIDTH: f32 = 352.0;
+/// The same of the dialog over a window.
+const STUCK_WIDTH: f32 = 411.0;
+
+fn card(s: &Session, dialog: &Dialog, width: f32) -> El {
+    let mut card = shell::modal_card(&dialog.title, width)
+        .description(dialog.body.clone())
+        .child(shell::modal_title(&dialog.title))
+        .child(shell::modal_text(&dialog.body, shell::body()));
+    if !dialog.busy.is_empty() {
+        let title = "Some applications are busy or have unsaved work";
+        card = card.child(shell::modal_text(title, shell::bold()));
+        let rows = dialog.busy.iter().map(|busy| {
+            let app = s.app(&busy.app);
+            let name = app.map_or(busy.app.clone(), |a| a.name.clone());
+            let icon = match s.icon(app) {
+                Some(icon) => el().size(48.0, 48.0).pixels(icon),
+                None => symbolic("application-x-executable-symbolic", 48.0, shell::tint(1.0)),
+            };
+            let words = col()
+                .grow(1.0)
+                .min_w(0.0)
+                .justify_center()
+                .child(shell::line(name, shell::bold()))
+                .child(shell::line(busy.reason.clone(), shell::small(400.0)));
+            row().w_full().gap(12.0).child(icon).child(words)
+        });
+        let list = col().w_full().mt(12.0).gap(6.0).children(rows);
+        card = card.child(list.max_h(200.0).scroll(ScrollSpec::default()));
+    }
+    let buttons = dialog.buttons.iter().enumerate().map(|(i, (label, cmd))| {
+        let cmd = cmd.clone();
+        shell::modal_button(&format!("answer-{i}"), label)
+            .focus_ring_always()
+            .on_press(move |p: &mut Popup| p.cmds.send(cmd.clone()))
+    });
+    let cancel = dialog.cancel.clone();
+    card.child(shell::modal_buttons(buttons))
+        .modal(false, move |p: &mut Popup| p.cmds.send(cancel.clone()))
+}
+
+/// The key of the button Enter presses.
+pub fn default_button(dialog: &Dialog) -> String {
+    format!("answer-{}", dialog.default)
+}
+
+fn over(size: (f32, f32), shade: El, card: El) -> El {
+    let page = col()
+        .size(size.0, size.1)
+        .items_center()
+        .justify_center()
+        .child(shade)
+        .child(card);
+    shell::fading(page.key("page")).hit()
+}
+
+pub fn dialog(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    shell::focus_ring(cx);
+    let Some(dialog) = p.session.dialog.as_ref().filter(|_| p.shown) else {
+        return el();
+    };
+    let (w, h) = p.session.screen;
+    over(
+        (w, h),
+        shell::modal_shade(w, h),
+        card(&p.session, dialog, WIDTH),
+    )
+}
+
+pub fn stuck(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    shell::focus_ring(cx);
+    let Some((dialog, [.., w, h])) = p.session.stuck.as_ref().filter(|_| p.shown) else {
+        return el();
+    };
+    let shade = el()
+        .absolute(0.0, 0.0)
+        .size(*w, *h)
+        .fill(Color::srgb(0).alpha(0.3));
+    over((*w, *h), shade, card(&p.session, dialog, STUCK_WIDTH))
+}
+
+/// The Run a Command dialog.
+pub struct Run {
+    pub session: Arc<Session>,
+    pub cmds: Cmds,
+    pub shown: bool,
+    pub edit: TextEdit,
+    /// Which of the earlier commands is in the field, and what was in it before.
+    past: Option<(usize, String)>,
+}
+
+impl Run {
+    pub fn new(cmds: Cmds) -> Self {
+        Self {
+            session: Arc::default(),
+            cmds,
+            shown: false,
+            edit: TextEdit::default(),
+            past: None,
+        }
+    }
+
+    pub fn open(&mut self, tx: &mut Tx) {
+        self.edit = TextEdit::default();
+        self.past = None;
+        tx.focus_when_shown("command", false);
+    }
+
+    fn run(&mut self, terminal: bool) {
+        self.cmds.send(match self.edit.text.trim() {
+            "" => Cmd::CloseRun,
+            line => Cmd::Run(line.to_owned(), terminal),
+        });
+    }
+
+    /// Goes through the earlier commands and back to what was typed.
+    fn step(&mut self, back: bool) {
+        let history = match &self.session.run {
+            Some(run) => &run.history,
+            None => return,
+        };
+        let (at, typed) = match self.past.take() {
+            Some(past) => past,
+            None => (history.len(), self.edit.text.clone()),
+        };
+        let at = match back {
+            true => at.saturating_sub(1),
+            false => (at + 1).min(history.len()),
+        };
+        let text = history.get(at).unwrap_or(&typed).clone();
+        self.past = (at < history.len()).then_some((at, typed));
+        // A new edit would lose the caret.
+        let end = text.len();
+        self.edit.replace_text(text);
+        self.edit.set_caret(end);
+    }
+}
+
+fn run_key(r: &mut Run, key: &KeyEvent, _: &mut Tx) -> bool {
+    match key.key {
+        Key::Escape => r.cmds.send(Cmd::CloseRun),
+        Key::Up => r.step(true),
+        Key::Down => r.step(false),
+        Key::Enter if key.mods.ctrl => r.run(true),
+        _ => return false,
+    }
+    true
+}
+
+pub fn run(r: &Run, cx: &mut Cx<Run>) -> El {
+    shell::focus_ring(cx);
+    let Some(run) = r.session.run.as_ref().filter(|_| r.shown) else {
+        return el();
+    };
+    let field = text_input(&r.edit, shell::body())
+        .key("command")
+        .label("Run a Command")
+        .single_line()
+        .grow(1.0)
+        .color(shell::tint(0.98))
+        .on_edit(|r: &mut Run| &mut r.edit)
+        .on_submit(|r: &mut Run, _| r.run(false))
+        .on_key_preview(run_key);
+    let hint = run.error.as_deref().unwrap_or("Press ESC to close");
+    let hint = text(hint.to_owned())
+        .font(shell::small(400.0))
+        .color(Color::srgb(0xc4c4c7))
+        .align(Align::Center)
+        .w_full()
+        .wrap()
+        .mt(12.0)
+        .role("status");
+    let card = shell::modal_card("Run a Command", WIDTH)
+        .pb(6.0)
+        .child(shell::modal_title("Run a Command"))
+        .child(shell::modal_entry().mt(11.0).child(field))
+        .child(hint);
+    let (w, h) = r.session.screen;
+    over((w, h), shell::modal_shade(w, h), card)
+}
+
+/// Wide enough for the longest of GNOME's rows.
+const MENU_WIDTH: f32 = 261.0;
+/// The border and padding of the menu.
+const MENU_AROUND: f32 = 7.0;
+
+fn menu_height(menu: &WindowMenu) -> f32 {
+    let height = |row: &Option<_>| match row {
+        Some(_) => shell::WINDOW_MENU_ROW,
+        None => shell::WINDOW_MENU_LINE,
+    };
+    menu.rows.iter().map(height).sum::<f32>() + 2.0 * MENU_AROUND
+}
+
+/// Where the menu goes to be all on the screen, a little below the pointer if it can.
+fn menu_at(menu: &WindowMenu, screen: (f32, f32)) -> (f32, f32) {
+    let fit = |at: f32, size: f32, screen: f32| at.min(screen - size).max(0.0);
+    let (x, y) = menu.at;
+    (
+        fit(x, MENU_WIDTH, screen.0),
+        fit(y + MENU_AROUND, menu_height(menu), screen.1),
+    )
+}
+
+pub fn window_menu(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    shell::focus_ring(cx);
+    let Some(menu) = p.session.window_menu.as_ref().filter(|_| p.shown) else {
+        return el();
+    };
+    let rows = menu.rows.iter().enumerate().map(|(i, row)| match row {
+        None => shell::window_menu_line(),
+        Some(row) => {
+            let cmd = row.cmd.clone();
+            shell::window_menu_row(&format!("row-{i}"), row.label, row.enabled, row.checked)
+                .on_press(move |p: &mut Popup| p.cmds.send(cmd.clone()))
+        }
+    });
+    let (x, y) = menu_at(menu, p.session.screen);
+    let card = shell::window_menu("Window Menu")
+        .absolute(x, y)
+        .w(MENU_WIDTH)
+        .children(rows);
+    let close = |p: &mut Popup| p.cmds.send(Cmd::CloseWindowMenu(None));
+    let (w, h) = p.session.screen;
+    el().size(w, h)
+        .child(shell::unfolding(card).modal(true, close))
+}
+
+/// Up and down go through the menu's rows.
+pub fn menu_key(p: &mut Popup, key: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(menu) = &p.session.window_menu else {
+        return false;
+    };
+    let rows: Vec<usize> = (0..menu.rows.len())
+        .filter(|i| menu.rows[*i].as_ref().is_some_and(|r| r.enabled))
+        .collect();
+    let at = tx
+        .focused()
+        .and_then(|k| k.rsplit("row-").next()?.parse().ok())
+        .and_then(|i: usize| rows.iter().position(|r| *r == i));
+    let next = match (&key.key, at) {
+        (Key::Down, Some(at)) => (at + 1) % rows.len(),
+        (Key::Up, Some(at)) => (at + rows.len() - 1) % rows.len(),
+        (Key::Down, None) => 0,
+        (Key::Up, None) => rows.len() - 1,
+        _ => return false,
+    };
+    tx.focus(format!("row-{}", rows[next]), true);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::WindowRow;
+
+    #[test]
+    fn window_menu_stays_on_the_screen() {
+        let row = WindowRow {
+            label: "Hide",
+            enabled: true,
+            checked: false,
+            cmd: Cmd::CloseWindowMenu(None),
+        };
+        let menu = |at| WindowMenu {
+            at,
+            rows: vec![Some(row.clone()), None],
+        };
+        assert_eq!(menu_height(&menu((0.0, 0.0))), 37.0 + 19.0 + 14.0);
+        let at = |at| menu_at(&menu(at), (1280.0, 800.0));
+        assert_eq!(at((100.0, 50.0)), (100.0, 57.0));
+        assert_eq!(at((1270.0, 790.0)), (1019.0, 730.0));
+        assert_eq!(at((-5.0, -5.0)), (0.0, 2.0));
+    }
+
+    #[test]
+    fn run_goes_back_to_what_was_typed() {
+        let (send, _keep) = async_channel::unbounded();
+        let mut run = Run::new(Cmds(send));
+        run.session = Arc::new(Session {
+            run: Some(crate::session::RunCommand {
+                error: None,
+                history: vec!["old".into(), "new".into()],
+            }),
+            ..Default::default()
+        });
+        run.edit = TextEdit::new("typed");
+        let mut text = |back| {
+            run.step(back);
+            run.edit.text.clone()
+        };
+        assert_eq!([true, true, true].map(&mut text), ["new", "old", "old"]);
+        assert_eq!(
+            [false, false, false].map(&mut text),
+            ["new", "typed", "typed"]
+        );
+    }
+}

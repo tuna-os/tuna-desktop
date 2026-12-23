@@ -899,12 +899,16 @@ dependencies = [
  "glib",
  "glib-unix",
  "jiff",
+ "libc",
  "rune",
  "rune-adwaita",
  "serde_json",
+ "tempfile",
  "tuna-background",
+ "tuna-backlight",
  "tuna-shell-control",
  "tuna-shell-host",
+ "xkbcommon",
 ]
 
 [[package]]
@@ -969,7 +973,6 @@ dependencies = [
 [[package]]
 name = "rune-adwaita"
 version = "0.1.0"
-source = "git+https://github.com/hanthor/rune-adwaita?rev=cf1ff1c08465810617639475af1248a3894eb89d#cf1ff1c08465810617639475af1248a3894eb89d"
 dependencies = [
  "roxmltree",
  "rune",
@@ -1940,6 +1943,14 @@ name = "tuna-background"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "tuna-backlight"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tuna-output",
 ]
 
 [[package]]

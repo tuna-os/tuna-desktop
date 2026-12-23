@@ -1,17 +1,20 @@
 //! The layer-shell surfaces: which there are, and when each is on screen.
 
 use std::cell::Cell;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use adw::shell::PANEL_HEIGHT as PANEL;
+use adw::shell::{self, PANEL_HEIGHT as PANEL};
 use rune::*;
 use tuna_shell_control::app_grid::grid_top;
 use tuna_shell_control::{
-    APP_GRID_NAMESPACE, DASH_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, OSD_NAMESPACE,
-    OVERVIEW_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SWITCHER_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    APP_GRID_NAMESPACE, CLOSE_DIALOG_NAMESPACE, DASH_NAMESPACE, END_SESSION_NAMESPACE,
+    GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, OSD_NAMESPACE, OVERVIEW_NAMESPACE,
+    PREVIEW_CHROME_NAMESPACE, SWITCHER_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
 use crate::core;
+use crate::dialogs::{self, Run};
 use crate::overview::{self, Dash, Grid, Search};
 use crate::panel::{self, Panel};
 use crate::popups::{self, Popup};
@@ -49,6 +52,90 @@ struct Shown<T: 'static> {
     on: Cell<bool>,
 }
 
+/// A surface whose content comes and goes with a motion.
+struct Moving<T: 'static> {
+    handle: OverlayHandle<T>,
+    /// How long going away takes.
+    time: Duration,
+    on: Cell<bool>,
+    /// Hides the surface once its content is gone.
+    leaving: Arc<Mutex<Option<glib::SourceId>>>,
+}
+
+/// What a [`Moving`] surface draws from.
+trait Content: 'static {
+    fn shown(&mut self) -> &mut bool;
+}
+
+impl Content for Popup {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
+impl Content for Run {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
+impl<T: Content> Moving<T> {
+    fn new(handle: OverlayHandle<T>, seconds: f32) -> Self {
+        Self {
+            handle,
+            time: Duration::from_secs_f32(seconds),
+            on: Cell::new(false),
+            leaving: Arc::default(),
+        }
+    }
+
+    /// True when it has just been shown. On the thread of the main loop only.
+    fn set(&self, on: bool) -> bool {
+        if self.on.replace(on) == on {
+            return false;
+        }
+        if on {
+            self.stay();
+            self.handle.show();
+            // The first frame has nothing in it: what is in that doesn't move.
+            self.handle.after_presented(|content, _, tx| {
+                *content.shown() = true;
+                tx.animated();
+            });
+            return true;
+        }
+        self.handle.release_keys();
+        self.handle.update(|content, tx| {
+            *content.shown() = false;
+            tx.animated();
+        });
+        let (handle, leaving) = (self.handle.clone(), self.leaving.clone());
+        let hide = move || {
+            *leaving.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            handle.hide();
+        };
+        let timer = glib::timeout_add_local_once(self.time, hide);
+        *self.leaving.lock().unwrap_or_else(PoisonError::into_inner) = Some(timer);
+        false
+    }
+
+    /// Forgets that it was to be hidden.
+    fn stay(&self) {
+        let mut leaving = self.leaving.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(leaving) = leaving.take() {
+            leaving.remove();
+        }
+    }
+
+    /// Takes it off the screen at once.
+    fn drop_now(&self) {
+        self.stay();
+        self.on.set(false);
+        self.handle.update(|content, _| *content.shown() = false);
+        self.handle.hide();
+    }
+}
+
 impl<T: 'static> Shown<T> {
     fn new(handle: OverlayHandle<T>) -> Self {
         Self {
@@ -74,7 +161,8 @@ impl<T: 'static> Shown<T> {
 pub fn run() {
     let (send, commands) = async_channel::unbounded();
     let cmds = Cmds(send);
-    let spec = AppSpec::new("Runa Tuna", (320.0, 200.0), || (), |(), _| el());
+    let mut spec = AppSpec::new("Runa Tuna", (320.0, 200.0), || (), |(), _| el());
+    spec.families = adw::FONTS;
     let mut app = App::new(spec).windowless();
 
     let bar = app.overlay(
@@ -100,7 +188,7 @@ pub fn run() {
     });
     bar.show();
 
-    let keys = OverlayOptions {
+    let keys = || OverlayOptions {
         keys: KeyPolicy::Exclusive,
         ..regions()
     };
@@ -112,7 +200,7 @@ pub fn run() {
                 ScreenEdge::Top,
                 overview::search,
             )
-            .options(keys),
+            .options(keys()),
             Search::new(cmds.clone()),
         ),
     );
@@ -151,6 +239,7 @@ pub fn run() {
     let popup = || Popup {
         session: Arc::default(),
         cmds: cmds.clone(),
+        shown: false,
     };
     // Everywhere, as the previews are given in the screen's coordinates.
     let previews = Shown::new(
@@ -180,7 +269,7 @@ pub fn run() {
             popup(),
         ),
     );
-    let banner = Shown::new(
+    let banner = Moving::new(
         app.overlay(
             layer(
                 GTK_BANNERS_NAMESPACE,
@@ -191,6 +280,7 @@ pub fn run() {
             .options(regions()),
             popup(),
         ),
+        shell::DROP,
     );
     let floating = |name, view| {
         layer(name, popups::OSD_SIZE, ScreenEdge::Bottom, view)
@@ -199,16 +289,72 @@ pub fn run() {
             .wayland_layer(WaylandLayer::Overlay)
             .exclusive_zone(ExclusiveZone::Ignore)
     };
-    let osd = Shown::new(app.overlay(floating(OSD_NAMESPACE, popups::osd_view), popup()));
-    let workspace = Shown::new(app.overlay(
-        floating(WORKSPACE_POPUP_NAMESPACE, popups::workspace_view),
-        popup(),
-    ));
+    let osd = Moving::new(
+        app.overlay(floating(OSD_NAMESPACE, popups::osd_view), popup()),
+        shell::FADE,
+    );
+    let workspace = Moving::new(
+        app.overlay(
+            floating(WORKSPACE_POPUP_NAMESPACE, popups::workspace_view),
+            popup(),
+        ),
+        shell::FADE,
+    );
+    let over = |name, view| {
+        layer(name, (1280.0, 800.0), ScreenEdge::Top, view)
+            .wayland_layer(WaylandLayer::Overlay)
+            .exclusive_zone(ExclusiveZone::Ignore)
+            .options(keys())
+    };
+    let dialog = Moving::new(
+        app.overlay(over(END_SESSION_NAMESPACE, dialogs::dialog), popup()),
+        shell::FADE,
+    );
+    let window_menu = Moving::new(
+        app.overlay(
+            over(WINDOW_MENU_NAMESPACE, dialogs::window_menu).on_key(dialogs::menu_key),
+            popup(),
+        ),
+        shell::UNFOLD,
+    );
+    // Over a window, which keeps the keyboard until the dialog is clicked.
+    let stuck = Moving::new(
+        app.overlay(
+            layer(
+                CLOSE_DIALOG_NAMESPACE,
+                (600.0, 400.0),
+                ScreenEdge::Top,
+                dialogs::stuck,
+            )
+            .exclusive_zone(ExclusiveZone::Ignore)
+            .options(OverlayOptions {
+                keys: KeyPolicy::OnDemand,
+                ..Default::default()
+            }),
+            popup(),
+        ),
+        shell::FADE,
+    );
+    let run = Moving::new(
+        app.overlay(
+            layer(
+                "tuna-run-dialog",
+                (1280.0, 800.0),
+                ScreenEdge::Top,
+                dialogs::run,
+            )
+            .wayland_layer(WaylandLayer::Overlay)
+            .exclusive_zone(ExclusiveZone::Ignore)
+            .options(keys()),
+            Run::new(cmds.clone()),
+        ),
+        shell::FADE,
+    );
 
     // Runs on the session thread, after every change.
     let show = move |s: Arc<Session>| {
         let next = s.clone();
-        bar.update(move |p: &mut Panel, _| p.set(next));
+        bar.update(move |p: &mut Panel, tx| p.set(next, tx));
 
         // The compositor draws the lock screen; nothing of ours may cover it.
         let open = s.overview && !s.locked;
@@ -243,8 +389,14 @@ pub fn run() {
         previews.set(open && !s.searching && !s.previews.is_empty());
 
         let on = !s.locked;
+        if on && s.switcher.is_some() {
+            let next = s.clone();
+            switcher
+                .handle
+                .update(move |v: &mut Popup, _| v.session = next);
+        }
+        switcher.set(on && s.switcher.is_some());
         for (popup, on) in [
-            (&switcher, on && s.switcher.is_some()),
             (&banner, on && s.banner.is_some()),
             (&osd, s.osd.is_some()),
             (&workspace, on && s.workspace_popup.is_some()),
@@ -257,6 +409,61 @@ pub fn run() {
                     .update(move |v: &mut Popup, _| v.session = next);
             }
             popup.set(on);
+        }
+        for (surface, on) in [
+            (&dialog, on && s.dialog.is_some()),
+            (&window_menu, on && s.window_menu.is_some()),
+            (&stuck, on && s.stuck.is_some()),
+        ] {
+            if on {
+                let next = s.clone();
+                surface
+                    .handle
+                    .update(move |v: &mut Popup, _| v.session = next);
+            }
+            if s.locked {
+                surface.drop_now();
+            }
+        }
+        dialog.handle.resize(s.screen);
+        window_menu.handle.resize(s.screen);
+        if dialog.set(on && s.dialog.is_some())
+            && let Some(shown) = &s.dialog
+        {
+            let button = dialogs::default_button(shown);
+            dialog.handle.request_keys();
+            dialog
+                .handle
+                .update(move |_: &mut Popup, tx| tx.focus_when_shown(button, true));
+        }
+        if window_menu.set(on && s.window_menu.is_some()) {
+            window_menu.handle.request_keys();
+            window_menu
+                .handle
+                .update(|_: &mut Popup, tx| tx.focus_when_shown("row-0", true));
+        }
+        if let Some((_, [x, y, width, height])) = s.stuck {
+            stuck.handle.resize((width, height));
+            let at = OverlayPlacement::Rect {
+                x,
+                y,
+                width,
+                height,
+            };
+            stuck.handle.set_placement(Some(at));
+        }
+        stuck.set(on && s.stuck.is_some());
+        if on && s.run.is_some() {
+            let next = s.clone();
+            run.handle.update(move |v: &mut Run, _| v.session = next);
+        }
+        if s.locked {
+            run.drop_now();
+        }
+        run.handle.resize(s.screen);
+        if run.set(on && s.run.is_some()) {
+            run.handle.request_keys();
+            run.handle.update(Run::open);
         }
         if s.switcher.is_some() {
             let [x, y, width, height] = popups::switcher_rect(&s);
