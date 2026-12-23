@@ -7,7 +7,11 @@
 # rectangle, read from each side's state JSON. When the two rectangles
 # differ it says so and compares the crop at both. The table and the
 # rectangles go to stdout, OUT_DIR/comparison.txt and, in GitHub Actions,
-# the step summary. It measures and reports; it judges no threshold.
+# the step summary. In GitHub Actions stdout also gets three notices, so a
+# run can be read without its artifact: the comparison, GNOME's dialog actors
+# (GNOME_DIR/24-close-dialog.json) and Tuna Desktop's dialog layer and hung
+# window. A dialog detail that cannot be read is reported as not available and
+# fails nothing. It measures and reports; it judges no threshold.
 set -euo pipefail
 [ $# -eq 3 ] || { sed -n '4p' "$0" >&2; exit 2; }
 HERE="$(cd -- "$(dirname -- "$0")" && pwd)"
@@ -41,3 +45,41 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
         echo '```'
     } >>"$GITHUB_STEP_SUMMARY"
 fi
+[ "${GITHUB_ACTIONS:-}" = true ] || exit 0
+
+NOTICE_LIMIT=4000
+# notice TITLE MESSAGE: one GitHub notice, under NOTICE_LIMIT characters.
+notice() {
+    local message="$2" line
+    # A workflow command reads % as an escape and ends at a line break.
+    message="${message//'%'/%25}"
+    message="${message//$'\r'/%0D}"
+    message="${message//$'\n'/%0A}"
+    line="::notice title=P-WM-11 $1::$message"
+    if [ "${#line}" -ge "$NOTICE_LIMIT" ]; then
+        line="::notice title=P-WM-11 $1::not available: ${#line} characters, over the notice limit; see the artifact"
+    fi
+    printf '%s\n' "$line"
+}
+# detail TITLE FILE FILTER: what FILTER picks from FILE, as compact JSON.
+detail() {
+    local json
+    json="$(jq -ce "$3" "$2" 2>/dev/null)" || json="not available: no dialog could be read from ${2##*/}"
+    notice "$1" "$json"
+}
+notice "close dialog comparison" "$(cat "$out/comparison.txt")"
+# The dump is a flat list of the whole stage: keep the dialog, and the title,
+# description and buttons whose centre is inside it.
+# shellcheck disable=SC2016 # $d is jq's
+detail "GNOME 51 dialog" "$gnome/$state.json" '
+    def has_class($c): (.class // "") | split(" ") | index($c) != null;
+    first(.[] | select(has_class("close-dialog"))) as $d
+    | [$d] + [.[] | select(has_class("message-dialog-title") or has_class("message-dialog-description")
+            or .text == "Force Quit" or .text == "Wait")
+        | select((.rect[0] + .rect[2] / 2 - $d.rect[0]) as $x | (.rect[1] + .rect[3] / 2 - $d.rect[1]) as $y
+            | $x >= 0 and $y >= 0 and $x <= $d.rect[2] and $y <= $d.rect[3])]
+    | map({class, type, rect, text, font, fg, bg})'
+detail "Tuna Desktop dialog" "$tuna/$state.json" '
+    {window: (.windows[] | select(.app_id == "tuna-test-hung") | .rect),
+     layers: [.layers[] | select(.namespace == "tuna-close-dialog")]}
+    | select(.layers != [])'
