@@ -8,7 +8,8 @@ Every change under test is a real key event to a Settings widget found by
 its accessible name, or to the shell's own volume slider. PipeWire's own
 tools only read the result back, and remove the selected output for the
 unavailable-device case. The alert chooser's sound theme and `theme-name` are
-only ever read here: Settings writes them. The bell is rung by a GTK client.
+only ever read here: Settings writes them. Alert sounds are asked for as
+applications do: a GTK client's bell and a notification with a sound name.
 """
 import functools
 import hashlib
@@ -51,6 +52,9 @@ APP_LEVEL = 40
 SHELL_STEPS = 10
 # Where the shell slider goes after zero: clear of the first sink's level.
 SHELL_RAISED = 50
+# The Volume Levels row of every event sound, and the level it is moved to.
+SYSTEM_SOUNDS = 'System Sounds'
+ALERT_LEVEL = 75
 # The alert chooser's options, as its radio buttons are named, and the file
 # in ALERTS_DIR that Settings links for each.
 ALERTS = {'None': None, 'Click': 'click', 'String': 'string', 'Swing': 'swing', 'Hum': 'hum'}
@@ -59,7 +63,7 @@ CUSTOM_THEME = '__custom'
 # What Settings itself sets when the chooser first opens, and the choice.
 FIRST_ALERT, CHOSEN_ALERT = 'Click', 'Hum'
 SOUNDS = OUT / 'data/sounds'
-# Written by the canberra-gtk-play stand-in of sound-run.sh.
+# Written by the canberra-gtk-play wrapper of sound-run.sh.
 CALLS = OUT / 'canberra-calls'
 # A Wayland client without a window: the display's beep is xdg-system-bell.
 BELL_CLIENT = """
@@ -411,31 +415,31 @@ class Settings:
             key('Right' if value < target else 'Left')
         raise RuntimeError(f'{self.case}: arrow keys never moved Balance to {target}')
 
-    def open_levels(self):
-        """Open the Volume Levels page, which lists every playing application."""
+    def open_levels(self, rows=(SYSTEM_SOUNDS, *APPS.values())):
+        """Open the Volume Levels page: System Sounds and every playing application."""
         self.focus('button', 'Volume Levels')
         key('Return')
-        for name in APPS:
-            wait_for(lambda name=name: self.app_level(name) is not None,
-                     f'{self.case}: Volume Levels has no slider for {APPS[name]}')
+        for row in rows:
+            wait_for(lambda row=row: self.level(row) is not None,
+                     f'{self.case}: Volume Levels has no slider for {row}')
 
-    def app_level(self, name):
-        """One application's slider, in percent of its full level."""
+    def level(self, row):
+        """One row's slider, in percent of its full level."""
         _, records = self.tree()
-        index = app_slider(records, 'slider', APPS[name])
+        index = row_slider(records, 'slider', row)
         return None if index is None else records[index]['value'] / PULSE_NORM * 100
 
-    def move_app(self, name, target):
-        """Arrow keys on one application's focused slider, 1% at a time."""
-        self.focus('slider', APPS[name], app_slider)
+    def move_level(self, row, target):
+        """Arrow keys on one row's focused slider, 1% at a time."""
+        self.focus('slider', row, row_slider)
         for _ in range(60):
-            level = self.app_level(name)
+            level = self.level(row)
             if level is None:
-                raise RuntimeError(f'{self.case}: the slider of {APPS[name]} is missing')
+                raise RuntimeError(f'{self.case}: the slider of {row} is missing')
             if abs(level - target) < .6:
                 return
             key('Right' if level < target else 'Left')
-        raise RuntimeError(f'{self.case}: arrow keys never moved {APPS[name]} to {target}%')
+        raise RuntimeError(f'{self.case}: arrow keys never moved {row} to {target}%')
 
     def open_alerts(self):
         """Open the Alert Sound page, which lists every alert."""
@@ -473,7 +477,7 @@ class Settings:
                  f'{self.case}: Alert Sound does not show {name} selected')
 
 
-def app_slider(records, role, label):
+def row_slider(records, role, label):
     return sound.row_control(records, label, role)
 
 
@@ -553,7 +557,7 @@ def app_volume(baseline):
 
     with Settings('app-volume') as settings:
         settings.open_levels()
-        settings.move_app(FIRST_APP, APP_LEVEL)
+        settings.move_level(APPS[FIRST_APP], APP_LEVEL)
         reaches('app-volume', level(APP_LEVEL), 'the stream did not follow its slider')
         # Give a write to a wrong target time to arrive.
         time.sleep(1)
@@ -566,6 +570,100 @@ def app_volume(baseline):
         screenshot('app-volume')
         settings.guard()
     baseline['volumes'][FIRST_APP] = after['volumes'][FIRST_APP]
+
+
+def ring_bell():
+    subprocess.run([sys.executable, '-c', BELL_CLIENT], env={**os.environ, 'GTK_A11Y': 'none'},
+                   check=True, timeout=30)
+
+
+def notify():
+    identifier = BUS.call_sync(
+        'org.freedesktop.Notifications', '/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'Notify',
+        GLib.Variant('(susssasa{sv}i)', ('Tuna Sound Proof', 0, '', 'Tuna alert', '', [],
+                                         {'sound-name': GLib.Variant('s', 'message-new-instant')}, -1)),
+        None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    return lambda: BUS.call_sync(
+        'org.freedesktop.Notifications', '/org/freedesktop/Notifications', 'org.freedesktop.Notifications',
+        'CloseNotification', GLib.Variant('(u)', (identifier,)), None, Gio.DBusCallFlags.NONE, 5000, None)
+
+
+# Who plays which theme sound, and what makes it.
+PLAYERS = {'compositor': ('bell-window-system', ring_bell), 'shell': ('message-new-instant', notify)}
+
+
+def heard(case):
+    """The channel volumes at which the next alert of each player sounds."""
+    volumes = {}
+    for player, (event, ask) in PLAYERS.items():
+        path = OUT / f'{PHASE}-{case}-{player}-monitor.json'
+        with path.open('w') as log:
+            monitor = subprocess.Popen(['pw-dump', '--monitor', '--no-colors'], stdout=log)
+        try:
+            wait_for(lambda path=path: sound.monitor_updates(path.read_text()), f'{case}: pw-dump shows no graph')
+            finish = ask()
+            played = wait_for(lambda path=path, event=event: sound.played_alerts(
+                sound.monitor_updates(path.read_text()), event), f'{case}: the {player} played no {event}')
+            if finish is not None:
+                finish()
+        finally:
+            monitor.terminate()
+            monitor.wait(timeout=10)
+        if len(played) != 1:
+            raise RuntimeError(f'{case}: the {player} played {len(played)} alerts, not one')
+        volumes[player] = played[0]
+    save(f'{case}-alerts', volumes)
+    return volumes
+
+
+def alerts_at(case, percent):
+    """Both players' next alerts sound at `percent` on every channel."""
+    volumes = heard(case)
+    for player, channels in volumes.items():
+        if any(abs(volume ** (1 / 3) * 100 - percent) >= 1 for volume in channels):
+            raise RuntimeError(f"{case}: the {player}'s alert played at {channels}, not at {percent}%")
+
+
+def alert_volume(baseline):
+    """The System Sounds slider sets the level of the next alerts only."""
+    alerts_at('alert-volume-before', 100)
+    stored = sound.system_sounds(graph())
+    untouched('alert-volume-control', baseline, Settings.open_levels)
+    if sound.system_sounds(graph()) != stored:
+        raise RuntimeError('alert-volume-control: an untouched page stored a System Sounds level')
+    alerts_at('alert-volume-control', 100)
+
+    def follows(_):
+        entry = sound.system_sounds(graph()) or {}
+        return entry.get('volumes') and abs(sound.slider_percent(entry['volumes']) - ALERT_LEVEL) < 1
+
+    with Settings('alert-volume') as settings:
+        settings.open_levels()
+        settings.move_level(SYSTEM_SOUNDS, ALERT_LEVEL)
+        reaches('alert-volume', follows, 'the stored System Sounds level did not follow its slider')
+        # Give a write to a wrong target time to arrive.
+        time.sleep(1)
+        unchanged('alert-volume', baseline, reading())
+        playing('alert-volume')
+        screenshot('alert-volume')
+        settings.guard()
+    alerts_at('alert-volume', ALERT_LEVEL)
+    playing('alert-volume')
+    after = reading()
+    save('alert-volume-pipewire', after)
+    unchanged('alert-volume', baseline, after)
+
+
+def alert_volume_restored(restored):
+    """The level is still there, and the page shows it, after the restart."""
+    alerts_at('alert-volume-restored', ALERT_LEVEL)
+
+    def shows(settings):
+        settings.open_levels((SYSTEM_SOUNDS,))
+        wait_for(lambda: abs(settings.level(SYSTEM_SOUNDS) - ALERT_LEVEL) < 1,
+                 f'alert-volume-page: System Sounds does not show {ALERT_LEVEL}%')
+    untouched('alert-volume-page', restored, shows)
+    alerts_at('alert-volume-page', ALERT_LEVEL)
 
 
 def alert_state():
@@ -612,12 +710,10 @@ def bell(case, theme):
         calls = CALLS.read_text() if CALLS.exists() else ''
         return scene()['bell_rings'], sound.bell_themes(calls)
     rings, themes = seen()
-    subprocess.run([sys.executable, '-c', BELL_CLIENT], env={**os.environ, 'GTK_A11Y': 'none'},
-                   check=True, timeout=30)
+    ring_bell()
     try:
         wait_for(lambda: seen()[0] > rings and len(seen()[1]) > len(themes), f'{case}: the bell asked for no sound')
-        # A second ring or call would show by now, and the player is gone:
-        # the compositor drops a bell during a sound.
+        # A second ring or call would show by now.
         time.sleep(1)
     finally:
         after = seen()
@@ -670,6 +766,7 @@ def initial():
     shell_follows('baseline', FIRST_SINK)
     untouched('negative-control', baseline)
     app_volume(baseline)
+    alert_volume(baseline)
     alert = alert_chooser(baseline)
 
     with Settings('output') as settings:
@@ -773,6 +870,7 @@ def restarted():
         wait_for(lambda: abs((settings.balance() or 0) - BALANCE) < .02,
                  'persistence-panel: the Balance slider is not where it was left')
     untouched('persistence-panel', restored, shows)
+    alert_volume_restored(restored)
     untouched('persistence-alert', restored, lambda settings: settings.shows_alert(CHOSEN_ALERT))
     same_alert('persistence-alert', alert)
 

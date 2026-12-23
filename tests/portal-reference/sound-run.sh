@@ -26,7 +26,7 @@ export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=keyf
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
 chmod 700 "$XDG_RUNTIME_DIR"
 id > /out/session-identity.txt
-rpm -q gnome-control-center pipewire pipewire-pulseaudio pipewire-utils wireplumber gtk4 libadwaita at-spi2-core > /out/runtime-versions.txt
+rpm -q gnome-control-center pipewire pipewire-pulseaudio pipewire-utils wireplumber libcanberra-gtk3 libcanberra-backend-pulse gtk4 libadwaita at-spi2-core > /out/runtime-versions.txt
 [ "$(rpm -q --qf '%{VERSION}' gnome-control-center | cut -d. -f1)" = 51 ]
 rpm -V gnome-control-center > /out/settings-package-verify.txt
 cleanup() {
@@ -102,13 +102,14 @@ start_session() { # PHASE
     until_ok "$1: the compositor did not start" 30 session_ready
 }
 
-# The compositor's and shell's libcanberra player: a stand-in that logs one line
-# of tab-separated arguments per event sound and plays nothing.
+# The compositor's and shell's libcanberra player: a wrapper that logs one line
+# of tab-separated arguments per event sound, then becomes the real player.
 mkdir -p /out/bin
 cat > /out/bin/canberra-gtk-play <<'CANBERRA'
 #!/bin/sh
 IFS="$(printf '\t')"
 printf '%s\n' "$*" >> /out/canberra-calls
+exec /usr/bin/canberra-gtk-play "$@"
 CANBERRA
 chmod +x /out/bin/canberra-gtk-play
 
@@ -147,4 +148,5 @@ start_session restarted
 python3 /repo/scripts/lib/tuna-stock-sound-proof.py restarted > /out/journey-restarted.log 2>&1 || { cat /out/journey-restarted.log >&2; exit 1; }
 printf '%s\n' 'V-STOCK-SOUND-MIXER pass the unmodified GNOME 51 Settings Sound panel chooses the default output and input and sets the balance of null PipeWire devices, the shell slider follows, a playing application'\''s level on its Volume Levels page changes only that stream and neither a sink nor a second playing stream, an untouched panel changes nothing, the choices and channel volumes survive a restart of the desktop and audio daemons, and a vanished output falls back in both' \
     'V-STOCK-SOUND-BALANCE pass real arrow keys on the quick-settings volume slider scale both channels of a null output whose balance was set in stock Settings, so its loudest channel follows the slider and the balance stays, also after a move to zero and back, no other device or default changes, and the level and balance survive a restart of the desktop and audio daemons' \
-    'V-STOCK-SOUND-ALERT pass an alert chosen with real keys on the unmodified GNOME 51 Settings Alert Sound page makes Settings write its __custom sound theme for that alert, one bell from a Wayland client then makes the compositor ask its player (a logging stand-in) for that theme exactly once, reopening the page and leaving it alone changes neither the setting nor a theme file, no device, stream or default changes, and the choice survives a restart of the desktop, whose first bell asks for the same theme and whose Settings shows the alert selected' > /out/assertions.txt
+    'V-STOCK-SOUND-ALERT-VOLUME pass real arrow keys on the System Sounds slider of the unmodified GNOME 51 Settings Volume Levels page set the level of the next compositor bell and the next shell notification sound, no device and no playing application stream changes, an untouched page changes nothing, and the level survives a restart of the desktop and audio daemons' \
+    'V-STOCK-SOUND-ALERT pass an alert chosen with real keys on the unmodified GNOME 51 Settings Alert Sound page makes Settings write its __custom sound theme for that alert, one bell from a Wayland client then makes the compositor ask its player (the real one, behind a logging wrapper) for that theme exactly once, reopening the page and leaving it alone changes neither the setting nor a theme file, no device, stream or default changes, and the choice survives a restart of the desktop, whose first bell asks for the same theme and whose Settings shows the alert selected' > /out/assertions.txt
