@@ -110,6 +110,8 @@ layout and gesture snap points follow centering mode, and the default width (or,
 With sloppy or mouse focus, hovering focuses a window only if showing its column scrolls the view by at most the live `focus-follows-mouse-max-scroll` (0 by default).
 `edge` (PaperWM's edge focus mode) keeps the focused column at the nearer edge of the work area, also after a swipe.
 Super+Shift+C cycles the centering mode, applies it at once and writes it back, and a top-panel icon shows it in scroll mode (also asserted by scripts/tuna-scroll-proof).
+`selection-border-radius` stays one setting for the selection's four corners, where PaperWM sets the top and bottom apart:
+a decision, not an open gap ([ruling on #2027](https://github.com/tuna-os/tuna-desktop/issues/2027#issuecomment-7979102149)).
 The nested proof verifies a live layout change;
 the struts and the scroll limit are proven by compositor tests.
 `animation-time` and an off, easing or spring setting each for workspace switches, view movement, window movement, window resize, window open and window close are read live and proven by compositor tests;

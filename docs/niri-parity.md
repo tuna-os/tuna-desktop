@@ -57,8 +57,8 @@ each spanning one window's border. The ring and the selection go around
 the border. Floating windows, such as dialogs, and the overview get none.
 
 PaperWM sets its selection's top and bottom corner radii apart; here
-`selection-border-radius` is deliberately one setting for all four, as
-decided in [#2027](https://github.com/tuna-os/tuna-desktop/issues/2027).
+`selection-border-radius` is deliberately one setting for all four, by the
+[maintainer's ruling on #2027](https://github.com/tuna-os/tuna-desktop/issues/2027#issuecomment-7979102149).
 
 In the strip, by default (each key but Super+Return and the wheel is
 rebound in `org.tuna.shell.strip.keybindings`, see
