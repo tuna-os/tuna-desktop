@@ -34,7 +34,9 @@ POLICY_TIMEOUT = 15
 DEVICE_TIMEOUT = 20
 # How long the refused device must stay refused.
 HOLD = 3
+# Each of the recovery's attempts.
 RECOVER_TIMEOUT = 20
+RECOVER_ATTEMPTS = 2
 POLL = 0.3
 # generate-policy, two services, polkitd's reload and a plugin restart.
 START_TIMEOUT = 90
@@ -57,6 +59,7 @@ def sample(value, step, serial, elapsed):
             "parameter": value["parameter"], "allow_rule": any(ALLOW_RULE in rule for rule in value["rules"]),
             "locked": value["locked"] is True and value["screensaver_active"] is True,
             "unlocked": value["locked"] is False and value["screensaver_active"] is False,
+            "power_save_mode": value["power_save_mode"],
             "stick": sticks[0] if len(sticks) == 1 else None, "decision": decision}
 
 
@@ -142,7 +145,8 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
 
     `usb_bus` names the guest's USB bus from `info qtree` text.
     """
-    report = {"start": None, "samples": [], "stop": None, "error": None}
+    report = {"start": None, "samples": [], "stop": None, "error": None,
+              "recovery": {"note": None, "samples": []}}
     begun, plugged, nodes = time.monotonic(), [], []
 
     def guest(action, *arguments, timeout=30):
@@ -155,6 +159,39 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
         value = sample(guest("usbguard-observe"), step, serial, time.monotonic() - begun)
         report["samples"].append(value)
         return value
+
+    def save():
+        with open(os.path.join(evidence, "usb-protection.json"), "w") as stream:
+            json.dump(report, stream, indent=2)
+
+    def look(step):
+        """One recovery sample: is the session unlocked, and is it lit?"""
+        observed = agent.run("inventory")
+        if "state" not in observed:
+            raise RuntimeError(f"no session snapshot: {observed}")
+        state = observed["state"]
+        value = {"step": step, "elapsed": round(time.monotonic() - begun, 2), "locked": state.get("locked"),
+                 "power_save_mode": state.get("power_save_mode"), "rendered_frames": state.get("rendered_frames")}
+        report["recovery"]["samples"].append(value)
+        return value
+
+    def recover(value):
+        """Leave the session unlocked and lit, with a fresh idle timer: the
+        gate itself sends no input. `value` is the sample before any input."""
+        for attempt in range(1, RECOVER_ATTEMPTS + 1):
+            if value["locked"] is True:
+                password_unlock()
+            else:
+                qmp.keys("ctrl")
+            deadline = time.monotonic() + RECOVER_TIMEOUT
+            while True:
+                value = look(f"attempt-{attempt}")
+                if value["locked"] is False and value["power_save_mode"] == 0:
+                    return
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(POLL)
+        raise RuntimeError(f"the session did not come back unlocked and lit after {GATE}: {value}")
 
     def until(step, predicate, timeout, serial=None):
         deadline = time.monotonic() + timeout
@@ -243,31 +280,36 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
             report["stop"] = guest("usbguard-stop", timeout=START_TIMEOUT)
         except (OSError, RuntimeError, ValueError) as caught:
             report["stop"] = {"restored": False, "errors": [f"{type(caught).__name__}: {caught}"]}
-        with open(os.path.join(evidence, "usb-protection.json"), "w") as stream:
-            json.dump(report, stream, indent=2)
+        save()
+
+    # How the gate's steps left the session, before any input. It is not part
+    # of the verdict (waking on unlock is V-UNLOCK-WAKE's subject), but input
+    # must not hide a session left dark.
+    before = None
+    try:
+        before = look("before-input")
+        if before["locked"] is False and before["power_save_mode"] not in (0, None):
+            report["recovery"]["note"] = ("the session was unlocked but dark before recovery input "
+                                          f"(PowerSaveMode {before['power_save_mode']})")
+    except (OSError, RuntimeError, ValueError, KeyError) as caught:
+        report["recovery"]["note"] = ("the session's state before recovery input is unknown: "
+                                      f"{type(caught).__name__}: {caught}")[:300]
+    note = f"; note: {report['recovery']['note']}" if report["recovery"]["note"] else ""
     found = ([report["error"]] if report["error"] else []) + problems(report)
     if found:
-        record(GATE, False, "; ".join(found)[:900])
+        record(GATE, False, "; ".join(found)[:900 - len(note)] + note)
     else:
         record(GATE, True,
                f"{report['start']['version']}, absent from the shipped image and started for this gate: with "
                "usb-protection off a USB disk plugged in while locked is admitted; at level lockscreen the lock "
                "sets InsertedDevicePolicy to block and a disk plugged in stays unauthorized with no interface; "
                "the unlock restores apply-policy without admitting it, and plugging in again does "
-               "(lifecycle/usb-protection.json)")
+               "(lifecycle/usb-protection.json)" + note)
 
     # Whatever the verdict, the tour goes on from an unlocked, lit session.
-    def state():
-        return agent.run("inventory")["state"]
-    if state()["locked"] is True:
-        password_unlock()
-    deadline = time.monotonic() + RECOVER_TIMEOUT
-    while True:
-        current = state()
-        if current["locked"] is False and current["power_save_mode"] == 0:
-            break
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"the session did not come back unlocked and lit after {GATE}")
-        time.sleep(POLL)
+    try:
+        recover(before or look("before-input"))
+    finally:
+        save()
     if not report["stop"]["restored"]:
         raise RuntimeError(f"USBGuard's changes to the guest were not undone: {report['stop']['errors']}")

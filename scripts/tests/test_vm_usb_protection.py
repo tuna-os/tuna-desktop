@@ -27,6 +27,10 @@ class Session:
         self.locked = self.protection = self.running = False
         self.sticks, self.nodes, self.actions, self.inputs, self.plugs = {}, set(), [], [], []
         self.stopped = 0
+        # What gsd-power left when the gate's steps ended, and a script of
+        # what happens to the session after them.
+        self.power_save_mode = 0
+        self.looks = 0
 
     @property
     def parameter(self):
@@ -66,7 +70,8 @@ class Session:
         return {"available": True, "parameter": self.parameter, "devices": devices, "decisions": decisions,
                 "rules": ['1: allow id 0627:0001', '7: allow id *:* label "GNOME_SETTINGS_DAEMON_RULE"'],
                 "settings": {"usb-protection": str(self.protection).lower(), "usb-protection-level": "'lockscreen'"},
-                "locked": self.locked, "screensaver_active": self.locked}
+                "locked": self.locked, "screensaver_active": self.locked,
+                "power_save_mode": self.power_save_mode}
 
     def run(self, action, *arguments, timeout=30):
         self.actions.append(action)
@@ -84,6 +89,10 @@ class Session:
             return self.observation()
         if action == "usbguard-stop":
             self.running, self.stopped = False, self.stopped + 1
+            if self.fault in ("left-dark", "stays-dark"):
+                self.power_save_mode = 3
+            if self.fault == "left-locked":
+                self.locked, self.power_save_mode = True, 3
             return {"restored": self.fault != "not-restored", "errors": []}
         if action == "lock-session":
             self.locked = True
@@ -97,11 +106,25 @@ class Session:
                     stick["allowed"] = True
             return {}
         assert action == "inventory", action
-        return {"state": {"locked": self.locked, "power_save_mode": 0}}
+        self.looks += 1
+        if self.fault == "first-look-fails" and self.looks == 1:
+            return {"stage": "state-parse", "exception_type": "JSONDecodeError"}
+        state = {"locked": self.locked, "power_save_mode": self.power_save_mode, "rendered_frames": self.looks}
+        if self.fault == "locks-again" and self.looks == 1:
+            self.locked = True
+        return {"state": state}
+
+    def keys(self, *keys):
+        self.actions.append("input")
+        self.inputs.append(keys)
+        if self.fault != "stays-dark":
+            self.power_save_mode = 0
 
     def password_unlock(self):
+        assert self.locked, "the password is never typed into an unlocked session"
+        self.actions.append("input")
         self.inputs.append("password")
-        self.locked = False
+        self.locked, self.power_save_mode = False, 0
 
 
 def bus_from_qtree(text):
@@ -142,8 +165,64 @@ class Drive(unittest.TestCase):
         self.assertIsNone(error)
         # Off while locked (control), on while locked, on once unlocked.
         self.assertEqual(session.plugs, [(False, True), (True, True), (True, False)])
-        self.assertEqual(session.inputs, [])
+        # No input until the gate's own steps are over; then only the key that
+        # gives the next gate a fresh idle timer, though the session was lit.
+        self.assertEqual(session.inputs, [("ctrl",)])
+        self.assertGreater(session.actions.index("input"), session.actions.index("usbguard-stop"))
         self.assertIsNone(written["error"])
+        self.assertTrue(all(value["power_save_mode"] == 0 for value in written["samples"]))
+        self.assertIsNone(written["recovery"]["note"])
+        self.assertNotIn("note:", detail)
+
+    def test_an_unlocked_dark_session_is_woken_by_a_key_and_noted(self):
+        session = Session("left-dark")
+        ok, detail, written, error = self.drive(session)
+        self.assertTrue(ok, "waking on unlock is V-UNLOCK-WAKE's subject: " + detail)
+        self.assertIsNone(error)
+        self.assertEqual(session.inputs, [("ctrl",)])
+        note = "the session was unlocked but dark before recovery input"
+        self.assertIn("note: " + note, detail)
+        self.assertIn(note, written["recovery"]["note"])
+        first, last = written["recovery"]["samples"][0], written["recovery"]["samples"][-1]
+        self.assertEqual((first["step"], first["locked"], first["power_save_mode"]), ("before-input", False, 3))
+        self.assertEqual((last["step"], last["locked"], last["power_save_mode"]), ("attempt-1", False, 0))
+        self.assertEqual(set(first), {"step", "elapsed", "locked", "power_save_mode", "rendered_frames"})
+
+    def test_a_locked_session_is_unlocked_by_password(self):
+        session = Session("left-locked")
+        ok, detail, written, error = self.drive(session)
+        self.assertTrue(ok, detail)
+        self.assertIsNone(error)
+        self.assertEqual(session.inputs, ["password"])
+        self.assertIs(written["recovery"]["samples"][0]["locked"], True)
+        self.assertIsNone(written["recovery"]["note"])
+
+    def test_a_session_that_locks_after_the_first_sample_is_recovered_by_the_second_attempt(self):
+        session = Session("locks-again")
+        ok, detail, written, error = self.drive(session)
+        self.assertTrue(ok, detail)
+        self.assertIsNone(error)
+        self.assertEqual(session.inputs, [("ctrl",), "password"])
+        self.assertEqual(written["recovery"]["samples"][-1]["step"], "attempt-2")
+
+    def test_a_session_that_stays_dark_stops_the_tour_with_its_last_state(self):
+        session = Session("stays-dark")
+        ok, _, written, error = self.drive(session)
+        self.assertTrue(ok)
+        self.assertEqual(session.inputs, [("ctrl",), ("ctrl",)])
+        last = written["recovery"]["samples"][-1]
+        self.assertEqual((last["step"], last["locked"], last["power_save_mode"]), ("attempt-2", False, 3))
+        self.assertIn("did not come back unlocked and lit", str(error))
+        self.assertIn(str(last), str(error))
+
+    def test_a_failed_first_sample_still_records_one_verdict_and_recovers(self):
+        session = Session("first-look-fails")
+        ok, detail, written, error = self.drive(session)
+        self.assertTrue(ok, detail)
+        self.assertIsNone(error)
+        self.assertIn("state-parse", written["recovery"]["note"])
+        self.assertIn("note: ", detail)
+        self.assertEqual(session.inputs, [("ctrl",)])
 
     def test_a_lock_that_never_blocks_fails(self):
         self.fails("policy-never-blocks", "InsertedDevicePolicy never became block")

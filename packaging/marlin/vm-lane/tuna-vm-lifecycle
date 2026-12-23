@@ -1226,7 +1226,11 @@ def usbguard_authorized(pid):
 
 def usbguard_observe():
     """USBGuard's own policy and decisions, the kernel's devices, and the
-    lock as the screen saver and the compositor report it."""
+    lock as the screen saver and the compositor report it, with the power
+    save mode of that same compositor snapshot."""
+    def compositor():
+        state = json.loads(STATE.read_text())
+        return {"locked": state["locked"], "power_save_mode": state.get("power_save_mode")}
     return {"available": usb_protection_available(),
             "parameter": call("usbguard", "get-parameter", "InsertedDevicePolicy"),
             "rules": call("usbguard", "list-rules").splitlines(),
@@ -1236,7 +1240,7 @@ def usbguard_observe():
                          for key in USBGUARD_KEYS},
             "screensaver_active": call("busctl", "--user", "call", "org.gnome.ScreenSaver", "/org/gnome/ScreenSaver",
                                        "org.gnome.ScreenSaver", "GetActive", user=True) == "b true",
-            "locked": json.loads(STATE.read_text())["locked"]}
+            **compositor()}
 
 
 def usbguard_start():
