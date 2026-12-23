@@ -61,6 +61,9 @@ Recommends:     geoclue2
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xdg-desktop-portal-gnome
 Recommends:     gnome-keyring
+# The D-Bus filter of extensions that declare dbus-talk; without it they
+# do not start.
+Recommends:     xdg-dbus-proxy
 Suggests:       orca
 # pw-record for the opt-in Dictation input source (#1915).
 Suggests:       pipewire-utils
