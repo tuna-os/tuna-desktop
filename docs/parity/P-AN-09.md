@@ -1,0 +1,64 @@
+# P-AN-09
+
+**Behavior:** Menus, quick-settings submenus, OSD, notification banners and list, Alt+Tab, modal dialogs and lightbox
+
+**Status:** partial
+
+**Owner:** —
+
+**Tests:**
+
+- proof:G-SWITCHER-FADE
+- proof:G-TRANSIENT-SETTLE
+- proof:G-TRANSIENT-OFF
+- proof:G-TRANSIENT-MODAL-CLOCK
+- proof:G-TRANSIENT-MESSAGE-CLOCK
+- proof:G-OSK-POPUP-MOTION
+- cargo:transient::tests::gnome_51_durations
+- cargo:transient::tests::banners_drop_in_scaled_and_slide_back_up
+- cargo:transient::tests::list_items_zoom_in_and_out
+- cargo:transient::tests::submenus_grow_then_fade_and_fade_then_shrink
+- cargo:transient::tests::fades_ease_out_quad_from_where_they_stand
+- cargo:transient::tests::easing_curves_match_clutter
+- cargo:transient::tests::progress_is_linear_and_instant_when_animations_are_off
+- cargo:transient::tests::panel_menus_fade_rise_and_grow_open
+- cargo:transient::tests::a_menu_taking_over_from_another_opens_fade_only
+- cargo:transient::tests::boxpointer_transform_orients_rise_and_pivot_by_arrow_side
+- cargo:transient::tests::modal_and_lightbox_fade_over_100_ms_and_respect_motion_policy
+- cargo:menu_close::tests::closes_with_gnome_51_boxpointer_curve
+- cargo:menu_close::tests::fade_only_and_reduced_motion_drop_the_rise
+- cargo:menu_close::tests::shrinks_about_the_top_centre_and_rises
+- proof:G-TRANSIENT-CLOSE-CLOCK
+- proof:G-NM-WIRED
+- cargo:transient::tests::ease_out_expo_matches_clutter
+- cargo:transient::tests::popup_submenus_grow_and_turn_their_arrow_over_250_ms_out_expo
+- cargo:transient::tests::a_reversed_popup_submenu_starts_from_its_drawn_frame
+- cargo:transient::tests::popup_submenus_skip_the_animation_when_the_menu_scrolls
+- cargo:transient::tests::popup_submenus_keep_their_motion_under_reduced_motion
+- cargo:transient::tests::menus_close_as_boxpointer_from_where_they_stand
+- cargo:transient::tests::a_hidden_buttons_menu_closes_unanimated
+- cargo:transient::gtk_menu_tests::actual_gtk_popup_submenus_ease_open_and_closed
+- cargo:transient::gtk_menu_tests::actual_gtk_menus_close_at_once_and_switch_fade_only
+- cargo:menu_close::tests::a_hidden_buttons_close_pairs_whichever_arrives_first
+- cargo:menu_close::tests::an_unanimated_request_waits_for_its_popup_and_is_recorded
+- cargo:runtime::tests::switcher_thumbnails_draw_their_window_at_the_frames_opacity
+- cargo:switcher::tests::window_images_take_their_frames_opacity_as_clutter_does
+- cargo:switcher_fade_and_menu_close_wire_tests::switcher_thumbnail_opacity_rides_last_and_round_trips
+- cargo:switcher_fade_and_menu_close_wire_tests::close_menu_unanimated_follows_pad_osd_closed
+- cargo:control::switcher_thumbnail_tests::a_departed_shell_takes_its_switcher_thumbnails_with_it
+
+**Evidence:**
+
+Notification groups animate expansion over 200 ms ease-out-quad (`crates/shell-gtk/src/group_animation.rs`);
+the Alt+Tab popup fades out, thumbnails fade in/out, and the focused thumbnail strip scrolls over 100 ms ease-out-quad (`crates/shell-gtk/src/switcher.rs`, G-SWITCHER-FADE), and the compositor draws the thumbnails' window images at their frame's opacity (wire `SwitcherThumbnail.opacity`), so they fade in with the strip and out with the popup instead of popping (G-SWITCHER-FADE samples the published alphas at 0/50/100 ms in and 50 ms out on the proof clock);
+a shell that disconnects, crashes or is replaced while they are drawn takes them with it, and none draw under the lock.
+Both `transient::Player` and `group_animation::Group` read `crate::anim_clock::now()`.
+The OSD and its level fade over 100 ms, and a show during its fade-out lets the fade-out finish and hide it as `osdWindow.js` does (actual-GTK X11 test in CI), banners drop in and slide out over 200 ms, list items (single cards, collapsed groups and expanded-group cards; `notify.rs` maps the list before zooming the first item in) zoom over 100 ms (`G-TRANSIENT-MESSAGE-CLOCK` samples item add/close at 0/50/100 ms and group expand/collapse at 0/100/200 ms on the proof clock, Reduced Motion keeping item fades and snapping group height, animations off instant), polkit, end-session, network-secret, mount, run, audio-selection, shortcut-consent, display-change, keyboard-a11y and location modals fade with their lightbox over 100 ms (`ModalFade`; `G-TRANSIENT-MODAL-CLOCK` samples 0/50/100 ms in and out on the proof clock plus rendered corner lightbox pixels, Reduced Motion keeping the fade and animations off instant), panel menus (date, quick settings, accessibility, tray, input method, dwell) open as GNOME's BoxPointer (fade in, rise 6px and grow from 96% about the top centre over 150 ms ease-out quad; fade-only when taking over from another menu) and close as `BoxPointer.close` drawn by the compositor from the menu's last frame (fade out, rise 6px, shrink to 96%; fade-only on a takeover) while GTK closes them logically, for the accessible tree and input, at once (`crates/compositor/src/menu_close.rs`, G-TRANSIENT-CLOSE-CLOCK samples 0/75/150 ms on the proof clock);
+a panel button hidden under its open menu closes it unanimated as `PanelMenu.Button.vfunc_hide` does (`panelMenu.js:149-154`; `CloseMenuUnanimated`, G-TRANSIENT-CLOSE-CLOCK hides the Accessibility button) and the menu stays closed when the button returns.
+The window menu opens with BoxPointer's fade alone and closes with its full close over 150 ms (`windowMenu.js:239`, `crates/shell-gtk/src/window_menu.rs`, G-TRANSIENT-SETTLE).
+Popup submenus (wired adapters' `NMSectionItem`, IBus property menus) open and close as `PopupSubMenu` (`popupMenu.js:1265-1342`): height and arrow (0→90°, −90° right to left) ease out expo over 250 ms from where they stand, no animation when the menu must scroll, Left closes back to the item, the item carries the expanded state and a labelled group holds item and rows;
+GNOME animates the height under Reduced Motion too, so only animations off lands it (`crates/shell-gtk/src/transient.rs` `PopupSubmenu`, actual-GTK X11 test in CI; G-NM-WIRED opens a second adapter's submenu and G-TRANSIENT-SETTLE checks `popup-submenu:250`, `message:100` and `message-group:200`).
+Quick-settings submenus grow then fade over 400 ms;
+Reduced Motion keeps only the fades and animations off lands them at once (`crates/shell-gtk/src/transient.rs`, G-TRANSIENT-SETTLE, G-TRANSIENT-OFF).
+The on-screen keyboard's extended-key and language popups (`keyboard.js:289,1462`, FULL BoxPointer above the key via `boxpointer_transform`) open as bottom-arrow BoxPointers in the shell (`tuna_osk::view::set_popover_factory`, `MenuPopover`, `G-OSK-POPUP-MOTION` samples 0/75/150 ms on the proof clock with +6→0 px rise and 96%→100% scale, and checks the language popup opens with BoxPointer motion), while the login screen's keyboard keeps GTK's popover.
+Remains: menu close is sampled as compositor state rather than pixels, the OSD's fade, level ease and panel-menu rise are proven by trace timings and unit frames rather than pixel captures, popup submenu frames are proven under X11 GTK only and no proof drives an IBus property submenu, the login screen's OSK keeps GTK's popover, and paired GNOME 51 intermediate-frame captures remain missing ([#501](https://github.com/tuna-os/tuna-desktop/issues/501))

@@ -20,6 +20,7 @@
 //! (`.crate-boundaries.toml`, rule `extension-api`).
 
 pub mod broker;
+pub mod bus_proxy;
 pub mod capability;
 pub mod decoration;
 pub mod dev_dir;

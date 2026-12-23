@@ -191,6 +191,12 @@ CODE_OWNED = [
     ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
     # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
     ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
+    # libinput events as owned records (#1931) and the touch mapping: only
+    # drm-smoke's uinput devices (D-INPUT-AT-STARTUP, D-TOUCH*,
+    # D-TOUCHPAD-*, D-HOT-CORNER) go through them.
+    ("crates/compositor/src/drm/input_event.rs", ["drm-smoke"]),
+    ("crates/compositor/src/drm/input_drain.rs", ["drm-smoke"]),
+    ("crates/compositor/src/drm/touch.rs", ["drm-smoke"]),
     ("crates/compositor/src/windows.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
@@ -319,6 +325,12 @@ OWNED = [
     # its gate, G-EXTENSION-BROKER.
     ("crates/extension/src/bin/broker.rs", ["gtk-shell"]),
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
+    # The dbus-talk filter and the sandbox it is part of: gtk-shell runs
+    # their process tests (#1903).
+    ("crates/extension/src/bus_proxy.rs", ["gtk-shell"]),
+    ("crates/extension/src/sandbox.rs", ["gtk-shell"]),
+    ("crates/extension/src/supervisor.rs", ["gtk-shell"]),
+    ("crates/extension/tests/dbus_proxy.rs", ["gtk-shell"]),
     ("crates/extension/src/link.rs", ["gtk-shell"]),
     ("crates/extension/src/scope.rs", ["gtk-shell"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
@@ -703,7 +715,8 @@ OWNED = [
     # VM lane's G-DATETIME-* gates run it in the guest.
     ("scripts/lib/tuna-datetime-proof.py", ["marlin-image", "marlin-vm"]),
     ("scripts/tuna-ledger", ["parity-ledger"]),
-    ("docs/parity-ledger.md", ["parity-ledger"]),
+    ("scripts/lib/parity_ledger.py", ["parity-ledger"]),
+    ("docs/parity/*", ["parity-ledger"]),
     ("scripts/tuna-docs-shots", ["docs-shots"]),
 ]
 
@@ -729,6 +742,9 @@ NO_LANE = [
     # is code and still selects lanes; check enforces its layering.
     ".crate-boundaries.toml",
     "scripts/tuna-crate-boundaries",
+    # Moves old ledger table edits to the row files: only the check job runs
+    # its tests (#2292).
+    "scripts/tuna-ledger-move",
     # The sweep that reruns a failed ci run once (rerun-failed-ci.yml): the
     # check job runs its tests (#2112).
     "scripts/tuna-ci-rerun",

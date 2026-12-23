@@ -36,7 +36,8 @@ WORKFLOWS = {
         "scripts/tuna-visual-capture*", "scripts/lib/tuna-visual-*", "docs/visual-capture-*",
         ".github/workflows/visual-capture.yml",
     ],
-    "site": [".github/workflows/pages.yml", "scripts/tuna-site", "scripts/lib/tuna-site-tests.py", "site/**"],
+    "site": [".github/workflows/pages.yml", "scripts/tuna-site", "scripts/lib/tuna-site-tests.py",
+             "scripts/lib/parity_ledger.py", "site/**"],
     "vm-release": [
         ".github/workflows/vm-release.yml", "scripts/lib/vm_release.py", "scripts/lib/vm_release_disk.go",
         "scripts/lib/vm-release-tests.py",
