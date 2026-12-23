@@ -206,6 +206,11 @@ The existing `orca-speech` artifact retains `native-orca-factory.log` and
 version and application-script package ownership). This is nested speech-proof
 evidence, not package or image qualification.
 
+`G-ORCA-SPEECH-PANEL-INACTIVE` reads the accessibility bus, not speech: once
+Super+S and Super+V each close on Escape, no frame of the shell may keep the
+AT-SPI active state and the focused window's frame must have it. A new Orca
+starts reading at the active frame.
+
 The proof's last two gates kill Orca (`G-ORCA-SPEECH-CRASH`) and restart the
 session (`G-ORCA-SPEECH-RESTART`). Each needs a new Orca without a key press
 that reads learn mode and the top bar. It may be asked up to eight times, because Orca

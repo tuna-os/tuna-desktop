@@ -7519,6 +7519,7 @@ impl Runtime {
             // Tablet and stylus settings: the bounded re-read.
             self.tablet_settings.next_deadline(now),
             self.manager.focus_deadline(),
+            self.state.panel_leave_deadline(),
             // The oldest clipboard history entry's expiry (#1556).
             self.state.clipboard_history.next_deadline(),
             // Pending D-Bus `Paste` waiting for focus to move (#1651).

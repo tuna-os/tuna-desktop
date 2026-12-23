@@ -610,6 +610,12 @@ class Selection(unittest.TestCase):
         # The rest of the compositor keeps the code rule.
         self.assertNotIn("orca-speech", pr("crates/compositor/src/lib.rs", run=0, size=0))
 
+    def test_the_closed_panel_menu_handback_always_runs_the_speech_proof(self):
+        # G-ORCA-SPEECH-PANEL-INACTIVE is its only end-to-end proof.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertIn("orca-speech", pr("crates/compositor/src/popup_focus.rs", run=run, size=0))
+
     def test_gdm_reauthentication_always_runs_the_vm_lifecycle(self):
         # V-LOCK-FAILLOCK is the only gate that runs it against GDM itself;
         # a change never waits for the round-robin to pick marlin-vm.

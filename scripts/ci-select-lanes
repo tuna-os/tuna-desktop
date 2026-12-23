@@ -278,6 +278,9 @@ CODE_OWNED = [
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
+    # A closed panel menu leaves no shell frame active on AT-SPI:
+    # G-ORCA-SPEECH-PANEL-INACTIVE runs only in orca-speech.
+    ("crates/compositor/src/popup_focus.rs", ["orca-speech"]),
     # Explicit sync on a timeline-capable virgl render node (V-SYNCOBJ):
     # proven only by marlin-vm's explicit-sync leg.
     ("crates/compositor/src/explicit_sync.rs", ["marlin-vm"]),
