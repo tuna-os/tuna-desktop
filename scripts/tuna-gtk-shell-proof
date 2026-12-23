@@ -3167,7 +3167,8 @@ close_dialog_killed() {
 close_dialog_covered() {
     close_dialog_button Wait covered ||
         fail G-CLOSE-DIALOG "the dialog to be covered does not offer Force Quit and Wait"
-    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Cover "#2a9d3a" \
+    # Solid: without it a list along the bottom covers the sampled pixel.
+    TUNA_TEST_SOLID_BACKGROUND=1 WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Cover "#2a9d3a" \
         >"$ARTIFACTS/window-Cover.log" 2>&1 &
     COVER_PID=$!
     cstate '.focused_app_id == "tuna-test-cover"' "covering window focused" ||
