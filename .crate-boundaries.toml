@@ -156,6 +156,13 @@ bridge and the GTK shell's panel (#751); it links GIO for the wire types and no 
 toolkit, shell or control protocol, so neither consumer reaches IBus through the legacy shell
 host."""
 
+[[rule]]
+name = "print-client"
+crates = ["tuna-ipp"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The CUPS client (#1435) decodes IPP and HTTP from a peer $CUPS_SERVER can name, so the
+fuzzer links it: std and libc only, with the tile and menu left in the GTK shell."""
+
 # --- Decoders ----------------------------------------------------------------
 
 [[rule]]
@@ -290,7 +297,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
           "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent",
-          "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist"]
+          "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist", "tuna-ipp"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""
