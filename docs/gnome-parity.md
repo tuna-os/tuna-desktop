@@ -89,7 +89,11 @@ uploads the pair as `gnome51-close-dialog`. When the Tuna Desktop
 side fails, its job annotation names the cause and the artifact holds
 `close-dialog-failure.png`. The pair has not been measured yet: in the first
 dispatched run (51186239284) the GNOME side was captured and the Tuna Desktop
-side failed.
+side failed. The second (51257921188) also failed on the Tuna Desktop side,
+with no close dialog for the stopped window. The suspected cause, not
+confirmed, is the first-login welcome dialog: its layer covers the output and
+would take the pointer motion that pings the window. The capture now marks it
+as already shown, as GNOME's reference does, and fails at once if it opens.
 
 ### Hover-click pie timer and click-type chooser (P-A11Y-07)
 

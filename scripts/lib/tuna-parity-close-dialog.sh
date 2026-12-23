@@ -56,6 +56,15 @@ close_dialog_close_overview() {
     fi
 }
 
+# The welcome dialog's layer covers the whole output, so it would take the
+# pointer motion that has to ping the Hung window.
+close_dialog_check_welcome() {
+    CLOSE_DIALOG_STEP="checking for the welcome dialog"
+    if close_dialog_state 'any(.layers[]?; .namespace == "tuna-welcome")'; then
+        close_dialog_fail "the welcome dialog is open and would cover the Hung window"
+    fi
+}
+
 # Whether HUNG_PID still runs; an exited child may remain as a zombie.
 close_dialog_client_runs() {
     kill -0 "$HUNG_PID" 2>/dev/null || return 1
@@ -126,10 +135,10 @@ close_dialog_exit() {
             sed 's/^/  | /'
         timeout -k 1 10 scrot -o "$OUT/close-dialog-failure.png" >/dev/null
         cause="${CLOSE_DIALOG_CAUSE:-$CLOSE_DIALOG_STEP failed with exit status $1}"
-        values="$(jq -r '"overview_open=\(.overview_open) focused_app_id=\(.focused_app_id) windows=\(.windows | length)"' \
+        values="$(jq -r '"overview_open=\(.overview_open) focused_app_id=\(.focused_app_id) windows=\(.windows | length) layers=\([.layers[]?.namespace] | if . == [] then "none" else join(",") end)"' \
             "${TUNA_COMPOSITOR_STATE:-$OUT/compositor-state.json}" 2>/dev/null)"
         cause="$(printf '%s (%s)' "$cause" \
-            "${values:-overview_open=unknown focused_app_id=unknown windows=unknown}" | tr '[:cntrl:]' ' ')"
+            "${values:-overview_open=unknown focused_app_id=unknown windows=unknown layers=unknown}" | tr '[:cntrl:]' ' ')"
         cleanup
         echo "tuna-parity-capture: $cause"
         if [ -n "${GITHUB_ACTIONS:-}" ]; then
