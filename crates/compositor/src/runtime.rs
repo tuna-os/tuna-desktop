@@ -3769,11 +3769,11 @@ impl Runtime {
         let lock_blur_json = self
             .lock_blur
             .map(|blur| serde_json::json!({ "sigma": blur.sigma, "brightness": blur.brightness }));
-        // Launcher placement rule (#1686): configured app ids, sorted.
         let focused_border = self
             .manager
             .strip_selected()
             .map(|id| self.manager.strip_border_look(&self.state, id));
+        // Launcher placement rule (#1686): configured app ids, sorted.
         let mut launcher_app_ids: Vec<&str> = self
             .manager
             .launcher_app_ids()
