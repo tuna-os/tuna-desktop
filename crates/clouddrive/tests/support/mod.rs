@@ -15,6 +15,7 @@ type Hook = Box<dyn FnOnce() + Send>;
 #[derive(Default)]
 struct Remote {
     files: BTreeMap<String, (Vec<u8>, u64)>,
+    web_urls: BTreeMap<String, String>,
     /// Listed at the top level exactly as given, whatever they contain.
     raw_names: Vec<String>,
     clock: u64,
@@ -64,6 +65,11 @@ impl MockRemote {
     /// Every file on the remote, sorted.
     pub fn paths(&self) -> Vec<String> {
         self.lock().files.keys().cloned().collect()
+    }
+
+    /// The address the remote gives for a file's page, whatever it contains.
+    pub fn set_web_url(&self, path: &str, url: &str) {
+        self.lock().web_urls.insert(path.to_owned(), url.to_owned());
     }
 
     pub fn set_offline(&self, offline: bool) {
@@ -183,6 +189,14 @@ impl Engine for MockRemote {
         let number = remote.clock;
         remote.files.insert(path.to_owned(), (bytes, number));
         Ok(revision(number))
+    }
+
+    fn web_url(&self, path: &str) -> Result<Option<String>, EngineError> {
+        let remote = self.up()?;
+        if !remote.files.contains_key(path) {
+            return Err(EngineError::NotFound);
+        }
+        Ok(remote.web_urls.get(path).cloned())
     }
 
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {

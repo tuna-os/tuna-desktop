@@ -7,6 +7,7 @@
 - Date: 2026-12-23. First numbered 0017, which the Google Drive ADR keeps.
 - Owner: project
 - Related: [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977),
+  [#1979](https://github.com/tuna-os/tuna-desktop/issues/1979) (file actions),
   [#1980](https://github.com/tuna-os/tuna-desktop/issues/1980),
   [accounts design](../design/accounts-collab-office.md)
 
@@ -48,12 +49,13 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `GetState` | `s → s` | `online-only`, `syncing`, `synced` or `error` |
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
+| `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
-`UnsyncedChanges`, `Offline` or `Failed`. `Pin` and `FreeUpSpace` take files,
-not folders. A file changed on one side and waiting for a sync is `syncing`.
+`UnsyncedChanges`, `NoWebUrl`, `Offline` or `Failed`. `Pin`, `FreeUpSpace` and
+`GetWebUrl` take files, not folders. A file changed on one side and waiting for a sync is `syncing`.
 
 **Data safety in the sync core.**
 
@@ -145,6 +147,32 @@ and remote that is not a secret.
 - Limit: with an out-of-date store, a local file set back to exactly the
   content of the old base counts as unchanged.
 
+**File actions (#1979).** `GetWebUrl` is the base for Open in browser and Copy
+link.
+
+- It returns the address of the page the file already has, for a person signed
+  in to the service. Asking never creates a sharing link or changes
+  permissions, so Copy link never widens access.
+- It downloads nothing, changes no state and does not wait for a transfer. A
+  file without a page is `NoWebUrl`.
+- The engine's answer is untrusted. Only an absolute `https` address with a
+  host, no user name or password, and no whitespace or control characters is
+  returned. Anything else is `Failed`, and the address is not in the error or
+  logged.
+- GVFS locations are not covered yet: the method takes local paths below a
+  cloud folder.
+
+Later slices:
+
+1. Mark native Google Docs, Sheets and Slides as web-only items without bytes,
+   so that they are never downloaded as an empty file and open in the browser
+   by default.
+2. Files menu entries for Open in browser and Copy link, only on cloud items.
+3. Version history: list revisions, then restore one.
+4. Share: people, link scope, and view or edit access. This changes who can
+   see a file, so it needs its own design and security review.
+5. Send to a cloud folder from the share portal.
+
 **So far.** `crates/clouddrive` is a library with the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, tested
 against an in-memory remote.
@@ -218,15 +246,15 @@ For the service itself:
 
 - `crates/clouddrive/tests/sync.rs`: states, pinning, free up space,
   conflicts, races, hostile names, symlinks, new local files, what the scan
-  leaves out or reports, and clashes of a file with a folder.
+  leaves out or reports, clashes of a file with a folder, and web addresses.
 - `crates/clouddrive/src/tree.rs`: the scan's limits on depth, unreadable
   folders and other file systems.
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
   stores, held local files, and failed saves.
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
-  `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART` and `G-CLOUDDRIVE-NEWFILE`
-  for ledger row
+  `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`
+  and `G-CLOUDDRIVE-WEB-URL` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
 - Open: a real engine, accounts, Files integration, notifications and the
   Flatpak portal journey.

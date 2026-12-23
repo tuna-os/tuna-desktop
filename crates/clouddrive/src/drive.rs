@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use url::Url;
+
 use crate::engine::{Engine, EngineError, ItemKind, Revision};
 use crate::store::{Base, Entries, Entry, Store};
 use crate::tree::{Digest, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
@@ -55,6 +57,8 @@ pub enum DriveError {
     NotFound,
     /// The local content is not confirmed to be on the remote.
     Unsynced,
+    /// The storage service has no web page for the file.
+    NoWebUrl,
     Local(io::Error),
     Engine(EngineError),
 }
@@ -65,6 +69,7 @@ impl fmt::Display for DriveError {
             Self::InvalidPath => f.write_str("not a path in a cloud drive"),
             Self::NotFound => f.write_str("no such file in the cloud drive"),
             Self::Unsynced => f.write_str("the file has changes that are not synced"),
+            Self::NoWebUrl => f.write_str("the file has no web address"),
             Self::Local(error) => write!(f, "local file: {error}"),
             Self::Engine(error) => error.fmt(f),
         }
@@ -189,6 +194,21 @@ fn parse(path: &str) -> Result<RelPath, DriveError> {
     RelPath::new(path).ok_or(DriveError::InvalidPath)
 }
 
+/// `url` as parsed, if it is an absolute `https` address with a host and
+/// without a user name or password.
+fn safe_web_url(url: &str) -> Option<String> {
+    // The parser would drop some of these silently.
+    if url.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let url = Url::parse(url).ok()?;
+    let safe = url.scheme() == "https"
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none();
+    safe.then(|| url.into())
+}
+
 impl Drive {
     /// A drive over `root`, an existing folder, that forgets its records
     /// when dropped. Knows no items until [`refresh`](Self::refresh). Unless
@@ -279,6 +299,19 @@ impl Drive {
             (None, Ok(None)) => Err(DriveError::NotFound),
             (None, Err(error)) => Err(error.into()),
         }
+    }
+
+    /// The address of a file's page on the storage service. Transfers and
+    /// records nothing, and does not wait for a running operation.
+    pub fn web_url(&self, path: &str) -> Result<String, DriveError> {
+        let path = parse(path)?;
+        let url = self
+            .engine
+            .web_url(path.as_str())?
+            .ok_or(DriveError::NoWebUrl)?;
+        // The address may be a secret, so the error does not repeat it.
+        safe_web_url(&url)
+            .ok_or_else(|| EngineError::Other("the web address is not safe to open".into()).into())
     }
 
     /// Reads the remote's listing, without transferring content. Returns
