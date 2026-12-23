@@ -37,6 +37,31 @@ pub enum ItemState {
     Error,
 }
 
+/// The state of a whole drive. The first that applies is the drive's, and the
+/// smallest of several drives' is that of all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Overall {
+    /// [`Drive::set_paused`].
+    Paused,
+    /// A file failed, or the last listing of the remote did, for a reason
+    /// other than being offline.
+    Error,
+    /// The last attempt to reach the storage service found it offline.
+    Offline,
+    /// Files are being transferred or wait for a sync.
+    Syncing,
+    UpToDate,
+}
+
+/// See [`Drive::status`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Status {
+    pub state: Overall,
+    /// How many files are being transferred or wait for a sync, whatever the
+    /// state.
+    pub files: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     StateChanged {
@@ -117,6 +142,9 @@ pub struct SyncReport {
     /// Local files left alone because of [`Drive::local_files_held`]: new
     /// ones, and those that are not what the remote has at their path.
     pub held: Vec<String>,
+    /// The drive [is paused](Drive::set_paused), so files were left out:
+    /// all of them, or those after the one the pause came during.
+    pub paused: bool,
 }
 
 #[derive(Default, PartialEq)]
@@ -202,6 +230,15 @@ pub struct Drive {
     rejected_store: Option<PathBuf>,
     /// New local files are not uploaded. Changed only by an operation.
     held: AtomicBool,
+    /// Set at any time, also during an operation.
+    paused: AtomicBool,
+    /// The last contact with the engine ended with [`EngineError::Offline`].
+    offline: AtomicBool,
+    /// The last listing failed for another reason than being offline.
+    listing_failed: AtomicBool,
+    /// The last sync that got to it failed a file whose own state does not
+    /// tell, such as a new one that has no record.
+    untold_failure: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -242,6 +279,10 @@ impl Drive {
             operation: Mutex::default(),
             records: Mutex::default(),
             rejected_store: None,
+            paused: AtomicBool::default(),
+            offline: AtomicBool::default(),
+            listing_failed: AtomicBool::default(),
+            untold_failure: AtomicBool::default(),
         })
     }
 
@@ -322,13 +363,64 @@ impl Drive {
         }
     }
 
+    /// The state of the whole drive, from the state last reported for each
+    /// file. Reads no file, asks the engine nothing and does not wait for a
+    /// running operation. So a local change or new file counts only once an
+    /// operation has noticed it, and nothing counts before the first one.
+    pub fn status(&self) -> Status {
+        let (mut files, mut failed) = (0, self.untold_failure.load(Ordering::Relaxed));
+        for record in lock(&self.records).values() {
+            match record.reported {
+                Some(ItemState::Syncing) => files += 1,
+                Some(ItemState::Error) => failed = true,
+                _ => {}
+            }
+        }
+        let state = if self.paused() {
+            Overall::Paused
+        } else if failed || self.listing_failed.load(Ordering::Relaxed) {
+            Overall::Error
+        } else if self.offline.load(Ordering::Relaxed) {
+            Overall::Offline
+        } else if files > 0 {
+            Overall::Syncing
+        } else {
+            Overall::UpToDate
+        };
+        Status { state, files }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    /// While paused, [`sync`](Self::sync) does nothing, and one that is
+    /// running stops after its current file. What a person asks for still
+    /// works: [`pin`](Self::pin), [`open`](Self::open) and
+    /// [`free_up_space`](Self::free_up_space). Returns at once, is forgotten
+    /// when the drive is dropped, and starts no sync when it ends.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
+    /// Notes from the result of an engine call whether the service was
+    /// reached. Every call goes through here.
+    fn contact<T>(&self, result: Result<T, EngineError>) -> Result<T, EngineError> {
+        match &result {
+            Err(EngineError::Offline) => self.offline.store(true, Ordering::Relaxed),
+            // Says nothing about the service.
+            Err(EngineError::Local(_)) => {}
+            _ => self.offline.store(false, Ordering::Relaxed),
+        }
+        result
+    }
+
     /// The address of a file's page on the storage service. Transfers and
     /// records nothing, and does not wait for a running operation.
     pub fn web_url(&self, path: &str) -> Result<String, DriveError> {
         let path = parse(path)?;
         let url = self
-            .engine
-            .web_url(path.as_str())?
+            .contact(self.engine.web_url(path.as_str()))?
             .ok_or(DriveError::NoWebUrl)?;
         // The address may be a secret, so the error does not repeat it.
         safe_web_url(&url)
@@ -350,9 +442,17 @@ impl Drive {
     /// remotely, so a renamed one is a new file and a placeholder at the old
     /// name. While [local files are held](Self::local_files_held), new ones
     /// are only reported, unless the remote has the same content.
+    ///
+    /// While [paused](Self::set_paused) it only says so in its report.
     pub fn sync(&self, sink: Sink) -> Result<SyncReport, DriveError> {
         let mut store = lock(&self.operation);
         self.saving(&mut store, || {
+            if self.paused() {
+                return Ok(SyncReport {
+                    paused: true,
+                    ..SyncReport::default()
+                });
+            }
             let listing = self.list_remote(sink)?;
             let scan = self.tree.scan();
             let mut report = SyncReport {
@@ -367,7 +467,12 @@ impl Drive {
             } else {
                 paths.extend(new);
             }
+            let mut untold = false;
             for path in paths {
+                if self.paused() {
+                    report.paused = true;
+                    break;
+                }
                 let clash = listing.clash(&path).filter(|_| self.would_upload(&path));
                 let result = match clash {
                     Some(text) => Err(io::Error::other(text).into()),
@@ -377,8 +482,16 @@ impl Drive {
                     // Deleted on both sides.
                     Ok(()) | Err(DriveError::NotFound) => {}
                     Err(DriveError::Held) => report.held.push(path.as_str().to_owned()),
-                    Err(error) => report.failed.push((path.as_str().to_owned(), error)),
+                    Err(error) => {
+                        untold |= !matches!(error, DriveError::Engine(EngineError::Offline))
+                            && !self.reported_error(&path);
+                        report.failed.push((path.as_str().to_owned(), error));
+                    }
                 }
+            }
+            // A sync cut short cannot tell that an earlier failure is over.
+            if untold || !report.paused {
+                self.untold_failure.store(untold, Ordering::Relaxed);
             }
             report.held.sort();
             report.rejected = listing.rejected;
@@ -517,6 +630,12 @@ impl Drive {
         lock(&self.records).contains_key(path)
     }
 
+    fn reported_error(&self, path: &RelPath) -> bool {
+        lock(&self.records)
+            .get(path)
+            .is_some_and(|record| record.reported == Some(ItemState::Error))
+    }
+
     /// Emits the file's state if it is not the one last emitted.
     fn report(&self, path: &RelPath, sink: Sink) {
         let local = self.tree.digest(path);
@@ -538,12 +657,18 @@ impl Drive {
     }
 
     fn list_remote(&self, sink: Sink) -> Result<Listing, DriveError> {
+        let result = self.list_folders(sink);
+        let failed = !matches!(result, Ok(_) | Err(EngineError::Offline));
+        self.listing_failed.store(failed, Ordering::Relaxed);
+        Ok(result?)
+    }
+
+    fn list_folders(&self, sink: Sink) -> Result<Listing, EngineError> {
         let mut listing = Listing::default();
         let mut folders = vec![(None::<RelPath>, 0)];
         while let Some((folder, depth)) = folders.pop() {
-            let listed = self
-                .engine
-                .list(folder.as_ref().map_or("", RelPath::as_str));
+            let name = folder.as_ref().map_or("", RelPath::as_str);
+            let listed = self.contact(self.engine.list(name));
             let items = match listed {
                 // Deleted since its parent was listed.
                 Err(EngineError::NotFound) if folder.is_some() => continue,
@@ -593,7 +718,7 @@ impl Drive {
     /// Asks for the current revision, `None` if the remote has no such file,
     /// and notes whether the item is web-only.
     fn remote_revision(&self, path: &RelPath) -> Result<Option<Revision>, DriveError> {
-        let revision = match self.engine.revision(path.as_str()) {
+        let revision = match self.contact(self.engine.revision(path.as_str())) {
             Ok(revision) => Some(revision),
             Err(EngineError::NotFound) => None,
             Err(error) => {
@@ -718,7 +843,7 @@ impl Drive {
             return Err(DriveError::Held);
         }
         let mut content = Hashing::new(io::sink());
-        let revision = match self.engine.fetch(path.as_str(), &mut content) {
+        let revision = match self.contact(self.engine.fetch(path.as_str(), &mut content)) {
             Ok(revision) => revision,
             // Deleted since its revision was asked for.
             Err(EngineError::NotFound) => return Err(DriveError::Held),
@@ -768,7 +893,7 @@ impl Drive {
         self.transferring(path, sink);
         let temporary = self.tree.temporary(path)?;
         let mut content = Hashing::new(&temporary.file);
-        let revision = self.engine.fetch(path.as_str(), &mut content)?;
+        let revision = self.contact(self.engine.fetch(path.as_str(), &mut content))?;
         let digest = content.digest();
         let copy = self
             .tree
@@ -820,9 +945,10 @@ impl Drive {
         // The digest is of the bytes sent: a save during the upload differs
         // from it and so is still an unsynced change.
         let mut content = Hashing::new(&file);
-        let revision = self
+        let uploaded = self
             .engine
-            .upload(path.as_str(), &mut content, replaces.as_ref())?;
+            .upload(path.as_str(), &mut content, replaces.as_ref());
+        let revision = self.contact(uploaded)?;
         let digest = content.digest();
         // As for a download: the app that saved the file may not have synced.
         file.sync_all()?;
