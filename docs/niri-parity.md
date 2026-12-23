@@ -32,8 +32,19 @@ The ring takes niri's `focus-ring` options from the same schema, live:
 (`#505050`, while a shell menu holds the keyboard) and
 `focus-ring-urgent-color` (`#9b0000`, while the focused window asks for
 attention). As in niri, the ring marks only the focused column, so other
-urgent windows get none. niri's `border` and gradients, and PaperWM's
-separate top and bottom selection radii, have no setting yet
+urgent windows get none.
+
+`focus-ring-active-gradient`, `focus-ring-inactive-gradient` and
+`focus-ring-urgent-gradient` replace the matching colour with a gradient,
+as `#rrggbb #rrggbb [angle]`: from, to and a CSS angle in whole degrees
+(180, top to bottom, when left out). Empty, the default, or a malformed
+value draws the plain colour. The gradient always spans the ring itself
+and is interpolated in plain sRGB, in up to 64 steps a side: niri's
+`relative-to="workspace-view"` and its other colour spaces (`in`) are not
+supported.
+
+niri's `border`, with its own gradients, and PaperWM's separate top and
+bottom selection radii have no setting yet
 ([#2027](https://github.com/tuna-os/tuna-desktop/issues/2027)).
 
 In the strip:

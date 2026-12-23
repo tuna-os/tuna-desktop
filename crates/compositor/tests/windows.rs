@@ -5204,7 +5204,17 @@ fn focus_ring_color_follows_the_settings_and_the_keyboard() {
     let mut f = three_windows();
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
-    let ring = FocusRing::from_keys(8, "#ff0000", "#00ff00", "#0000ff");
+    let ring = FocusRing::from_keys(8, "#ff0000", "#00ff00", "#0000ff").with_gradients(
+        "#ff0000 #0000ff",
+        "#00ff00 #0000ff 90",
+        "",
+    );
+    let angle = |f: &ThreeFixture| {
+        f.manager
+            .focus_ring_gradient(&f.comp.state)
+            .map(|gradient| gradient.angle)
+    };
+    assert_eq!(angle(&f), None);
     assert_eq!(
         f.manager.focus_ring_color(&f.comp.state),
         Some(FocusRing::default().active)
@@ -5215,6 +5225,7 @@ fn focus_ring_color_follows_the_settings_and_the_keyboard() {
         f.manager.focus_ring_color(&f.comp.state),
         Some([1.0, 0.0, 0.0])
     );
+    assert_eq!(angle(&f), Some(180));
 
     let (conn, mut queue, mut client, surface, layer) = shell_layer(
         &mut f.comp,
@@ -5227,6 +5238,7 @@ fn focus_ring_color_follows_the_settings_and_the_keyboard() {
         f.manager.focus_ring_color(&f.comp.state),
         Some([0.0, 1.0, 0.0])
     );
+    assert_eq!(angle(&f), Some(90));
 
     set_layer_keyboard(
         &mut f.comp,
@@ -10640,6 +10652,67 @@ fn strip_modifier_double_click_acts_on_the_pressed_edge() {
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     sync_three(&mut f);
     assert!(f.client_a.pointer_buttons.is_empty(), "nothing leaked");
+}
+
+/// G-SCROLL-SIZES' sequence (#2307) with the strip animating: a height
+/// step, then a Super+middle double click at the bottom edge it leads to.
+/// Until the windows are drawn there, the window below still takes the
+/// first press, so the strip must count as moving from the step on.
+#[test]
+fn strip_counts_as_moving_until_a_stepped_height_is_drawn() {
+    const BTN_MIDDLE: u32 = BTN_LEFT + 2;
+    let mut f = strip3();
+    f.manager.set_motion_allowed(true);
+    let settle = |f: &mut ThreeFixture| {
+        for _ in 0..600 {
+            if !f.manager.step_strip_view(1.0 / 60.0) {
+                break;
+            }
+        }
+        assert!(!f.manager.strip_animating());
+    };
+    let double_click = |f: &mut ThreeFixture, at: (i32, i32), time: u32| {
+        let pos: Point<f64, Logical> = (f64::from(at.0), f64::from(at.1)).into();
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager.pointer_motion(&mut f.comp.state, pos, time);
+        for time in [time, time + 24] {
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_MIDDLE, true, time);
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_MIDDLE, false, time + 12);
+        }
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    };
+    let id_a = f.id_a;
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    settle(&mut f);
+    let even = rects3(&f);
+    for (time, full) in [(10_000, true), (11_200, false)] {
+        let g = f.manager.geometry(id_a).unwrap();
+        let right = (g.loc.x + g.size.w - 40, g.loc.y + g.size.h / 2);
+        double_click(&mut f, right, time);
+        assert_eq!(width_of(&f, id_a) == 1248, full);
+        settle(&mut f);
+    }
+    assert_eq!(rects3(&f), even);
+
+    // The new height is the target at once, before any frame draws it.
+    chord3(&mut f, &TALLER_CHORD);
+    let g = f.manager.geometry(id_a).unwrap();
+    assert_eq!(g.size.h, even[0].size.h + 76);
+    assert_eq!(strip_drawn_geometry(&f.manager, id_a), Some(even[0]));
+    let bottom = (g.loc.x + g.size.w / 2, g.loc.y + g.size.h - 30);
+    let at: Point<f64, Logical> = (f64::from(bottom.0), f64::from(bottom.1)).into();
+    assert_eq!(f.manager.window_at(at), Some(f.id_b));
+    assert!(f.manager.strip_animating(), "the step is still to be drawn");
+    assert!(f.manager.step_strip_view(1.0 / 60.0));
+    assert!(f.manager.strip_animating());
+
+    settle(&mut f);
+    assert_eq!(f.manager.window_at(at), Some(id_a));
+    double_click(&mut f, bottom, 20_000);
+    assert_eq!(rects3(&f), even);
 }
 
 #[test]

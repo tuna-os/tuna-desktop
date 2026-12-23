@@ -352,6 +352,8 @@ OWNED = [
     ("scripts/tuna-pointer-a11y-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-pointer-a11y-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/pointer-a11y.js", ["desktop-proofs"]),
+    # What it measured: G-A11Y-DWELL-CHOOSER compares the chooser with it.
+    ("tests/gnome-reference/pointer-a11y-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
     ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
     # Tuna Desktop's side of the pair: no lane runs the capture itself; the
