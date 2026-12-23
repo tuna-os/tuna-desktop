@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** IBus deletions not touching the cursor are dropped, which is protocol parity with GNOME (text-input-v3 and input-method-v2 delete only around the cursor, and GNOME relays through the same protocols; not a gap); `SetCursorLocationRelative` is not applicable (only IBus's own GTK module sends it; the bridge sends global coordinates, as GNOME Shell does); the candidate popup has no on-screen-keyboard suggestions; the panel's IBus menu shows engine properties but does not list or choose the configured XKB/IBus input sources ([#592](https://github.com/tuna-os/tuna-desktop/issues/592)); an fcitx5-style input method takes over when it binds first; no installed-image or GNOME 51 capture
+**Owner:** IBus deletions not touching the cursor are dropped, which is protocol parity with GNOME (text-input-v3 and input-method-v2 delete only around the cursor, and GNOME relays through the same protocols; not a gap); `SetCursorLocationRelative` is not applicable (only IBus's own GTK module sends it; the bridge sends global coordinates, as GNOME Shell does); the candidate popup has no on-screen-keyboard suggestions; the panel's IBus menu shows engine properties but does not list or choose the configured XKB/IBus input sources ([#592](https://github.com/tuna-os/tuna-desktop/issues/592)); an fcitx5-style input method takes over when it binds first; XWayland (XIM) composition is proven nested only; the installed-image gate runs on the source-built Marlin image, not a published one; no matched GNOME 51 capture
 
 **Tests:**
 
@@ -54,6 +54,7 @@
 - proof:G-IBUS-OWNER-OWN-END
 - proof:G-IBUS-OWNER-UNIT
 - proof:G-IBUS-OWNER-UNIT-END
+- proof:V-IME
 
 **Evidence:**
 
@@ -71,4 +72,5 @@ the field's surrounding text (`SetSurroundingText`, in characters), content type
 the text cursor reaches `SetCursorLocation` in global coordinates (the bridge holds a bufferless input popup and the compositor re-reports the cursor rectangle to it, and only it, globally; a GtkPopover field's caret from the popover's own origin, as Mutter maps it through the popup's actor);
 the GTK shell is IBus's panel as GNOME Shell is (it owns `org.freedesktop.IBus.Panel` on IBus's bus, so the daemon started with `--panel disable` routes the lookup table, auxiliary text and cursor location to it) and draws GNOME 51's candidate popup (`ibusCandidatePopup.js`, `_ibus-popup.scss`): the page's candidates with index labels, the cursor's row highlighted, vertical or horizontal, page buttons, 6px under the cursor;
 a click is `CandidateClicked` (the popup never takes the keyboard), the page buttons `PageUp`/`PageDown`, the wheel `CursorUp`/`CursorDown`;
-the panel also consumes IBus engine properties as GNOME 51's `keyboard.js` does (`crates/shell-gtk/src/ibus_property_menu.rs`, `crates/ibus/src/ibus_properties.rs`): toggles, radio groups, submenus and actions with hidden/disabled state, an InputMode symbol on the indicator, provenance-pinned daemon peers and actions retired on engine/context/owner/lock changes (G-IME-PROPERTIES, G-IME-PROPERTIES-LIFECYCLE; [scope](../testing/ibus-properties.md))
+the panel also consumes IBus engine properties as GNOME 51's `keyboard.js` does (`crates/shell-gtk/src/ibus_property_menu.rs`, `crates/ibus/src/ibus_properties.rs`): toggles, radio groups, submenus and actions with hidden/disabled state, an InputMode symbol on the indicator, provenance-pinned daemon peers and actions retired on engine/context/owner/lock changes (G-IME-PROPERTIES, G-IME-PROPERTIES-LIFECYCLE; [scope](../testing/ibus-properties.md));
+the installed-image gate V-IME (`marlin-vm-integration`, source-built Marlin image) requires that real QEMU keys and clicks compose, delete around the cursor, move the caret with the window and choose a candidate in a GTK 4 entry through the image's own IBus daemon and bridge ([docs/testing.md](../testing.md#marlin-vm-lane))

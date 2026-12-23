@@ -147,6 +147,11 @@
 #                        turns the compositor's magnifier on, Visual Alerts
 #                        and Sticky/Slow/Bounce/Mouse Keys reach the
 #                        compositor's bell and keyboard aids
+#   G-GREETER-MENU-MOTION the login screen's menus open as GNOME's
+#                        BoxPointer over 150 ms: Accessibility above its
+#                        button rises from +6px, System below the panel
+#                        drops from -6px, both fading in from 96%; Reduced
+#                        Motion keeps the fade; animations off is instant
 #   G-GREETER-LARGE-TEXT Large Text sets text-scaling-factor 1.25 and the
 #                        login screen's text grows
 #   G-GREETER-ORCA       (--orca-only) Screen Reader starts the
@@ -210,7 +215,7 @@ while [ $# -gt 0 ]; do
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --orca-only) ORCA_ONLY=1; shift ;;
-        --help|-h) sed -n '2,172p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,177p' "$0"; exit 0 ;;
         *) echo "tuna-greeter-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -255,6 +260,9 @@ TUNA_XWAYLAND=0
 # next to the system's GNOME schemas; the keys are set with gsettings.
 mkdir -p "$FIXTURE/schemas"
 cp "$ROOT/scripts/lib/org.gnome.login-screen.gschema.xml" "$FIXTURE/schemas/"
+# GNOME 51's reduced-motion key, where the system's schemas predate it.
+gsettings range org.gnome.desktop.a11y.interface reduced-motion >/dev/null 2>&1 ||
+    cp "$ROOT/tests/settings/gnome51-a11y-interface.gschema.xml" "$FIXTURE/schemas/"
 glib-compile-schemas "$FIXTURE/schemas" ||
     { echo "tuna-greeter-proof: glib-compile-schemas failed" >&2; exit 1; }
 GSETTINGS_SCHEMA_DIR="$FIXTURE/schemas"
@@ -1329,6 +1337,63 @@ for aid in "Sticky Keys:sticky" "Slow Keys:slow" "Bounce Keys:bounce" "Mouse Key
     cstate ".input_aids.${aid#*:} == false" 10 || fail G-GREETER-A11Y-MENU "${aid%%:*} did not turn off"
 done
 pass G-GREETER-A11Y-MENU "Accessibility (bottom right) lists $order; High Contrast restyled the login screen ($hc_px pixels of the button), Zoom drove the compositor's magnifier, Visual Alerts its bell, Sticky/Slow/Bounce/Mouse Keys its keyboard aids, each on and off (F-2-a11y-menu.png)"
+
+CURRENT_GATE=G-GREETER-MENU-MOTION
+# The menus' own trace from pressing $2 (dump $1) until the menu landed:
+# checked as $3 (full, fade-only, off) from a first dy of $4.
+menu_motion() {
+    mm="$(mark)"
+    dump "$1" --press "$2"
+    mm_end=$(($(date +%s) + 10))
+    until tail -n "+$((mm + 1))" "$LOG" | grep -Eq '^tuna-greeter: greeter menu (settled|instant)'; do
+        [ "$(date +%s)" -lt "$mm_end" ] || fail G-GREETER-MENU-MOTION "$2's menu did not land ($3)"
+        sleep 0.2
+    done
+    tail -n "+$((mm + 1))" "$LOG" | grep '^tuna-greeter: greeter menu ' >"$ARTIFACTS/$1-frames.txt"
+    "$PY" - "$ARTIFACTS/$1-frames.txt" "$3" "$4" <<'MOTION' || fail G-GREETER-MENU-MOTION "$2's menu did not open as BoxPointer ($3): see $1-frames.txt"
+import re, sys
+text = open(sys.argv[1]).read()
+level, rise = sys.argv[2], float(sys.argv[3])
+frames = [tuple(map(float, m)) for m in
+          re.findall(r'menu frame opacity=(\S+) dx=\S+ dy=(\S+) scale=(\S+)', text)]
+settled = re.search(r'menu settled ms=(\d+) of=150', text)
+rest = (1.0, 0.0, 1.0)
+if level == 'off':
+    ok = frames == [rest] and 'menu instant' in text and not settled
+else:
+    first = (0.0, rise, 0.96) if level == 'full' else (0.0, 0.0, 1.0)
+    ok = (len(frames) >= 3 and frames[0] == first and frames[-1] == rest
+          and settled is not None and int(settled.group(1)) >= 150
+          and all(a[0] <= b[0] and abs(a[1]) >= abs(b[1]) and a[2] <= b[2]
+                  for a, b in zip(frames, frames[1:])))
+    if level == 'fade-only':
+        ok = ok and all(f[1:] == rest[1:] for f in frames)
+sys.exit(0 if ok else f'{level}: {frames} settled={settled and settled.group(0)}')
+MOTION
+}
+# The accessibility menu is open from the gate before.
+a11y_menu F-motion-0
+menu_motion F-motion-1 "Accessibility" full 6
+a11y_menu F-motion-2
+menu_motion F-motion-3 "System" full -6
+dump F-motion-4 --press "System"
+sleep 0.8
+m="$(mark)"
+gs set org.gnome.desktop.a11y.interface reduced-motion reduce
+twait "$m" "greeter a11y motion=fade-only" 10 >/dev/null || fail G-GREETER-MENU-MOTION "Reduced Motion did not reach the greeter"
+menu_motion F-motion-5 "Accessibility" fade-only 0
+a11y_menu F-motion-6
+gs reset org.gnome.desktop.a11y.interface reduced-motion
+m="$(mark)"
+gs set org.gnome.desktop.interface enable-animations false
+twait "$m" "greeter a11y motion=off" 10 >/dev/null || fail G-GREETER-MENU-MOTION "enable-animations=false did not reach the greeter"
+menu_motion F-motion-7 "Accessibility" off 0
+a11y_menu F-motion-8
+m="$(mark)"
+gs reset org.gnome.desktop.interface enable-animations
+twait "$m" "greeter a11y motion=full" 10 >/dev/null || fail G-GREETER-MENU-MOTION "the animations did not come back on"
+a11y_menu F-motion-9
+pass G-GREETER-MENU-MOTION "Accessibility (above its button) rose from +6px and System (below the panel) dropped from -6px, each fading in and growing from 96% over 150 ms; reduced-motion kept the fade alone and enable-animations=false opened the menu at once"
 
 CURRENT_GATE=G-GREETER-LARGE-TEXT
 dump F-text-0

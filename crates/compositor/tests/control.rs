@@ -1394,10 +1394,10 @@ fn hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor() {
     ));
 }
 
-/// The background menu (#1184) reaches live shells of minor 100 and is
+/// The background menu (#1184) reaches live shells of minor 101 and is
 /// never sent to an older peer, which could not decode it.
 #[test]
-fn background_menu_reaches_current_peers_and_is_gated_at_minor100() {
+fn background_menu_reaches_current_peers_and_is_gated_at_minor101() {
     let menu = Message::BackgroundMenu {
         connector: Some("DP-1".into()),
         x: 40,
@@ -1418,7 +1418,7 @@ fn background_menu_reaches_current_peers_and_is_gated_at_minor100() {
     client_write(
         &mut old,
         &Message::Hello {
-            version: ProtocolVersion::new(CURRENT_VERSION.major, 99),
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 100),
         },
     );
     let mut session = Session::handshake(conn, &StateModel::new()).unwrap();

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Drive stock GNOME 51 Settings' Sound panel against a private PipeWire.
 
-Usage: tuna-stock-sound-proof.py initial|restarted (run by
+Usage: tuna-stock-sound-proof.py initial|restarted|surround (run by
 tests/portal-reference/sound-run.sh; see stock-sound.md beside it).
 
 Every change under test is a real key event to a Settings widget found by
@@ -44,7 +44,8 @@ LABELS = {FIRST_SINK: 'Tuna First Speakers', SECOND_SINK: 'Tuna Second Speakers'
 FIRST_APP, SECOND_APP = 'tuna-sound-first-app', 'tuna-sound-second-app'
 APPS = {FIRST_APP: 'Tuna First Player', SECOND_APP: 'Tuna Second Player'}
 EVERY = (*NODES, *APPS)
-# The six-channel output, which only the last case of the second session adds.
+# The six-channel output, which only the surround phase adds, at the end of the
+# second session.
 SURROUND_SINK, SURROUND_LABEL = 'tuna-sound-surround-sink', 'Tuna Surround Speakers'
 FRONT, REAR, LFE = ('FL', 'FR', 'FC'), ('RL', 'RR'), 'LFE'
 SURROUND_LEVEL = 60
@@ -884,7 +885,6 @@ def restarted():
         screenshot('vanished')
         shell_follows('vanished', FIRST_SINK)
         settings.guard()
-    surround()
 
 
 def surround_reading():
@@ -996,7 +996,7 @@ def surround():
 
 
 PHASE = sys.argv[1]
-PHASES = {'initial': initial, 'restarted': restarted}
+PHASES = {'initial': initial, 'restarted': restarted, 'surround': surround}
 if PHASE not in PHASES:
     raise SystemExit(f'unknown phase {PHASE}')
 wait_for(lambda: bus_call('NameHasOwner', '(s)', ('org.gnome.Shell',)), 'the GTK shell did not start', 30)

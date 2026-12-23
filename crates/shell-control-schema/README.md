@@ -267,8 +267,11 @@ before decoding.
   the active workspace's columns, left to right, with their windows, width and
   which one is focused, on every change; `None` outside scroll mode and while
   locked. `StripLayout::is_valid` bounds it (`MAX_STRIP_WINDOWS`) (#2014).
-- Background menu (0.100): `Message::BackgroundMenu { connector, x, y }`
-  (appended, peers >=100) asks for gnome-shell's background menu ("Change
+- Hide from Screen Sharing (0.100): appends `WorkspacePolicy::capture_exclusion`,
+  `WindowAction::ToggleCaptureExclusion` and `Message::WindowMenu`'s
+  `capture_excluded`, `None` while the setting is off (peers >=100, #1725).
+- Background menu (0.101): `Message::BackgroundMenu { connector, x, y }`
+  (appended, peers >=101) asks for gnome-shell's background menu ("Change
   Background…", "Display Settings", "Settings") after a right click, or a
   press or touch held 500 ms, on the bare wallpaper. `x`/`y` are logical
   pixels local to the output `connector` (`None`: the primary output). Never
