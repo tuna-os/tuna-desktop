@@ -41,6 +41,8 @@ Gates (assertions.txt):
                      changes places with it, and back (#2034)
   G-MOSAIC-REORDER   a tiled window dropped on another's slot takes that slot
                      in the order, and again when it is relaunched
+  G-MOSAIC-KEYS-SAVED  a window swapped with its neighbour from the keyboard
+                     takes that place again when it is relaunched (#2298)
   G-MOSAIC-DROP-PREVIEW  while that window is held over the slot, the tile
                      preview is the rectangle it lands at (#2033)
   G-MOSAIC-SHRINK    the evaluation's eight windows (one fixed-size): all
@@ -545,6 +547,30 @@ try:
     valid_arrangement(again, "relaunched")
     results.append(f"G-MOSAIC-REORDER pass alpha dropped on charlie's slot: order {reordered}, "
                    "kept when alpha is relaunched")
+
+    # A keyboard swap is kept as a drop is (#2298): back past Charlie, and
+    # there again when relaunched. Only the drop's order saved would put
+    # the relaunched Alpha behind Charlie, and none at all would put it last.
+    alpha = next(w["id"] for w in again["windows"] if w["app_id"] == "tuna-test-alpha")
+    wait(lambda d: d["focused"] == alpha, "keys-saved-focus", timeout=10)
+    # Its client commits its own size a moment after it is tiled.
+    time.sleep(.5)
+    again = wait(lambda d: settled(3)(d) and order(d) == reordered, "keys-saved-start", timeout=5)
+    mine, theirs = rects(again)[alpha], rects(again)[charlie]
+    if mine[1] < theirs[1] + theirs[3] and theirs[1] < mine[1] + mine[3]:
+        way = "Right" if centre_x(again, charlie) > centre_x(again, alpha) else "Left"
+    else:
+        way = "Down" if theirs[1] > mine[1] else "Up"
+    chord(f"super+ctrl+shift+{way}")
+    by_keys = ["alpha", "charlie", "delta"]
+    wait(lambda d: settled(3)(d) and order(d) == by_keys, "keys-saved-swap", timeout=10)
+    stop(clients.pop("Alpha"))
+    wait(settled(2), "keys-saved-alpha-closed")
+    clients["Alpha"] = open_window("Alpha", sizes["Alpha"], colors[0])
+    kept = wait(lambda d: settled(3)(d) and order(d) == by_keys, "keys-saved-relaunched")
+    valid_arrangement(kept, "keys-saved")
+    results.append(f"G-MOSAIC-KEYS-SAVED pass super+ctrl+shift+{way} swapped alpha with charlie: "
+                   f"order {by_keys}, kept when alpha is relaunched")
 
     # With no tiled windows, the only overlap possible is between two
     # transients. The older one must be scaled to its bottom-edge slot.
