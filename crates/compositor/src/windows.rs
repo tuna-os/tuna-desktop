@@ -9716,7 +9716,25 @@ impl WindowManager {
         self.strip_shown
     }
 
-    /// Whether the strip view is still moving toward its target.
+    /// Where each visible strip window's column animation heads, in strip
+    /// coordinates.
+    fn strip_column_targets(&self) -> Vec<(u64, Rectangle<i32, Logical>)> {
+        self.visible_entries()
+            .into_iter()
+            .filter(|(id, _, _)| self.window_layout(*id) == Some(WindowLayout::Strip))
+            .map(|(id, _, mut rect)| {
+                // The layout's own rounding: a view scrolled by part of a
+                // pixel must not move the target and restart an easing.
+                rect.loc.x += self.strip_column_layout_offset(id);
+                (id, rect)
+            })
+            .collect()
+    }
+
+    /// Whether the strip is still moving: its view, or a window whose
+    /// column is not drawn where the layout puts it. A new layout counts
+    /// before the first frame that heads for it, since the pointer picks
+    /// windows where they are drawn (#2307).
     pub fn strip_animating(&self) -> bool {
         self.mode == SessionMode::Scroll
             && (self.strip_pointer_edge_pressure() != 0.0
@@ -9725,7 +9743,12 @@ impl WindowManager {
                     .column_animations
                     .values()
                     .any(crate::animation::ColumnSpring::running)
-                || self.selection_moving())
+                || self.selection_moving()
+                || self.strip_column_targets().iter().any(|(id, rect)| {
+                    self.column_animations
+                        .get(id)
+                        .is_some_and(|animation| animation.to != *rect)
+                }))
     }
 
     /// How the focused column is marked.
@@ -10247,17 +10270,7 @@ impl WindowManager {
         if matches!(self.grab, Some(PointerGrab::StripResize { .. })) {
             self.snap_strip_columns();
         }
-        let columns: Vec<_> = self
-            .visible_entries()
-            .into_iter()
-            .filter(|(id, _, _)| self.window_layout(*id) == Some(WindowLayout::Strip))
-            .map(|(id, _, mut rect)| {
-                // The layout's own rounding: a view scrolled by part of a
-                // pixel must not move the target and restart an easing.
-                rect.loc.x += self.strip_column_layout_offset(id);
-                (id, rect)
-            })
-            .collect();
+        let columns = self.strip_column_targets();
         self.column_animations
             .retain(|id, _| columns.iter().any(|(other, _)| id == other));
         for (id, rect) in columns {

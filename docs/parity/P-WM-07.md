@@ -130,6 +130,7 @@
 - cargo:strip_double_click_on_a_horizontal_edge_or_corner_resets_the_height
 - cargo:strip_presses_that_are_no_double_click_resize_normally
 - cargo:strip_modifier_double_click_acts_on_the_pressed_edge
+- cargo:strip_counts_as_moving_until_a_stepped_height_is_drawn
 - cargo:gnome_mode_double_click_on_a_resize_edge_is_two_resizes
 - cargo:strip_drop_joins_a_column_near_a_window_edge_and_a_gap_near_a_column_edge
 - cargo:strip_columns_and_heights_survive_mode_round_trip_close_and_workspace_move
@@ -167,7 +168,7 @@ pointer move (Super+drag, or a client title drag through xdg move) carries the w
 Escape, a VT switch, a shortcut-inhibitor lock and output, workspace or mode changes cancel back to the exact order and view;
 an xdg resize or the GNOME modifier resize on the pointer's outer third of a window (niri `resize_edges_under`; P-WM-09's mouse-button-modifier and resize-with-right-button choose the modifier and button, not niri's fixed Mod+RMB) changes the column width from one side, clamped to 120 px through 4× the work-area width, and a window's height from its top or bottom (not the topmost top edge), with Escape restoring every height;
 a window alone in its column shortens the same way from its bottom edge, up to the full column height, keeps that height while its column moves, gives a window that joins it an even share, and is full height again when left alone, also by a window that becomes its dialog;
-a double click on a resize edge (two presses within 400 ms) toggles the column's full width from a side and resets the window's height from its top or bottom, as in niri;
+a double click on a resize edge (two presses within 400 ms) toggles the column's full width from a side and resets the window's height from its top or bottom, as in niri (G-SCROLL-SIZES, which waits for `strip_animating` to be false before it clicks, passed in CI run 51277291603, gtk-shell-shard (3) and journey-shard (3), at `797d671d0`; #2307);
 Super+R then steps to the next larger preset;
 Super+F gives the focused column the full work-area width and back (niri `maximize-column`) and Super+C centers it within the strip's ends (niri `center-column`);
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
