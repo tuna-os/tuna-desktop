@@ -143,6 +143,9 @@ mod tests {
             // them through the consent prompt, so the settings tools never
             // touch them.
             "org.tuna.shell.launcher",
+            // Hide from Screen Sharing (#1725): turning it off shows windows
+            // the user hid, so only the user does.
+            "org.tuna.shell.privacy",
             // The default coding agent and its shortcut (#1912): which
             // agent runs, and how it opens, are the user's choice, never
             // an agent's.

@@ -190,7 +190,7 @@ A pull request starts one workflow run, `ci`, and its `proof-lanes` check
 | `vm-release` | `vm-release.yml` | the VM release scripts |
 | `perf-baseline` | `performance-baseline.yml` | performance scripts and budgets |
 | `stress` | `stress.yml` | the stress harness |
-| `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates, the extension API and the shell lifecycle registry |
+| `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates, the extension API, `crates/ipp` and the shell lifecycle registry |
 | `bench` | `bench-vs-gnome.yml` | the GNOME-against-Tuna benchmark; one short pass, or the full run with the `bench-full` label |
 | `corral-tools` | `corral-visual-tools.yml` | the corral capture tools |
 
@@ -673,6 +673,13 @@ buttons draw the checked level in the accent colour and Low writes 50;
 off and on again restores 50, GNOME's saved brightness) and
 G-QS-AIRPLANE-KBD-ABSENT (both tiles hide when the daemons leave). No
 radio or keyboard backlight is touched; hardware qualification is #1049.
+`scripts/tuna-gtk-shell-proof --cloud-drives-only --artifacts DIR` proves
+Tuna's Cloud Drives tile (P-EX-CLOUDDRIVE) with the same real clicks
+(`scripts/lib/tuna-cloud-drives-proof.sh`) against an emulated service,
+`scripts/lib/tuna-clouddrive-stub.py`: G-QS-CLOUD-DRIVES (the tile tells the
+service's state, two clicks send SetPaused true and false, and the menu
+opens the folder in a recording handler) and G-QS-CLOUD-DRIVES-ABSENT (no
+tile without the service, without a folder, or after the service leaves).
 
 `scripts/tuna-dock-monitors-proof --out DIR` (hotplug lane; Linux 6.19+
 vkms configfs, sudo) runs the dock on real DRM outputs with the hotplug
@@ -1738,9 +1745,13 @@ The Overview search leg has its own VM journey: the report-only
 `marlin-vm-suite-search` leg types the title of a real document into the
 overview and opens it from the section of the FlatPark build of Letters, Tables
 or Decks ([vm-lifecycle](vm-lifecycle.md#report-only-flatpark-suite-search),
-#1756). It is **not yet run**; it runs on schedule and dispatch only, cannot
-fail `marlin-vm`, and is not a ledger input. Its logic is tested without a
-guest by `python3 scripts/tests/test_vm_suite_search.py`.
+#1756). It first ran in
+[run 51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699),
+where no provider was started: the journey lacked the opt-in that Flatpak's
+`DefaultDisabled` requires, which it now makes. **A passing run is still owed.**
+It runs on schedule and dispatch only, cannot fail `marlin-vm`, and is not a
+ledger input. Its logic is tested without a guest by
+`python3 scripts/tests/test_vm_suite_search.py`.
 
 ## GNOME Core applications: installed-image evidence
 
@@ -2162,7 +2173,8 @@ click and key is QEMU input.
 | `V-GLOBAL-SHORTCUTS` | One binary (`tuna-vm-shortcuts-client`, which states no app ID) calls the installed `org.freedesktop.portal.GlobalShortcuts` as a host process outside any app unit, as a native app (desktop entry and `app-` systemd user unit) and as a Flatpak. The first is refused with `NotAllowed`. Each app gets GNOME Settings' own dialog: a real Escape binds and saves nothing and the chord stays dead; Add, reached by real Tab and Enter, saves the chord under that app's ID in `org.gnome.settings-daemon.global-shortcuts`, and the held and released chord delivers Activated then one Deactivated to that session. `ConfigureShortcuts` opens the dialog again, a second chord typed in GNOME's shortcut editor (after the shell's shortcut-inhibit question) arrives as ShortcutsChanged and is saved, and the first chord goes dead. The rebound chord comes back with no dialog, although the app still prefers the first, after the app restarts and after the portal, its GNOME backend and the provider all restart under a live session. The portal, backend and provider are recorded by PID, start time, root-owned executable, SHA-256 and pacman package. `app-integration/global-shortcuts.json` lists every case as passed, failed or unmeasured (never reached). Source-built image only; the Settings app page is not used, and the rest of #776 stays open |
 | `V-SWITCH-MONITOR` | With the 1024x768 second head hotplugged, a real Super+P (QEMU key events, Super held) maps the shell's switch-monitor popup (layer namespace `tuna-monitor-switch` in the compositor's state); P pressed until Mirror is selected (switchMonitor.js `_initialSelection`: the hotplug layout is no switch choice, so it opens on Join Displays) and Super released leaves Mutter `GetCurrentState` with one primary logical monitor at 0,0 showing both heads at the largest mode both offer; Super+P again opens on Join Displays and its release leaves one logical monitor per head at its preferred mode, the primary first at 0,0 and the other beside it; neither choice awaits a Keep Changes confirmation. Evidence: `switch-monitor.json` and `switch-monitor-*.png` |
 | `V-SCALE-MIXED` | On the installed Marlin image with QEMU virtio-gpu hotplug (`scripts/lib/vm_app_integration.py`), exercises denied/unsupported `ApplyMonitorsConfig` scales (1.3, 2.0 on 1280x800, stale serial) and Revert Settings without writing `tuna/monitors.xml`; saves persistent 125% (single head) and mixed-DPI 150%+200% (two heads) to `tuna/monitors.xml` via `Keep Changes`; verifies `1280x720`+`960x540` logical geometry, `tuna-panel` at 150% (48 physical px tall in head-0 `screendump`), a GTK 4 Wayland client switching `wp_fractional_scale_v1` (1.5 -> 2.0 -> 1.5) when `Super+drag`ged across the 150%/200% boundary with matching logical pointer events and physical scanout pixels on both heads, a genuine X11 GTK 4 client painting and receiving clicks at 150%, and per-topology scale restoration across unplug/replug (`app-integration/scale-mixed.json`) |
-| `V-PICKER-OUTPUTS` | Runs last. With a 1920x1080 second head hotplugged and set to 125% (1536x864 logical) beside the 100% primary one, the X11 and the native Wayland caller each open on the second output (the Wayland one at `wp_fractional_scale` 1.25), the bystander on the primary; all four `V-PICKER` cases then pass there, and each dialog also lies within the second output and is stacked above its caller. The scale Nautilus itself draws at is not measured (`app-integration/picker-outputs.json`) |
+| `V-PICKER-OUTPUTS` | With a 1920x1080 second head hotplugged and set to 125% (1536x864 logical) beside the 100% primary one, the X11 and the native Wayland caller each open on the second output (the Wayland one at `wp_fractional_scale` 1.25), the bystander on the primary; all four `V-PICKER` cases then pass there, and each dialog also lies within the second output and is stacked above its caller. The scale Nautilus itself draws at is not measured (`app-integration/picker-outputs.json`) |
+| `V-IME` | Runs last. The session's one `ibus-daemon` and one `tuna-ibus-bridge` are the installed, root-owned programs of the `ibus` and `tuna-desktop` packages. The nested proof's engine (`scripts/lib/tuna-ibus-test-engine.py`) becomes IBus's global engine and a GTK 4 entry (`GTK_IM_MODULE=wayland`) publishes its own text and preedit. Real `nihao` waits as preedit with the entry empty and Space commits 你好; the engine reads that text with the cursor after 2 characters, not 6 bytes, and F2 deletes the character before it; IBus's global caret is inside the window and moves exactly with a real Super+drag, without typing; `ni` opens the shell's popup under the caret showing 你 尼 泥, and a real click on 尼 commits it, closes the popup and leaves the focus in the entry. The engine is then ended and an ordinary one selected (`app-integration/ime.json`, `ime-preedit.png`, `ime-candidates.png`). Source-built image only. Not covered: XWayland apps (nested G-IME-XIM only), real language engines, Escape and lock transitions, and a GNOME 51 comparison |
 
 The `marlin-vm-integration` artifact holds `fresh-accounts/` and
 `app-integration/`. The lifecycle artifact (`marlin-vm`) holds `serial.log`, `tuna-lines.log` (every
@@ -3145,33 +3157,34 @@ separate lanes.
 
 ## Control decoder fuzzing
 
-The `control decoder fuzz` workflow runs the control decoder targets and
-the extension request-sequence target. The decoder targets exercise both
+The `control decoder fuzz` workflow runs the control decoder targets, the
+extension request-sequence target and the CUPS reply target
+(`ipp_response`). The control decoder targets exercise both
 arbitrary length-prefixed frames and mutated postcard bodies with a
 generated valid length prefix. Successful decodes must re-encode into
 another valid frame. Their seed inputs include a Hello, a truncated
 varint, and an oversized declared frame.
 
-Pull requests touching the decoder or fuzz harness run each target for
+Pull requests touching a fuzzed crate or the fuzz harness run each target for
 60 seconds; the nightly lane runs each for 600 seconds. The address
 sanitizer, five-second per-input timeout and 2 GiB RSS limit turn crashes,
 hangs and runaway allocation into failures. Logs, the resulting corpus,
 and crash artifacts are retained for 14 days. A found crash needs a small
-regression test in the protocol crate before its fix is merged. The
-third target is documented in [Extension request-sequence fuzzing](#extension-request-sequence-fuzzing).
+regression test in the crate it hit before its fix is merged. The
+`extension_sequence` target is documented in [Extension request-sequence fuzzing](#extension-request-sequence-fuzzing).
 
 To reproduce locally, install the pinned tool and toolchain, then run:
 
 ```sh
-rustup toolchain install nightly-2026-11-13
+rustup toolchain install nightly-2026-12-16
 cargo install cargo-fuzz --version 0.13.2 --locked
-cargo +nightly-2026-11-13 fuzz run control_body -- -max_total_time=60 -max_len=1048580 -timeout=5 -rss_limit_mb=2048
+cargo +nightly-2026-12-16 fuzz run control_body -- -max_total_time=60 -max_len=1048580 -timeout=5 -rss_limit_mb=2048
 ```
 
 The `ipp_response` target (#1435) runs the same way over the CUPS reply
 parsers in `crates/ipp`, `decode_response` and `parse_response_head`,
-seeded from that crate's unit-test fixtures. The workflow's matrix does
-not list it yet, so run it by hand after changing either parser.
+seeded from that crate's unit-test fixtures. The workflow runs it on pull
+requests that touch `crates/ipp` or the fuzz harness, and nightly.
 
 This covers the control decoders of #203; Wayland request handlers are
 fuzzed live by the nested stress suite's `protocol` phase.

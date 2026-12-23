@@ -19,6 +19,8 @@
 - proof:G-CLOUDDRIVE-WEBDAV
 - proof:G-CLOUDDRIVE-STATUS
 - proof:G-CLOUDDRIVE-SCHEDULE
+- proof:G-QS-CLOUD-DRIVES
+- proof:G-QS-CLOUD-DRIVES-ABSENT
 - cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
 - cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
 - cargo:free_up_space_drops_only_synced_content
@@ -126,14 +128,20 @@
 - cargo:failures_double_the_delay_up_to_the_limit_and_a_success_resets_it
 - cargo:a_signal_given_before_the_wait_is_not_lost
 - cargo:a_held_file_that_differs_is_downloaded_again_only_after_a_change
+- cargo:cloud_drives_tile_tells_each_state
+- cargo:cloud_drives_unknown_state_has_no_subtitle
+- cargo:cloud_drives_tile_needs_an_owner_a_folder_and_a_status
+- cargo:cloud_drives_click_sends_the_opposite
+- cargo:cloud_drives_ignore_a_root_that_is_not_absolute
+- cargo:cloud_drives_open_an_escaped_file_uri
 
 **Evidence:**
 
-Only the `org.tuna.CloudDrive1` D-Bus contract, the sync core and a WebDAV engine for Nextcloud exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart and uploads new local files), tested on a private bus against a mock remote and a small WebDAV test server.
+The `org.tuna.CloudDrive1` D-Bus contract, the sync core and a WebDAV engine for Nextcloud exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart and uploads new local files), tested on a private bus against a mock remote and a small WebDAV test server.
 The WebDAV engine has not been tested against a real Nextcloud.
 The service can sync its drives by itself on a timer, which backs off after failures and respects the pause; nothing starts the service yet, and there is no file watch.
 The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service; it is not installed yet and has not been tested inside a running Nautilus.
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
-The contract also gives the overall status and can pause syncing, the base for a Quick Settings row ([#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)); nothing in the shell calls this yet.
+The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. It is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and stays hidden for users, because no service is installed yet.
 Nothing is installed or user-visible yet: no GOA accounts, OneDrive or Google Drive engine, FUSE placeholders, emblems, conflict notifications or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

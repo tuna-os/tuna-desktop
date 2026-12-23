@@ -2186,6 +2186,19 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.privacy" path="/org/tuna/shell/privacy/">
+    <key name="capture-exclusion" type="b">
+      <default>false</default>
+      <summary>Offer Hide from Screen Sharing in the window menu</summary>
+      <description>
+        The window menu offers Hide from Screen Sharing: the window and its
+        dialogs stay on screen but are left out of screen sharing, screen
+        recordings and screenshots, until the item is chosen again or the
+        window closes. Turning this key off shows every window in captures
+        again. Off by default to match GNOME Shell 51.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.magnifier" path="/org/tuna/shell/magnifier/">
     <key name="scroll-zoom" type="b">
       <default>false</default>

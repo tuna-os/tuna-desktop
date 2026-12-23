@@ -237,6 +237,7 @@ state records its state observation next to its stills and clips.
 | P-EX-18 | Inline reply in notification banners | `unproven` | No adequate capture | the typed reply is proof-gated in the nested session (G-NOTIFY-REPLY, and G-GTK-NOTIFY-REPLY for an `org.gtk.Notifications` reply button); no visual-capture stage collects the open field yet |
 | P-EX-19 | Extension API `add-search-provider`: results behind a declared prefix | `unproven` | No adequate capture | what is sent, the listed row and its removal are proof-gated in the nested session (G-EXTENSION-SEARCH); no visual-capture stage collects them yet |
 | P-EX-20 | Extension API `tone`: accent, warning and error icons | `unproven` | No adequate capture | the warning and error tones are proof-gated in the nested session (G-EXTENSIONS); no visual-capture stage collects a toned icon yet |
+| P-EX-21 | Hide a window from screen sharing (opt-in) | `unproven` | No adequate capture | the menu item and the hidden window's absence from streams, screenshots and the screenshot UI are proof-gated in the nested session (G-CAPEXCL-OFF, G-CAPEXCL-MENU, G-CAPEXCL-CAST, G-CAPEXCL-SCREENSHOT, G-CAPEXCL-UI, G-CAPEXCL-UNDO); no visual-capture stage collects the menu yet |
 
 ## Walkthrough states
 
