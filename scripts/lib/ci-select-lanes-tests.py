@@ -823,6 +823,15 @@ class Selection(unittest.TestCase):
                 self.assertIn("drm-smoke", lanes, (name, run))
                 self.assertIn("hotplug", lanes, (name, run))
 
+    def test_touchscreen_gestures_always_run_drm_smoke(self):
+        # P-DS-04, #2013: only drm-smoke's uinput touchscreen drives the
+        # stage gestures (D-TOUCH-CANCEL, D-TOUCH-STRIP).
+        for path in ("touch_gesture.rs", "runtime/touch.rs"):
+            for run in range(len(m.ROTATION)):
+                lanes = pr(f"crates/compositor/src/{path}", run=run)
+                self.assertIn("drm-smoke", lanes, (path, run))
+                self.assertTrue(set(m.CORE) <= set(lanes), (path, run))
+
     def test_touchpad_gestures_always_run_drm_smoke(self):
         # P-IN-02: D-TOUCHPAD-SWIPE is the only real-libinput proof of the
         # touchpad gestures. Its GTK client runs that lane alone; the
