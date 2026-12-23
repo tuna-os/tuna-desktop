@@ -346,6 +346,10 @@ pub struct PanelSurface {
     /// primary). Resolved once at creation: the client's resource
     /// identifies the output through its protocol handle.
     pub output_name: Option<String>,
+    /// The window a close dialog belongs to
+    /// ([`tuna_shell_control::close_dialog_window`]): it stacks and takes
+    /// focus with that window, not with its layer.
+    pub window: Option<u64>,
     pub(crate) surface: WlSurface,
 }
 
@@ -380,8 +384,15 @@ impl WlrLayerShellHandler for State {
                     .then(|| self.new_window_output().map(|entry| entry.name.clone()))
                     .flatten()
             });
+        // A close dialog's namespace is its role and its window.
+        let window = tuna_shell_control::close_dialog_window(&namespace);
+        let namespace = match window {
+            Some(_) => tuna_shell_control::CLOSE_DIALOG_NAMESPACE.to_owned(),
+            None => namespace,
+        };
         self.panel_surfaces.push(PanelSurface {
             namespace,
+            window,
             layer,
             configured: false,
             output_name,
@@ -656,7 +667,9 @@ pub fn placed_size(state: &State, surface: &WlSurface) -> Option<Size<i32, Logic
 
 /// Topmost layer surface at output coordinates, with its placed origin.
 /// Returns `None` where no mapped layer surface covers the point, so the
-/// caller falls through to window routing.
+/// caller falls through to window routing. A window's close dialog is
+/// left to that routing: it is hit where its window is
+/// ([`close_dialog_layer`]).
 pub fn topmost_layer_at(state: &State, x: i32, y: i32) -> Option<(WlSurface, (i32, i32))> {
     topmost_layer_entry_at(state, x, y).map(|(surface, origin, _)| (surface, origin))
 }
@@ -667,7 +680,8 @@ pub fn topmost_layer_entry_at(
     x: i32,
     y: i32,
 ) -> Option<(WlSurface, (i32, i32), Layer)> {
-    let placed = layer_layout(state);
+    let mut placed = layer_layout(state);
+    placed.retain(|(surface, _, _)| state.close_dialog_window(surface).is_none());
     let rects: Vec<(i32, i32, i32, i32)> = placed
         .iter()
         .map(|(surface, (ox, oy), _)| {
@@ -687,7 +701,31 @@ pub fn topmost_layer_entry_at(
     hit_layer_rect(&rects, x, y).map(|index| placed[index].clone())
 }
 
+/// The mapped close dialog of window `window` and its rectangle.
+pub(crate) fn close_dialog_layer(
+    state: &State,
+    window: u64,
+) -> Option<(WlSurface, Rectangle<i32, Logical>)> {
+    let surface = &state
+        .panel_surfaces
+        .iter()
+        .find(|record| record.window == Some(window))?
+        .surface;
+    // Mapped once it has a buffer; until then it takes no focus.
+    let size = crate::windows::buffer_size(surface)?;
+    let origin = layer_origin(state, surface)?;
+    Some((surface.clone(), Rectangle::new(origin.into(), size)))
+}
+
 impl State {
+    /// The window whose close dialog `surface` is.
+    pub(crate) fn close_dialog_window(&self, surface: &WlSurface) -> Option<u64> {
+        self.panel_surfaces
+            .iter()
+            .find(|record| &record.surface == surface)?
+            .window
+    }
+
     /// Record which outputs a fullscreen window covers
     /// ([`crate::windows::WindowManager::fullscreen_outputs`]): their top
     /// bar leaves [`layer_layout`], so it is neither drawn nor hit over
