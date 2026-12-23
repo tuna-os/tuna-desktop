@@ -416,6 +416,15 @@ fn fixture_with(admit: fn(&mut TestCompositor, UnixStream) -> wayland_server::Cl
 /// Open a 100x50 popup whose top-left sits at (10, 10) in the parent's
 /// window geometry, optionally grabbing.
 fn open_popup(f: &mut Fixture, grab: bool) -> (WlSurface, XdgPopup) {
+    open_popup_on(f, None, grab)
+}
+
+/// [`open_popup`] on the window, or on `layer`.
+fn open_popup_on(
+    f: &mut Fixture,
+    layer: Option<&ZwlrLayerSurfaceV1>,
+    grab: bool,
+) -> (WlSurface, XdgPopup) {
     let qh = f.queue.handle();
     let base = f.client.xdg_base.clone().unwrap();
     let positioner = base.create_positioner(&qh, ());
@@ -430,7 +439,11 @@ fn open_popup(f: &mut Fixture, grab: bool) -> (WlSurface, XdgPopup) {
         .unwrap()
         .create_surface(&qh, ());
     let xdg = base.get_xdg_surface(&surface, &qh, surface.clone());
-    let popup = xdg.get_popup(Some(&f.toplevel_xdg), &positioner, &qh, ());
+    let parent = layer.is_none().then_some(&f.toplevel_xdg);
+    let popup = xdg.get_popup(parent, &positioner, &qh, ());
+    if let Some(layer) = layer {
+        layer.get_popup(&popup);
+    }
     if grab {
         popup.grab(f.client.seat.as_ref().unwrap(), 1);
     }
@@ -880,7 +893,7 @@ fn popup_slides_back_onto_the_output() {
 
 /// Map a Top-layer surface with Exclusive keyboard interactivity (the
 /// panel holding Ctrl+Alt+Tab focus), pumped until configured.
-fn map_exclusive_layer(f: &mut Fixture) -> WlSurface {
+fn map_exclusive_layer(f: &mut Fixture) -> (WlSurface, ZwlrLayerSurfaceV1) {
     let qh = f.queue.handle();
     let wl = f
         .client
@@ -904,7 +917,46 @@ fn map_exclusive_layer(f: &mut Fixture) -> WlSurface {
     wl.commit();
     pump(f, |c| c.layer_configured);
     sync(f);
-    wl
+    (wl, role)
+}
+
+#[test]
+fn a_shell_menu_keeps_the_keyboard_as_windows_come_and_go_under_it() {
+    // The dock's window previews (#1950): closing the focused window
+    // from the menu, or a window mapping, moves the focus among the
+    // windows but not the keyboard, as under gnome-shell's modal grab.
+    // The menu's client seeing it leave would close the menu.
+    let mut f = shell_fixture();
+    let (_layer, role) = map_exclusive_layer(&mut f);
+    let (popup_surface, popup) = open_popup_on(&mut f, Some(&role), true);
+    assert!(f.comp.state.popup_grab_active());
+    let entered = f.client.keyboard_entered.len();
+    assert_eq!(
+        f.client.keyboard_entered.last().copied(),
+        Some(popup_surface.id().protocol_id())
+    );
+    let (other, _probe) = other_client(&mut f);
+    assert!(other.client.keyboard_entered.is_empty(), "a window mapped");
+    assert_eq!(f.client.toplevel_activated, Some(false), "and is focused");
+    drop(other);
+    for _ in 0..10 {
+        sync(&mut f);
+    }
+    assert_eq!(f.manager.visible_windows().len(), 1);
+    assert_eq!(f.client.toplevel_activated, Some(true), "focus moved on");
+    assert!(!f.client.popup_done, "the menu stays open");
+    assert!(f.comp.state.popup_grab_active());
+    assert_eq!(f.client.keyboard_entered.len(), entered);
+    // Closed, the menu gives the keyboard to the focused window.
+    role.set_keyboard_interactivity(ClientKeyboard::None);
+    f.client.layer_wl.as_ref().unwrap().commit();
+    popup.destroy();
+    sync(&mut f);
+    sync(&mut f);
+    assert_eq!(
+        f.client.keyboard_entered.last().copied(),
+        Some(f.toplevel_surface.id().protocol_id())
+    );
 }
 
 #[test]
@@ -914,7 +966,7 @@ fn keyboard_focus_returns_to_the_exclusive_layer_after_the_grab() {
     // the focused window (or nothing), or the bar goes inactive with
     // GTK focus intact and the unwind assertion fails.
     let mut f = shell_fixture();
-    let layer = map_exclusive_layer(&mut f);
+    let (layer, _role) = map_exclusive_layer(&mut f);
     assert_eq!(
         f.client.keyboard_entered.last().copied(),
         Some(layer.id().protocol_id()),

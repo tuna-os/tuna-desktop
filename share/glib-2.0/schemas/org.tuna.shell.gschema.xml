@@ -1381,8 +1381,8 @@
       <default>'cycle-windows'</default>
       <summary>Action on clicking a running app</summary>
       <description>
-        Dash to Dock's actions. Tuna has no window-preview menu: the
-        previews actions cycle the app's windows instead, and the app
+        Dash to Dock's actions. The previews actions open a menu of
+        the app's windows with live previews, and the app
         spread opens the overview.
       </description>
     </key>

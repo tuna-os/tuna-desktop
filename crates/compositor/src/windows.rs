@@ -4822,7 +4822,11 @@ impl WindowManager {
                     .copied()
                     .find(|id| visible.contains(id))
             });
-        self.apply_focus(state, fallback);
+        if state.shell_menu_open() {
+            self.focus_raise_keeping_grab(state, fallback, true);
+        } else {
+            self.apply_focus(state, fallback);
+        }
         if self.mode == SessionMode::Scroll {
             if was_selected {
                 self.follow_focus(state);
@@ -5184,8 +5188,10 @@ impl WindowManager {
             }
         }
         // The lock owns the seat: keep the choice in the model and let
-        // `unlock_input` hand the keyboard over.
-        let locked = self.session_locked;
+        // `unlock_input` hand the keyboard over. So does an open shell
+        // menu, as gnome-shell's modal grab does: its surface losing the
+        // keyboard would close it. The grab's end hands it over.
+        let locked = self.session_locked || state.shell_menu_open();
         if let Some(id) = id {
             self.configure(id, true);
             self.activated = Some(id);
