@@ -376,32 +376,45 @@ pub fn attach(w: &Rc<Widgets>) {
     for tile in [&w.wifi, &w.wired, &w.bluetooth, &w.wwan, &w.power_mode] {
         tile.present(false);
     }
-    // The system bus connection itself is asynchronous too.
     let w2 = w.clone();
+    connect_system_bus(
+        &w.brightness_row,
+        &w.brightness,
+        &w.brightness_controller,
+        move |conn| {
+            network(conn, &w2);
+            bluetooth(conn, &w2);
+            location(conn, &w2);
+            power_profiles(conn, &w2, 0);
+            battery(conn, &w2);
+        },
+    );
+    audio(w);
+}
+
+/// Connect to the system bus, asynchronously, and hand the connection to
+/// `services`; without a bus `services` never runs. The brightness row
+/// stays hidden until the attempt ends, then follows the backlight either
+/// way: its level is read from sysfs, not from the bus.
+fn connect_system_bus(
+    row: &gtk::Box,
+    scale: &gtk::Scale,
+    controller: &Rc<crate::brightness_service::Controller>,
+    services: impl FnOnce(&gio::DBusConnection) + 'static,
+) {
+    row.set_visible(false);
+    let (row, scale, controller) = (row.clone(), scale.clone(), controller.clone());
     gio::bus_get(
         gio::BusType::System,
         None::<&gio::Cancellable>,
         move |conn| {
-            // The backlight is read from sysfs, with or without the bus.
-            brightness(
-                conn.as_ref().ok(),
-                &w2.brightness_row,
-                &w2.brightness,
-                &w2.brightness_controller,
-            );
+            brightness(conn.as_ref().ok(), &row, &scale, &controller);
             match conn {
-                Ok(conn) => {
-                    network(&conn, &w2);
-                    bluetooth(&conn, &w2);
-                    location(&conn, &w2);
-                    power_profiles(&conn, &w2, 0);
-                    battery(&conn, &w2);
-                }
+                Ok(conn) => services(&conn),
                 Err(e) => eprintln!("tuna-shell-gtk: no system bus, service tiles hidden: {e}"),
             }
         },
     );
-    audio(w);
 }
 
 fn network(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
@@ -2220,11 +2233,15 @@ mod brightness_row_tests {
 
     /// #2247: the system bus is unreachable. The row hides without a
     /// backlight; with one it shows and follows it.
-    // Ignored like every widget test in this crate: gtk::init() takes the
-    // default main context for good. ci.yml runs it alone under xvfb.
+    // gtk::init() takes the default main context for good, so in the plain
+    // suite this returns before it. ci.yml runs it alone under xvfb with
+    // TUNA_BRIGHTNESS_ROW_TEST set; a missing display then fails it.
     #[test]
-    #[ignore = "initializes GTK; run alone under xvfb (ci.yml)"]
     fn without_a_system_bus_the_brightness_row_shows_only_with_a_backlight() {
+        if std::env::var_os("TUNA_BRIGHTNESS_ROW_TEST").is_none() {
+            eprintln!("brightness row test: TUNA_BRIGHTNESS_ROW_TEST is not set, skipped");
+            return;
+        }
         gtk::init().expect("actual GTK display required");
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("backlight");
@@ -2235,25 +2252,35 @@ mod brightness_row_tests {
             "DBUS_SYSTEM_BUS_ADDRESS",
             format!("unix:path={}", temp.path().join("no-bus").display()),
         );
-        let bus = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE);
-        assert!(bus.is_err(), "the test needs an unreachable system bus");
 
-        let present = || {
+        // The bus attempt ends in `bus_get`'s own `Err`. Before that the row
+        // is put in the wrong state, so only that arm can correct it.
+        let connect = |expect_visible: bool| {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
             row.append(&scale);
             let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
             column.append(&row);
-            let window = gtk::Window::builder().child(&column).build();
             let controller = crate::brightness_service::start(Rc::new(Vec::new), 0.3);
-            brightness(bus.as_ref().ok(), &row, &scale, &controller);
+            assert!(row.is_visible());
+            connect_system_bus(&row, &scale, &controller, |_| {
+                panic!("the test needs an unreachable system bus")
+            });
+            assert!(!row.is_visible(), "the row shows before the bus answers");
+            row.set_visible(!expect_visible);
+            assert!(
+                run_until(&|| row.is_visible() == expect_visible),
+                "without a system bus the row's visibility stayed {}",
+                !expect_visible
+            );
+            let window = gtk::Window::builder().child(&column).build();
             window.present();
             assert!(run_until(&|| column.is_mapped()), "window never mapped");
-            (window, row, scale)
+            assert_eq!(row.is_visible(), expect_visible, "after opening");
+            (window, scale)
         };
 
-        let (window, row, _) = present();
-        assert!(!row.is_visible(), "a dead slider shows without a backlight");
+        let (window, _) = connect(false);
         window.destroy();
 
         let device = root.join("tuna-bl");
@@ -2261,17 +2288,23 @@ mod brightness_row_tests {
         std::fs::write(device.join("type"), "platform\n").unwrap();
         std::fs::write(device.join("max_brightness"), "1000\n").unwrap();
         std::fs::write(device.join("brightness"), "500\n").unwrap();
-        let (window, row, scale) = present();
-        assert!(row.is_visible(), "the row hides with a backlight");
-        let first = scale.value();
-        assert_eq!(first, logic::brightness_percent(500, 1000));
+        let (window, scale) = connect(true);
+        assert_eq!(scale.value(), logic::brightness_percent(500, 1000));
+        let follows = |level: f64| {
+            assert!(
+                run_until(&|| scale.value() == level),
+                "the slider stayed at {} instead of following to {level}",
+                scale.value()
+            );
+        };
         std::fs::write(device.join("brightness"), "800\n").unwrap();
-        let next = logic::brightness_percent(800, 1000);
-        assert!(
-            run_until(&|| scale.value() == next),
-            "the slider stayed at {} instead of following to {next}",
-            scale.value()
-        );
+        follows(logic::brightness_percent(800, 1000));
+        // Writes need logind: moving the slider changes nothing, and it
+        // returns to the backlight's level.
+        scale.set_value(10.0);
+        follows(logic::brightness_percent(800, 1000));
+        let level = std::fs::read_to_string(device.join("brightness")).unwrap();
+        assert_eq!(level, "800\n");
         window.destroy();
     }
 }
