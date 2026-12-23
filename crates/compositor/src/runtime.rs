@@ -8499,10 +8499,11 @@ impl Runtime {
             let strip_was_animating = self.manager.strip_animating();
             let mosaic_was_animating = self.manager.mosaic_animating();
             self.render()?;
-            // Mosaic's windows landed: the pointer resting on one hears where
-            // it is now, and the state file too, before the loop goes idle.
-            if mosaic_was_animating && !self.manager.mosaic_animating() {
-                if !self.is_locked() {
+            // Rendering stepped Mosaic's springs: the state file says where
+            // this frame drew its windows. Once they landed, the pointer
+            // resting on one hears where it is now, before the loop goes idle.
+            if mosaic_was_animating {
+                if !self.manager.mosaic_animating() && !self.is_locked() {
                     self.manager.repick_pointer_window(&mut self.state);
                 }
                 self.publish_state();
