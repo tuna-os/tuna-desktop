@@ -654,6 +654,13 @@
 #   G-WM-KEYS      Alt+Space, Alt+F10, Super+End/Home (wm keybindings)
 #   G-EXT-RESTORE  keys Tiling Shell cleared come back once at start
 #   G-GSD-CUSTOM   a custom shortcut (Ctrl+Alt+T) runs through gsd
+#   G-GSD-CUSTOM-SETTINGS the writes of GNOME Settings' Add, Edit, Reset
+#                  and Remove Custom Shortcut each change what the chord runs
+#   G-GSD-CUSTOM-CONFLICT a chord held by another custom shortcut or the
+#                  shell stays with it until Settings' Replace unbinds it
+#   G-GSD-CUSTOM-LOCK a custom shortcut runs nothing on the lock screen
+#   G-GSD-CUSTOM-RESTART nor without gsd-media-keys; a new gsd-media-keys
+#                  runs every saved shortcut
 #   G-WM-KEYS-PARITY show-desktop and toggle-fullscreen by real keys
 #   G-WM-REBIND    GNOME's maximize key rebinds through its settings:
 #                  the old chord stops, the new one maximizes
@@ -1826,6 +1833,7 @@ if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.shell; then
   </schema>
   <schema id="org.gnome.shell.keybindings" path="/org/gnome/shell/keybindings/">
     <key name="focus-active-notification" type="as"><default>['&lt;Super&gt;n']</default></key>
+    <key name="toggle-quick-settings" type="as"><default>['&lt;Super&gt;s']</default></key>
     <key name="shift-overview-up" type="as"><default>['&lt;Super&gt;&lt;Alt&gt;Up']</default></key>
     <key name="shift-overview-down" type="as"><default>['&lt;Super&gt;&lt;Alt&gt;Down']</default></key>
     <key name="screen-brightness-up-monitor" type="as"><default>['&lt;Shift&gt;XF86MonBrightnessUp']</default></key>

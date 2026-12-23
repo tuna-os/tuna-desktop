@@ -116,6 +116,10 @@ gtk-shell	assertions.txt	G-GRID-PAGE-PEEK
 gtk-shell	assertions.txt	G-GRID-REORDER
 gtk-shell	assertions.txt	G-GRID-SHORT-PAGES
 gtk-shell	assertions.txt	G-GSD-CUSTOM
+gtk-shell	assertions.txt	G-GSD-CUSTOM-CONFLICT
+gtk-shell	assertions.txt	G-GSD-CUSTOM-LOCK
+gtk-shell	assertions.txt	G-GSD-CUSTOM-RESTART
+gtk-shell	assertions.txt	G-GSD-CUSTOM-SETTINGS
 gtk-shell	assertions.txt	G-GSD-LAUNCHER
 gtk-shell	assertions.txt	G-GSD-MEDIA-OWNER
 gtk-shell	assertions.txt	G-GSD-MIC-MUTE
@@ -941,6 +945,10 @@ tuna-deb-installed-proof	controls/assertions.txt	G-GRID-PAGE-PEEK
 tuna-deb-installed-proof	controls/assertions.txt	G-GRID-REORDER
 tuna-deb-installed-proof	controls/assertions.txt	G-GRID-SHORT-PAGES
 tuna-deb-installed-proof	controls/assertions.txt	G-GSD-CUSTOM
+tuna-deb-installed-proof	controls/assertions.txt	G-GSD-CUSTOM-CONFLICT
+tuna-deb-installed-proof	controls/assertions.txt	G-GSD-CUSTOM-LOCK
+tuna-deb-installed-proof	controls/assertions.txt	G-GSD-CUSTOM-RESTART
+tuna-deb-installed-proof	controls/assertions.txt	G-GSD-CUSTOM-SETTINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-GSD-LAUNCHER
 tuna-deb-installed-proof	controls/assertions.txt	G-GSD-MEDIA-OWNER
 tuna-deb-installed-proof	controls/assertions.txt	G-GSD-MIC-MUTE

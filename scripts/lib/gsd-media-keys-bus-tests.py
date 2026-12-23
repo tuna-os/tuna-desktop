@@ -67,6 +67,38 @@ class GrabTests(unittest.TestCase):
         self.assertEqual(bus.live_grabs(rows, GSD), {'XF86AudioNext': 12})
 
 
+class RefusalTests(unittest.TestCase):
+    """Custom shortcuts: chords released, or refused as already grabbed."""
+
+    def test_refused_is_a_zero_answer_since(self):
+        rows = grab_rows()
+        self.assertTrue(bus.refused(rows, GSD, 'XF86MonBrightnessUp', 0))
+        self.assertFalse(bus.refused(rows, GSD, 'XF86AudioPlay', 0))
+        self.assertFalse(bus.refused(rows, OTHER, 'XF86MonBrightnessUp', 0))
+        # An earlier refusal says nothing about a later grab.
+        self.assertFalse(bus.refused(rows, GSD, 'XF86MonBrightnessUp', 11))
+
+    def test_unanswered_or_failed_grab_is_not_a_refusal(self):
+        call_row = grab_rows()[0]
+        self.assertFalse(bus.refused([call_row], GSD, 'XF86MonBrightnessUp', 0))
+        self.assertFalse(bus.refused([call_row, reply(5, [], kind='error')], GSD, 'XF86MonBrightnessUp', 0))
+
+    def test_single_grab_refusal(self):
+        rows = [call(3, 'GrabAccelerator', ['<Super>s', 1, 0]), reply(3, [0])]
+        self.assertTrue(bus.refused(rows, GSD, '<Super>s', 0))
+
+    def test_cli_released_and_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'bus.jsonl'
+            path.write_text(''.join(json.dumps(r) + '\n' for r in grab_rows()))
+            self.assertEqual(bus.main(['released', str(path), GSD, 'XF86AudioPlay']), 1)
+            self.assertEqual(bus.main(['released', str(path), GSD, '<Super>s', 'XF86MonBrightnessUp']), 0)
+            # No witness file proves nothing.
+            self.assertEqual(bus.main(['released', str(path) + '.missing', GSD, '<Super>s']), 1)
+            self.assertEqual(bus.main(['refused', str(path), GSD, '0', 'XF86MonBrightnessUp']), 0)
+            self.assertEqual(bus.main(['refused', str(path), GSD, '0', 'XF86AudioPlay']), 1)
+
+
 class SignalTests(unittest.TestCase):
     def test_osd_icons_since_from_owner_only(self):
         rows = [
