@@ -86,6 +86,11 @@ window.tuna-panel {
   margin: 0 6px;
 }
 
+/* Its colour mark, before it; the name's own margin parts them. */
+.tuna-panel .workspace-swatch {
+  margin-left: 6px;
+}
+
 /* Scroll mode's position bar (strip_view.rs draws it in this colour). */
 .tuna-panel .strip-view {
   color: #ffffff;
