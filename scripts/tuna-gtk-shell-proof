@@ -872,8 +872,9 @@
 #                    and Super+Shift+-/= by a tenth, Super+Ctrl+F expands a
 #                    column, Super+Ctrl+C centers the whole columns,
 #                    Super+Ctrl+Shift+R and Super+Ctrl+R step and reset
-#                    the height; a Super+middle double click toggles the
-#                    full width on a side, resets the height on the bottom
+#                    the height, also of a window alone in its column; a
+#                    Super+middle double click toggles the full width on
+#                    a side, resets the height on the bottom
 #   G-SCROLL-TABS    Super+W tabs the focused column (niri Mod+W), its
 #                    focused window stays the shown tab, it survives
 #                    Super+Shift+T, and clicking a segment of the tab

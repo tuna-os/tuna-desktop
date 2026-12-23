@@ -1837,7 +1837,7 @@ xdotool key super+ctrl+c
 sizes_are "((\$a[0] - $(((WIDTH - 2 * sizes_third - 16) / 2))) | fabs) <= 1 and \$b[0] == \$a[0] + $((sizes_third + 16))" "group centered" \
     "Super+Ctrl+C did not center the two whole columns together"
 scrot "$ARTIFACTS/24k-scroll-centered-group.png" >/dev/null
-# Heights need a shared column: P1 takes P2 in, then sends it out again.
+# Heights in a shared column: P1 takes P2 in, then sends it out again.
 xdotool key super+i
 sizes_are "\$a[0] == \$b[0] and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "shared column" "Super+I did not make an evenly shared column"
 xdotool key super+shift+equal
@@ -1876,6 +1876,12 @@ xdotool key super+ctrl+r
 sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset" "Super+Ctrl+R did not reset the window's height"
 xdotool key super+o
 sizes_are "\$b[0] == \$a[0] + \$a[2] + 16 and \$a[3] == $((HEIGHT - 64)) and \$b[3] == $((HEIGHT - 64))" "column split" "Super+O did not send P2 out again"
+# Alone in its column P1 shortens too, and the reset fills the column again.
+cstate ".focused == $sizes_p1" "P1 focused alone" || fail G-SCROLL-SIZES "Super+O did not leave the focus on P1"
+xdotool key super+shift+minus
+sizes_are "\$a[3] == $((HEIGHT - 64 - (HEIGHT - 32) / 10)) and \$b[3] == $((HEIGHT - 64))" "lone window shorter" "Super+Shift+- did not shorten the lone window by a tenth"
+xdotool key super+ctrl+r
+sizes_are "\$a[3] == $((HEIGHT - 64)) and \$b[3] == $((HEIGHT - 64))" "lone window full height" "Super+Ctrl+R did not give the lone window its full height back"
 # Close them and leave the strip as the gate found it.
 for sizes_pid in $SIZES_PIDS; do kill "$sizes_pid" 2>/dev/null || true; done
 SIZES_PIDS=""
@@ -1884,7 +1890,7 @@ cstate "(.windows | length) == $sizes_count and .focused == $full_column" "sizes
 xdotool key super+c
 strip_whole "focused column whole after the sizes gate" || fail G-SCROLL-SIZES "the focused column is not whole after the gate"
 cstate ".focused_rect[2] == $full_before" "width kept" || fail G-SCROLL-SIZES "the gate changed another column's width"
-pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets, Super+Ctrl+R resets the height, and a Super+middle double click toggles the full width on a side and resets the height on the bottom"
+pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets, Super+Ctrl+R resets the height, a window alone in its column shortens and resets too, and a Super+middle double click toggles the full width on a side and resets the height on the bottom"
 # niri's Mod+W tabbed display (#1667): the focused window stays the shown
 # tab, and the display survives a Super+Shift+T round trip.
 xdotool key super+w
