@@ -3763,6 +3763,10 @@ impl Runtime {
             .lock_blur
             .map(|blur| serde_json::json!({ "sigma": blur.sigma, "brightness": blur.brightness }));
         // Launcher placement rule (#1686): configured app ids, sorted.
+        let focused_border = self
+            .manager
+            .strip_selected()
+            .map(|id| self.manager.strip_border_look(&self.state, id));
         let mut launcher_app_ids: Vec<&str> = self
             .manager
             .launcher_app_ids()
@@ -3861,7 +3865,8 @@ impl Runtime {
             "strip_swipe_friction": self.strip_swipe_tuning.friction,
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
-            // the selection reaches `selection_style.size` past it).
+            // the selection reaches `selection_style.size` past it and its
+            // border).
             "focus_indicator": match self.manager.focus_indicator() {
                 crate::windows::FocusIndicator::PaperWm => "paperwm",
                 crate::windows::FocusIndicator::Ring => "ring",
@@ -3880,22 +3885,22 @@ impl Runtime {
                 "color": self
                     .manager
                     .focus_ring_color(&self.state)
-                    .map(|color| color.map(|channel| (channel * 255.0).round() as u8)),
+                    .map(rgb_json),
             },
             // The gradient drawn instead of that colour, if one is set.
             "focus_ring_gradient": self
                 .manager
                 .focus_ring_gradient(&self.state)
-                .map(|gradient| {
-                    let rgb = |color: [f32; 3]| {
-                        color.map(|channel| (channel * 255.0).round() as u8)
-                    };
-                    serde_json::json!({
-                        "from": rgb(gradient.from),
-                        "to": rgb(gradient.to),
-                        "angle": gradient.angle,
-                    })
-                }),
+                .map(gradient_json),
+            // The width of every strip window's border, and the focused
+            // one's colour and gradient now (#2027).
+            "strip_border": {
+                "width": self.manager.strip_border().width,
+                "color": focused_border.map(|(color, _)| rgb_json(color)),
+                "gradient": focused_border
+                    .and_then(|(_, gradient)| gradient)
+                    .map(gradient_json),
+            },
             "high_contrast": self.manager.high_contrast(),
             "selection_rect": self
                 .manager
@@ -8828,6 +8833,7 @@ impl Runtime {
                 self.manager.focus_indicator(),
                 self.manager.selection_style(),
                 self.manager.focus_ring(),
+                self.manager.strip_border(),
                 self.manager.high_contrast(),
             );
             self.manager
@@ -8879,6 +8885,13 @@ impl Runtime {
                     .manager
                     .set_strip_struts(&mut self.state, strip.struts.unwrap_or_default())
                 {
+                    self.active_at = now;
+                }
+                let border = strip.border.as_ref().map_or_else(
+                    crate::windows::FocusRing::border_default,
+                    crate::wm_preferences::RawFocusRing::border,
+                );
+                if self.manager.set_strip_border(&mut self.state, border) {
                     self.active_at = now;
                 }
                 if self
@@ -8962,6 +8975,7 @@ impl Runtime {
                     self.manager.focus_indicator(),
                     self.manager.selection_style(),
                     self.manager.focus_ring(),
+                    self.manager.strip_border(),
                     self.manager.high_contrast(),
                 )
             {
@@ -11445,9 +11459,25 @@ mod open_position_follow_tests {
     }
 }
 
-/// The focused column's mark in scroll mode, by `org.tuna.shell.strip
-/// focus-indicator` (#1497): PaperWM's selection (the default), niri's
-/// ring, or nothing. Drawn with the tile preview, beneath the windows.
+/// A colour as the state dump writes it, in 8-bit channels.
+fn rgb_json(color: [f32; 3]) -> [u8; 3] {
+    color.map(|channel| (channel * 255.0).round() as u8)
+}
+
+/// A gradient as the state dump writes it.
+fn gradient_json(gradient: crate::windows::Gradient) -> serde_json::Value {
+    serde_json::json!({
+        "from": rgb_json(gradient.from),
+        "to": rgb_json(gradient.to),
+        "angle": gradient.angle,
+    })
+}
+
+/// The strip windows' borders (`org.tuna.shell.strip border-*`), and
+/// beneath them the focused column's mark, by `focus-indicator` (#1497):
+/// PaperWM's selection (the default), niri's ring, or nothing. The mark
+/// goes around the focused window's border. Drawn with the tile preview,
+/// beneath the windows.
 fn focus_ring_elements(
     manager: &WindowManager,
     state: &State,
@@ -11457,10 +11487,14 @@ fn focus_ring_elements(
     if manager.session_mode() != crate::windows::SessionMode::Scroll {
         return Vec::new();
     }
-    match manager.focus_indicator() {
+    let mut elements = border_elements(manager, state, view);
+    let border = manager
+        .strip_selected()
+        .map_or(0, |id| manager.strip_border_width(id));
+    elements.extend(match manager.focus_indicator() {
         crate::windows::FocusIndicator::PaperWm => match manager.selection_rect() {
             Some(rect) => selection_elements(
-                rect,
+                grown(rect, border),
                 manager.selection_style(),
                 accent,
                 manager.high_contrast(),
@@ -11468,9 +11502,38 @@ fn focus_ring_elements(
             ),
             None => Vec::new(),
         },
-        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, view),
+        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, border, view),
         crate::windows::FocusIndicator::None => Vec::new(),
-    }
+    });
+    elements
+}
+
+/// `rect` with `by` more on every side.
+fn grown(rect: Rectangle<i32, Logical>, by: i32) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        (rect.loc.x - by, rect.loc.y - by).into(),
+        (rect.size.w + 2 * by, rect.size.h + 2 * by).into(),
+    )
+}
+
+/// niri's border just outside each drawn strip window, the topmost
+/// window's first.
+fn border_elements(
+    manager: &WindowManager,
+    state: &State,
+    view: View,
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    forget_borders(|id| manager.geometry(id).is_some());
+    let width = manager.strip_border().width;
+    manager
+        .bordered_windows()
+        .into_iter()
+        .rev()
+        .flat_map(|(id, rect, alpha)| {
+            let look = manager.strip_border_look(state, id);
+            ring_elements(RingOwner::Border(id), rect, width, look, alpha, view)
+        })
+        .collect()
 }
 
 /// The tab indicators of tabbed columns ([`WindowManager::tab_indicators`]),
@@ -11768,10 +11831,12 @@ mod selection_style_tests {
 }
 
 /// niri's focus ring in scroll mode, around the focused column, in the
-/// width and colours or gradients of `org.tuna.shell.strip focus-ring-*` (#2027).
+/// width and colours or gradients of `org.tuna.shell.strip focus-ring-*`
+/// (#2027), outside the `border` the column has.
 fn niri_ring_elements(
     manager: &WindowManager,
     state: &State,
+    border: i32,
     view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     let rect = manager
@@ -11779,29 +11844,72 @@ fn niri_ring_elements(
         .and_then(|id| manager.render_geometry(id));
     match (rect, manager.focus_ring_color(state)) {
         (Some(rect), Some(color)) => ring_elements(
-            rect,
+            RingOwner::Focus,
+            grown(rect, border),
             manager.focus_ring().width,
-            color,
-            manager.focus_ring_gradient(state),
+            (color, manager.focus_ring_gradient(state)),
+            1.0,
             view,
         ),
         _ => Vec::new(),
     }
 }
 
+/// What a ring is drawn for. Each owner's ring has its own element ids
+/// and commits, so rings drawn together do not damage each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RingOwner {
+    /// The focus indicator.
+    Focus,
+    /// The border of a window.
+    Border(u64),
+}
+
+/// What damage tracking knows a ring by, kept between frames.
+#[derive(Default)]
+struct RingTrack {
+    /// One per piece index.
+    ids: Vec<smithay::backend::renderer::element::Id>,
+    commit: smithay::backend::renderer::utils::CommitCounter,
+    /// The look the last commit was for.
+    look: Option<RingLook>,
+}
+
+/// The colour a ring is drawn in, and the gradient that replaces it with
+/// the logical size it spans.
+type RingLook = (
+    Color32F,
+    Option<(crate::windows::Gradient, smithay::utils::Size<i32, Logical>)>,
+);
+
+thread_local! {
+    static RINGS: std::cell::RefCell<std::collections::HashMap<RingOwner, RingTrack>> =
+        std::cell::RefCell::default();
+}
+
+/// Forget the borders of the windows that are gone.
+fn forget_borders(exists: impl Fn(u64) -> bool) {
+    RINGS.with_borrow_mut(|rings| {
+        rings.retain(|owner, _| match owner {
+            RingOwner::Focus => true,
+            RingOwner::Border(id) => exists(*id),
+        });
+    });
+}
+
 /// A ring `width` logical pixels wide just outside `rect`, as four
 /// solids: top, bottom, left and right. A gradient replaces `color` and
 /// splits each of them into [`gradient_segments`].
 fn ring_elements(
+    owner: RingOwner,
     rect: Rectangle<i32, Logical>,
     width: i32,
-    color: [f32; 3],
-    gradient: Option<crate::windows::Gradient>,
+    (color, gradient): ([f32; 3], Option<crate::windows::Gradient>),
+    alpha: f32,
     view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::element::Id;
-    use smithay::backend::renderer::utils::CommitCounter;
     if width <= 0 {
         return Vec::new();
     }
@@ -11816,8 +11924,9 @@ fn ring_elements(
     if w <= 2 * b || h <= 2 * b {
         return Vec::new();
     }
-    let [red, green, blue] = color;
-    let color = Color32F::new(red, green, blue, 1.0);
+    // Premultiplied.
+    let [red, green, blue] = color.map(|channel| channel * alpha);
+    let color = Color32F::new(red, green, blue, alpha);
     let at = |x: i32, y: i32, w: i32, h: i32| -> Rectangle<i32, smithay::utils::Physical> {
         Rectangle::new((r.loc.x + x, r.loc.y + y).into(), (w, h).into())
     };
@@ -11833,39 +11942,28 @@ fn ring_elements(
             .into_iter()
             .zip([true, true, false, false])
             .flat_map(|(side, across)| gradient_segments(side, across, r, gradient))
+            .map(|(side, color)| (side, color * alpha))
             .collect(),
     };
     // Stable ids per piece index keep damage tracking quiet at rest. A new
     // colour moves nothing, so it damages the ring only through a new
     // commit, and so does a resize that recolours a segment in place. The
     // size is logical: outputs at different scales share the commit.
-    type Look = (
-        Color32F,
-        Option<(crate::windows::Gradient, smithay::utils::Size<i32, Logical>)>,
-    );
-    thread_local! {
-        static IDS: std::cell::RefCell<Vec<Id>> = const { std::cell::RefCell::new(Vec::new()) };
-        static LAST: std::cell::RefCell<(CommitCounter, Option<Look>)> =
-            std::cell::RefCell::new((CommitCounter::default(), None));
-    }
-    let commit = LAST.with(|last| {
-        let (commit, last) = &mut *last.borrow_mut();
+    RINGS.with_borrow_mut(|rings| {
+        let track = rings.entry(owner).or_default();
         let size = smithay::utils::Size::from((rect.size.w + 2 * width, rect.size.h + 2 * width));
         let look = Some((color, gradient.map(|gradient| (gradient, size))));
-        if *last != look {
-            *last = look;
-            commit.increment();
+        if track.look != look {
+            track.look = look;
+            track.commit.increment();
         }
-        *commit
-    });
-    IDS.with(|ids| {
-        let mut ids = ids.borrow_mut();
-        while ids.len() < pieces.len() {
-            ids.push(Id::new());
+        while track.ids.len() < pieces.len() {
+            track.ids.push(Id::new());
         }
+        let commit = track.commit;
         pieces
             .into_iter()
-            .zip(ids.iter())
+            .zip(track.ids.iter())
             .map(|((geo, color), id)| {
                 SolidColorRenderElement::new(id.clone(), geo, commit, color, Kind::Unspecified)
             })
@@ -11924,8 +12022,8 @@ mod focus_ring_tests {
 
     fn draw(ring: FocusRing, active: bool, urgent: bool) -> Vec<SolidColorRenderElement> {
         let rect = Rectangle::new((100, 50).into(), (300, 200).into());
-        let gradient = ring.gradient(active, urgent);
-        ring_elements(rect, ring.width, ring.color(active, urgent), gradient, VIEW)
+        let look = (ring.color(active, urgent), ring.gradient(active, urgent));
+        ring_elements(RingOwner::Focus, rect, ring.width, look, 1.0, VIEW)
     }
 
     const RED: [f32; 3] = [1.0, 0.0, 0.0];
@@ -11939,7 +12037,8 @@ mod focus_ring_tests {
             to: BLUE,
             angle,
         };
-        ring_elements(rect, 4, [0.0; 3], Some(gradient), view)
+        let look = ([0.0; 3], Some(gradient));
+        ring_elements(RingOwner::Focus, rect, 4, look, 1.0, view)
     }
 
     /// The colour drawn at one physical pixel; only one segment may cover it.
@@ -12022,7 +12121,7 @@ mod focus_ring_tests {
                 scale,
             };
             let rect = Rectangle::new((100, 50).into(), size.into());
-            let solids = ring_elements(rect, 4, RED, None, view);
+            let solids = ring_elements(RingOwner::Focus, rect, 4, (RED, None), 1.0, view);
             let segments = red_to_blue(180, size, view);
             assert_eq!(solids.len(), 4);
             assert!(segments.len() > 4 && segments.len() <= 4 * 64);
@@ -12075,7 +12174,8 @@ mod focus_ring_tests {
         // Without a gradient a resize needs no commit: the solids move.
         let plain = |size: (i32, i32)| {
             let rect = Rectangle::new((100, 50).into(), size.into());
-            commit(ring_elements(rect, 4, [0.0; 3], None, VIEW))
+            let look = ([0.0; 3], None);
+            commit(ring_elements(RingOwner::Focus, rect, 4, look, 1.0, VIEW))
         };
         let solid = plain(size);
         assert_ne!(solid, resized);
@@ -12160,6 +12260,66 @@ mod focus_ring_tests {
         );
         assert_eq!(FocusRing::from_keys(4, "blue", "", "#12"), default);
         assert_eq!(FocusRing::from_keys(-3, "", "", "").width, 0);
+    }
+
+    /// Two windows' borders, and a focus ring, in one frame.
+    #[test]
+    fn strip_borders_have_their_own_ids_and_stay_quiet_at_rest() {
+        let border = FocusRing::border_default().with_keys(8, "#ff0000", "#0000ff", "");
+        let rings = |focused: u64, alpha: f32| {
+            let mut drawn = Vec::new();
+            for id in [1, 2] {
+                let rect = Rectangle::new((400 * id as i32, 50).into(), (300, 200).into());
+                let look = (border.color(id == focused, false), None);
+                let owner = RingOwner::Border(id);
+                drawn.push(ring_elements(owner, rect, border.width, look, alpha, VIEW));
+            }
+            let rect = Rectangle::new((392, 42).into(), (316, 216).into());
+            let look = (RED, None);
+            drawn.push(ring_elements(RingOwner::Focus, rect, 4, look, 1.0, VIEW));
+            drawn
+        };
+        let commits = |drawn: &[Vec<SolidColorRenderElement>]| -> Vec<_> {
+            drawn.iter().map(|ring| ring[0].current_commit()).collect()
+        };
+        let first = rings(1, 1.0);
+        let still = rings(1, 1.0);
+        let ids: std::collections::HashSet<_> =
+            first.iter().flatten().map(|e| e.id().clone()).collect();
+        assert_eq!(ids.len(), 12, "every solid has its own id");
+        for (a, b) in first.iter().flatten().zip(still.iter().flatten()) {
+            assert_eq!(a.id(), b.id());
+            assert_eq!(a.current_commit(), b.current_commit());
+        }
+        // Focus moving recolours both borders and leaves the ring alone.
+        let moved = rings(2, 1.0);
+        let (before, after) = (commits(&still), commits(&moved));
+        assert_ne!(before[0], after[0]);
+        assert_ne!(before[1], after[1]);
+        assert_eq!(before[2], after[2]);
+        // A workspace crossfade fades them, premultiplied.
+        let faded = rings(2, 0.5);
+        assert_eq!(faded[1][0].color(), Color32F::new(0.5, 0.0, 0.0, 0.5));
+        assert_ne!(commits(&faded)[1], after[1]);
+        // A window that is gone leaves nothing behind.
+        forget_borders(|id| id == 2);
+        let kept = RINGS.with_borrow(|rings| {
+            [RingOwner::Focus, RingOwner::Border(1), RingOwner::Border(2)]
+                .map(|owner| rings.contains_key(&owner))
+        });
+        assert_eq!(kept, [true, false, true]);
+    }
+
+    #[test]
+    fn strip_border_keys_fall_back_to_niris_defaults() {
+        let default = FocusRing::border_default();
+        assert_eq!(default.width, 0, "niri's border is off by default");
+        assert_eq!(
+            default.with_keys(0, "#ffc87f", "#505050", "#9b0000"),
+            default
+        );
+        assert_eq!(default.with_keys(0, "orange", "", "#12"), default);
+        assert_eq!(default.with_keys(5000, "", "", "").width, 1024);
     }
 }
 

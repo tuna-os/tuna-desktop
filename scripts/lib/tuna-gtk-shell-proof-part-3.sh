@@ -1720,6 +1720,37 @@ tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-gradient
 cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]} and .focus_ring_gradient == null' "default ring" ||
     fail G-SCROLL-FOCUS-RING-GRADIENT "niri's default ring did not come back: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
 pass G-SCROLL-FOCUS-RING-GRADIENT "focus-ring-active-gradient runs down the ring live"
+# niri's border (#2027): 8px of red just outside the focused window, which
+# gives them up at its top and bottom; the gap stays outside them.
+border_before="$(jq -c .focused_rect "$CSTATE")"
+tuna_gsettings_set org.tuna.shell.strip focus-indicator none
+tuna_gsettings_set org.tuna.shell.strip border-width 8
+tuna_gsettings_set org.tuna.shell.strip border-active-color '#ff0000'
+cstate ".focus_indicator == \"none\" and
+    .strip_border == {\"width\": 8, \"color\": [255, 0, 0], \"gradient\": null} and
+    .focused_rect[1] == ${border_before}[1] + 8 and
+    .focused_rect[3] == ${border_before}[3] - 16" "strip border" ||
+    fail G-SCROLL-BORDER "the border keys were not applied live: $(jq -c '{focus_indicator, strip_border, focused_rect}' "$CSTATE") (was $border_before)"
+sleep 0.5
+border_png="$ARTIFACTS/24j-scroll-border.png"
+scrot "$border_png" >/dev/null
+read -r border_x border_y <<RECT
+$(jq -r '.focused_rect | "\(.[0]) \(.[1])"' "$CSTATE")
+RECT
+border_px="$(px "$border_png" $((border_x - 4)) $((border_y + 200)))"
+read -r border_r border_g border_b <<PIXEL
+$border_px
+PIXEL
+{ [ "${border_r:-0}" -ge 200 ] && [ "${border_g:-255}" -le 60 ] && [ "${border_b:-255}" -le 60 ]; } ||
+    fail G-SCROLL-BORDER "the 8px red border does not show 4px left of the window (pixel $border_px)"
+tuna_gsettings_reset org.tuna.shell.strip border-width
+tuna_gsettings_reset org.tuna.shell.strip border-active-color
+tuna_gsettings_set org.tuna.shell.strip focus-indicator ring
+cstate ".focus_indicator == \"ring\" and .strip_border.width == 0 and
+    .focused_rect == $border_before" "no border" ||
+    fail G-SCROLL-BORDER "the window did not get its place back: $(jq -c '{focus_indicator, strip_border, focused_rect}' "$CSTATE") (was $border_before)"
+sleep 0.5
+pass G-SCROLL-BORDER "border-width makes room for a border-active-color border live"
 tuna_gsettings_set org.tuna.shell.strip focus-indicator paperwm
 cstate '.focus_indicator == "paperwm"' "paperwm indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'paperwm' was not restored"

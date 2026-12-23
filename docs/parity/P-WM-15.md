@@ -1,10 +1,10 @@
 # P-WM-15
 
-**Behavior:** Niri scroll-layout preferences: focused-column centering, gaps, preset column widths, default column width, struts, the focus ring's width, colours and gradients, the PaperWM selection's size and corner radius, the focus-follows-mouse scroll limit and animations
+**Behavior:** Niri scroll-layout preferences: focused-column centering, gaps, preset column widths, default column width, struts, the focus ring's width, colours and gradients, the border's width, colours and gradients, the PaperWM selection's size and corner radius, the focus-follows-mouse scroll limit and animations
 
 **Status:** partial
 
-**Owner:** niri's negative struts are not accepted; window open and close animations and PaperWM's `drift-speed` in #2025. niri's border (with its own gradients) and separate top and bottom selection radii are tracked in #2027. PaperWM's edge-snap focus mode is missing (#2009).
+**Owner:** niri's negative struts are not accepted; window open and close animations and PaperWM's `drift-speed` in #2025. PaperWM's edge-snap focus mode is missing (#2009).
 
 **Tests:**
 
@@ -25,6 +25,16 @@
 - cargo:a_schema_without_ring_gradients_keeps_the_ring_keys
 - cargo:focus_ring_color_follows_the_settings_and_the_keyboard
 - cargo:focus_ring_is_urgent_while_the_focused_window_asks_for_attention
+- proof:G-SCROLL-BORDER
+- cargo:strip_border_makes_room_around_every_column_live
+- cargo:strip_border_makes_room_between_stacked_windows
+- cargo:strip_border_leaves_fixed_and_minimum_sizes_to_the_window
+- cargo:strip_border_colors_follow_the_focus_and_the_keyboard
+- cargo:strip_border_is_urgent_on_any_window_that_asks_for_attention
+- cargo:strip_border_keys_fall_back_to_niris_defaults
+- cargo:strip_borders_have_their_own_ids_and_stay_quiet_at_rest
+- cargo:tab_indicator_stays_outside_the_strip_border
+- cargo:a_schema_without_the_border_keys_keeps_the_strip_settings
 - cargo:actual_gio_watch_delivers_live_strip_layout_setting_changes_on_owned_context
 - cargo:each_strip_key_changed_alone_is_read_live
 - cargo:strip_layout_settings_apply_live_to_gap_presets_and_centering

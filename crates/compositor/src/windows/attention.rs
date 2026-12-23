@@ -275,6 +275,35 @@ mod tests {
     wayland_client::delegate_noop!(Client: WlCompositor);
     wayland_client::delegate_noop!(Client: ignore WlSurface);
 
+    /// #2027: unlike the ring, the border of any urgent window shows it,
+    /// focused or not.
+    #[test]
+    fn strip_border_is_urgent_on_any_window_that_asks_for_attention() {
+        const ACTIVE: [f32; 3] = [1.0, 0.0, 0.0];
+        const INACTIVE: [f32; 3] = [0.0, 1.0, 0.0];
+        const URGENT: [f32; 3] = [0.0, 0.0, 1.0];
+
+        let mut comp = TestCompositor::new();
+        let mut manager = comp.window_manager();
+        let border = FocusRing::border_default().with_keys(4, "#ff0000", "#00ff00", "#0000ff");
+        manager.set_strip_border(&mut comp.state, border);
+        let workspace = manager.model.active_workspace();
+        let focused = manager.model.insert("focused", None, workspace);
+        let other = manager.model.insert("other", None, workspace);
+        assert!(manager.model.set_focused(Some(focused)));
+
+        for (id, calm) in [(focused, ACTIVE), (other, INACTIVE)] {
+            assert_eq!(manager.strip_border_look(&comp.state, id).0, calm);
+            manager.attention.urgent.insert(id);
+            assert_eq!(manager.strip_border_look(&comp.state, id).0, URGENT);
+            manager.attention.urgent.remove(&id);
+            manager.attention.demands.insert(id);
+            assert_eq!(manager.strip_border_look(&comp.state, id).0, URGENT);
+            manager.unset_demands_attention(id);
+            assert_eq!(manager.strip_border_look(&comp.state, id).0, calm);
+        }
+    }
+
     /// #2027: `focus-ring-urgent-color` while the focused window is
     /// `urgent` or demands attention, each on its own, whoever holds the
     /// keyboard; the colour before it once the flag clears.

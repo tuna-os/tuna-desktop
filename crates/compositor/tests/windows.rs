@@ -3505,6 +3505,180 @@ fn strip_struts_bound_the_insert_hint_and_the_edge_scroll() {
     assert_eq!(f.manager.strip_offset(), 600.0);
 }
 
+/// niri's border, `width` pixels of red, green and blue.
+fn strip_border(width: i32) -> FocusRing {
+    FocusRing::border_default().with_keys(width, "#ff0000", "#00ff00", "#0000ff")
+}
+
+/// #2027: the border goes between the window and the gap, so each window
+/// gives up its own border and the gaps keep their size.
+#[test]
+fn strip_border_makes_room_around_every_column_live() {
+    let (mut f, columns) = hover_strip(0.0, FocusPolicy::default());
+    let plain = [
+        (16, 48, 616, 736),
+        (648, 48, 616, 736),
+        (1280, 48, 616, 736),
+    ];
+    assert_eq!(strip_columns(&f), plain);
+    // niri's default is off, and colours alone move nothing.
+    assert_eq!(f.manager.strip_border(), FocusRing::border_default());
+    assert!(!f
+        .manager
+        .set_strip_border(&mut f.comp.state, strip_border(0)));
+    assert_eq!(strip_columns(&f), plain);
+    assert_eq!(f.manager.bordered_windows(), vec![]);
+
+    // Half-width columns: 16px gap, 8px border, window, border, gap.
+    assert!(f
+        .manager
+        .set_strip_border(&mut f.comp.state, strip_border(8)));
+    assert!(!f
+        .manager
+        .set_strip_border(&mut f.comp.state, strip_border(8)));
+    assert_eq!(
+        strip_columns(&f),
+        [
+            (24, 56, 600, 720),
+            (656, 56, 600, 720),
+            (1288, 56, 600, 720)
+        ]
+    );
+    // The far end shows the last border and the gap whole.
+    f.manager.scroll_strip_view(&mut f.comp.state, 10_000.0);
+    let (x, _, w, _) = strip_columns(&f)[2];
+    assert_eq!(x + w + 8 + 16, 1280);
+    // So does focus, and a swipe settles there too.
+    hover_view(&mut f, 0.0);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[2])));
+    assert_eq!(strip_columns(&f)[2].0, x);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[0])));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 0, SwipeTuning::default()));
+    f.manager
+        .strip_swipe_update(&mut f.comp.state, 5_000.0, 100);
+    f.manager.strip_swipe_end(&mut f.comp.state, 1_000);
+    assert_eq!(strip_columns(&f)[2].0, x);
+
+    // The struts stay outside the gap and the border.
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[0])));
+    hover_view(&mut f, 0.0);
+    assert!(f.manager.set_strip_struts(&mut f.comp.state, STRUTS));
+    assert_eq!(strip_columns(&f)[0], (64, 66, 568, 680));
+    assert!(f
+        .manager
+        .set_strip_struts(&mut f.comp.state, Default::default()));
+    assert!(f
+        .manager
+        .set_strip_border(&mut f.comp.state, FocusRing::border_default()));
+    hover_view(&mut f, 0.0);
+    assert_eq!(strip_columns(&f), plain);
+}
+
+#[test]
+fn strip_border_makes_room_between_stacked_windows() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    let stack = |f: &ThreeFixture| {
+        let [a, b, _] = rects3(f);
+        [a, b].map(|g| (g.loc.x, g.loc.y, g.size.w, g.size.h))
+    };
+    assert_eq!(stack(&f), [(16, 48, 616, 360), (16, 424, 616, 360)]);
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    // 8 + 16 + 8 between them, and 24 to the work area's ends (32, 800).
+    assert_eq!(stack(&f), [(24, 56, 600, 344), (24, 432, 600, 344)]);
+}
+
+/// Sizes the user or the client gives are the window's own; the border
+/// goes around them.
+#[test]
+fn strip_border_leaves_fixed_and_minimum_sizes_to_the_window() {
+    let (mut f, columns) = hover_strip(0.0, FocusPolicy::default());
+    // Super+minus fixes the first column's width.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, MINUS_KEYCODE]);
+    let fixed = f.manager.geometry(columns[0]).unwrap().size.w;
+    assert_eq!(fixed, 616 - 128);
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    assert_eq!(f.manager.geometry(columns[0]).unwrap().size.w, fixed);
+    assert_eq!(
+        f.manager.geometry(columns[1]).unwrap().loc.x,
+        24 + fixed + 8 + 16 + 8
+    );
+    // A step stays a tenth of the work area, whatever the border.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, MINUS_KEYCODE]);
+    assert_eq!(f.manager.geometry(columns[0]).unwrap().size.w, fixed - 128);
+
+    // A client minimum wider than the column is honoured whole.
+    set_size_limits(&mut f, columns[1], (700, 200), (0, 0));
+    assert_eq!(f.manager.geometry(columns[1]).unwrap().size.w, 700);
+}
+
+/// #2027: active on the focused window unless a shell menu has the
+/// keyboard, inactive on the others, and none on what is not a column.
+#[test]
+fn strip_border_colors_follow_the_focus_and_the_keyboard() {
+    const RED: [f32; 3] = [1.0, 0.0, 0.0];
+    const GREEN: [f32; 3] = [0.0, 1.0, 0.0];
+    let (mut f, columns) = hover_strip(0.0, FocusPolicy::default());
+    let border = strip_border(8).with_gradients("#ff0000 #0000ff", "", "");
+    f.manager.set_strip_border(&mut f.comp.state, border);
+    let looks = |f: &ThreeFixture| {
+        columns.map(|id| {
+            let (color, gradient) = f.manager.strip_border_look(&f.comp.state, id);
+            (color, gradient.is_some())
+        })
+    };
+    assert_eq!(looks(&f), [(RED, true), (GREEN, false), (GREEN, false)]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[1])));
+    assert_eq!(looks(&f), [(GREEN, false), (RED, true), (GREEN, false)]);
+    // Drawn around each window where it is drawn, moving or not.
+    let drawn: Vec<_> = f.manager.bordered_windows();
+    assert_eq!(drawn.len(), 3);
+    for (id, rect, alpha) in drawn {
+        assert_eq!(Some(rect), f.manager.render_geometry(id));
+        assert_eq!(alpha, 1.0);
+    }
+
+    let _menu = shell_layer(
+        &mut f.comp,
+        "tuna-shell-quick-settings",
+        KeyboardInteractivity::Exclusive,
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.model().focused(), Some(columns[1]));
+    assert_eq!(looks(&f), [(GREEN, false); 3]);
+
+    let bordered = |f: &ThreeFixture| -> Vec<u64> {
+        let mut ids: Vec<u64> = f
+            .manager
+            .bordered_windows()
+            .into_iter()
+            .map(|(id, ..)| id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert!(f
+        .manager
+        .set_fullscreen(&mut f.comp.state, columns[1], true));
+    assert!(!bordered(&f).contains(&columns[1]));
+    assert!(f
+        .manager
+        .set_fullscreen(&mut f.comp.state, columns[1], false));
+    assert!(bordered(&f).contains(&columns[1]));
+    assert!(f.manager.minimize(&mut f.comp.state, columns[2]));
+    assert!(!bordered(&f).contains(&columns[2]));
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(bordered(&f), Vec::<u64>::new());
+}
+
 /// Three 616px columns, left to right, in scroll mode with the first
 /// focused, the view at `offset` (its end is 632) and `focus` installed.
 fn hover_strip(offset: f64, focus: FocusPolicy) -> (ThreeFixture, [u64; 3]) {
@@ -9473,6 +9647,41 @@ fn tab_indicator_has_one_segment_per_member_beside_the_column() {
     chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_DOWN_KEYCODE]);
     let active: Vec<bool> = tab_rows(&f).iter().map(|row| row.5).collect();
     assert_eq!(active, vec![false, true, false]);
+}
+
+/// The segments stay in the gap, outside the shown tab's border (#2027),
+/// and only the shown tab has one.
+#[test]
+fn tab_indicator_stays_outside_the_strip_border() {
+    let mut f = three_tabs();
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    f.manager.step_strip_view(0.0);
+    let [a, _, _] = rects3(&f);
+    assert_eq!((a.loc.x, a.loc.y, a.size.h), (24, 56, 720));
+    for (_, x, _, w, _, _) in tab_rows(&f) {
+        assert_eq!((x, w), (7, 4));
+        assert!(x + w <= a.loc.x - 8);
+    }
+    let bordered: Vec<u64> = f
+        .manager
+        .bordered_windows()
+        .into_iter()
+        .map(|(id, ..)| id)
+        .collect();
+    assert_eq!(bordered, vec![f.id_a]);
+    // A gap too narrow for the segments still keeps them off the border.
+    f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        3,
+        vec![0.5],
+        tuna_compositor::windows::CenterFocusedColumn::Never,
+    );
+    f.manager.step_strip_view(0.0);
+    let a = f.manager.geometry(f.id_a).unwrap();
+    for (_, x, _, w, _, _) in tab_rows(&f) {
+        assert_eq!((x, w), (a.loc.x - 8 - 3, 3));
+    }
 }
 
 #[test]

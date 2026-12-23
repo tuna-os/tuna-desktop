@@ -77,6 +77,13 @@ const KEY_FOCUS_RING_URGENT_COLOR: &str = "focus-ring-urgent-color";
 const KEY_FOCUS_RING_ACTIVE_GRADIENT: &str = "focus-ring-active-gradient";
 const KEY_FOCUS_RING_INACTIVE_GRADIENT: &str = "focus-ring-inactive-gradient";
 const KEY_FOCUS_RING_URGENT_GRADIENT: &str = "focus-ring-urgent-gradient";
+const KEY_BORDER_WIDTH: &str = "border-width";
+const KEY_BORDER_ACTIVE_COLOR: &str = "border-active-color";
+const KEY_BORDER_INACTIVE_COLOR: &str = "border-inactive-color";
+const KEY_BORDER_URGENT_COLOR: &str = "border-urgent-color";
+const KEY_BORDER_ACTIVE_GRADIENT: &str = "border-active-gradient";
+const KEY_BORDER_INACTIVE_GRADIENT: &str = "border-inactive-gradient";
+const KEY_BORDER_URGENT_GRADIENT: &str = "border-urgent-gradient";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
 const KEY_ANIMATION_TIME: &str = "animation-time";
@@ -167,7 +174,8 @@ pub(crate) struct RawLayout {
     pub(crate) previous: LayoutMode,
 }
 
-/// `org.tuna.shell.strip focus-ring-*` as read.
+/// `org.tuna.shell.strip focus-ring-*` as read, or the `border-*` keys of
+/// the same names.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RawFocusRing {
     /// `focus-ring-width`.
@@ -195,11 +203,23 @@ pub(crate) struct RawRingGradients {
 
 impl From<&RawFocusRing> for crate::windows::FocusRing {
     fn from(raw: &RawFocusRing) -> Self {
-        let ring = Self::from_keys(raw.width, &raw.active, &raw.inactive, &raw.urgent);
-        match &raw.gradients {
+        raw.over(Self::default())
+    }
+}
+
+impl RawFocusRing {
+    /// The look the keys ask for, `default` where a colour is malformed.
+    fn over(&self, default: crate::windows::FocusRing) -> crate::windows::FocusRing {
+        let ring = default.with_keys(self.width, &self.active, &self.inactive, &self.urgent);
+        match &self.gradients {
             Some(raw) => ring.with_gradients(&raw.active, &raw.inactive, &raw.urgent),
             None => ring,
         }
+    }
+
+    /// The `border-*` keys' look.
+    pub(crate) fn border(&self) -> crate::windows::FocusRing {
+        self.over(crate::windows::FocusRing::border_default())
     }
 }
 
@@ -227,6 +247,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) selection_style: Option<RawSelectionStyle>,
     /// The `focus-ring-*` keys; `None` when the schema lacks them.
     pub(crate) focus_ring: Option<RawFocusRing>,
+    /// The `border-*` keys; `None` when the schema lacks them.
+    pub(crate) border: Option<RawFocusRing>,
     /// `touchpad-swipe`'s nick; `None` when the schema lacks the key.
     pub(crate) touchpad_swipe: Option<String>,
     /// `strip-swipe-fingers`' nick; `None` when the schema lacks the key.
@@ -709,6 +731,8 @@ struct GioReader {
     focus_ring: bool,
     /// Whether `strip` has the `focus-ring-*-gradient` keys (strings).
     focus_ring_gradients: bool,
+    /// Whether `strip` has the `border-*` keys (an integer, strings).
+    strip_border: bool,
     /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
     touchpad_swipe: bool,
     /// Whether `strip` has `strip-swipe-fingers` (an enum).
@@ -911,6 +935,21 @@ impl GioReader {
                     ],
                 )
             });
+        self.strip_border = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_BORDER_WIDTH, "i"),
+                        (KEY_BORDER_ACTIVE_COLOR, "s"),
+                        (KEY_BORDER_INACTIVE_COLOR, "s"),
+                        (KEY_BORDER_URGENT_COLOR, "s"),
+                        (KEY_BORDER_ACTIVE_GRADIENT, "s"),
+                        (KEY_BORDER_INACTIVE_GRADIENT, "s"),
+                        (KEY_BORDER_URGENT_GRADIENT, "s"),
+                    ],
+                )
+            });
         self.touchpad_swipe = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_TOUCHPAD_SWIPE, "s")]));
         self.strip_swipe_fingers = self.strip.is_some()
@@ -1018,6 +1057,7 @@ impl GioReader {
             selection_style: false,
             focus_ring: false,
             focus_ring_gradients: false,
+            strip_border: false,
             touchpad_swipe: false,
             strip_swipe_fingers: false,
             strip_swipe_sensitivity: false,
@@ -1202,6 +1242,25 @@ impl NativeReader for GioReader {
                         } else {
                             None
                         },
+                    })
+                } else {
+                    None
+                },
+                border: if self.strip_border {
+                    let text = |key| strip.value(key).get::<String>().ok_or_else(error);
+                    Some(RawFocusRing {
+                        width: strip
+                            .value(KEY_BORDER_WIDTH)
+                            .get::<i32>()
+                            .ok_or_else(error)?,
+                        active: text(KEY_BORDER_ACTIVE_COLOR)?,
+                        inactive: text(KEY_BORDER_INACTIVE_COLOR)?,
+                        urgent: text(KEY_BORDER_URGENT_COLOR)?,
+                        gradients: Some(RawRingGradients {
+                            active: text(KEY_BORDER_ACTIVE_GRADIENT)?,
+                            inactive: text(KEY_BORDER_INACTIVE_GRADIENT)?,
+                            urgent: text(KEY_BORDER_URGENT_GRADIENT)?,
+                        }),
                     })
                 } else {
                     None
@@ -1793,7 +1852,7 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 31] = [
+        const CHANGES: [(&str, &str); 38] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_SELECTION_BORDER_SIZE, "14"),
             (KEY_SELECTION_BORDER_RADIUS, "0"),
@@ -1804,6 +1863,13 @@ mod tests {
             (KEY_FOCUS_RING_ACTIVE_GRADIENT, "'#ff0000 #0000ff'"),
             (KEY_FOCUS_RING_INACTIVE_GRADIENT, "'#00ff00 #000000 90'"),
             (KEY_FOCUS_RING_URGENT_GRADIENT, "'#0000ff #ffffff 45'"),
+            (KEY_BORDER_WIDTH, "6"),
+            (KEY_BORDER_ACTIVE_COLOR, "'#00ffff'"),
+            (KEY_BORDER_INACTIVE_COLOR, "'#ff00ff'"),
+            (KEY_BORDER_URGENT_COLOR, "'#ffff00'"),
+            (KEY_BORDER_ACTIVE_GRADIENT, "'#00ffff #000000'"),
+            (KEY_BORDER_INACTIVE_GRADIENT, "'#ff00ff #000000 90'"),
+            (KEY_BORDER_URGENT_GRADIENT, "'#ffff00 #000000 45'"),
             (KEY_CENTER_FOCUSED_COLUMN, "'on-overflow'"),
             (KEY_STRIP_GAPS, "24"),
             (KEY_STRUT_LEFT, "40"),
@@ -1899,6 +1965,19 @@ mod tests {
                 urgent_gradient: gradient([0.0, 0.0, 1.0], [1.0; 3], 45),
             })
         );
+        // So does each part of the border.
+        assert_eq!(
+            last.border.as_ref().map(RawFocusRing::border),
+            Some(crate::windows::FocusRing {
+                width: 6,
+                active: [0.0, 1.0, 1.0],
+                inactive: [1.0, 0.0, 1.0],
+                urgent: [1.0, 1.0, 0.0],
+                active_gradient: gradient([0.0, 1.0, 1.0], [0.0; 3], 180),
+                inactive_gradient: gradient([1.0, 0.0, 1.0], [0.0; 3], 90),
+                urgent_gradient: gradient([1.0, 1.0, 0.0], [0.0; 3], 45),
+            })
+        );
         // Each edge reads its own key.
         assert_eq!(
             last.struts,
@@ -1947,6 +2026,47 @@ mod tests {
             }
         );
         retire(&reader);
+    }
+
+    /// A schema from before the border keys keeps the other strip
+    /// settings, and the shipped one has niri's border, off (#2027).
+    #[test]
+    fn a_schema_without_the_border_keys_keeps_the_strip_settings() {
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped.split_once("<key name=\"border-width\"").unwrap();
+        let (_, after) = rest
+            .split_once("<key name=\"center-focused-column\"")
+            .unwrap();
+        let older = format!("{before}<key name=\"center-focused-column\"{after}");
+        assert!(!older.contains("name=\"border-"));
+        let read = |schema: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("ship.gschema.xml"), schema).unwrap();
+            compile(
+                dir.path(),
+                &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+            );
+            let (wake, mut loop_) = wake_loop();
+            let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+            let raw = completed(&reader, &mut loop_, Instant::now());
+            retire(&reader);
+            raw.strip.unwrap()
+        };
+        let old = read(&older);
+        let new = read(shipped);
+        assert_eq!(old.border, None);
+        assert_eq!(
+            new.border.as_ref().map(RawFocusRing::border),
+            Some(crate::windows::FocusRing::border_default())
+        );
+        assert!(old.focus_ring.is_some() && old.gaps.is_some());
+        assert_eq!(
+            old,
+            RawStripSettings {
+                border: None,
+                ..new
+            }
+        );
     }
 
     /// `workspace-names` alone causes the re-read, and with
