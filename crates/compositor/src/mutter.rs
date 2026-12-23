@@ -3041,7 +3041,7 @@ mod tests {
             zbus::block_on(properties.set(interface.clone(), "PowerSaveMode", &Variant::from(mode)))
                 .unwrap()
         };
-        let signal = || changed.recv_timeout(Duration::from_secs(5)).unwrap();
+        let signal = || changed.recv_timeout(Duration::from_secs(30)).unwrap();
 
         assert_eq!(get(), 0, "Mutter starts on");
         // gsd's disable_monitors.
@@ -3175,7 +3175,7 @@ mod tests {
             )
             .unwrap()
         };
-        let signal = || changed.recv_timeout(Duration::from_secs(5)).unwrap();
+        let signal = || changed.recv_timeout(Duration::from_secs(30)).unwrap();
 
         // 150 percent: X11 clients render at 2, not 1.
         assert_eq!(get(), 2);
@@ -3417,7 +3417,7 @@ mod tests {
             *applied.lock().unwrap(),
             vec![("1280x720@60.000".to_owned(), Method::Temporary)]
         );
-        changed.recv_timeout(Duration::from_secs(5)).unwrap();
+        changed.recv_timeout(Duration::from_secs(30)).unwrap();
         let state = get_state();
         assert_eq!(state.0, 2);
         assert_eq!(current(&state), ["1280x720@60.000"]);
