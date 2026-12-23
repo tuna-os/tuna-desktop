@@ -1362,6 +1362,8 @@ pub struct Runtime {
     strip_swipe_fingers: crate::touchpad_swipe::StripSwipeFingers,
     /// `org.tuna.shell.strip`'s animation keys as last applied.
     animation_keys: Option<crate::animation_settings::AnimationKeys>,
+    /// `window-rules` as last applied, so each bad rule is logged once.
+    window_rules: Vec<crate::window_rules::RawRule>,
     swipe_target: SwipeTarget,
     /// The overview's animations (#499): the open/close transition,
     /// the swipe driving it, and the settled scene's own motion.
@@ -2301,6 +2303,7 @@ impl Runtime {
             strip_swipe_niri: true,
             strip_swipe_fingers: Default::default(),
             animation_keys: None,
+            window_rules: Vec::new(),
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
@@ -8840,6 +8843,17 @@ impl Runtime {
                     .set_insert_hint(strip.insert_hint.unwrap_or(true))
                 {
                     self.active_at = now;
+                }
+                let rules = strip.window_rules.clone().unwrap_or_default();
+                if self.window_rules != rules {
+                    let (parsed, skipped) = crate::window_rules::WindowRules::from_raw(&rules);
+                    for reason in skipped {
+                        eprintln!(
+                            "tuna-compositor: org.tuna.shell.strip window-rules: skipped {reason}"
+                        );
+                    }
+                    self.manager.set_window_rules(parsed);
+                    self.window_rules = rules;
                 }
                 let keys = strip.animations.clone().unwrap_or_default();
                 if self.animation_keys.as_ref() != Some(&keys) {

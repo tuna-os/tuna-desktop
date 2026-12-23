@@ -169,6 +169,8 @@ CODE_OWNED = [
     ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
     ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
+    # G-SCROLL-WINDOW-RULES (#2007): per-app column widths.
+    ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/runtime.rs", ["desktop-proofs", "drm-smoke"]),

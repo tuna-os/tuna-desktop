@@ -19,6 +19,7 @@ use crate::focus_policy::{RawFocusSettings, MUTTER_SCHEMA, WM_SCHEMA};
 use crate::night_light::ReadError;
 use crate::night_light_settings::CacheStatus;
 use crate::wake::Wake;
+use crate::window_rules::RawRule;
 use crate::windows::LayoutMode;
 use gio::{glib, prelude::*};
 use std::cell::RefCell;
@@ -69,6 +70,7 @@ const KEY_FOCUS_RING_ACTIVE_COLOR: &str = "focus-ring-active-color";
 const KEY_FOCUS_RING_INACTIVE_COLOR: &str = "focus-ring-inactive-color";
 const KEY_FOCUS_RING_URGENT_COLOR: &str = "focus-ring-urgent-color";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
+const KEY_WINDOW_RULES: &str = "window-rules";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
 const KEY_ANIMATION_TIME: &str = "animation-time";
 const KEY_WORKSPACE_SWITCH_ANIMATION: &str = "workspace-switch-animation";
@@ -196,6 +198,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) insert_hint: Option<bool>,
     /// `default-column-width`; `None` when the schema lacks it.
     pub(crate) default_column_width: Option<f64>,
+    /// `window-rules`, unparsed; `None` when the schema lacks it.
+    pub(crate) window_rules: Option<Vec<RawRule>>,
     /// `focus-follows-mouse-max-scroll`; `None` when the schema lacks it.
     pub(crate) focus_follows_mouse_max_scroll: Option<f64>,
     /// The animation keys; `None` when the schema lacks any of them.
@@ -650,6 +654,8 @@ struct GioReader {
     strip_insert_hint: bool,
     /// Whether `strip` has `default-column-width` (a double).
     strip_default_width: bool,
+    /// Whether `strip` has `window-rules` (an array of dictionaries).
+    window_rules: bool,
     /// Whether `strip` has `focus-follows-mouse-max-scroll` (a double).
     strip_hover_max_scroll: bool,
     /// Whether `strip` has every animation key (added together, #2025).
@@ -850,6 +856,8 @@ impl GioReader {
         self.strip_default_width = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_DEFAULT_COLUMN_WIDTH, "d")]));
+        self.window_rules = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_WINDOW_RULES, "aa{sv}")]));
         self.strip_hover_max_scroll = self.strip.is_some()
             && strip.is_some_and(|schema| {
                 schema_matches(schema, &[(KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "d")])
@@ -920,6 +928,7 @@ impl GioReader {
             strip_presets: false,
             strip_insert_hint: false,
             strip_default_width: false,
+            window_rules: false,
             strip_hover_max_scroll: false,
             strip_animations: false,
             a11y: None,
@@ -1147,6 +1156,16 @@ impl NativeReader for GioReader {
                         strip
                             .value(KEY_DEFAULT_COLUMN_WIDTH)
                             .get::<f64>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                window_rules: if self.window_rules {
+                    Some(
+                        strip
+                            .value(KEY_WINDOW_RULES)
+                            .get::<Vec<RawRule>>()
                             .ok_or_else(error)?,
                     )
                 } else {
@@ -1608,7 +1627,7 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 25] = [
+        const CHANGES: [(&str, &str); 26] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_SELECTION_BORDER_SIZE, "14"),
             (KEY_SELECTION_BORDER_RADIUS, "0"),
@@ -1625,6 +1644,10 @@ mod tests {
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
             (KEY_INSERT_HINT, "false"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
+            (
+                KEY_WINDOW_RULES,
+                "[{'app-id': <'a'>, 'default-column-width': <0.75>}]",
+            ),
             (KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "0.25"),
             (KEY_OPEN_WINDOW_POSITION, "'left'"),
             (KEY_TOUCHPAD_SWIPE, "'gnome'"),
@@ -1704,6 +1727,11 @@ mod tests {
                 urgent: [0.0, 0.0, 1.0],
             })
         );
+        // The rules reach the matcher in the shape the schema stores.
+        let (rules, skipped) =
+            crate::window_rules::WindowRules::from_raw(last.window_rules.as_ref().unwrap());
+        assert!(skipped.is_empty());
+        assert_eq!(rules.default_column_width(Some("a"), ""), Some(0.75));
         // Each edge reads its own key.
         assert_eq!(
             last.struts,

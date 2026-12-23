@@ -5949,6 +5949,7 @@ dependencies = [
  "pipewire",
  "png",
  "rand 0.10.5",
+ "regex",
  "reis",
  "resvg",
  "roxmltree",

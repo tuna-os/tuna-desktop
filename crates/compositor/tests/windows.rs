@@ -23,6 +23,7 @@ use smithay::wayland::tablet_manager::{TabletDescriptor, TabletPadDescriptor};
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::tablet::TabletEvent;
+use tuna_compositor::window_rules::WindowRules;
 use tuna_compositor::windows::{
     AxisStop, CenterFocusedColumn, FocusIndicator, FocusRing, LayoutMode, ManagerInput,
     MosaicOverflow, OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout,
@@ -12749,6 +12750,128 @@ mod client_resize {
         assert_eq!(size(&f, d).0, 300);
         assert_eq!(size(&f, c).0, 932);
         assert_eq!(size(&f, f.id_a).0, 616);
+    }
+
+    /// `org.tuna.shell.strip window-rules`, in GVariant text.
+    fn set_rules(f: &mut Fixture, text: &str) {
+        let rules = gio::glib::VariantTy::new("aa{sv}").unwrap();
+        let value = gio::glib::Variant::parse(Some(rules), text).unwrap();
+        let (rules, skipped) = WindowRules::from_raw(&value.get::<Vec<_>>().unwrap());
+        assert!(skipped.is_empty(), "{skipped:?}");
+        f.manager.set_window_rules(rules);
+    }
+
+    /// [`open_column`], with an app id.
+    fn open_app(
+        f: &mut Fixture,
+        title: &str,
+        app_id: &str,
+    ) -> (Connection, EventQueue<Client>, Client, u64) {
+        let (conn, mut queue, mut client) = connect(&mut f.comp);
+        map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, title);
+        client
+            .toplevel
+            .as_ref()
+            .unwrap()
+            .set_app_id(app_id.to_owned());
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        let id = id_of(f, title);
+        (conn, queue, client, id)
+    }
+
+    fn id_of(f: &Fixture, title: &str) -> u64 {
+        let model = f.manager.model();
+        let entry = model.windows().find(|window| window.title == title);
+        entry.unwrap().id
+    }
+
+    #[test]
+    fn strip_window_rule_sets_the_width_of_matching_windows_only() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        set_rules(
+            &mut f,
+            "[{'app-id': <'org.tuna.Wide'>, 'default-column-width': <0.75>},
+              {'title': <'/^log/'>, 'default-column-width': <0.25>}]",
+        );
+        let (_conn_c, _queue_c, client_c, wide) = open_app(&mut f, "gamma", "org.tuna.Wide");
+        assert_eq!(size(&f, wide), (932, 736));
+        assert_eq!(client_c.configure_sizes.last(), Some(&(932, 736)));
+        let (_conn_d, _queue_d, _client_d, log) = open_app(&mut f, "logs", "org.tuna.Other");
+        assert_eq!(size(&f, log).0, 300);
+        let (_conn_e, _queue_e, _client_e, other) = open_app(&mut f, "blog", "org.tuna.Other");
+        assert_eq!(size(&f, other).0, 616, "no rule matches: the default");
+        assert_eq!(size(&f, f.id_a).0, 616);
+
+        // Like the default width, only for columns opened afterwards.
+        set_rules(&mut f, "[]");
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, wide).0, 932);
+        let (_conn_g, _queue_g, _client_g, again) = open_app(&mut f, "delta", "org.tuna.Wide");
+        assert_eq!(size(&f, again).0, 616);
+    }
+
+    #[test]
+    fn strip_window_rule_zero_lets_only_the_matching_window_choose() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        set_rules(
+            &mut f,
+            "[{'title': <'gamma'>, 'default-column-width': <0.0>}]",
+        );
+        let (conn_c, mut queue_c, mut client_c, c) = open_column(&mut f, "gamma");
+        assert_eq!(client_c.configure_sizes.last(), Some(&(0, 736)));
+        draw(
+            &mut f.comp,
+            &conn_c,
+            &mut queue_c,
+            &mut client_c,
+            (437, 736),
+        );
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, c), (437, 736));
+        let (_conn_d, _queue_d, client_d, _) = open_column(&mut f, "delta");
+        assert_eq!(client_d.configure_sizes.last(), Some(&(616, 736)));
+    }
+
+    /// The compositor may see a new toplevel before the requests naming it:
+    /// what the window is called at its first commit decides.
+    #[test]
+    fn strip_window_rule_matches_an_app_id_sent_before_the_first_commit() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        set_rules(
+            &mut f,
+            "[{'app-id': <'org.tuna.Wide'>, 'default-column-width': <0.75>}]",
+        );
+        let (conn, mut queue, mut client) = connect(&mut f.comp);
+        let qh = queue.handle();
+        let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let base = client.xdg_base.as_ref().unwrap();
+        let xdg_surface = base.get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg_surface.get_toplevel(&qh, ());
+        client.xdg_surface = Some(xdg_surface);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+
+        toplevel.set_title("gamma".to_owned());
+        toplevel.set_app_id("org.tuna.Wide".to_owned());
+        surface.commit();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        let id = id_of(&f, "gamma");
+        assert_eq!(size(&f, id), (932, 736));
+        assert_eq!(client.configure_sizes.last(), Some(&(932, 736)));
+
+        // An open window that renames itself keeps its width.
+        toplevel.set_app_id("org.tuna.Other".to_owned());
+        surface.commit();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, id).0, 932);
     }
 
     #[test]
