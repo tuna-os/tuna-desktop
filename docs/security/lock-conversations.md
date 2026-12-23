@@ -424,6 +424,9 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
 - `crates/shell-gtk/src/lock.rs`
   `actual_gtk_web_login_replaces_the_entry_and_done_answers_once`: the button,
   the dialog, Cancel and Done on real GTK widgets.
+  `actual_gtk_web_login_dialog_fits_small_outputs`: the lock window never needs
+  more than a 1280x800, 1280x720 or 400x300 output with the dialog up, and
+  Cancel and Done scroll into view with the focus.
 - `scripts/tuna-lock-auth-proof` G-LOCK-AUTH-WEB-LOGIN (emulated GDM and SSSD,
   ADR 0008): Login Options, the dialog, Cancel, Done before the approval stays
   locked, Done after it unlocks. G-LOCK-AUTH-HYGIENE checks that the URL and

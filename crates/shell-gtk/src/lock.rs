@@ -1409,16 +1409,25 @@ impl LockUi {
         let message_wiggle = Wiggle::new(&message);
         let prompt = gtk::Box::new(gtk::Orientation::Vertical, 0);
         prompt.add_css_class("login-dialog-prompt-layout");
-        prompt.set_halign(gtk::Align::Center);
-        prompt.set_valign(gtk::Align::Start);
         prompt.append(&avatar);
         prompt.append(&name);
         prompt.append(&button_box);
         prompt.append(&caps);
         prompt.append(&message_wiggle);
 
+        // A prompt taller than the output (web login's dialog on a small
+        // one) scrolls, following the focus. Not a Tab stop itself.
+        let prompt_scroller = gtk::ScrolledWindow::new();
+        prompt_scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        prompt_scroller.set_propagate_natural_width(true);
+        prompt_scroller.set_propagate_natural_height(true);
+        prompt_scroller.set_focusable(false);
+        prompt_scroller.set_halign(gtk::Align::Center);
+        prompt_scroller.set_valign(gtk::Align::Start);
+        prompt_scroller.set_child(Some(&prompt));
+
         // The clock curtain over the prompt, on GNOME's transition.
-        let curtain = Curtain::new(&clock_box, &prompt);
+        let curtain = Curtain::new(&clock_box, &prompt_scroller);
         curtain.set_vexpand(true);
 
         // GNOME's #panel.unlock-screen: transparent, the system menu's
@@ -1661,7 +1670,7 @@ impl LockUi {
         // widget queueing a resize (the clock's text) lays the surface
         // out again.
         {
-            let (clock_box, prompt) = (clock_box.clone(), prompt.clone());
+            let (clock_box, prompt) = (clock_box.clone(), prompt_scroller.clone());
             let scroller = notifications.widget().clone();
             let notes_height = Rc::new(notifications.natural_height());
             let last = Rc::new(Cell::new((-1, -1)));
@@ -1687,18 +1696,19 @@ impl LockUi {
                     // (with its top margin) and the prompt. Measures
                     // include margins, and may still hold the old ones
                     // for a layout: take each one's own height.
-                    let own = |w: &gtk::Box| {
+                    let own = |w: &gtk::Widget| {
                         let (_, natural, _, _) = w.measure(gtk::Orientation::Vertical, -1);
                         natural - w.margin_top() - w.margin_bottom()
                     };
-                    let stack = (logic::LOCK_CLOCK_MARGIN + own(&clock_box))
-                        .max(prompt_top - stack_top + own(&prompt));
+                    let stack = (logic::LOCK_CLOCK_MARGIN + own(clock_box.upcast_ref()))
+                        .max(prompt_top - stack_top + own(prompt.upcast_ref()));
                     let (rise, shown) =
                         logic::lock_notifications_layout(height, stack_top, stack, notes_height());
                     if (height, rise) != last.get() {
                         last.set((height, rise));
-                        clock_box.set_margin_top(clock_top - rise);
-                        prompt.set_margin_top(prompt_top - rise);
+                        // A stack taller than the output starts at its top.
+                        clock_box.set_margin_top((clock_top - rise).max(0));
+                        prompt.set_margin_top((prompt_top - rise).max(0));
                     }
                     if scroller.max_content_height() != shown {
                         scroller.set_max_content_height(shown);
@@ -2837,6 +2847,116 @@ mod auth_transport_ui_tests {
         window.destroy();
     }
 
+    /// The web login dialog never asks for more than a small output, whose
+    /// size a session-lock surface must have exactly (#2468): the prompt
+    /// scrolls instead, and Cancel and Done come into view with the focus.
+    ///
+    /// Admitted like the Login Options test above.
+    #[test]
+    fn actual_gtk_web_login_dialog_fits_small_outputs() {
+        if std::env::var_os("TUNA_REQUIRE_AUTH_PROMPT_GTK").is_none() {
+            eprintln!("web login size GTK test: not admitted, skipped");
+            return;
+        }
+        gtk::init().expect("actual GTK display required");
+        let css = gtk::CssProvider::new();
+        css.load_from_string(include_str!("style.css"));
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().unwrap(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+            false, false, 1.0,
+        ));
+        // 1280x800 (the nested proof), 1280x720, and 800x600 at scale 2,
+        // each with a short address and one wider than any of them.
+        let short = "https://idp.example.org/device/".to_owned();
+        let long = format!("https://idp.example/{}", "device".repeat(40));
+        let sizes = [(1280, 800), (1280, 720), (400, 300)];
+        for ((width, height), url) in [&short, &long]
+            .into_iter()
+            .flat_map(|url| sizes.map(|size| (size, url)))
+        {
+            let calls = Rc::new(Calls::default());
+            calls.web_login.set(true);
+            let (ui, window) = lock_ui(&calls);
+            window.set_default_size(width, height);
+            let (curtain, input) = {
+                let s = &ui.screens.borrow()[0];
+                (s.curtain.clone(), s.input.clone())
+            };
+            ui.lift(&curtain, &input, None);
+            let web_id = {
+                let begins = calls.begins.borrow();
+                begins
+                    .iter()
+                    .find(|(s, _)| *s == AuthService::WebLogin)
+                    .unwrap()
+                    .1
+            };
+            ui.auth_event(
+                web_id,
+                AuthService::WebLogin,
+                &AuthEvent::WebLogin {
+                    sequence: 1,
+                    button: Some("Log In".into()),
+                    message: "Log in online with another device".into(),
+                    url: url.clone(),
+                    code: Some("1234-5678".into()),
+                },
+            );
+            ui.select_mechanism(AuthService::WebLogin);
+            let web = input.web_login.root.clone().upcast::<gtk::Widget>();
+            let button = |label: &str| button_labelled(&web, label).expect(label);
+            // Placed for this output: the prompt's margin counts too.
+            assert!(
+                pump_until(Duration::from_secs(5), || button("Log In").has_focus()
+                    && (window.width(), window.height()) == (width, height)),
+                "{width}x{height}: got {}x{}, focus {}",
+                window.width(),
+                window.height(),
+                button("Log In").has_focus()
+            );
+            pump_until(Duration::from_millis(200), || false);
+            button("Log In").emit_clicked();
+            // Measured before the next layout: the first surface committed
+            // with the dialog already has to fit.
+            let (min_width, ..) = window.measure(gtk::Orientation::Horizontal, -1);
+            let (min_height, ..) = window.measure(gtk::Orientation::Vertical, width.max(min_width));
+            assert!(
+                min_width <= width && min_height <= height,
+                "the lock window needs {min_width}x{min_height} on {width}x{height}"
+            );
+            // Done has the focus; Shift+Tab and Tab go to Cancel and back.
+            let in_view = |label: &str| {
+                let bounds = button(label).compute_bounds(&window).unwrap();
+                bounds.height() > 0.0
+                    && bounds.x() >= 0.0
+                    && bounds.y() >= 0.0
+                    && bounds.x() + bounds.width() <= width as f32
+                    && bounds.y() + bounds.height() <= height as f32
+            };
+            for (direction, label) in [
+                (None, "Done"),
+                (Some(gtk::DirectionType::TabBackward), "Cancel"),
+                (Some(gtk::DirectionType::TabForward), "Done"),
+            ] {
+                if let Some(direction) = direction {
+                    window.child_focus(direction);
+                }
+                assert!(
+                    pump_until(Duration::from_secs(2), || button(label).has_focus()
+                        && in_view(label)),
+                    "{label} on {width}x{height}: {:?}",
+                    button(label).compute_bounds(&window)
+                );
+            }
+            assert_eq!((window.width(), window.height()), (width, height));
+            window.destroy();
+        }
+    }
+
     /// GDM's choice list (#366) in the entry's place: named rows, the first
     /// focused, the chosen key sent once, and nothing typed or chosen
     /// reaches the PIN question after it.
@@ -3245,7 +3365,10 @@ mod auth_transport_ui_tests {
         pump_until(Duration::from_secs(2), || false);
         let (clock_top, prompt_top) = logic::lock_offsets(window.height());
         let clock_box = by_class(window.upcast_ref(), "unlock-dialog-clock").unwrap();
-        let prompt = by_class(window.upcast_ref(), "login-dialog-prompt-layout").unwrap();
+        // The page the curtain places is the prompt's scroller.
+        let prompt = by_class(window.upcast_ref(), "login-dialog-prompt-layout")
+            .and_then(|prompt| prompt.ancestor(gtk::ScrolledWindow::static_type()))
+            .unwrap();
         // Not the unallocated window's: the placement followed the layout.
         assert_ne!(clock_top, logic::lock_offsets(0).0);
         assert_eq!(clock_box.margin_top(), clock_top);

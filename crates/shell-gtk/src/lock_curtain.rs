@@ -987,41 +987,44 @@ mod imp {
 
     impl WidgetImpl for Curtain {
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
-            // As big as the bigger page shown (GTK sizes hidden ones 0).
-            let mut size = (0, 0);
+            // As big as the bigger page shown (GTK sizes hidden ones 0), but
+            // never at least that: a session-lock surface larger than its
+            // output is a protocol error that ends the shell (#2468).
+            let mut size = 0;
             let mut child = self.obj().first_child();
             while let Some(page) = child {
                 if page.should_layout() {
-                    let (min, natural, _, _) = page.measure(orientation, for_size);
-                    size = (size.0.max(min), size.1.max(natural));
+                    let (_, natural, _, _) = page.measure(orientation, for_size);
+                    size = size.max(natural);
                 }
                 child = page.next_sibling();
             }
-            (size.0, size.1, -1, -1)
+            (0, size, -1, -1)
         }
 
-        fn size_allocate(&self, width: i32, _height: i32, _baseline: i32) {
+        fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let Some((clock, prompt)) = self.obj().pages() else {
                 return;
             };
             let (clock_frame, prompt_frame) = frames(self.progress.get(), self.motion.get());
             for (page, frame) in [(clock, clock_frame), (prompt, prompt_frame)] {
                 if page.should_layout() {
-                    place(&page, width, frame);
+                    place(&page, width, height, frame);
                 }
             }
         }
     }
 }
 
-/// Allocate `page` at its natural size, centred, its top margin placing
-/// it, then moved and scaled about its own centre (GNOME's pivot point
-/// 0.5, 0.5) as `frame` says.
-fn place(page: &gtk::Widget, width: i32, frame: Frame) {
+/// Allocate `page` at its natural size, or as much of it as fits and the
+/// page can shrink to, centred, its top margin placing it, then moved and
+/// scaled about its own centre (GNOME's pivot point 0.5, 0.5) as `frame`
+/// says.
+fn place(page: &gtk::Widget, width: i32, height: i32, frame: Frame) {
     let (min_width, natural_width, _, _) = page.measure(gtk::Orientation::Horizontal, -1);
     let page_width = natural_width.min(width).max(min_width);
     let (min_height, natural_height, _, _) = page.measure(gtk::Orientation::Vertical, page_width);
-    let page_height = natural_height.max(min_height);
+    let page_height = natural_height.min(height).max(min_height);
     let x = ((width - page_width) / 2) as f32;
     let top = page.margin_top();
     let content = (page_height - top - page.margin_bottom()).max(0);
