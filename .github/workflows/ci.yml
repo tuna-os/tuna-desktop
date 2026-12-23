@@ -3932,10 +3932,13 @@ jobs:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix: ${{ fromJSON(needs.select-lanes.outputs.vm_matrix) }}
     runs-on: ubuntu-26.04
-    needs: [select-lanes, arch-package, gdm51-native-package]
+    # On a pull request the VM jobs start only after the three check jobs
+    # pass, so a commit that fails them spends no VM runner (#2055). Other
+    # events wait for those jobs too, but run whatever their result.
+    needs: [select-lanes, arch-package, gdm51-native-package, check, check-scripts, check-lint]
     # A core_apps_only dispatch selects the lane for the Core consumer's
     # jobs and skips this matrix.
-    if: ${{ !cancelled() && !inputs.core_apps_only && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
+    if: ${{ !cancelled() && !inputs.core_apps_only && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && (github.event_name != 'pull_request' || (needs.check.result == 'success' && needs.check-scripts.result == 'success' && needs.check-lint.result == 'success')) && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     # The lifecycle leg runs five boots plus the tour and all installed gates;
     # main run 51300784687 was cancelled before finishing.
     timeout-minutes: ${{ matrix.profile == 'lifecycle' && 90 || 60 }}
@@ -4532,8 +4535,8 @@ jobs:
   core-apps-image:
     name: native-core-apps-image
     runs-on: ubuntu-26.04
-    needs: [select-lanes, arch-package, gdm51-native-package]
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true' }}
+    needs: [select-lanes, arch-package, gdm51-native-package, check, check-scripts, check-lint]
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && (github.event_name != 'pull_request' || (needs.check.result == 'success' && needs.check-scripts.result == 'success' && needs.check-lint.result == 'success')) && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true' }}
     timeout-minutes: 45
     outputs:
       image_id: ${{ steps.image.outputs.image_id }}
