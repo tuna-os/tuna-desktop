@@ -4332,13 +4332,23 @@ jobs:
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   sound-feedback-report:
-    name: sound-feedback-report (report-only)
+    name: ${{ matrix.report }}-report (report-only)
     needs: [select-lanes, marlin-vm]
     if: ${{ !cancelled() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.marlin-vm.result != 'skipped' }}
     runs-on: *runner-light
     timeout-minutes: 10
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - report: sound-feedback
+            gate: V-SOUND-FEEDBACK
+          - report: sound-profile
+            gate: V-SOUND-PROFILE
+          - report: sound-profile-restart
+            gate: V-SOUND-PROFILE-RESTART
     steps:
       # marlin-vm can fail before it uploads its artifact; the report step
       # then says that the result file is missing.
@@ -4353,8 +4363,8 @@ jobs:
       # annotation and a step summary line instead.
       - name: Report gate result
         env:
-          REPORT: sound-feedback
-          GATE: V-SOUND-FEEDBACK
+          REPORT: ${{ matrix.report }}
+          GATE: ${{ matrix.gate }}
         run: |
           mkdir -p report-artifact
           result_file=$(find report-artifact -type f -path "*/shell-gates/$REPORT-result.json" -print -quit)
