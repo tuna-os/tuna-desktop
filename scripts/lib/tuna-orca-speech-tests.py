@@ -303,6 +303,54 @@ class Failures(unittest.TestCase):
                     line for name, lines in spoken.items()
                     for line in (f"=== {name}", *(lines or ["(silent)"]))])
 
+    def new_reader(self, learn=1, panel=1, drop=None):
+        """reader_speaks when Orca answers Insert+H on try `learn` and
+        Ctrl+Alt+Tab in full on try `panel`; the line `drop` is never spoken."""
+        def function(name):
+            start = self.PROOF.index(f"\n{name}() {{")
+            return self.PROOF[start:self.PROOF.index("\n}\n", start) + 3]
+        # A cut-off window title, as Orca interrupting itself leaves it.
+        spoken = {f"x-panel-{n}": ["Activities", "toggle button not pressed."] for n in range(1, panel)}
+        spoken |= {
+            f"x-learn-{learn}": ["Entering learn mode."],
+            "x-learn-exit": ["Exiting learn mode."],
+            f"x-panel-{panel}": ["Top Bar", "Activities", "toggle button not pressed."],
+            "x-panel-next": ["Date and Time", "menu."],
+        }
+        cases = "".join(f"{name}) printf '%s\\n' {' '.join(map(repr, lines))} ;;\n" for name, lines in
+                        ((name, [line for line in lines if line != drop]) for name, lines in spoken.items()) if lines)
+        step = f'step() {{ {{ echo "=== $1"; case "$1" in {cases}esac; }} >>"$SPOKEN"; echo "key $2" >&2; }}\n'
+        status, err, assertions = self.shell(
+            f"{function('said')}{step}{function('ask')}{function('reader_speaks')}\n"
+            'reader_speaks G-X x; pass G-X "learn $learn_try panel $panel_try"')
+        return status, err, assertions, [line[4:] for line in err.splitlines() if line.startswith("key ")]
+
+    def test_a_new_reader_is_asked_until_it_answers(self):
+        for learn, panel in ((1, 1), (3, 1), (1, 2), (8, 8)):
+            with self.subTest(learn=learn, panel=panel):
+                status, err, assertions, keys = self.new_reader(learn, panel)
+                self.assertEqual((status, assertions), (0, f"G-X pass learn {learn} panel {panel}\n"), err)
+                # Escape after every failed try, so each begins where the first did.
+                self.assertEqual(keys, ["Insert+h", "Escape"] * learn + ["ctrl+alt+Tab", "Escape"] * (panel - 1)
+                                 + ["ctrl+alt+Tab", "Right", "Escape"])
+
+    def test_a_reader_that_never_answers_fails_with_every_try(self):
+        status, err, assertions, keys = self.new_reader(learn=9)
+        self.assertEqual((status, keys), (1, ["Insert+h", "Escape"] * 8))
+        self.assertEqual(len(assertions.splitlines()), 1)
+        self.assertTrue(assertions.startswith("G-X fail after 'x-learn-8' Orca never said"), assertions)
+        self.assertEqual(self.annotations(err)[0].split("%0A")[1:], [
+            line for n in range(1, 9)
+            for line in (f"=== x-learn-{n}", "(silent)", f"=== x-learn-reset-{n}", "(silent)")])
+
+    def test_a_new_reader_must_speak_every_line(self):
+        for line in ("Exiting learn mode.", "Top Bar", "Activities", "toggle button not pressed.",
+                     "Date and Time", "menu."):
+            with self.subTest(line):
+                status, _, assertions, _ = self.new_reader(drop=line)
+                self.assertEqual(status, 1)
+                self.assertTrue(assertions.startswith("G-X fail "), assertions)
+
 
 class GnomeReferenceRecorder(unittest.TestCase):
     """tests/gnome-reference/orca.js writes marks section() reads."""

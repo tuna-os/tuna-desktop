@@ -203,6 +203,14 @@ The existing `orca-speech` artifact retains `native-orca-factory.log` and
 version and application-script package ownership). This is nested speech-proof
 evidence, not package or image qualification.
 
+The proof's last two gates kill Orca (`G-ORCA-SPEECH-CRASH`) and restart the
+session (`G-ORCA-SPEECH-RESTART`). Each needs a new Orca without a key press
+that reads learn mode and the top bar. It may be asked up to eight times, because Orca
+reports active before it listens and can interrupt its own window title. The
+proof starts speech-dispatcher itself: one autospawned by Orca dies with it.
+Orca refuses to start beside another Orca of the same user, so do not run two
+speech proofs at once.
+
 The same job runs `scripts/tuna-greeter-proof --orca-only` (G-GREETER-ORCA,
 [greeter.md](greeter.md)) on that Orca with the same speech-dispatcher capture,
 into `orca-speech-artifacts/greeter`; the gtk-shell job's Orca 46 cannot run it.
