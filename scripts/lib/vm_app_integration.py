@@ -1159,6 +1159,87 @@ class Lane:
             self.save("introspect-sandbox.json", steps)
         return failures
 
+    # ---- V-INTROSPECT transient-only apps and refused callers ----------
+    def run_transient(self):
+        """An app whose only window is a dialog on another app's window is not
+        running for the portal; run_sandbox has installed that app. Introspect
+        refuses an ordinary caller always and the portal while locked."""
+        app, host = "org.tuna.VmSandbox", "org.tuna.VmSandboxHost"
+        failures, steps = [], {}
+        lock_requested = False
+
+        def apps_are(expected, message, timeout=30):
+            """Exactly these of the two apps, as Background.GetAppState has them."""
+            return wait_for(lambda: (lambda v: v if {app, host} & set(v["apps"]) == expected else None)(
+                self.app("app-background")), timeout, message)
+
+        def child():
+            scene = self.app("app-scene")
+            parents = {w["id"] for w in scene["windows"] if w.get("app_id") == host}
+            return scene if any(w.get("app_id") == app and w.get("parent_window_id") in parents
+                                for w in scene["windows"]) else None
+
+        def is_locked():
+            return self.app("app-scene").get("locked")
+
+        def refusals(where):
+            answer = steps[f"{where}_refusals"] = self.app("app-introspect-refusals", timeout=150)
+            failures.extend(refusal_problems(where, answer))
+        try:
+            steps["install"] = self.app("app-flatpak-host-install", timeout=400)
+            self.app("app-flatpak-host")
+            steps["handle"] = wait_for(lambda: self.app("app-flatpak-host-handle")["handle"], 60,
+                                       "the parent app never exported its window")
+            steps["parent_only"] = apps_are({host}, "Background.GetAppState never reported the parent app alone")
+            self.app("app-flatpak-dialog", steps["handle"])
+            steps["dialog_scene"] = wait_for(child, 60, "the dialog never mapped as a child of the parent app's window")
+            time.sleep(3)  # a wrong listing would arrive with the map
+            steps["transient_only"] = self.app("app-background")
+            if app in steps["transient_only"]["apps"]:
+                failures.append("Background.GetAppState reports an app with only a transient window")
+            if host not in steps["transient_only"]["apps"]:
+                failures.append("Background.GetAppState dropped the parent app under its dialog")
+            refusals("unlocked")
+            self.app("app-flatpak-sandboxed")
+            steps["standalone"] = apps_are({app, host}, "the app was not reported with a standalone window", 60)
+            lock_requested = True
+            self.app("lock-session")
+            wait_for(lambda: is_locked() is True, 15, "session never locked")
+            # The backend caches its answer until the running apps change
+            # (xdg-desktop-portal-gnome 51 src/background.c), so one must
+            # change inside the lock for it to ask Introspect again.
+            self.app("app-flatpak-stop-standalone")
+            time.sleep(3)
+            refusals("locked")
+            if is_locked() is not True:
+                failures.append("the session was not locked throughout the locked calls")
+            self.app("unlock-session")
+            wait_for(lambda: is_locked() is False, 15, "session never unlocked")
+            lock_requested = False
+            steps["transient_again"] = apps_are({host}, "after unlocking, with its standalone window closed, the app "
+                                                "is not absent beside its parent app")
+            if not child():
+                failures.append("the dialog did not outlive the app's standalone window")
+            self.app("app-flatpak-stop-host")
+            steps["orphaned"] = apps_are({app}, "the app was not reported alone after its dialog lost its parent")
+            self.app("app-flatpak-stop-dialog")
+            steps["stopped"] = apps_are(set(), "an app is still reported after both exited")
+        except AppError as error:
+            failures.append(str(error))
+        finally:
+            if lock_requested:
+                try:
+                    self.app("unlock-session")
+                    wait_for(lambda: is_locked() is False, 15, "session never unlocked")
+                except AppError as error:
+                    failures.append(f"unlock cleanup: {error}")
+            try:
+                self.app("app-flatpak-stop")
+            except AppError:
+                pass
+            self.save("introspect-transient.json", steps)
+        return failures
+
     # ---- V-GLOBAL-SHORTCUTS ---------------------------------------------
     def shortcuts(self, action, *args, timeout=60):
         return self.app(f"app-shortcuts-{action}", *args, timeout=timeout)
@@ -2025,7 +2106,7 @@ X11_APP_GATES = {
                      "(app-integration/x11-apps.json)",
 }
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
-         "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR",
+         "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-SERVICE-BOUNDARY", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR",
          "V-SCALE-MIXED", "V-PICKER-OUTPUTS")
 
 
@@ -2043,6 +2124,24 @@ BOUNDARY_CASES = {"typed-0": "InvalidArgs", "typed-4": "InvalidArgs", "tag-1025"
                   "slot-release": None}
 FORGED_NAMES = ("org.freedesktop.impl.portal.desktop.gnome", "org.gnome.Settings.GlobalShortcutsProvider",
                 "org.gnome.Nautilus")
+
+
+# V-INTROSPECT-TRANSIENT: tuna-vm-app-integration's introspect_refusals calls,
+# and GetAppState's error once Introspect refuses the portal backend.
+INTROSPECT_CALLS = tuple(f"{dest} {method}" for dest in ("org.gnome.Shell", "org.gnome.Shell.Introspect")
+                         for method in ("GetRunningApplications", "GetWindows"))
+PORTAL_REFUSED = "org.freedesktop.portal.Error.Failed"
+
+
+def refusal_problems(where, answer):
+    """Introspect denied the ordinary caller every list, and the portal
+    backend its own only while locked."""
+    problems = [f"{where}: ordinary caller's {call} was not denied: {answer['direct'].get(call, 'not run')}"
+                for call in INTROSPECT_CALLS if answer["direct"].get(call) != DBUS_ERROR + "AccessDenied"]
+    expected = PORTAL_REFUSED if where == "locked" else None
+    if answer["portal"] != expected:
+        problems.append(f"Background.GetAppState while {where} ended in {answer['portal']}, not {expected}")
+    return problems
 
 
 def control_problems(where, rows):
@@ -2163,6 +2262,7 @@ def run(qmp, connect, out, record, display_bus):
         multi = []
         size = lane.run_screen_size(multi)
         sandbox = lane.run_sandbox()
+        transient = lane.run_transient()
         record("V-INTROSPECT-SCREEN", not size,
                "; ".join(size)[:900] if size else
                "Introspect ScreenSize equals the union of Mutter logical monitors and notifies once per "
@@ -2176,6 +2276,12 @@ def run(qmp, connect, out, record, display_bus):
                "; ".join(sandbox)[:900] if sandbox else
                "xdg-desktop-portal-gnome Background.GetAppState reports the Flatpak-sandboxed app, not an "
                "unsandboxed client claiming its app ID, and drops it on exit (app-integration/introspect-sandbox.json)")
+        record("V-INTROSPECT-TRANSIENT", not transient,
+               "; ".join(transient)[:900] if transient else
+               "Background.GetAppState omits a Flatpak app whose only window is a dialog on another app's window, "
+               "reports it once it has a standalone window or its dialog loses the parent, and fails while the "
+               "session is locked; Introspect denies the user's ordinary caller GetWindows and "
+               "GetRunningApplications under both names, unlocked and locked (app-integration/introspect-transient.json)")
         boundary, report = lane.run_service_boundary()
         record("V-SERVICE-BOUNDARY", not boundary,
                "; ".join(boundary)[:900] if boundary else boundary_detail(report))
