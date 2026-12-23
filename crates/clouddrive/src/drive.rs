@@ -1,7 +1,8 @@
 //! One local folder kept in step with an [`Engine`]. Knows nothing of D-Bus.
 //!
-//! Records live in memory. After a restart a local file has none, so it is
-//! compared with the remote and, if it differs, kept as a conflict copy.
+//! Pins and bases are kept in a file ([`Drive::with_store`]), or only in memory
+//! ([`Drive::new`]). A local file without a record is compared with the remote
+//! and, if it differs, kept as a conflict copy.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::engine::{Engine, EngineError, ItemKind, Revision};
+use crate::store::{Base, Entries, Entry, Store};
 use crate::tree::{Digest, Hashing, RelPath, Removal, Tree};
 
 /// How often one sync starts over because the remote changed under it.
@@ -95,12 +97,6 @@ pub struct SyncReport {
     pub failed: Vec<(String, DriveError)>,
 }
 
-/// The version both sides last agreed on.
-struct Base {
-    revision: Revision,
-    digest: Digest,
-}
-
 #[derive(Default, PartialEq)]
 enum Activity {
     #[default]
@@ -146,10 +142,12 @@ pub struct Drive {
     root: PathBuf,
     tree: Tree,
     engine: Arc<dyn Engine>,
-    /// Held for a whole operation: one at a time per drive.
-    operation: Mutex<()>,
+    /// Held for a whole operation, with the save that ends it: one at a time
+    /// per drive. `None` keeps the records in memory only.
+    operation: Mutex<Option<Store>>,
     /// Never held during a transfer, so states can be read meanwhile.
     records: Mutex<Records>,
+    rejected_store: Option<PathBuf>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -161,8 +159,8 @@ fn parse(path: &str) -> Result<RelPath, DriveError> {
 }
 
 impl Drive {
-    /// A drive over `root`, an existing folder. Knows no items until
-    /// [`refresh`](Self::refresh).
+    /// A drive over `root`, an existing folder, that forgets its records
+    /// when dropped. Knows no items until [`refresh`](Self::refresh).
     pub fn new(root: &Path, engine: Arc<dyn Engine>) -> io::Result<Self> {
         let root = root.canonicalize()?;
         Ok(Self {
@@ -171,7 +169,41 @@ impl Drive {
             engine,
             operation: Mutex::default(),
             records: Mutex::default(),
+            rejected_store: None,
         })
+    }
+
+    /// A drive that keeps its pins and bases in `store_file`, whose folder
+    /// must exist outside the drive. `identity` names the account and remote;
+    /// it is stored, so it must not be a secret. A store that is damaged or
+    /// belongs to another identity or root is not used:
+    /// [`rejected_store`](Self::rejected_store) tells.
+    pub fn with_store(
+        root: &Path,
+        engine: Arc<dyn Engine>,
+        store_file: &Path,
+        identity: &str,
+    ) -> io::Result<Self> {
+        let mut drive = Self::new(root, engine)?;
+        let opened = Store::open(store_file, &drive.root, identity)?;
+        let records = opened.entries.into_iter().map(|(path, entry)| {
+            let record = Record {
+                pinned: entry.pinned,
+                base: entry.base,
+                ..Record::default()
+            };
+            (path, record)
+        });
+        drive.records = Mutex::new(records.collect());
+        drive.operation = Mutex::new(Some(opened.store));
+        drive.rejected_store = opened.rejected;
+        Ok(drive)
+    }
+
+    /// Where the store found on opening was moved, if it could not be
+    /// trusted. The drive then started without records.
+    pub fn rejected_store(&self) -> Option<&Path> {
+        self.rejected_store.as_deref()
     }
 
     pub fn root(&self) -> &Path {
@@ -201,43 +233,58 @@ impl Drive {
     /// and updates or restores what is downloaded or pinned. A file that
     /// fails does not stop the others.
     pub fn sync(&self, sink: Sink) -> Result<SyncReport, DriveError> {
-        let _operation = lock(&self.operation);
-        let mut report = SyncReport {
-            rejected: self.list_remote(sink)?,
-            ..SyncReport::default()
-        };
-        let paths: Vec<_> = lock(&self.records).keys().cloned().collect();
-        for path in paths {
-            match self.sync_item(&path, false, sink) {
-                // Deleted on both sides.
-                Ok(()) | Err(DriveError::NotFound) => {}
-                Err(error) => report.failed.push((path.as_str().to_owned(), error)),
+        let mut store = lock(&self.operation);
+        self.saving(&mut store, || {
+            let mut report = SyncReport {
+                rejected: self.list_remote(sink)?,
+                ..SyncReport::default()
+            };
+            let paths: Vec<_> = lock(&self.records).keys().cloned().collect();
+            for path in paths {
+                match self.sync_item(&path, false, sink) {
+                    // Deleted on both sides.
+                    Ok(()) | Err(DriveError::NotFound) => {}
+                    Err(error) => report.failed.push((path.as_str().to_owned(), error)),
+                }
             }
-        }
-        Ok(report)
+            Ok(report)
+        })
     }
 
     /// Always keep on this device: syncs the file now, downloading it if
-    /// needed, and keeps it downloaded. On failure the pin is not set.
+    /// needed, and keeps it downloaded. On failure the pin stays as it was.
     pub fn pin(&self, path: &str, sink: Sink) -> Result<(), DriveError> {
         let path = parse(path)?;
-        let _operation = lock(&self.operation);
-        self.sync_item(&path, true, sink)?;
-        match lock(&self.records).get_mut(&path) {
-            Some(record) => record.pinned = true,
-            // The remote deleted it.
-            None => return Err(DriveError::NotFound),
+        let mut store = lock(&self.operation);
+        let set = |pinned| {
+            let mut records = lock(&self.records);
+            let record = records.get_mut(&path)?;
+            Some(std::mem::replace(&mut record.pinned, pinned))
+        };
+        let mut before = None;
+        let result = self.saving(&mut store, || {
+            self.sync_item(&path, true, sink)?;
+            // No record: the remote deleted it.
+            before = Some(set(true).ok_or(DriveError::NotFound)?);
+            Ok(())
+        });
+        if let (Err(_), Some(before)) = (&result, before) {
+            set(before);
         }
-        Ok(())
+        result
     }
 
     /// Unpins a file and drops its local content, once the remote confirms
     /// that it has exactly this content.
     pub fn free_up_space(&self, path: &str, sink: Sink) -> Result<(), DriveError> {
         let path = parse(path)?;
-        let _operation = lock(&self.operation);
-        if let Some(local) = self.tree.digest(&path)? {
-            let synced = match lock(&self.records).get(&path).and_then(|r| r.base.as_ref()) {
+        let mut store = lock(&self.operation);
+        self.saving(&mut store, || self.drop_content(&path, sink))
+    }
+
+    fn drop_content(&self, path: &RelPath, sink: Sink) -> Result<(), DriveError> {
+        if let Some(local) = self.tree.digest(path)? {
+            let synced = match lock(&self.records).get(path).and_then(|r| r.base.as_ref()) {
                 Some(base) if base.digest == local => base.revision.clone(),
                 _ => return Err(DriveError::Unsynced),
             };
@@ -246,31 +293,67 @@ impl Drive {
                 Ok(_) | Err(EngineError::NotFound) => return Err(DriveError::Unsynced),
                 Err(error) => return Err(error.into()),
             }
-            if !self.remove(&path, &local, sink)? {
-                self.report(&path, sink);
+            if !self.remove(path, &local, sink)? {
+                self.report(path, sink);
                 return Err(DriveError::Unsynced);
             }
         }
         {
             let mut records = lock(&self.records);
-            let record = records.get_mut(&path).ok_or(DriveError::NotFound)?;
+            let record = records.get_mut(path).ok_or(DriveError::NotFound)?;
             record.pinned = false;
             record.base = None;
             record.activity = Activity::Idle;
         }
-        self.report(&path, sink);
+        self.report(path, sink);
         Ok(())
     }
 
     /// Opens a file for reading, downloading a placeholder first.
     pub fn open(&self, path: &str, sink: Sink) -> Result<File, DriveError> {
         let path = parse(path)?;
-        let _operation = lock(&self.operation);
-        if let Some(file) = self.tree.read(&path)? {
-            return Ok(file);
-        }
-        self.sync_item(&path, true, sink)?;
-        self.tree.read(&path)?.ok_or(DriveError::NotFound)
+        let mut store = lock(&self.operation);
+        self.saving(&mut store, || {
+            if let Some(file) = self.tree.read(&path)? {
+                return Ok(file);
+            }
+            self.sync_item(&path, true, sink)?;
+            self.tree.read(&path)?.ok_or(DriveError::NotFound)
+        })
+    }
+
+    /// Runs an operation, then saves once what it changed, also if it
+    /// failed. Its own error comes before that of the save.
+    fn saving<R>(
+        &self,
+        store: &mut Option<Store>,
+        operation: impl FnOnce() -> Result<R, DriveError>,
+    ) -> Result<R, DriveError> {
+        let result = operation();
+        let saved = match store {
+            Some(store) => store.save(self.entries()),
+            None => Ok(()),
+        };
+        let value = result?;
+        saved?;
+        Ok(value)
+    }
+
+    /// What the store keeps: all but the placeholders the remote lists. A
+    /// record with neither pin, base nor remote revision is a conflict copy
+    /// still to be uploaded.
+    fn entries(&self) -> Entries {
+        lock(&self.records)
+            .iter()
+            .filter(|(_, r)| r.pinned || r.base.is_some() || r.remote.is_none())
+            .map(|(path, record)| {
+                let entry = Entry {
+                    pinned: record.pinned,
+                    base: record.base.clone(),
+                };
+                (path.clone(), entry)
+            })
+            .collect()
     }
 
     fn knows(&self, path: &RelPath) -> bool {
@@ -447,11 +530,16 @@ impl Drive {
             .install(temporary, &digest, path, replaces.as_ref(), &|copy| {
                 self.knows(copy)
             })?;
-        self.agree(path, Some(digest), Some(revision));
+        // The base must not outlive the content: after a power failure the old
+        // content would look like a local edit of the new revision.
+        let durable = self.tree.sync_folder(path);
+        if durable.is_ok() {
+            self.agree(path, Some(digest), Some(revision));
+        }
         if let Some(copy) = copy {
             self.conflict(path, &copy, sink);
         }
-        Ok(())
+        Ok(durable?)
     }
 
     /// Drops the local file if its content is `content`, and says whether
@@ -485,11 +573,15 @@ impl Drive {
         let file = self.tree.read(path)?.ok_or(DriveError::NotFound)?;
         // The digest is of the bytes sent: a save during the upload differs
         // from it and so is still an unsynced change.
-        let mut content = Hashing::new(file);
+        let mut content = Hashing::new(&file);
         let revision = self
             .engine
             .upload(path.as_str(), &mut content, replaces.as_ref())?;
-        self.agree(path, Some(content.digest()), Some(revision));
+        let digest = content.digest();
+        // As for a download: the app that saved the file may not have synced.
+        file.sync_all()?;
+        self.tree.sync_folder(path)?;
+        self.agree(path, Some(digest), Some(revision));
         Ok(())
     }
 }

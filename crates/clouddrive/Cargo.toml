@@ -3,11 +3,13 @@ name = "tuna-clouddrive"
 version = "0.1.0"
 edition = "2021"
 license.workspace = true
-description = "org.tuna.CloudDrive: the cloud drive contract and sync core, with the engine behind a trait (ADR 0017, #1977)"
+description = "org.tuna.CloudDrive: the cloud drive contract and sync core, with the engine behind a trait (ADR 0020, #1977)"
 
 [dependencies]
 blocking = "1"
 rustix.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
 sha2 = "0.11"
 zbus.workspace = true
 
