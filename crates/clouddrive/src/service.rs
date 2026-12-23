@@ -1,14 +1,23 @@
 //! `org.tuna.CloudDrive1` over [`Drive`]s. The interface is unstable until a
 //! real engine ships (ADR 0020). Paths are absolute local paths. Nothing here
 //! returns or logs a credential, or an engine's own error text.
+//!
+//! [`serve`] only answers calls. [`start_syncing`] makes the service sync its
+//! drives by itself.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::future::Future;
+use std::pin::pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Waker};
+use std::time::{Duration, Instant};
 
 use zbus::connection::Builder;
 use zbus::object_server::SignalEmitter;
+use zbus::Connection;
 
 use crate::drive::{Drive, DriveError, Event, ItemState, Overall, Sink};
 use crate::engine::EngineError;
+use crate::schedule::{Alarm, Schedule, Woken};
 
 pub const NAME: &str = "org.tuna.CloudDrive";
 pub const PATH: &str = "/org/tuna/CloudDrive";
@@ -95,12 +104,42 @@ struct Shared {
     /// Locked from reading the status until its signal is sent, so that the
     /// last signal is always the current status.
     signalled: Mutex<Status>,
+    /// Those of the workers that sync the drives, in the order of `folders`.
+    /// Empty until [`start_syncing`].
+    alarms: Mutex<Vec<Arc<Alarm>>>,
 }
 
 impl Shared {
     fn new(folders: Vec<Folder>) -> Self {
         let signalled = Mutex::new(overall(&folders));
-        Self { folders, signalled }
+        Self {
+            folders,
+            signalled,
+            alarms: Mutex::default(),
+        }
+    }
+
+    fn alarms(&self) -> MutexGuard<'_, Vec<Arc<Alarm>>> {
+        self.alarms.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `work` on a drive. Signals its events, and the overall status
+    /// after each of them and at the end: a file that is gone or a service
+    /// that is offline changes it without an event. Blocks, so not for a D-Bus
+    /// thread.
+    fn signalling<R>(
+        &self,
+        folder: &Folder,
+        emitter: &SignalEmitter<'_>,
+        work: impl FnOnce(&Drive, Sink) -> R,
+    ) -> R {
+        let result = work(&folder.drive, &|event| {
+            // Fails only when the bus is gone, and any caller with it.
+            let _ = zbus::block_on(emit(emitter, folder, event));
+            self.signal_status(emitter);
+        });
+        self.signal_status(emitter);
+        result
     }
 
     /// Signals the status if it is not the last one signalled. Blocks, so not
@@ -131,10 +170,8 @@ fn overall(folders: &[Folder]) -> Status {
 struct CloudDrive(Arc<Shared>);
 
 impl CloudDrive {
-    /// Runs `work` on the drive holding `path`, off the D-Bus thread: it
-    /// reads files and may wait for the network. Signals its events, and the
-    /// overall status after each of them and at the end: a file that is gone
-    /// or a service that is offline changes it without an event.
+    /// Runs `work` on the drive holding `path`, with its signals, off the
+    /// D-Bus thread: it reads files and may wait for the network.
     async fn on_drive<R: Send + 'static>(
         &self,
         path: String,
@@ -149,13 +186,7 @@ impl CloudDrive {
                 .iter()
                 .find_map(|folder| Some((folder, folder.relative(&path)?)))
                 .ok_or(DriveError::InvalidPath)?;
-            let result = work(&folder.drive, relative, &|event| {
-                // Fails only when the bus is gone, and the caller with it.
-                let _ = zbus::block_on(emit(&emitter, folder, event));
-                shared.signal_status(&emitter);
-            });
-            shared.signal_status(&emitter);
-            result
+            shared.signalling(folder, &emitter, |drive, sink| work(drive, relative, sink))
         });
         Ok(result.await?)
     }
@@ -233,10 +264,19 @@ impl CloudDrive {
     }
 
     /// Pauses or resumes syncing on all drives, until the service ends. Does
-    /// not wait for a transfer, and `Pin` and `FreeUpSpace` still work.
+    /// not wait for a transfer, and `Pin` and `FreeUpSpace` still work. The end
+    /// of a pause starts a sync if the service syncs by itself.
     async fn set_paused(&self, paused: bool, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
-        for folder in &self.0.folders {
-            folder.drive.set_paused(paused);
+        {
+            // Held throughout, so that of two calls only one ends the pause.
+            let alarms = self.0.alarms();
+            for (index, folder) in self.0.folders.iter().enumerate() {
+                let resumed = folder.drive.paused() && !paused;
+                folder.drive.set_paused(paused);
+                if let Some(alarm) = alarms.get(index).filter(|_| resumed) {
+                    alarm.resume();
+                }
+            }
         }
         let shared = self.0.clone();
         let emitter = emitter.into_owned();
@@ -269,8 +309,102 @@ impl CloudDrive {
 }
 
 /// Adds the service to a connection being built. The object is served before
-/// the name is requested, so no caller finds the name without it.
+/// the name is requested, so no caller finds the name without it. Starts no
+/// sync: [`start_syncing`] does.
 pub fn serve(builder: Builder<'_>, folders: Vec<Folder>) -> Builder<'_> {
     let shared = Arc::new(Shared::new(folders));
     builder.serve_at(PATH, CloudDrive(shared)).name(NAME)
+}
+
+/// Syncing of the drives of a service by itself. Dropping it ends the waits
+/// and starts no further sync. It does not wait for a sync that is running,
+/// which finishes and keeps its drive and the connection until then.
+#[must_use = "dropping it stops syncing"]
+pub struct Syncing {
+    alarms: Vec<Arc<Alarm>>,
+}
+
+impl Drop for Syncing {
+    fn drop(&mut self) {
+        for alarm in &self.alarms {
+            alarm.stop();
+        }
+    }
+}
+
+/// Syncs the drives that `connection` [serves](serve): each at once, and again
+/// after each delay of the `schedule`, until the result is dropped or the
+/// connection closes. Each drive has a thread of its own, so a slow one does
+/// not delay the others. While paused no sync starts, and the end of the pause
+/// starts one. A second call replaces the first.
+///
+/// The threads keep the connection open, so drop the result before
+/// [`Connection::graceful_shutdown`], which would wait for them.
+pub async fn start_syncing(connection: &Connection, schedule: Schedule) -> zbus::Result<Syncing> {
+    let service = connection
+        .object_server()
+        .interface::<_, CloudDrive>(PATH)
+        .await?;
+    let shared = service.get().await.0.clone();
+    let emitter = SignalEmitter::new(connection, PATH)?.into_owned();
+    let alarms: Vec<Arc<Alarm>> = shared.folders.iter().map(|_| Arc::default()).collect();
+    for replaced in std::mem::replace(&mut *shared.alarms(), alarms.clone()) {
+        replaced.stop();
+    }
+    // Made first: if a thread cannot start, its drop stops the others.
+    let syncing = Syncing { alarms };
+    for (index, alarm) in syncing.alarms.iter().enumerate() {
+        let (shared, emitter, alarm) = (shared.clone(), emitter.clone(), alarm.clone());
+        std::thread::Builder::new()
+            .name("clouddrive-sync".into())
+            .spawn(move || {
+                keep_syncing(&shared, &shared.folders[index], &emitter, &alarm, schedule)
+            })?;
+    }
+    Ok(syncing)
+}
+
+/// The thread of one drive. Logs nothing: what failed is in the states, and a
+/// path or an error text may be private.
+fn keep_syncing(
+    shared: &Shared,
+    folder: &Folder,
+    emitter: &SignalEmitter<'_>,
+    alarm: &Arc<Alarm>,
+    schedule: Schedule,
+) {
+    let mut closed = pin!(emitter.connection().closed());
+    let waker = Waker::from(alarm.clone());
+    let mut delay = Duration::ZERO;
+    // `None` is never, for a delay beyond what the clock can tell.
+    let mut due = Some(Instant::now());
+    loop {
+        // Also asks to be woken when it closes.
+        if closed
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_ready()
+        {
+            return;
+        }
+        // The end of a pause wakes, so there is nothing to wait for before.
+        match alarm.wait(due.filter(|_| !folder.drive.paused())) {
+            Woken::Stopped => return,
+            Woken::Connection => continue,
+            Woken::Resumed => {
+                delay = Duration::ZERO;
+                due = Some(Instant::now());
+            }
+            Woken::Due => {}
+        }
+        if folder.drive.paused() {
+            continue;
+        }
+        let started = Instant::now();
+        let result = shared.signalling(folder, emitter, |drive, sink| drive.sync(sink));
+        let ended = Instant::now();
+        let failed = result.map_or(true, |report| !report.failed.is_empty());
+        delay = schedule.delay(delay, ended - started, failed);
+        due = ended.checked_add(delay);
+    }
 }

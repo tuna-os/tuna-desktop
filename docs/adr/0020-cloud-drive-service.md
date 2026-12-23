@@ -1,7 +1,7 @@
 # ADR 0020: One cloud drive service, with a replaceable engine
 
-- Status: Accepted for the contract, mock, record store, new local files and
-  WebDAV engine slices, as directed on
+- Status: Accepted for the contract, mock, record store, new local files,
+  WebDAV engine and schedule slices, as directed on
   [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977). The mechanism is
   revisable, and the D-Bus contract is unstable until a service ships.
 - Date: 2026-12-23. First numbered 0017, which the Google Drive ADR keeps.
@@ -122,7 +122,9 @@ store or a rejected one, holds new local files.
   cannot be passed one file at a time over D-Bus.
 - A file saved at a placeholder's path during its download becomes a conflict
   copy, which is held too.
-- To compare a held file, each sync downloads the remote one without storing it.
+- To compare a held file, a sync downloads the remote one without storing it. If
+  they differ, it remembers the local digest and the remote revision, in memory
+  only, and downloads the file again only after one of them has changed.
 - `Drive::accept_local_files` lifts the hold, once that is saved. The service
   must ask the user first; how is left to the slice that adds accounts.
 - A drive that starts with an empty folder holds nothing. If the core cannot
@@ -298,15 +300,48 @@ Later slices of #1979:
   `SyncReport::paused`. A sync that is running finishes its current file and
   stops before the next. `Pin`, `FreeUpSpace` and opening a file are a person's
   explicit requests and still work.
-- Limits: the pause is kept in memory only, so it ends with the service. And
-  `SetPaused(false)` starts no sync, because nothing schedules syncs yet.
+- `SetPaused(false)` after a pause starts a sync at once, if the service syncs
+  by itself (below).
+- Limit: the pause is kept in memory only, so it ends with the service.
 
-**Shell integration (#1978).** Nothing in the shell uses this yet. Later slices,
-in order:
+**When a sync runs.** `service::start_syncing` makes a service sync its drives by
+itself, on a timer. `serve` alone starts nothing. The timer comes before a file
+watch because a watch cannot see remote changes, so a timer is needed anyway.
 
-1. A "Cloud drives" row in Quick Settings, with Pause/Resume and Open folder.
-   It is hidden while no service owns the bus name or the service lists no
-   folder. Proved in the nested shell against a stub service.
+- Each drive has a thread of its own, so a slow drive does not delay another and
+  no sync runs on a D-Bus thread. The first sync runs at once. The next is due a
+  delay after the last one ended, so syncs of a drive never overlap or queue up.
+- The delay is 20 times what the last sync took, at least 5 minutes and at most
+  1 hour, because each sync reads and hashes every file in the folder.
+- After a sync that failed, or in which a file failed, the delay is twice the one
+  before, or twice the normal one if that is longer, up to 1 hour. A wrong password
+  must not hammer the server, and a large upload that was refused must not be sent
+  again every 5 minutes. A sync without failures resets it.
+- While paused no sync starts. The end of a pause resets the delay and starts a
+  sync at once. If one is still running, one more follows it.
+- A sync sends the same signals as a call does.
+- Dropping the handle ends the waits and starts no further sync. A running sync
+  finishes; the drop does not wait for it. The threads also end when the
+  connection closes, after a running sync. They keep the connection open, so the
+  handle must be dropped before a graceful shutdown.
+- Nothing is logged, as paths, accounts and error texts may be private.
+- Limits:
+  - A local or remote change may wait as long as the delay. Coming back online
+    does not shorten it, and time in suspend may not count.
+  - One file that always fails slows its whole drive to one sync an hour.
+  - A file that an app saves in parts may be uploaded half-written, and again by
+    a later sync.
+
+**Shell integration (#1978).** The Quick Settings tile uses this; items 2 to 4
+are later slices, in order:
+
+1. Done: a "Cloud Drives" tile in Quick Settings, with Pause/Resume and Open
+   folder (`crates/shell-gtk/src/cloud_drives.rs`). It is hidden while no service
+   owns the bus name, the service lists no folder or its status is not known, so
+   users do not see it before a service is installed. No signal tells that the
+   folders changed: the tile reads them when the service appears, when its menu
+   opens and, while it knows of none, at each `StatusChanged`. Proved in the
+   nested shell against a stub service.
 2. Notifications for conflicts, with Show conflict, and for errors. Sign in
    again waits for the GOA slice.
 3. Automatic pause on metered connections and in power-saver mode, with an
@@ -318,15 +353,15 @@ in order:
    whose Files switch is off in GOA.
 
 **So far.** `crates/clouddrive` is a library with the contract, the `Engine`
-trait, the sync core with its store and its scan for new local files, and the
-WebDAV engine, tested against an in-memory remote and a WebDAV test server.
+trait, the sync core with its store and its scan for new local files, the timer
+that syncs the drives, and the WebDAV engine, tested against an in-memory remote and a WebDAV test server.
 The Files menu plugin has Open in Browser and Copy Link.
 Nothing is installed or started. A placeholder is a record and an explicit
 open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. When to sync: noticing local changes by a watch or a timer.
+1. A file watch that wakes the timer, so that a local change syncs soon.
 2. GOA accounts, starting with Nextcloud: what happens to unsynced changes when
    one is disabled, and asking about held local files.
 3. Placeholders on disk, and the document portal.
@@ -378,8 +413,8 @@ For the WebDAV engine:
 
 For the service itself:
 
-- When does a sync run: on a watch, a timer, or both? Each sync scans for local
-  changes and new files, but nothing starts one yet.
+- How long must a file be left alone before a watch starts its sync, so that one
+  saved in parts is not uploaded half-written?
 - Should deleting a local file delete the remote one, and how is that told
   apart from a lost or unmounted folder?
 
@@ -390,7 +425,8 @@ For the service itself:
 - An engine must provide a revision for each file and refuse a stale upload.
   A service without conditional uploads needs a check in its engine, and has a
   race that the engine must document.
-- Each sync walks the whole folder, and reads and hashes every file in it.
+- Each sync walks the whole folder, and reads and hashes every file in it. So the
+  delay between two grows with what a sync takes.
 - `GetState` reads and hashes a downloaded file. Emblems for large folders
   will need a cheaper check first.
 - The overall status goes through all records after each file event. Large
@@ -407,15 +443,19 @@ For the service itself:
 - `crates/clouddrive/src/tree.rs`: the scan's limits on depth, unreadable
   folders and other file systems.
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
-  stores, held local files, and failed saves.
+  stores, held local files and when they are downloaded, and failed saves.
+- `crates/clouddrive/src/schedule.rs`: the delays and their limits.
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
   `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-WEB-ONLY`, `G-CLOUDDRIVE-FILES-MENU`,
-  `G-CLOUDDRIVE-WEBDAV` and `G-CLOUDDRIVE-STATUS` for ledger row
+  `G-CLOUDDRIVE-WEBDAV`, `G-CLOUDDRIVE-STATUS` and `G-CLOUDDRIVE-SCHEDULE` for
+  ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
   plugin's own functions with PyGObject; only the launcher and the clipboard are
   stand-ins.
+- `scripts/tuna-gtk-shell-proof --cloud-drives-only`: the Quick Settings tile
+  against a stub service, as `G-QS-CLOUD-DRIVES` and `G-QS-CLOUD-DRIVES-ABSENT`.
 - `scripts/tests/test_nautilus_clouddrive.py`: when the menu items show, that
   building the menu calls nothing, refused addresses, and each failure message.
 - `crates/clouddrive/tests/webdav.rs`: the WebDAV engine under a drive, against

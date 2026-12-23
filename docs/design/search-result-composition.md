@@ -308,9 +308,14 @@ The marlin-vm lifecycle boot asserts all of them but
 There a failed activation is a bus name without an owner, and the gate
 reads its D-Bus error itself, because the shell does not log it yet
 (#1760). The FlatPark builds of Letters, Tables and Decks, whose sandbox
-activation no fixture stands in for, have a report-only leg that has not run
-yet ([vm-lifecycle](../vm-lifecycle.md#report-only-flatpark-suite-search)).
-Still open in #1756: its first run, Lifafa and Mandelbrot once FlatPark
+activation no fixture stands in for, have a report-only leg
+([vm-lifecycle](../vm-lifecycle.md#report-only-flatpark-suite-search)). In its
+first run ([51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699))
+no provider was started, because the journey lacked the opt-in that Flatpak's
+`DefaultDisabled` requires: a Flatpak-installed provider stays off in the
+overview until it is switched on in Settings > Search, or an image ships a
+default for `enabled`. The journey now opts the apps in.
+Still open in #1756: a passing run, Lifafa and Mandelbrot once FlatPark
 lists them, and Compass.
 
 | Assertion | What it must prove on the installed image |

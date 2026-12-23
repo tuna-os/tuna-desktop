@@ -511,6 +511,9 @@ jobs:
       - run: shellcheck -x scripts/tuna-lock-auth-proof scripts/tuna-magnifier-proof scripts/tuna-osk-proof scripts/tuna-greeter-proof
       # The locked wayland-protocols XML stager's integrity checks (#1744).
       - run: python3 scripts/tests/test_protocol_xml_stage.py
+      # docs/protocols.md, the P-SY-06 row and G-WAYLAND-INFO's floors list
+      # the same gaps against GNOME 51 (#588).
+      - run: python3 scripts/tests/test_protocol_gaps.py
       # The dual-GPU second-compositor explicit-sync VM proof contracts (#1015).
       - run: python3 scripts/tests/test_explicit_sync_vm.py
       # The real-browser xdg_toplevel_drag proof's parsing and geometry checks (#1742).
@@ -1810,8 +1813,9 @@ jobs:
             the_files_menu_opens_and_copies_the_web_address_over_the_bus \
             a_webdav_drive_syncs_over_the_bus \
             the_overall_status_and_pause_are_served_over_the_bus \
+            a_scheduled_sync_runs_without_a_call_over_the_bus \
             an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 11 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 12 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -1823,6 +1827,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEBDAV pass Pin downloads from and uploads to a WebDAV test server, and the item is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-STATUS pass GetStatus and SetPaused answer during a transfer, and StatusChanged tells each change once' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-SCHEDULE pass The service uploads a new file by itself and signals it as synced, syncs nothing while paused, and syncs when resumed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
             exit 1
@@ -2061,9 +2066,10 @@ jobs:
       # and flatpak (whose AppArmor profile may create user namespaces) for
       # the sandboxed app of G-GTK-NOTIFY-PORTAL. dbus-daemon and
       # xdg-dbus-proxy (with libglib2.0-bin's gdbus) for the extension
-      # sandbox's dbus-talk step.
+      # sandbox's dbus-talk step. gcr4 (gcr-ssh-agent) and pinentry-gnome3
+      # for the keyring prompter's real clients (#2572).
       - &gtk-shell-apt
-        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak dbus-daemon xdg-dbus-proxy fonts-noto-cjk ibus-libpinyin gettext locales
+        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gcr4 pinentry-gnome3 gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak dbus-daemon xdg-dbus-proxy fonts-noto-cjk ibus-libpinyin gettext locales
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with: *ci-tool-checkout
@@ -2531,6 +2537,8 @@ jobs:
         run: scripts/tuna-gtk-shell-proof --window-attention-only --artifacts gtk-shell-artifacts/window-attention
       # GNOME 51's keyring system prompter (#1188): a gcr client's password,
       # new-password and confirm prompts, and isolation between clients.
+      # Then the real gnome-keyring, gcr-ssh-agent and pinentry-gnome3
+      # through the same dialog (#2572).
       - name: Keyring system prompter
         if: ${{ matrix.shard == 4 && !cancelled() && steps.proof-binaries.outcome == 'success' }}
         timeout-minutes: 8
@@ -2716,10 +2724,21 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts gtk-shell-artifacts/airplane-kbd
+      # Tuna's Cloud Drives tile (P-EX-CLOUDDRIVE, #1978), emulated: real
+      # clicks against a stand-in for the cloud drive service, and no tile
+      # without the service or a folder.
+      - name: Cloud Drives tile
+        if: ${{ matrix.shard == 3 && !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --cloud-drives-only --artifacts gtk-shell-artifacts/cloud-drives
       # Mutter 51's protocols (#364, #588), each answering a real client:
       # xdg_wm_base 7 edge states, xdg-foreign v1, wl_fixes, the
-      # background blur drawn behind a clear window and an X11 client's
-      # keyboard grab under Mutter's Xwayland access rules.
+      # background blur drawn behind a clear window, an X11 client's
+      # keyboard grab under Mutter's Xwayland access rules, viewports,
+      # fifo and presentation-time, idle inhibitors, modal dialogs and
+      # activation tokens.
       - name: Mutter 51 protocols answer a real client
         if: ${{ matrix.shard == 4 && !cancelled() && steps.proof-binaries.outcome == 'success' }}
         timeout-minutes: 6
@@ -5250,6 +5269,7 @@ jobs:
             --assertions ledger-in/gtk-shell/color-filter/assertions.txt \
             --assertions ledger-in/gtk-shell/shake/assertions.txt \
             --assertions ledger-in/gtk-shell/airplane-kbd/assertions.txt \
+            --assertions ledger-in/gtk-shell/cloud-drives/assertions.txt \
             --assertions ledger-in/gtk-shell/extension-broker/assertions.txt \
             --assertions ledger-in/gtk-shell/app-menu/assertions.txt \
             --assertions ledger-in/gtk-shell/window-attention/assertions.txt \

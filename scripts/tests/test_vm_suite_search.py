@@ -38,6 +38,20 @@ def load(name, path):
 
 
 guest = load("tuna_vm_suite_search", GUEST)
+SCHEMA = "org.gnome.desktop.search-providers"
+# As Flatpak exports it: the app's own file with DefaultDisabled added.
+INI = ("[Shell Search Provider]\nDesktopId=org.tunaos.{0}.desktop\nBusName=org.tunaos.{0}\n"
+       "ObjectPath=/org/tunaos/{0}/SearchProvider\nVersion=2\n")
+FLATPAK_INI = INI + "DefaultDisabled=true\n"
+
+
+def read_default_disabled(text):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder, "provider.ini")
+        path.write_text(text)
+        return guest.default_disabled(path)
+
+
 OFFLINE = "error: Unable to load summary from remote flatpark: Could not resolve host: dl.flatpark.org"
 
 
@@ -50,6 +64,10 @@ class World:
         self.providers = {app: None for app in suite.APPS}
         self.windows, self.recent, self.serial, self.dialog = {}, {}, 0, True
         self.calls = []
+        # gsettings' own text, and when the shell has read the change.
+        self.settings = {"enabled": "['org.example.Kept.desktop']", "disabled": "@as []",
+                         "disable-external": "false", "sort-order": "['org.gnome.Settings.desktop']"}
+        self.opted_in = None
 
     def sleep(self, seconds):
         self.now += seconds
@@ -75,10 +93,38 @@ class World:
                 if "never-exits" not in self.quirks:
                     self.providers[app] = None
 
+    def ini(self, app):
+        return (INI if "not-default-disabled" in self.quirks else FLATPAK_INI).format(app)
+
+    def selected(self, app):
+        """The shell's rule (crates/shell-gtk/src/providers.rs select)."""
+        if "only-before-opt-in" in self.quirks:
+            return self.opted_in is None
+        if "no-exports" in self.quirks:
+            return False
+        if "not-default-disabled" in self.quirks:
+            return True
+        return (self.opted_in is not None and self.now >= self.opted_in + 1
+                and f"{suite.app_id(app)}.desktop" in self.settings["enabled"])
+
+    def gsettings(self, *command):
+        """The guest helper's call_user, for the search-providers schema."""
+        program, verb, schema, key, *value = command
+        assert (program, schema) == ("gsettings", SCHEMA), command
+        if verb == "get":
+            return self.settings[key]
+        assert verb == "set" and key == "enabled", command
+        self.opted_in = self.now
+        if "opt-in-lost" not in self.quirks:
+            self.settings[key], = value
+        return ""
+
     def type(self, query):
         self.query, self.asked = query, {}
         self.settle()
         for app in suite.APPS if query else ():
+            if not self.selected(app):
+                continue
             if self.providers[app] is None:
                 if f"{app}-not-started" in self.quirks:
                     continue
@@ -194,9 +240,11 @@ class World:
         for app in suite.APPS:
             missing = gone or f"{app}-broken" in self.quirks
             origin = "tuna-os" if f"{app}-elsewhere" in self.quirks else "flatpark"
-            apps[app] = dict.fromkeys(("ref", "commit", "origin", "ini", "service")) if missing else {
+            keys = ("ref", "commit", "origin", "ini", "default_disabled", "service")
+            apps[app] = dict.fromkeys(keys) if missing else {
                 "ref": f"app/{suite.app_id(app)}/x86_64/stable", "commit": "ab" * 32, "origin": origin,
-                "ini": None if "no-ini" in self.quirks else "[Shell Search Provider]",
+                "ini": None if "no-ini" in self.quirks else self.ini(app),
+                "default_disabled": None if "no-ini" in self.quirks else read_default_disabled(self.ini(app)),
                 "service": None if "no-service" in self.quirks else "[D-BUS Service]"}
         remote = {"url": suite.FLATPARK_URL, "gpg-verify": "false" if "unsigned" in self.quirks else "true"}
         return {"apps": apps, "remotes": {} if gone else {"flatpark": remote}, "installed": "", "free_mib": 9000}
@@ -216,7 +264,12 @@ class World:
         return {"now": self.now, "providers": rows}
 
     def suite_session(self):
-        return {"data_dirs": ["/var/lib/flatpak/exports/share"], **self.suite_state()}
+        exports = [] if "no-exports" in self.quirks else ["/var/lib/flatpak/exports/share/"]
+        return {"data_dirs": [*exports, "/usr/share"], **self.suite_state()}
+
+    def suite_enable(self, *apps):
+        with mock.patch.object(guest, "call_user", self.gsettings):
+            return guest.enable(apps)
 
     def suite_document(self, app, title):
         self.made = suite.file_name(app, title)
@@ -262,7 +315,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((world.overview, world.windows), (False, {}))
         self.assertIn("its provider not running before", world.records["V-SUITE-SEARCH-DECKS"][1])
         self.assertLessEqual({"install.json", "session.json", "letters-search.json", "tables-search.json",
-                              "decks-search.json", "idle.json", "steps.json"}, set(world.files))
+                              "decks-search.json", "idle.json", "steps.json",
+                              "before-opt-in.json", "enabled.json"}, set(world.files))
         # Evidence names each installed ref, commit and origin.
         saved = json.loads(world.files["install.json"])["inventory"]["apps"]["tables"]
         self.assertEqual((saved["origin"], saved["commit"]), ("flatpark", "ab" * 32))
@@ -285,6 +339,47 @@ class EndToEnd(unittest.TestCase):
                 world = run_world(quirk)
                 self.assertEqual(failed(world), {gate}, world.records)
                 self.assertIn(message, world.records[f"V-SUITE-SEARCH-{gate}"][1])
+
+    def test_the_providers_are_opted_in_as_in_settings(self):
+        world = run_world()
+        seen = json.loads(world.files["before-opt-in.json"])
+        self.assertEqual((seen["started"], seen["error"]), ([], None))
+        saved = json.loads(world.files["enabled.json"])
+        self.assertEqual(saved["before"]["enabled"], ["org.example.Kept.desktop"])
+        self.assertEqual(saved["after"]["enabled"], ["org.example.Kept.desktop", *(
+            f"org.tunaos.{app}.desktop" for app in suite.APPS)])
+        self.assertEqual(saved["default_disabled"], dict.fromkeys(suite.APPS, True))
+        self.assertEqual(world.logins, 1)
+
+    def test_an_app_that_did_not_install_is_not_opted_in(self):
+        after = json.loads(run_world("decks-broken").files["enabled.json"])["after"]["enabled"]
+        self.assertNotIn("org.tunaos.decks.desktop", after)
+        self.assertIn("org.tunaos.tables.desktop", after)
+
+    def test_a_provider_that_never_starts_is_diagnosed_in_the_message(self):
+        cases = {"opt-in-lost": "(shell's XDG_DATA_DIRS has Flatpak's exports: yes; DefaultDisabled: yes; "
+                                "in 'enabled': no)",
+                 "no-exports": "(shell's XDG_DATA_DIRS has Flatpak's exports: no; DefaultDisabled: yes; "
+                               "in 'enabled': yes)"}
+        for quirk, why in cases.items():
+            with self.subTest(quirk):
+                world = run_world(quirk)
+                self.assertEqual(failed(world), {"LETTERS", "TABLES", "DECKS", "ACTIVATION", "IDLE"})
+                self.assertIn(f"has no service process {why}", world.records["V-SUITE-SEARCH-TABLES"][1])
+                # All three apps' reasons survive the record's 900 characters.
+                self.assertEqual(world.records[suite.ACTIVATION][1].count(why), 3)
+
+    def test_the_search_before_the_opt_in_is_no_activation_evidence(self):
+        world = run_world("not-default-disabled")
+        self.assertEqual(failed(world), set(), world.records)
+        self.assertEqual(json.loads(world.files["before-opt-in.json"])["started"], list(suite.APPS))
+        self.assertEqual(json.loads(world.files["enabled.json"])["default_disabled"],
+                         dict.fromkeys(suite.APPS, False))
+        # Providers that only that search started prove nothing.
+        world = run_world("only-before-opt-in")
+        self.assertEqual(json.loads(world.files["before-opt-in.json"])["started"], list(suite.APPS))
+        self.assertEqual(failed(world), {"LETTERS", "TABLES", "DECKS", "ACTIVATION", "IDLE"})
+        self.assertIn("did not start org.tunaos.letters", world.records[suite.ACTIVATION][1])
 
     def test_a_provider_the_bus_cannot_start_is_named(self):
         world = run_world("tables-not-started")
@@ -374,6 +469,30 @@ class Guest(unittest.TestCase):
                                          '\ngpg-verify=true\ngpg-verify-summary=true\nxa.title=100%\n')
         self.assertEqual(settings, {"flatpark": {"url": suite.FLATPARK_URL, "gpg-verify": "true",
                                                  "gpg-verify-summary": "true"}})
+
+    def test_the_opt_in_keeps_entries_and_adds_no_duplicate(self):
+        world = World()
+        world.settings["enabled"] = "['org.example.Kept.desktop', 'org.tunaos.tables.desktop']"
+        with mock.patch.object(guest, "call_user", world.gsettings):
+            value = guest.enable(["letters", "tables"])
+            self.assertEqual(value["after"], {
+                "enabled": ["org.example.Kept.desktop", "org.tunaos.tables.desktop", "org.tunaos.letters.desktop"],
+                "disabled": [], "disable-external": False, "sort-order": ["org.gnome.Settings.desktop"]})
+            self.assertEqual(guest.enable(["letters", "tables"])["after"], value["after"])
+            world.settings["enabled"] = "@as []"
+            self.assertEqual(guest.enable(["decks"])["after"]["enabled"], ["org.tunaos.decks.desktop"])
+            with self.assertRaises(ValueError):
+                guest.enable(["decks", "other"])
+
+    def test_default_disabled_is_read_as_the_shell_reads_it(self):
+        ini = INI.format("letters")
+        self.assertIs(read_default_disabled(FLATPAK_INI.format("letters")), True)
+        # Flatpak's key comes last, past the text the inventory keeps.
+        self.assertIs(read_default_disabled(ini + "# note\n" * 200 + "DefaultDisabled=true\n"), True)
+        self.assertIs(read_default_disabled(ini), False)
+        self.assertIs(read_default_disabled(ini + "DefaultDisabled=false\n"), False)
+        self.assertIsNone(read_default_disabled("no key file"))
+        self.assertIsNone(guest.default_disabled(Path("/nonexistent/provider.ini")))
 
     def test_a_bounded_attempt_reports_its_end(self):
         self.assertEqual(guest.attempt("sh", "-c", "echo no >&2; exit 3", timeout=10)["status"], 3)

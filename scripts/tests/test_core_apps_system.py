@@ -990,6 +990,86 @@ class SearchBarReopenControls(unittest.TestCase):
         core_apps_system._ime_search(desktop, self.ACTOR, self.QUERY, reopen_search=True)
         self.assertEqual((state["typed"], self.reopens(state)), ([self.QUERY] * 2, 4))
 
+    def pointer_desktop(self, keyboard="ignored", opens=True, closes=True, toggles=1):
+        """Neither Ctrl+A nor Ctrl+F repairs the entry; the header bar's Search
+        toggle does. `keyboard="closes"` lets the first Ctrl+F close the bar."""
+        desktop, state = self.desktop(closes=False)
+        state["toggle_clicks"], plain_tree, plain_click = 0, desktop.tree, desktop.click_path
+
+        def keys(*chord):
+            state["chords"].append(chord)
+            if chord == ("ctrl", "f") and keyboard == "closes":
+                state["open"] = False
+
+        def tree(actor):
+            return {"nodes": plain_tree(actor)["nodes"] + [
+                {"path": [2, index], "role": "toggle button", "name": "Search", "text": None, "focused": False,
+                 "editable": False, "showing": True, "sensitive": True} for index in range(toggles)]}
+
+        def click_path(actor, path):
+            if path != [2, 0]:
+                plain_click(actor, path)
+                return
+            state["toggle_clicks"] += 1
+            if opens if not state["open"] else closes:
+                state["open"] = not state["open"]
+                state["focused"], state["text"] = state["open"], ""
+        desktop.keys, desktop.tree, desktop.click_path, desktop.scale = keys, tree, click_path, 1.25
+        return desktop, state
+
+    def test_pointer_reopens_the_bar_ctrl_f_never_reached(self):
+        desktop, state = self.pointer_desktop()
+        found = core_apps_system._search(desktop, self.ACTOR, self.QUERY, reopen_search=True)
+        self.assertEqual(found["text"], self.QUERY)
+        self.assertEqual((state["typed"], self.reopens(state), state["toggle_clicks"], state["clicks_after_reopen"]),
+                         ([self.QUERY], 1, 2, 0))
+
+    def test_pointer_opens_an_already_closed_bar_with_one_click(self):
+        desktop, state = self.pointer_desktop(keyboard="closes")
+        core_apps_system._search(desktop, self.ACTOR, self.QUERY, reopen_search=True)
+        self.assertEqual((state["typed"], self.reopens(state), state["toggle_clicks"]), ([self.QUERY], 2, 1))
+
+    def test_both_fallbacks_failing_types_nothing_and_names_each_stage(self):
+        for options, stages, clicks in (
+                ({"closes": False}, "Ctrl+F close wait expired, pointer close wait expired", 1),
+                ({"opens": False}, "Ctrl+F close wait expired, pointer reopen wait expired", 2),
+                ({"keyboard": "closes", "opens": False},
+                 "Ctrl+F reopen wait expired, pointer reopen wait expired", 1),
+                ({"toggles": 0}, "Ctrl+F close wait expired, pointer found 0 Search toggle buttons, expected one", 0),
+                ({"toggles": 2}, "Ctrl+F close wait expired, pointer found 2 Search toggle buttons, expected one", 0)):
+            desktop, state = self.pointer_desktop(**options)
+            with self.subTest(options), self.assertRaises(RuntimeError) as caught:
+                core_apps_system._search(desktop, self.ACTOR, self.QUERY, reopen_search=True)
+            message = str(caught.exception)
+            self.assertIn("did not close and reopen empty: " + stages + "; compositor reports "
+                          "actual_keyboard_focus for this window: yes; display scale 1.25; first 1 visible", message)
+            self.assertNotIn(self.QUERY, message)
+            self.assertEqual((state["typed"], state["toggle_clicks"]), ([], clicks))
+            self.assertEqual(caught.exception.last_observation, desktop.tree(None))
+
+    def test_keyboard_focus_facts_never_replace_the_failure(self):
+        for windows, said in (([], "window: no;"), (RuntimeError("gone"), "window: unknown (RuntimeError);")):
+            desktop, _ = self.pointer_desktop(toggles=0)
+            calls = []
+
+            def state(windows=windows, calls=calls):
+                calls.append(1)
+                if isinstance(windows, Exception):
+                    raise windows
+                return {"native_keyboard_windows": windows}
+            node = core_apps_system._editable_entries(desktop.tree(None))[0]
+            desktop.state = state
+            with self.subTest(said), self.assertRaisesRegex(RuntimeError, "could not be cleared") as caught:
+                core_apps_system._clear_entry(desktop, self.ACTOR, node, reopen_search=True)
+            self.assertIn(said, str(caught.exception))
+            self.assertEqual(calls, [1])
+
+    def test_other_apps_never_get_the_pointer_fallback(self):
+        desktop, state = self.pointer_desktop()
+        with self.assertRaisesRegex(RuntimeError, "could not be cleared"):
+            core_apps_system._search(desktop, {"id": "org.gnome.Logs", "window_id": 32}, self.QUERY)
+        self.assertEqual((state["typed"], self.reopens(state), state["toggle_clicks"]), ([], 0, 0))
+
     def test_failed_recovery_types_nothing_and_is_not_repeated(self):
         for options, reopens in (({"closes": False}, 1), ({"reopened_text": "stale"}, 2)):
             desktop, state = self.desktop(**options)

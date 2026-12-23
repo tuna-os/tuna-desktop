@@ -430,13 +430,16 @@ impl ProtocolVersion {
     /// `ToggleCaptureExclusion` to `WindowAction` and `capture_excluded` to
     /// `WindowMenu`: Hide from Screen Sharing (#1725). Positional postcard
     /// peers must ship together.
-    /// `0.101` appends compositor-to-shell `StripMinimap`: the columns and
+    /// `0.101` appends `ToggleStripFloat` to `WindowAction` and
+    /// `strip_floated` to `WindowMenu` (scroll mode's floating layer,
+    /// #1668). Positional postcard peers must ship together.
+    /// `0.102` appends compositor-to-shell `StripMinimap`: the columns and
     /// windows of the active workspace's strip while Super is held in a
     /// strip navigation (#2010). Positional postcard peers must ship
     /// together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 101,
+        minor: 102,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1911,6 +1914,10 @@ pub enum WindowAction {
     /// or put them back; on a dialog, the window it belongs to. Does nothing while
     /// `org.tuna.shell.privacy capture-exclusion` is off. Since 0.100.
     ToggleCaptureExclusion,
+    /// Move the window from scroll mode's strip to the floating layer above
+    /// it, or back. Does nothing outside scroll mode and for a dialog.
+    /// Since 0.101.
+    ToggleStripFloat,
 }
 
 /// A direction on screen.
@@ -2173,6 +2180,9 @@ pub enum Message {
         /// while `org.tuna.shell.privacy capture-exclusion` is off.
         /// Since 0.100.
         capture_excluded: Option<bool>,
+        /// Whether the user floated it above scroll mode's strip; `None`
+        /// when it has no choice (another mode, a dialog). Since 0.101.
+        strip_floated: Option<bool>,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
     /// the overview; the shell shows GNOME's switcher popup. Sits last.
@@ -2453,12 +2463,12 @@ pub enum Message {
     /// scroll mode, while locked, and past [`MAX_STRIP_WINDOWS`]. Sent only
     /// to peers advertising minor >= 99.
     StripLayout { layout: Option<StripLayout> },
-    /// Since 0.101: the active workspace's strip while a strip navigation is
+    /// Since 0.102: the active workspace's strip while a strip navigation is
     /// under way with Super held (#2010, PaperWM's minimap), `None`
     /// otherwise: also for fewer than two columns, in the overview, while
     /// the session is locked and for a strip over the bounds of
     /// [`StripMinimap`]. Sent on change and in each handshake while set,
-    /// only to peers advertising minor >= 101.
+    /// only to peers advertising minor >= 102.
     StripMinimap { map: Option<StripMinimap> },
 }
 
@@ -4431,11 +4441,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_101() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 101));
-        // A 0.100 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 100).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 102).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_102() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 102));
+        // A 0.101 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 101).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 103).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -7388,11 +7398,13 @@ mod mosaic_float_wire_tests {
     use super::*;
 
     #[test]
-    fn window_menu_ends_with_the_0_89_mosaic_fields_and_round_trips() {
-        for (mosaic_floated, mosaic_can_toggle, capture_excluded, tail) in [
-            (None, false, None, &[0, 0, 0][..]),
-            (Some(false), true, Some(false), &[1, 0, 1, 1, 0]),
-            (Some(true), false, Some(true), &[1, 1, 0, 1, 1]),
+    fn window_menu_ends_with_the_mosaic_capture_and_strip_fields_and_round_trips() {
+        for (mosaic_floated, mosaic_can_toggle, capture_excluded, strip_floated, tail) in [
+            (None, false, None, None, &[0, 0, 0, 0][..]),
+            (Some(false), true, Some(false), None, &[1, 0, 1, 1, 0, 0]),
+            (Some(true), false, Some(true), None, &[1, 1, 0, 1, 1, 0]),
+            (None, false, None, Some(false), &[0, 0, 0, 1, 0]),
+            (None, false, Some(false), Some(true), &[0, 0, 1, 0, 1, 1]),
         ] {
             let message = Message::WindowMenu {
                 window: 300,
@@ -7406,10 +7418,11 @@ mod mosaic_float_wire_tests {
                 mosaic_floated,
                 mosaic_can_toggle,
                 capture_excluded,
+                strip_floated,
             };
             let frame = encode_frame(&message);
             // After the variant tag: the varint window id, the zigzag
-            // position and the older flags, then what 0.89 and 0.100 appended.
+            // position and the older flags, then what 0.89, 0.100 and 0.101 appended.
             assert_eq!(&frame[5..15], &[0xac, 0x02, 2, 1, 1, 0, 1, 0, 1, tail[0]]);
             assert_eq!(&frame[14..], tail);
             assert_eq!(decode_frame(&frame).unwrap(), message);
@@ -7426,6 +7439,8 @@ mod mosaic_float_wire_tests {
         assert_eq!(tag(WindowAction::ToggleMosaicFloat), [quarter + 1]);
         // 0.100 follows it (#1725).
         assert_eq!(tag(WindowAction::ToggleCaptureExclusion), [quarter + 2]);
+        // 0.101 follows that (#1668).
+        assert_eq!(tag(WindowAction::ToggleStripFloat), [quarter + 3]);
         let command = Message::Command {
             id: 1,
             kind: CommandKind::WindowAction {

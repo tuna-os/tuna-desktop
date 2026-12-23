@@ -18,6 +18,9 @@
 - proof:G-CLOUDDRIVE-FILES-MENU
 - proof:G-CLOUDDRIVE-WEBDAV
 - proof:G-CLOUDDRIVE-STATUS
+- proof:G-CLOUDDRIVE-SCHEDULE
+- proof:G-QS-CLOUD-DRIVES
+- proof:G-QS-CLOUD-DRIVES-ABSENT
 - cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
 - cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
 - cargo:free_up_space_drops_only_synced_content
@@ -112,13 +115,33 @@
 - cargo:the_status_tells_errors_and_offline_until_they_are_over
 - cargo:a_new_file_that_cannot_be_uploaded_is_an_error_in_the_status
 - cargo:the_overall_status_and_pause_are_served_over_the_bus
+- cargo:a_scheduled_sync_runs_without_a_call_over_the_bus
+- cargo:scheduled_syncs_follow_changes_on_both_sides
+- cargo:a_service_syncs_nothing_by_itself_until_told_to_start
+- cargo:only_the_end_of_a_pause_starts_a_sync_at_once
+- cargo:a_resume_during_a_running_sync_leads_to_one_more
+- cargo:failed_syncs_come_ever_later_and_a_resume_retries_at_once
+- cargo:dropping_the_handle_stops_syncing_and_releases_the_drives
+- cargo:syncing_ends_when_the_connection_closes
+- cargo:a_slow_drive_does_not_delay_another
+- cargo:the_delay_grows_with_the_duration_of_the_sync_between_its_limits
+- cargo:failures_double_the_delay_up_to_the_limit_and_a_success_resets_it
+- cargo:a_signal_given_before_the_wait_is_not_lost
+- cargo:a_held_file_that_differs_is_downloaded_again_only_after_a_change
+- cargo:cloud_drives_tile_tells_each_state
+- cargo:cloud_drives_unknown_state_has_no_subtitle
+- cargo:cloud_drives_tile_needs_an_owner_a_folder_and_a_status
+- cargo:cloud_drives_click_sends_the_opposite
+- cargo:cloud_drives_ignore_a_root_that_is_not_absolute
+- cargo:cloud_drives_open_an_escaped_file_uri
 
 **Evidence:**
 
-Only the `org.tuna.CloudDrive1` D-Bus contract, the sync core and a WebDAV engine for Nextcloud exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart and uploads new local files when asked to sync), tested on a private bus against a mock remote and a small WebDAV test server.
+The `org.tuna.CloudDrive1` D-Bus contract, the sync core and a WebDAV engine for Nextcloud exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart and uploads new local files), tested on a private bus against a mock remote and a small WebDAV test server.
 The WebDAV engine has not been tested against a real Nextcloud.
+The service can sync its drives by itself on a timer, which backs off after failures and respects the pause; nothing starts the service yet, and there is no file watch.
 The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service; it is not installed yet and has not been tested inside a running Nautilus.
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
-The contract also gives the overall status and can pause syncing, the base for a Quick Settings row ([#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)); nothing in the shell calls this yet.
+The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. It is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and stays hidden for users, because no service is installed yet.
 Nothing is installed or user-visible yet: no GOA accounts, OneDrive or Google Drive engine, FUSE placeholders, emblems, conflict notifications or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).
