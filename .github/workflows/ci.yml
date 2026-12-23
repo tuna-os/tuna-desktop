@@ -434,6 +434,10 @@ jobs:
       # (the greeter): every key icon resolves on a real display.
       - name: On-screen keyboard icons on a display
         run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-osk --test icons
+      # The login screen's menus fade, rise and grow as GNOME's BoxPointer
+      # on a real display (#501).
+      - name: Login screen menu motion on a display
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-osk --test boxpointer
       # Every listed test just passed: the parity-ledger job resolves
       # the ledger's cargo:<name> references against this list.
       - &check-test-list

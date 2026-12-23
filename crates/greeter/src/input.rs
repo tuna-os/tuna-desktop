@@ -150,7 +150,7 @@ impl InputSources {
         label.add_css_class("input-source-label");
         let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
         list.add_css_class("input-source-list");
-        let popover = gtk::Popover::new();
+        let popover = tuna_osk::boxpointer::new_popover();
         popover.set_child(Some(&list));
         let button = gtk::MenuButton::new();
         button.set_child(Some(&label));
