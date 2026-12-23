@@ -17551,6 +17551,7 @@ fn super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved() {
     assert_eq!(f.manager.centering_mode(), CenterFocusedColumn::Never);
     for mode in [
         CenterFocusedColumn::Always,
+        CenterFocusedColumn::Edge,
         CenterFocusedColumn::OnOverflow,
         CenterFocusedColumn::Never,
     ] {
@@ -17592,6 +17593,47 @@ fn super_shift_c_centers_the_focused_column_at_once() {
     assert_eq!(f.manager.strip_offset(), 316.0);
     assert_eq!(f.manager.centering_mode(), CenterFocusedColumn::Never);
     assert!(f.manager.take_centering_writes().is_empty());
+}
+
+/// PaperWM's edge focus mode (#2009): the focused column sits at the nearer
+/// edge of the work area, even when it was already wholly visible.
+#[test]
+fn edge_focus_mode_aligns_the_focused_column_to_the_nearer_edge() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    let set = |f: &mut ThreeFixture, mode| {
+        f.manager
+            .set_strip_preferences(&mut f.comp.state, 16, vec![0.5], mode);
+    };
+    // The middle column is at the left edge at 632, at the right edge at 0
+    // and centered at 316: a tie, which goes right.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, C_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    set(&mut f, CenterFocusedColumn::Edge);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    let column = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!(column.loc.x + column.size.w, 1280 - 16);
+
+    for (view, aligned) in [(400.0, 632.0), (317.0, 632.0), (315.0, 0.0), (200.0, 0.0)] {
+        set(&mut f, CenterFocusedColumn::Never);
+        let delta = view - f.manager.strip_offset();
+        assert!(f.manager.scroll_strip_view(&mut f.comp.state, delta));
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+        assert_eq!(f.manager.strip_offset(), view);
+        set(&mut f, CenterFocusedColumn::Edge);
+        assert_eq!(f.manager.strip_offset(), aligned, "from {view}");
+        // Following the focus again moves nothing.
+        f.manager.focus(&mut f.comp.state, Some(f.id_b));
+        assert_eq!(f.manager.strip_offset(), aligned, "again from {view}");
+    }
+
+    // The first and last columns stop at the strip's ends.
+    for (id, end) in [(f.id_a, 0.0), (f.id_c, 632.0), (f.id_a, 0.0)] {
+        f.manager.focus(&mut f.comp.state, Some(id));
+        assert_eq!(f.manager.strip_offset(), end);
+    }
 }
 
 fn strip_titles(f: &Fixture) -> Vec<String> {

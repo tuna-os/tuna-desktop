@@ -675,6 +675,9 @@ pub enum CenterFocusedColumn {
     Always,
     /// Center only when the column and its gaps exceed the work area.
     OnOverflow,
+    /// Keep the column at the nearer edge of the work area, within the
+    /// strip's ends (PaperWM's edge focus mode).
+    Edge,
 }
 
 impl CenterFocusedColumn {
@@ -684,14 +687,17 @@ impl CenterFocusedColumn {
             Self::Never => "never",
             Self::Always => "always",
             Self::OnOverflow => "on-overflow",
+            Self::Edge => "edge",
         }
     }
 
-    /// The next value in the Super+Shift+C cycle.
+    /// The next value in the Super+Shift+C cycle: PaperWM's order, then
+    /// niri's extra mode.
     pub fn next(self) -> Self {
         match self {
             Self::Never => Self::Always,
-            Self::Always => Self::OnOverflow,
+            Self::Always => Self::Edge,
+            Self::Edge => Self::OnOverflow,
             Self::OnOverflow => Self::Never,
         }
     }
@@ -701,6 +707,7 @@ impl CenterFocusedColumn {
         match nick {
             "always" => Self::Always,
             "on-overflow" => Self::OnOverflow,
+            "edge" => Self::Edge,
             _ => Self::Never,
         }
     }
@@ -9813,7 +9820,7 @@ impl WindowManager {
 
     fn should_center_strip_column(&self, width: i32, work_w: i32) -> bool {
         match self.center_focused_column {
-            CenterFocusedColumn::Never => false,
+            CenterFocusedColumn::Never | CenterFocusedColumn::Edge => false,
             CenterFocusedColumn::Always => true,
             CenterFocusedColumn::OnOverflow => width.saturating_add(2 * self.strip_gap) > work_w,
         }
@@ -9873,7 +9880,14 @@ impl WindowManager {
             let left = f64::from(start);
             let right = f64::from(start + width + 2 * self.strip_gap - work.size.w);
             let mut offset = self.strip_offset();
-            if offset > left {
+            if self.center_focused_column == CenterFocusedColumn::Edge {
+                // PaperWM's `ensuredX`: the nearer edge; a tie goes right.
+                offset = if (offset - left).abs() < (offset - right).abs() {
+                    left
+                } else {
+                    right
+                };
+            } else if offset > left {
                 offset = left;
             } else if offset < right {
                 offset = right;
