@@ -955,6 +955,9 @@
 #   G-SCROLL-WS-VERTICAL Ctrl+Alt+Down and Up switch workspace in scroll
 #                    mode only, with the switcher popup a column, and a
 #                    layout switch re-arranges an open overview (#2004)
+#   G-SCROLL-OVERVIEW-SWIPE in scroll mode's open overview a three-finger
+#                    up or down swipe moves the workspace column with the
+#                    fingers; four fingers down close the overview (#2004)
 #   G-SCROLL-POSITION the top bar's position bar names the focused column
 #                    and the visible range of the strip, and draws it, at
 #                    both ends of the strip (PaperWM, #2010)

@@ -5056,8 +5056,13 @@ impl Runtime {
     /// `workspace-swipe-fingers` does the same for the vertical swipes
     /// that switch workspaces (#2028); `touchpad-swipe 'gnome'` keeps
     /// GNOME's mapping in scroll mode too.
+    ///
+    /// In the overview's window picker, whose workspaces are a column in
+    /// scroll mode, the vertical workspace swipe moves them (#2004); every
+    /// other swipe there, and all of them over the app grid, are GNOME's.
     fn begin_swipe_target(&mut self, orientation: crate::touchpad_swipe::Orientation, time: u32) {
-        use crate::touchpad_swipe::{Orientation, ScrollModeSwipe};
+        use crate::touchpad_swipe::{Orientation, ScrollModeSwipe, TOUCHPAD_BASE_HEIGHT};
+        use crate::workspace_slide::TOUCHPAD_BASE_WIDTH;
         match self.scroll_mode_swipe(orientation) {
             ScrollModeSwipe::Strip => {
                 self.swipe_target = if self.manager.strip_swipe_begin(
@@ -5074,6 +5079,9 @@ impl Runtime {
             ScrollModeSwipe::Workspaces => {
                 self.swipe_target = if self.swipe_over_secondary() {
                     SwipeTarget::None
+                } else if self.control.overview_open() {
+                    self.overview_workspace_swipe_begin(time, TOUCHPAD_BASE_HEIGHT);
+                    SwipeTarget::OverviewWorkspaces
                 } else {
                     self.workspace_swipe_begin(time);
                     SwipeTarget::Workspaces
@@ -5090,19 +5098,7 @@ impl Runtime {
             }
             Orientation::Horizontal if self.swipe_over_secondary() => SwipeTarget::None,
             Orientation::Horizontal if self.control.overview_open() => {
-                // The overview's strip: GNOME's dynamic workspaces end
-                // with an empty one, which a swipe can reach.
-                let model = self.manager.model();
-                let workspaces = if model.fixed_workspace_count().is_none() {
-                    crate::overview::shown_workspaces(
-                        model.workspaces(),
-                        &self.manager.overview_windows(),
-                    )
-                } else {
-                    model.workspaces().to_vec()
-                };
-                let active = model.active_workspace();
-                self.overview_motion.scroll_begin(time, workspaces, active);
+                self.overview_workspace_swipe_begin(time, TOUCHPAD_BASE_WIDTH);
                 SwipeTarget::OverviewWorkspaces
             }
             Orientation::Horizontal => {
@@ -5149,20 +5145,37 @@ impl Runtime {
         &self,
         orientation: crate::touchpad_swipe::Orientation,
     ) -> crate::touchpad_swipe::ScrollModeSwipe {
-        use crate::touchpad_swipe::ScrollModeSwipe;
-        if self.strip_swipe_niri
-            && self.manager.session_mode() == crate::windows::SessionMode::Scroll
-            && !self.control.overview_open()
-        {
-            ScrollModeSwipe::of(
-                orientation,
-                self.shell_swipe.fingers(),
-                self.strip_swipe_fingers,
-                self.workspace_swipe_fingers,
-            )
+        use crate::touchpad_swipe::{SwipeMapping, SwipePlace};
+        let place = if !self.control.overview_open() {
+            SwipePlace::Desktop
+        } else if self.overview_app_grid || self.overview_search {
+            SwipePlace::AppGrid
         } else {
-            ScrollModeSwipe::Gnome
+            SwipePlace::WindowPicker
+        };
+        SwipeMapping {
+            scroll_mode: self.manager.session_mode() == crate::windows::SessionMode::Scroll,
+            niri: self.strip_swipe_niri,
+            place,
+            strip: self.strip_swipe_fingers,
+            workspace: self.workspace_swipe_fingers,
         }
+        .choose(orientation, self.shell_swipe.fingers())
+    }
+
+    /// A swipe holds the open overview's workspaces, `distance` touchpad
+    /// units apart. GNOME's dynamic workspaces end with an empty one,
+    /// which a swipe can reach.
+    fn overview_workspace_swipe_begin(&mut self, time: u32, distance: f64) {
+        let model = self.manager.model();
+        let workspaces = if model.fixed_workspace_count().is_none() {
+            crate::overview::shown_workspaces(model.workspaces(), &self.manager.overview_windows())
+        } else {
+            model.workspaces().to_vec()
+        };
+        let active = model.active_workspace();
+        self.overview_motion
+            .scroll_begin(time, workspaces, active, distance);
     }
 
     /// The fingers lifted (`interrupted`: the swipe was lost): finish

@@ -78,7 +78,7 @@ impl StripSwipeFingers {
     }
 }
 
-/// Whose gesture a swipe is in scroll mode, outside the overview.
+/// Whose gesture a swipe is in scroll mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollModeSwipe {
     /// Moves the strip's view (niri's horizontal gesture).
@@ -103,6 +103,49 @@ impl ScrollModeSwipe {
             Orientation::Horizontal if strip.count() == Some(fingers) => Self::Strip,
             Orientation::Vertical if workspace.count() == Some(fingers) => Self::Workspaces,
             _ => Self::Gnome,
+        }
+    }
+}
+
+/// What the session shows where a swipe begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwipePlace {
+    Desktop,
+    /// The open overview's workspaces.
+    WindowPicker,
+    /// The open overview with the app grid or search results in place of
+    /// its workspaces.
+    AppGrid,
+}
+
+/// What decides whose gesture a touchpad swipe is.
+#[derive(Debug, Clone, Copy)]
+pub struct SwipeMapping {
+    /// The session is in scroll mode.
+    pub scroll_mode: bool,
+    /// `touchpad-swipe` is `niri`.
+    pub niri: bool,
+    pub place: SwipePlace,
+    /// `strip-swipe-fingers`.
+    pub strip: StripSwipeFingers,
+    /// `workspace-swipe-fingers`.
+    pub workspace: StripSwipeFingers,
+}
+
+impl SwipeMapping {
+    /// Whose gesture a swipe of `fingers` along `orientation` is. niri's
+    /// mapping needs scroll mode and `touchpad-swipe 'niri'`. The window
+    /// picker takes only its workspace swipe, since its workspaces are a
+    /// column there (#2004), and the app grid none.
+    pub fn choose(&self, orientation: Orientation, fingers: u32) -> ScrollModeSwipe {
+        if !(self.scroll_mode && self.niri) {
+            return ScrollModeSwipe::Gnome;
+        }
+        let swipe = ScrollModeSwipe::of(orientation, fingers, self.strip, self.workspace);
+        match (self.place, swipe) {
+            (SwipePlace::Desktop, swipe) => swipe,
+            (SwipePlace::WindowPicker, ScrollModeSwipe::Workspaces) => swipe,
+            _ => ScrollModeSwipe::Gnome,
         }
     }
 }
@@ -302,6 +345,57 @@ mod tests {
             assert_eq!(of(Orientation::Vertical), vertical, "{nick}");
             // The key leaves the sideways gestures alone.
             assert_eq!(of(Orientation::Horizontal), [Strip, Gnome, Gnome], "{nick}");
+        }
+    }
+
+    #[test]
+    fn the_window_picker_takes_only_the_vertical_workspace_swipe() {
+        use ScrollModeSwipe::{Gnome, Strip, Workspaces};
+        let fingers = |nick| StripSwipeFingers::from_nick(nick);
+        let base = SwipeMapping {
+            scroll_mode: true,
+            niri: true,
+            place: SwipePlace::Desktop,
+            strip: fingers("three"),
+            workspace: fingers("three"),
+        };
+        let of =
+            |mapping: SwipeMapping, orientation| [3, 4, 5].map(|n| mapping.choose(orientation, n));
+        const NONE: [ScrollModeSwipe; 3] = [Gnome; 3];
+        for (nick, strip, vertical) in [
+            ("three", [Strip, Gnome, Gnome], [Workspaces, Gnome, Gnome]),
+            ("four", [Gnome, Strip, Gnome], [Gnome, Workspaces, Gnome]),
+            ("disabled", NONE, NONE),
+        ] {
+            for (place, sideways, vertical) in [
+                (SwipePlace::Desktop, strip, vertical),
+                (SwipePlace::WindowPicker, NONE, vertical),
+                (SwipePlace::AppGrid, NONE, NONE),
+            ] {
+                let niri = SwipeMapping {
+                    place,
+                    strip: fingers(nick),
+                    workspace: fingers(nick),
+                    ..base
+                };
+                let what = format!("{nick}, {place:?}");
+                assert_eq!(of(niri, Orientation::Horizontal), sideways, "{what}");
+                assert_eq!(of(niri, Orientation::Vertical), vertical, "{what}");
+                // `touchpad-swipe 'gnome'` and the other layouts are GNOME's.
+                for gnome in [
+                    SwipeMapping {
+                        niri: false,
+                        ..niri
+                    },
+                    SwipeMapping {
+                        scroll_mode: false,
+                        ..niri
+                    },
+                ] {
+                    assert_eq!(of(gnome, Orientation::Horizontal), NONE, "{what}");
+                    assert_eq!(of(gnome, Orientation::Vertical), NONE, "{what}");
+                }
+            }
         }
     }
 
