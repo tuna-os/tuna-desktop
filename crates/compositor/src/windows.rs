@@ -9914,6 +9914,28 @@ impl WindowManager {
         self.strip_shown
     }
 
+    /// Where the view is going in the active workspace's strip, for the top
+    /// bar's position bar (#2010); `None` outside scroll mode and on an
+    /// empty strip.
+    pub fn strip_view_position(&self, state: &State) -> Option<tuna_shell_control::StripView> {
+        if self.mode != SessionMode::Scroll {
+            return None;
+        }
+        let columns = self.strip_active_columns();
+        let focused = self
+            .strip_selected()
+            .and_then(|id| Self::strip_locate(&columns, self.strip_anchor(id)))
+            .map(|(column, _)| column);
+        let view_w = self.strip_work_area(state).size.w;
+        crate::strip_view::strip_view(
+            columns.len(),
+            focused,
+            f64::from(self.strip_total(&columns, view_w) + 2 * self.strip_gap),
+            f64::from(view_w),
+            self.strip_offset(),
+        )
+    }
+
     /// Where each visible strip window's column animation heads, in strip
     /// coordinates.
     fn strip_column_targets(&self) -> Vec<(u64, Rectangle<i32, Logical>)> {
