@@ -2123,6 +2123,55 @@ cstate "(.strip_swipe | not) and .focused == $full_column and .strip_offset > 0"
     fail G-SCROLL-SWIPE-TUNING "the default flick did not return to column $full_column"
 strip_whole "column whole after the swipe tuning" || fail G-SCROLL-SWIPE-TUNING "the swipe-focused column is not whole"
 pass G-SCROLL-SWIPE-TUNING "live, strip-swipe-sensitivity 2 moves a held strip twice as far and strip-swipe-friction 10 settles a flick back on the first column; both default to 1"
+# workspace-swipe-fingers (#2028): the up or down swipe that switches
+# workspaces. With any other count, or 'disabled', GNOME's tracker takes
+# the swipe and moves the overview.
+workspace_fingers_set() {
+    tuna_gsettings_set org.tuna.shell.strip workspace-swipe-fingers "$1"
+    cstate ".workspace_swipe_fingers == $2" "workspace-swipe-fingers $1" 10 ||
+        fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "the compositor did not follow workspace-swipe-fingers $1"
+}
+# workspace_fingers_switch SETTING FINGERS TIME: up leaves the workspace
+# and down, 800 ms later, returns to it.
+workspace_fingers_switch() {
+    strip_swipe begin 0 0 "$3" "$2"
+    strip_swipe update 0 -240 "$(($3 + 10))"
+    strip_swipe end 0 0 "$(($3 + 600))"
+    cstate "(.touchpad_swipe.active | not) and .active_workspace != $swipe_ws and .session_mode == \"scroll\" and (.overview_open | not)" "$2 fingers up with $1" ||
+        fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "a $2-finger up swipe did not switch workspace with workspace-swipe-fingers $1"
+    strip_swipe begin 0 0 "$(($3 + 800))" "$2"
+    strip_swipe update 0 240 "$(($3 + 810))"
+    strip_swipe end 0 0 "$(($3 + 1400))"
+    cstate "(.touchpad_swipe.active | not) and .active_workspace == $swipe_ws and .focused == $full_column and (.overview_open | not)" "$2 fingers down with $1" ||
+        fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "a $2-finger down swipe did not return to the workspace with workspace-swipe-fingers $1"
+}
+# workspace_fingers_overview SETTING FINGERS TIME: up opens the overview on
+# the same workspace. Closing it gives focus back asynchronously.
+workspace_fingers_overview() {
+    strip_swipe begin 0 0 "$3" "$2"
+    strip_swipe update 0 -400 "$(($3 + 10))"
+    strip_swipe end 0 0 "$(($3 + 600))"
+    cstate "(.touchpad_swipe.active | not) and .overview_open and .active_workspace == $swipe_ws and .session_mode == \"scroll\"" "$2 fingers open the overview with $1" ||
+        fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "a $2-finger up swipe did not open the overview on the same workspace with workspace-swipe-fingers $1"
+    xdotool key Escape
+    cstate '.overview_open == false' "overview closed after $2 fingers with $1" ||
+        fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "the overview did not close after $2 fingers with workspace-swipe-fingers $1"
+    cstate ".focused == $full_column and .active_workspace == $swipe_ws" "focus back after $2 fingers with $1" ||
+        fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "focus did not return to column $full_column after the overview closed"
+}
+cstate '.workspace_swipe_fingers == 3' "default workspace-swipe-fingers" ||
+    fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "workspaces do not switch with three fingers by default"
+workspace_fingers_set four 4
+workspace_fingers_switch four 4 54000
+workspace_fingers_overview four 3 55600
+workspace_fingers_set disabled null
+workspace_fingers_overview disabled 3 56400
+workspace_fingers_overview disabled 4 57200
+tuna_gsettings_reset org.tuna.shell.strip workspace-swipe-fingers
+cstate '.workspace_swipe_fingers == 3' "workspace-swipe-fingers reset" 10 ||
+    fail G-SCROLL-WORKSPACE-SWIPE-FINGERS "the compositor did not follow the workspace-swipe-fingers reset"
+workspace_fingers_switch three 3 58000
+pass G-SCROLL-WORKSPACE-SWIPE-FINGERS "workspace-swipe-fingers four switches workspaces with four fingers and leaves three to the overview, disabled leaves both to it, live; the default is three"
 # niri's Mod+F maximize-column and Mod+C center-column (#1648). Closing
 # the overview gives focus back asynchronously ("overview focus
 # restored"), so wait for the column the swipe snapped to before reading
@@ -4384,6 +4433,32 @@ fi
 pass G-POWER-SAVE-MODE "gsd idle sequence: Shell.Brightness dim, DisplayConfig PowerSaveMode 3 stops scanout (-1 ignored), 0 repaints, live idle restore and undim restore baseline; nested, no CRTC off"
 rm -rf "$ARTIFACTS/backlight/aaa-other"
 pass G-MONITOR-BRIGHTNESS-KEYS "bound monitor up/down/cycle change only the connector under the pointer; cycle wraps"
+# The power-off-monitors key (#2031, niri's action, unbound by default)
+# blanks through the same mode. gsd relights only what it blanked, so the
+# next input ends this blank; letting go of the shortcut does not. Quick
+# settings, left open above, pauses the desktop's chords: close it first.
+xdotool key Escape
+sleep 1
+tuna_gsettings_set org.tuna.shell.keybindings power-off-monitors "['<Shift><Super>p']"
+sleep 1.5
+# Hold the modifiers until the displays are off, so their releases are what
+# the blank has to outlast ("p" is keysym 70, tapped by keycode).
+xdo_mods keydown "Super_L Shift_L"
+sleep 0.3
+"$PY" "$ROOT/scripts/lib/xkeycode-tap.py" "$DISPLAY" 70 >&2 ||
+    { xdo_mods keyup "Shift_L Super_L"; fail G-POWER-OFF-KEY "could not press Super+Shift+P"; }
+cstate '.power_save_mode == 3' "power off key" 5 ||
+    { xdo_mods keyup "Shift_L Super_L"; fail G-POWER-OFF-KEY "Super+Shift+P did not turn the displays off"; }
+xdo_mods keyup "Shift_L Super_L"
+sleep 1
+jq -e '.power_save_mode == 3' "$CSTATE" >/dev/null ||
+    fail G-POWER-OFF-KEY "releasing the shortcut turned the displays back on"
+power_frames="$(jq .rendered_frames "$CSTATE")"
+xdotool mousemove_relative -- 7 5
+cstate ".power_save_mode == 0 and .rendered_frames > $power_frames" "wake after the power off key" 5 ||
+    fail G-POWER-OFF-KEY "moving the pointer did not turn the displays back on"
+tuna_gsettings_reset org.tuna.shell.keybindings power-off-monitors
+pass G-POWER-OFF-KEY "bound live, the key turns the displays off, they stay off when it is released and pointer motion repaints them; nested, no CRTC off"
 # A rebound notification key focuses the active banner itself, as GNOME's
 # FocusGrabber navigates into the focusable message before its buttons.
 # The earlier DND proof intentionally leaves banners disabled. Restore

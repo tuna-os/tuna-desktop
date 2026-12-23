@@ -921,6 +921,9 @@
 #                    sideways swipes, or none, live (#2028)
 #   G-SCROLL-SWIPE-TUNING strip-swipe-sensitivity scales a held swipe and
 #                    strip-swipe-friction its coast, live (#2028)
+#   G-SCROLL-WORKSPACE-SWIPE-FINGERS workspace-swipe-fingers switches
+#                    workspaces with four-finger up and down swipes, or
+#                    none, and the overview keeps the rest, live (#2028)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
@@ -1528,8 +1531,8 @@ fail() {
 
 extension_broker_gate() {
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --lib --bin tuna-extension-broker --test broker -- --test-threads=1 ||
-        fail G-EXTENSION-BROKER "the standalone broker's lifecycle, notification-link or resource-scope tests failed"
-    pass G-EXTENSION-BROKER "the standalone broker follows whole-set extension changes without disturbing the others, refuses a non-private socket directory, withholds revoked capabilities, restarts pre-Hello extensions, routes notifications and their actions, and asks for a resource-limited scope on every launch"
+        fail G-EXTENSION-BROKER "the standalone broker's lifecycle, supervision, notification-link or resource-scope tests failed"
+    pass G-EXTENSION-BROKER "the standalone broker follows whole-set extension changes without disturbing the others, refuses a non-private socket directory, withholds revoked capabilities, restarts pre-Hello extensions, routes notifications and their actions, asks for a resource-limited scope on every launch, and is itself restarted after a crash until a finite budget is spent and the shell's view shows the extensions unavailable"
 }
 
 showing() {
@@ -1962,6 +1965,15 @@ tuna_gsettings_set org.tuna.shell.tray enabled true
 # org.gnome.shell exists. Preserve their bindings in a private fixture overlay.
 "$PY" "$ROOT/scripts/lib/tuna-keybinding-schema.py" "$ARTIFACTS/schemas"
 if [ -f "$ARTIFACTS/schemas/org.tuna.fixture-keybindings.gschema.xml" ]; then
+    glib-compile-schemas "$ARTIFACTS/schemas"
+    GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
+    export GSETTINGS_SCHEMA_DIR
+fi
+# Installed older desktop schemas can lack GNOME 51's screensaver
+# restart-enabled even though org.gnome.desktop.screensaver exists.
+# Preserve their keys in a private fixture overlay (G-LOCK-POWER-MENU).
+"$PY" "$ROOT/scripts/lib/tuna-screensaver-schema.py" "$ARTIFACTS/schemas"
+if [ -f "$ARTIFACTS/schemas/org.gnome.desktop.screensaver.gschema.xml" ]; then
     glib-compile-schemas "$ARTIFACTS/schemas"
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR

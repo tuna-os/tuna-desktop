@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use tuna_extension::broker::{Fault, Outcome, Session};
+use tuna_extension::broker_process::RECONNECT_SOCKET_ENV;
 use tuna_extension::bus_proxy::BusProxy;
 use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
 use tuna_extension::link::{write_link_frame, FromShell, Hub, ToShell};
@@ -36,7 +37,6 @@ const MAX_QUEUED_BYTES: usize = 1024 * 1024;
 /// updates are dropped and one snapshot is sent once the queue drains.
 const RESYNC_QUEUED_BYTES: usize = 256 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(HELLO_TIMEOUT_SECONDS);
-const RECONNECT_SOCKET_ENV: &str = "TUNA_EXTENSION_BROKER_SOCKET";
 
 const USAGE: &str = "tuna-extension-broker [manifest.toml...]";
 

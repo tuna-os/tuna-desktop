@@ -1,6 +1,6 @@
 # P-EX-BROKER
 
-**Behavior:** Tuna extension broker (addition beyond GNOME 51): keep extension processes alive across shell reconnects, restore contributions, route presses and menu choices, deliver notifications and notification actions, withhold capabilities the user revoked, follow extensions being enabled, disabled or updated at run time, restart extensions that fail to say Hello, and ask for a resource-limited scope around each extension
+**Behavior:** Tuna extension broker (addition beyond GNOME 51): keep extension processes alive across shell reconnects, restore contributions, route presses and menu choices, deliver notifications and notification actions, withhold capabilities the user revoked, follow extensions being enabled, disabled or updated at run time, restart extensions that fail to say Hello, ask for a resource-limited scope around each extension, and restart a crashed broker from a finite budget
 
 **Status:** partial
 
@@ -31,6 +31,8 @@
 - cargo:broker_scope_request_carries_the_pid_slice_and_limits
 - cargo:broker_asks_for_a_scope_on_every_launch
 - cargo:a_missing_scope_helper_leaves_the_extension_running
+- cargo:a_broker_that_cannot_start_spends_the_budget
+- cargo:a_crashing_broker_is_restarted_a_finite_number_of_times
 - cargo:the_broker_and_shell_give_extensions_the_same_scope
 
 **Evidence:**
@@ -41,4 +43,5 @@ after a shell restart it accepts a new connection on the `TUNA_EXTENSION_BROKER_
 it launches nothing until the shell has sent the revoked capabilities;
 the shell then sends the whole set of enabled extensions, and changes to it leave unchanged extensions running, as does a listed manifest that cannot be read, and a connected shell is told to drop an extension left out;
 the socket must be in a real 0700 directory owned by the user or the broker exits;
-the GTK shell lane proves reconnect stability, extension-set changes, the private socket directory, revoked capabilities, Hello-timeout containment, notification/action routing and the resource-scope request on every launch (the request only: `drm-smoke` proves the enforced memory limit, D-EXTENSION-MEMORY in P-EX-13)
+`BrokerProcess` restarts a crashed broker three times in 60 s, then leaves it off, and the shell's view of the link then shows the extensions unavailable; no session starts it yet;
+the GTK shell lane proves reconnect stability, extension-set changes, the private socket directory, revoked capabilities, Hello-timeout containment, notification/action routing, broker crash supervision and the resource-scope request on every launch (the request only: `drm-smoke` proves the enforced memory limit, D-EXTENSION-MEMORY in P-EX-13)
