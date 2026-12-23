@@ -88,7 +88,7 @@ run by itself, so labelling never cancels a run in progress.
 | `tuna-ci-24.04` | check, desktop-proofs, grid-cancel-comparison, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
 | `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
-| GitHub-hosted, always | arch-package, nix-package, fedora-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
+| GitHub-hosted, always | arch-package, nix-package, fedora-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, the integration leg with the fresh-account and app-integration boots, and the automatic-timezone, native colour and explicit-sync legs; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
 Why the always-hosted lanes stay hosted:
 
@@ -518,6 +518,11 @@ just rerun-policy
 GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
   python3 scripts/tuna-ci-rerun
 ```
+
+To see what past reruns recovered, run the workflow with its `report` input
+(or the script with `--report`) set to a range of UTC dates, such as
+`2026-12-13..2026-12-20`. That run only reads and reruns nothing; see
+[Why ci-gate looked flaky](testing.md#why-ci-gate-looked-flaky).
 
 ## Measuring evidence uploads
 
@@ -1157,6 +1162,10 @@ on every push. The repository variable `CI_PROOF_LANES_AT` moves them:
 |---|---|---|---|
 | unset or `pull_request` | `check` + selected proof lanes | `check` + `gtk-shell-smoke` | every lane |
 | `merge_group` | `check` + `gtk-shell-smoke` | `check` + the lanes the group's diff against `main` selects | every lane |
+| `main` | `check` + `gtk-shell-smoke` | `check` + `gtk-shell-smoke` | every lane |
+
+A push to `main` runs every lane at most once in 3 hours; the nightly covers the
+rest.
 
 Drafts and lower pull requests in a stack run `check` alone in both modes.
 
@@ -1176,5 +1185,12 @@ hours for `journey` with `marlin-vm`), so keep the queue's check timeout
 (5 h) and build concurrency (4). Set the variable back to `pull_request` to
 return to per-push proof lanes; no workflow change is needed.
 
-Turn it on with `gh variable set CI_PROOF_LANES_AT --body merge_group`.
+`main` is in use since 2026-12-22. No ruleset requires `proof-lanes`, so in the
+merge group a red lane did not stop a merge, but each group held about 30 jobs
+on the shared runners. What it costs: a broken lane shows on `main` up to 3
+hours later, and the run covers several merges. If `proof-lanes` becomes a
+required check, set the variable back to `merge_group` first.
+
+Turn it on with `gh variable set CI_PROOF_LANES_AT --body main` (or
+`merge_group`).
 Off: `gh variable delete CI_PROOF_LANES_AT`.

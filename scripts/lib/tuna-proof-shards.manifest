@@ -417,6 +417,7 @@ gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-LIST
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFF
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFFLOAD
+gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-PIPELINE
 gtk-shell	blur-apps/assertions.txt	G-BLUR-OVERVIEW
 gtk-shell	blur-apps/assertions.txt	G-BLUR-PIPELINE
 gtk-shell	blur-apps/assertions.txt	G-BLUR-STYLE
@@ -728,6 +729,7 @@ gtk-shell	shake/assertions.txt	G-SHAKE-OFF
 gtk-shell	shake/assertions.txt	G-SHAKE-REDUCED
 gtk-shell	shake/assertions.txt	G-SHELL-CAIRO
 gtk-shell	shake/assertions.txt	G-SHELL-STABLE
+gtk-shell	shortcuts-layout/assertions.txt	SHORTCUTS-LAYOUT
 gtk-shell	shortcuts-overlay/assertions.txt	G-SHELL-CAIRO
 gtk-shell	shortcuts-overlay/assertions.txt	G-SHORTCUTS-OVERLAY
 gtk-shell	slow-portal/assertions.txt	P-NO-PORTAL

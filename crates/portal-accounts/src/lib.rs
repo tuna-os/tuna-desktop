@@ -10,8 +10,10 @@
 //! grant is refused if no verdict can be obtained. `SignIn` opens the app's
 //! own OAuth authorization request in the browser with the person filled in;
 //! filling in the signed-in user needs the same grant as `GetIdentity`.
-//! Follow-ups: the Settings → Apps revocation row (in tuna-os/ohio), D-Bus
-//! activation packaging, and the Flatpak test-app proof journey.
+//! The Arch and Fedora packages install it D-Bus activated, through
+//! `tuna-portal-accounts.service`.
+//! Follow-ups: the Settings → Apps revocation row (in tuna-os/ohio) and the
+//! Flatpak test-app proof journey.
 
 pub mod caller;
 pub mod core;
