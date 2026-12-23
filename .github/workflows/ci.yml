@@ -3442,10 +3442,11 @@ jobs:
           test -f /usr/share/wayland-sessions/tuna.desktop
           test -f /etc/pam.d/tuna-lock-smartcard
           # Every extension port the crate declares, with the shipped
-          # manifests and schemas (#1983).
+          # manifests, schemas and icons (#1983).
           {
             sed -n 's|^name = "\(tuna-ext-[^"]*\)"$|/usr/libexec/tuna-extensions/\1|p' crates/extension-ports/Cargo.toml
             printf '/usr/%s\n' share/tuna/extensions/*.toml share/tuna/extensions/schemas/*.gschema.xml
+            find share/tuna/extensions/icons -type f -printf '/usr/%p\n'
             echo /usr/share/tuna/extensions/schemas/gschemas.compiled
           } | sort > /tmp/ports-expected
           rpm -qlp fedora-rpms/tuna-desktop-[0-9]*.x86_64.rpm | sort > /tmp/rpm-files
