@@ -315,14 +315,18 @@ OWNED = [
     ("crates/extension/src/scope.rs", ["gtk-shell"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
-    # workspace-swipe and close-dialog scripts and the workspace-motion distiller are tested
-    # without the container in desktop-proofs.
+    # workspace-swipe, swipe-motion and close-dialog scripts and the
+    # workspace-motion and swipe-motion distillers are tested without the
+    # container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-workspace-motion-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/tuna-swipe-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-swipe-motion-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-swipe.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/swipe-motion.js", ["desktop-proofs"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
     ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
@@ -737,6 +741,7 @@ NO_LANE = [
     "tests/gnome-reference/overview-motion.js",
     "tests/gnome-reference/workspace-motion.js",
     "tests/gnome-reference/workspace-swipe.js",
+    "tests/gnome-reference/swipe-motion.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]
 

@@ -2557,6 +2557,23 @@ touch the recorder. The recording is the reference for `G-ORCA-SPEECH-DASH` in
 `scripts/tuna-orca-speech-proof` and for a future `G-ORCA-SPEECH-CALENDAR`
 gate there.
 
+`scripts/tuna-gnome-reference --swipe-motion` records GNOME 51's three-finger
+touchpad swipes on a host with podman (`tests/gnome-reference/swipe-motion.js`).
+The input is synthetic events handed to GNOME's own `TouchpadSwipeGesture`, with
+fixed timestamps and natural scrolling on: it exercises GNOME's recogniser,
+tracker and drawing, not libinput or a physical touchpad. Four swipes start on
+the desktop: a slow one up and a slow one sideways, each held at two positions
+and released to settle back, and a flick each way that opens the overview or
+switches workspace. `swipe-motion.json` has every event, what GNOME drew at each
+hold (the overview state, or the workspace strip's progress and x), the
+release's duration and target, and the settled state, with a frame per hold and
+per settled state. `scripts/tuna-swipe-motion-reference` distils it to
+`swipe-motion-reference.json` and rejects a failed or incomplete capture, a hold
+that never moved and a swipe that ended in the wrong place. The manual
+`gnome-motion-reference` workflow runs both and prints the distilled JSON in its
+log. No reference has been recorded yet and no gate compares Tuna Desktop with
+one.
+
 ## Rounded background blur parity
 
 The `blur-parity` lane runs `scripts/tuna-blur-parity --candidate DIR`

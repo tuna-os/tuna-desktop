@@ -98,7 +98,10 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-gnome-reference-tests.sh",
                      "scripts/tuna-workspace-motion-reference",
                      "scripts/lib/tuna-workspace-motion-reference-tests.py",
+                     "scripts/tuna-swipe-motion-reference",
+                     "scripts/lib/tuna-swipe-motion-reference-tests.py",
                      "tests/gnome-reference/workspace-motion.js",
+                     "tests/gnome-reference/swipe-motion.js",
                      "tests/gnome-reference/workspace-swipe.js",
                      "tests/gnome-reference/close-dialog.js",
                      "scripts/lib/tuna-close-dialog-compare"):
