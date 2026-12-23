@@ -10,6 +10,7 @@
 
 - cargo:an_input_method_types_into_the_focused_text_field
 - cargo:a_click_on_the_focused_field_after_a_clipboard_round_trip_keeps_text_input_focus
+- cargo:a_real_click_on_the_focused_field_after_clipboard_reads_keeps_focus_in_the_actual_runtime
 - cargo:an_input_method_binding_late_reenters_the_focused_field_without_a_duplicate_enter
 - proof:G-IME
 - cargo:surrounding_offsets_count_characters_not_bytes

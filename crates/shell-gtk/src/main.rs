@@ -148,6 +148,9 @@ mod introspect_forward;
 mod kbd_a11y;
 mod kbd_backlight;
 mod keybindings;
+mod keyring_dialog;
+mod keyring_exchange;
+mod keyring_prompter;
 mod launcher_entry;
 mod layout_mode;
 // The tour's window, which drives this, is a later part of #2015.
@@ -4609,6 +4612,9 @@ fn build(app: &adw::Application) {
     polkit::start(app.upcast_ref());
     // GNOME's NetworkManager secret agent (Wi-Fi passwords).
     network_agent::start(app.upcast_ref());
+    // GNOME's keyring system prompter (components/keyring.js): password
+    // prompts for gnome-keyring and gcr clients.
+    let keyring_prompter = keyring_prompter::start(app.upcast_ref());
     // GNOME's captive-portal sign-in through its portal helper (#1042).
     captive_portal::start(notify.clone());
     // GNOME's automount and autorun components (#361); off until the
@@ -5934,6 +5940,9 @@ fn build(app: &adw::Application) {
                 }
                 // Thunderbolt devices enrol only in an unlocked session.
                 thunderbolt.sync_lock(authoritative_lock);
+                // The keyring's prompts work only in an unlocked session
+                // (keyring.js `enable`/`disable` by session mode).
+                keyring_prompter.sync_lock(authoritative_lock);
                 // Active once the curtain has landed, as gnome-shell's
                 // `_lockScreenShown`: gnome-settings-daemon blanks the
                 // screen on ActiveChanged(true), which mid-slide would

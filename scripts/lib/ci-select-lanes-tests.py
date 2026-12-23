@@ -119,6 +119,12 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("tests/gnome-reference/pointer-a11y-reference.json"),
                          ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_close_dialog_reference_runs_what_reads_it(self):
+        # The capture tooling's lane, and G-CLOSE-DIALOG's measured sizes.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/close-dialog-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
     def test_the_measured_swipe_reference_runs_what_reads_it(self):
         # The distiller's lane, and G-SWIPE-GNOME51's replay of the capture.
         for run in (0, 4):

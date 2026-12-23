@@ -422,6 +422,13 @@ jobs:
         run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test session_lock_runtime -- --exact actual_runtime_grants_only_the_shell_lock_and_input_reaches_only_its_curtain --nocapture
         env:
           TUNA_REQUIRE_SESSION_LOCK_RUNTIME: "1"
+      # A real click on a text field that clipboard reads just gave focus
+      # back to (#1288): the nested runtime and its supervised input method
+      # keep the field focused, and the focus trace names who dropped it.
+      - name: Text-input focus runtime proof
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test text_input_focus -- --exact a_real_click_on_the_focused_field_after_clipboard_reads_keeps_focus_in_the_actual_runtime --nocapture
+        env:
+          TUNA_REQUIRE_TEXT_INPUT_RUNTIME: "1"
       # The keyboard brings its own icons to a process without the shell's
       # (the greeter): every key icon resolves on a real display.
       - name: On-screen keyboard icons on a display
@@ -596,6 +603,7 @@ jobs:
       - run: python3 scripts/tests/test_fresh_accounts.py
       - run: python3 scripts/tests/test_try_tuna_signature_gate.py
       - run: python3 scripts/lib/keyring-owner-proof-tests.py
+      - run: python3 scripts/lib/keyring-sx-aes-tests.py
       - run: python3 scripts/lib/tray-absence-proof-tests.py
       - run: python3 scripts/lib/proof-session-tz-tests.py
       - run: python3 scripts/lib/ledger-tests.py
@@ -1120,7 +1128,7 @@ jobs:
       # backtrace of a core tuna-drm-dual collects. python3-gi-cairo lets
       # tuna-drm-dual's clients paint (D-SCREENSHOT-KEYS-MULTI's magenta
       # marker): without it every draw raises TypeError and paints nothing.
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config libwayland-dev wayland-protocols seatd jq ffmpeg shellcheck kmod dbus libglib2.0-bin libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev python3-gi python3-gi-cairo gir1.2-gtk-4.0 python3-evdev libinput-tools libwacom-common meson ninja-build colord language-pack-he-base language-pack-gnome-he-base gsettings-desktop-schemas at-spi2-core python3-pyatspi acl gdb
+      - run: apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'; $apt update && $apt install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config libwayland-dev wayland-protocols seatd jq ffmpeg shellcheck kmod dbus libglib2.0-bin libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev python3-gi python3-gi-cairo gir1.2-gtk-4.0 python3-evdev libinput-tools libwacom-common meson ninja-build colord language-pack-he-base language-pack-gnome-he-base gsettings-desktop-schemas at-spi2-core python3-pyatspi acl gdb
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with: *ci-tool-checkout
@@ -1129,7 +1137,7 @@ jobs:
           tool: gtk4-layer-shell
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
       - name: Install real colour capture consumers
-        run: sudo apt-get install -y libegl-dev libgles-dev gdb xvfb xdotool scrot pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good python3-pil gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
+        run: apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'; $apt install -y libegl-dev libgles-dev gdb xvfb xdotool scrot pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good python3-pil gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
       - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/tuna-extension-memory-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build
       - run: bash -n scripts/tuna-drm-smoke scripts/lib/colord-startup.sh
       - run: python3 scripts/tests/test_colord_startup.py
@@ -1269,7 +1277,7 @@ jobs:
           shared-key: colour-native-ubuntu24
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       - name: Install native colour proof prerequisites
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils ovmf gnupg podman skopeo python3-pil libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libpipewire-0.3-dev libclang-dev pkg-config libegl1 libgl1-mesa-dri libfontconfig1-dev librsvg2-common
+        run: apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'; $apt update && $apt install -y qemu-system-x86 qemu-utils cloud-image-utils ovmf gnupg podman skopeo python3-pil libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libpipewire-0.3-dev libclang-dev pkg-config libegl1 libgl1-mesa-dri libfontconfig1-dev librsvg2-common
       - name: Freeze exact colour executables and source payload
         id: colour_build
         run: |
@@ -2394,6 +2402,14 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --window-attention-only --artifacts gtk-shell-artifacts/window-attention
+      # GNOME 51's keyring system prompter (#1188): a gcr client's password,
+      # new-password and confirm prompts, and isolation between clients.
+      - name: Keyring system prompter
+        if: ${{ matrix.shard == 4 && !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --keyring-prompter-only --artifacts gtk-shell-artifacts/keyring-prompter
       # Clipboard history (#1556): off by default as GNOME 51 has none; on,
       # GTK copies are listed, searched and picked, and a concealed copy
       # is never shown. Then G-CLIPBOARD-PERSIST (#1207): real GTK apps
@@ -3091,7 +3107,7 @@ jobs:
       # python3-pil: the greeter proof run below (scripts/tuna-greeter-proof
       # --orca-only) draws its avatar fixture with PIL and fails SETUP with
       # ModuleNotFoundError without it.
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool jq dbus dbus-x11 libglib2.0-bin xwayland at-spi2-core python3-gi python3-pyatspi python3-pil python3-yaml gir1.2-gtk-4.0 libnotify-bin fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev libgtk4-layer-shell-dev gsettings-desktop-schemas libclang-dev speech-dispatcher speech-dispatcher-espeak-ng
+      - run: apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'; $apt update && $apt install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool jq dbus dbus-x11 libglib2.0-bin xwayland at-spi2-core python3-gi python3-pyatspi python3-pil python3-yaml gir1.2-gtk-4.0 libnotify-bin fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev libgtk4-layer-shell-dev gsettings-desktop-schemas libclang-dev speech-dispatcher speech-dispatcher-espeak-ng
 
       - name: Build and install pinned native Orca
         shell: bash
@@ -3848,7 +3864,8 @@ jobs:
           # The approved commit fixes the image. A second copy of the digest
           # here was updated on its own and stopped this job (2026-12-23).
           image = factory['targets']['arch']['probe_images']['x86_64']
-          if not re.fullmatch(r'docker\.io/library/archlinux@sha256:[0-9a-f]{64}', image):
+          if not isinstance(image, str) or not re.fullmatch(
+                  r'docker\.io/library/archlinux@sha256:[0-9a-f]{64}', image):
               raise RuntimeError('factory Arch image is not pinned by digest')
           if recipe.get('architectures') != {'arch': ['x86_64']}:
               raise RuntimeError('GDM native architecture admission changed')
@@ -5057,6 +5074,7 @@ jobs:
             --assertions ledger-in/gtk-shell/extension-broker/assertions.txt \
             --assertions ledger-in/gtk-shell/app-menu/assertions.txt \
             --assertions ledger-in/gtk-shell/window-attention/assertions.txt \
+            --assertions ledger-in/gtk-shell/keyring-prompter/assertions.txt \
             --assertions ledger-in/gtk-shell/clipboard/assertions.txt \
             --assertions ledger-in/gtk-shell/gtk-notifications/assertions.txt \
             --assertions ledger-in/gtk-shell/inhibit-portal/assertions.txt \
