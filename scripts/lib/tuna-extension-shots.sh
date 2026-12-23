@@ -144,10 +144,9 @@ budslink_gate() {
     for _ in $(seq 1 20); do grep -q owns "$bl_dir/mock.log" && break; sleep 0.5; done
     # BlueZ is on the system bus: point the port's at the session bus, the
     # filtered one its wrapper sees at run time, not this shell's real bus.
-    # shellcheck disable=SC2016 # expanded by the wrapper
     port_start org.tuna.extensions.BudsLink tuna-ext-budslink \
         org.gnome.shell.extensions.BudsLink-Companion \
-        'DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS'
+        "DBUS_SYSTEM_BUS_ADDRESS=\$DBUS_SESSION_BUS_ADDRESS"
     port_wait "Pixel Buds Pro 80%" || {
         kill "$bl_pid" 2>/dev/null || true
         port_stop
