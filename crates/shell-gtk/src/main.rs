@@ -3895,6 +3895,8 @@ fn build(app: &adw::Application) {
                 .is_none_or(|c| !c.input_method_actions_allowed())
         })
     });
+    // IBus input sources: their engines' names, and the global engine.
+    input_sources.connect_ibus(&ibus_properties);
     let input = ibus_properties.button.clone();
     // Escape inside a tray popover: the popover's grab delivers the key
     // to the popover, never to our window controller — each tray menu
