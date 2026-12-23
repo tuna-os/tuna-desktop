@@ -1816,9 +1816,10 @@ sizes_p1="${sizes_ids%%,*}"
 sizes_p2="${sizes_ids#*, }"
 sizes_p2="${sizes_p2%%,*}"
 # $1, a jq condition over P1's and P2's rectangles as $a and $b, holds
-# once the view has settled.
+# once the strip has settled: the state names the new rectangles before the
+# windows are drawn there, and a click lands on what is drawn (#2307).
 sizes_are() {
-    cstate "((.strip_view - .strip_offset) | fabs) < 0.1 and
+    cstate ".strip_animating == false and
         ([.windows[] | select(.id == $sizes_p1) | .rect][0] as \$a |
          [.windows[] | select(.id == $sizes_p2) | .rect][0] as \$b | $1)" "$2" 10 && return 0
     fail G-SCROLL-SIZES "$3: $(jq -c '[.focused, .strip_offset, [.windows[] | [.id, .rect]]]' "$CSTATE")"
@@ -1882,9 +1883,6 @@ sizes_are "\$a[2] == $sizes_third and \$b[2] == $sizes_third and \$a[3] == $size
     "a second Super+middle double click did not give the column its width back"
 xdotool key super+shift+equal
 sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10))" "taller again" "Super+Shift+= did not grow the window before the double click"
-# The state names the new height before the windows draw it: a click at the
-# new bottom edge would still land on the window below.
-sleep 1
 sizes_double_click '.[0] + .[2] / 2' '.[1] + .[3] - 30'
 sizes_are "\$a[2] == $sizes_third and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset by double click" \
     "a Super+middle double click on the bottom did not reset the window's height"

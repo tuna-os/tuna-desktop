@@ -10494,6 +10494,67 @@ fn strip_modifier_double_click_acts_on_the_pressed_edge() {
     assert!(f.client_a.pointer_buttons.is_empty(), "nothing leaked");
 }
 
+/// G-SCROLL-SIZES' sequence (#2307) with the strip animating: a height
+/// step, then a Super+middle double click at the bottom edge it leads to.
+/// Until the windows are drawn there, the window below still takes the
+/// first press, so the strip must count as moving from the step on.
+#[test]
+fn strip_counts_as_moving_until_a_stepped_height_is_drawn() {
+    const BTN_MIDDLE: u32 = BTN_LEFT + 2;
+    let mut f = strip3();
+    f.manager.set_motion_allowed(true);
+    let settle = |f: &mut ThreeFixture| {
+        for _ in 0..600 {
+            if !f.manager.step_strip_view(1.0 / 60.0) {
+                break;
+            }
+        }
+        assert!(!f.manager.strip_animating());
+    };
+    let double_click = |f: &mut ThreeFixture, at: (i32, i32), time: u32| {
+        let pos: Point<f64, Logical> = (f64::from(at.0), f64::from(at.1)).into();
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager.pointer_motion(&mut f.comp.state, pos, time);
+        for time in [time, time + 24] {
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_MIDDLE, true, time);
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_MIDDLE, false, time + 12);
+        }
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    };
+    let id_a = f.id_a;
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    settle(&mut f);
+    let even = rects3(&f);
+    for (time, full) in [(10_000, true), (11_200, false)] {
+        let g = f.manager.geometry(id_a).unwrap();
+        let right = (g.loc.x + g.size.w - 40, g.loc.y + g.size.h / 2);
+        double_click(&mut f, right, time);
+        assert_eq!(width_of(&f, id_a) == 1248, full);
+        settle(&mut f);
+    }
+    assert_eq!(rects3(&f), even);
+
+    // The new height is the target at once, before any frame draws it.
+    chord3(&mut f, &TALLER_CHORD);
+    let g = f.manager.geometry(id_a).unwrap();
+    assert_eq!(g.size.h, even[0].size.h + 76);
+    assert_eq!(strip_drawn_geometry(&f.manager, id_a), Some(even[0]));
+    let bottom = (g.loc.x + g.size.w / 2, g.loc.y + g.size.h - 30);
+    let at: Point<f64, Logical> = (f64::from(bottom.0), f64::from(bottom.1)).into();
+    assert_eq!(f.manager.window_at(at), Some(f.id_b));
+    assert!(f.manager.strip_animating(), "the step is still to be drawn");
+    assert!(f.manager.step_strip_view(1.0 / 60.0));
+    assert!(f.manager.strip_animating());
+
+    settle(&mut f);
+    assert_eq!(f.manager.window_at(at), Some(id_a));
+    double_click(&mut f, bottom, 20_000);
+    assert_eq!(rects3(&f), even);
+}
+
 #[test]
 fn strip_modifier_resize_button_resizes_from_window_thirds() {
     const BTN_RIGHT: u32 = BTN_LEFT + 1;
