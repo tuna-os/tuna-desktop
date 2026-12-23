@@ -4613,7 +4613,8 @@ fn build(app: &adw::Application) {
     };
 
     // GNOME Shell is the session's polkit agent.
-    polkit::start(app.upcast_ref());
+    let polkit_agent = polkit::start(app.upcast_ref());
+    lock_ui.host_polkit(&polkit_agent);
     // GNOME's NetworkManager secret agent (Wi-Fi passwords).
     network_agent::start(app.upcast_ref());
     // GNOME's keyring system prompter (components/keyring.js): password
@@ -5935,6 +5936,7 @@ fn build(app: &adw::Application) {
                 lock_ui.sync_connection_generation(auth_generation);
                 if let Some(locked) = authoritative_lock {
                     lock_ui.sync(locked);
+                    polkit_agent.set_locked(locked);
                     lock_ui.resume_verification();
                 }
                 // GNOME runs automount and autorun only in the `user`

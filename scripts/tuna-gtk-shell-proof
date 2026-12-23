@@ -686,6 +686,10 @@
 #                  between Screencast and StopScreencast
 #   G-POLKIT       the shell is the polkit agent: GNOME's dialog, a wrong
 #                  password refused, the right one authorizing
+#   G-POLKIT-LOCKED while locked, only the screen-time extension's request
+#                  shows its dialog, on the lock screen, and answering it
+#                  unlocks nothing; other requests wait for the unlock
+#                  (#1637)
 #   G-WINDOW-MENU  GNOME's window menu: Always on Top, Hide, and the
 #                  overview brings the hidden window back
 #   G-WM-KEYS      Alt+Space, Alt+F10, Super+End/Home (wm keybindings)

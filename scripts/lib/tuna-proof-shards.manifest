@@ -239,6 +239,7 @@ gtk-shell	assertions.txt	G-PANEL-TRANSITION
 gtk-shell	assertions.txt	G-POINTER-TRACE-PRIVATE
 gtk-shell	assertions.txt	G-POLKIT
 gtk-shell	assertions.txt	G-POLKIT-FOCUS
+gtk-shell	assertions.txt	G-POLKIT-LOCKED
 gtk-shell	assertions.txt	G-PORTAL-CONSENT
 gtk-shell	assertions.txt	G-PORTAL-LOCKED
 gtk-shell	assertions.txt	G-POWER-DIALOG
@@ -610,6 +611,7 @@ gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WRONG-CODE
 gtk-shell	lock-auth/assertions.txt	G-LOCK-OTHER-USER
 gtk-shell	lock-curtain/assertions.txt	LOCK-CURTAIN
 gtk-shell	lock-idle-frames/assertions.txt	LOCK-IDLE-FRAMES
+gtk-shell	lock-polkit/assertions.txt	LOCK-POLKIT
 gtk-shell	lock-power-card/assertions.txt	LOCK-POWER-CARD
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-OFF
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-SETTINGS
@@ -1110,6 +1112,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-PANEL-TRANSITION
 tuna-deb-installed-proof	controls/assertions.txt	G-POINTER-TRACE-PRIVATE
 tuna-deb-installed-proof	controls/assertions.txt	G-POLKIT
 tuna-deb-installed-proof	controls/assertions.txt	G-POLKIT-FOCUS
+tuna-deb-installed-proof	controls/assertions.txt	G-POLKIT-LOCKED
 tuna-deb-installed-proof	controls/assertions.txt	G-PORTAL-CONSENT
 tuna-deb-installed-proof	controls/assertions.txt	G-PORTAL-LOCKED
 tuna-deb-installed-proof	controls/assertions.txt	G-POWER-DIALOG

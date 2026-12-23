@@ -34,6 +34,7 @@ use crate::lock_curtain::{self, Curtain, Page, Source};
 use crate::lock_notifications::{LockEntry, MediaActions, MediaEntry, NotificationsBox};
 use crate::lock_wiggle::Wiggle;
 use crate::logic;
+use crate::polkit::{detach, LockDialog};
 use crate::power::DialogPlace;
 
 /// GNOME's touchpad settings, whose `natural-scroll` turns a swipe's
@@ -187,6 +188,12 @@ struct Screen {
     card_body: gtk::Label,
     card_cancel: gtk::Button,
     card_confirm: gtk::Button,
+    /// Everything under the shades: it takes no focus while the polkit
+    /// dialog is open.
+    covered: gtk::Overlay,
+    /// The polkit agent's shade, on every monitor while its dialog is open;
+    /// one of them holds the dialog's card.
+    dialog_shade: gtk::Box,
     auth_menu: AuthMenu,
     /// The methods running beside the prompt (unlockDialog.js
     /// `_authIndicatorButton`).
@@ -321,12 +328,11 @@ impl Screen {
     /// focus back.
     fn show_card(&self, card: Option<&crate::power::LockCard>) {
         let was_open = self.card.is_visible();
-        self.input.choices.hold_focus(card.is_some());
-        self.input.web_login.hold_focus(card.is_some());
         let Some(card) = card else {
             self.card.set_visible(false);
-            if was_open && self.curtain.active() == Page::Prompt {
-                self.input.refocus();
+            self.sync_modal();
+            if was_open {
+                self.refocus_prompt();
             }
             return;
         };
@@ -336,6 +342,26 @@ impl Screen {
         if !was_open {
             self.card.set_visible(true);
             self.card_cancel.grab_focus();
+        }
+        self.sync_modal();
+    }
+
+    /// Whether the confirmation or the polkit dialog's shade is up.
+    fn modal(&self) -> bool {
+        self.card.is_visible() || self.dialog_shade.is_visible()
+    }
+
+    /// Nothing under an open dialog takes the focus.
+    fn sync_modal(&self) {
+        self.input.choices.hold_focus(self.modal());
+        self.input.web_login.hold_focus(self.modal());
+        self.covered.set_can_focus(!self.dialog_shade.is_visible());
+    }
+
+    /// The prompt has its focus back once nothing modal is over it.
+    fn refocus_prompt(&self) {
+        if !self.modal() && self.curtain.active() == Page::Prompt {
+            self.input.refocus();
         }
     }
 
@@ -494,6 +520,8 @@ pub struct LockUi {
     /// The open end-session confirmation, for a lock screen that comes up
     /// while it is open (a monitor plugged in, a lock granted again).
     open_card: RefCell<Option<crate::power::LockCard>>,
+    /// The polkit agent's open dialog, likewise.
+    open_dialog: RefCell<Option<LockDialog>>,
 }
 
 impl LockUi {
@@ -531,6 +559,7 @@ impl LockUi {
             user_switch: (!crate::power::is_nested()).then(crate::user_switch::Availability::new),
             power_ui: RefCell::new(None),
             open_card: RefCell::new(None),
+            open_dialog: RefCell::new(None),
         });
         if let Some(settings) = crate::power::restart_settings() {
             use gio::prelude::SettingsExt;
@@ -843,6 +872,8 @@ impl LockUi {
         if !added.is_empty() {
             self.refresh_clock();
         }
+        // Its monitor may be the one that went.
+        self.place_dialog();
         if !gone.is_empty() || !added.is_empty() {
             let connectors = |list: &[gtk::gdk::Monitor]| {
                 list.iter()
@@ -1086,26 +1117,113 @@ impl LockUi {
         };
         *self.open_card.borrow_mut() = card.filter(|_| place != DialogPlace::Overlay);
         let card = self.open_card.borrow();
-        if card.is_some() && !self.card_open() {
+        let was_open = self.card_open();
+        if card.is_some() && !was_open {
             self.close_power_rows();
         }
         for screen in screens.iter() {
             screen.show_card(card.as_ref());
         }
+        if card.is_none() && was_open {
+            self.focus_dialog();
+        }
         place
     }
 
+    /// Host the polkit agent's dialog while the session is locked.
+    pub fn host_polkit(self: &Rc<Self>, agent: &crate::polkit::PolkitAgent) {
+        let weak = Rc::downgrade(self);
+        agent.set_lock_dialog_host(Rc::new(move |dialog| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_dialog(dialog);
+            }
+        }));
+    }
+
+    /// Show the polkit agent's dialog, or give it the focus again; `None`
+    /// takes it away and the prompt has the focus back.
+    fn set_dialog(&self, dialog: Option<LockDialog>) {
+        let opening = dialog.is_some();
+        let was = self.open_dialog.replace(dialog);
+        if !opening && was.is_none() {
+            return;
+        }
+        if was.is_none() {
+            self.close_power_rows();
+        }
+        if let Some(was) = was.filter(|_| !opening) {
+            detach(&was.card);
+        }
+        self.place_dialog();
+        if opening {
+            self.focus_dialog();
+        } else {
+            for screen in self.screens.borrow().iter() {
+                screen.refocus_prompt();
+            }
+        }
+    }
+
+    /// Shade every lock screen under the open polkit dialog and draw its
+    /// card on one: the one with the keyboard (the compositor gives it to
+    /// the primary monitor's lock surface, wherever the clicks go), else
+    /// where the card is, else the one whose prompt is up, else the first.
+    /// Without a lock screen the dialog waits for the next one.
+    fn place_dialog(&self) {
+        let dialog = self.open_dialog.borrow().clone();
+        let screens = self.screens.borrow();
+        for screen in screens.iter() {
+            screen.dialog_shade.set_visible(dialog.is_some());
+            screen.sync_modal();
+        }
+        let Some(dialog) = dialog else { return };
+        let find = |is: &dyn Fn(&Screen) -> bool| screens.iter().find(|s| is(s));
+        let host = find(&|s| s.window.is_active())
+            .or_else(|| find(&|s| dialog.card.is_ancestor(&s.dialog_shade)))
+            .or_else(|| find(&|s| s.curtain.active() == Page::Prompt))
+            .or_else(|| screens.first());
+        let Some(host) = host else { return };
+        if !dialog.card.is_ancestor(&host.dialog_shade) {
+            detach(&dialog.card);
+            host.dialog_shade.append(&dialog.card);
+            self.focus_dialog();
+        }
+    }
+
+    /// The polkit dialog's entry takes the focus, unless the end-session
+    /// confirmation is over it.
+    fn focus_dialog(&self) {
+        if let Some(dialog) = self.open_dialog.borrow().as_ref() {
+            if !self.card_open() {
+                dialog.entry.grab_focus();
+            }
+        }
+    }
+
+    fn cancel_dialog(&self) {
+        let dialog = self.open_dialog.borrow().clone();
+        if let Some(dialog) = dialog {
+            (dialog.cancel)();
+        }
+    }
+
+    /// Whether the end-session confirmation or the polkit dialog has the
+    /// lock screen's input.
+    fn modal_open(&self) -> bool {
+        self.screens.borrow().iter().any(Screen::modal)
+    }
+
     /// The prompt's entry, or the choice list or web login in its place,
-    /// takes the focus, unless the confirmation card is open and holds it.
+    /// takes the focus, unless a dialog is open and holds it.
     fn focus_input(&self, input: &PromptInput) {
-        if !self.card_open() {
+        if !self.modal_open() {
             input.focus();
         }
     }
 
     /// [`PromptInput::refocus`], under the same rule.
     fn refocus_input(&self, input: &PromptInput) {
-        if !self.card_open() {
+        if !self.modal_open() {
             input.refocus();
         }
     }
@@ -1666,8 +1784,27 @@ impl LockUi {
                 }
             });
         }
-        overlay.add_overlay(&card);
-        window.set_child(Some(&overlay));
+        // The polkit agent's dialog (a parent's approval), likewise; the
+        // confirmation goes over it.
+        let dialog_shade = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        // The classes its overlay window has, for the card's style.
+        for class in ["unlock-power-shade", "tuna-end-session", "tuna-polkit"] {
+            dialog_shade.add_css_class(class);
+        }
+        dialog_shade.set_visible(false);
+        let layers = gtk::Overlay::new();
+        layers.set_child(Some(&overlay));
+        layers.add_overlay(&dialog_shade);
+        layers.add_overlay(&card);
+        window.set_child(Some(&layers));
+        {
+            let weak = Rc::downgrade(self);
+            window.connect_is_active_notify(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.place_dialog();
+                }
+            });
+        }
 
         // Vertical placement: GNOME puts the stack a third of the way
         // down (UnlockDialogLayout), which lands the 1280x800 clock at
@@ -1757,6 +1894,7 @@ impl LockUi {
             let menu = auth_menu.clone();
             let (card_cancel, card_confirm) = (card_cancel.clone(), card_confirm.clone());
             let input = input.clone();
+            let shade = dialog_shade.clone();
             keys.connect_key_pressed(move |controller, key, _, _| {
                 if let Some(ui) = weak.upgrade() {
                     if ui.card_open() {
@@ -1773,6 +1911,16 @@ impl LockUi {
                                 card_cancel.grab_focus();
                             }
                             (CardKey::Ignore, _) => {}
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    // The polkit dialog takes every key of its monitor;
+                    // nothing else there can have the focus.
+                    if ui.modal_open() {
+                        if key == gtk::gdk::Key::Escape {
+                            ui.cancel_dialog();
+                        } else if shade.first_child().is_some() {
+                            return glib::Propagation::Proceed;
                         }
                         return glib::Propagation::Stop;
                     }
@@ -1866,8 +2014,8 @@ impl LockUi {
                 (Rc::downgrade(self), curtain.clone(), show_prompt.clone());
             click.connect_released(move |_, _, _, _| {
                 if let Some(ui) = weak.upgrade() {
-                    // The confirmation card is modal.
-                    if ui.card_open() {
+                    // An open dialog is modal.
+                    if ui.modal_open() {
                         return;
                     }
                     // A click elsewhere dismisses the open power rows first.
@@ -1930,8 +2078,8 @@ impl LockUi {
                         return;
                     };
                     if !dragging.get() {
-                        // The confirmation card is modal: no new swipe.
-                        if weak.upgrade().is_some_and(|ui| ui.card_open()) {
+                        // An open dialog is modal: no new swipe.
+                        if weak.upgrade().is_some_and(|ui| ui.modal_open()) {
                             return;
                         }
                         let Some(page) = curtain.swipe_begin(Source::Drag) else {
@@ -1993,9 +2141,9 @@ impl LockUi {
             let (weak, curtain, input) = (Rc::downgrade(self), curtain.clone(), input.clone());
             move |source: Source, step: lock_curtain::Step| {
                 let Some(ui) = weak.upgrade() else { return };
-                // The confirmation card is modal: no new swipe, while one
-                // under way still settles.
-                if matches!(step, lock_curtain::Step::Begin { .. }) && ui.card_open() {
+                // An open dialog is modal: no new swipe, while one under
+                // way still settles.
+                if matches!(step, lock_curtain::Step::Begin { .. }) && ui.modal_open() {
                     return;
                 }
                 let begin = || {
@@ -2077,8 +2225,8 @@ impl LockUi {
                         touchpad_step(Source::Scroll, step);
                         return glib::Propagation::Stop;
                     }
-                    // The confirmation card is modal.
-                    if weak.upgrade().is_some_and(|ui| ui.card_open()) {
+                    // An open dialog is modal.
+                    if weak.upgrade().is_some_and(|ui| ui.modal_open()) {
                         wheel.set(0.0);
                         return glib::Propagation::Stop;
                     }
@@ -2234,6 +2382,8 @@ impl LockUi {
             card_body,
             card_cancel,
             card_confirm,
+            covered: overlay,
+            dialog_shade,
             auth_menu,
             auth_indicator,
             #[cfg(test)]
@@ -2249,6 +2399,7 @@ impl LockUi {
         screen.show_card(self.open_card.borrow().as_ref());
         self.screens.borrow_mut().push(screen);
         self.sync_power_menu();
+        self.place_dialog();
         window
     }
 }
@@ -2257,6 +2408,10 @@ impl Drop for Screen {
     fn drop(&mut self) {
         // Never leave typed text behind in a dead window.
         self.entry.clear();
+        // The polkit dialog outlives the window it was drawn on.
+        if let Some(card) = self.dialog_shade.first_child() {
+            detach(&card);
+        }
     }
 }
 
@@ -3395,6 +3550,305 @@ mod auth_transport_ui_tests {
         assert_eq!(curtain.active(), Page::Prompt);
         println!(
             "LOCK-POWER-CARD pass the lock screen's confirmation keeps keys, clicks and the wheel from the prompt; a newer Open takes it away at once; its countdown waits while no lock surface shows it; it moves to the overlay on unlock and back on lock"
+        );
+    }
+
+    /// Two ends of a private D-Bus connection, with no bus between them.
+    fn dbus_pair() -> (gio::DBusConnection, gio::DBusConnection) {
+        let end = |socket: std::os::unix::net::UnixStream, guid: Option<&str>| {
+            let socket = gio::Socket::from_fd(std::os::fd::OwnedFd::from(socket)).unwrap();
+            let flags = match guid {
+                Some(_) => gio::DBusConnectionFlags::AUTHENTICATION_SERVER,
+                None => gio::DBusConnectionFlags::AUTHENTICATION_CLIENT,
+            };
+            gio::DBusConnection::new_sync(
+                &socket.connection_factory_create_connection(),
+                guid,
+                flags,
+                None,
+                gio::Cancellable::NONE,
+            )
+            .unwrap()
+        };
+        let (server, client) = std::os::unix::net::UnixStream::pair().unwrap();
+        let guid = gio::dbus_generate_guid();
+        let server = std::thread::spawn(move || end(server, Some(guid.as_str())));
+        let client = end(client, None);
+        (server.join().unwrap(), client)
+    }
+
+    /// The polkit agent's dialog on the lock screen (#1637), with the
+    /// production agent asked over D-Bus and a stand-in helper: only a
+    /// parent's approval of more time is asked for there; it is modal,
+    /// survives the lock windows being rebuilt, and answering it neither
+    /// unlocks nor reaches the prompt; everything else waits for the
+    /// unlock. Admitted like the test above.
+    #[test]
+    fn actual_gtk_polkit_dialog_on_the_lock_screen() {
+        use gtk::gdk::Key;
+        use std::os::unix::fs::PermissionsExt;
+        if std::env::var("TUNA_REQUIRE_LOCK_POLKIT").as_deref() != Ok("1") {
+            eprintln!("lock polkit GTK test: needs TUNA_REQUIRE_LOCK_POLKIT=1, skipped");
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("helper");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\nread c\necho \"PAM_PROMPT_ECHO_OFF Password: \"\nread p\n\
+             [ \"$p\" = right ] && echo SUCCESS || echo FAILURE\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("TUNA_POLKIT_HELPER", &helper);
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+            false, false, 1.0,
+        ));
+        let calls = Rc::new(Calls::default());
+        let (ui, window) = lock_ui(&calls);
+        ui.wants_lock.set(true);
+        let app = gtk::Application::new(
+            Some("org.tuna.LockPolkitProof"),
+            gtk::gio::ApplicationFlags::NON_UNIQUE,
+        );
+        app.register(gio::Cancellable::NONE).unwrap();
+        let power = crate::power::PowerUi::new(&app, Rc::new(|| {}));
+        ui.set_power_ui(power.clone());
+        let agent = crate::polkit::PolkitAgent::new(&app);
+        ui.host_polkit(&agent);
+
+        let (served, bus) = dbus_pair();
+        agent.serve(&served).unwrap();
+        // polkit's side: each call's outcome, once it is answered.
+        type Reply = Rc<RefCell<Option<Result<(), String>>>>;
+        let call = |method: &str, args: glib::Variant| -> Reply {
+            let reply = Reply::default();
+            let answered = reply.clone();
+            bus.call(
+                None,
+                "/org/tuna/PolkitAgent",
+                "org.freedesktop.PolicyKit1.AuthenticationAgent",
+                method,
+                Some(&args),
+                None,
+                gio::DBusCallFlags::NONE,
+                60_000,
+                gio::Cancellable::NONE,
+                move |result| {
+                    let result = result.map(|_| ()).map_err(|e| e.to_string());
+                    *answered.borrow_mut() = Some(result);
+                },
+            );
+            reply
+        };
+        let begin = |action: &str, cookie: &str| {
+            let uid = rustix::process::getuid().as_raw();
+            let who = std::collections::HashMap::from([("uid".to_owned(), uid.to_variant())]);
+            let details = std::collections::HashMap::<String, String>::new();
+            call(
+                "BeginAuthentication",
+                (
+                    action,
+                    "Proof",
+                    "",
+                    details,
+                    cookie,
+                    vec![("unix-user", who)],
+                )
+                    .to_variant(),
+            )
+        };
+        let extend = |cookie| begin("org.freedesktop.Malcontent.SessionLimits.Extend", cookie);
+        let soon = |done: &dyn Fn() -> bool| pump_until(Duration::from_secs(3), done);
+        let cancelled = |reply: &Reply| matches!(&*reply.borrow(), Some(Err(e)) if e.contains("Error.Cancelled"));
+        let overlay = || {
+            gtk::Window::list_toplevels()
+                .iter()
+                .any(|w| w.has_css_class("tuna-polkit") && w.is_visible())
+        };
+        // The dialog's card, where it is drawn on a lock screen.
+        let card = || {
+            let screens = ui.screens.borrow();
+            let shades = screens.iter().filter(|s| s.dialog_shade.is_visible());
+            shades.filter_map(|s| s.dialog_shade.first_child()).next()
+        };
+        let password = |card: &gtk::Widget| {
+            by_class(card, "prompt-dialog-password-entry")
+                .and_downcast::<gtk::PasswordEntry>()
+                .unwrap()
+        };
+        let focused = |window: &gtk::Window, inside: &gtk::Widget| {
+            gtk::prelude::GtkWindowExt::focus(window).is_some_and(|f| f.is_ancestor(inside))
+        };
+        let screen = |i: usize| {
+            let screens = ui.screens.borrow();
+            let s = &screens[i];
+            (s.curtain.clone(), s.entry.clone(), s.input.clone())
+        };
+
+        // Locked: another action waits, unseen.
+        agent.set_locked(true);
+        let first = begin("org.tuna.proof", "first");
+        let second = begin("org.tuna.proof", "second");
+        let dropped = begin("org.tuna.proof", "dropped");
+        pump_until(Duration::from_millis(300), || false);
+        assert!(card().is_none() && !overlay(), "a waiting request showed");
+        for reply in [&first, &second, &dropped] {
+            assert!(reply.borrow().is_none(), "answered while locked");
+        }
+        call("CancelAuthentication", ("dropped",).to_variant());
+        assert!(soon(&|| cancelled(&dropped)), "a waiting cookie's cancel");
+
+        // The approval shows, over the prompt that is up, and is modal.
+        let (curtain, entry, input) = screen(0);
+        ui.lift(&curtain, &input, None);
+        assert!(entry.has_focus());
+        entry.editable().set_text("half");
+        let begun = calls.begins.borrow().len();
+        let approval = extend("approval");
+        assert!(soon(&|| card().is_some()), "no dialog on the lock screen");
+        assert!(!overlay());
+        let shown = card().unwrap();
+        let secret = password(&shown);
+        assert!(focused(&window, &shown), "its entry has no focus");
+        for key in [Key::a, Key::Return, Key::Tab] {
+            assert!(!press(&window, key), "the dialog's own window took {key:?}");
+        }
+        click(&window);
+        wheel_down(&window);
+        for _ in 0..8 {
+            window.child_focus(gtk::DirectionType::TabForward);
+            let focus = gtk::prelude::GtkWindowExt::focus(&window);
+            assert!(
+                focus.is_none_or(|f| f.is_ancestor(&shown)),
+                "Tab left the dialog"
+            );
+        }
+        ui.focus_input(&input);
+        assert!(!entry.has_focus(), "the prompt took the dialog's focus");
+
+        // Wrong, then right: polkit has its answer, the prompt has none.
+        let label = |class| {
+            by_class(&shown, class)
+                .filter(|l| l.is_visible())
+                .and_downcast::<gtk::Label>()
+                .map(|l| l.label().to_string())
+        };
+        let answer = |secret: &gtk::PasswordEntry, text: &str| {
+            assert!(
+                soon(&|| {
+                    secret.set_text(text);
+                    secret.emit_activate();
+                    !secret.is_sensitive()
+                }),
+                "the helper never asked"
+            );
+        };
+        answer(&secret, "wrong");
+        assert!(soon(&|| label("prompt-dialog-error-label").is_some()));
+        assert!(label("prompt-dialog-error-label")
+            .unwrap()
+            .starts_with("Sorry"));
+        assert!(approval.borrow().is_none());
+        assert!(soon(&|| focused(&window, &shown)));
+
+        // The end-session confirmation goes over it, and gives the focus
+        // back.
+        power.open_restart(60);
+        let confirm = ui.screens.borrow()[0].card_cancel.clone();
+        assert!(confirm.is_focus());
+        assert!(press(&window, Key::a));
+        assert!(press(&window, Key::Escape));
+        assert_eq!(power.open_state().0, None);
+        assert!(card().is_some(), "Escape went through the confirmation");
+        assert!(focused(&window, &shown));
+
+        // Its lock window goes: the dialog is on the next one.
+        ui.release_screens();
+        assert!(card().is_none() && shown.parent().is_none());
+        let window = ui.screen(None, None);
+        window.present();
+        assert_eq!(card().as_ref(), Some(&shown), "lost with its window");
+        assert!(focused(&window, &shown));
+        // On two monitors both are shaded and one has the card.
+        let other = ui.screen(None, None);
+        other.present();
+        assert!(ui.screens.borrow().iter().all(Screen::modal));
+        let (curtain, _, _) = screen(1);
+        click(&other);
+        wheel_down(&other);
+        assert_eq!(curtain.active(), Page::Clock, "the other monitor's curtain");
+        // The monitor with the card is unplugged.
+        let at = ui
+            .screens
+            .borrow()
+            .iter()
+            .position(|s| shown.is_ancestor(&s.dialog_shade))
+            .unwrap();
+        let gone = ui.screens.borrow_mut().remove(at);
+        gone.window.destroy();
+        drop(gone);
+        ui.place_dialog();
+        assert_eq!(card().as_ref(), Some(&shown), "lost with its monitor");
+        let window = ui.screens.borrow()[0].window.clone();
+        let (curtain, entry, input) = screen(0);
+        assert!(focused(&window, &shown));
+
+        curtain.show_page(Page::Prompt);
+        answer(&secret, "right");
+        assert!(soon(&|| approval.borrow().is_some()));
+        assert_eq!(*approval.borrow(), Some(Ok(())));
+        assert!(card().is_none() && !overlay());
+        assert!(secret.text().is_empty());
+        assert_eq!(calls.unlocks.get(), 0, "answering it unlocked");
+        assert!(calls.answers.borrow().is_empty(), "the prompt was answered");
+        assert_eq!(calls.begins.borrow().len(), begun);
+        assert!(ui.wants_lock.get() && first.borrow().is_none());
+        input.refocus();
+        assert!(entry.has_focus(), "the prompt can have its focus");
+
+        // Escape cancels the next one and the prompt has the focus back.
+        let escaped = extend("escaped");
+        assert!(soon(&|| card().is_some()));
+        assert!(!entry.has_focus());
+        assert!(press(&window, Key::Escape));
+        assert!(soon(&|| cancelled(&escaped)));
+        assert!(card().is_none());
+        assert_eq!(curtain.active(), Page::Prompt, "Escape reached the prompt");
+        assert!(entry.has_focus(), "the prompt has its focus back");
+
+        // The unlock cancels one still open; what waited is asked for in
+        // turn, on the overlay.
+        let unanswered = extend("unanswered");
+        assert!(soon(&|| card().is_some()));
+        ui.release_screens();
+        ui.wants_lock.set(false);
+        agent.set_locked(false);
+        assert!(soon(&|| cancelled(&unanswered)));
+        assert!(soon(&overlay), "what waited is not shown");
+        // Locked again over it: hidden, still waiting, still first.
+        ui.wants_lock.set(true);
+        ui.screen(None, None).present();
+        agent.set_locked(true);
+        assert!(!overlay() && card().is_none());
+        pump_until(Duration::from_millis(200), || false);
+        assert!(first.borrow().is_none() && second.borrow().is_none());
+        ui.release_screens();
+        ui.wants_lock.set(false);
+        agent.set_locked(false);
+        assert!(soon(&overlay));
+        answer(&secret, "right");
+        assert!(soon(&|| first.borrow().is_some()));
+        assert_eq!(*first.borrow(), Some(Ok(())));
+        assert!(second.borrow().is_none());
+        assert!(soon(&overlay), "the second one's turn");
+        call("CancelAuthentication", ("second",).to_variant());
+        assert!(soon(&|| cancelled(&second)));
+        assert!(soon(&|| !overlay()));
+        println!(
+            "LOCK-POLKIT pass only a parent's approval of more time is asked for on the lock screen, modally and without unlocking or answering the prompt; it survives its lock window; other requests wait for the unlock, oldest first"
         );
     }
 
