@@ -513,12 +513,13 @@ def password_entry_observe():
             "text_chars": text_chars, "text_masked": text_masked, "text_revealed": text_revealed}
 
 
-def a11y_dump():
+def a11y_dump(everything=False):
     """The shell's showing, named AT-SPI nodes in tree order: the vocabulary of
     tests/a11y/*.txt (scripts/tuna-a11y-golden), plus the state flags and
     window-relative extents the lane clicks by. A node that is not showing
     hides its subtree, which keeps the walk to what is on screen. FRAMES
-    (comma separated) limits it to those top-level windows."""
+    (comma separated) limits it to those top-level windows. `everything`
+    keeps unnamed nodes too, for rows known only by the labels in them."""
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -530,7 +531,7 @@ def a11y_dump():
     apps = [desktop.get_child_at_index(i) for i in range(min(desktop.get_child_count(), 64))]
     apps = [a for a in apps if a is not None and a.get_process_id() == shell]
     if len(apps) != 1:
-        raise RuntimeError("the shell's accessibility root is not unique")
+        raise RuntimeError("the application's accessibility root is not unique")
     nodes, visited = [], 0
     pending = [(apps[0], None, 0)]
     while pending:
@@ -547,7 +548,7 @@ def a11y_dump():
             states = node.get_state_set()
             if depth >= 1 and not states.contains(Atspi.StateType.SHOWING):
                 continue
-            if depth >= 1 and name:
+            if depth >= 1 and (name or everything):
                 extents = node.get_extents(Atspi.CoordType.WINDOW)
                 nodes.append({"role": node.get_role_name(), "name": name, "toplevel": toplevel, "depth": depth,
                               "description": (node.get_description() or "")[:80],
@@ -2256,6 +2257,136 @@ def sound(action, key, *args):
     return result
 
 
+# ---- V-SOUND-PROFILE -------------------------------------------------------
+
+def metadata_name(objects, key):
+    """The node name in one entry of PipeWire's default metadata, or None."""
+    for obj in objects:
+        if (obj.get("props") or {}).get("metadata.name") == "default":
+            for entry in obj.get("metadata") or []:
+                if entry.get("subject") == 0 and entry.get("key") == key:
+                    value = entry["value"]
+                    return (json.loads(value) if isinstance(value, str) else value)["name"]
+    return None
+
+
+def usb_card(objects):
+    cards = [obj for obj in objects for props in [(obj.get("info") or {}).get("props") or {}]
+             if props.get("media.class") == "Audio/Device" and props.get("device.bus") == "usb"]
+    if len(cards) > 1:
+        raise RuntimeError(f"{len(cards)} USB sound cards, not one")
+    return cards[0] if cards else None
+
+
+def profile_reading(objects):
+    """The USB card's profiles, the default output, and every output under the
+    name the shell's menu gives it (audio_state.rs AudioState::ports)."""
+    default, card, outputs, default_device = metadata_name(objects, "default.audio.sink"), usb_card(objects), [], None
+    devices = {obj["id"]: (obj.get("info") or {}).get("params") or {} for obj in objects}
+    for obj in objects:
+        props = (obj.get("info") or {}).get("props") or {}
+        if props.get("media.class") != "Audio/Sink":
+            continue
+        device, port = (int(props[key]) if key in props else None for key in ("device.id", "card.profile.device"))
+        if props.get("node.name") == default:
+            default_device = device
+        name = props.get("node.description") or props.get("node.nick") or "Audio Output"
+        routes = [route for route in devices.get(device, {}).get("EnumRoute") or []
+                  if route.get("direction") == "Output" and route.get("available") != "no"
+                  and port in (route.get("devices") or [])]
+        outputs += [f"{route.get('description') or route.get('name')} \u2013 {name}" for route in routes] or [name]
+    result = {"card": None, "default": default, "default_device": default_device, "outputs": outputs,
+              "configured": metadata_name(objects, "default.configured.audio.sink")}
+    if card is not None:
+        def named(entry):
+            return {"name": entry["name"], "description": entry["description"]}
+        params = card["info"].get("params") or {}
+        active = params.get("Profile") or []
+        result["card"] = {"id": card["id"], "name": card["info"]["props"]["device.name"],
+                          "active": named(active[0]) if active else None,
+                          "profiles": [named(entry) for entry in params.get("EnumProfile") or []]}
+    return result
+
+
+def stored_profile(text, card):
+    """The profile WirePlumber's default-profile state file keeps for a card."""
+    for line in text.splitlines():
+        name, found, value = line.partition("=")
+        if found and name == card:
+            return value
+    return None
+
+
+def profile_read():
+    reading = profile_reading(pw_objects())
+    state = pathlib.Path(OWNER.pw_dir) / ".local/state/wireplumber/default-profile"
+    reading["stored"] = (stored_profile(state.read_text(), reading["card"]["name"])
+                         if reading["card"] and state.exists() else None)
+    return reading
+
+
+def profile_ready():
+    """A reading once the card runs a profile that has an output, or None."""
+    reading = profile_read()
+    card = reading["card"]
+    return reading if card and card["active"] and card["active"]["name"].startswith("output:") else None
+
+
+def settings_pid():
+    pids = owned_processes("gnome-control-center")
+    if len(pids) != 1:
+        raise RuntimeError(f"{len(pids)} Settings processes, not one")
+    return pids[0]
+
+
+def profile(action, key):
+    """V-SOUND-PROFILE: the hotplugged USB card, stock Settings beside it, and
+    the default output put back afterwards. Waits stay below the lane's own
+    guest-agent timeouts."""
+    saved = pathlib.Path(f"/run/tuna-vm-profile-{key}.json")
+    if action == "read":
+        return profile_read()
+    if action == "await":
+        return wait_for(profile_ready, 30, "the USB sound card never came up in PipeWire")
+    if action == "attach":
+        reading = wait_for(profile_ready, 30, "the USB sound card never came up in PipeWire")
+        saved.write_text(json.dumps(reading["configured"]))
+
+        def card_sinks():
+            return [obj["id"] for obj in pw_objects() for props in [(obj.get("info") or {}).get("props") or {}]
+                    if props.get("media.class") == "Audio/Sink"
+                    and str(props.get("device.id")) == str(reading["card"]["id"])]
+        sinks = wait_for(card_sinks, 10, "the USB sound card has no output node")
+        # The baseline only: the profile itself is changed in Settings.
+        call_user("wpctl", "set-default", str(sinks[0]), timeout=5)
+
+        def selected():
+            now = profile_read()
+            return now if now["card"] and now["default_device"] == now["card"]["id"] else None
+        return wait_for(selected, 10, "the USB sound card never became the default output")
+    if action == "settings":
+        if owned_processes("gnome-control-center"):
+            raise RuntimeError("Settings is already running")
+        # Settings refuses to start unless the desktop is GNOME.
+        spawn_user("XDG_CURRENT_DESKTOP=Tuna:GNOME", "gnome-control-center", "sound")
+        wait_for(lambda: owned_processes("gnome-control-center"), 20, "Settings did not start")
+        return {"pid": settings_pid()}
+    if action == "tree":
+        return json.loads(call_user(sys.executable, SELF, "--a11y-dump-all", str(settings_pid()), timeout=40))
+    if action != "release":
+        raise ValueError("unknown profile action")
+    stopped = terminate(owned_processes("gnome-control-center"), "Settings") if saved.exists() else []
+    wait_for(lambda: usb_card(pw_objects()) is None, 15, "the USB sound card is still present")
+    if saved.exists():
+        configured, name = json.loads(saved.read_text()), "default.configured.audio.sink"
+        if configured is None:
+            call_user("pw-metadata", "-d", "0", name, timeout=5)
+        else:
+            call_user("pw-metadata", "0", name, json.dumps({"name": configured}), "Spa:String:JSON", timeout=5)
+        saved.unlink()
+    return {"stopped": stopped, "released": True}
+
+
 def stop(key):
     """Retire every fixture of this nonce, the tray stub, the notification
     monitor and waiters, the captive-portal stub, the sound client and recorder
@@ -2293,6 +2424,9 @@ def main():
         return
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--a11y-dump":
         print(json.dumps(a11y_dump()))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--a11y-dump-all":
+        print(json.dumps(a11y_dump(everything=True)))
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--password-entry":
         print(json.dumps(password_entry_observe()))
@@ -2350,6 +2484,8 @@ def main():
         result = portal(args[0], nonce(args[1]))
     elif action == "gates-sound":
         result = sound(args[0], nonce(args[1]), *args[2:])
+    elif action == "gates-profile":
+        result = profile(args[0], nonce(args[1]))
     elif action == "gates-password-entry":
         result = password_entry_state()
     elif action == "gates-lockdown-setting":

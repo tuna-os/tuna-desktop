@@ -40,6 +40,17 @@ checking the same user-visible claim on the real Marlin session:
                                  digest, test image ID and package name; the
                                  evidence adds package versions and the
                                  module's sha256
+  V-SOUND-PROFILE     P-SN-01    (report-only) with a multichannel USB card
+                                 plugged into the VM, real keys on stock
+                                 Settings' Configuration row change the card's
+                                 active PipeWire profile, the default output
+                                 moves to the new profile's node and the
+                                 shell's output list shows it. The lane's own
+                                 HDA card has one output profile, for which
+                                 Settings hides that row
+  V-SOUND-PROFILE-RESTART P-SN-01 (report-only) after the guest has rebooted
+                                 and logged in again, the same card comes back
+                                 with the profile chosen in Settings
   V-TILING-KEYS       P-WM-02    Super+Up maximizes, Super+Left and Super+Right
                                  tile halves of the work area, repeats and
                                  Super+Down restore, and the client never sees
@@ -76,6 +87,7 @@ import importlib.util
 import json
 import re
 import time
+import uuid
 from pathlib import Path
 
 from vm_desktop_gates import (GateError, Gates, HEIGHT, WIDTH, contains, fixture_window, inside, primary_output,
@@ -88,7 +100,15 @@ GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-N
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SOUND-FEEDBACK",)
+REPORT_ONLY_GATES = ("V-SOUND-FEEDBACK", "V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART")
+# QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
+# while V-SOUND-PROFILE runs. libgnome-volume-control lists one Configuration
+# per canonical profile of a port, and Settings hides the row below two: the
+# lane's stereo hda-duplex has only output:analog-stereo.
+PROFILE_CARD = {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True}
+PROFILE_CARD_LABEL = "USB Audio"
+SETTINGS_APP_ID = "org.gnome.Settings"
+SOUND_MENU_BUTTON = "Open sound output menu"
 # Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
 # (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
 # sound at full sink volume peaks in the thousands. A capture between the two
@@ -578,6 +598,69 @@ def sound_feedback_problems(identity, positive, control):
     return problems
 
 
+def labels_under(nodes, index):
+    """The label texts inside nodes[index], in a preorder dump with depths."""
+    labels = []
+    for node in nodes[index + 1:]:
+        if node["depth"] <= nodes[index]["depth"]:
+            break
+        if node["role"] == "label" and node["name"]:
+            labels.append(node["name"])
+    return labels
+
+
+def settings_row(nodes, name):
+    """The index of the Sound panel's one combo row called `name`, or None."""
+    found = [i for i, node in enumerate(nodes) if node["role"] == "combo box" and node["name"] == name]
+    if len(found) > 1:
+        raise GateError(f"{len(found)} rows are called {name!r}")
+    return found[0] if found else None
+
+
+def configuration_items(nodes, descriptions):
+    """The open Configuration list: its profile names, and the focused one.
+    The panel's sidebar has list items too; those name no profile."""
+    items, focused = [], None
+    for index, node in enumerate(nodes):
+        if node["role"] != "list item":
+            continue
+        names = [name for name in labels_under(nodes, index) if name in descriptions]
+        if len(names) == 1:
+            items.append(names[0])
+            if node["focused"]:
+                focused = names[0]
+    return items, focused
+
+
+def profile_problems(start, now, chosen):
+    """The card runs the profile chosen in Settings, WirePlumber kept it, and
+    the default output is the node that profile made."""
+    card = now["card"]
+    if card is None:
+        return ["the card is gone"]
+    active = card["active"] or {}
+    problems = []
+    if active.get("description") != chosen or active.get("name") == start["card"]["active"]["name"]:
+        problems.append(f"the card's active profile is {active.get('name')} ({active.get('description')}), "
+                        f"not the chosen {chosen!r}")
+    if now["default_device"] != card["id"]:
+        problems.append(f"the default output {now['default']} is not on the card")
+    if now["outputs"] == start["outputs"]:
+        problems.append("PipeWire's outputs did not change with the profile")
+    if now["stored"] != active.get("name"):
+        problems.append(f"WirePlumber stored {now['stored']}, not the active profile")
+    return problems
+
+
+def shell_output_problems(nodes, before, now):
+    """The shell's open output menu shows every current output and none that
+    the profile change removed."""
+    shown = {node["name"] for node in nodes if node["role"] == "button"}
+    problems = [f"the shell's output list lacks {name!r}" for name in now if name not in shown]
+    return problems + [f"the shell's output list still shows {name!r}" for name in before
+                       if name not in now and name in shown]
+
+
 # ---- the gates on a live guest ---------------------------------------------
 
 class ShellGates(Gates):
@@ -1033,6 +1116,114 @@ class ShellGates(Gates):
             finally:
                 self.save("sound-feedback.json", evidence)
 
+    # ---- V-SOUND-PROFILE --------------------------------------------------
+    def settings_tree(self):
+        return self.guest("gates-profile", "tree", self.key, timeout=60)["nodes"]
+
+    def choose_configuration(self, card):
+        """Pick another profile in Settings by keys alone; returns its name."""
+        descriptions = {profile["description"] for profile in card["profiles"]}
+        deadline = time.monotonic() + 30
+        while True:
+            nodes = self.settings_tree()
+            device = settings_row(nodes, "Output Device")
+            labels = labels_under(nodes, device) if device is not None else []
+            if any(PROFILE_CARD_LABEL in label for label in labels):
+                break
+            if time.monotonic() > deadline:
+                raise GateError(f"Settings' Output Device never showed the USB card: {labels}")
+            time.sleep(0.5)
+        if settings_row(nodes, "Configuration") is None:
+            raise GateError(f"Settings shows no Configuration row for the card's profiles {sorted(descriptions)}")
+        for _ in range(60):
+            nodes = self.settings_tree()
+            row = settings_row(nodes, "Configuration")
+            if row is not None and nodes[row]["focused"]:
+                break
+            self.qmp.keys("tab")
+            time.sleep(0.2)
+        else:
+            raise GateError("Tab never focused Settings' Configuration row")
+        self.qmp.keys("ret")
+        deadline = time.monotonic() + 10
+        while True:
+            items, focused = configuration_items(self.settings_tree(), descriptions)
+            if focused is not None:
+                break
+            if time.monotonic() > deadline:
+                raise GateError(f"the Configuration list never opened: {items}")
+            time.sleep(0.3)
+        others = [name for name in items if name != card["active"]["description"]]
+        if not others:
+            raise GateError(f"the Configuration list offers no other profile: {items}")
+        target = others[0]
+        steps = items.index(target) - items.index(focused)
+        for _ in range(abs(steps)):
+            self.qmp.keys("down" if steps > 0 else "up")
+            time.sleep(0.2)
+        _, focused = configuration_items(self.settings_tree(), descriptions)
+        if focused != target:
+            raise GateError(f"the arrow keys reached {focused!r}, not {target!r}")
+        self.frame("sound-profile-list")
+        self.qmp.keys("ret")
+        return target
+
+    def shell_outputs_follow(self, before, now):
+        """The quick-settings output menu, opened by keys, against PipeWire."""
+        self.qmp.keys("meta_l", "s")
+        try:
+            self.see(lambda n: has(n, SOUND_MENU_BUTTON), "quick settings showed no sound output menu button")
+            self.focus_node(lambda n: n.get("name") == SOUND_MENU_BUTTON, [(("tab",), 40), (("shift", "tab"), 40)],
+                            "the keyboard never reached the sound output menu button")
+            self.qmp.keys("ret")
+            self.see(lambda n: not shell_output_problems(n, before, now),
+                     f"the shell's output list did not follow the profile to {now}")
+            self.frame("sound-profile-shell")
+        finally:
+            for _ in range(3):  # the menu, then quick settings
+                if not has(self.dump()["nodes"], SOUND_MENU_BUTTON):
+                    break
+                self.qmp.keys("esc")
+                time.sleep(0.6)
+
+    def sound_profile(self):
+        self.idle_desktop()
+        evidence, plugged = {}, False
+        try:
+            evidence["before"] = self.guest("gates-profile", "read", self.key, timeout=60)
+            if evidence["before"]["card"] is not None:
+                raise GateError("a USB sound card is already present")
+            self.qmp.cmd("device_add", **PROFILE_CARD)
+            plugged = True
+            start = evidence["start"] = self.guest("gates-profile", "attach", self.key, timeout=90)
+            self.guest("gates-profile", "settings", self.key, timeout=60)
+            self.wait(lambda v: any(w["id"] == v["scene"]["focused"] and w.get("app_id") == SETTINGS_APP_ID
+                                    for w in v["scene"]["windows"]), 30, "Settings never took the focus")
+            chosen = self.choose_configuration(start["card"])
+            deadline = time.monotonic() + 20
+            while True:
+                now = evidence["changed"] = self.guest("gates-profile", "read", self.key, timeout=60)
+                problems = profile_problems(start, now, chosen)
+                if not problems:
+                    break
+                if time.monotonic() > deadline:
+                    raise GateError("; ".join(problems))
+                time.sleep(0.5)
+            # What V-SOUND-PROFILE-RESTART expects after the reboot.
+            evidence["chosen"] = now["card"]["active"]["name"]
+            self.shell_outputs_follow(start["outputs"], now["outputs"])
+            return (f"stock Settings' Configuration row moved {now['card']['name']} from "
+                    f"{start['card']['active']['name']} to {evidence['chosen']}; the default output is now "
+                    f"{now['default']}, and the shell's output list shows {now['outputs']} "
+                    "(shell-gates/sound-profile.json)")
+        finally:
+            try:
+                if plugged:
+                    self.qmp.cmd("device_del", id=PROFILE_CARD["id"])
+                evidence["released"] = self.guest("gates-profile", "release", self.key, timeout=60)
+            finally:
+                self.save("sound-profile.json", evidence)
+
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
         value = self.focus_main()
@@ -1426,6 +1617,18 @@ class ShellGates(Gates):
                 "(shell-gates/app-grid.json)")
 
 
+def _report(name, passed, detail, save):
+    """One job-log line and the result file; never a lane record."""
+    detail = detail if isinstance(detail, str) else json.dumps(detail, default=str)
+    detail = detail[:900]
+    try:
+        save({"gate": name, "report_only": True, "passed": passed, "detail": detail})
+    except (OSError, ValueError, TypeError) as error:
+        detail = f"{detail} (result file not written: {error})"[:900]
+    print(f"{name} (report-only): {'PASS' if passed else 'FAIL'} {detail}", flush=True)
+    return passed
+
+
 def _report_only(self, name, filename, body):
     """Run `body` like Gates.gate, but only report: print one job-log line and
     write the result file. Never records, so it cannot fail the lane."""
@@ -1435,14 +1638,46 @@ def _report_only(self, name, filename, body):
         passed, detail = False, f"{type(error).__name__}: {error}"
     finally:
         self.settle()
-    detail = detail if isinstance(detail, str) else json.dumps(detail, default=str)
-    detail = detail[:900]
+    return _report(name, passed, detail, lambda value: self.save(filename, value))
+
+
+def run_sound_profile_restart(qmp, agent, out):
+    """V-SOUND-PROFILE-RESTART, in the session logged in after the guest's
+    reboot: the replugged card returns to the profile chosen in Settings.
+    Never raises, as the blocking power gates share this session."""
+    evidence, key = Path(out, "shell-gates"), uuid.uuid4().hex
+
+    def guest(action):
+        value = agent.run("gates-profile", action, key, timeout=90)
+        if "gates_error" in value:
+            raise GateError(value["gates_error"])
+        return value
+
+    def restored():
+        path = evidence / "sound-profile.json"
+        chosen = json.loads(path.read_text()).get("chosen") if path.exists() else None
+        if chosen is None:
+            raise GateError("not run: V-SOUND-PROFILE changed no profile")
+        qmp.cmd("device_add", **PROFILE_CARD)
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                card = guest("await")["card"]
+                active = ((card or {}).get("active") or {}).get("name")
+                if active == chosen:
+                    return f"after the reboot and a new login, {card['name']} came back with {chosen}"
+                if time.monotonic() > deadline:
+                    raise GateError(f"after the reboot the card runs {active}, not the chosen {chosen}")
+                time.sleep(0.5)
+        finally:
+            qmp.cmd("device_del", id=PROFILE_CARD["id"])
+            guest("release")
     try:
-        self.save(filename, {"gate": name, "report_only": True, "passed": passed, "detail": detail})
-    except (OSError, ValueError, TypeError) as error:
-        detail = f"{detail} (result file not written: {error})"[:900]
-    print(f"{name} (report-only): {'PASS' if passed else 'FAIL'} {detail}", flush=True)
-    return passed
+        passed, detail = True, restored()
+    except Exception as error:  # noqa: BLE001 - report-only: the detail says what happened
+        passed, detail = False, f"{type(error).__name__}: {error}"
+    return _report("V-SOUND-PROFILE-RESTART", passed, detail, lambda value: (
+        evidence / "sound-profile-restart-result.json").write_text(json.dumps(value, indent=2)))
 
 
 ShellGates.report_only = _report_only
@@ -1472,6 +1707,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-OVERVIEW-FOCUS", gates.overview_focus)
         gates.gate("V-OVERVIEW-PICKER", gates.picker)
         gates.gate("V-APP-GRID", gates.app_grid)
+        gates.report_only("V-SOUND-PROFILE", "sound-profile-result.json", gates.sound_profile)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:
