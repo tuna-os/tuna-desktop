@@ -11,6 +11,7 @@ gtk-shell	app-menu/assertions.txt	G-APP-MENU-FLATPAK
 gtk-shell	app-menu/assertions.txt	G-DASH-PIN-DND
 gtk-shell	app-menu/assertions.txt	G-FAVORITES-IMPORT
 gtk-shell	app-menu/assertions.txt	G-FAVORITES-LIVE
+gtk-shell	app-menu/assertions.txt	G-SCROLL-NEW-WINDOW
 gtk-shell	app-menu/assertions.txt	G-SHELL-CAIRO
 gtk-shell	app-menu/assertions.txt	G-SHELL-STABLE
 gtk-shell	app-menu/assertions.txt	G-UPDATES
@@ -425,6 +426,7 @@ gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-LIST
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFF
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFFLOAD
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-PIPELINE
+gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-REFRACTION
 gtk-shell	blur-apps/assertions.txt	G-BLUR-OVERVIEW
 gtk-shell	blur-apps/assertions.txt	G-BLUR-PIPELINE
 gtk-shell	blur-apps/assertions.txt	G-BLUR-STYLE

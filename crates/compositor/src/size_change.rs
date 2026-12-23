@@ -174,10 +174,26 @@ pub fn frame_at(from: Rect, to: Rect, progress: f64, motion: Motion) -> Frame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Request {
     pub id: u64,
-    /// The window's geometry before the change.
+    /// The window's geometry before the change, or where it was drawn.
     pub old: Rect,
     /// Its geometry after.
     pub new: Rect,
+    /// It was drawn scaled to `old`, on its way to a place in the mosaic
+    /// (#2035).
+    pub scaled: bool,
+}
+
+impl Request {
+    /// The frame on screen before the change, for a client that last drew
+    /// `committed`: at the old position in that size, unless the window
+    /// was drawn scaled.
+    fn from(&self, committed: Size<i32, Logical>) -> Rect {
+        if self.scaled {
+            self.old
+        } else {
+            Rect::new(self.old.loc, committed)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -299,10 +315,24 @@ impl<T> SizeChanges<T> {
     /// Queue a layout change. Several before one frame fold into one:
     /// the first old geometry, the last new one.
     pub fn request(&mut self, id: u64, old: Rect, new: Rect) {
+        self.queue(id, old, new, false);
+    }
+
+    /// [`request`](Self::request) for a window drawn scaled to `old`.
+    pub fn request_scaled(&mut self, id: u64, old: Rect, new: Rect) {
+        self.queue(id, old, new, true);
+    }
+
+    fn queue(&mut self, id: u64, old: Rect, new: Rect, scaled: bool) {
         if let Some(pending) = self.requests.iter_mut().find(|r| r.id == id) {
             pending.new = new;
         } else {
-            self.requests.push(Request { id, old, new });
+            self.requests.push(Request {
+                id,
+                old,
+                new,
+                scaled,
+            });
         }
     }
 
@@ -732,13 +762,13 @@ pub fn step_frame(
             continue;
         };
         // The frame drawn now: mid-flight, where the live window is;
-        // in Mosaic's stash, its miniature; otherwise the old position at
-        // the size the client last drew.
+        // in Mosaic's stash, its miniature; otherwise the frame it changed
+        // from.
         let from = manager
             .window_lifecycle()
             .drawn_miniature(id)
             .or_else(|| manager.size_changes().drawn_rect(id))
-            .unwrap_or(Rect::new(request.old.loc, committed));
+            .unwrap_or(request.from(committed));
         let scale = state.scale_for(from).fractional_scale();
         let Some(texture) = render_snapshot(renderer, &surface, committed, scale) else {
             manager
@@ -924,16 +954,30 @@ mod tests {
                 Request {
                     id: 1,
                     old: floating(),
-                    new: rect(0, 32, 640, 688)
+                    new: rect(0, 32, 640, 688),
+                    scaled: false,
                 },
                 Request {
                     id: 2,
                     old: floating(),
-                    new: maximized()
+                    new: maximized(),
+                    scaled: false,
                 },
             ]
         );
         assert!(changes.take_requests().is_empty());
+    }
+
+    /// A window springing in the mosaic is drawn scaled: its transition
+    /// starts at that size, any other at the size its client drew (#2035).
+    #[test]
+    fn a_scaled_window_starts_at_the_size_it_is_drawn() {
+        let mut changes = SizeChanges::<()>::default();
+        changes.request(1, floating(), maximized());
+        changes.request_scaled(2, floating(), maximized());
+        let taken = changes.take_requests();
+        assert_eq!(taken[0].from(size(500, 320)), rect(300, 200, 500, 320));
+        assert_eq!(taken[1].from(size(500, 320)), floating());
     }
 
     #[test]

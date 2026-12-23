@@ -309,6 +309,7 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-magnifier-pixels.py", "scripts/lib/tuna-caret-probe.py"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey
         # runs it against the installed package.
         self.assertEqual(pr("scripts/tuna-gtk-shell-proof"), ["journey", "gtk-shell"])
@@ -333,6 +334,7 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
         self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
         self.assertIn("blur-parity", pr("crates/compositor/src/runtime.rs"))
+        self.assertIn("blur-parity", pr("crates/shell-gtk/src/blur_my_shell.rs"))
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
@@ -662,6 +664,16 @@ class Selection(unittest.TestCase):
                         'marlin-image', 'marlin-vm'])
         # Control: the session target beside it still rotates journey.
         self.assertNotIn('journey', pr("share/systemd/user/tuna-session.target", run=1))
+
+    def test_clouddrive_runs_the_lane_that_proves_its_contract(self):
+        # #1977: G-CLOUDDRIVE-* run in desktop-proofs; nothing installs the
+        # library, so no other lane sees it.
+        for path in ("crates/clouddrive/src/drive.rs",
+                     "crates/clouddrive/tests/contract.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn('desktop-proofs', pr(path, run=run))
+                    self.assertNotIn('gtk-shell', pr(path, run=run))
 
     def test_accounts_portal_runs_the_lane_that_activates_it(self):
         # #1548: arch-package installs the package and starts the portal

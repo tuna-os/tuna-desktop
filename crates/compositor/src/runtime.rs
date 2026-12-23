@@ -4489,13 +4489,15 @@ impl Runtime {
 
     /// Advance the scroll-mode strip view on its spring by the time
     /// since the last frame (niri's view-movement animation), slowed by
-    /// GNOME's slow-down factor.
+    /// GNOME's slow-down factor, and Mosaic's window springs with it.
     fn step_strip_view(&mut self) {
         let now = self.animation_clock.now();
         let dt = now.saturating_sub(self.strip_view_at).as_secs_f64();
         self.strip_view_at = now;
+        let animation_dt = dt / self.input_settings.motion.slowdown();
         self.manager
-            .step_strip_view_with_pointer_dt(dt / self.input_settings.motion.slowdown(), dt);
+            .step_strip_view_with_pointer_dt(animation_dt, dt);
+        self.manager.step_mosaic(animation_dt);
     }
 
     /// Start and advance GNOME's size-change transitions (#496) before
@@ -7270,6 +7272,7 @@ impl Runtime {
             || self.overview_motion.animating()
             || self.manager.workspace_slide().running()
             || self.manager.strip_animating()
+            || self.manager.mosaic_animating()
             || self.manager.size_changes().in_flight()
             || self.manager.osk_slide_running()
             || self.manager.window_lifecycle().running()
@@ -11002,13 +11005,14 @@ impl Scene {
                     crate::background_blur::EffectParams::default(),
                 ),
             };
+            let frame_scale = sx.max(sy);
             let behind = crate::background_blur::Behind {
                 index: under,
                 rects,
-                radius: (radius * sx.max(sy)) as f32,
+                radius: (radius * frame_scale) as f32,
                 alpha: element.alpha(),
                 brightness,
-                effects,
+                effects: effects.scaled(frame_scale as f32),
             };
             let Some(sample) = behind.sample() else {
                 continue;
@@ -11810,11 +11814,11 @@ fn scene_elements(
                 elements: &mut Vec<PreviewElement>,
                 surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
                 at: Point<i32, Logical>,
-                sx: f64,
+                scale: (f64, f64),
                 alpha: f32,
                 clip: Option<Rectangle<i32, smithay::utils::Physical>>| {
         let origin = view.physical(f64::from(at.x), f64::from(at.y));
-        let placement = crate::scaled_surface::Placement::about(origin, (sx, 1.0), view.scale);
+        let placement = crate::scaled_surface::Placement::about(origin, scale, view.scale);
         elements.extend(
             surface_tree_bottom_to_top(renderer, surface, origin, view.scale, alpha)
                 .into_iter()
@@ -12009,17 +12013,24 @@ fn scene_elements(
             }
             let origin = crate::popup::surface_origin(&surface, geometry.loc);
             let committed_width = window.geometry().size.w;
-            let sx = if manager.session_mode() == crate::windows::SessionMode::Scroll
+            let (at, scale) = if manager.session_mode() == crate::windows::SessionMode::Scroll
                 && committed_width > 0
             {
-                f64::from(geometry.size.w) / f64::from(committed_width)
+                let sx = f64::from(geometry.size.w) / f64::from(committed_width);
+                (origin, (sx, 1.0))
+            } else if let Some(scale) = crate::windows::committed_size(&surface)
+                .and_then(|committed| manager.mosaic_scale(id, committed))
+            {
+                // Springing to its place in the mosaic.
+                let at = crate::popup::scaled_surface_origin(&surface, geometry.loc, scale);
+                (at.to_i32_round(), scale)
             } else {
                 // An unmapped tree has no committed bounds to scale yet.
-                1.0
+                (origin, (1.0, 1.0))
             };
             // Below 1 only while a fade-only workspace switch crossfades.
             let alpha = manager.render_alpha(&window);
-            tree(renderer, &mut elements, &surface, origin, sx, alpha, clip);
+            tree(renderer, &mut elements, &surface, at, scale, alpha, clip);
             // Popups (#88) right above their window, or above the
             // miniatures while there is a stash (`stack_layers`).
             for popup in crate::popup::placed_popups(&surface, origin, true) {
@@ -12032,7 +12043,7 @@ fn scene_elements(
                     },
                     &popup.surface,
                     popup.origin,
-                    1.0,
+                    (1.0, 1.0),
                     alpha,
                     clip,
                 );
@@ -12070,7 +12081,15 @@ fn scene_elements(
         #[cfg(feature = "xwayland")]
         if layer == smithay::wayland::shell::wlr_layer::Layer::Overlay {
             for (surface, rect) in unmanaged.drain(..) {
-                tree(renderer, &mut elements, &surface, rect.loc, 1.0, 1.0, None);
+                tree(
+                    renderer,
+                    &mut elements,
+                    &surface,
+                    rect.loc,
+                    (1.0, 1.0),
+                    1.0,
+                    None,
+                );
             }
         }
         #[cfg(not(feature = "xwayland"))]
@@ -12085,7 +12104,7 @@ fn scene_elements(
             &mut elements,
             &surface,
             (x, y).into(),
-            1.0,
+            (1.0, 1.0),
             1.0,
             None,
         );
@@ -12095,7 +12114,7 @@ fn scene_elements(
                 &mut elements,
                 &popup.surface,
                 popup.origin,
-                1.0,
+                (1.0, 1.0),
                 1.0,
                 None,
             );
@@ -12111,7 +12130,15 @@ fn scene_elements(
     }
     #[cfg(feature = "xwayland")]
     for (surface, rect) in unmanaged {
-        tree(renderer, &mut elements, &surface, rect.loc, 1.0, 1.0, None);
+        tree(
+            renderer,
+            &mut elements,
+            &surface,
+            rect.loc,
+            (1.0, 1.0),
+            1.0,
+            None,
+        );
     }
     // `elements` accumulates bottom-to-top (windows, then
     // background-to-overlay layers); Smithay 0.7 draws the first
@@ -12709,15 +12736,7 @@ fn draw_slots(
                     .iter()
                     .flat_map(|rect| visible.iter().filter_map(|v| v.intersection(*rect)))
                     .collect();
-                crate::background_blur::draw_behind(
-                    frame,
-                    &under,
-                    blur.radius,
-                    blur.alpha,
-                    blur.brightness,
-                    &blur.effects,
-                    output,
-                )?;
+                crate::background_blur::draw_behind(frame, blur, &under, output)?;
             }
         }
         let visible = std::slice::from_ref(visible);

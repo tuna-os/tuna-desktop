@@ -478,6 +478,7 @@ jobs:
       - run: python3 scripts/tests/test_tuna_agent.py
       # `sh` scripts that only bash can parse stop a lane midway (dash is /bin/sh here).
       - run: python3 scripts/tests/test_sh_syntax.py
+      - run: python3 scripts/tests/test_proof_shard_helpers.py
       # gtk-shell lints each of these just before its proof, which merges do not wait for.
       - run: shellcheck -x scripts/tuna-lock-auth-proof scripts/tuna-magnifier-proof scripts/tuna-osk-proof scripts/tuna-greeter-proof
       # The locked wayland-protocols XML stager's integrity checks (#1744).
@@ -536,6 +537,7 @@ jobs:
       # package database (#1498); the pacman controls skip without root.
       - run: python3 scripts/tests/test_geoclue_agent_policy.py
       - run: python3 scripts/tests/test_vm_unlock_wake.py
+      - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_colour_registry_retry.py
@@ -1564,6 +1566,7 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_zero_lets_the_window_choose -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows scroll_view_offset_is_restored_per_workspace -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_insert_hint >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_touch_mod_drag >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_struts >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_never_focuses_in_click_mode -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_at_zero_focuses_only_whole_columns -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
@@ -1581,6 +1584,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-INSERT-HINT pass A strip move shows niri'\''s 300px insert hint, unless it is off' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-TOUCH-VIEW pass A horizontal touchscreen Mod+drag scrolls the strip view and a vertical one moves the window' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-ANIMATIONS pass Scroll-mode animation settings time workspace switches, view and window motion under Reduced Motion' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1637,6 +1641,34 @@ jobs:
         with:
           name: mosaic-outputs
           path: ${{ runner.temp }}/mosaic-outputs/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # The cloud drive contract (#1977, ADR 0017): org.tuna.CloudDrive1 on a
+      # private dbus-daemon, over a mock remote. No real engine exists yet.
+      - name: Verify the cloud drive D-Bus contract
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test contract -- --exact \
+            a_placeholder_is_online_only_over_the_bus \
+            pin_keeps_content_offline_and_free_up_space_drops_it_over_the_bus \
+            a_two_sided_change_keeps_both_files_and_signals_over_the_bus \
+            an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
+            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            cat "$RUNNER_TEMP/clouddrive/test.log"
+            printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-CONFLICT pass A two-sided change keeps both files and signals the conflict' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/test.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: clouddrive
+          path: ${{ runner.temp }}/clouddrive/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify scroll-mode client drag-and-drop
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
@@ -3214,8 +3246,9 @@ jobs:
           for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "$bin" --version; done
           test -f /usr/share/wayland-sessions/tuna.desktop
           # The first call starts the Accounts portal from its packaged
-          # activation file (#1548). The portal can outlive its private bus,
-          # so it must never hold a pipe this step reads (#2140): write to
+          # activation file (#1548). A process that activation leaves
+          # behind inherits these descriptors, and would hold a pipe or the
+          # step's output open until the job limit (#1881, #2140): write to
           # files, bound the call, and stop any portal left behind.
           portal_logs=$(mktemp -d)
           portal_status=0
@@ -4653,6 +4686,10 @@ jobs:
           path: ledger-in/mosaic-outputs
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: clouddrive
+          path: ledger-in/clouddrive
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: scroll-client-dnd
           path: ledger-in/scroll-client-dnd
       - uses: actions/download-artifact@v8.0.2
@@ -4743,6 +4780,7 @@ jobs:
             --assertions ledger-in/scroll-layout-settings/assertions.txt \
             --assertions ledger-in/corner-tiling/assertions.txt \
             --assertions ledger-in/mosaic-outputs/assertions.txt \
+            --assertions ledger-in/clouddrive/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \

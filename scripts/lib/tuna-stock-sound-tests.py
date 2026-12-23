@@ -57,6 +57,14 @@ class GraphTests(unittest.TestCase):
         self.assertAlmostEqual(sound.slider_percent([.027, .343]), 70)
         self.assertAlmostEqual(sound.slider_percent([.343, .027]), 70)
 
+    def test_same_balance_refuses_one_level_on_every_channel(self):
+        before = [.117649, .343]
+        self.assertTrue(sound.same_balance(before, [volume * .6 for volume in before]))
+        self.assertFalse(sound.same_balance(before, [.216, .216]))
+        self.assertFalse(sound.same_balance(before, before[::-1]))
+        self.assertFalse(sound.same_balance(before, [0, 0]))
+        self.assertFalse(sound.same_balance(before, [.216]))
+
     def test_same_volumes(self):
         self.assertTrue(sound.same_volumes([.1, .2], [.10001, .2]))
         self.assertFalse(sound.same_volumes([.1, .2], [.1, .21]))

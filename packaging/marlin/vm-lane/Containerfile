@@ -45,6 +45,9 @@
 #     accounts made with useradd at boot, plus a pre-seeded control;
 #   - gdb, so the lane's startup watchdog (tuna-vm-lifecycle shell-stack)
 #     can record every shell thread's stack when startup stalls;
+#   - usbguard, installed but never enabled: the image does not ship it, and
+#     only V-USB-PROTECTION (scripts/lib/vm_usb_protection.py) starts it, then
+#     stops it, to prove gsd's usb-protection plugin for users who install it;
 #   - the image's updaters masked: uupd's daily 04:00 timer ran a failing
 #     update in the guest and its critical banner broke the gates
 #     (marlin-vm run 46218930518). The lane tests Tuna Desktop, not the
@@ -130,7 +133,7 @@ COPY --chown=0:0 --chmod=0755 packaging/marlin/vm-lane/tuna-vm-admin-policy /tmp
 RUN mkdir -p /usr/share/tuna-vm \
     && pacman -Q tuna-desktop > /usr/share/tuna-vm/shipped-package.txt \
     && pacman -Q > /usr/share/tuna-vm/shipped-packages.txt \
-    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-cairo grim wtype wayland-utils gdb libnotify \
+    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-cairo grim wtype wayland-utils gdb libnotify usbguard \
     && /usr/libexec/tuna-image-kernels vm \
     && test "$(pacman -Q tuna-desktop)" = "$(cat /usr/share/tuna-vm/shipped-package.txt)" \
     && test "$(vercmp "$(pacman -Q orca | cut -d' ' -f2)" 51)" -ge 0 \

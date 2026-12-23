@@ -1713,19 +1713,21 @@ fn connect_volume_slider(ui: &Rc<AudioUi>, scale: &gtk::Scale, slider: VolumeSli
                 .level(slider)
                 .is_some_and(|(old, _)| (old - value).abs() > 0.01);
             let mute = if value <= 0.0 { "1" } else { "0" };
-            let level = match slider {
-                VolumeSlider::Output => logic::wpctl_volume_arg_with_limit(
-                    value,
-                    crate::media_keys::output_limit(ui.sound.as_ref()),
-                ),
-                VolumeSlider::Microphone => logic::wpctl_volume_arg(value),
+            let (output, limit) = match slider {
+                VolumeSlider::Output => (true, crate::media_keys::output_limit(ui.sound.as_ref())),
+                VolumeSlider::Microphone => (false, 100.0),
             };
+            // A balance set in Settings needs a write per channel.
+            let balanced = ui
+                .state
+                .borrow()
+                .balanced_volume_write(output, value.clamp(0.0, limit));
             let in_drag = ui.feedback(slider).borrow_mut().write_started();
             let ui = ui.clone();
             let landed = move |muted: Option<bool>| {
                 ui.slider_write_landed(slider, in_drag, changed, muted);
             };
-            crate::media_keys::wpctl(&["set-volume", node, &level], move |result| {
+            let written = move |result: Option<String>| {
                 if result.is_none() {
                     landed(None);
                     return;
@@ -1744,7 +1746,14 @@ fn connect_volume_slider(ui: &Rc<AudioUi>, scale: &gtk::Scale, slider: VolumeSli
                         );
                     });
                 });
-            });
+            };
+            if let Some(args) = balanced {
+                let args = args.each_ref().map(String::as_str);
+                crate::media_keys::audio_command("pw-cli", &args, written);
+            } else {
+                let level = logic::wpctl_volume_arg_with_limit(value, limit);
+                crate::media_keys::wpctl(&["set-volume", node, &level], written);
+            }
         });
     }
     // GNOME's slider emits drag-begin when the press is recognised, before
