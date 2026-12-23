@@ -1182,3 +1182,94 @@ fn strip_border_is_drawn_inside_the_focus_indicator() {
         }
     }
 }
+
+/// #2025: the open and close keys drive the drawn effects, in scroll mode
+/// only and from the next effect on; `off` runs none and copies nothing.
+#[cfg(feature = "drm")]
+#[test]
+fn strip_window_animation_settings_drive_open_and_close_in_scroll_mode_only() {
+    use crate::animation_settings::{AnimationKeys, AnimationSettings};
+    let Some(renderer) = headless_renderer() else {
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let mut s = Session::new();
+    s.comp.state.add_output("tuna-0", None, 1280, 800);
+    let mut t = Stash {
+        renderer,
+        s,
+        front: 0,
+        stashed: 0,
+        clients: Vec::new(),
+    };
+    let set = |t: &mut Stash, open: &str, close: &str| {
+        let (settings, invalid) = AnimationSettings::from_keys(&AnimationKeys {
+            window_open: open.into(),
+            window_close: close.into(),
+            ..Default::default()
+        });
+        assert!(invalid.is_empty(), "{invalid:?}");
+        t.s.manager.set_animation_settings(settings);
+    };
+    let close = |t: &mut Stash| {
+        let (_, surface, xdg, toplevel) = t.clients.pop().unwrap();
+        toplevel.destroy();
+        xdg.destroy();
+        surface.destroy();
+        t.s.roundtrip();
+    };
+    // Every running effect of `kind`, and how long it lasts.
+    let running = |t: &Stash, kind: &str| -> Vec<u64> {
+        let life = t.s.manager.window_lifecycle().to_json();
+        let effects = life[kind].as_array().unwrap();
+        effects
+            .iter()
+            .map(|run| run["duration_ms"].as_u64().unwrap())
+            .collect()
+    };
+    let slow = "easing duration-ms=400 curve=linear";
+
+    // GNOME mode ignores the keys.
+    set(&mut t, slow, "off");
+    t.open();
+    t.step(0);
+    assert_eq!(running(&t, "opening"), [150]);
+    t.step(1000);
+    close(&mut t);
+    t.step(1000);
+    assert_eq!(running(&t, "destroying"), [150]);
+    t.step(2000);
+
+    // Scroll mode follows them; a change waits for the next effect.
+    t.s.manager.set_scroll(&mut t.s.comp.state, true);
+    let id = t.open();
+    t.step(3000);
+    assert_eq!(running(&t, "opening"), [400]);
+    set(&mut t, "off", slow);
+    t.step(3200);
+    let frame = t.s.manager.window_lifecycle().opening_frame(id).unwrap();
+    assert!((frame.scale.0 - 0.505).abs() < 1e-9, "{frame:?}");
+    t.step(3400);
+    assert!(!t.s.manager.window_lifecycle().running());
+    close(&mut t);
+    t.step(4000);
+    assert_eq!(running(&t, "destroying"), [400]);
+    set(&mut t, "off", "off");
+    t.step(4399);
+    assert_eq!(running(&t, "destroying"), [400]);
+    t.step(4400);
+    assert!(!t.s.manager.window_lifecycle().running());
+
+    // `off` shows and removes the window at once, and a later setting
+    // does not replay the map.
+    let id = t.open();
+    t.step(5000);
+    let life = t.s.manager.window_lifecycle();
+    assert!(!life.running() && life.holds(id));
+    set(&mut t, slow, "off");
+    t.step(5100);
+    assert!(!t.s.manager.window_lifecycle().running());
+    close(&mut t);
+    t.step(6000);
+    assert_eq!(t.s.manager.window_lifecycle().ghosts().count(), 0);
+}

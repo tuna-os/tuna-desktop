@@ -171,6 +171,8 @@ CODE_OWNED = [
     ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
     ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
+    # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
+    ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/runtime.rs", ["desktop-proofs", "drm-smoke"]),
@@ -213,8 +215,10 @@ CODE_OWNED = [
     ("crates/compositor/src/mutter.rs", ["hotplug", "portal-security"]),
     ("scripts/lib/tuna-portal-capture-client.py", ["portal-security"]),
     ("scripts/lib/tuna-pipewire-dump.py", ["portal-security"]),
-    # V-STOCK-SOUND-MIXER (#1733): the shell slider following stock Settings.
+    # V-STOCK-SOUND-* (#1733, #2441): the shell slider and the alert players
+    # following stock Settings.
     ("crates/shell-gtk/src/audio_state.rs", ["portal-security"]),
+    ("crates/shell-gtk/src/sound_feedback.rs", ["portal-security"]),
     # V-STOCK-SOUND-ALERT (#2365): the bell asking for the alert chosen there.
     ("crates/compositor/src/bell.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-sound-proof.py", ["portal-security"]),
@@ -341,7 +345,11 @@ OWNED = [
     ("crates/extension/src/supervisor.rs", ["gtk-shell"]),
     ("crates/extension/tests/dbus_proxy.rs", ["gtk-shell"]),
     ("crates/extension/src/link.rs", ["gtk-shell"]),
-    ("crates/extension/src/scope.rs", ["gtk-shell"]),
+    # The scope's limits: drm-smoke, on a machine with a systemd user
+    # manager, has the kernel enforce them (D-EXTENSION-MEMORY).
+    ("crates/extension/src/scope.rs", ["drm-smoke", "gtk-shell"]),
+    ("crates/extension/tests/memory_limit.rs", ["drm-smoke"]),
+    ("scripts/tuna-extension-memory-proof", ["drm-smoke"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
     # workspace-swipe, swipe-motion, pointer-a11y and close-dialog scripts and

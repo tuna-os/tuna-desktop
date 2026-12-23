@@ -403,9 +403,12 @@ impl ProtocolVersion {
     /// `0.93` appends `CommandKind::PowerOffMonitors`: Tuna's optional
     /// `power-off-monitors` key (#2031), turning the displays off until the
     /// next input. Positional postcard peers must ship together.
+    /// `0.94` appends compositor-to-shell `StripView`: where scroll mode's
+    /// view is in the active workspace's strip, for the top bar's position
+    /// bar (#2010). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 93,
+        minor: 94,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -2273,6 +2276,41 @@ pub enum Message {
     /// `read-clipboard-history` access for `app_id`, or dismiss (`None`).
     /// Sent only to peers advertising minor >= 82 (#1651).
     ClipboardConsent { request: Option<(u64, String)> },
+    /// Since 0.94: where scroll mode's view is in the active workspace's
+    /// strip (#2010), `None` outside scroll mode, on an empty strip and
+    /// while the session is locked. It is where the view is going: a moving
+    /// view is one message, not one per frame. Sent on change and in each
+    /// handshake while set, only to peers advertising minor >= 94.
+    StripView { view: Option<StripView> },
+}
+
+/// [`StripView`] positions are fractions of the strip times this.
+pub const STRIP_VIEW_SCALE: u32 = 1000;
+
+/// Where scroll mode's view is in a workspace's strip of columns
+/// ([`Message::StripView`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripView {
+    /// How many columns the strip has; at least one.
+    pub columns: u32,
+    /// The focused column's index, from the left; `None` when the focus is
+    /// on no column.
+    pub focused: Option<u32>,
+    /// The view's left edge, in [`STRIP_VIEW_SCALE`] parts of the strip.
+    pub start: u32,
+    /// The view's right edge, past `start`; [`STRIP_VIEW_SCALE`] at the
+    /// strip's end, and when the whole strip is in view.
+    pub end: u32,
+}
+
+impl StripView {
+    /// Whether the view names a column and a range the strip has.
+    pub fn is_valid(&self) -> bool {
+        self.columns > 0
+            && self.focused.is_none_or(|focused| focused < self.columns)
+            && self.start < self.end
+            && self.end <= STRIP_VIEW_SCALE
+    }
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -3818,6 +3856,13 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             request: Some((_, app_id)),
         } => check_title(app_id)?,
         Message::ClipboardConsent { request: None } => {}
+        Message::StripView { view } => {
+            if view.is_some_and(|view| !view.is_valid()) {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -4120,11 +4165,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_93() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 93));
-        // A 0.92 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 92).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 94).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_94() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 94));
+        // A 0.93 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 93).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 95).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -7010,5 +7055,58 @@ mod mosaic_float_wire_tests {
             },
         };
         assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+    }
+}
+
+#[cfg(test)]
+mod strip_view_wire_tests {
+    use super::*;
+
+    const VIEW: StripView = StripView {
+        columns: 3,
+        focused: Some(2),
+        start: 334,
+        end: STRIP_VIEW_SCALE,
+    };
+
+    #[test]
+    fn strip_view_follows_clipboard_consent_and_round_trips() {
+        let previous = encode_frame(&Message::ClipboardConsent { request: None })[4];
+        for (view, body) in [
+            (Some(VIEW), &[1, 3, 1, 2, 0xce, 0x02, 0xe8, 0x07][..]),
+            (None, &[0]),
+        ] {
+            let message = Message::StripView { view };
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], previous + 1);
+            assert_eq!(&frame[5..], body);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn strip_view_outside_its_strip_is_rejected() {
+        for view in [
+            StripView {
+                columns: 0,
+                focused: None,
+                ..VIEW
+            },
+            StripView {
+                focused: Some(3),
+                ..VIEW
+            },
+            StripView {
+                start: STRIP_VIEW_SCALE,
+                ..VIEW
+            },
+            StripView {
+                end: STRIP_VIEW_SCALE + 1,
+                ..VIEW
+            },
+        ] {
+            let frame = encode_frame(&Message::StripView { view: Some(view) });
+            assert!(decode_frame(&frame).is_err(), "{view:?}");
+        }
     }
 }

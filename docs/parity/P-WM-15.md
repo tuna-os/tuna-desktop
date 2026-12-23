@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** niri's negative struts are not accepted; window open and close animations and PaperWM's `drift-speed` in #2025. PaperWM's edge-snap focus mode is missing (#2009).
+**Owner:** niri's negative struts are not accepted; PaperWM's `drift-speed` and niri's `cubic-bezier` curves remain in #2025. PaperWM's edge-snap focus mode is missing (#2009).
 
 **Tests:**
 
@@ -87,6 +87,17 @@
 - cargo:a_new_size_or_position_does_not_restart_the_other_axes
 - cargo:animation_settings_override_each_action_and_the_shared_time
 - proof:G-SCROLL-ANIMATIONS
+- cargo:strip_window_animation_keys_default_to_gnomes_effect_and_parse_like_the_others
+- cargo:strip_window_animation_settings_drive_open_and_close_in_scroll_mode_only
+- cargo:strip_window_animation_default_is_gnomes_effect
+- cargo:strip_window_animation_easing_replaces_only_the_timing
+- cargo:strip_window_animation_spring_ends_when_it_settles
+- cargo:strip_window_animation_overshoot_keeps_opacity_and_scale_in_range
+- cargo:strip_window_animation_off_is_instant
+- cargo:strip_window_animation_reduced_motion_only_fades
+- cargo:strip_window_animation_slowdown_stretches_easings_and_springs
+- cargo:strip_window_animation_running_effects_keep_their_own_timing
+- proof:G-SCROLL-WINDOW-ANIMATIONS
 
 **Evidence:**
 
@@ -97,5 +108,5 @@ With sloppy or mouse focus, hovering focuses a window only if showing its column
 Super+Shift+C cycles the centering mode, applies it at once and writes it back, and a top-panel icon shows it in scroll mode (also asserted by scripts/tuna-scroll-proof).
 The nested proof verifies a live layout change;
 the struts and the scroll limit are proven by compositor tests.
-`animation-time` and an off, easing or spring setting each for workspace switches, view movement, window movement and window resize are read live and proven by compositor tests;
-Reduced Motion wins over them.
+`animation-time` and an off, easing or spring setting each for workspace switches, view movement, window movement, window resize, window open and window close are read live and proven by compositor tests;
+open and close keep GNOME's effects by default, and Reduced Motion wins over them all.

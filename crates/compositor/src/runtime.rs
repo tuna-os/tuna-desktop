@@ -3834,6 +3834,8 @@ impl Runtime {
                 crate::windows::SessionMode::Gnome => "gnome",
             },
             "strip_offset": self.manager.strip_offset(),
+            // What the top bar's position bar is told (#2010).
+            "strip_view_position": self.manager.strip_view_position(&self.state),
             // Tabbed columns (`Super+W`): whether the focused column shows
             // tabs, and the windows hidden behind its active tab.
             "focused_column_tabbed": self.manager.focused_column_tabbed(),
@@ -7168,6 +7170,17 @@ impl Runtime {
         self.control.set_window_near_panel(near);
     }
 
+    /// Where scroll mode's view is in the strip (`StripView`), for the top
+    /// bar's position bar. The lock screen learns nothing about windows.
+    fn publish_strip_view(&mut self) {
+        let view = if self.is_locked() {
+            None
+        } else {
+            self.manager.strip_view_position(&self.state)
+        };
+        self.control.set_strip_view(view);
+    }
+
     /// Which windows reach each GTK dash surface (`DockOverlap`), for
     /// Dash to Dock's intellihide; and when what layer surfaces reserve
     /// on the primary output changed (a fixed dock), maximized and tiled
@@ -8422,6 +8435,7 @@ impl Runtime {
         self.follow_overview_close_requests();
         self.publish_overview_previews();
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
+        self.publish_strip_view();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_dock_overlap();
