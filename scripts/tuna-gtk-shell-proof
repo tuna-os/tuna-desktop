@@ -5243,10 +5243,8 @@ accent_wait() { # label condition
     accent_end=$(($(date +%s) + 10))
     while :; do
         scrot -o "$accent_shot" >/dev/null
-        # shellcheck disable=SC2086 # "x y"
-        accent_preview=$(px "$accent_shot" $accent_at)
-        # shellcheck disable=SC2086 # "x y"
-        accent_desktop=$(px "$accent_shot" $accent_clear_at)
+        accent_preview=$(px "$accent_shot" "$accent_x" "$accent_y")
+        accent_desktop=$(px "$accent_shot" "$accent_clear_x" "$accent_clear_y")
         accent_seen="preview $accent_preview (blue frame $accent_blue), desktop $accent_desktop (blue frame $accent_clear)"
         if echo "$accent_preview $accent_blue" | awk '
             function near(a, b) { return a - b <= 6 && b - a <= 6 }
@@ -5278,10 +5276,10 @@ accent_color_gate() {
             select(all($rects[]; $x < .[0] - 40 or $x > .[0] + .[2] + 40 or $y < .[1] - 40 or $y > .[1] + .[3] + 40)) |
             "\($x) \($y)")' "$CSTATE")" ||
         accent_fail "the windows leave no desktop point clear in the right half"
-    # shellcheck disable=SC2086 # "x y"
-    accent_blue=$(px "$ARTIFACTS/08-tile-preview.png" $accent_at)
-    # shellcheck disable=SC2086 # "x y"
-    accent_clear=$(px "$ARTIFACTS/08-tile-preview.png" $accent_clear_at)
+    accent_x="${accent_at% *}" accent_y="${accent_at#* }"
+    accent_clear_x="${accent_clear_at% *}" accent_clear_y="${accent_clear_at#* }"
+    accent_blue=$(px "$ARTIFACTS/08-tile-preview.png" "$accent_x" "$accent_y")
+    accent_clear=$(px "$ARTIFACTS/08-tile-preview.png" "$accent_clear_x" "$accent_clear_y")
     # Half of red #e62d42 less half of blue #3584e4 is +88 red, -81 blue.
     tuna_gsettings_set org.gnome.desktop.interface accent-color red
     accent_wait red 'r - br >= 60 && bb - b >= 60' ||
