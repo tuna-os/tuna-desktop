@@ -26,22 +26,10 @@ try:
 except ImportError:
     HAVE_PIL = False
 
-LEDGER = """# Parity ledger
-
-| ID | GNOME 51 behavior | Tuna Desktop status | Tests | Evidence / notes | Deviation and owner |
-|---|---|---|---|---|---|
-| P-OV-01 | Super opens the overview | pass | proof:G-OV-OPEN | x | — |
-| P-OV-02 | Workspace strip | partial | proof:G-WS | x | — |
-| P-WM-06 | Popovers | pass (nested) | proof:G-APP-POPOVER | x | — |
-| P-ZZ-01 | Something new | untested | | x | — |
-| not a row | x | pass | | | |
-
-## Tests column
-
-| Kind | Meaning |
-|---|---|
-| P-OV-09 | in another table, ignored |
-"""
+LEDGER = [{"id": ident, "behavior": behavior, "status": status} for ident, behavior, status in (
+    ("P-OV-01", "Super opens the overview", "pass"), ("P-OV-02", "Workspace strip", "partial"),
+    ("P-WM-06", "Popovers", "pass (nested)"), ("P-ZZ-01", "Something new", "untested"),
+    ("P-EX-AGENT", "A Tuna extra, not a GNOME 51 behavior", "pass"))]
 
 PARITY = """# Pixel parity
 
@@ -359,14 +347,13 @@ class Parsing(unittest.TestCase):
     def test_ledger_rows_and_counts(self):
         rows = S.ledger_rows(LEDGER)
         self.assertEqual([r["id"] for r in rows], ["P-OV-01", "P-OV-02", "P-WM-06", "P-ZZ-01"])
-        self.assertEqual(rows[0]["line"], 5)
         areas, totals = S.ledger_summary(rows)
         self.assertEqual([a for a, _ in areas], ["OV", "WM", "ZZ"])
         self.assertEqual(dict(areas)["OV"], {"pass": 1, "partial": 1})
         self.assertEqual(totals, {"pass": 1, "partial": 1, "pass (nested)": 1, "untested": 1})
 
     def test_missing_ledger_is_empty(self):
-        self.assertEqual(S.ledger_rows(""), [])
+        self.assertEqual(S.ledger_rows([]), [])
         self.assertEqual(S.ledger_summary([]), ([], {}))
 
     def test_parity_measurements_come_from_their_section_only(self):
@@ -478,6 +465,7 @@ class Build(unittest.TestCase):
             self.assertTrue((out / "style.css").is_file() and (out / "site.js").is_file())
             # The committed ledger still renders.
             self.assertGreater(len(ctx["ledger_rows"]), 0)
+            self.assertIn('/docs/parity/P-OV-01.md"><code>P-OV-01</code>', page)
 
     def test_perf_and_motion_render_with_one_sided_metric(self):
         with tempfile.TemporaryDirectory() as tmp:
