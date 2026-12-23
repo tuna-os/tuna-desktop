@@ -2833,7 +2833,7 @@ jobs:
           PY
       # Each proof's marker line is its assertions.txt ("<ID> pass <desc>"):
       # the parity ledger reads lock-idle-frames' (#1122).
-      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210) and the shortcuts card's fit (#2245)
+      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210), the close dialog's scale-in (#2498) and the shortcuts card's fit (#2245)
         run: |
           /usr/bin/python3 - <<'PY'
           import hashlib, json, os, pathlib, signal, subprocess
@@ -2847,6 +2847,7 @@ jobs:
           proofs = [
               ('osd-fade', 'TUNA_REQUIRE_OSD_FADE=1', 'osd::gtk_fade_tests::actual_gtk_show_during_fade_out_lets_the_fade_complete', 'OSD-FADE-OUT pass ', 'actual GTK widgets, frame clock and GLib timers under private X11; Wayland layer-shell and the compositor-drawn close are proven by G-TRANSIENT-CLOSE-CLOCK'),
               ('menu-motion', 'TUNA_REQUIRE_MENU_MOTION=1', 'transient::gtk_menu_tests::actual_gtk_menus_close_at_once_and_switch_fade_only', 'MENU-MOTION pass ', 'actual GTK widgets, frame clock and GLib timers under private X11; Wayland layer-shell and the compositor-drawn close are proven by G-TRANSIENT-CLOSE-CLOCK'),
+              ('close-dialog-scale-in', 'TUNA_REQUIRE_CLOSE_DIALOG_GTK=1', 'close_dialog::tests::actual_gtk_card_scales_in_unless_animations_are_off', 'CLOSE-DIALOG-SCALE-IN pass ', 'actual GTK card, style sheet and frame clock under private X11 (#2498); the dialog of the running shell is proven by G-CLOSE-DIALOG'),
               ('popup-submenu', 'TUNA_REQUIRE_MENU_MOTION=1', 'transient::gtk_menu_tests::actual_gtk_popup_submenus_ease_open_and_closed', 'POPUP-SUBMENU pass ', 'actual GTK widgets, frame clock and GLib timers under private X11 (PopupSubMenu height and arrow, #501); the NetworkManager and IBus menus holding them are not driven by a proof'),
               ('lock-curtain', 'TUNA_REQUIRE_LOCK_CURTAIN=1', 'lock_curtain::gtk_curtain_tests::actual_gtk_curtain_pages_follow_progress_and_policy', 'LOCK-CURTAIN pass ', 'actual GTK widget allocation, focus and frame clock under private X11; the session-lock surface, real input and frozen-clock frames are proven by G-LOCK-CURTAIN-CLOCK, G-LOCK-CURTAIN-POLICY and G-LOCK-CURTAIN-DRAG'),
               ('grid-zoom', 'TUNA_REQUIRE_GRID_ZOOM=1', 'grid_animation::gtk_zoom_tests::actual_gtk_zoom_applies_all_properties_including_terminal_frame', 'GRID-ZOOM pass ', 'actual GTK Zoom setters apply translation, scale and opacity together, including a delayed terminal frame and drag scale/fade restoration; native folder drag is G-FOLDER-DND'),
@@ -4986,6 +4987,7 @@ jobs:
             --assertions ledger-in/gtk-shell/dictation/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-idle-frames/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-power-card/assertions.txt \
+            --assertions ledger-in/gtk-shell/close-dialog-scale-in/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
             --assertions ledger-in/journey/greeter/assertions.txt \

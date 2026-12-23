@@ -1216,3 +1216,104 @@ fn strip_window_animation_settings_drive_open_and_close_in_scroll_mode_only() {
     t.step(6000);
     assert_eq!(t.s.manager.window_lifecycle().ghosts().count(), 0);
 }
+
+/// closeDialog.js parents the dialog to the window actor (P-WM-11): it is
+/// drawn right above its window, under a window raised over that one, and
+/// goes with the window.
+#[cfg(feature = "drm")]
+#[test]
+fn a_close_dialog_is_drawn_right_above_its_window() {
+    let Some(mut renderer) = headless_renderer() else {
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let mut s = Session::new();
+    s.comp.state.add_output("tuna-0", None, 1280, 800);
+    let base = s.app.globals.xdg_base.clone().unwrap();
+    let mut windows = Vec::new();
+    for count in 1..=2 {
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let toplevel = xdg.get_toplevel(&s.app.qh, ());
+        surface.commit();
+        s.pump(|s| s.app.globals.configures >= count);
+        s.app.fill(&surface, 300, 200, [200, 160, 120, 255]);
+        s.roundtrip();
+        let server = s.app.server_surface(&s.comp, &surface);
+        let id = s
+            .manager
+            .window_ids()
+            .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
+            .unwrap();
+        windows.push((id, s.app.id(&s.comp, &surface), surface, xdg, toplevel));
+    }
+    let (hung, other) = (windows[0].0, windows[1].0);
+    let (hung_id, other_id) = (windows[0].1.clone(), windows[1].1.clone());
+
+    let surface = s.shell.surface();
+    let layer = s
+        .shell
+        .globals
+        .layer_shell
+        .as_ref()
+        .unwrap()
+        .get_layer_surface(
+            &surface,
+            None,
+            Layer::Top,
+            tuna_shell_control::close_dialog_namespace(hung),
+            &s.shell.qh,
+            (),
+        );
+    layer.set_size(300, 200);
+    surface.commit();
+    s.pump(|s| s.shell.globals.layer_configured);
+    s.shell.fill(&surface, 300, 200, [0, 0, 0, 77]);
+    s.roundtrip();
+    let dialog = s.shell.id(&s.comp, &surface);
+
+    // The scene topmost first, each element with its owner.
+    let mut drawn = |s: &Session| -> Vec<(Id, Option<u64>)> {
+        let mut mipmaps = crate::scaled_surface::Mipmaps::default();
+        let scene = scene_elements(
+            &mut renderer,
+            &s.manager,
+            &mut mipmaps,
+            &Default::default(),
+            &s.comp.state,
+            View {
+                offset: (0, 0),
+                scale: 1.0,
+            },
+            true,
+            None,
+            None,
+            None,
+            Ghosts::Omitted,
+        );
+        ids(&scene.elements)
+            .into_iter()
+            .zip(scene.owners.iter().copied())
+            .collect()
+    };
+    // Their map effects do not matter: only the order does.
+    let below = [
+        (other_id.clone(), Some(other)),
+        (dialog.clone(), Some(hung)),
+        (hung_id.clone(), Some(hung)),
+    ];
+    assert!(s.manager.focus(&mut s.comp.state, Some(other)));
+    assert_eq!(drawn(&s), below);
+    assert!(s.manager.focus(&mut s.comp.state, Some(hung)));
+    assert_eq!(
+        drawn(&s),
+        [
+            (dialog, Some(hung)),
+            (hung_id, Some(hung)),
+            (other_id.clone(), Some(other))
+        ]
+    );
+    assert!(s.manager.minimize(&mut s.comp.state, hung));
+    s.manager.reconcile(&mut s.comp.state);
+    assert_eq!(drawn(&s), [(other_id, Some(other))]);
+}

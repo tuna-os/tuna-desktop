@@ -20,14 +20,18 @@
 //! the window, follows it and hides with it. The shell's GTK dialog is a
 //! layer surface, so the compositor sends the window's frame (output
 //! local) whenever it changes and hides the dialog while the window is
-//! not on screen (minimized, another workspace, the overview).
+//! not on screen (minimized, another workspace, the overview). The surface
+//! names its window, so the compositor draws it right above that window
+//! (`scene_elements`), gives it the input there, and gives it the keyboard
+//! while its window has focus (`meta_window_focus` and
+//! `meta_window_show_close_dialog` → closeDialog.js `vfunc_focus`).
 
 use std::collections::HashMap;
 use std::time::Instant;
 
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource as _};
-use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use smithay::wayland::shell::PingError;
 use tuna_shell_control::{CloseDialogResponse, Message, MAX_CLOSE_DIALOG_SIDE};
@@ -338,6 +342,82 @@ impl WindowManager {
                 (side(frame.size.w), side(frame.size.h)).into(),
             ),
         })
+    }
+
+    /// `id`'s close dialog where it shows, over its window: none in the
+    /// overview or over a miniature in Mosaic's stash.
+    pub(crate) fn close_dialog_over(
+        &self,
+        state: &State,
+        id: u64,
+    ) -> Option<(WlSurface, Rectangle<i32, Logical>)> {
+        if self.overview_open || self.mosaic_stash(id).is_some() {
+            return None;
+        }
+        crate::layer::close_dialog_layer(state, id)
+    }
+
+    /// The close dialog of `id`, the window at `pos`, where it takes the
+    /// input there, with its origin.
+    pub(super) fn close_dialog_hit(
+        &self,
+        state: &State,
+        id: u64,
+        pos: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let (surface, rect) = self.close_dialog_over(state, id)?;
+        rect.to_f64()
+            .contains(pos)
+            .then(|| (surface, rect.loc.to_f64()))
+    }
+
+    /// Whether `id`'s attached modal dialog keeps a press at `pos` from
+    /// it. The close dialog is the shell's, not the blocked window's.
+    pub(super) fn modal_blocks(&self, state: &State, id: u64, pos: Point<f64, Logical>) -> bool {
+        self.modal_target(id) != id && self.close_dialog_hit(state, id, pos).is_none()
+    }
+
+    /// The surface that has the keyboard while `id` has focus: its close
+    /// dialog, else its own.
+    pub(super) fn keyboard_surface(&self, state: &State, id: u64) -> Option<WlSurface> {
+        self.close_dialog_over(state, id)
+            .map(|(dialog, _)| dialog)
+            .or_else(|| self.surface_of(id))
+    }
+
+    /// Give the focused window's close dialog the keyboard as it shows,
+    /// and the window as it hides. Whoever else holds the keyboard (the
+    /// lock, the overview, a menu, a dialog of the shell) keeps it.
+    pub(super) fn reconcile_close_dialog_focus(&mut self, state: &mut State) {
+        if self.session_locked
+            || self.overview_open
+            || self.overview_held.is_some()
+            || self.exclusive_held.is_some()
+            || state.popup_grab_active()
+        {
+            return;
+        }
+        let focused = self.model.focused();
+        let dialog = focused
+            .and_then(|id| self.close_dialog_over(state, id))
+            .map(|(surface, _)| surface);
+        if dialog == self.close_dialog_held {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.close_dialog_held, dialog);
+        let Some(keyboard) = self.keyboard.clone() else {
+            return;
+        };
+        let holder = keyboard.current_focus();
+        let window = focused.and_then(|id| self.surface_of(id));
+        if holder.is_some() && holder != previous && holder != window {
+            return;
+        }
+        let target = self.close_dialog_held.clone().or(window);
+        if holder != target {
+            keyboard.set_focus(state, target.clone(), SERIAL_COUNTER.next_serial());
+            state.sync_selection_focus(target.as_ref());
+        }
     }
 
     /// Bring the shell's dialogs in line with the shown ones: show new

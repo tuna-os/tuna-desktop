@@ -382,8 +382,11 @@
 #                  responding" dialog, which goes once it answers again
 #   G-CLOSE-DIALOG a Wayland window that answers its pings gets no close
 #                  dialog; held with SIGSTOP it gets GNOME's "not responding"
-#                  dialog. Wait hides it and leaves the app running, it comes
-#                  back while the app stays hung, and Force Quit kills the app
+#                  dialog. Wait (a click, or Escape with no click first)
+#                  hides it and leaves the app running, it comes back while
+#                  the app stays hung, and Force Quit (a click, or Enter with
+#                  no click first) kills the app. A window over the hung one
+#                  covers the dialog and gets the clicks there
 #   G-SUBSURFACE-STACKING a subsurface placed above its window shows over
 #                  it and one placed below shows under it, on the desktop,
 #                  in the overview's preview and in the window's screenshot
@@ -1349,6 +1352,7 @@ SCREENSAVER_PID=""
 ICON_PID=""
 HINTS_PID=""
 HUNG_PID=""
+COVER_PID=""
 PERMISSIONS_PID=""
 DATEMENU_STUB_PID=""
 INHIBITOR_PID=""
@@ -1374,6 +1378,7 @@ cleanup() {
     if [ -n "$HINTS_PID" ]; then kill "$HINTS_PID" 2>/dev/null || true; fi
     # Held with SIGSTOP, which leaves TERM pending.
     if [ -n "$HUNG_PID" ]; then kill -KILL "$HUNG_PID" 2>/dev/null || true; fi
+    if [ -n "$COVER_PID" ]; then kill "$COVER_PID" 2>/dev/null || true; fi
     if [ -n "$INHIBITOR_PID" ]; then kill "$INHIBITOR_PID" 2>/dev/null || true; fi
     if [ -n "$PERMISSIONS_PID" ]; then kill "$PERMISSIONS_PID" 2>/dev/null || true; fi
     if [ -n "$DATEMENU_STUB_PID" ]; then kill "$DATEMENU_STUB_PID" 2>/dev/null || true; fi
@@ -2984,15 +2989,18 @@ x11_ping_gate() {
 # the window. Wait (meta_window_ensure_close_dialog_timeout) hides the
 # dialog, which comes back check-alive-timeout later while the app is
 # still hung; Force Quit (meta_window_kill) sends its process SIGKILL.
+# The dialog is part of its window (#2498): it has the keyboard while the
+# window has focus, so Escape is Wait and Enter Force Quit with no click,
+# and a window over the hung one covers it and gets the clicks there.
 close_dialog_shown() {
     cstate 'any(.layers[]; .namespace == "tuna-close-dialog")' "$1" 20
 }
 close_dialog_hidden() {
     cstate 'all(.layers[]; .namespace != "tuna-close-dialog")' "$1" "${2:-20}"
 }
-# close_dialog_click BUTTON STEP: click BUTTON of the shown dialog, whose
-# tree is kept as a11y-close-dialog-STEP.json.
-close_dialog_click() {
+# close_dialog_button BUTTON STEP: close_xy is BUTTON of the shown dialog,
+# whose tree is kept as a11y-close-dialog-STEP.json.
+close_dialog_button() {
     # Let the new layer surface take its allocation.
     sleep 1
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-close-dialog-$2.json" 20 || return 1
@@ -3013,9 +3021,13 @@ close_dialog_click() {
         | box("Not Responding") as $frame
         | "\($ox + ($frame[2] - $card[2]) / 2 + $pad + $button[0] - $left + $button[2] / 2 | floor) \($oy + ($frame[3] + $card[3]) / 2 - $pad - $button[3] / 2 | floor)"
         ' "$ARTIFACTS/a11y-close-dialog-$2.json")" || return 1
+}
+close_dialog_click() {
+    close_dialog_button "$1" "$2" || return 1
     xdotool mousemove --window "$WID" "${close_xy% *}" "${close_xy#* }" click 1
 }
-close_dialog_gate() {
+# Open the Wayland probe; ping_id is its window.
+close_dialog_probe() {
     ping_before="$(jq -c '[.windows[] | .id]' "$CSTATE")"
     WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Hung "#1a5fb4" \
         >"$ARTIFACTS/window-Hung.log" 2>&1 &
@@ -3025,6 +3037,84 @@ close_dialog_gate() {
     ping_id="$(jq -r .focused "$CSTATE")"
     jq -e ".windows[] | select(.id == $ping_id) | .x11_window_id == null" "$CSTATE" >/dev/null ||
         fail G-CLOSE-DIALOG "the probe is an X11 window, not a Wayland one"
+}
+# Hang the probe and wait for its dialog.
+close_dialog_hang() {
+    kill -STOP "$HUNG_PID"
+    ping_move 5
+    sleep 1
+    ping_move 9
+    close_dialog_shown "close dialog for the hung Wayland window" ||
+        fail G-CLOSE-DIALOG "no close dialog for a Wayland window that stopped answering xdg_wm_base.ping"
+}
+# close_dialog_waited HOW: Wait, answered by HOW, hid the dialog and left
+# the app stopped (T) and mapped; the dialog then comes back.
+close_dialog_waited() {
+    close_dialog_hidden "$1 hid the dialog" 4 ||
+        fail G-CLOSE-DIALOG "$1 left the close dialog up"
+    if ! grep -q '^State:[[:space:]]*T' "/proc/$HUNG_PID/status" ||
+        ! jq -e "any(.windows[]; .id == $ping_id)" "$CSTATE" >/dev/null; then
+        fail G-CLOSE-DIALOG "$1 did not leave the hung app running"
+    fi
+    close_dialog_shown "the dialog came back after $1" ||
+        fail G-CLOSE-DIALOG "the dialog did not come back for an app still hung after $1"
+}
+# close_dialog_killed HOW: Force Quit, answered by HOW, killed the app.
+close_dialog_killed() {
+    cstate "all(.windows[]; .id != $ping_id)" "$1 closed the hung window" ||
+        fail G-CLOSE-DIALOG "the hung window stayed after $1"
+    close_dialog_hidden "the dialog went with its window" ||
+        fail G-CLOSE-DIALOG "the close dialog stayed after $1"
+    # A stopped process would never be reaped: require its end first.
+    if grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$HUNG_PID/status" 2>/dev/null; then
+        fail G-CLOSE-DIALOG "$1 left the hung app's process running"
+    fi
+    hung_status=0
+    wait "$HUNG_PID" || hung_status=$?
+    HUNG_PID=""
+    [ "$hung_status" = 137 ] ||
+        fail G-CLOSE-DIALOG "the hung app ended with status $hung_status after $1, not Force Quit's SIGKILL"
+}
+# A window over the hung one covers the shown dialog and gets the click on
+# its Wait button.
+close_dialog_covered() {
+    close_dialog_button Wait covered ||
+        fail G-CLOSE-DIALOG "the dialog to be covered does not offer Force Quit and Wait"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Cover "#2a9d3a" \
+        >"$ARTIFACTS/window-Cover.log" 2>&1 &
+    COVER_PID=$!
+    cstate '.focused_app_id == "tuna-test-cover"' "covering window focused" ||
+        fail G-CLOSE-DIALOG "the covering window never took focus"
+    cover_id="$(jq -r .focused "$CSTATE")"
+    xdotool key super+Up
+    # It holds the hung window's rectangle, below its own header bar.
+    cstate "(.windows[] | select(.id == $ping_id) | .rect) as \$h | (.windows[] | select(.id == $cover_id) | .rect) as \$c
+        | \$c[0] <= \$h[0] and \$c[1] <= \$h[1] and \$c[0] + \$c[2] >= \$h[0] + \$h[2] and \$c[1] + \$c[3] >= \$h[1] + \$h[3]" "hung window covered" ||
+        fail G-CLOSE-DIALOG "the maximized window does not cover the hung one"
+    sleep 1
+    close_dialog_shown "the covered dialog is still up" ||
+        fail G-CLOSE-DIALOG "the dialog went when its window was covered"
+    scrot -o "$ARTIFACTS/close-dialog-covered.png" >/dev/null
+    # Left of the dialog's card, in its shade: the cover's plain body.
+    cover_xy="$(jq -r ".windows[] | select(.id == $ping_id) | .rect | \"\(.[0] + 12) \(.[1] + .[3] * 3 / 4 | floor)\"" "$CSTATE")"
+    cover_rgb="$(px "$ARTIFACTS/close-dialog-covered.png" "${cover_xy% *}" "${cover_xy#* }")"
+    printf '%s\n' "$cover_rgb" | awk '
+        function off(a, b) { return a > b ? a - b : b - a }
+        { ok = NF == 3 && off($1, 42) <= 8 && off($2, 157) <= 8 && off($3, 58) <= 8 }
+        END { exit !ok }' ||
+        fail G-CLOSE-DIALOG "the close dialog shows over the window above its own (pixel $cover_rgb at $cover_xy)"
+    xdotool mousemove --window "$WID" "${close_xy% *}" "${close_xy#* }" click 1
+    sleep 1
+    jq -e "any(.layers[]; .namespace == \"tuna-close-dialog\") and .focused == $cover_id" "$CSTATE" >/dev/null ||
+        fail G-CLOSE-DIALOG "a click on the window above reached the close dialog beneath it"
+    kill "$COVER_PID" 2>/dev/null || true
+    wait "$COVER_PID" 2>/dev/null || true
+    COVER_PID=""
+    cstate ".focused == $ping_id" "the hung window has focus again" ||
+        fail G-CLOSE-DIALOG "the hung window did not get focus back"
+}
+close_dialog_gate() {
+    close_dialog_probe
     # Responsive: motion over it for longer than the timeout.
     for step in 0 1 2 3 4 5 6 7; do
         ping_move "$((step * 3))"
@@ -3032,39 +3122,24 @@ close_dialog_gate() {
     done
     close_dialog_hidden "no dialog for a responsive window" 0 ||
         fail G-CLOSE-DIALOG "a close dialog showed for a Wayland window that answers its pings"
-    kill -STOP "$HUNG_PID"
-    ping_move 5
+    close_dialog_hang
+    # The focused window's dialog has the keyboard: nothing clicked it.
     sleep 1
-    ping_move 9
-    close_dialog_shown "close dialog for the hung Wayland window" ||
-        fail G-CLOSE-DIALOG "no close dialog for a Wayland window that stopped answering xdg_wm_base.ping"
+    xdotool key Escape
+    close_dialog_waited Escape
     close_dialog_click Wait wait ||
         fail G-CLOSE-DIALOG "the dialog does not offer Force Quit and Wait for the hung app"
-    close_dialog_hidden "Wait hid the dialog" 4 ||
-        fail G-CLOSE-DIALOG "Wait left the close dialog up"
-    # Still stopped (T), not killed, and still mapped.
-    if ! grep -q '^State:[[:space:]]*T' "/proc/$HUNG_PID/status" ||
-        ! jq -e "any(.windows[]; .id == $ping_id)" "$CSTATE" >/dev/null; then
-        fail G-CLOSE-DIALOG "Wait did not leave the hung app running"
-    fi
-    close_dialog_shown "the dialog came back after Wait" ||
-        fail G-CLOSE-DIALOG "the dialog did not come back for an app still hung after Wait"
+    close_dialog_waited "a click on Wait"
+    close_dialog_covered
     close_dialog_click "Force Quit" force-quit ||
         fail G-CLOSE-DIALOG "the dialog shown again does not offer Force Quit and Wait"
-    cstate "all(.windows[]; .id != $ping_id)" "Force Quit closed the hung window" ||
-        fail G-CLOSE-DIALOG "the hung window stayed after Force Quit"
-    close_dialog_hidden "the dialog went with its window" ||
-        fail G-CLOSE-DIALOG "the close dialog stayed after Force Quit"
-    # A stopped process would never be reaped: require its end first.
-    if grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$HUNG_PID/status" 2>/dev/null; then
-        fail G-CLOSE-DIALOG "Force Quit left the hung app's process running"
-    fi
-    hung_status=0
-    wait "$HUNG_PID" || hung_status=$?
-    HUNG_PID=""
-    [ "$hung_status" = 137 ] ||
-        fail G-CLOSE-DIALOG "the hung app ended with status $hung_status, not Force Quit's SIGKILL"
-    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog, Wait hid it and left the app running, it came back, and Force Quit killed the app"
+    close_dialog_killed "a click on Force Quit"
+    close_dialog_probe
+    close_dialog_hang
+    sleep 1
+    xdotool key Return
+    close_dialog_killed Enter
+    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog; Escape with no click, then a click on Wait, hid it and left the app running, and it came back; a window over the hung one covered it and got the click there; a click on Force Quit killed the app, and Enter with no click killed a second one"
 }
 
 # The globals a client finds (P-SY-06, #89): wayland-info against this

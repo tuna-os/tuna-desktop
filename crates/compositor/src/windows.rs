@@ -1319,6 +1319,8 @@ pub struct WindowManager {
     /// An exclusive-keyboard layer surface holding the keyboard (a
     /// modal dialog), released back to the focused window on unmap.
     exclusive_held: Option<WlSurface>,
+    /// The focused window's close dialog, which has the keyboard for it.
+    close_dialog_held: Option<WlSurface>,
     /// Maximize/tile/fullscreen transitions (#496): layout changes
     /// queue here and the runtime draws them.
     size_changes: crate::size_change::SizeChanges<crate::size_change::Snapshot>,
@@ -1720,6 +1722,7 @@ impl WindowManager {
             activated: None,
             overview_held: None,
             exclusive_held: None,
+            close_dialog_held: None,
             size_changes: Default::default(),
             window_lifecycle: Default::default(),
             workspace_policy: Default::default(),
@@ -3372,6 +3375,7 @@ impl WindowManager {
         // hold focus past this tick while the overview is open.
         self.reconcile_overview_focus(state);
         self.reconcile_exclusive_layer(state);
+        self.reconcile_close_dialog_focus(state);
         // Transient parents and maps change who minimize hides.
         self.sync_x11_iconic();
         // The shell's ext-foreign-toplevel-list follows the model as it
@@ -5209,10 +5213,11 @@ impl WindowManager {
                 // Unassociated X11 windows contribute no surface yet;
                 // the model focus stands and the seat follows on
                 // association via the reconcile re-sync.
+                // A hung window's close dialog has the keyboard for it.
                 let focus = window
                     .surface
                     .wl_surface()
-                    .map(|surface| surface.into_owned());
+                    .and_then(|_| self.keyboard_surface(state, id));
                 self.focus_awaits_surface = focus.is_none().then_some(id);
                 keyboard.set_focus(state, focus, serial);
             }
@@ -5225,14 +5230,7 @@ impl WindowManager {
         self.sync_x11_input_focus(id);
         // Clipboard offers follow keyboard focus, with or without a
         // keyboard capability attached.
-        let surface = id.and_then(|id| {
-            self.windows.get(&id).and_then(|window| {
-                window
-                    .surface
-                    .wl_surface()
-                    .map(|surface| surface.into_owned())
-            })
-        });
+        let surface = id.and_then(|id| self.keyboard_surface(state, id));
         state.sync_selection_focus(surface.as_ref());
     }
 
@@ -6622,6 +6620,9 @@ impl WindowManager {
             return Some(surface);
         }
         let id = self.window_at(pos)?;
+        if let Some((dialog, _)) = self.close_dialog_hit(state, id, pos) {
+            return Some(dialog);
+        }
         self.windows
             .get(&id)
             .and_then(|w| w.surface.wl_surface())
@@ -6864,6 +6865,11 @@ impl WindowManager {
         // the bare desktop. Keyboard focus follows it only in GNOME's
         // sloppy and mouse modes (pointer_crossing).
         let under = self.window_at(pos);
+        // A hung window's close dialog is part of the window (a child of
+        // its actor in GNOME) and takes the pointer over it.
+        if let Some(dialog) = under.and_then(|id| self.close_dialog_hit(state, id, pos)) {
+            return (Some(dialog), Some(under));
+        }
         let target = under
             // A tab segment is the compositor's, not the resize border of
             // the window around it.
@@ -7348,7 +7354,7 @@ impl WindowManager {
             let pos = self.pointer_pos;
             if self.chrome_at(state, pos).is_none() && self.popup_at(state, pos).is_none() {
                 if let Some(id) = self.window_at(pos) {
-                    if self.modal_target(id) != id {
+                    if self.modal_blocks(state, id, pos) {
                         // meta_window_handle_ungrabbed_event: every press
                         // focuses and checks the window is alive.
                         self.check_alive(id);
@@ -7510,8 +7516,8 @@ impl WindowManager {
             // model still names this window. A click must restore actual
             // seat focus even when the model's focused ID is unchanged;
             // the window's own grabbed popup holding it is the window's.
-            let keyboard_matches =
-                self.keyboard.is_none() || state.keyboard_focus_root() == self.surface_of(id);
+            let keyboard_matches = self.keyboard.is_none()
+                || state.keyboard_focus_root() == self.keyboard_surface(state, id);
             if self.model.focused() != Some(id) || !keyboard_matches {
                 self.apply_focus_raise(state, Some(id), raise);
             } else if raise && self.mode == SessionMode::Gnome {
@@ -7562,9 +7568,13 @@ impl WindowManager {
         if self.overview_open {
             return None;
         }
-        let id = self
-            .window_at(pos)
-            .filter(|id| self.modal_target(*id) == *id)?;
+        let id = self.window_at(pos)?;
+        if let Some(dialog) = self.close_dialog_hit(state, id, pos) {
+            return Some(dialog);
+        }
+        if self.modal_target(id) != id {
+            return None;
+        }
         let window = self.windows.get(&id)?;
         let surface = window.surface.wl_surface()?.into_owned();
         let origin = self.input_origin(id, &surface, pos);
@@ -7611,7 +7621,7 @@ impl WindowManager {
             crate::layer::topmost_layer_at(state, pos.x.floor() as i32, pos.y.floor() as i32);
         if !self.overview_open && layer.is_none() && self.grab.is_none() {
             if let Some(id) = self.window_at(pos) {
-                if self.modal_target(id) != id {
+                if self.modal_blocks(state, id, pos) {
                     self.apply_focus_raise(state, Some(id), raise);
                     return true;
                 }
@@ -10064,7 +10074,10 @@ impl WindowManager {
     fn focus_ring_state(&self, state: &State) -> Option<(bool, bool)> {
         let id = self.strip_selected()?;
         let keyboard = state.keyboard_focus_root();
-        let focused = self.model.focused().and_then(|id| self.surface_of(id));
+        let focused = self
+            .model
+            .focused()
+            .and_then(|id| self.keyboard_surface(state, id));
         let active = keyboard.is_none() || keyboard == focused;
         let urgent = self.is_urgent(id) || self.demands_attention(id);
         Some((active, urgent))

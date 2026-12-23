@@ -8,15 +8,20 @@
 //! `RespondCloseDialog`; the dialog hides as it answers
 //! (`meta_close_dialog_response`).
 //!
-//! Divergences, stated plainly: gnome-shell parents the dialog to the
-//! window actor, so it covers the window, stacks with it, dims only the
-//! window's surface (a -0.3 `BrightnessContrastEffect`) and takes key
-//! focus with the window (`vfunc_focus`). Here it is a layer surface over
-//! the window's frame on the Top layer: it covers and dims the window
-//! (30% black, which is what brightness -0.3 does) and follows it as the
-//! compositor resends the frame, but it stays above windows stacked over
-//! its window and takes the keyboard when clicked, not with its window.
-//! Its 150 ms `EASE_OUT_BACK` scale-in is not drawn.
+//! gnome-shell parents the dialog to the window actor, so it covers the
+//! window, stacks with it and takes key focus with it (`vfunc_focus`).
+//! Here it is a layer surface whose namespace names its window
+//! ([`tuna_shell_control::close_dialog_namespace`]): the compositor draws
+//! and hit-tests it right above that window, not on its layer, and gives
+//! it the keyboard while the window has focus. The card scales in from
+//! 0.8 over 150 ms with `EASE_OUT_BACK` (style.css `close-dialog-in`),
+//! and shows at once with animations off, as every GTK animation does.
+//!
+//! Divergences, stated plainly: gnome-shell dims only the window's surface
+//! (a -0.3 `BrightnessContrastEffect`); here the layer surface dims the
+//! window's frame with 30% black, which is what brightness -0.3 does. It
+//! follows a moving window as the compositor resends the frame. It hides
+//! at once, without `vfunc_hide`'s 150 ms fade and scale-out.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -35,6 +40,9 @@ pub const DESCRIPTION: &str =
 pub const FORCE_QUIT: &str = "Force Quit";
 /// closeDialog.js Escape button.
 pub const WAIT: &str = "Wait";
+
+/// The card's class while shown: style.css scales it in as it is added.
+const OPENING_CLASS: &str = "opening";
 
 /// closeDialog.js title, `_('“%s” Is Not Responding').format(name)`.
 pub fn title(app_name: &str) -> String {
@@ -65,6 +73,24 @@ pub fn response_for_key(key: gtk::gdk::Key) -> Option<CloseDialogResponse> {
     } else {
         None
     }
+}
+
+/// The shade over the window, and the empty card centered in it.
+fn shaded_card() -> (gtk::Box, gtk::Box) {
+    // The window dimmed as by closeDialog.js FROZEN_WINDOW_BRIGHTNESS.
+    let shade = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    shade.add_css_class("close-dialog-shade");
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    card.set_property("accessible-role", gtk::AccessibleRole::AlertDialog);
+    card.add_css_class("modal-dialog");
+    card.add_css_class("close-dialog");
+    card.set_halign(gtk::Align::Center);
+    card.set_valign(gtk::Align::Center);
+    card.set_vexpand(true);
+    // `vfunc_show`'s scale-in, from the first frame on screen.
+    card.connect_map(|card| card.add_css_class(OPENING_CLASS));
+    shade.append(&card);
+    (shade, card)
 }
 
 /// One compositor update for the dialogs, in arrival order.
@@ -188,22 +214,13 @@ impl CloseDialogs {
         window.add_css_class("tuna-close-dialog");
         window.init_layer_shell();
         window.set_layer(Layer::Top);
-        window.set_namespace(Some(tuna_shell_control::CLOSE_DIALOG_NAMESPACE));
+        window.set_namespace(Some(&tuna_shell_control::close_dialog_namespace(id)));
         window.set_anchor(Edge::Top, true);
         window.set_anchor(Edge::Left, true);
         // Margins count from the output's edge, under the top bar too.
         window.set_exclusive_zone(-1);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
-        // The window dimmed as by closeDialog.js FROZEN_WINDOW_BRIGHTNESS.
-        let shade = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        shade.add_css_class("close-dialog-shade");
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        card.set_property("accessible-role", gtk::AccessibleRole::AlertDialog);
-        card.add_css_class("modal-dialog");
-        card.add_css_class("close-dialog");
-        card.set_halign(gtk::Align::Center);
-        card.set_valign(gtk::Align::Center);
-        card.set_vexpand(true);
+        let (shade, card) = shaded_card();
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
         content.add_css_class("message-dialog-content");
         let title = gtk::Label::new(None);
@@ -231,7 +248,6 @@ impl CloseDialogs {
         }
         force_quit.add_css_class("suggested-action");
         card.append(&buttons);
-        shade.append(&card);
         window.set_child(Some(&shade));
         window.set_default_widget(Some(&force_quit));
         for (button, response) in [
@@ -290,6 +306,122 @@ mod tests {
             "You may choose to wait a short while for it to continue or force the app to quit entirely"
         );
         assert_eq!((FORCE_QUIT, WAIT), ("Force Quit", "Wait"));
+    }
+
+    /// The `cubic-bezier` control points of the card's scale-in rule, and
+    /// the rest of what it asks for.
+    fn scale_in_rule() -> ([f64; 4], String) {
+        let css = include_str!("style.css");
+        let rule = css
+            .split_once(&format!(
+                ".tuna-close-dialog .close-dialog.{OPENING_CLASS} {{"
+            ))
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .expect("the scale-in rule")
+            .0;
+        let (before, rest) = rule.split_once("cubic-bezier(").expect("a curve");
+        let points: Vec<f64> = rest
+            .split_once(')')
+            .unwrap()
+            .0
+            .split(',')
+            .map(|n| n.trim().parse().unwrap())
+            .collect();
+        (points.try_into().unwrap(), before.trim().to_owned())
+    }
+
+    /// closeDialog.js `vfunc_show`: scale 0.8 to 1 over
+    /// `DIALOG_TRANSITION_TIME` with Clutter's `EASE_OUT_BACK`
+    /// (clutter-easing.c `clutter_ease_out_back`).
+    #[test]
+    fn the_scale_in_is_clutters_ease_out_back() {
+        let ([x1, y1, x2, y2], rest) = scale_in_rule();
+        assert_eq!(rest, "animation: close-dialog-in 150ms");
+        let bezier = |a: f64, b: f64, t: f64| {
+            let u = 1.0 - t;
+            3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
+        };
+        for step in 0..=20 {
+            let t = f64::from(step) / 20.0;
+            let p = t - 1.0;
+            let clutter = p * p * ((1.70158 + 1.0) * p + 1.70158) + 1.0;
+            assert!((bezier(x1, x2, t) - t).abs() < 1e-4, "time at {t}");
+            assert!((bezier(y1, y2, t) - clutter).abs() < 1e-4, "scale at {t}");
+        }
+    }
+
+    /// The card as GTK draws it: scaling in with animations on, at its
+    /// size at once with them off. Ignored like every widget test in
+    /// this crate: gtk::init() takes the default main context for good.
+    /// ci.yml runs it alone under xvfb.
+    #[test]
+    #[ignore = "initializes GTK; run alone under xvfb (ci.yml)"]
+    fn actual_gtk_card_scales_in_unless_animations_are_off() {
+        assert_eq!(
+            std::env::var("TUNA_REQUIRE_CLOSE_DIALOG_GTK").as_deref(),
+            Ok("1")
+        );
+        gtk::init().expect("actual GTK display required");
+        let css = gtk::CssProvider::new();
+        css.connect_parsing_error(|_, section, error| {
+            panic!("style.css {}: {error}", section.to_str());
+        });
+        css.load_from_string(include_str!("style.css"));
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().unwrap(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        // Every width the card is drawn at, against its settled one.
+        let scales = |animations: bool| -> Vec<f32> {
+            crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+                animations, false, 1.0,
+            ));
+            let window = gtk::Window::new();
+            window.add_css_class("tuna-close-dialog");
+            window.set_default_size(600, 400);
+            let (shade, card) = shaded_card();
+            card.set_size_request(300, 150);
+            window.set_child(Some(&shade));
+            let widths = Rc::new(RefCell::new(Vec::new()));
+            let seen = widths.clone();
+            let drawn = card.clone();
+            window.present();
+            // What each frame painted, once it is on screen.
+            let shown = window.clone();
+            window
+                .frame_clock()
+                .expect("a presented window's clock")
+                .connect_after_paint(move |_| {
+                    let bounds = drawn.compute_bounds(&shown);
+                    if let Some(bounds) = bounds.filter(|_| drawn.width() > 0) {
+                        seen.borrow_mut().push(bounds.width());
+                    }
+                });
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(800);
+            while std::time::Instant::now() < end {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            window.destroy();
+            let widths = widths.borrow();
+            let settled = *widths.last().expect("a drawn card");
+            widths.iter().map(|width| width / settled).collect()
+        };
+        let on = scales(true);
+        assert!(on.iter().any(|scale| *scale < 0.95), "{on:?}");
+        assert!(
+            on.iter().all(|scale| (0.79..1.03).contains(scale)),
+            "{on:?}"
+        );
+        let off = scales(false);
+        assert!(off.iter().all(|scale| *scale == 1.0), "{off:?}");
+        println!(
+            "CLOSE-DIALOG-SCALE-IN pass the close dialog's card scales in from {:.2} over {} frames, and draws all {} at its size with animations off",
+            on.iter().copied().fold(1.0, f32::min),
+            on.iter().filter(|scale| **scale != 1.0).count(),
+            off.len()
+        );
     }
 
     #[test]

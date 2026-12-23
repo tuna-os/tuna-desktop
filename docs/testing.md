@@ -714,11 +714,13 @@ in `search-keynav-{steps,pixels}.txt`. The navigation itself is St's
 G-CLOSE-DIALOG (#1035, P-WM-11), GNOME 51's "not responding" dialog for a
 Wayland app. A libadwaita window must answer its pings for 8 s of pointer
 motion with no dialog. Held with SIGSTOP, it must get the dialog with Force
-Quit and Wait. A pointer click on Wait must hide the dialog and leave the app
-running, the dialog must come back while the app is still hung, and a click
-on Force Quit must end the app with SIGKILL and close its window.
-`close-dialog-{wait,force-quit}.png` in DIR show the dialog both times. The
-slice takes about half a minute; CI runs the gate in the full proof (part 1),
+Quit and Wait. Escape with no click first, then a pointer click on Wait, must
+hide the dialog and leave the app running, and the dialog must come back while
+the app is still hung. A window maximized over the hung one must cover the
+dialog and get the click on its Wait button. A click on Force Quit must end
+the app with SIGKILL and close its window, and so must Enter, with no click,
+for a second hung app. `close-dialog-{wait,covered,force-quit}.png` in DIR show
+the dialog each time. The slice takes about a minute; CI runs the gate in the full proof (part 1),
 from the source build and from the installed `.deb`. G-X11-PING, also in
 part 1, covers an X11 app's `_NET_WM_PING`.
 

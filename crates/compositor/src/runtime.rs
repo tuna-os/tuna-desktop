@@ -12413,6 +12413,10 @@ fn scene_elements(
         // layers (and their popovers) go on top.
         let mut elements = Vec::new();
         for (surface, (x, y), _) in crate::layer::layer_layout(state) {
+            // Only over its window, not the window's preview.
+            if state.close_dialog_window(&surface).is_some() {
+                continue;
+            }
             elements.extend(surface_tree_bottom_to_top(
                 renderer,
                 &surface,
@@ -12465,6 +12469,19 @@ fn scene_elements(
                 }),
         );
     };
+    // A hung window's close dialog, right above the window as a child of
+    // its actor is in GNOME (closeDialog.js).
+    let close_dialog =
+        |renderer: &mut GlesRenderer,
+         elements: &mut Vec<PreviewElement>,
+         id: u64,
+         clip: Option<Rectangle<i32, smithay::utils::Physical>>| {
+            if let Some((surface, rect)) = manager.close_dialog_over(state, id) {
+                let mut at = rect.loc;
+                at.x += manager.slide_dx(id);
+                tree(renderer, elements, &surface, at, (1.0, 1.0), 1.0, clip);
+            }
+        };
     // Size-change snapshots with the bottom-to-top index they sit at.
     let mut snapshots = Vec::new();
     for (id, window, geometry) in manager.render_entries() {
@@ -12596,6 +12613,7 @@ fn scene_elements(
                         |element| (elements.len(), element, manager.modal_dim().multiplier(id)),
                     ),
                 );
+                close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
@@ -12664,6 +12682,7 @@ fn scene_elements(
             // Below 1 only while a fade-only workspace switch crossfades.
             let alpha = manager.render_alpha(&window);
             tree(renderer, &mut elements, &surface, at, scale, alpha, clip);
+            close_dialog(renderer, &mut elements, id, clip);
             // Popups (#88) right above their window at their anchors, or
             // above the miniatures while there is a stash (`stack_layers`).
             for popup in manager.window_popups(id, &surface, geometry) {
@@ -12737,6 +12756,10 @@ fn scene_elements(
         // The window switcher's app icons go over its window images
         // (`switcher_elements`), not in their layer.
         if state.is_switcher_icons(&surface) {
+            continue;
+        }
+        // Drawn with its window.
+        if state.close_dialog_window(&surface).is_some() {
             continue;
         }
         tree(

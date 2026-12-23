@@ -467,6 +467,7 @@ gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-PERSIST
 gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-SENSITIVE
 gtk-shell	clipboard/assertions.txt	G-SHELL-CAIRO
 gtk-shell	clipboard/assertions.txt	G-SHELL-STABLE
+gtk-shell	close-dialog-scale-in/assertions.txt	CLOSE-DIALOG-SCALE-IN
 gtk-shell	color-filter/assertions.txt	G-COLOR-FILTER-CAPTURE
 gtk-shell	color-filter/assertions.txt	G-COLOR-FILTER-MENU
 gtk-shell	color-filter/assertions.txt	G-COLOR-FILTER-OFF
