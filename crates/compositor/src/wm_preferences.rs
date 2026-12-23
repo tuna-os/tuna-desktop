@@ -1560,7 +1560,7 @@ mod tests {
         <value nick='right' value='0'/><value nick='left' value='1'/>\
         </enum><enum id='org.tuna.shell.CenterFocusedColumn'>\
         <value nick='never' value='0'/><value nick='always' value='1'/>\
-        <value nick='on-overflow' value='2'/>\
+        <value nick='on-overflow' value='2'/><value nick='edge' value='3'/>\
         </enum><enum id='org.tuna.shell.StripSwipeFingers'>\
         <value nick='three' value='0'/><value nick='four' value='1'/>\
         <value nick='disabled' value='2'/>\
@@ -2409,6 +2409,9 @@ mod tests {
         reader.write_center_focused_column("on-overflow");
         let changed = completed(&reader, &mut loop_, poll_at);
         assert_eq!(mode(changed).as_deref(), Some("on-overflow"));
+        reader.write_center_focused_column("edge");
+        let changed = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(mode(changed).as_deref(), Some("edge"));
         retire(&reader);
     }
 
