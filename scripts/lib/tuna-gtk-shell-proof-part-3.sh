@@ -2096,7 +2096,22 @@ xdotool key Escape
 cstate '.overview_open == false' "scroll thumbnails closed" || fail G-SCROLL-WORKSPACES "overview did not close"
 xdotool key ctrl+alt+Left
 cstate ".active_workspace == $scroll_workspace" "scroll workspace restored" || fail G-SCROLL-WORKSPACES "workspace not restored"
-pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode"
+# niri's move-column-to-workspace-down and -up (#2003). Back up, the column
+# lands right of the one focused last there, so take it back to its place.
+order_before="$(column_order)"
+moved_column="$(jq .focused "$CSTATE")"
+xdotool key super+ctrl+Page_Down
+cstate ".focused == $moved_column and .active_workspace != $scroll_workspace and (.active_workspace as \$ws | any(.windows[]; .id == $moved_column and .workspace == \$ws))" "column on the next workspace" ||
+    fail G-SCROLL-WORKSPACES "Super+Ctrl+Page_Down did not move the focused column to the next workspace"
+xdotool key super+ctrl+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and any(.windows[]; .id == $moved_column and .workspace == $scroll_workspace)" "column back on its workspace" ||
+    fail G-SCROLL-WORKSPACES "Super+Ctrl+Page_Up did not bring the focused column back"
+xdotool key super+ctrl+Home
+cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "returned column first" ||
+    fail G-SCROLL-WORKSPACES "the returned column did not move to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WORKSPACES "the columns did not return to $order_before (now $(column_order))"
+pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"

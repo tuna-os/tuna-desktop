@@ -13940,7 +13940,7 @@ impl WindowManager {
         );
         let step = match keycode {
             MINUS_KEYCODE | LEFT_BRACE_KEYCODE | COMMA_KEYCODE | ARROW_LEFT_KEYCODE
-            | ARROW_UP_KEYCODE | HOME_KEYCODE => -1,
+            | ARROW_UP_KEYCODE | HOME_KEYCODE | PAGE_UP_KEYCODE => -1,
             _ => 1,
         };
         match keycode {
@@ -14030,6 +14030,10 @@ impl WindowManager {
             // niri `move-column-to-first` / `move-column-to-last`.
             HOME_KEYCODE | END_KEYCODE if ctrl && !shift && !alt => {
                 self.move_focused_in_strip(state, step * i32::from(u16::MAX));
+            }
+            // niri `move-column-to-workspace-up` / `-down`.
+            PAGE_UP_KEYCODE | PAGE_DOWN_KEYCODE if ctrl && !shift && !alt => {
+                self.move_column_to_workspace(state, step);
             }
             I_KEYCODE if !shift && !ctrl && !alt => {
                 self.consume_into_column(state);
