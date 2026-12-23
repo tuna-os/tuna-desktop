@@ -596,6 +596,7 @@ jobs:
       - run: python3 scripts/tests/test_fresh_accounts.py
       - run: python3 scripts/tests/test_try_tuna_signature_gate.py
       - run: python3 scripts/lib/keyring-owner-proof-tests.py
+      - run: python3 scripts/lib/keyring-sx-aes-tests.py
       - run: python3 scripts/lib/tray-absence-proof-tests.py
       - run: python3 scripts/lib/proof-session-tz-tests.py
       - run: python3 scripts/lib/ledger-tests.py
@@ -2391,6 +2392,14 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --window-attention-only --artifacts gtk-shell-artifacts/window-attention
+      # GNOME 51's keyring system prompter (#1188): a gcr client's password,
+      # new-password and confirm prompts, and isolation between clients.
+      - name: Keyring system prompter
+        if: ${{ matrix.shard == 4 && !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --keyring-prompter-only --artifacts gtk-shell-artifacts/keyring-prompter
       # Clipboard history (#1556): off by default as GNOME 51 has none; on,
       # GTK copies are listed, searched and picked, and a concealed copy
       # is never shown. Then G-CLIPBOARD-PERSIST (#1207): real GTK apps
@@ -5054,6 +5063,7 @@ jobs:
             --assertions ledger-in/gtk-shell/extension-broker/assertions.txt \
             --assertions ledger-in/gtk-shell/app-menu/assertions.txt \
             --assertions ledger-in/gtk-shell/window-attention/assertions.txt \
+            --assertions ledger-in/gtk-shell/keyring-prompter/assertions.txt \
             --assertions ledger-in/gtk-shell/clipboard/assertions.txt \
             --assertions ledger-in/gtk-shell/gtk-notifications/assertions.txt \
             --assertions ledger-in/gtk-shell/inhibit-portal/assertions.txt \
