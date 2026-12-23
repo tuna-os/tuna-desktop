@@ -115,7 +115,7 @@
 #   --expect-grid-cancel-old-negative is permitted only in that admitted slice.
 #   --dock-only runs panel readiness, Tuna's built-in Dash to Dock gates
 #   (G-DOCK-OFF, G-DOCK-VISIBLE, G-DOCK-INTELLIHIDE, G-DOCK-STRUT, G-DOCK-CLICK,
-#   G-DOCK-SCROLL, G-DOCK-INDICATOR, G-DOCK-BADGE, G-DOCK-PLACES, G-DOCK-ANIMATION,
+#   G-DOCK-PREVIEWS, G-DOCK-SCROLL, G-DOCK-INDICATOR, G-DOCK-BADGE, G-DOCK-PLACES, G-DOCK-ANIMATION,
 #   --shake-only runs panel readiness, Tuna's shake to find the pointer
 #   gates (G-SHAKE-OFF, G-SHAKE-GROW, G-SHAKE-DRAG, G-SHAKE-REDUCED;
 #   scripts/lib/tuna-shake-proof.sh) and G-SHELL-STABLE only.
@@ -462,12 +462,12 @@
 #   G-WELLBEING-PARENTAL the live shell follows AccountsService's session
 #                  limits and malcontent-timerd's estimate on the system bus
 #                  (stubs): timerd is asked only while limits are on, crossing
-#                  60 s warns, the deadline locks the screen, losing timerd
-#                  or a failed call keeps the limit, and an extension, a
-#                  policy edit with limits still on or the retry after a
-#                  failed call clears it; the session then stays locked until
-#                  the password is typed (lock assertions need pam_wrapper;
-#                  refusing the password is pending). Active time is
+#                  60 s warns, the deadline locks the screen and the right
+#                  password is refused, losing timerd or a failed call keeps
+#                  the limit, and an extension, a policy edit with limits
+#                  still on or the retry after a failed call clears it; the
+#                  session then stays locked until the password is typed
+#                  (lock assertions need pam_wrapper). Active time is
 #                  recorded with timerd only while limits are on, also with
 #                  the screen-time history off, and never in a loop (#1637)
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,

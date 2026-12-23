@@ -1418,6 +1418,14 @@ impl State {
             .ok()
     }
 
+    /// Whether a grabbed popup of the layer surface that holds the
+    /// keyboard exclusively is open: a shell menu, such as the dock's
+    /// window previews.
+    pub(crate) fn shell_menu_open(&self) -> bool {
+        self.popup_grab_root()
+            .is_some_and(|root| crate::layer::exclusive_keyboard_layer(self) == Some(root))
+    }
+
     /// Whether `surface` is a popup holding (part of) the explicit grab.
     pub(crate) fn popup_grabbed(&self, surface: &wl_surface::WlSurface) -> bool {
         self.popup_grab.iter().any(|p| p.wl_surface() == surface)

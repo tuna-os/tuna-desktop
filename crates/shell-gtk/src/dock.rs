@@ -146,8 +146,8 @@ pub enum ClickAction {
     #[default]
     CycleWindows,
     MinimizeOrOverview,
-    /// Tuna has no window-preview menu: the previews actions cycle the
-    /// app's windows where Dash to Dock would show them.
+    /// The previews actions open the window-preview menu
+    /// (`dock_previews.rs`).
     Previews,
     MinimizeOrPreviews,
     FocusOrPreviews,
@@ -257,6 +257,29 @@ pub enum Plan {
     Close(Vec<u64>),
     /// Open the overview (Dash to Dock's app spread).
     Overview,
+    /// Toggle the app's window-preview menu (`dock_previews.rs`).
+    Previews,
+}
+
+/// How an icon was clicked, for the actions that care.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Click {
+    /// The primary button, without Shift or Ctrl.
+    pub plain: bool,
+    /// The overview is open.
+    pub overview: bool,
+    /// The app's window that demands attention.
+    pub urgent: Option<u64>,
+}
+
+impl Click {
+    /// A plain click on the desktop, nothing urgent.
+    #[cfg(test)]
+    pub const PLAIN: Self = Self {
+        plain: true,
+        overview: false,
+        urgent: None,
+    };
 }
 
 /// The window after `focused` among `windows` in creation order,
@@ -278,7 +301,12 @@ pub fn cycle(windows: &[u64], focused: Option<u64>, backward: bool) -> Option<u6
 /// Dash to Dock's `activate` for `action` (`appIcons.js`): `windows`
 /// are the app's windows, most recently used first, and `focused` the
 /// focused window. A stopped app always takes GNOME's launch.
-pub fn plan_click(action: ClickAction, windows: &[u64], focused: Option<u64>) -> Plan {
+pub fn plan_click(
+    action: ClickAction,
+    windows: &[u64],
+    focused: Option<u64>,
+    click: Click,
+) -> Plan {
     use ClickAction as A;
     if windows.is_empty() {
         return Plan::Default;
@@ -286,23 +314,28 @@ pub fn plan_click(action: ClickAction, windows: &[u64], focused: Option<u64>) ->
     let app_focused = focused.is_some_and(|f| windows.contains(&f));
     let recent = Plan::Activate(windows[0]);
     let single = windows.len() == 1;
-    let next = || cycle(windows, focused, false).map_or(Plan::Default, Plan::Activate);
+    let minimize = || Plan::Minimize(windows.to_vec());
+    // Several windows, or a click that asks for the menu of one.
+    let menu = !single || !click.plain;
     match action {
         A::Skip => Plan::Default,
         A::Launch => Plan::Launch,
         A::Quit => Plan::Close(windows.to_vec()),
+        A::Previews if click.overview => recent,
+        A::Previews => match click.urgent {
+            Some(urgent) => Plan::Activate(urgent),
+            None if menu => Plan::Previews,
+            None => recent,
+        },
+        A::MinimizeOrPreviews if menu => Plan::Previews,
         _ if !app_focused => recent,
-        A::Minimize => Plan::Minimize(windows.to_vec()),
-        A::CycleWindows | A::Previews => next(),
-        A::MinimizeOrOverview if single => Plan::Minimize(windows.to_vec()),
-        A::MinimizeOrOverview => Plan::Overview,
-        A::MinimizeOrPreviews | A::FocusMinimizeOrPreviews if single => {
-            Plan::Minimize(windows.to_vec())
-        }
-        A::MinimizeOrPreviews | A::FocusMinimizeOrPreviews | A::FocusOrPreviews => next(),
+        A::FocusOrPreviews | A::FocusMinimizeOrPreviews if menu => Plan::Previews,
+        A::FocusOrPreviews => recent,
+        A::Minimize | A::MinimizeOrPreviews | A::FocusMinimizeOrPreviews => minimize(),
+        A::CycleWindows => cycle(windows, focused, false).map_or(Plan::Default, Plan::Activate),
+        A::MinimizeOrOverview | A::FocusMinimizeOrAppSpread if single => minimize(),
         A::FocusOrAppSpread if single => recent,
-        A::FocusMinimizeOrAppSpread if single => Plan::Minimize(windows.to_vec()),
-        A::FocusOrAppSpread | A::FocusMinimizeOrAppSpread => Plan::Overview,
+        A::MinimizeOrOverview | A::FocusOrAppSpread | A::FocusMinimizeOrAppSpread => Plan::Overview,
     }
 }
 
@@ -715,9 +748,21 @@ pub fn surface_origin(
     position: Position,
     extended: bool,
 ) -> (i32, i32) {
+    let bar = tuna_shell_control::PANEL_HEIGHT as i32;
+    surface_origin_below(bar, monitor, size, position, extended)
+}
+
+/// [`surface_origin`] on a monitor whose top bar is `top` high (none on
+/// a secondary one).
+pub fn surface_origin_below(
+    top: i32,
+    monitor: (i32, i32, i32, i32),
+    size: (i32, i32),
+    position: Position,
+    extended: bool,
+) -> (i32, i32) {
     let (mx, my, mw, mh) = monitor;
     let (w, h) = size;
-    let top = tuna_shell_control::PANEL_HEIGHT as i32;
     let along_x = if extended { mx } else { mx + (mw - w) / 2 };
     let along_y = if extended {
         my + top
@@ -921,7 +966,7 @@ impl FadeGate {
 
 /// Whether an item's app menu is open under `widget` (app_menu.rs marks
 /// its tile `menu-open`).
-fn menu_open(widget: &gtk::Widget) -> bool {
+pub fn menu_open(widget: &gtk::Widget) -> bool {
     let mut pending = vec![widget.clone()];
     while let Some(widget) = pending.pop() {
         if widget.has_css_class("menu-open") {
@@ -1213,6 +1258,38 @@ impl Dock {
     /// Whether the dash stays out of the overview.
     pub fn active(&self) -> bool {
         self.prefs.get().enabled
+    }
+
+    /// The dash surface.
+    pub fn window(&self) -> &gtk::ApplicationWindow {
+        &self.window
+    }
+
+    /// Whether the overview is open.
+    pub fn in_overview(&self) -> bool {
+        self.overview.get()
+    }
+
+    /// The geometry `(x, y, width, height)` of the monitor the dock is on.
+    pub fn monitor_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        let monitor = self.monitor.borrow().clone().or_else(|| {
+            gtk::prelude::WidgetExt::display(&self.window)
+                .monitor_at_surface(&self.window.surface()?)
+        })?;
+        let rect = monitor.geometry();
+        Some((rect.x(), rect.y(), rect.width(), rect.height()))
+    }
+
+    /// Where the dock's surface sits on screen, under a top bar `bar` high.
+    pub fn origin(&self, bar: i32) -> Option<(i32, i32)> {
+        let prefs = self.prefs.get();
+        Some(surface_origin_below(
+            bar,
+            self.monitor_rect()?,
+            (self.window.width(), self.window.height()),
+            prefs.position,
+            prefs.extend_height,
+        ))
     }
 
     /// The overview opened or closed.
@@ -1919,6 +1996,11 @@ mod tests {
             surface_origin(monitor, (400, 80), Position::Top, false),
             (2360, 32)
         );
+        // A secondary monitor has no bar.
+        assert_eq!(
+            surface_origin_below(0, monitor, (80, 400), Position::Left, false),
+            (1920, 200)
+        );
     }
 
     #[test]
@@ -1986,8 +2068,9 @@ mod tests {
     #[test]
     fn clicks_follow_dash_to_docks_actions() {
         use ClickAction as A;
+        const PLAIN: Click = Click::PLAIN;
         // A stopped app always launches GNOME's way.
-        assert_eq!(plan_click(A::Minimize, &[], None), Plan::Default);
+        assert_eq!(plan_click(A::Minimize, &[], None, PLAIN), Plan::Default);
         // Not focused: the most recent window comes forward.
         for action in [
             A::Minimize,
@@ -1996,52 +2079,119 @@ mod tests {
             A::FocusOrPreviews,
         ] {
             assert_eq!(
-                plan_click(action, &[7, 3], Some(1)),
+                plan_click(action, &[7, 3], Some(1), PLAIN),
                 Plan::Activate(7),
                 "{action:?}"
             );
         }
         // Focused: cycle in creation order, wrapping.
         assert_eq!(
-            plan_click(A::CycleWindows, &[7, 3], Some(3)),
+            plan_click(A::CycleWindows, &[7, 3], Some(3), PLAIN),
             Plan::Activate(7)
         );
         assert_eq!(
-            plan_click(A::CycleWindows, &[7, 3], Some(7)),
+            plan_click(A::CycleWindows, &[7, 3], Some(7), PLAIN),
             Plan::Activate(3)
         );
         assert_eq!(
-            plan_click(A::Minimize, &[7, 3], Some(7)),
+            plan_click(A::Minimize, &[7, 3], Some(7), PLAIN),
             Plan::Minimize(vec![7, 3])
         );
         assert_eq!(
-            plan_click(A::MinimizeOrOverview, &[7], Some(7)),
+            plan_click(A::MinimizeOrOverview, &[7], Some(7), PLAIN),
             Plan::Minimize(vec![7])
         );
         assert_eq!(
-            plan_click(A::MinimizeOrOverview, &[7, 3], Some(7)),
+            plan_click(A::MinimizeOrOverview, &[7, 3], Some(7), PLAIN),
             Plan::Overview
         );
         assert_eq!(
-            plan_click(A::FocusMinimizeOrAppSpread, &[7, 3], Some(3)),
+            plan_click(A::FocusMinimizeOrAppSpread, &[7, 3], Some(3), PLAIN),
             Plan::Overview
         );
         assert_eq!(
-            plan_click(A::FocusOrAppSpread, &[7], Some(7)),
+            plan_click(A::FocusOrAppSpread, &[7], Some(7), PLAIN),
             Plan::Activate(7)
         );
+        assert_eq!(plan_click(A::Launch, &[7], Some(7), PLAIN), Plan::Launch);
         assert_eq!(
-            plan_click(A::FocusMinimizeOrPreviews, &[7, 3], Some(3)),
-            Plan::Activate(7)
+            plan_click(A::Quit, &[7, 3], None, PLAIN),
+            Plan::Close(vec![7, 3])
         );
-        assert_eq!(plan_click(A::Launch, &[7], Some(7)), Plan::Launch);
-        assert_eq!(plan_click(A::Quit, &[7, 3], None), Plan::Close(vec![7, 3]));
-        assert_eq!(plan_click(A::Skip, &[7], Some(7)), Plan::Default);
+        assert_eq!(plan_click(A::Skip, &[7], Some(7), PLAIN), Plan::Default);
         assert_eq!(
             ClickAction::from_nick("focus-or-appspread"),
             Some(A::FocusOrAppSpread)
         );
         assert_eq!(ClickAction::from_nick("bogus"), None);
+    }
+
+    #[test]
+    fn preview_actions_show_the_menu_by_dash_to_docks_rules() {
+        use ClickAction as A;
+        const PLAIN: Click = Click::PLAIN;
+        // A modifier or the middle button.
+        const HELD: Click = Click {
+            plain: false,
+            ..PLAIN
+        };
+        const OVERVIEW: Click = Click {
+            overview: true,
+            ..PLAIN
+        };
+        const URGENT: Click = Click {
+            urgent: Some(3),
+            ..PLAIN
+        };
+        let (one, two): (&[u64], &[u64]) = (&[7], &[7, 3]);
+        let (raise, minimize) = (Plan::Activate(7), Plan::Minimize(vec![7]));
+        for (action, windows, focused, click, want) in [
+            // previews: one window activates, focused or not; the menu
+            // otherwise; an urgent window and the overview activate.
+            (A::Previews, one, None, PLAIN, &raise),
+            (A::Previews, one, Some(7), PLAIN, &raise),
+            (A::Previews, one, Some(7), HELD, &Plan::Previews),
+            (A::Previews, two, None, PLAIN, &Plan::Previews),
+            (A::Previews, two, Some(7), PLAIN, &Plan::Previews),
+            (A::Previews, two, None, URGENT, &Plan::Activate(3)),
+            (A::Previews, two, Some(7), OVERVIEW, &raise),
+            // minimize-or-previews: one window toggles minimization.
+            (A::MinimizeOrPreviews, one, Some(7), PLAIN, &minimize),
+            (A::MinimizeOrPreviews, one, None, PLAIN, &raise),
+            (A::MinimizeOrPreviews, one, Some(7), HELD, &Plan::Previews),
+            (A::MinimizeOrPreviews, two, None, PLAIN, &Plan::Previews),
+            // focus-or-previews: only a focused app shows them.
+            (A::FocusOrPreviews, two, None, PLAIN, &raise),
+            (A::FocusOrPreviews, two, None, HELD, &raise),
+            (A::FocusOrPreviews, two, Some(3), PLAIN, &Plan::Previews),
+            (A::FocusOrPreviews, one, Some(7), PLAIN, &raise),
+            (A::FocusOrPreviews, one, Some(7), HELD, &Plan::Previews),
+            // ... and focus-minimize-or-previews minimizes its only one.
+            (A::FocusMinimizeOrPreviews, two, None, PLAIN, &raise),
+            (
+                A::FocusMinimizeOrPreviews,
+                two,
+                Some(3),
+                PLAIN,
+                &Plan::Previews,
+            ),
+            (A::FocusMinimizeOrPreviews, one, Some(7), PLAIN, &minimize),
+            (
+                A::FocusMinimizeOrPreviews,
+                one,
+                Some(7),
+                HELD,
+                &Plan::Previews,
+            ),
+        ] {
+            assert_eq!(
+                &plan_click(action, windows, focused, click),
+                want,
+                "{action:?} {windows:?} focused {focused:?} {click:?}"
+            );
+        }
+        // A stopped app launches.
+        assert_eq!(plan_click(A::Previews, &[], None, HELD), Plan::Default);
     }
 
     #[test]
